@@ -767,7 +767,9 @@ func (v *hostView) shippedAt(d unitText) string { return hostAbs(path.Join(v.dir
 
 // unlinked describes d, a drop-in the release ships for unit to which none of
 // the drop-ins host of the host leads. links are the host's dangling links, by
-// name. The owner makes no link in a folder that is one of the release.
+// name; one in a folder of a prefix or of the type is not offered, since other
+// units read it too. The owner makes no link in a folder that is one of the
+// release.
 func (v *hostView) unlinked(unit string, d unitText, host map[string]unitText, links map[string]envOrigin) unlinkedDropin {
 	name := path.Base(d.origin.path)
 	if h, ok := host[name]; ok {
@@ -776,7 +778,7 @@ func (v *hostView) unlinked(unit string, d unitText, host map[string]unitText, l
 	u := unlinkedDropin{unitText: d, why: "no link of the host leads to it, so systemd does not read it"}
 	target := q(hostAbs(path.Join(BaseDir, "current", d.origin.path)))
 	dir := hostAbs(path.Join(dropinRoots[0], unit+".d"))
-	if l, ok := links[name]; ok {
+	if l, ok := links[name]; ok && path.Base(path.Dir(l.path)) == unit+".d" {
 		u.link = fmt.Sprintf("make the link %s lead to %s", q(l.path), target)
 	} else if v.place(dir) == "" {
 		u.link = fmt.Sprintf("link %s to %s", q(path.Join(dir, name)), target)

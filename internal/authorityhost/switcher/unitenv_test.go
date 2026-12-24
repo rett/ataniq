@@ -796,6 +796,9 @@ func TestUnitEnvReleaseDropin(t *testing.T) {
 			want: []string{setsIt + noLink}, hint: "make the link /" + own + " lead to " + current + own},
 		{name: "sets it, beside a dangling link into the release", text: sets, links: map[string]string{vendor: current + "etc/gone.conf"},
 			want: []string{setsIt + noLink}, hint: "make the link /" + vendor + " lead to " + current + own},
+		// Other units read that folder too.
+		{name: "sets it, beside a dangling link with its name in the folder of the type", text: sets, links: map[string]string{"etc/systemd/system/service.d/a.conf": "/srv/gone.conf"},
+			want: []string{setsIt + noLink}, not: "make the link", hint: linkHint},
 
 		// A link leads to it.
 		{name: "linked", text: sets, links: map[string]string{own: current + own}},
@@ -856,21 +859,31 @@ func TestUnitEnvReleaseDropin(t *testing.T) {
 // leads, and passes once the owner has made the very link it names, while
 // current still leads to the live release, which has no such file.
 func TestUnitEnvReleaseDropinRemedy(t *testing.T) {
-	const own = afterDir + "/a.conf"
-	files := map[string]string{
-		"etc/systemd/system/app.service": "[Service]\n" + needsA,
-		own:                              "[Service]\nEnvironment=A=1\n",
+	const (
+		units = "etc/systemd/system/"
+		app   = "app.service"
+	)
+	// shipped is the release's files for unit: its unit file and the drop-in it
+	// needs, whose path is own.
+	shipped := func(unit string) (files map[string]string, own string) {
+		own = units + unit + ".d/a.conf"
+		return map[string]string{units + unit: "[Service]\n" + needsA, own: "[Service]\nEnvironment=A=1\n"}, own
 	}
 	for _, tc := range []struct {
-		name         string
+		name, unit   string
 		dangling     string // a link of the host to nothing, with the drop-in's name
-		before, then string // the words around the link's path in the refusal
+		link         string // the link the refusal names, "" for the drop-in's own path
+		before, then string // the words around it
 	}{
-		{"no link", "", "; link ", " to "},
-		{"a dangling link", "usr/lib/systemd/system/app.service.d/a.conf", "; make the link ", " lead to "},
+		{"no link", app, "", "", "; link ", " to "},
+		{"a dangling link", app, "usr/lib/systemd/system/app.service.d/a.conf", "usr/lib/systemd/system/app.service.d/a.conf", "; make the link ", " lead to "},
+		// Links several units read are left alone.
+		{"a dangling link of the type", app, units + "service.d/a.conf", "", "; link ", " to "},
+		{"a dangling link of a prefix", "ataniq-x.service", units + "ataniq-.service.d/a.conf", "", "; link ", " to "},
 	} {
 		for _, way := range ways {
 			t.Run(tc.name+", "+way, func(t *testing.T) {
+				files, own := shipped(tc.unit)
 				e := active(t)
 				if tc.dangling != "" {
 					e.symlink("/srv/gone.conf", tc.dangling)
@@ -884,7 +897,10 @@ func TestUnitEnvReleaseDropinRemedy(t *testing.T) {
 				if !ok {
 					t.Fatalf("the refusal names no link:\n%s", e.last)
 				}
-				if tc.dangling != "" {
+				if want := "/" + orDefault(tc.link, own); link != want {
+					t.Errorf("the refusal names the link %q, want %q", link, want)
+				}
+				if tc.link != "" {
 					if err := os.Remove(filepath.Join(e.root, link)); err != nil {
 						t.Fatal(err)
 					}
@@ -905,6 +921,7 @@ func TestUnitEnvReleaseDropinRemedy(t *testing.T) {
 		}
 	}
 	t.Run("rollback", func(t *testing.T) {
+		files, own := shipped(app)
 		e := newEnv(t)
 		link := filepath.Join(e.root, own)
 		e.symlink("/"+BaseDir+"/current/"+own, own)

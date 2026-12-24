@@ -706,12 +706,14 @@ are stopped and decisions stay inhibited, see step 4).
      beside the target of a unit's link. Link the file, or the whole folder
      `UNIT.d`, once:
      `ln -s /opt/authority-host/current/etc/systemd/system/UNIT.d/NAME.conf
-     /etc/systemd/system/UNIT.d/NAME.conf`. The link can be made before the
-     switch, while it still leads to nothing: the check reads `current` as the
+     /etc/systemd/system/UNIT.d/NAME.conf`. For a link of the file, make the
+     folder `/etc/systemd/system/UNIT.d` first when it is missing. The link can
+     be made before the switch, while it still leads to nothing: the check reads `current` as the
      switch will leave it, and the no-AI check passes over a drop-in link that
      dangles until then. A drop-in to which no link leads sets, drops,
      requires and hides nothing, and is not refused by itself. When it would
-     set a missing variable, the message names it and the link to make.
+     set a missing variable, the message names it and, when that link alone
+     would set the variable, the link to make.
    - The check does not read the environment of the manager itself:
      `DefaultEnvironment=` of `system.conf` and its drop-ins and what
      `systemctl set-environment` set are state of the running manager. A
