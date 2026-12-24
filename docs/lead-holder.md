@@ -629,18 +629,24 @@ and one last line after the end, as `ataniq-holder: part-record: ended
 attaches=1 bytes=1784 bytes-per-hour=1784 ... final=1 ...`. A state line is
 written for the newest state code when it differs from the last one written.
 A code that is replaced before the part's writer runs is not written. The
-last line alone carries `final=1`, and no state line follows it. The code is the recorder's state (`recording`,
-`switch-off`, `period-over`, `folder`, `start-file`, `low-space`,
-`disk-full`, `disk-hung`, `disk-failed`, `not-attached` or `ended`) or one
+last line alone carries `final=1`, and no state line follows it. The code is the recorder's state (`snapshot-wait`,
+`recording`, `no-snapshot`, `switch-off`, `period-over`, `folder`,
+`start-file`, `low-space`, `disk-full`, `disk-hung`, `disk-failed`,
+`not-attached` or `ended`) or one
 of the part's own: `desk-group` (the desk group cannot be looked up) and
 `config` (the recorder refused its configuration), each without a recorder,
 and `no-state` for a recorder that has no state yet. The counts
 are `attaches`, `segments`, `records`, `bytes`, `bytes-per-hour` (the bytes
 written in the last 60 minutes), `early` (frames dropped before a
 connection's first snapshot), `refused`, `failures` and `removed`. No line
-holds a path, a recorded byte or a text of the screen. A session that ends
-before the hub's first snapshot leaves no segment and is no failure: its
-lines are `recording` and `ended`. Nothing the recorder meets refuses or
+holds a path, a recorded byte or a text of the screen. The recorder is
+`snapshot-wait` from its attach until the connection's first snapshot record
+is written, and `recording` from then on. The hub gives a snapshot only at a
+quiet point of the lead's output, so a connection that has written no
+snapshot record 30 seconds after its attach is ended with `no-snapshot`,
+which is no failure, and the recorder tries again a minute later. A session
+that ends before the hub's first snapshot leaves no segment and is no
+failure: its lines are `snapshot-wait` and `ended`. Nothing the recorder meets refuses or
 delays a start or changes the exit status. At the end the part stops the
 recorder within 200 ms, inside the parts' 250 ms, and a hung disk costs the
 segment's tail, never the stop. A recorder that has not stopped in time adds

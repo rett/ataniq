@@ -20,6 +20,14 @@
 // terminal's size from the Size frame that follows the snapshot, or 80x24
 // when another frame comes first.
 //
+// The state is snapshot-wait from the attach until the connection's first
+// snapshot record is written, and recording from then on; the connection
+// after a rotation keeps recording while it waits. The hub gives a snapshot
+// only at a quiet point of the lead's output, so the recorder bounds the
+// wait: a connection that has written no snapshot record 30 seconds after its
+// attach is ended with no-snapshot, nothing of it is written, and the
+// recorder tries again a minute later.
+//
 // # Folders
 //
 // The caller gives the recordings folder, the switch folder, the project key
@@ -109,7 +117,8 @@
 // recorder waits for it at most [Limits].OpTimeout by the injected clock. A
 // failed, full, hung or too full disk ends the segment and the connection and
 // turns the recording off with one state line, and the recorder tries again
-// once a minute. A segment file whose header or snapshot record could not be
+// once a minute. A connection ended for want of a snapshot (no-snapshot) is
+// no disk failure and does not count in Failures. A segment file whose header or snapshot record could not be
 // written is removed, but only as far as the worker gets to it: the removal
 // is tried through the worker after any hung operation, but in a goroutine of
 // its own, at once, when the worker's close queue is full; its error is not
