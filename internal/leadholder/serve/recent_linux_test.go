@@ -472,16 +472,33 @@ func TestRecentHistoryStillPicture(t *testing.T) {
 		r.scrollLines(0, 40)
 		c := r.client()
 		r.point(100)
-		inHistory(t, r.startSender(c))
+		rd := inHistory(t, r.startSender(c))
 		if unsent, _ := r.unsent(c); unsent {
 			t.Fatal("the snapshot is unsent while its history is written")
 		}
 		// So an overflow now is a first one: a resync, not the end.
 		r.overflow(c, 100)
 		if !r.waitsStill(c) {
-			t.Error("the first overflow inside the history removed the client")
+			t.Fatal("the first overflow inside the history removed the client")
 		}
 		r.counts(map[string]uint64{cntResyncs: 1, cntTooSlow: 0})
+		// The new snapshot does not queue behind the rows, and the timekeeper
+		// goes on looking for the point where it can be taken.
+		r.point(110)
+		if unsent, n := r.unsent(c); unsent || n != 1 || !r.waitsStill(c) {
+			t.Fatalf("a quiet point inside the history: unsent %v, %d frames queued, want the notice alone", unsent, n)
+		}
+		if d := r.s.nextWake(); d > snapshotPoll {
+			t.Errorf("the next look at the waiting client is in %v, want %v", d, snapshotPoll)
+		}
+		nextFrame(t, rd, wire.TypeHistory)
+		nextFrame(t, rd, wire.TypeNotice)
+		r.point(110)
+		for _, typ := range append([]byte{wire.TypeSnapshot}, screenRest...) {
+			nextFrame(t, rd, typ)
+		}
+		nextFrame(t, rd, wire.TypeCheck)
+		r.counts(map[string]uint64{cntResyncs: 1, cntTooSlow: 0, cntSnapshotsTaken: 2})
 	})
 
 	t.Run("readers", func(t *testing.T) {

@@ -96,6 +96,7 @@ type client struct {
 	still        stillState // what became of the still picture of this wait
 	streaming    bool       // gets Output from now on
 	snapUnsent   bool       // a snapshot, or a still picture or its History, is queued or being written
+	histOut      bool       // the sender took a History and is not done with it
 	lastOverflow time.Time
 	nextCheck    time.Time
 	viewerLogged bool
@@ -301,10 +302,13 @@ func (s *Server) pointLocked(p *sessionpane.Pane, end uint64, now time.Time) {
 	var ready []*client
 	for c := range s.clients {
 		// A client whose still picture, with its recent rows, is not written
-		// out yet is looked at later, so that no second screen is queued
-		// behind it: that snapshot would be unsent for as long as the rows
+		// out yet is looked at later, and so is one that overflowed while the
+		// rows of its last snapshot are written: no second screen is queued
+		// behind rows. That snapshot would be unsent for as long as the rows
 		// take, and output in that time would end the client as too slow.
-		if !c.wantSnap || c.snapUnsent {
+		// Nothing has to wake the hub when the rows are out: the timekeeper
+		// comes here every snapshotPoll while a viewer waits.
+		if !c.wantSnap || c.snapUnsent || c.histOut {
 			continue
 		}
 		if isQuiescent() {
@@ -425,7 +429,8 @@ func (s *Server) stillLocked(c *client, end uint64, buf []byte, err error) {
 // is a still picture. Then snapUnsent lasts until its rows are out too, so that
 // the next snapshot does not wait behind them. After an ordinary snapshot it
 // ends with the Snapshot frame: the client streams already, and an overflow
-// while the rows are written is an ordinary one.
+// while the rows are written is an ordinary one, whose resync snapshot is not
+// taken before the rows are out (histOut).
 func (s *Server) pushScreenLocked(c *client, end uint64, buf []byte, hist *wire.History, still bool) {
 	c.snapUnsent = true
 	histLast := still && hist != nil

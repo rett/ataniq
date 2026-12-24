@@ -79,8 +79,9 @@
 // has some, a viewer gets them in a History frame directly after every
 // Snapshot, a still picture included, at the Snapshot's position. A writer and
 // the recorder get none. A History that cannot be encoded is counted as a
-// snapshot error and left out, and the view goes on. After a still picture the
-// fresh snapshot waits until its rows are written out too.
+// snapshot error and left out, and the view goes on. The fresh snapshot after a
+// still picture, or after an overflow while the rows are written, waits until
+// the rows are out.
 //
 // # Fan-out
 //

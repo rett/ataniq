@@ -59,6 +59,7 @@ func (c *client) sender() {
 			c.q = c.q[1:]
 			c.qBytes -= it.cost()
 		}
+		c.histOut = have && it.hist != nil // the next turn ends it, written or dropped
 		over, fin := c.dead || c.draining, c.fin
 		s.mu.Unlock()
 		if have {
