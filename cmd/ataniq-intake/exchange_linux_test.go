@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -380,10 +381,16 @@ var documentedTestFields = map[reflect.Type][]string{
 	reflect.TypeFor[exchangeserve.Config]():   {"ViewRoot", "ReadOnly", "Interfaces", "Geteuid", "CheckSocket", "HelloTimeout", "CanExec", "Exec"},
 }
 
-// TestServeAndConnectSetNoTestFields: the command's non-test source builds
-// each Config with the command's fields only and names no test field, and
-// main.go sets no function of deps that reaches a Config.
-func TestServeAndConnectSetNoTestFields(t *testing.T) {
+// configPkgs are the packages whose Config the command builds.
+var configPkgs = map[string]reflect.Type{
+	"ataniq/internal/exchange/exchangeconnect": reflect.TypeFor[exchangeconnect.Config](),
+	"ataniq/internal/exchange/exchangeserve":   reflect.TypeFor[exchangeserve.Config](),
+}
+
+// testFieldNames returns the exported fields of each Config that are not the
+// command's, and checks them against the documentation.
+func testFieldNames(t *testing.T) map[string]bool {
+	t.Helper()
 	testFields := map[string]bool{}
 	for typ, cmdFields := range commandFields {
 		var got []string
@@ -401,9 +408,125 @@ func TestServeAndConnectSetNoTestFields(t *testing.T) {
 			t.Fatalf("%s has the test fields %v, and its documentation names %v: place the new field on one side", typ, got, want)
 		}
 	}
-	configPkgs := map[string]reflect.Type{
-		"ataniq/internal/exchange/exchangeconnect": reflect.TypeFor[exchangeconnect.Config](),
-		"ataniq/internal/exchange/exchangeserve":   reflect.TypeFor[exchangeserve.Config](),
+	return testFields
+}
+
+// scanConfigs reads one file: it counts the Config values the file builds
+// and reports each field of a built Config that is not the command's and
+// each test field named on a variable that holds a Config.
+func scanConfigs(name string, f *ast.File, testFields map[string]bool) (built int, faults []string) {
+	imports := map[string]string{} // the name in the file, the path
+	for _, imp := range f.Imports {
+		p, _ := strconv.Unquote(imp.Path.Value)
+		n := p[strings.LastIndex(p, "/")+1:]
+		if imp.Name != nil {
+			n = imp.Name.Name
+		}
+		imports[n] = p
+	}
+	// configType returns the Config type that e names, through a pointer,
+	// an address or a composite literal.
+	var configType func(e ast.Expr) reflect.Type
+	configType = func(e ast.Expr) reflect.Type {
+		switch e := e.(type) {
+		case *ast.StarExpr:
+			return configType(e.X)
+		case *ast.UnaryExpr:
+			return configType(e.X)
+		case *ast.CompositeLit:
+			return configType(e.Type)
+		case *ast.SelectorExpr:
+			if pkg, ok := e.X.(*ast.Ident); ok && e.Sel.Name == "Config" {
+				return configPkgs[imports[pkg.Name]]
+			}
+		}
+		return nil
+	}
+	// The variables of the file that hold a Config: declared from a
+	// composite literal, with the type, or as a parameter.
+	vars := map[string]bool{}
+	ast.Inspect(f, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.AssignStmt:
+			for i, rhs := range n.Rhs {
+				if i >= len(n.Lhs) || configType(rhs) == nil {
+					continue
+				}
+				if id, ok := n.Lhs[i].(*ast.Ident); ok {
+					vars[id.Name] = true
+				}
+			}
+		case *ast.ValueSpec:
+			for i, id := range n.Names {
+				if configType(n.Type) != nil || i < len(n.Values) && configType(n.Values[i]) != nil {
+					vars[id.Name] = true
+				}
+			}
+		case *ast.Field:
+			if configType(n.Type) != nil {
+				for _, id := range n.Names {
+					vars[id.Name] = true
+				}
+			}
+		}
+		return true
+	})
+	ast.Inspect(f, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.CompositeLit:
+			typ := configType(n.Type)
+			if typ == nil {
+				return true
+			}
+			built++
+			for _, el := range n.Elts {
+				key := ""
+				if kv, ok := el.(*ast.KeyValueExpr); ok {
+					if id, ok := kv.Key.(*ast.Ident); ok {
+						key = id.Name
+					}
+				}
+				if !slices.Contains(commandFields[typ], key) {
+					faults = append(faults, fmt.Sprintf("%s builds a %s with a field that is not the command's (%q)", name, typ, key))
+				}
+			}
+		case *ast.SelectorExpr:
+			if x, ok := n.X.(*ast.Ident); ok && vars[x.Name] && testFields[n.Sel.Name] {
+				faults = append(faults, fmt.Sprintf("%s names the field %s of %s, which only tests set", name, n.Sel.Name, x.Name))
+			}
+		}
+		return true
+	})
+	return built, faults
+}
+
+// TestServeAndConnectSetNoTestFields: the command's non-test source builds
+// each Config with the command's fields only and names no test field, and
+// main.go sets no function of deps that reaches a Config. A planted source
+// shows that the scan finds each form.
+func TestServeAndConnectSetNoTestFields(t *testing.T) {
+	testFields := testFieldNames(t)
+
+	planted := `package main
+
+import xc "ataniq/internal/exchange/exchangeconnect"
+
+func planted(p *xc.Config) {
+	a := xc.Config{Socket: "/s", WantListener: 1}
+	var b xc.Config
+	b.Peer = nil
+	a.Limits = xc.Limits{}
+	p.WantFolderOwner = 1
+	_ = &xc.Config{Measure: true}
+}
+`
+	f, err := parser.ParseFile(token.NewFileSet(), "planted.go", planted, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	built, faults := scanConfigs("planted.go", f, testFields)
+	if built != 2 || len(faults) != 4 {
+		t.Fatalf("the scan of the planted source counted %d Config values and found %d faults, want 2 and 4: %q", built, len(faults), faults)
 	}
 
 	entries, err := os.ReadDir(".")
@@ -411,6 +534,7 @@ func TestServeAndConnectSetNoTestFields(t *testing.T) {
 		t.Fatal(err)
 	}
 	files := map[string]*ast.File{}
+	built = 0
 	for _, e := range entries {
 		name := e.Name()
 		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
@@ -421,55 +545,11 @@ func TestServeAndConnectSetNoTestFields(t *testing.T) {
 			t.Fatal(err)
 		}
 		files[name] = f
-	}
-	built := 0
-	for name, f := range files {
-		imports := map[string]string{} // the name in the file, the path
-		for _, imp := range f.Imports {
-			p, _ := strconv.Unquote(imp.Path.Value)
-			n := p[strings.LastIndex(p, "/")+1:]
-			if imp.Name != nil {
-				n = imp.Name.Name
-			}
-			imports[n] = p
+		n, faults := scanConfigs(name, f, testFields)
+		built += n
+		for _, fault := range faults {
+			t.Error(fault)
 		}
-		ast.Inspect(f, func(n ast.Node) bool {
-			switch n := n.(type) {
-			case *ast.CompositeLit:
-				sel, ok := n.Type.(*ast.SelectorExpr)
-				if !ok {
-					return true
-				}
-				pkg, ok := sel.X.(*ast.Ident)
-				if !ok || sel.Sel.Name != "Config" {
-					return true
-				}
-				typ, ok := configPkgs[imports[pkg.Name]]
-				if !ok {
-					return true
-				}
-				built++
-				for _, el := range n.Elts {
-					key := ""
-					if kv, ok := el.(*ast.KeyValueExpr); ok {
-						if id, ok := kv.Key.(*ast.Ident); ok {
-							key = id.Name
-						}
-					}
-					if !slices.Contains(commandFields[typ], key) {
-						t.Errorf("%s builds a %s with a field that is not the command's (%q)", name, typ, key)
-					}
-				}
-			case *ast.SelectorExpr:
-				if x, ok := n.X.(*ast.Ident); ok && imports[x.Name] != "" {
-					return true // a name of a package, not a field
-				}
-				if testFields[n.Sel.Name] {
-					t.Errorf("%s names the field %s, which only tests set", name, n.Sel.Name)
-				}
-			}
-			return true
-		})
 	}
 	if built != 2 {
 		t.Errorf("the command builds %d Config values, want 2 (connect and serve)", built)

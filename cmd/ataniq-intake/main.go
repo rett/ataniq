@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/signal"
 
@@ -42,6 +43,19 @@ func notIgnored(all []os.Signal, ignored func(os.Signal) bool) []os.Signal {
 		}
 	}
 	return out
+}
+
+// exitWords returns the exit status and the raw standard error of the
+// command whose exit err holds, when err holds the exit error of boundedexec:
+// in a fetch, that is the measure's. The words are untrusted bytes; the
+// caller compares them and never prints them. It stands here because only
+// this file may import boundedexec.
+func exitWords(err error) (exit int, words []byte, ok bool) {
+	var ee *boundedexec.ExitError
+	if !errors.As(err, &ee) {
+		return 0, nil, false
+	}
+	return ee.Exit, ee.Stderr, true
 }
 
 // main wires the real dependencies and exits. The work is in run.

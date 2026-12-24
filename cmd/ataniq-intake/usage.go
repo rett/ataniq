@@ -78,6 +78,7 @@ created. It refuses when the mirror exists.
 `,
 	"fetch": `Usage: ataniq-intake fetch --state DIR --project NAME --role ROLE --sandbox FILE
                            [--timeout D] [--max-source N] [--max-staged N] [--max-mirror N]
+                           [--remote --policy FILE]
 
 Fetch the branches of a lead from its clone, DIR/leads/ROLE/tree, into the
 lead's namespace of the mirror. The serving half of the fetch runs in the
@@ -90,11 +91,22 @@ nothing runs without a usable template.
   --max-source N   most bytes the lead's object store may measure
   --max-staged N   most bytes one fetch may add
   --max-mirror N   most bytes the mirror may hold
+  --remote         the clone is not on this host: the template's launcher
+                   reaches the serving side, and what arrives is screened
+                   before it enters the mirror (needs --policy)
+  --policy FILE    the project's intake policy, owned by root (needs
+                   --remote). The template must be the one it names, its
+                   limits hold and a limit flag may only lower one, and its
+                   numbers, login names and markers make the screen.
 
 Prints the sizes, each ref update, and any ref outside the lead's namespace
-that changed meanwhile. Exit status 1 when a limit is passed, the clone is
-refused, the template's serve.repository path exists on this host or cannot be
-checked here, or another fetch is running.
+that changed meanwhile, and for a remote fetch the policy's digest. Exit
+status 1 when a limit is passed, the clone is refused, the template's
+serve.repository path exists on this host or cannot be checked here, or
+another fetch is running; for a remote fetch also when the policy or the
+template is refused, the template serves a local tree, the screen refuses
+what arrived (it names kinds and counts only), or the serving side refuses
+the measure ("refused by the serving side: CODE").
 `,
 	"connect": `Usage: ataniq-intake connect --socket PATH --project NAME --role NAME [--measure] [REPOSITORY]
 

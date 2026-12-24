@@ -16,6 +16,8 @@ var allowedInternal = map[string]bool{
 	"ataniq/internal/intake":                        true,
 	"ataniq/internal/intake/verify":                 true,
 	"ataniq/internal/intake/execconfig":             true,
+	"ataniq/internal/intake/policy":                 true,  // fetch --remote --policy
+	"ataniq/internal/intake/screen":                 true,  // the screen of a remote fetch
 	"ataniq/internal/exchange/boundedexec":          false, // run through the packages; see allowedIn
 	"ataniq/internal/exchange/gitenv":               true,
 	"ataniq/internal/exchange/leadtext":             true,
@@ -28,10 +30,12 @@ var allowedInternal = map[string]bool{
 }
 
 // allowedIn lets one file import a package that the rest of the command may
-// not: main.go reads boundedexec.StopSignals, the list of signals on which a
-// run is cancelled. It is the one call that the command makes into that
-// package. The command itself starts no process, and the list is the only
-// reason to import it.
+// not: main.go reads two things of boundedexec. One is StopSignals, the list
+// of signals on which a run is cancelled; the other is the exit error that a
+// fetch's error holds when its measure failed, read by exitWords (its status
+// and the raw words, which fetch compares with the launcher's refused line
+// and never prints). The command itself starts no process, and those two are
+// the only reasons to import it.
 var allowedIn = map[string]map[string]bool{
 	"main.go": {"ataniq/internal/exchange/boundedexec": true},
 }

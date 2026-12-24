@@ -12,6 +12,7 @@ import (
 	"ataniq/internal/exchange/gitenv"
 	"ataniq/internal/exchange/sandboxplan"
 	"ataniq/internal/intake"
+	"ataniq/internal/intake/policy"
 	"ataniq/internal/intake/verify"
 )
 
@@ -31,8 +32,14 @@ type deps struct {
 	// Git is the git executable. A zero Git means none was found.
 	Git gitenv.Git
 	// LoadPlanner reads the sandbox template at a path and returns the
-	// planner it describes.
-	LoadPlanner func(path string) (sandboxplan.Planner, error)
+	// planner it describes and the bytes it parsed, whose SHA-256 a policy
+	// names.
+	LoadPlanner func(path string) (sandboxplan.Planner, []byte, error)
+	// LoadPolicy reads the policy file at a path. Nil means policy.Load,
+	// which wants the file and its folder owned by root. Tests only give
+	// one, to read a policy from a folder the test user owns; main leaves
+	// it nil.
+	LoadPolicy func(path string) (*policy.Policy, error)
 	// Runner starts the verification command. Nil means verify.ExecRunner.
 	Runner verify.Runner
 	// Now gives the time of an intake record. Nil means time.Now.
@@ -49,6 +56,14 @@ type deps struct {
 	// so that a test can set the fields of exchangeconnect.Config that only
 	// tests set. main leaves it nil, and nothing else reaches those fields.
 	ConnectTestFields func(*exchangeconnect.Config)
+}
+
+// loadPolicy reads a policy file through the dependencies.
+func (d deps) loadPolicy(path string) (*policy.Policy, error) {
+	if d.LoadPolicy != nil {
+		return d.LoadPolicy(path)
+	}
+	return policy.Load(path)
 }
 
 // integrate calls the integration of the dependencies.

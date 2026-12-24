@@ -8,3 +8,12 @@
   connection on the lead's side; only a unit file starts it, and outside its
   view it refuses. Each flag may be given once. Only these two read standard
   input; the other six subcommands never do.
+- `ataniq-intake fetch --remote --policy FILE` collects a lead's commits
+  through that socket. The policy must be for the project and the role, the
+  template must be the one whose SHA-256 it names, its fetch limits hold (a
+  limit option may only lower one), and what arrives is screened with its
+  numbers, login names and markers before it enters the mirror. A refusal of
+  the screen names kinds and counts only, a measure that the serving side
+  refuses prints `refused by the serving side: CODE`, and a template that
+  serves a local tree is refused. The output ends with the policy's digest.
+  The two options go only together.

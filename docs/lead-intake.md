@@ -381,6 +381,74 @@ only inside the sandbox.
 
 The command accepts this file as a template. That shows only that it parses.
 
+## A remote source
+
+A managed lead's clone belongs to the lead's account, and the account that
+collects its work cannot see it. Its fetch is `fetch --remote --policy FILE`.
+The two flags go only together; either alone is a usage error. The work moves
+through a socket between the two halves of the command, which you do not
+type. On the lead's side a unit listens on the socket and, for each
+connection, starts `ataniq-intake serve` as the lead's account inside a
+bubblewrap view that shows the clone read-only at `/ataniq/clone/PROJECT`. On
+the collecting side the template's `serve` section names `ataniq-intake
+connect` as the launcher in place of `git-upload-pack`, so your git starts it.
+The dev server's template for this is
+`qualification/exchange/exchange-intake.json`; it names no `{tree}`.
+`connect` checks that root owns the socket's folder and that root listens on
+it before it sends the project and the role.
+
+The policy is the project's file of the owner's rules, read only when it and
+its folder are owned by root and not writable by their group or others (its
+format is in the package comment of `internal/intake/policy`). Before anything runs, `fetch`
+refuses ("refused: policy") a policy it cannot read or one for another
+project or role, and ("refused: template") a template whose SHA-256 is not
+the policy's `template_sha256`, computed over the bytes the template was read
+and parsed from. The fetch limits are the policy's; a limit option may lower
+one and never raise it, and a higher value is a usage error. A template whose
+`serve` section names the lead's clone on this host is refused too: it serves
+a local tree, not a remote one. After a fetch the output ends with the
+policy's digest.
+
+What `--remote` changes, against [the fetch](#the-fetch-step-by-step):
+
+- **Step 2 is skipped.** The collecting account cannot open the clone and may
+  not, since it belongs to another account. `serve` makes the same walk of the
+  clone (and refuses a link, a FIFO, a socket or a device below
+  `.git/objects`) before it starts git.
+- **The measure is the pre-flight.** Step 4 runs `connect --measure` through
+  the same socket. The serving side makes every check of its own (its account,
+  the socket, the view, the network, the clone, the size and git) and answers
+  the size or a refusal with a code. A refusal shows as "refused by the
+  serving side: CODE" with exit status 1. Any other failure of the measure
+  stays a failure (exit status 3), with its words escaped.
+- **What arrives is screened** in the staging repository before it enters the
+  mirror (step 7). Every new commit is judged on its own, not only the net
+  change of a branch: a link that one commit adds and the next removes is
+  still refused. The screen refuses a mode other than a file, an executable
+  file, a link or a submodule; a symbolic link; a submodule; an odd path name;
+  a path element that is one of the policy's login names; a file over the
+  policy's limit; a marker of the policy in a commit, a file, a path or a ref
+  name; and more commits or content than its limits. A refusal names kinds
+  and counts only, such as "refused by the screen: link 1", and never a path,
+  a name or a byte of content. The mirror is unchanged.
+
+Two things follow that the command does not tell you, nor the lead:
+
+- A refusal of the serving side after the measure, while git's stream runs,
+  shows only as a failed git fetch, because git's error text is not passed on.
+  To see the code, run the template's launcher by hand with `--measure`, for
+  example `ataniq-intake connect --socket SOCKET --project PROJECT --role ROLE
+  --measure`; it prints the size, or "ataniq-intake connect: refused: CODE".
+- A branch that the screen refuses stays refused, at every fetch, until the
+  lead rewrites it. The command does not tell the lead that it was refused.
+
+Give the mirror the commit the lead's tree was cloned from before the first
+remote fetch, as the plain `git fetch` of your own repository does in
+[the worked example](#a-worked-example). The screen counts every commit that
+the mirror does not hold yet as new. A first fetch into a mirror without the
+project's base therefore judges the whole history of the project as the
+lead's, and ends with the kind limit, with no other word.
+
 ## The intake, step by step
 
 The steps are `review`, `verify` and `integrate`. `ataniq-intake help` and
