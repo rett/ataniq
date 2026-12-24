@@ -9,6 +9,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // seatUnitFile is the seat's unit as the repository ships it, so that the
@@ -1099,6 +1100,88 @@ func TestUnitEnvDropinFolder(t *testing.T) {
 			}
 			if got := e.link("current"); got != "releases/"+rel1 {
 				t.Errorf("current -> %q", got)
+			}
+		})
+	}
+}
+
+// TestUnitEnvSwappedWhileOpened: in a dry run with --from the files of the
+// release are those of the incoming folder, whose owner can swap one between
+// the look at it and its open, while the switch holds its lock. A fifo nobody
+// writes to is never waited on, and nothing that was swapped is read or taken
+// for a drop-in that is not there.
+func TestUnitEnvSwappedWhileOpened(t *testing.T) {
+	const extra = BaseDir + "/releases/" + rel3 + "/etc/extra"
+	fifo := func(p string) error { return syscall.Mkfifo(p, 0o644) }
+	gone := func(string) error { return nil }
+	for _, tc := range []struct {
+		name     string
+		link, to string // the link of the host
+		opened   string // the entry that is swapped as it is opened
+		swap     func(p string) error
+	}{
+		{"a drop-in for a fifo", afterDir + "/z.conf", "/current/" + afterFile, extra + "/a.conf", fifo},
+		{"a drop-in for another file", afterDir + "/z.conf", "/current/" + afterFile, extra + "/a.conf",
+			func(p string) error { return os.WriteFile(p, []byte("[Service]\n"), 0o644) }},
+		{"a drop-in for a link to another file", afterDir + "/z.conf", "/current/" + afterFile, extra + "/a.conf",
+			func(p string) error { return os.Symlink("../systemd/app.service", p) }},
+		{"a drop-in that goes away", afterDir + "/z.conf", "/current/" + afterFile, extra + "/a.conf", gone},
+		{"a drop-in folder for a fifo", afterDir, "/current/etc/extra", extra, fifo},
+		{"a drop-in folder for another folder", afterDir, "/current/etc/extra", extra, func(p string) error { return os.Mkdir(p, 0o755) }},
+		{"a drop-in folder that goes away", afterDir, "/current/etc/extra", extra, gone},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := active(t)
+			in := e.incoming(rel3, "2026-11-01")
+			e.write(filepath.Join(in, afterFile), "[Service]\nEnvironment=\n", 0o644)
+			e.write(filepath.Join(in, "etc/systemd/system/app.service"), "[Service]\nEnvironment=A=1\n"+needsA, 0o644)
+			e.sums(in)
+			e.symlink("/"+BaseDir+tc.to, tc.link)
+			before := e.outside()
+			swapped := false
+			hostOpenHook = func(p string) {
+				if p != tc.opened || swapped {
+					return
+				}
+				swapped = true
+				real := filepath.Join(in, strings.TrimPrefix(p, BaseDir+"/releases/"+rel3))
+				if err := os.Rename(real, real+".gone"); err != nil {
+					t.Error(err)
+				}
+				if err := tc.swap(real); err != nil {
+					t.Error(err)
+				}
+				t.Cleanup(func() {
+					// Wakes an open that waits for a writer.
+					if f, err := os.OpenFile(real, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+						f.Close()
+					}
+				})
+			}
+			t.Cleanup(func() { hostOpenHook = nil })
+			done := make(chan int, 1)
+			go func() {
+				done <- e.switcher(from(in), func(c *Config) { c.Dry = true }).Switch(context.Background(), rel3)
+			}()
+			select {
+			case code := <-done:
+				if code != ExitFailed {
+					t.Errorf("exit %d, want %d", code, ExitFailed)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("the switch waits on a fifo with the lock held")
+			}
+			out := e.out.String()
+			if !swapped {
+				t.Fatalf("%s was never opened:\n%s", tc.opened, out)
+			}
+			for _, w := range []string{"FAILED: " + CodeUnitEnv, "/" + tc.link, "/" + tc.opened, "changed while it was opened"} {
+				if !strings.Contains(out, w) {
+					t.Errorf("the refusal lacks %q:\n%s", w, out)
+				}
+			}
+			if e.outside() != before {
+				t.Errorf("the dry run changed the host")
 			}
 		})
 	}

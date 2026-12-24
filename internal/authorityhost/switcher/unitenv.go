@@ -561,23 +561,11 @@ func hostFile(v *hostView, abs string) ([]byte, error) {
 	if rel == devNull {
 		return nil, nil
 	}
-	if fi, err := v.lstat(rel); err != nil {
-		return nil, err
-	} else if !fi.Mode().IsRegular() {
-		return nil, errors.New("not a regular file")
-	}
-	f, err := v.open(rel)
+	f, err := v.open(rel, false)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return nil, hostErr(rel, err)
-	}
-	if !info.Mode().IsRegular() {
-		return nil, errors.New("not a regular file")
-	}
 	data, err := io.ReadAll(io.LimitReader(f, maxEnvSource+1))
 	if err != nil {
 		return nil, hostErr(rel, err)
@@ -922,8 +910,7 @@ func quoteAll(ss []string) string {
 
 // openHostDir opens the folder abs of the host (a path with or without its
 // leading slash), following the links on the way as resolveHost does, and
-// returns the path that gave too. What is no folder is ENOTDIR and is not
-// opened: a fifo would wait for a writer.
+// returns the path that gave too. What is no folder is ENOTDIR.
 func openHostDir(v *hostView, abs string) (*os.File, string, error) {
 	rel, err := resolveHost(v, abs)
 	if err != nil {
@@ -932,14 +919,7 @@ func openHostDir(v *hostView, abs string) (*os.File, string, error) {
 	if rel == devNull {
 		return nil, "", hostErr(rel, syscall.ENOTDIR)
 	}
-	info, err := v.lstat(rel)
-	if err == nil && !info.IsDir() {
-		err = hostErr(rel, syscall.ENOTDIR)
-	}
-	if err != nil {
-		return nil, "", err
-	}
-	f, err := v.open(rel)
+	f, err := v.open(rel, true)
 	return f, rel, err
 }
 

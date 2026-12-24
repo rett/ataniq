@@ -6,6 +6,7 @@ import (
 	"os"
 	"path"
 	"strings"
+	"syscall"
 )
 
 // Host paths of the unit environment check.
@@ -36,8 +37,10 @@ const maxHostLinks = 40
 const devNull = "dev/null"
 
 var (
-	errHostLoop   = errors.New("too many levels of symbolic links")
-	errHostEscape = errors.New("a link leads out of the root")
+	errHostLoop    = errors.New("too many levels of symbolic links")
+	errHostEscape  = errors.New("a link leads out of the root")
+	errHostChanged = errors.New("changed while it was opened")
+	errNotRegular  = errors.New("not a regular file")
 )
 
 // inBase reports whether p, a clean path relative to the root, is BaseDir or
@@ -137,15 +140,50 @@ func (v *hostView) lstat(p string) (fs.FileInfo, error) {
 	return info, nil
 }
 
-// open opens the entry p, which holds no link.
-func (v *hostView) open(p string) (*os.File, error) {
+// open opens the entry p, which holds no link, for reading: a folder, or
+// else a regular file. Another entry is refused unopened, a path that is no
+// folder with ENOTDIR. In a dry run with --from the release is the incoming
+// folder, whose owner can swap an entry between the look and the open while the
+// switch holds its lock: as in openFileIn, the open never waits for the writer
+// of a fifo, and what was opened must be the very file or folder that was looked
+// at. One that went away meanwhile is refused too, and never taken for one that
+// was not there.
+func (v *hostView) open(p string, folder bool) (*os.File, error) {
+	before, err := v.lstat(p)
+	if err != nil {
+		return nil, err
+	}
+	flags := os.O_RDONLY | syscall.O_NOFOLLOW | syscall.O_NONBLOCK
+	switch {
+	case !folder && !before.Mode().IsRegular():
+		return nil, errNotRegular
+	case folder && !before.IsDir():
+		return nil, hostErr(p, syscall.ENOTDIR)
+	case folder:
+		flags |= syscall.O_DIRECTORY
+	}
+	if hostOpenHook != nil {
+		hostOpenHook(p)
+	}
 	r, sub := v.at(p)
-	f, err := r.Open(sub)
+	f, err := r.OpenFile(sub, flags, 0)
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ELOOP) {
+		err = errHostChanged
+	}
 	if err != nil {
 		return nil, hostErr(p, err)
 	}
+	after, err := f.Stat()
+	if err != nil || after.Mode().Type() != before.Mode().Type() || !os.SameFile(before, after) {
+		f.Close()
+		return nil, hostErr(p, errHostChanged)
+	}
 	return f, nil
 }
+
+// hostOpenHook, when a test sets it, is called with the path below the host's
+// root of each entry between the look at it and its open.
+var hostOpenHook func(p string)
 
 // readLink returns the target of p when it is a symbolic link; the entry must
 // exist.
