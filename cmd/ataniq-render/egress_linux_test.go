@@ -35,10 +35,11 @@ import (
 const egressListed = "api.example.test"
 
 // egressHost is a fake host whose image passes the activation check and
-// whose render accounts are 101, 102 and 103; the egress proxy runs as euid.
+// whose render accounts are 101, 102 and 103 and whose egress account, the
+// only one the proxy runs as, is 200; the egress proxy runs as euid.
 func egressHost(l hostlayout.Layout, euid int) *fakeHost {
 	return &fakeHost{selfImage: "broker", euid: euid, users: map[string]uint32{
-		l.RenderUser: 101, l.RenderWitnessUser: 102, l.RenderAnchorRelayUser: 103}}
+		l.RenderUser: 101, l.RenderWitnessUser: 102, l.RenderAnchorRelayUser: 103, l.RenderEgressUser: 200}}
 }
 
 // fakeEgressEnv is an egress environment with set variables and one
@@ -127,6 +128,28 @@ func TestEgressRefusesRenderAccounts(t *testing.T) {
 		if code != 1 || !strings.HasPrefix(diag, "ataniq-render: refused: the account \""+missing+"\"") {
 			t.Fatalf("without %s: exit %d: %q", missing, code, diag)
 		}
+	}
+}
+
+func TestEgressRefusesOtherAccounts(t *testing.T) {
+	l := hostlayout.Current()
+	env := &fakeEgressEnv{t: t, untouchable: true}
+	code, diag := runEgress(t, t.Context(), egressHost(l, 300), l, egressOptions{config: unusedConfig(t), env: env})
+	if code != 1 || diag != "ataniq-render: refused: the egress proxy runs only as "+l.RenderEgressUser+"\n" {
+		t.Fatalf("uid 300: exit %d: %q", code, diag)
+	}
+	h := egressHost(l, 200)
+	delete(h.users, l.RenderEgressUser)
+	code, diag = runEgress(t, t.Context(), h, l, egressOptions{config: unusedConfig(t), env: env})
+	if code != 1 || !strings.HasPrefix(diag, "ataniq-render: refused: the account \""+l.RenderEgressUser+"\"") {
+		t.Fatalf("without %s: exit %d: %q", l.RenderEgressUser, code, diag)
+	}
+	// The proxy's own account passes the check: its configuration is read.
+	reads := 0
+	config := func() (egressSetup, error) { reads++; return egressSetup{}, errors.New("read") }
+	code, diag = runEgress(t, t.Context(), egressHost(l, 200), l, egressOptions{config: config, env: env})
+	if code != 1 || reads != 1 || diag != "ataniq-render: refused: the egress configuration: read\n" {
+		t.Fatalf("uid 200: exit %d, %d reads: %q", code, reads, diag)
 	}
 }
 

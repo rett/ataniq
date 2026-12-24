@@ -98,13 +98,14 @@ missing successor returns `SUCCESSOR_CONFLICT`.
 
 All names come from `internal/hostlayout`. The release names are shown; the dev
 launch layout adds `-dev` to the accounts and the group (`ataniq-render-dev`,
-`ataniq-render-witness-dev` and `ataniq-render-gate-dev`) and names its
-folders `ataniq-devlaunch-render...`.
+`ataniq-render-witness-dev`, `ataniq-render-egress-dev` and
+`ataniq-render-gate-dev`) and names its folders `ataniq-devlaunch-render...`.
 
 | Account or group | Is | Rules |
 | --- | --- | --- |
 | `ataniq-render` | The broker's system account, with its own group | No login shell, no home folder (its passwd home is `/`), no supplementary group. The broker refuses to run as root or as any other account. |
 | `ataniq-render-witness` | The witness's system account, with its own group | The same rules. The broker refuses to start when the witness's account is root or its own. |
+| `ataniq-render-egress` | The egress proxy's system account, with its own group | The same rules. The proxy refuses to run as root or as any other account. |
 | `ataniq-render-gate` | The gate group | It has no member, ever. The group that owns the broker's run folder is what lets a process reach the gate socket. |
 
 **The per-start supplementary group.** A managed workload gets the gate group
@@ -575,7 +576,7 @@ the TLS bytes.
   `ataniq-render-egress` in `LISTEN_FDNAMES`, on the configured address and
   port, and refuses any other. Once it holds that socket it unsets
   `LISTEN_PID`, `LISTEN_FDS` and `LISTEN_FDNAMES`. It refuses to run as root
-  or as the broker's, the witness's or the anchor relay's account.
+  or as any account but its own, `ataniq-render-egress`.
 - One proxy serves every managed lead with one connection limit, so one lead
   can hold the connections the others need. A listener per lead is the later
   fix.
