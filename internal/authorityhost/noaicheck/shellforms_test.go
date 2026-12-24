@@ -16,7 +16,7 @@ const (
 
 // shellForm is a shell file and every hit the check must have for it, in
 // their order: "bad" is "incomplete env-syntax" and "source" is "incomplete
-// env-source" for the file, "d/k.sh" is the name set in the file of that name
+// env-source" for the file, "xdg" is "incomplete env-xdg" for it, "d/k.sh" is the name set in the file of that name
 // that every fixture has in the home, and any other word is a name the file
 // sets. An empty want is a file with no hit of any kind.
 type shellForm struct {
@@ -40,6 +40,8 @@ func checkShellForms(t *testing.T, file string, forms []shellForm) {
 				switch w {
 				case "bad":
 					h = Hit{Kind: KindIncomplete, Path: PathEnvSyntax, Detail: "/" + file}
+				case "xdg":
+					h = Hit{Kind: KindIncomplete, Path: PathEnvXDG, Detail: "/" + file}
 				case "source":
 					h = Hit{Kind: KindIncomplete, Path: PathEnvSource, Detail: "/" + file}
 				case "d/k.sh":
@@ -320,10 +322,31 @@ func TestShellFishCommandSubstitution(t *testing.T) {
 		{"an argument after one", "cmd (cmd) SEAT_API_KEY=v\n", "SEAT_API_KEY"},
 		{"export after a value of one", "export A=x(cmd) SEAT_API_KEY=v\n", "SEAT_API_KEY"},
 		{"a command after one", "echo (cmd); set -gx SEAT_API_KEY v\n", "SEAT_API_KEY"},
+		{"a setting in the target of a redirection", "echo x >(true; set -gx SEAT_API_KEY v; echo /tmp/f)\n", "SEAT_API_KEY"},
+		{"a setting as the target of a redirection", "cmd <(set -gx SEAT_API_KEY v)\n", "SEAT_API_KEY"},
+		{"a command after the target of a redirection", "echo x 2>(cmd); set -gx SEAT_API_KEY v\n", "SEAT_API_KEY"},
+		{"a setting in the value of an export", "export A=(set -gx SEAT_API_KEY v)\n", "SEAT_API_KEY"},
+		{"a setting in an assignment", "A=(set -gx SEAT_API_KEY v) cmd\n", "SEAT_API_KEY"},
+		{"a value of XDG_CONFIG_HOME", "export XDG_CONFIG_HOME=(cmd)\n", "xdg"},
 		{"a loop over one", "for f in /etc/x (cmd)\nsource $f\nend\n", "source"},
 
 		{"words that are commands after one", "echo (cmd) eval x\necho (cmd) set $n\necho a (cmd (cmd)) eval x\n", ""},
 	})
+}
+
+// A folder that a command prints cannot be looked into, in fish's PATH too.
+func TestFishPathOfACommand(t *testing.T) {
+	inc := []Hit{{Kind: KindIncomplete, Path: PathPATH, Detail: "/" + fishFile}}
+	runCases(t, []checkCase{
+		{"the whole value", func(f *fixture) { f.file(fishFile, "export PATH=(cmd)\n") }, inc},
+		{"the end of the value", func(f *fixture) { f.file(fishFile, "export PATH=/usr/bin:(cmd)\n") }, inc},
+		{"before a command", func(f *fixture) { f.file(fishFile, "PATH=(cmd) ls\n") }, inc},
+		{"a folder before it", func(f *fixture) {
+			f.file(fishFile, "export PATH=/srv/x:(cmd)\n")
+			f.file("srv/x/claude", "x")
+		}, append(slices.Clone(inc), Hit{Kind: KindBinary, Path: "/srv/x/claude"})},
+		{"another variable", func(f *fixture) { f.file(fishFile, "export A=(cmd)\n") }, nil},
+	}, (*Checker).CheckBinaries)
 }
 
 // What a command prints or a descriptor holds is no file of the host: a

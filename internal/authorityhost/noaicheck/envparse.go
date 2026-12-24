@@ -770,9 +770,10 @@ func descriptor(raw string) bool {
 }
 
 // procSubst reports whether a process substitution, "<(" or ">(", starts at
-// the lexer's position.
+// the lexer's position. fish has none: there the target of the redirection is
+// what a command prints.
 func (l *shLexer) procSubst() bool {
-	return strings.HasPrefix(l.s[l.i:], "<(") || strings.HasPrefix(l.s[l.i:], ">(")
+	return !l.fish && (strings.HasPrefix(l.s[l.i:], "<(") || strings.HasPrefix(l.s[l.i:], ">("))
 }
 
 // bodies skips the here-documents whose operator was on the line just
@@ -865,8 +866,9 @@ func (l *shLexer) word() shWord {
 	for l.i < len(l.s) {
 		c := l.s[l.i]
 		if c == ' ' || c == '\t' || c == '\r' || c == '\n' || strings.IndexByte(shOpChars, c) >= 0 {
-			// NAME=(...) is an array assignment, one word.
-			if c == '(' && w.assign != "" && strings.HasSuffix(lit.String(), "=") {
+			// NAME=(...) is an array assignment, one word (but not in fish,
+			// where it is a command substitution: see parseShell).
+			if c == '(' && !l.fish && w.assign != "" && strings.HasSuffix(lit.String(), "=") {
 				start := l.i
 				l.i = l.group(l.i, '(', ')')
 				lit.WriteString(l.s[start:l.i])
@@ -1355,11 +1357,21 @@ func parseShell(r *envParse, data string, fish bool, funcs map[string]bool, m *p
 	cond := false      // in a [[ ... ]] conditional
 	prefix := ""       // the word of shPrefixes read before the command word
 	// set records the name n a word assigns or exports, and the value it
-	// gives PATH or XDG_CONFIG_HOME.
+	// gives PATH or XDG_CONFIG_HOME. In a fish file a "(" right after the word
+	// goes on with what a command prints, which cannot be resolved.
 	set := func(n string, w shWord, fn string) {
 		r.add(n)
 		if w.eq < 0 {
 			return
+		}
+		if fish && l.i < len(l.s) && l.s[l.i] == '(' {
+			switch n {
+			case "PATH":
+				r.paths = append(r.paths, srcWord{exp: true})
+			case xdgName:
+				r.xdg = append(r.xdg, unknownXDG)
+				return
+			}
 		}
 		v := w.lit[w.eq+1:]
 		switch {
@@ -1455,6 +1467,7 @@ loop:
 						break loop
 					}
 					parens = append(parens, outer{cmdPos, after})
+					redirect = false // it is the target of the one before it
 				}
 				cmdPos, args = true, argNone
 			case ")":
