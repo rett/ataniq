@@ -133,10 +133,13 @@ Its format is package `internal/intake/policy`'s. This folder holds two.
   commands the coordinating lead runs. So these guides are the owner's, each
   named in `owner_first` by its whole path, and so is every guide that names a
   root command (`sudo`, `systemctl`, `runuser`, `systemd-run`, `pkexec`,
-  `doas`, `run0` or `su -c`). A new link in `AGENTS.md` to a guide of `docs/`
-  needs the guide on that list, and a new guide with a root command too: the
-  tests fail until it is there. `docs/design/` and `changelog.d/README.md`
-  are owner-first as well.
+  `doas`, `run0` or `su -c`), and so is a guide that tells an agent which
+  commands to run (`docs/qualification-codex.md`,
+  `docs/qualification-lead-mirror.md` and `docs/terminal-qualification.md`),
+  which is named by hand: no test finds a new one. A new link in `AGENTS.md`
+  to a guide of `docs/` needs the guide on that list, and a new guide with a
+  root command too: the tests fail until it is there. `docs/design/` and
+  `changelog.d/README.md` are owner-first as well.
 - **What no widening may reach:** four kinds change what a test or a build
   runs: the files below a `testdata` folder, goldens, `*_test.go` files and the
   inputs of `go:embed`. The first three are owner-first patterns. The inputs

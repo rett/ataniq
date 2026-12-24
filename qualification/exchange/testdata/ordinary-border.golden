@@ -15,7 +15,9 @@ docs/lead-daemon.md
 docs/lead-holder.md
 docs/lead-intake.md
 docs/lead-sandbox.md
+docs/qualification-codex.md
 docs/qualification-host.md
+docs/qualification-lead-mirror.md
 docs/qualification-lead-sandbox.md
 docs/render-broker.md
 docs/runbooks.md
@@ -23,3 +25,4 @@ docs/scratch-leads.md
 docs/scratch-seat-proof.md
 docs/seat-gate.md
 docs/terminal-console.md
+docs/terminal-qualification.md
