@@ -600,7 +600,8 @@ its reason:
 (the recorder stopped early), `capture-screens-full` (the recorder wrote the
 most screens a recording keeps, and the titles and payloads go on) or
 `capture-late` (it had not finished at the end's deadline). The capture holds
-everything the lead's screen showed, so it is
+everything the lead's screen showed, the text of every desk message the lead
+was sent while it ran included, so it is
 meant only for making test fixtures from a disposable project. No captured byte
 and no path below the recordings folder goes into a log line.
 
@@ -610,7 +611,9 @@ the project's folder of the recordings folder, `<recordings folder>/<project
 key>/`. It records only while root's switch for the project, the file named
 by the project key in the layout's recording switch folder, grants a length,
 counted from the first segment of the project's recording period. So
-recording is off unless root switches it on. The recorder's rules for the
+recording is off unless root switches it on. The raw recording holds the text
+of every desk message the lead was sent while it recorded, until its files are
+deleted. The recorder's rules for the
 switch, the folders, the size and space limits and the period are in that
 package's documentation. The part starts the recorder once the start is
 released, as one more client of the holder's own hub (`serve.Server.Record`):
