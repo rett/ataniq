@@ -466,8 +466,13 @@ func (r *playerRig) display() playDisplay { return r.p.display(r.clock.now()) }
 // see waits for a display that ok takes.
 func (r *playerRig) see(what string, ok func(d playDisplay) bool) playDisplay {
 	r.t.Helper()
+	return r.seeWithin(5*time.Second, what, ok)
+}
+
+func (r *playerRig) seeWithin(patience time.Duration, what string, ok func(d playDisplay) bool) playDisplay {
+	r.t.Helper()
 	var d playDisplay
-	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
+	for end := time.Now().Add(patience); time.Now().Before(end); time.Sleep(time.Millisecond) {
 		if d = r.display(); ok(d) {
 			playerTextsKnown(r.t, d)
 			return d

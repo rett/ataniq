@@ -426,7 +426,7 @@ func TestPlaybackRendererDescriptors(t *testing.T) {
 	r.seeEntry(1)
 	opened := r.done(playFileOpen)
 	p.key(' ')
-	r.see("the last screen", func(d playDisplay) bool {
+	r.seeWithin(holderPatience, "the last screen", func(d playDisplay) bool {
 		return strings.HasPrefix(d.line, playLineEnd) && strings.HasPrefix(d.text(), "s100.x")
 	})
 	if n := r.done(playFileOpen) - opened; n != segments-1 {
