@@ -65,20 +65,17 @@ func interfaceAddrs(list []net.Addr) ([]netip.Addr, error) {
 	return out, nil
 }
 
-// workloadNetwork is the network limit of a workload that starts on a host with
-// these addresses, and how many of them it adds: the policy's deny lists as they
-// are, then each IPv4 address of the host as one /32, sorted and without
-// repeats, and the policy's allow list. An address of the loopback network and
-// one the policy denies already are not added. An IPv6 address is not either:
-// the policy denies all of IPv6. An error says which rule failed.
+// workloadNetwork is the network limit under policy of a workload that starts
+// on a host with these addresses, and how many of them it adds: the policy's
+// deny lists as they are, then each IPv4 address of the host as one /32, sorted
+// and without repeats, and the policy's allow list. An address of the loopback
+// network and one the policy denies already are not added. An IPv6 address is
+// not either: a policy of managed starts denies all of IPv6. An error says
+// which rule failed.
 //
 // The addresses are those of the moment. One the host gets after the start is
 // not denied to a workload that already runs.
-func workloadNetwork(host []netip.Addr) (*leadunit.Network, int, error) {
-	policy, err := sandboxnet.LookupPolicy(networkPolicy)
-	if err != nil {
-		return nil, 0, errors.New("the network policy is not known")
-	}
+func workloadNetwork(policy sandboxnet.Policy, host []netip.Addr) (*leadunit.Network, int, error) {
 	if len(host) == 0 {
 		return nil, 0, errors.New("the host names no address")
 	}
@@ -115,7 +112,11 @@ func (rc *reqCtx) hostNetwork() (*leadunit.Network, int, *Refusal) {
 	if err != nil {
 		return nil, 0, unread
 	}
-	n, added, err := workloadNetwork(host)
+	policy, err := sandboxnet.LookupPolicy(networkPolicy)
+	if err != nil {
+		return nil, 0, refuse(brokerwire.CodeUnavailable, "the network policy is not known")
+	}
+	n, added, err := workloadNetwork(policy, host)
 	if err != nil {
 		return nil, 0, refuse(brokerwire.CodeUnavailable, "%s", err)
 	}

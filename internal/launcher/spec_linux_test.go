@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 
@@ -140,21 +139,23 @@ func TestBuildSpec(t *testing.T) {
 	}
 }
 
-// launcherPolicy is the network policy of the launcher, whatever it names. The
-// tests take every prefix from it: sandboxnet holds the values of each policy.
-func launcherPolicy() sandboxnet.Policy {
-	p, err := sandboxnet.LookupPolicy(networkPolicy)
+// lookupPolicy is the network policy of that name.
+func lookupPolicy(name sandboxnet.PolicyName) sandboxnet.Policy {
+	p, err := sandboxnet.LookupPolicy(name)
 	if err != nil {
 		panic(err)
 	}
 	return p
 }
 
-// networkGolden is the network limit of a started workload: the denied IPv4 and
-// then IPv6 prefixes of the launcher's policy, then the given prefixes of the
-// host's own addresses, and the policy's allowed prefixes.
-func networkGolden(host ...string) *leadunit.Network {
-	p := launcherPolicy()
+// launcherPolicy is the network policy of the launcher, whatever it names. The
+// tests take every prefix from it: sandboxnet holds the values of each policy.
+func launcherPolicy() sandboxnet.Policy { return lookupPolicy(networkPolicy) }
+
+// networkOf is a workload's network limit under p, written out: the policy's
+// denied IPv4 and then IPv6 prefixes, then the given prefixes of the host's own
+// addresses, and the policy's allowed prefixes.
+func networkOf(p sandboxnet.Policy, host ...string) *leadunit.Network {
 	n := &leadunit.Network{Deny: append(p.DenyIPv4(), p.DenyIPv6()...), Allow: p.Allow()}
 	for _, h := range host {
 		n.Deny = append(n.Deny, netip.MustParsePrefix(h))
@@ -162,20 +163,8 @@ func networkGolden(host ...string) *leadunit.Network {
 	return n
 }
 
-// addedPrefixes are the prefixes of the list, each a host's own address, that
-// the launcher adds to the policy's: those that no denied prefix holds already.
-// Under a policy that denies all of IPv4 there is none.
-func addedPrefixes(list ...string) []string {
-	p := launcherPolicy()
-	var out []string
-	for _, h := range list {
-		a := netip.MustParsePrefix(h).Addr()
-		if !slices.ContainsFunc(append(p.DenyIPv4(), p.DenyIPv6()...), func(d netip.Prefix) bool { return d.Contains(a) }) {
-			out = append(out, h)
-		}
-	}
-	return out
-}
+// networkGolden is networkOf the launcher's policy.
+func networkGolden(host ...string) *leadunit.Network { return networkOf(launcherPolicy(), host...) }
 
 // testBuildSpecInputs checks the workload's last two arguments: the flag, and
 // the path of root's inputs file, which only the layout and the verified role

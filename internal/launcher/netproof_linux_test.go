@@ -165,8 +165,8 @@ func TestNetworkProofFollowsTheRecords(t *testing.T) {
 		t.Errorf("answer %+v", ok.State)
 	}
 	rg.mustBeSent(l.workload)
-	added := addedPrefixes("198.51.100.4/32", "203.0.113.7/32")
-	want := []proofCall{{l.workload, *networkGolden(added...)}}
+	limit, added := managedNetwork(t, "203.0.113.7", "198.51.100.4", "10.0.0.9")
+	want := []proofCall{{l.workload, *limit}}
 	if got := rg.proofCalls(); !reflect.DeepEqual(got, want) {
 		t.Errorf("proofs\n got  %+v\n want %+v", got, want)
 	}
@@ -176,7 +176,7 @@ func TestNetworkProofFollowsTheRecords(t *testing.T) {
 	if len(kinds) == 0 || kinds[len(kinds)-1] != "observed "+l.workload || len(files) != 0 {
 		t.Errorf("at the proof: records %q, go-files %v", kinds, files)
 	}
-	if got := rg.journal.String(); got != provenLine(l.workload, len(added)) {
+	if got := rg.journal.String(); got != provenLine(l.workload, added) {
 		t.Errorf("journal %q", got)
 	}
 }
@@ -559,8 +559,7 @@ func (rg *rig) realProof(shown *leadunit.Network, change func(*hostSource)) {
 func TestNetworkProofForReal(t *testing.T) {
 	slice := profileNames().slicePrefix + tInst16 + ".slice"
 	long := strings.Repeat("x", 2*maxNetworkReason)
-	added := addedPrefixes("203.0.113.7/32")
-	golden := networkGolden(added...)
+	golden, added := managedNetwork(t, "203.0.113.7")
 	last := golden.Deny[len(golden.Deny)-1].String()
 	for _, c := range []struct {
 		name   string
@@ -596,7 +595,7 @@ func TestNetworkProofForReal(t *testing.T) {
 			if got := rg.lastSpec().Slice; got != slice {
 				t.Fatalf("the workload's slice is %s, the test's %s", got, slice)
 			}
-			line := provenLine(l.workload, len(added))
+			line := provenLine(l.workload, added)
 			if c.reason == "" {
 				if got := rg.mustOK(ok, ref).State.ControlGroup; !strings.HasPrefix(got, "/ataniq.slice/") || !strings.HasSuffix(got, "/"+slice+"/"+l.workload) {
 					t.Errorf("the control group %s is not one of a managed unit", got)
@@ -606,7 +605,7 @@ func TestNetworkProofForReal(t *testing.T) {
 				if want := brokerwire.Detail("the network limit is not proven: " + c.reason); ref.Detail != want {
 					t.Errorf("detail %q, want %q", ref.Detail, want)
 				}
-				line = notProvenLine(l.workload, len(added), c.reason)
+				line = notProvenLine(l.workload, added, c.reason)
 			}
 			if got := rg.journal.String(); got != line {
 				t.Errorf("journal\n got  %q\n want %q", got, line)
