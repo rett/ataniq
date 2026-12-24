@@ -699,12 +699,27 @@ type unlinkedDropin struct {
 	unitText
 	why  string // why systemd does not read it, for a message
 	link string // what to do so that it does; "" when no link would do
+	// What read finds: the variables it sets, whether it names environment
+	// files, and the variables that have a value once it is linked.
+	sets       map[string]envSource
+	namesFiles bool
+	gives      map[string]bool
 }
 
-// gives reports whether the variable n is set to a value once the drop-in d is
-// linked under its own name beside texts, the texts of the unit in systemd's
-// order: a later drop-in may drop it again.
-func (d unlinkedDropin) gives(n string, texts []unitText) bool {
+// read parses the drop-in d, once by itself and, when it gives a variable a
+// value, once more as linked under its own name beside texts, the texts of the
+// unit in systemd's order: a later drop-in may drop the variable again.
+func (d *unlinkedDropin) read(texts []unitText) {
+	own := newUnitModel("")
+	own.apply(d.origin, d.text)
+	d.sets, d.namesFiles, d.gives = own.environment(), len(own.files) > 0, map[string]bool{}
+	valued := false
+	for _, src := range d.sets {
+		valued = valued || !src.empty
+	}
+	if !valued {
+		return
+	}
 	name := path.Base(d.origin.path)
 	at := slices.IndexFunc(texts, func(t unitText) bool { return t.origin.host && path.Base(t.origin.path) > name })
 	if at < 0 {
@@ -714,8 +729,12 @@ func (d unlinkedDropin) gives(n string, texts []unitText) bool {
 	for _, t := range slices.Insert(slices.Clone(texts), at, d.unitText) {
 		m.apply(t.origin, t.text)
 	}
-	src, set := m.environment()[n]
-	return set && !src.empty
+	linked := m.environment()
+	for n := range d.sets {
+		if src, set := linked[n]; set && !src.empty {
+			d.gives[n] = true
+		}
+	}
 }
 
 // unitTexts returns the texts systemd reads for the unit name, in its order:
@@ -843,20 +862,39 @@ func checkDangling(unit string, links map[string]envOrigin, host map[string]unit
 	return nil
 }
 
+// envProblems is what the check refuses, a line each. It holds the first max
+// lines, all of them when max is 0, and counts the others in more: their text
+// is never made.
+type envProblems struct {
+	max   int
+	lines []string
+	more  int
+}
+
+func (p *envProblems) add(line func() string) {
+	if p.max > 0 && len(p.lines) >= p.max {
+		p.more++
+		return
+	}
+	p.lines = append(p.lines, line())
+}
+
 // unitEnvProblems reads every unit of rel and returns, per problem, a line
 // naming the unit, the variable or the required file that does not exist or
 // cannot be read, and what to correct; and the number of variables that were checked. notes are
-// what could not be checked.
-func (s *Switcher) unitEnvProblems(rel *release) (problems, notes []string, checked int, err error) {
+// what could not be checked. No more than max problems get their line, and with
+// 0 all do.
+func (s *Switcher) unitEnvProblems(rel *release, max int) (problems envProblems, notes []string, checked int, err error) {
+	problems.max = max
 	v, err := newHostView(s.cfg.Root, rel)
 	if err != nil {
-		return nil, nil, 0, err
+		return envProblems{}, nil, 0, err
 	}
 	defer v.Close()
 	for _, name := range rel.units {
 		texts, unlinked, err := s.unitTexts(rel, v, name)
 		if err != nil {
-			return nil, nil, 0, err
+			return envProblems{}, nil, 0, err
 		}
 		u := newUnitModel(name)
 		for _, t := range texts {
@@ -872,10 +910,10 @@ func (s *Switcher) unitEnvProblems(rel *release) (problems, notes []string, chec
 		unresolved := false
 		unread := false            // what a required file sets is not known
 		named := map[string]bool{} // the required paths a problem names
-		refuse := func(p, line string) {
+		refuse := func(p string, line func() string) {
 			if c := path.Clean(p); !named[c] {
 				named[c] = true
-				problems = append(problems, fmt.Sprintf("unit %s: %s", q(name), line))
+				problems.add(func() string { return fmt.Sprintf("unit %s: %s", q(name), line()) })
 			}
 		}
 		for _, ref := range u.files {
@@ -898,11 +936,13 @@ func (s *Switcher) unitEnvProblems(rel *release) (problems, notes []string, chec
 			}
 			if !ref.optional && !path.IsAbs(p) {
 				unread = true
-				remedy := "take a release that names an absolute path"
-				if v.owned(ref.origin) {
-					remedy = "correct the line"
-				}
-				refuse(p, fmt.Sprintf("%s, which EnvironmentFile= of %s names, is not absolute, and the path must be absolute: %s", q(p), ref.origin, remedy))
+				refuse(p, func() string {
+					remedy := "take a release that names an absolute path"
+					if v.owned(ref.origin) {
+						remedy = "correct the line"
+					}
+					return fmt.Sprintf("%s, which EnvironmentFile= of %s names, is not absolute, and the path must be absolute: %s", q(p), ref.origin, remedy)
+				})
 				continue
 			}
 			files, err := globHost(v, p)
@@ -913,7 +953,7 @@ func (s *Switcher) unitEnvProblems(rel *release) (problems, notes []string, chec
 					continue
 				}
 				unread = true
-				refuse(p, fmt.Sprintf("%s cannot be read: %s", v.hostOrigin(p), readError(err)))
+				refuse(p, func() string { return fmt.Sprintf("%s cannot be read: %s", v.hostOrigin(p), readError(err)) })
 				continue
 			}
 			if len(files) == 0 {
@@ -922,7 +962,7 @@ func (s *Switcher) unitEnvProblems(rel *release) (problems, notes []string, chec
 					continue
 				}
 				look.missing = append(look.missing, v.hostOrigin(p))
-				refuse(p, missingFile(v, p, ref.origin))
+				refuse(p, func() string { return missingFile(v, p, ref.origin) })
 				continue
 			}
 			for _, f := range files {
@@ -934,7 +974,7 @@ func (s *Switcher) unitEnvProblems(rel *release) (problems, notes []string, chec
 						continue
 					}
 					unread = true
-					refuse(f, fmt.Sprintf("%s cannot be read: %s", origin, readError(err)))
+					refuse(f, func() string { return fmt.Sprintf("%s cannot be read: %s", origin, readError(err)) })
 					continue
 				}
 				look.read = append(look.read, origin)
@@ -946,24 +986,34 @@ func (s *Switcher) unitEnvProblems(rel *release) (problems, notes []string, chec
 		if unread {
 			continue // it may set or empty any of them
 		}
+		var lacking []string // the variables without a value
 		for _, n := range refs {
 			if systemdVariable(n) || u.optional[n] {
 				continue
 			}
 			checked++
-			src, set := vars[n]
-			switch {
-			case set && !src.empty:
-			case set:
+			if src, set := vars[n]; set && src.empty || !set && !unresolved {
+				lacking = append(lacking, n)
+			}
+		}
+		if len(lacking) > 0 {
+			for i := range unlinked {
+				unlinked[i].read(texts)
+			}
+		}
+		for _, n := range lacking {
+			problems.add(func() string {
+				refers := fmt.Sprintf("unit %s: %s refers to $%s, which ", q(name), key[n], n)
+				src, set := vars[n]
+				if !set {
+					return refers + "nothing sets: " + whereLooked(n, u, texts, unlinked, look, dropinHint)
+				}
 				remedy := "give it a value"
 				if src.origin.inRelease() {
 					remedy = "take a release that gives it a value"
 				}
-				problems = append(problems, fmt.Sprintf("unit %s: %s refers to $%s, which %s sets empty; %s", q(name), key[n], n, src.origin, remedy))
-			case unresolved:
-			default:
-				problems = append(problems, fmt.Sprintf("unit %s: %s refers to $%s, which nothing sets: %s", q(name), key[n], n, whereLooked(n, u, texts, unlinked, look, dropinHint)))
-			}
+				return fmt.Sprintf("%s%s sets empty; %s", refers, src.origin, remedy)
+			})
 		}
 	}
 	return problems, notes, checked, nil
@@ -1034,8 +1084,8 @@ type envLook struct {
 // leads into BaseDir is named too, since the live release may hold one there
 // that sets the variable, and so is a drop-in of the release that systemd does
 // not read, when it sets the variable or names environment files. texts is what
-// u was read from, unlinked those drop-ins, and otherwise what to do when no
-// file of the host is at fault.
+// u was read from, unlinked those drop-ins (each after its read), and otherwise
+// what to do when no file of the host is at fault.
 func whereLooked(n string, u *unitModel, texts []unitText, unlinked []unlinkedDropin, look envLook, otherwise string) string {
 	parts := []string{"no Environment= line of the unit gives it"}
 	named := slices.Clone(u.namedBy[n])
@@ -1055,18 +1105,16 @@ func whereLooked(n string, u *unitModel, texts []unitText, unlinked []unlinkedDr
 	}
 	link := "" // the link that makes systemd read a drop-in that sets n
 	for _, d := range unlinked {
-		m := newUnitModel(u.name)
-		m.apply(d.origin, d.text)
 		does := ""
-		if _, sets := m.environment()[n]; sets {
+		if _, sets := d.sets[n]; sets {
 			does = "sets it"
-		} else if len(m.files) > 0 {
+		} else if d.namesFiles {
 			does = "names environment files"
 		} else {
 			continue
 		}
 		parts = append(parts, fmt.Sprintf("%s %s, but %s", d.origin, does, d.why))
-		if link == "" && d.gives(n, texts) {
+		if link == "" && d.gives[n] {
 			link = d.link
 		}
 	}
@@ -1244,7 +1292,11 @@ func (s *Switcher) checkUnitEnv(a *attempt, rel *release) error {
 	if a.t != nil {
 		n, end = 3, "current was not moved, but the packages were changed: correct what is named here, acknowledge the outcome owed and switch again without --from"
 	}
-	problems, notes, checked, err := s.unitEnvProblems(rel)
+	shown := maxEnvProblems
+	if a.rec.Rollback {
+		shown = 0 // a warning for each
+	}
+	problems, notes, checked, err := s.unitEnvProblems(rel, shown)
 	if err != nil {
 		if a.rec.Rollback {
 			s.step(n, "unit environment: not checked: %s", describe(err))
@@ -1259,12 +1311,12 @@ func (s *Switcher) checkUnitEnv(a *attempt, rel *release) error {
 	for _, note := range notes {
 		s.step(n, "unit environment: %s", note)
 	}
-	if len(problems) == 0 {
+	if len(problems.lines) == 0 {
 		if s.staging && len(notes) > 0 {
 			// A stage comes before the owner's signature, and a step that
 			// is incomplete stops before it: a check the stage could not
 			// finish fails it. A switch prints the note and goes on.
-			return failf(CodeUnitEnv, "the unit environment could not be checked whole: %s; nothing is kept or signed: give every EnvironmentFile= of the units a path the switch resolves, and stage again", boundedList(notes))
+			return failf(CodeUnitEnv, "the unit environment could not be checked whole: %s; nothing is kept or signed: give every EnvironmentFile= of the units a path the switch resolves, and stage again", boundedList(notes, 0))
 		}
 		if checked > 0 {
 			s.step(n, "unit environment: %d variable(s) of the units' command lines are set", checked)
@@ -1272,22 +1324,25 @@ func (s *Switcher) checkUnitEnv(a *attempt, rel *release) error {
 		return nil
 	}
 	if a.rec.Rollback {
-		for _, p := range problems {
+		for _, p := range problems.lines {
 			s.step(n, "unit environment: WARNING: %s", p)
 		}
 		return nil
 	}
-	return failf(CodeUnitEnv, "%s; %s", boundedList(problems), end)
+	return failf(CodeUnitEnv, "%s; %s", boundedList(problems.lines, problems.more), end)
 }
 
 // boundedList joins the lines of a refusal with "; ", at most maxEnvProblems
-// of them, and says how many more there are.
-func boundedList(lines []string) string {
-	shown := lines
-	more := ""
-	if len(shown) > maxEnvProblems {
-		more = fmt.Sprintf("; and %d more", len(shown)-maxEnvProblems)
-		shown = shown[:maxEnvProblems]
+// of them, and says how many more there are: those left out and the more that
+// have no line.
+func boundedList(lines []string, more int) string {
+	if len(lines) > maxEnvProblems {
+		more += len(lines) - maxEnvProblems
+		lines = lines[:maxEnvProblems]
 	}
-	return strings.Join(shown, "; ") + more
+	list := strings.Join(lines, "; ")
+	if more > 0 {
+		list += fmt.Sprintf("; and %d more", more)
+	}
+	return list
 }

@@ -226,7 +226,11 @@ func problemsWith(t *testing.T, name, unit string, host, links, release map[stri
 	if err != nil {
 		t.Fatal(err)
 	}
-	return e.switcher().unitEnvProblems(rel)
+	all, notes, checked, err := e.switcher().unitEnvProblems(rel, 0)
+	if all.more != 0 {
+		t.Errorf("%d problems left out", all.more)
+	}
+	return all.lines, notes, checked, err
 }
 
 func TestUnitEnvSources(t *testing.T) {
@@ -1177,11 +1181,11 @@ func (e *env) unitProblems(id string) []string {
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	problems, _, _, err := e.switcher().unitEnvProblems(rel)
+	problems, _, _, err := e.switcher().unitEnvProblems(rel, 0)
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	return problems
+	return problems.lines
 }
 
 // symlink makes the link p of the host, a path below the root, to target.
@@ -2238,6 +2242,35 @@ func TestUnitEnvManyProblemsAreBounded(t *testing.T) {
 	}
 	if !strings.Contains(e.last, "and 4 more") || strings.Contains(e.last, "$V_J") {
 		t.Errorf("the refusal is not bounded:\n%s", e.last)
+	}
+}
+
+// TestUnitEnvProblemsPastTheBound: the problems a refusal does not show are
+// counted and get no line, and those it shows are the first of all.
+func TestUnitEnvProblemsPastTheBound(t *testing.T) {
+	made := 0
+	p := envProblems{max: 2}
+	for _, s := range []string{"a", "b", "c", "d"} {
+		p.add(func() string { made++; return s })
+	}
+	if made != 2 || !slices.Equal(p.lines, []string{"a", "b"}) || p.more != 2 {
+		t.Errorf("%d lines made, %+v", made, p)
+	}
+
+	e := newEnv(t)
+	dir := e.release(rel1, "s")
+	e.write(filepath.Join(dir, "etc/systemd/system/app.service"), "[Service]\nEnvironmentFile=/etc/gone.env\nEnvironment=B=\nExecStart=/bin/app $A $B $C $D $E $F $G\n", 0o644)
+	e.write(filepath.Join(dir, afterDir+"/a.conf"), "[Service]\nEnvironment=A=1 C=1\n", 0o644)
+	e.sums(dir)
+	all := e.unitProblems(rel1)
+	if len(all) != 8 {
+		t.Fatalf("%d problems, want 8: %q", len(all), all)
+	}
+	if code := e.switchTo(rel1); code != ExitFailed {
+		t.Fatalf("exit %d", code)
+	}
+	if want := strings.Join(all[:maxEnvProblems], "; ") + "; and 2 more; nothing was stopped"; !strings.Contains(e.last, want) {
+		t.Errorf("the refusal lacks %q:\n%s", want, e.last)
 	}
 }
 
