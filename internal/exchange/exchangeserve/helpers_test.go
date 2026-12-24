@@ -31,12 +31,22 @@ func TestMain(m *testing.M) {
 
 // blockingHelper runs Run on descriptors 0 and 1 with the view, network and
 // mount facts replaced and every other fact real, the final step included.
-// Its arguments are the view's root folder, the project and the role.
+// Its arguments are the view's root folder, the project and the role, and
+// optionally a file that the real final step starts in place of
+// git-upload-pack.
 func blockingHelper(args []string) int {
-	if len(args) != 3 {
+	if len(args) != 3 && len(args) != 4 {
 		return 3
 	}
+	var final func(argv, env []string, socket *os.File) error
+	if len(args) == 4 {
+		final = func(argv, env []string, socket *os.File) error {
+			argv = append([]string{args[3]}, argv[1:]...)
+			return execFinal(argv, env, socket)
+		}
+	}
 	return Run(Config{
+		Exec:    final,
 		Project: args[1], Role: args[2], Clone: filepath.Join(args[0], "ataniq", "clone", args[1]), MaxSource: 1 << 30,
 		ViewRoot:   args[0],
 		ReadOnly:   func(string) (bool, error) { return true, nil },

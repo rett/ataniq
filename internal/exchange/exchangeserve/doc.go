@@ -21,6 +21,13 @@
 // blocking mode (it may arrive non-blocking in a test), so git always takes
 // it over blocking.
 //
+// The unit passes the connection on descriptors 0 and 1 and the journal on
+// 2. Git gets the connection on 0 and 1, /dev/null on 2 and nothing else:
+// the final step marks every descriptor from 3 up close-on-exec
+// (close_range with CLOSE_RANGE_CLOEXEC, Linux 5.11; on an older kernel
+// every open one below the limit of open files, at most 65536). When the
+// start fails, the journal is put back on 2 before Run writes the refusal.
+//
 // # The checks, in order
 //
 // Each failure writes the refused answer of exchangewire to the connection,

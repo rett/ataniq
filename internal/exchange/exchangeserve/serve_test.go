@@ -673,14 +673,15 @@ func TestServeOnABlockingSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	root, _ := makeView(t, "p")
-	start := func(t *testing.T) (*exec.Cmd, net.Conn, *strings.Builder) {
+	start := func(t *testing.T, extra []*os.File, args ...string) (*exec.Cmd, net.Conn, *strings.Builder) {
 		srv, cli := socketpair(t)
 		if fl, err := unix.FcntlInt(srv.Fd(), unix.F_GETFL, 0); err != nil || fl&unix.O_NONBLOCK != 0 {
 			t.Fatalf("the serving end is not blocking: %#x, %v", fl, err)
 		}
 		var errw strings.Builder
-		cmd := exec.Command(self, helperWord, root, "p", "r")
+		cmd := exec.Command(self, append([]string{helperWord, root, "p", "r"}, args...)...)
 		cmd.Env = []string{}
+		cmd.ExtraFiles = extra
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = srv, srv, &errw
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
@@ -713,7 +714,7 @@ func TestServeOnABlockingSocket(t *testing.T) {
 	}
 
 	t.Run("a silent caller", func(t *testing.T) {
-		cmd, conn, errw := start(t)
+		cmd, conn, errw := start(t, nil)
 		began := time.Now()
 		line := readLine(t, conn)
 		took := time.Since(began)
@@ -731,7 +732,14 @@ func TestServeOnABlockingSocket(t *testing.T) {
 	})
 
 	t.Run("a pack hello", func(t *testing.T) {
-		cmd, conn, errw := start(t)
+		// One more descriptor that the helper inherits, not close-on-exec:
+		// git must not hold it.
+		inherited, err := os.Create(filepath.Join(t.TempDir(), "inherited-descriptor"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer inherited.Close()
+		cmd, conn, errw := start(t, []*os.File{inherited})
 		conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 		if _, err := conn.Write([]byte("ataniq-exchange 1 pack p r\n")); err != nil {
 			t.Fatal(err)
@@ -782,6 +790,20 @@ func TestServeOnABlockingSocket(t *testing.T) {
 				t.Logf("git took descriptor 0 over blocking (flags %o)", fl)
 			}
 		}
+		// git's error stream is /dev/null, and git holds no descriptor
+		// of the helper but the three.
+		if target, err := os.Readlink(fmt.Sprintf("/proc/%d/fd/2", pid)); err != nil || target != "/dev/null" {
+			t.Errorf("git's descriptor 2 is %q, %v; want /dev/null", target, err)
+		}
+		fds, err := os.ReadDir(fmt.Sprintf("/proc/%d/fd", pid))
+		if err != nil {
+			t.Errorf("cannot list git's descriptors: %v", err)
+		}
+		for _, e := range fds {
+			if target, _ := os.Readlink(fmt.Sprintf("/proc/%d/fd/%s", pid, e.Name())); target == inherited.Name() {
+				t.Errorf("git holds the inherited descriptor as %s", e.Name())
+			}
+		}
 		// The end of the caller's stream ends git.
 		conn.(*net.UnixConn).CloseWrite()
 		done := make(chan error, 1)
@@ -796,6 +818,36 @@ func TestServeOnABlockingSocket(t *testing.T) {
 		}
 		if !strings.HasPrefix(errw.String(), "served pack project=p role=r source=") || strings.Count(errw.String(), "\n") != 1 {
 			t.Errorf("the error stream got %q", errw.String())
+		}
+	})
+
+	t.Run("a program that cannot be started", func(t *testing.T) {
+		// access(X_OK) passes, execve refuses: no program format.
+		bad := filepath.Join(t.TempDir(), "no-program")
+		if err := os.WriteFile(bad, []byte("not a program\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cmd, conn, errw := start(t, nil, bad)
+		conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+		if _, err := conn.Write([]byte("ataniq-exchange 1 pack p r\n")); err != nil {
+			t.Fatal(err)
+		}
+		if line := readLine(t, conn); line != "ataniq-exchange 1 ok\n" {
+			t.Fatalf("the caller got %q", line)
+		}
+		err := cmd.Wait()
+		var ee *exec.ExitError
+		if !errors.As(err, &ee) || ee.ExitCode() != 1 {
+			t.Errorf("the serving side ended %v", err)
+		}
+		// The refusal reached the error stream, not /dev/null.
+		if got := errw.String(); !strings.HasPrefix(got, "served pack project=p role=r source=") || !strings.HasSuffix(got, "\nrefused git\n") {
+			t.Errorf("the error stream got %q", got)
+		}
+		// Nothing but the ok line went to the socket.
+		conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		if rest, _ := io.ReadAll(conn); len(rest) != 0 {
+			t.Errorf("after the ok line the socket got %q", rest)
 		}
 	})
 }
