@@ -130,8 +130,18 @@ func (v *hostView) at(p string) (*os.Root, string) {
 	return v.root, p
 }
 
+// removes reports whether the switch removes the entry p: the name beside a
+// link it moves under which an earlier switch left a new one (see replaceLink).
+func (v *hostView) removes(p string) bool {
+	link, ok := strings.CutSuffix(p, ".new")
+	return ok && v.links[link] != ""
+}
+
 // lstat looks at the entry p, which holds no link but perhaps its last name.
 func (v *hostView) lstat(p string) (fs.FileInfo, error) {
+	if v.removes(p) {
+		return nil, hostErr(p, fs.ErrNotExist)
+	}
 	r, sub := v.at(p)
 	info, err := r.Lstat(sub)
 	if err != nil {

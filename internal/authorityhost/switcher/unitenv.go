@@ -1012,7 +1012,7 @@ func globHost(v *hostView, p string) ([]string, error) {
 }
 
 // listHostDir returns the entries of the folder abs of the host, with those
-// the switch makes there. A folder that does not exist, or is none, has no
+// the switch makes there and without those it removes. A folder that does not exist, or is none, has no
 // entries.
 func listHostDir(v *hostView, abs string) ([]hostEntry, error) {
 	f, rel, err := openHostDir(v, abs)
@@ -1029,7 +1029,9 @@ func listHostDir(v *hostView, abs string) ([]hostEntry, error) {
 	}
 	var ents []hostEntry
 	for _, e := range dir {
-		ents = append(ents, hostEntry{name: e.Name(), typ: e.Type()})
+		if !v.removes(path.Join(rel, e.Name())) {
+			ents = append(ents, hostEntry{name: e.Name(), typ: e.Type()})
+		}
 	}
 	for _, m := range v.madeIn(rel) {
 		if !slices.ContainsFunc(ents, func(e hostEntry) bool { return e.name == m.name }) {

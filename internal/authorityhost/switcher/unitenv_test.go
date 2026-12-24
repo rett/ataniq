@@ -675,6 +675,11 @@ func TestUnitEnvAfterTheSwitch(t *testing.T) {
 			{"environment file", "EnvironmentFile=/etc/app.env\n", "etc/app.env", base + "current/" + afterFile, "/etc/app.env", rel2, rel3, "A=1\n", "B=1\n"},
 			{"environment file set empty", "EnvironmentFile=/etc/app.env\n", "etc/app.env", base + "current/" + afterFile, "/etc/app.env", rel2, rel3, "A=1\n", "A=\n"},
 			{"glob", "EnvironmentFile=" + base + "cur*/etc/extra/*.conf\n", "", "", base + "current/" + afterFile, rel2, rel3, "A=1\n", "B=1\n"},
+			// What an interrupted switch left beside a link goes when that
+			// link moves. The glob would read it last.
+			{"glob, with a left-over current.new", "EnvironmentFile=" + base + "cur*/etc/extra/*.conf\n", BaseDir + "/current.new", "releases/" + rel2, base + "current/" + afterFile, rel2, rel3, "A=1\n", "B=1\n"},
+			{"glob, with a left-over previous.new", "EnvironmentFile=" + base + "prev*/etc/extra/*.conf\n", BaseDir + "/previous.new", "releases/" + rel1, base + "previous/" + afterFile, rel1, rel2, "A=1\n", "B=1\n"},
+			{"a left-over current.new by its name", "EnvironmentFile=-" + base + "current.new/" + afterFile + "\nEnvironmentFile=" + base + "current/" + afterFile + "\n", BaseDir + "/current.new", "releases/" + rel2, base + "current/" + afterFile, rel2, rel3, "A=1\n", "B=1\n"},
 			{"drop-in link through previous", "", afterDir + "/z.conf", base + "previous/" + afterFile, dropin, rel1, rel2, sets, lacks},
 			{"drop-in link through the release", "", afterDir + "/z.conf", base + "releases/" + rel3 + "/" + afterFile, dropin, "", rel3, sets, lacks},
 			{"drop-in link through the release, dropping", "Environment=A=1\n", afterDir + "/z.conf", base + "releases/" + rel3 + "/" + afterFile, dropin, "", rel3, sets, drops},
