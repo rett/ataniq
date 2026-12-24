@@ -602,9 +602,9 @@ ah-switch [--root DIR] [--dry] ack --txn ID[,ID...] --asked WORDS
   with a kept one, ah-fetch --drop ID removes it`. A name there that is not of
   the form `<id>.<16 hex digits>` is no stage and is not shown. The line says
   that a stage is there, not that it passed: a stage takes the lock shared
-  too, so one that is still being made is listed, and so is the one just
-  switched to in the status that `ah-fetch` prints after its switch, before
-  it removes that stage as it ends.
+  too, so one that is still being made is listed. The status that `ah-fetch`
+  prints after its switch comes when it has removed the stage it switched to,
+  and lists that stage only when the removal failed.
 - `boot` qualifies `current` again after a reboot, with decisions
   inhibited meanwhile, and lifts only the inhibit it wrote itself; it takes
   only `--root` and `--allow-exec`. See "Boot requalification" under "The
