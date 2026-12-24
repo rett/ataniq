@@ -36,9 +36,10 @@ import (
 // with dlakUpdateLive's arguments), where the kit refuses it at its first
 // step: never a real git, runuser, install or sudo, and never a managed
 // executable. Some tests run the inner sh words of a printed command, of
-// off-check, trust, sign-in-check, remove-login, renew-swap and renew-call-off,
-// on files in temporary folders, with nothing on their PATH but sh and the tools
-// that command names (grep, rm, ls, rmdir, stat and mv, or a stub of mv).
+// off-check, trust, sign-in-check, remove-login, renew-swap, renew-call-off,
+// capture-export and capture-hand-over, on files in temporary folders, with
+// nothing on their PATH but sh and the tools that command names (grep, rm, ls,
+// rmdir, stat, mkdir, cp, chown, chmod and mv, or a stub of mv).
 
 const (
 	dlakScript  = "qualification/devlaunch/agent-kit.sh"
@@ -76,7 +77,7 @@ const dlakClaudeSHA256 = "cfd667c3c11e5d8678bc2230a69553bd3941332fb163b201dca718
 
 // dlakForbidden are the programs the kit never runs, in any mode, and the two
 // names of the managed path's executables a stub guards.
-var dlakForbidden = strings.Fields("git runuser install chown chgrp flock systemctl systemd-run busctl loginctl sudo su setpriv ssh scp getent useradd groupadd usermod kill curl wget pasta passt bwrap ataniq-probe ataniq-canary-standin claude ataniqd-devlaunch ataniq-holder-devlaunch ataniq-launcher-devlaunch")
+var dlakForbidden = strings.Fields("git runuser install chown chgrp flock systemctl systemd-run busctl loginctl sudo su setpriv ssh scp getent useradd groupadd usermod kill pgrep curl wget pasta passt bwrap ataniq-probe ataniq-canary-standin claude ataniqd-devlaunch ataniq-holder-devlaunch ataniq-launcher-devlaunch")
 
 // dlakExtras are plain tools the kit does not use: a wrapper records a call of
 // each, so that a call outside TOOLS shows.
@@ -112,19 +113,62 @@ func (a dlakAgent) golden(t *testing.T, name string) string {
 var dlakWho = [][2]string{
 	{"after", "rule"}, {"workspace", "root, lead"}, {"mirror", "root, lead"}, {"clone", "root, lead"},
 	{"agent", "root, lead"}, {"inputs", "root, lead"}, {"check", "lead"}, {"prepare", "root, lead"},
+	{"recordings", "root, lead"}, {"recordings-age", "root, lead"}, {"recordings-on", "root, lead"},
 	{"stamp", "root, lead"}, {"start", "rule"},
+	{"recordings-off", "root, lead"}, {"recordings-remove", "root, lead"}, {"recordings-age-off", "root, lead"},
 }
 
-// dlakClaudeWho is the same table for the Claude lead: the ten steps, the
+// dlakClaudeWho is the same table for the Claude lead: the sixteen steps, the
 // seven of the owner's sign-in and the four of its renewal.
 var dlakClaudeWho = [][2]string{
 	{"after", "rule"}, {"workspace", "root, lead"}, {"mirror", "root, lead"}, {"clone", "root, lead"},
 	{"agent", "root, lead"}, {"inputs", "root, lead"}, {"check", "lead"}, {"prepare", "root, lead"},
 	{"off-check", "root, lead"}, {"trust", "root, lead"}, {"account", "owner"},
 	{"sign-in", "root, owner"}, {"sign-in-check", "root, owner"},
+	{"recordings", "root, lead"}, {"recordings-age", "root, lead"}, {"recordings-on", "root, lead"},
 	{"stamp", "root, lead"}, {"start", "rule"},
 	{"renew-sign-in", "root, owner"}, {"renew-swap", "root, owner"}, {"renew-end-old", "owner"}, {"renew-call-off", "root, owner"},
 	{"end-login", "owner"}, {"remove-login", "root, owner"},
+	{"recordings-off", "root, lead"}, {"recordings-remove", "root, lead"}, {"recordings-age-off", "root, lead"},
+}
+
+// dlakRecordingIDs are the recording steps both agents print: three right
+// before the stamp, three at the end.
+var dlakRecordingIDs = []string{"recordings", "recordings-age", "recordings-on", "recordings-off", "recordings-remove", "recordings-age-off"}
+
+// dlakCaptureWho are the four steps that only --capture-disposable prints, for
+// the Claude lead, each with who types it and the step it comes right after.
+var dlakCaptureWho = [][3]string{
+	{"capture-on", "root, lead", "recordings-on"},
+	{"capture-export", "root, owner", "remove-login"},
+	{"capture-hand-over", "root, owner", "capture-export"},
+	{"capture-off", "root, lead", "capture-hand-over"},
+}
+
+// dlakCaptureIDs are the ids of dlakCaptureWho.
+func dlakCaptureIDs() (ids []string) {
+	for _, c := range dlakCaptureWho {
+		ids = append(ids, c[0])
+	}
+	return ids
+}
+
+// dlakWithCapture is dlakClaudeWho with the capture steps in their places, the
+// table of K_CLAUDE_WHO and of a --capture-disposable output.
+func dlakWithCapture() [][2]string {
+	who := slices.Clone(dlakClaudeWho)
+	for _, c := range dlakCaptureWho {
+		i := slices.IndexFunc(who, func(w [2]string) bool { return w[0] == c[2] })
+		who = slices.Insert(who, i+1, [2]string{c[0], c[1]})
+	}
+	return who
+}
+
+// dlakCaptureSteps are the steps of golden-claude-capture/STEPS, the Claude
+// sample with --capture-disposable sample.
+func dlakCaptureSteps(t *testing.T) []dlakStep {
+	t.Helper()
+	return dlakSteps(string(dlakRead(t, dlakSamples+"/golden-claude-capture/STEPS")))
 }
 
 // who is the table of the agent's steps.
@@ -136,7 +180,7 @@ func (a dlakAgent) who() [][2]string {
 }
 
 // dlakCodes are the refusal codes the README lists.
-var dlakCodes = strings.Fields("root names usage projects project workspace upstream branch provider-host revision tool standin out production-host no-dev-config no-dev-libdir no-probe provisioned sample agent agent-file model task budget pack start not-provisioned stamp installed")
+var dlakCodes = strings.Fields("root names usage projects project capture workspace upstream branch provider-host revision tool standin out production-host no-dev-config no-dev-libdir no-probe provisioned sample agent agent-file model task budget pack start not-provisioned stamp installed")
 
 func dlakRead(t *testing.T, rel string) []byte {
 	t.Helper()
@@ -339,22 +383,63 @@ func dlakSteps(out string) []dlakStep {
 	return steps
 }
 
-// dlakVals are the values the printed commands hold.
-type dlakVals struct{ project, ws, wu, uid, gid, upstream, branch, pasta, out string }
+// dlakVals are the values the printed commands hold, the holder's uid last.
+type dlakVals struct{ project, ws, wu, uid, gid, upstream, branch, pasta, out, huid string }
 
-var dlakDryVals = dlakVals{"PROJECT", "WORKSPACE", "WORKLOAD", "WORKLOAD_UID", "WORKLOAD_GID", "UPSTREAM", "BRANCH", "PASTA", "OUT"}
+var dlakDryVals = dlakVals{"PROJECT", "WORKSPACE", "WORKLOAD", "WORKLOAD_UID", "WORKLOAD_GID", "UPSTREAM", "BRANCH", "PASTA", "OUT", "HOLDER_UID"}
 
-var dlakSampleVals = dlakVals{dlakSample, "/srv/ataniq-dev/sample", "ataniq-dev-w01", "1201", "1201", "/srv/ataniq-dev/upstream/sample.git", "develop", "/usr/bin/pasta", "OUT"}
+var dlakSampleVals = dlakVals{dlakSample, "/srv/ataniq-dev/sample", "ataniq-dev-w01", "1201", "1201", "/srv/ataniq-dev/upstream/sample.git", "develop", "/usr/bin/pasta", "OUT", "1101"}
 
-// dlakConsts are the kit's fixed host paths and the profile's inside paths.
-type dlakConsts struct{ inputs, agents, lib, probe, mirrorInside string }
+// dlakConsts are the kit's fixed host paths and the profile's inside paths,
+// and the recordings folder and the switch folder of the layout.
+type dlakConsts struct{ inputs, agents, lib, probe, mirrorInside, recordings, switches string }
 
 func dlakConstsOf(t *testing.T) dlakConsts {
 	t.Helper()
 	l := dlakLLines(t, string(dlakRead(t, dlakScript)))
 	n := dlakNameMap(t)
 	return dlakConsts{l["L_SANDBOX_INPUTS"][0], l["L_AGENTS"][0], n["LIB_DIR"], n["LIB_DIR"] + "/" + n["PROBE_EXE"],
-		dlakGoConst(t, "internal/leadsandbox/profile/inside.go", "MirrorRootInside")}
+		dlakGoConst(t, "internal/leadsandbox/profile/inside.go", "MirrorRootInside"), l["L_RECORDINGS"][0], l["L_RECORDING_SWITCH"][0]}
+}
+
+// dlakTmpfiles is the age rule's file, the kit's own name in the tmpfiles
+// folder.
+const dlakTmpfiles = "/etc/tmpfiles.d/ataniq-devlaunch-recordings.conf"
+
+// dlakRecordingWant is the commands of the six recording steps, as the brief
+// gives them, for the values of v. TestDevLaunchAgentKitRecording holds their
+// numbers to the recorder and the holder.
+func dlakRecordingWant(t *testing.T, v dlakVals) map[string][]string {
+	t.Helper()
+	c := dlakConstsOf(t)
+	rec, sw := c.recordings, c.switches
+	rd, swf := rec+"/"+v.project, sw+"/"+v.project
+	group := dlakNameMap(t)["DESK_GROUP"]
+	return map[string][]string{
+		"recordings": {
+			"test ! -L " + rec + " && test ! -L " + sw + " && install -d -o root -g root -m 0755 -- " + rec + " " + sw,
+			"stat -c '%u:%g %a %F' -- " + rec + " " + sw,
+			"df -B1 --output=avail,size -- " + rec + ` | awk 'NR == 2 { f = int($2 / 100) * 10; if (f < 5368709120) f = 5368709120; print ($1 >= f ? "space: enough" : "space: too little") }'`,
+			"mkdir -m 0700 -- " + rd,
+			"chown -- " + v.huid + ":" + group + " " + rd,
+			"chmod 2750 -- " + rd,
+			"stat -c '%u:%G %a %F' -- " + rd,
+		},
+		"recordings-age": {
+			"test ! -e " + dlakTmpfiles + " && test ! -L " + dlakTmpfiles + " && printf '%s\\n' 'e " + rec + "/* - - - m:30d' 'x " + rec + "/*/period-start' 'x " + rec + "/*/period-start.tmp' > " + dlakTmpfiles + " && chmod 0644 -- " + dlakTmpfiles,
+			"stat -c '%u:%g %a %F' -- " + dlakTmpfiles,
+			"systemd-tmpfiles --clean --dry-run --prefix=" + rec + " " + dlakTmpfiles,
+			"systemctl is-enabled systemd-tmpfiles-clean.timer",
+			"systemctl is-active systemd-tmpfiles-clean.timer",
+		},
+		"recordings-on": {
+			"test ! -L " + swf + " && printf '%s\\n' 7d > " + swf + " && chmod 0644 -- " + swf,
+			"stat -c '%u:%g %a %F' -- " + swf,
+		},
+		"recordings-off":     {"rm -- " + swf},
+		"recordings-remove":  {"rm -r -- " + rd},
+		"recordings-age-off": {"rmdir -- " + rec + " && install -d -o root -g root -m 0755 -- " + rec + " && rm -- " + dlakTmpfiles, "rmdir -- " + rec + "-exports"},
+	}
 }
 
 // dlakW is the prefix that runs a command as the workload user.
@@ -435,6 +520,7 @@ func dlakWant(t *testing.T, a dlakAgent, v dlakVals) map[string][]string {
 		"stamp":   {"install -o root -g root -m 0644 /dev/null " + d + "/lead.provisioned"},
 		"start":   nil,
 	}
+	maps.Copy(want, dlakRecordingWant(t, v))
 	if a == dlakClaude {
 		const cfg = "state/leads/lead/config/claude"
 		const names = " DISABLE_UPDATES=1 DISABLE_INSTALLATION_CHECKS=1 DISABLE_TELEMETRY=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 TERM=xterm-256color "
@@ -1551,11 +1637,16 @@ func dlakClaudeWhoTable(t *testing.T) {
 		return p
 	}
 	dry, _ := dlakRun(t, dlakRunOpts{plain: dlakQuiet(t)}, "--dry", "--agent", "claude")
-	for what, got := range map[string][][2]string{
-		"K_CLAUDE_WHO": kit, "--dry --agent claude": pairs(dlakSteps(dry)), "the golden STEPS": pairs(dlakClaudeSteps(t)),
+	// The kit's table and a --capture-disposable output hold the capture steps;
+	// the default outputs are judged without them.
+	for what, c := range map[string]struct{ got, want [][2]string }{
+		"K_CLAUDE_WHO":                    {kit, dlakWithCapture()},
+		"--dry --agent claude":            {pairs(dlakSteps(dry)), dlakClaudeWho},
+		"the golden STEPS":                {pairs(dlakClaudeSteps(t)), dlakClaudeWho},
+		"the golden-claude-capture/STEPS": {pairs(dlakCaptureSteps(t)), dlakWithCapture()},
 	} {
-		if !slices.Equal(got, dlakClaudeWho) {
-			t.Errorf("%s: the steps are %v, want %v", what, got, dlakClaudeWho)
+		if !slices.Equal(c.got, c.want) {
+			t.Errorf("%s: the steps are %v, want %v", what, c.got, c.want)
 		}
 	}
 	var want, listed [][2]string
@@ -1618,7 +1709,7 @@ func dlakClaudeSignIn(t *testing.T) {
 			}
 		}
 	}
-	order := strings.Fields("prepare off-check trust account sign-in sign-in-check stamp start renew-sign-in renew-swap renew-end-old renew-call-off end-login remove-login")
+	order := strings.Fields("prepare off-check trust account sign-in sign-in-check recordings recordings-age recordings-on stamp start renew-sign-in renew-swap renew-end-old renew-call-off end-login remove-login recordings-off recordings-remove recordings-age-off")
 	for i := 1; i < len(order); i++ {
 		if at[order[i]] != at[order[i-1]]+1 {
 			t.Errorf("%s does not come right after %s", order[i], order[i-1])
@@ -2453,16 +2544,30 @@ func dlakPrepareUser(t *testing.T) {
 	}
 }
 
+// dlakStamp: the stamp is the last step with a command before start, start
+// comes right after it, and after start come only the three recording steps of
+// the end, which have commands.
 func dlakStamp(t *testing.T) {
 	steps := dlakGoldenSteps(t)
+	start := slices.IndexFunc(steps, func(s dlakStep) bool { return s.id == "start" })
+	if start < 0 {
+		t.Fatal("the golden has no start")
+	}
 	last := -1
-	for i, s := range steps {
+	for i, s := range steps[:start] {
 		if len(s.cmds) > 0 {
 			last = i
 		}
 	}
-	if last < 0 || steps[last].id != "stamp" || steps[len(steps)-1].id != "start" || last != len(steps)-2 {
-		t.Fatalf("the stamp is not the last step with a command, followed only by start")
+	if last < 0 || steps[last].id != "stamp" || last != start-1 {
+		t.Fatalf("the stamp is not the last step with a command before start, followed at once by start")
+	}
+	var after []string
+	for _, s := range steps[start+1:] {
+		after = append(after, s.id)
+	}
+	if want := []string{"recordings-off", "recordings-remove", "recordings-age-off"}; !slices.Equal(after, want) {
+		t.Errorf("the steps after start are %v, want %v", after, want)
 	}
 	for _, s := range steps {
 		for _, c := range s.cmds {
@@ -2534,8 +2639,13 @@ func dlakNamesFromHostlayout(t *testing.T) {
 	dev := deskKitLayoutFields(t, "internal/hostlayout/layout_devlaunch.go", "dev")
 	if l["L_SANDBOX_INPUTS"][0] != dev["SandboxInputs"] || l["L_SANDBOX_INPUTS"][1] != "hostlayout dev SandboxInputs" ||
 		l["L_AGENTS"][0] != dev["AgentsDir"] || l["L_AGENTS"][1] != "hostlayout dev AgentsDir" ||
-		l["L_UNIT_PREFIX"][0] != dev["UnitPrefix"] || l["L_UNIT_PREFIX"][1] != "hostlayout dev UnitPrefix" {
-		t.Errorf("the kit's L_ lines %v are not the dev table's SandboxInputs, AgentsDir and UnitPrefix", l)
+		l["L_UNIT_PREFIX"][0] != dev["UnitPrefix"] || l["L_UNIT_PREFIX"][1] != "hostlayout dev UnitPrefix" ||
+		l["L_RECORDINGS"][0] != dev["RecordingsDir"] || l["L_RECORDINGS"][1] != "hostlayout dev RecordingsDir" ||
+		l["L_RECORDING_SWITCH"][0] != dev["RecordingSwitchDir"] || l["L_RECORDING_SWITCH"][1] != "hostlayout dev RecordingSwitchDir" {
+		t.Errorf("the kit's L_ lines %v are not the dev table's SandboxInputs, AgentsDir, UnitPrefix, RecordingsDir and RecordingSwitchDir", l)
+	}
+	if len(l) != 5 {
+		t.Errorf("the kit has %d L_ lines, want the five of the dev table", len(l))
 	}
 	// The prefix line is deploy.sh's own, which lists the managed units the same
 	// way.
@@ -3606,7 +3716,7 @@ func dlakUpdateStampOwner(t *testing.T) {
 		t.Error("the live write and update do not run with SAMPLE=0")
 	}
 	var sets []string
-	for _, f := range []string{"sample_root", "st_golden", "st_golden_update", "st_bad_one"} {
+	for _, f := range []string{"sample_root", "st_golden", "st_golden_capture", "st_golden_update", "st_bad_one"} {
 		sets = append(sets, regexp.MustCompile(`SAMPLE=1`).FindAllString(dlakFunc(script, f), -1)...)
 	}
 	if n := strings.Count(script, "SAMPLE=1"); n != len(sets) || n == 0 {
@@ -3906,9 +4016,14 @@ func dlakRenewSteps(t *testing.T) {
 		standin[w[0]] = true
 	}
 	for what, c := range map[string]struct {
-		steps []dlakStep
-		v     dlakVals
-	}{"the golden STEPS": {dlakClaudeSteps(t), dlakSampleVals}, "--dry --agent claude": {dlakSteps(dry), dlakDryVals}} {
+		steps   []dlakStep
+		v       dlakVals
+		capture bool
+	}{
+		"the golden STEPS":                {dlakClaudeSteps(t), dlakSampleVals, false},
+		"--dry --agent claude":            {dlakSteps(dry), dlakDryVals, false},
+		"the golden-claude-capture/STEPS": {dlakCaptureSteps(t), dlakSampleVals, true},
+	} {
 		steps := c.steps
 		start := slices.IndexFunc(steps, func(s dlakStep) bool { return s.id == "start" })
 		if start < 0 {
@@ -3917,11 +4032,19 @@ func dlakRenewSteps(t *testing.T) {
 		var after []string
 		for _, s := range steps[start+1:] {
 			after = append(after, s.id)
-			if !standin[s.id] && s.who != "owner" && s.who != "root, owner" {
+			// capture-off is the lead's, as capture-on is: it only removes the
+			// capture switch, and only after the owner's good export or on the
+			// owner's word that no capture is wanted (the lead's decision LD-23
+			// on the owner's answer). Every other step keeps the rule.
+			if !standin[s.id] && s.id != "capture-off" && s.who != "owner" && s.who != "root, owner" {
 				t.Errorf("%s: the step %s after start is %s's, want owner or root, owner", what, s.id, s.who)
 			}
 		}
-		if want := append(slices.Clone(dlakRenewIDs), "end-login", "remove-login"); !slices.Equal(after, want) {
+		end := []string{"recordings-off", "recordings-remove", "recordings-age-off"}
+		if c.capture {
+			end = append([]string{"capture-export", "capture-hand-over", "capture-off"}, end...)
+		}
+		if want := slices.Concat(dlakRenewIDs, []string{"end-login", "remove-login"}, end); !slices.Equal(after, want) {
 			t.Errorf("%s: the steps after start are %v, want %v", what, after, want)
 		}
 		for _, id := range dlakRenewIDs {
@@ -4565,5 +4688,1469 @@ func dlakRenewWords(t *testing.T) {
 		if !strings.Contains(frag, "`"+want+"`") {
 			t.Errorf("the renewal's fragment does not name %s", want)
 		}
+	}
+}
+
+// The recording of a lead's screen: the first mode of both agents prints three
+// steps right before the stamp (the recordings folder and the switch folder,
+// the project's folder, the age rule and the switch) and three at the end
+// (the switch off, the project's folder and the age rule removed). Their
+// commands name the recordings paths only through a closed list of programs,
+// and none reads a recording.
+
+// dlakRecordingWords are the fixed words of every recording step and of the
+// README's agent kit section.
+const dlakRecordingWords = "No agent opens, copies or plays anything below this folder; the only exception is a capture the owner exported from a disposable project."
+
+// dlakEarly are the words of the three steps before the stamp for the Claude
+// lead: they are typed right after prepare, before the owner's sign-in.
+const dlakEarly = "It needs only a prepare that exited 0 and no step of the sign-in: the lead types it right after prepare, before off-check and the owner's sign-in"
+
+// dlakRecordingAllowed are the programs that may start a part of a printed
+// command that names the recordings folder or the switch folder, and
+// dlakRecordingReaders those that never may.
+var (
+	dlakRecordingAllowed = strings.Fields("test install stat mkdir chown chmod printf rm rmdir df systemd-tmpfiles")
+	dlakRecordingReaders = strings.Fields("cat cp mv tar ls find grep head tail od xxd less rsync scp du wc sha256sum file strings dd base64 cmp awk sed")
+)
+
+func TestDevLaunchAgentKitRecording(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		f    func(*testing.T)
+	}{
+		{"LayoutValues", dlakRecLayout},
+		{"StepsAndPlaces", dlakRecPlaces},
+		{"ValuesAreTheRecordersAndTheHolders", dlakRecValues},
+		{"ProjectCaptureRefused", dlakRecProjectCapture},
+		{"PhraseRule", dlakRecPhraseRule},
+		{"Words", dlakRecWords},
+		{"UpdateModePrintsNone", dlakRecUpdateNone},
+		{"GuideAndFragments", dlakRecGuide},
+		{"CaptureSteps", dlakRecCaptureSteps},
+		{"CaptureOption", dlakRecCaptureOption},
+		{"ChainText", dlakRecChainText},
+		{"ExportChain", dlakRecExportChain},
+		{"HandOverChain", dlakRecHandOverChain},
+		{"ExportsOffChain", dlakRecExportsOffChain},
+	} {
+		t.Run(c.name, c.f)
+	}
+}
+
+// dlakRecLayout: the two L_ lines are the dev layout's, the kit reads the desk
+// group from dev.names, and that is the layout's desk group.
+func dlakRecLayout(t *testing.T) {
+	script := string(dlakRead(t, dlakScript))
+	dev := deskKitLayoutFields(t, "internal/hostlayout/layout_devlaunch.go", "dev")
+	for name, field := range map[string]string{"L_RECORDINGS": "RecordingsDir", "L_RECORDING_SWITCH": "RecordingSwitchDir"} {
+		line := name + "=" + dev[field] + " # hostlayout dev " + field
+		if dev[field] == "" || strings.Count(script, "\n"+line+"\n") != 1 {
+			t.Errorf("the kit does not hold the line %q once", line)
+		}
+	}
+	if !slices.Contains(strings.Fields(dlakQuoted(t, script, "NAMES_WANT")), "DESK_GROUP") {
+		t.Error("NAMES_WANT does not read DESK_GROUP")
+	}
+	if g := dlakNameMap(t)["DESK_GROUP"]; g == "" || g != dev["DeskGroup"] {
+		t.Errorf("dev.names DESK_GROUP %q is not the dev layout's DeskGroup %q", g, dev["DeskGroup"])
+	}
+	if !strings.Contains(script, "\nK_TMPFILES="+dlakTmpfiles+" # ") {
+		t.Errorf("the kit does not name the age rule's file %s in one constant", dlakTmpfiles)
+	}
+}
+
+// dlakRecOutputs are the printed steps of the first mode: --dry of both agents,
+// the two goldens and the two sample writes.
+func dlakRecOutputs(t *testing.T) map[string][]dlakStep {
+	t.Helper()
+	dlakUnprivileged(t)
+	out := map[string][]dlakStep{"golden/STEPS": dlakGoldenSteps(t), "golden-claude/STEPS": dlakClaudeSteps(t)}
+	for _, a := range dlakAgents {
+		dry, code := dlakRun(t, dlakRunOpts{plain: dlakQuiet(t)}, "--dry", "--agent", a.name)
+		if code != 0 {
+			t.Fatalf("--dry --agent %s exited %d:\n%s", a.name, code, dry)
+		}
+		out["--dry --agent "+a.name] = dlakSteps(dry)
+		r := dlakRoot(t, "", dlakRootOpts{})
+		o := filepath.Join(r, "out")
+		text, code, _ := dlakSampleRun(t, "", r, o, a.name)
+		if code != 0 {
+			t.Fatalf("the sample write of %s exited %d:\n%s", a.name, code, text)
+		}
+		steps, err := os.ReadFile(filepath.Join(o, "STEPS"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out["the sample write of "+a.name] = dlakSteps(string(steps))
+	}
+	return out
+}
+
+// dlakRecAgentOf says which agent printed the steps.
+func dlakRecAgentOf(steps []dlakStep) dlakAgent {
+	if slices.ContainsFunc(steps, func(s dlakStep) bool { return s.id == "sign-in" }) {
+		return dlakClaude
+	}
+	return dlakStandin
+}
+
+// dlakRecPlaces: the three steps come right before the stamp, after prepare for
+// the stand-in and after sign-in-check for the Claude lead; the other three are
+// the last steps; all six are root, lead.
+func dlakRecPlaces(t *testing.T) {
+	for what, steps := range dlakRecOutputs(t) {
+		var ids []string
+		for _, s := range steps {
+			ids = append(ids, s.id)
+		}
+		before := "prepare"
+		if dlakRecAgentOf(steps) == dlakClaude {
+			before = "sign-in-check"
+		}
+		i := slices.Index(ids, before)
+		if i < 0 || i+5 > len(ids) || !slices.Equal(ids[i+1:i+6], []string{"recordings", "recordings-age", "recordings-on", "stamp", "start"}) {
+			t.Errorf("%s: the steps after %s are not the three recording steps, stamp and start: %v", what, before, ids)
+		}
+		if n := len(ids); n < 3 || !slices.Equal(ids[n-3:], []string{"recordings-off", "recordings-remove", "recordings-age-off"}) {
+			t.Errorf("%s: the last steps are not the three recording steps of the end: %v", what, ids)
+		}
+		for _, id := range dlakRecordingIDs {
+			if s := dlakStepByID(steps, id); s.who != "root, lead" || strings.Count(strings.Join(ids, " ")+" ", id+" ") < 1 {
+				t.Errorf("%s: the step %s is %q, want root, lead", what, id, s.who)
+			}
+		}
+	}
+}
+
+// dlakRecGoFile parses a Go file of the repository.
+func dlakRecGoFile(t *testing.T, file string) *ast.File {
+	t.Helper()
+	f, err := parser.ParseFile(token.NewFileSet(), filepath.Join(root(t), file), nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+// dlakRecLeaves are the operands of an expression of | operators, as text: a
+// selector as X.Sel, a literal as written.
+func dlakRecLeaves(t *testing.T, e ast.Expr) []string {
+	t.Helper()
+	switch v := e.(type) {
+	case *ast.BinaryExpr:
+		if v.Op != token.OR {
+			t.Fatalf("an operator %s, want |", v.Op)
+		}
+		return append(dlakRecLeaves(t, v.X), dlakRecLeaves(t, v.Y)...)
+	case *ast.SelectorExpr:
+		if x, ok := v.X.(*ast.Ident); ok {
+			return []string{x.Name + "." + v.Sel.Name}
+		}
+	case *ast.BasicLit:
+		return []string{v.Value}
+	}
+	t.Fatalf("an operand %T", e)
+	return nil
+}
+
+// dlakRecInt is the value of an integer literal or of a shift of two.
+func dlakRecInt(t *testing.T, e ast.Expr) uint64 {
+	t.Helper()
+	switch v := e.(type) {
+	case *ast.BasicLit:
+		n, err := strconv.ParseUint(v.Value, 0, 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	case *ast.BinaryExpr:
+		if v.Op == token.SHL {
+			return dlakRecInt(t, v.X) << dlakRecInt(t, v.Y)
+		}
+	}
+	t.Fatalf("not an integer literal or a shift: %T", e)
+	return 0
+}
+
+// dlakRecDefault is the value withDefaults of the recorder gives the member
+// name of its limits.
+func dlakRecDefault(t *testing.T, name string) uint64 {
+	t.Helper()
+	var vals []uint64
+	for _, d := range dlakRecGoFile(t, "internal/leadholder/recorder/recorder.go").Decls {
+		fd, ok := d.(*ast.FuncDecl)
+		if !ok || fd.Name.Name != "withDefaults" {
+			continue
+		}
+		ast.Inspect(fd.Body, func(n ast.Node) bool {
+			as, ok := n.(*ast.AssignStmt)
+			if !ok || len(as.Lhs) != 1 || len(as.Rhs) != 1 || as.Tok != token.ASSIGN {
+				return true
+			}
+			if sel, ok := as.Lhs[0].(*ast.SelectorExpr); ok && sel.Sel.Name == name {
+				if _, call := as.Rhs[0].(*ast.CallExpr); !call {
+					vals = append(vals, dlakRecInt(t, as.Rhs[0]))
+				}
+			}
+			return true
+		})
+	}
+	if len(vals) != 1 {
+		t.Fatalf("withDefaults sets %s %d times by a literal", name, len(vals))
+	}
+	return vals[0]
+}
+
+// dlakRecKit is the value of a line K_NAME=VALUE # ... of the kit.
+func dlakRecKit(t *testing.T, script, name string) string {
+	t.Helper()
+	g := regexp.MustCompile(`(?m)^` + name + `=(\S+) # `).FindStringSubmatch(script)
+	if g == nil {
+		t.Fatalf("the kit has no line %s=VALUE # SOURCE", name)
+	}
+	return g[1]
+}
+
+// dlakRecValues: the numbers and names of the printed commands are those of
+// the recorder and the holder, read from their sources by go/parser.
+func dlakRecValues(t *testing.T) {
+	script := string(dlakRead(t, dlakScript))
+	steps := dlakGoldenSteps(t)
+	rec := dlakConstsOf(t).recordings
+	recorder := "internal/leadholder/recorder/recorder.go"
+	// The project's folder: setgid, 0750, a folder, as projectMode.
+	var leaves []string
+	ast.Inspect(dlakRecGoFile(t, recorder), func(n ast.Node) bool {
+		if vs, ok := n.(*ast.ValueSpec); ok && len(vs.Names) == 1 && vs.Names[0].Name == "projectMode" && len(vs.Values) == 1 {
+			leaves = dlakRecLeaves(t, vs.Values[0])
+		}
+		return true
+	})
+	slices.Sort(leaves)
+	if !slices.Equal(leaves, []string{"0o750", "fs.ModeDir", "fs.ModeSetgid"}) {
+		t.Fatalf("the recorder's projectMode is %v, the kit's 2750 folder is fs.ModeDir | fs.ModeSetgid | 0o750", leaves)
+	}
+	r := dlakStepByID(steps, "recordings")
+	rd := rec + "/" + dlakSample
+	group := dlakNameMap(t)["DESK_GROUP"]
+	if !slices.Contains(r.cmds, "chmod 2750 -- "+rd) || !strings.Contains(r.text, "The last command must print "+dlakSampleVals.huid+":"+group+" 2750 directory.") {
+		t.Errorf("the recordings step does not make and check the folder 2750: %q", r.cmds)
+	}
+	// The holder's uid is the sample projects file's holder member.
+	line := strings.Split(string(dlakRead(t, dlakSamples+"/sample/projects")), "\n")[0]
+	if !strings.Contains(line, " holder=ataniq-dev-h01:"+dlakSampleVals.huid+":") || !slices.Contains(r.cmds, "chown -- "+dlakSampleVals.huid+":"+group+" "+rd) {
+		t.Errorf("the chown does not name the holder's uid of the projects file: %q", r.cmds)
+	}
+	// The free-space floor: withDefaults' FloorBytes and FloorPercent.
+	floorBytes, floorPct := dlakRecDefault(t, "FloorBytes"), dlakRecDefault(t, "FloorPercent")
+	if b, p := dlakRecKit(t, script, "K_FLOOR_BYTES"), dlakRecKit(t, script, "K_FLOOR_PERCENT"); b != strconv.FormatUint(floorBytes, 10) || p != strconv.FormatUint(floorPct, 10) {
+		t.Errorf("the kit's floor %s and %s are not the recorder's %d and %d", b, p, floorBytes, floorPct)
+	}
+	fb, fp := strconv.FormatUint(floorBytes, 10), strconv.FormatUint(floorPct, 10)
+	df := "f = int($2 / 100) * " + fp + "; if (f < " + fb + ") f = " + fb + ";"
+	if len(r.cmds) < 3 || !strings.HasPrefix(r.cmds[2], "df -B1 --output=avail,size -- "+rec+" | awk ") || !strings.Contains(r.cmds[2], df) {
+		t.Errorf("the free-space check is not of the recordings folder with the recorder's floor: %q", r.cmds)
+	}
+	if !strings.Contains(r.text, "below the larger of "+strconv.FormatUint(floorBytes>>30, 10)+" GiB and "+fp+" percent of the file system") {
+		t.Errorf("the recordings step does not name the floor: %s", r.text)
+	}
+	// The switch's length: a whole number and d, the form ParseLength takes.
+	length := dlakRecKit(t, script, "K_RECORDING_LENGTH")
+	var unitD bool
+	for _, d := range dlakRecGoFile(t, recorder).Decls {
+		if fd, ok := d.(*ast.FuncDecl); ok && fd.Name.Name == "ParseLength" {
+			ast.Inspect(fd.Body, func(n ast.Node) bool {
+				if cc, ok := n.(*ast.CaseClause); ok {
+					for _, e := range cc.List {
+						if lit, ok := e.(*ast.BasicLit); ok && lit.Kind == token.CHAR && lit.Value == "'d'" {
+							unitD = true
+						}
+					}
+				}
+				return true
+			})
+		}
+	}
+	if !unitD || !regexp.MustCompile(`^[1-9][0-9]{0,3}d$`).MatchString(length) || length != "7d" {
+		t.Errorf("the switch's length %q is not a whole number and d that ParseLength takes (its case 'd': %v)", length, unitD)
+	}
+	on := dlakStepByID(steps, "recordings-on")
+	if len(on.cmds) == 0 || !strings.Contains(on.cmds[0], "printf '%s\\n' "+length+" > ") {
+		t.Errorf("recordings-on does not write the length: %q", on.cmds)
+	}
+	// The age rule keeps the period file and its temporary name, and not the
+	// capture folder.
+	start, temp := dlakGoConst(t, recorder, "StartFileName"), dlakGoConst(t, recorder, "StartTempName")
+	capture := dlakGoConst(t, "cmd/ataniq-holder/managed_capture_linux.go", "captureFolderName")
+	if dlakRecKit(t, script, "K_PERIOD_START") != start || dlakRecKit(t, script, "K_PERIOD_TEMP") != temp || capture == start || capture == temp {
+		t.Errorf("the kept names are not the recorder's %s and %s, or the capture folder %s is one of them", start, temp, capture)
+	}
+	days := dlakRecKit(t, script, "K_AGE_DAYS")
+	age := dlakStepByID(steps, "recordings-age")
+	rule := "printf '%s\\n' 'e " + rec + "/* - - - m:" + days + "d' 'x " + rec + "/*/" + start + "' 'x " + rec + "/*/" + temp + "' > "
+	if len(age.cmds) == 0 || !strings.Contains(age.cmds[0], rule) || strings.Count(age.cmds[0], "'x ") != 2 || strings.Contains(age.cmds[0], "/"+capture) {
+		t.Errorf("the age rule is not the three lines with the recorder's kept names: %q", age.cmds)
+	}
+	// The thirty days are one number in one place of the kit.
+	if days != "30" || strings.Count(script, "m:${K_AGE_DAYS}d") != 1 {
+		t.Errorf("the days %q are not the one constant of the rule", days)
+	}
+	for _, l := range strings.Split(script, "\n") {
+		if regexp.MustCompile(`\b30 ?(d|days)\b|m:30`).MatchString(l) {
+			t.Errorf("a line of the kit names the days other than through K_AGE_DAYS: %s", l)
+		}
+	}
+	// The capture switch folder is the holder's.
+	if sw := dlakGoConst(t, "cmd/ataniq-holder/managed_capture_linux.go", "captureSwitchFolder"); dlakRecKit(t, script, "K_CAPTURE_SWITCH") != sw {
+		t.Errorf("K_CAPTURE_SWITCH is not the holder's captureSwitchFolder %q", sw)
+	}
+}
+
+// dlakRecProjectCapture: the project name of the capture switch folder is
+// refused in every mode, with one bad case.
+func dlakRecProjectCapture(t *testing.T) {
+	dlakUnprivileged(t)
+	const want = "refused: project --project is capture, the name of the capture switch folder"
+	sw := dlakGoConst(t, "cmd/ataniq-holder/managed_capture_linux.go", "captureSwitchFolder")
+	dir := filepath.Join(root(t), dlakSamples, "bad/project-capture")
+	if got := strings.TrimSuffix(string(dlakRead(t, dlakSamples+"/bad/project-capture/expected.txt")), "\n"); got != want || !strings.Contains(want, " is "+sw+", ") {
+		t.Errorf("the bad case expects %q, want %q", got, want)
+	}
+	if out, code := dlakRun(t, dlakRunOpts{plain: dlakQuiet(t)}, "--self-test", "case", dir); code != 0 || out != "self-test: ok bad project-capture\n" {
+		t.Errorf("the bad case: exit %d, %q", code, out)
+	}
+	args := slices.Clone(dlakLiveArgs(t, "--provider-host", "host.sample"))
+	args[slices.Index(args, "--project")+1] = sw
+	dlakWriteRefused(t, want+"\n", args...)
+	up := dlakUpdateLive(t, "--agent", "claude", "--start", "fresh")
+	up[slices.Index(up, "--project")+1] = sw
+	dlakUpdateRefused(t, want+"\n", up...)
+}
+
+// dlakRecPhraseFaults are the faults of one printed command under the phrase
+// rule: each part between &&, ; and | that names the recordings folder or the
+// switch folder starts with a program of the closed list and never with a
+// reader, stat names only the two folders, the project's folder, a switch file
+// or the capture switch folder, and df only the recordings folder.
+func dlakRecPhraseFaults(rec, sw, project, cmd string) []string {
+	var faults []string
+	// The exports folder of the capture, beside the recordings folder, is the
+	// one more folder that stat may name.
+	statOK := []string{rec, sw, rec + "/" + project, sw + "/" + project, sw + "/capture", sw + "/capture/" + project, rec + "-exports"}
+	for _, part := range regexp.MustCompile(`&&|;|\|`).Split(cmd, -1) {
+		f := strings.Fields(part)
+		if len(f) == 0 || (!strings.Contains(part, rec) && !strings.Contains(part, sw)) {
+			continue
+		}
+		if !slices.Contains(dlakRecordingAllowed, f[0]) || slices.Contains(dlakRecordingReaders, f[0]) {
+			faults = append(faults, "a part starts with "+f[0])
+		}
+		for _, w := range f[1:] {
+			if !strings.HasPrefix(w, "/") {
+				continue
+			}
+			if f[0] == "stat" && !slices.Contains(statOK, w) {
+				faults = append(faults, "stat runs on "+w)
+			}
+			if f[0] == "df" && w != rec {
+				faults = append(faults, "df runs on "+w)
+			}
+		}
+	}
+	return faults
+}
+
+// dlakRecPhrase holds the printed commands that name the recordings folder or
+// the switch folder to the phrase rule and returns those that run sh -c, which
+// the rule leaves to the checks of their own.
+func dlakRecPhrase(t *testing.T, what, project string, steps []dlakStep) (chains []string) {
+	t.Helper()
+	c := dlakConstsOf(t)
+	for _, s := range steps {
+		for _, cmd := range s.cmds {
+			if !strings.Contains(cmd, c.recordings) && !strings.Contains(cmd, c.switches) {
+				continue
+			}
+			if strings.HasPrefix(cmd, "sh -c '") {
+				chains = append(chains, cmd)
+				continue
+			}
+			for _, f := range dlakRecPhraseFaults(c.recordings, c.switches, project, cmd) {
+				t.Errorf("%s: the step %s breaks the phrase rule (%s): %s", what, s.id, f, cmd)
+			}
+		}
+	}
+	return chains
+}
+
+// dlakRecProjectOf is the project name the printed steps hold.
+func dlakRecProjectOf(what string) string {
+	if strings.HasPrefix(what, "--dry") {
+		return "PROJECT"
+	}
+	return dlakSample
+}
+
+// dlakRecPhraseRule: every printed command of the first mode that names a
+// recordings path starts each such part with a program of the closed list.
+func dlakRecPhraseRule(t *testing.T) {
+	named := 0
+	for what, steps := range dlakRecOutputs(t) {
+		if chains := dlakRecPhrase(t, what, dlakRecProjectOf(what), steps); len(chains) != 0 {
+			t.Errorf("%s: a default output runs sh -c on a recordings path: %q", what, chains)
+		}
+		for _, id := range dlakRecordingIDs {
+			named += len(dlakStepByID(steps, id).cmds)
+		}
+	}
+	if named == 0 {
+		t.Fatal("no recording command was judged")
+	}
+	// The rule itself refuses a reader and a stat or df below the project's
+	// folder, and takes the folder's own stat.
+	c := dlakConstsOf(t)
+	rec := c.recordings
+	for _, bad := range []string{"cat " + rec + "/sample/x.seg", "test -d " + rec + " && ls " + rec, "stat -- " + rec + "/sample/period-start", "df -- " + rec + "/sample", "sed -n 1p " + c.switches + "/sample"} {
+		if dlakRecPhraseFaults(rec, c.switches, dlakSample, bad) == nil {
+			t.Errorf("the phrase rule takes %q", bad)
+		}
+	}
+	if f := dlakRecPhraseFaults(rec, c.switches, dlakSample, "stat -c %a -- "+rec+"/sample"); f != nil {
+		t.Errorf("the phrase rule refuses the project folder's stat: %q", f)
+	}
+}
+
+// dlakRecWords: the fixed words of every recording step, the words that tell
+// the lead when to type the first three, and what each step must say.
+func dlakRecWords(t *testing.T) {
+	script := string(dlakRead(t, dlakScript))
+	if got := dlakQuoted(t, script, "K_RECORDING_WORDS"); got != dlakRecordingWords {
+		t.Errorf("the kit's fixed words are %q, want %q", got, dlakRecordingWords)
+	}
+	rec := dlakConstsOf(t).recordings
+	var states []string
+	ast.Inspect(dlakRecGoFile(t, "internal/leadholder/recorder/recorder.go"), func(n ast.Node) bool {
+		if vs, ok := n.(*ast.ValueSpec); ok && len(vs.Names) == 1 && strings.HasPrefix(vs.Names[0].Name, "State") && len(vs.Values) == 1 {
+			if lit, ok := vs.Values[0].(*ast.BasicLit); ok && lit.Kind == token.STRING {
+				s, _ := strconv.Unquote(lit.Value)
+				states = append(states, s)
+			}
+		}
+		return true
+	})
+	if len(states) < 10 {
+		t.Fatalf("the recorder has %d state codes", len(states))
+	}
+	states = append(states, dlakGoConst(t, "cmd/ataniq-holder/managed_record_linux.go", "recordDeskGroup"))
+	for what, steps := range dlakRecOutputs(t) {
+		for _, id := range dlakRecordingIDs {
+			text := dlakStepByID(steps, id).text
+			if i, j := strings.Index(text, rec), strings.Index(text, dlakRecordingWords); i < 0 || j < i || strings.Count(text, dlakRecordingWords) != 1 {
+				t.Errorf("%s: the step %s does not end with the fixed words after it names %s: %s", what, id, rec, text)
+			}
+		}
+		claude := dlakRecAgentOf(steps) == dlakClaude
+		for _, id := range []string{"recordings", "recordings-age", "recordings-on"} {
+			text := dlakStepByID(steps, id).text
+			if strings.Contains(text, dlakEarly) != claude || !strings.Contains(text, "It needs only a prepare that exited 0") {
+				t.Errorf("%s: the step %s does not say when the lead types it: %s", what, id, text)
+			}
+		}
+		r := dlakStepByID(steps, "recordings").text
+		for _, s := range states {
+			if s == "recording" || s == "ended" {
+				continue
+			}
+			if !strings.Contains(r, s) {
+				t.Errorf("%s: the recordings step does not name the state %s", what, s)
+			}
+		}
+		for id, phrases := range map[string][]string{
+			"recordings": {"must show the state recording", "It shows snapshot-wait before that, until the first screen is written, for 30 seconds at most.", "On no-snapshot the recorder tries again a minute later: read the line again then",
+				"stop and tell the lead the code word, never a path", "and the mkdir fails when the folder exists",
+				"If stat then prints 0:0 700 directory, it is this step's own half (the chown or the chmod failed)", "which fails unless it is empty, and types the step again",
+				"only the owner decides to remove it, by recordings-remove", "The second must print 0:0 755 directory twice", "must print space: enough",
+				"The desk shows a recording word for this project only once the configuration kit's desk.conf with the recordings line is installed."},
+			"recordings-age": {"the age rule also removes capture files 30 days after their last write", "so a quiet month does not start a new week",
+				"on the day of the step the dry run lists nothing, because no file is 30 days old", "names a line it cannot parse",
+				"the first command fails at test ! -e: that is expected", "A host whose systemd-tmpfiles knows no age-by prefix must not keep this file",
+				"The second must print 0:0 644 regular file.", "The fourth must print static and the fifth active", "Nothing here starts or reloads a unit"},
+			"recordings-on":     {"The file holds a length, never an end date", "the week starts with the project's first segment, not with this step", "Removing the file stops a recording within a minute.", "must print 0:0 644 regular file."},
+			"recordings-off":    {"The recorder stops within a minute."},
+			"recordings-remove": {"only on the owner's word", "This also removes every capture of the project", "only after the owner's export showed its last words, or after the owner said that no capture is wanted", "when a secret was shown, or when the owner ends the trial", "It removes and never opens a recording."},
+			"recordings-age-off": {"only when no project's folder is left", "The rmdir fails while a project's folder is there, and then nothing is removed", "the folder is put back at once, so that the desk reads not recorded and not recording state unknown", "Removing the rule first would leave files for ever.",
+				"The second command removes the exports folder " + rec + "-exports, which only the export of a capture makes: rmdir fails, and changes nothing, while an export is there, or when the folder was never made."},
+		} {
+			for _, p := range phrases {
+				if text := dlakStepByID(steps, id).text; !strings.Contains(text, p) {
+					t.Errorf("%s: the step %s does not say %q: %s", what, id, p, text)
+				}
+			}
+		}
+		if text := dlakStepByID(steps, "stamp").text; !strings.Contains(text, "only after prepare exited 0 and the recording steps passed") {
+			t.Errorf("%s: the stamp does not follow the recording steps: %s", what, text)
+		}
+	}
+}
+
+// dlakRecUpdateNone: the update mode prints no recording step and names no
+// recordings path.
+func dlakRecUpdateNone(t *testing.T) {
+	c := dlakConstsOf(t)
+	for _, u := range dlakUpdates {
+		text := u.golden(t, "STEPS")
+		for _, s := range dlakSteps(text) {
+			if strings.HasPrefix(s.id, "recordings") || strings.HasPrefix(s.id, "capture") {
+				t.Errorf("%s: the update mode prints the step %s", u.form, s.id)
+			}
+		}
+		if strings.Contains(text, c.recordings) || strings.Contains(text, c.switches) || strings.Contains(text, dlakTmpfiles) {
+			t.Errorf("%s: the update mode names a recordings path", u.form)
+		}
+	}
+	if slices.ContainsFunc(dlakUpdateWho, func(w [2]string) bool { return strings.HasPrefix(w[0], "recordings") }) {
+		t.Error("the update mode's table holds a recording step")
+	}
+}
+
+// dlakRecGuide: the README holds the fixed words once in the agent kit's
+// section, and the fragments say what changed.
+func dlakRecGuide(t *testing.T) {
+	readme := string(dlakRead(t, dlakReadme))
+	i := strings.Index(readme, "\n## The agent kit\n")
+	if i < 0 {
+		t.Fatal("the README has no section ## The agent kit")
+	}
+	flat := strings.Join(strings.Fields(readme[i:]), " ")
+	if strings.Count(flat, dlakRecordingWords) != 1 {
+		t.Errorf("the agent kit's section holds the fixed words %d times, want once", strings.Count(flat, dlakRecordingWords))
+	}
+	for _, want := range []string{"### Recordings and the capture", "Both profiles print the sixteen steps of this table.",
+		"\n  e " + dlakConstsOf(t).recordings + "/* - - - m:30d\n", dlakTmpfiles, "the lead types them right after `prepare`, before `off-check` and the owner's sign-in"} {
+		if !strings.Contains(flat, want) && !strings.Contains(readme, want) {
+			t.Errorf("the README's agent kit section does not say: %s", want)
+		}
+	}
+	if frag := strings.Join(strings.Fields(string(dlakRead(t, "changelog.d/security-recordings-folder-hidden.md"))), " "); strings.Contains(frag, "nothing records yet") {
+		t.Error("the security fragment still says that nothing records yet")
+	}
+	frag := string(dlakRead(t, "changelog.d/added-recording-kit-step.md"))
+	for _, want := range slices.Concat(dlakRecordingIDs, dlakCaptureIDs(), []string{"--capture-disposable PROJECT"}) {
+		if !strings.Contains(frag, "`"+want+"`") {
+			t.Errorf("the fragment does not name %s", want)
+		}
+	}
+	// The capture steps: a numbered list of the part, never rows of the steps
+	// table, with the marks of the kit; the count sentence names them.
+	_, part, _ := strings.Cut(readme, "\n### Recordings and the capture\n")
+	part, _, _ = strings.Cut(part, "\n### ")
+	var listed [][2]string
+	for _, g := range regexp.MustCompile("(?m)^[0-9]+\\. `([a-z-]+)` \\(([a-z, ]+)\\): ").FindAllStringSubmatch(part, -1) {
+		listed = append(listed, [2]string{g[1], g[2]})
+	}
+	var want [][2]string
+	for _, c := range dlakCaptureWho {
+		want = append(want, [2]string{c[0], c[1]})
+	}
+	if !slices.Equal(listed, want) || strings.Contains(readme, "| `capture-") {
+		t.Errorf("the README's capture part lists %v, want %v, and no table row", listed, want)
+	}
+	for _, w := range []string{"With `--capture-disposable` it prints four more: `capture-on` before the stamp, and `capture-export`, `capture-hand-over` and `capture-off` after the start.",
+		"[--bwrap PATH] [--capture-disposable PROJECT]\nagent-kit.sh --update", "`/var/lib/ataniq-devlaunch-recordings-exports/PROJECT-N`", "`the capture is exported: EXPORT, N launches, M files`",
+		"checks with `pwd -P` that it is where it must be", "`rm -r -- EXPORT/capture`",
+		"`the capture is handed over: EXPORT`", "at the latest seven days after the export"} {
+		if !strings.Contains(flat, strings.Join(strings.Fields(w), " ")) && !strings.Contains(readme, w) {
+			t.Errorf("the README's agent kit section does not say: %s", w)
+		}
+	}
+	if !strings.Contains(dlakFunc(string(dlakRead(t, dlakScript)), "usage"), "--budget WORDS and the options above but --standin [--capture-disposable PROJECT] | --update") {
+		t.Error("the usage line does not end the Claude lead's --write form with [--capture-disposable PROJECT]")
+	}
+}
+
+// The capture of a disposable project: only --capture-disposable PROJECT, for
+// --write and the Claude lead, prints capture-on right after recordings-on, and
+// capture-export, capture-hand-over and capture-off right after remove-login.
+// The export and the hand-over are one sh -c each, which the tests run over
+// temporary trees with the test's own uid in the one place that names uid 0.
+
+// dlakOwnPhrase is the one place of either chain that names uid 0: root's mark
+// on the switch, the export folder and the copy.
+const dlakOwnPhrase = `-- "$1")" = 0; }`
+
+// dlakLaunches are the two launch folders of a sample capture and their files.
+var dlakLaunches = map[string][]string{
+	"0123456789abcdef0123456789abcdef": {"README.txt", "titles.jsonl", "osc7501.jsonl", "LIMIT.txt", "0001.txt", "0001.json"},
+	"fedcba9876543210fedcba9876543210": {"README.txt", "0001.txt"},
+}
+
+// dlakChain splits a printed sh -c command into its script and the arguments
+// after it; the scripts hold no single quote.
+func dlakChain(t *testing.T, cmd string) (string, []string) {
+	t.Helper()
+	rest, ok := strings.CutPrefix(cmd, "sh -c '")
+	if !ok {
+		t.Fatalf("the command is not a run of sh -c: %s", cmd)
+	}
+	script, tail, ok := strings.Cut(rest, "' ")
+	if !ok || strings.Contains(tail, "'") {
+		t.Fatalf("the command is not sh -c 'SCRIPT' ARGS: %s", cmd)
+	}
+	return script, strings.Fields(tail)
+}
+
+// dlakCaptureChains are the printed export and hand-over of the capture golden.
+func dlakCaptureChains(t *testing.T) (export, handOver string) {
+	t.Helper()
+	steps := dlakCaptureSteps(t)
+	e, h := dlakStepByID(steps, "capture-export").cmds, dlakStepByID(steps, "capture-hand-over").cmds
+	if len(e) != 5 || len(h) != 1 {
+		t.Fatalf("capture-export has %d commands and capture-hand-over %d, want 5 and 1", len(e), len(h))
+	}
+	return e[4], h[0]
+}
+
+// dlakOwnAs is a chain's script with uid in place of the one uid 0.
+func dlakOwnAs(t *testing.T, script, uid string) string {
+	t.Helper()
+	if strings.Count(script, dlakOwnPhrase) != 1 || strings.Count(script, "= 0;") != 1 {
+		t.Fatalf("the script does not name uid 0 in exactly one place: %s", script)
+	}
+	return strings.Replace(script, dlakOwnPhrase, `-- "$1")" = `+uid+`; }`, 1)
+}
+
+// dlakChainRun runs a script with the arguments, in dir, with sh, the tools
+// and the stubs on its PATH.
+func dlakChainRun(t *testing.T, dir, script string, args []string, stubs map[string]string, tools ...string) (string, string, int) {
+	t.Helper()
+	return dlakRenewRun(t, dir, "sh -c '"+script+"' "+strings.Join(args, " "), stubs, tools...)
+}
+
+// dlakChainRunUmask runs a script as dlakChainRun does, but under umask 022, a
+// common umask of root's shell, in place of the harness's own umask 077. The
+// case of the export's own umask and chmod must run here: under umask 077 cp
+// itself leaves no right of the group or others, and the case could not see a
+// chain that fails to take them away.
+func dlakChainRunUmask(t *testing.T, dir, script string, args []string, tools ...string) (string, string, int) {
+	t.Helper()
+	bin := testShDir(t)
+	for _, n := range tools {
+		p, err := exec.LookPath(n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dlakLink(t, p, filepath.Join(bin, n))
+	}
+	cmd := exec.Command(testShPath, "-c", "umask 022 && sh -c '"+script+"' "+strings.Join(args, " "))
+	cmd.Dir = dir
+	cmd.Env = []string{"PATH=" + bin, "LC_ALL=C"}
+	var out, errOut strings.Builder
+	cmd.Stdout, cmd.Stderr = &out, &errOut
+	err := cmd.Run()
+	if _, ok := err.(*exec.ExitError); err != nil && !ok {
+		t.Fatal(err)
+	}
+	return out.String(), errOut.String(), cmd.ProcessState.ExitCode()
+}
+
+// dlakExportTools and dlakHandOverTools are the programs the two chains name.
+var (
+	dlakExportTools   = []string{"stat", "rmdir", "rm", "mkdir", "cp", "chmod", "ls", "tr"}
+	dlakHandOverTools = []string{"stat", "chown", "chmod", "tr"}
+)
+
+// dlakCapTree is a temporary tree with root's capture switch of the sample
+// project, its capture folder with two launches, and the exports folder beside
+// the recordings folder, as the layout has them: rec, switch and rec-exports.
+type dlakCapTree struct{ root, sw, src, exports, base string }
+
+func dlakCaptureTree(t *testing.T) dlakCapTree {
+	t.Helper()
+	r, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := dlakCapTree{root: r, sw: filepath.Join(r, "switch/capture/sample"), src: filepath.Join(r, "rec/sample/capture"),
+		exports: filepath.Join(r, "rec-exports"), base: filepath.Join(r, "rec-exports/sample")}
+	for _, d := range []string{filepath.Dir(c.sw), c.exports} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(c.sw, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for l, files := range dlakLaunches {
+		if err := os.MkdirAll(filepath.Join(c.src, l), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range files {
+			if err := os.WriteFile(filepath.Join(c.src, l, f), []byte(l+" "+f+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	dlakChmod(t, filepath.Dir(c.src), 0o700)
+	return c
+}
+
+// dlakExportScript and dlakHandOverScript are the printed scripts with the
+// test's own uid as root's mark.
+func dlakExportScript(t *testing.T) string {
+	t.Helper()
+	printed, _ := dlakCaptureChains(t)
+	script, _ := dlakChain(t, printed)
+	return dlakOwnAs(t, script, strconv.Itoa(os.Getuid()))
+}
+
+func dlakHandOverScript(t *testing.T) string {
+	t.Helper()
+	_, printed := dlakCaptureChains(t)
+	script, _ := dlakChain(t, printed)
+	return dlakOwnAs(t, script, strconv.Itoa(os.Getuid()))
+}
+
+// export runs the printed export over the tree with the test's own uid.
+func (c dlakCapTree) export(t *testing.T) (string, string, int) {
+	t.Helper()
+	return c.exportWith(t, dlakExportScript(t), nil)
+}
+
+// exportWith runs an export script over the tree, with stubs beside the tools.
+func (c dlakCapTree) exportWith(t *testing.T, script string, stubs map[string]string, tools ...string) (string, string, int) {
+	t.Helper()
+	var linked []string
+	for _, n := range append(slices.Clone(dlakExportTools), tools...) {
+		if _, stubbed := stubs[n]; !stubbed {
+			linked = append(linked, n)
+		}
+	}
+	return dlakChainRun(t, c.root, script, []string{c.sw, c.src, c.base}, stubs, linked...)
+}
+
+// handOver runs the printed hand-over to the test's own uid and gid, with the
+// test's uid as root's mark, or with the printed uid 0 for printed.
+func (c dlakCapTree) handOver(t *testing.T, printed bool) (string, string, int) {
+	t.Helper()
+	script := dlakHandOverScript(t)
+	if printed {
+		_, cmd := dlakCaptureChains(t)
+		script, _ = dlakChain(t, cmd)
+	}
+	return c.handOverWith(t, script)
+}
+
+// handOverWith runs a hand-over script over the tree.
+func (c dlakCapTree) handOverWith(t *testing.T, script string) (string, string, int) {
+	t.Helper()
+	return dlakChainRun(t, c.root, script, []string{c.base, strconv.Itoa(os.Getuid()), strconv.Itoa(os.Getgid())}, nil, dlakHandOverTools...)
+}
+
+// dlakRecCaptureSteps: the four steps, their places, marks, commands and words,
+// in the golden of --capture-disposable sample; the default outputs print none.
+func dlakRecCaptureSteps(t *testing.T) {
+	c := dlakConstsOf(t)
+	steps := dlakCaptureSteps(t)
+	var ids []string
+	for _, s := range steps {
+		ids = append(ids, s.id)
+	}
+	var want []string
+	for _, w := range dlakWithCapture() {
+		want = append(want, w[0])
+	}
+	if !slices.Equal(ids, want) || len(ids) != 31 {
+		t.Errorf("golden-claude-capture/STEPS prints %v, want the 31 steps %v", ids, want)
+	}
+	// Every other step is golden-claude's, word for word.
+	rest := slices.DeleteFunc(slices.Clone(steps), func(s dlakStep) bool { return slices.Contains(dlakCaptureIDs(), s.id) })
+	if !reflect.DeepEqual(rest, dlakClaudeSteps(t)) {
+		t.Error("without the capture steps golden-claude-capture/STEPS is not golden-claude/STEPS")
+	}
+	for what, out := range dlakRecOutputs(t) {
+		for _, s := range out {
+			if slices.Contains(dlakCaptureIDs(), s.id) {
+				t.Errorf("%s prints the capture step %s", what, s.id)
+			}
+		}
+	}
+	cs := c.switches + "/capture"
+	exports := c.recordings + "-exports"
+	on := []string{"test ! -L " + cs + " && install -d -o root -g root -m 0755 -- " + cs, "install -o root -g root -m 0644 /dev/null " + cs + "/sample", "stat -c '%u:%g %a %F' -- " + cs + "/sample"}
+	if got := dlakStepByID(steps, "capture-on").cmds; !slices.Equal(got, on) {
+		t.Errorf("the step capture-on prints %q, want %q", got, on)
+	}
+	// capture-off removes the switch, then the emptied exports by a chain.
+	off := dlakStepByID(steps, "capture-off").cmds
+	if len(off) != 2 || off[0] != "rm -- "+cs+"/sample" || !strings.HasPrefix(off[1], "sh -c '") {
+		t.Errorf("the step capture-off prints %q, want the rm of the switch and the chain of the exports", off)
+	}
+	// capture-export lists the managed units, checks that no process of the
+	// holder's uid runs, then makes the exports folder root's and checks it,
+	// then exports.
+	if cmds := dlakStepByID(steps, "capture-export").cmds; len(cmds) != 5 || cmds[0] != dlakRenewUnits(t) ||
+		cmds[1] != "pgrep -u "+dlakSampleVals.huid+"; test $? = 1 && echo holder: no process" ||
+		cmds[2] != "test ! -L "+exports+" && install -d -o root -g root -m 0755 -- "+exports || cmds[3] != "stat -c '%u:%g %a %F' -- "+exports {
+		t.Errorf("capture-export does not list the units, check the holder's processes, then make and check the exports folder: %q", cmds)
+	}
+	// The exports folder is the recordings folder's path with -exports, from the
+	// one layout value.
+	if got := dlakRecKit(t, string(dlakRead(t, dlakScript)), "K_EXPORTS"); got != "$L_RECORDINGS-exports" {
+		t.Errorf("K_EXPORTS is %q, want $L_RECORDINGS-exports", got)
+	}
+	export, handOver := dlakCaptureChains(t)
+	noPath := regexp.MustCompile(`(^|[\s'=(])/[A-Za-z]`)
+	// The three chains count BASE-N by one rule of the number.
+	for _, ch := range []string{export, handOver, off[len(off)-1]} {
+		if script, _ := dlakChain(t, ch); strings.Count(script, `case $k in "" | 0* | *[!0-9]* | ??????????*) continue ;; esac;`) != 1 {
+			t.Errorf("the chain does not skip a BASE-N whose N is not a number by the one rule: %s", script)
+		}
+	}
+	if script, args := dlakChain(t, off[len(off)-1]); !slices.Equal(args, []string{exports + "/sample"}) || noPath.MatchString(script) || strings.Contains(script, c.recordings) {
+		t.Errorf("capture-off's chain names a path in its script or has the arguments %q", args)
+	}
+	for _, ch := range []struct {
+		cmd  string
+		args []string
+	}{
+		{export, []string{cs + "/sample", c.recordings + "/sample/" + dlakGoConst(t, "cmd/ataniq-holder/managed_capture_linux.go", "captureFolderName"), exports + "/sample"}},
+		{handOver, []string{exports + "/sample", "LEAD_UID", "LEAD_GID"}},
+	} {
+		script, args := dlakChain(t, ch.cmd)
+		if !slices.Equal(args, ch.args) {
+			t.Errorf("the chain's arguments are %q, want %q", args, ch.args)
+		}
+		if noPath.MatchString(script) || strings.Contains(script, c.recordings) || strings.Contains(script, c.switches) || strings.Contains(script, "OUT") {
+			t.Errorf("the chain's script names a path: %s", script)
+		}
+		// A name the chain stops at is shown with every byte outside printable
+		// ASCII as ?.
+		if !strings.Contains(script, `bad() { printf "stop: the export holds %s\n" "$(printf "%s" "$1" | tr -c " -~" "?")" >&2;`) {
+			t.Errorf("the chain prints a name it stops at unfiltered: %s", script)
+		}
+	}
+	if chains := dlakRecPhrase(t, "golden-claude-capture/STEPS", dlakSample, steps); !slices.Equal(chains, []string{export, handOver, off[len(off)-1]}) {
+		t.Errorf("the chains that name a recordings path are %q, want the export, the hand-over and the exports' removal", chains)
+	}
+	for _, id := range dlakCaptureIDs() {
+		text := dlakStepByID(steps, id).text
+		if i, j := strings.Index(text, c.recordings), strings.Index(text, dlakRecordingWords); i < 0 || j < i || strings.Count(text, dlakRecordingWords) != 1 {
+			t.Errorf("the step %s does not end with the fixed words after it names %s: %s", id, c.recordings, text)
+		}
+	}
+	for id, phrases := range map[string][]string{
+		"capture-on": {"only for a project that the owner has named a disposable project", "only when AGENTS.md of the deployed commit holds the agent rule on recordings",
+			"A capture holds everything the lead's screen shows, a login address or code, the account's e-mail address and organisation name, tokens and file contents among it",
+			"for making test fixtures from a throwaway project only", "The owner exports it with the step capture-export",
+			"the holder's event log names the code capture-on with the state part-capture", "capture-off there means that the switch was not seen",
+			"The switch stays on until the words of a good export were seen", dlakEarly, "The third command must print 0:0 644 regular empty file."},
+		"capture-export": {"into a new folder of root's, " + exports + "/sample-N, with N one more than the highest number there",
+			"It needs only that no managed unit is loaded, so it may be typed before end-login and remove-login, although it prints after them",
+			"must print the line leads: listed and nothing else",
+			"The second must print the line holder: no process and nothing else: no process of the holder's account, uid " + dlakSampleVals.huid + ", runs, in a unit or outside one; on anything else stop",
+			"the fourth must print 0:0 755 directory: no other account can write there", "The fifth sets umask 077 first",
+			"checks that it is where it must be and that it is empty", "takes every right of the group and others away, so that the copy is root's and no right of the group or others is left on any folder or file",
+			"its last line must be exactly the capture is exported: EXPORT, N launches, M files",
+			"stop: the export holds NAME, the name only with every byte outside printable ASCII shown as ?",
+			"nothing below the project's recording folder but the capture folder, which rests on the second command",
+			"a login address or code, the account's e-mail address and organisation name, tokens and file contents among it",
+			"only from a disposable project and only to make test fixtures", "Until the hand-over the copy is root's, and no agent opens it",
+			"The export never enters a repository, a clone or the drafts: it stays in the exports folder.",
+			"The owner tells the lead the last line's words only", "The switch stays on", "No agent types this step."},
+		"capture-hand-over": {"at once or after the owner's own look, as the owner decided", "the highest-numbered " + exports + "/sample-N",
+			"checks that it is where it must be", "takes every right of the group and others away while root still owns all of it, and only then gives the folder and its content to the lead's account, the export folder itself last",
+			"Its last line must be exactly the capture is handed over: EXPORT.", "with every byte outside printable ASCII as ?",
+			"From then on the lead's sessions may read this one copy and nothing else of the capture",
+			"removes its content with rm -r -- EXPORT/capture when the fixtures are merged, at the latest seven days after the export, and logs it",
+			"the second command of capture-off then removes the emptied folder",
+			"A copy that was never handed over is removed by the owner as root.", "No agent types this step."},
+		"capture-off": {"only after the words of a good export were seen, or on the owner's word that no capture is wanted", "The first command removes the switch and no capture.",
+			"The second is typed after the lead's account has removed the content of each handed-over export",
+			"N all digits, and never another project's folder whose name only starts the same",
+			"rmdir names each export it could not remove, one that still holds its content, and changes nothing there",
+			"Its last line is exports removed: N", "with no export of this project it removes nothing and prints exports removed: 0",
+			"A copy that was never handed over is removed by the owner as root."},
+	} {
+		text, at := dlakStepByID(steps, id).text, 0
+		for _, p := range phrases {
+			i := strings.Index(text[at:], p)
+			if i < 0 {
+				t.Errorf("the step %s does not say, in its order, %q: %s", id, p, text)
+				continue
+			}
+			at += i + len(p)
+		}
+	}
+	// The pin's greps: the two last lines' words only in the capture golden.
+	for _, g := range []string{"golden/STEPS", "golden-claude/STEPS", "golden-claude-capture/STEPS"} {
+		text := string(dlakRead(t, dlakSamples+"/"+g))
+		in := strings.Contains(text, "the capture is exported: ") && strings.Contains(text, "the capture is handed over: ")
+		if in != (g == "golden-claude-capture/STEPS") || !strings.Contains(text, "\nstep recordings (root, lead): ") {
+			t.Errorf("%s: the export's last words are there: %v, want them only in the capture golden", g, in)
+		}
+	}
+	script := string(dlakRead(t, dlakScript))
+	if f := dlakRecKit(t, script, "K_CAPTURE_FOLDER"); f != dlakGoConst(t, "cmd/ataniq-holder/managed_capture_linux.go", "captureFolderName") {
+		t.Errorf("K_CAPTURE_FOLDER %q is not the holder's captureFolderName", f)
+	}
+	if got := dlakQuoted(t, script, "K_CAPTURE_IDS"); got != strings.Join(dlakCaptureIDs(), " ") {
+		t.Errorf("K_CAPTURE_IDS is %q", got)
+	}
+	// The sample: the Claude lead's arguments and the option; its golden folder
+	// holds STEPS alone.
+	if got, want := string(dlakRead(t, dlakSamples+"/sample-claude-capture/args")), string(dlakRead(t, dlakSamples+"/sample-claude/args"))+"--capture-disposable\n"+dlakSample+"\n"; got != want {
+		t.Errorf("sample-claude-capture/args is not sample-claude/args and --capture-disposable %s", dlakSample)
+	}
+	entries, err := os.ReadDir(filepath.Join(root(t), dlakSamples, "golden-claude-capture"))
+	if err != nil || len(entries) != 1 || entries[0].Name() != "STEPS" {
+		t.Errorf("golden-claude-capture holds %v (%v), want STEPS alone", entries, err)
+	}
+}
+
+// dlakRecCaptureOption: the option's refusals, each before anything is made,
+// and where the kit takes the account that the hand-over gives the copy to.
+func dlakRecCaptureOption(t *testing.T) {
+	dlakUnprivileged(t)
+	task := filepath.Join(root(t), dlakSamples, "sample-claude/task")
+	claude := func(projects string, extra ...string) []string {
+		a := dlakLiveArgs(t, append([]string{"--provider-host", "host.sample", "--agent", "claude", "--model", "sample-model-1", "--budget", "sample",
+			"--agent-file", "/srv/sample/claude", "--task", task}, extra...)...)
+		if projects != "" {
+			a[slices.Index(a, "--projects")+1] = projects
+		}
+		return a
+	}
+	const (
+		agentsWant  = "refused: capture the checkout's AGENTS.md does not hold the agent rule on recordings (recording of a lead)\n"
+		accountWant = "refused: capture the kit runs as the holder or the workload account of the project\n"
+	)
+	dlakWriteRefused(t, "refused: capture --capture-disposable is not the --project value\n", claude("", "--capture-disposable", "other")...)
+	dlakWriteRefused(t, "refused: usage --capture-disposable is given twice\n", claude("", "--capture-disposable", dlakSample, "--capture-disposable", dlakSample)...)
+	dlakWriteRefused(t, "refused: capture --capture-disposable is for --agent claude only\n", dlakLiveArgs(t, "--provider-host", "host.sample", "--capture-disposable", dlakSample)...)
+	dlakUpdateRefused(t, "refused: capture --capture-disposable is for --write only: the update mode prints no recording step\n",
+		dlakUpdateLive(t, "--agent", "claude", "--start", "fresh", "--capture-disposable", dlakSample)...)
+	if out, code := dlakRun(t, dlakRunOpts{plain: dlakQuiet(t)}, "--dry", "--agent", "claude", "--capture-disposable", dlakSample); code != 2 || !strings.HasPrefix(out, "refused: usage ") {
+		t.Errorf("--dry with the option: exit %d, %q", code, out)
+	}
+	// Projects files in which the holder or the workload account is the test's.
+	uid := os.Getuid()
+	if uid < 1 || uid > 60999 {
+		t.Skipf("the test's uid %d is not a uid of the projects file", uid)
+	}
+	line := strings.Split(string(dlakRead(t, dlakSamples+"/sample/projects")), "\n")[0]
+	mine := func(old, repl string) string {
+		p := filepath.Join(t.TempDir(), "projects")
+		if !strings.Contains(line, old) {
+			t.Fatalf("the sample line holds no %q", old)
+		}
+		dlakWrite(t, p, strings.Replace(line, old, repl, 1)+"\n")
+		return p
+	}
+	holder := mine("holder=ataniq-dev-h01:1101:", "holder=ataniq-dev-h01:"+strconv.Itoa(uid)+":")
+	workload := mine("workload=ataniq-dev-w01:1201:", "workload=ataniq-dev-w01:"+strconv.Itoa(uid)+":")
+	dlakWriteRefused(t, accountWant, claude(holder, "--capture-disposable", dlakSample)...)
+	dlakWriteRefused(t, accountWant, claude(workload, "--capture-disposable", dlakSample)...)
+	// The checkout's AGENTS.md: a copied tree without it, with other words, and
+	// with the checkout's, which goes on to the next refusal.
+	tree := dlakTree(t)
+	kit := filepath.Join(tree, dlakScript)
+	dlakWriteRefusedBy(t, kit, false, agentsWant, claude(holder, "--capture-disposable", dlakSample)...)
+	dlakWrite(t, filepath.Join(tree, "AGENTS.md"), "# rules\n\nAn agent never opens a recording.\n")
+	dlakWriteRefusedBy(t, kit, false, agentsWant, claude(holder, "--capture-disposable", dlakSample)...)
+	agents := string(dlakRead(t, "AGENTS.md"))
+	rule := dlakQuoted(t, string(dlakRead(t, dlakScript)), "K_RECORDING_RULE")
+	if rule != "recording of a lead" || strings.Count(agents, rule) != 1 {
+		t.Errorf("the kit's phrase %q appears %d times in AGENTS.md, want once", rule, strings.Count(agents, rule))
+	}
+	dlakWrite(t, filepath.Join(tree, "AGENTS.md"), agents)
+	dlakWriteRefusedBy(t, kit, false, accountWant, claude(holder, "--capture-disposable", dlakSample)...)
+	// The export lies in root's exports folder, not beside OUT: check_out holds
+	// OUT to no rule of the capture.
+	script := string(dlakRead(t, dlakScript))
+	if f := dlakFunc(script, "check_out"); strings.Contains(f, "A_CAPTURE") || strings.Contains(script, "refused: capture the parent of OUT") {
+		t.Error("check_out still judges OUT's place for the capture")
+	}
+	// The hand-over's account: the kit's own uid and the group of id -g, set
+	// where do_write fills OUT, and placeholders in --dry and the goldens.
+	w := dlakFunc(script, "do_write")
+	if strings.Count(script, "id -g") != 1 || !strings.Contains(w, "_gid=$(id -g 2>/dev/null)") || !strings.Contains(w, "\n  MY_GID=$_gid\n") ||
+		!strings.Contains(w, "\n  S_OUT=$OUT S_LUID=$MY_UID S_LGID=$MY_GID\n") || strings.Index(w, "MY_GID=$_gid") > strings.Index(w, "mkdir -m 0700") {
+		t.Error("do_write does not take the group by one id -g before OUT is made and set S_LUID and S_LGID with S_OUT")
+	}
+	if !strings.Contains(dlakFunc(script, "set_placeholders"), "S_LUID=LEAD_UID S_LGID=LEAD_GID") || !strings.Contains(dlakFunc(script, "st_render"), "\n  S_OUT=OUT S_LUID=LEAD_UID S_LGID=LEAD_GID\n") ||
+		!strings.Contains(dlakFunc(script, "st_golden_capture"), "\n  S_OUT=OUT S_LUID=LEAD_UID S_LGID=LEAD_GID\n") {
+		t.Error("--dry and the goldens do not print LEAD_UID and LEAD_GID")
+	}
+	if !strings.Contains(dlakFunc(script, "judge_capture"), `[ "$ST_MODE" = 0 ] || return 0`) {
+		t.Error("the AGENTS.md and account checks do not run in --write only")
+	}
+}
+
+// dlakRecChainText: after the cd -P into the export folder each script holds
+// the folder to its own path with pwd -P, and then names the export folder,
+// BASE or a BASE-N path only in its last line (and the export in its closing
+// rmdir, which gone defines before).
+func dlakRecChainText(t *testing.T) {
+	export, handOver := dlakCaptureChains(t)
+	const pwd = ` test "$(pwd -P)" = "$e" || { echo "stop: the export folder is not where it must be" >&2; `
+	for _, c := range []struct {
+		name, cmd, base, last, cd string
+	}{
+		{"the export", export, `$2`, `printf "the capture is exported: `, `cd -P -- "$e" || gone;`},
+		{"the hand-over", handOver, `$0`, `printf "the capture is handed over: `, `cd -P -- "$e" &&`},
+	} {
+		script, _ := dlakChain(t, c.cmd)
+		_, after, ok := strings.Cut(script, c.cd)
+		if !ok || strings.Count(script, "cd -P") != 1 {
+			t.Fatalf("%s does not enter the folder once with cd -P", c.name)
+		}
+		rest, ok := strings.CutPrefix(after, pwd)
+		if !ok || strings.Count(script, "pwd -P") != 1 {
+			t.Fatalf("%s does not hold the folder to its path with pwd -P right after cd -P: %s", c.name, after)
+		}
+		after = rest
+		i := strings.LastIndex(after, c.last)
+		if i < 0 || strings.Contains(after[i:], ";") {
+			t.Fatalf("%s does not end with its last line: %s", c.name, after)
+		}
+		if body := after[:i]; strings.Contains(body, "$e") || strings.Contains(body, "${e") || strings.Contains(body, c.base) {
+			t.Errorf("%s names the folder after its cd -P: %s", c.name, body)
+		}
+		if strings.Count(after[i:], `"$e"`) != 1 {
+			t.Errorf("%s's last line does not name the folder once", c.name)
+		}
+	}
+	script, _ := dlakChain(t, export)
+	if before, _, _ := strings.Cut(script, `cd -P -- "$e"`); !strings.Contains(before, `gone() { cd / && rmdir -- "$e"; exit 1; }`) || strings.Count(script, "rmdir") != 1 {
+		t.Error("the export's only rmdir is not the closing one, from /")
+	}
+	// The export sets its own umask first, and takes the rights of the group
+	// and others from the copy, which it checks is no link, before the walk.
+	if !strings.HasPrefix(script, "umask 077; ") || strings.Count(script, "umask") != 1 || strings.Count(script, "chmod") != 1 ||
+		!strings.Contains(script, `cp -R -P -T -- "$1" capture || fail; test ! -L capture && test -d capture || bad capture; chmod -R go-rwx -- capture || fail; l=0; m=0;`) {
+		t.Errorf("the export does not start with umask 077 or does not take every right of the group and others from the copy right after the cp: %s", script)
+	}
+	// The hand-over takes the rights while root owns the tree, and gives it away
+	// only after: a chmod -R after the chown walks a tree the lead's account can
+	// already change.
+	script, _ = dlakChain(t, handOver)
+	// The export folder itself changes owner last, after the recursive chown of
+	// capture, so nothing below it is reachable by another account meanwhile.
+	if strings.Count(script, "chmod") != 1 || strings.Count(script, "chown") != 2 ||
+		!strings.HasSuffix(script, `; chmod -R go-rwx -- . && chown -R -h -- "$1:$2" capture && chown -h -- "$1:$2" . && printf "the capture is handed over: %s\n" "$e"`) {
+		t.Errorf("the hand-over does not run chmod -R, then chown -R -h of capture, then chown -h of ., as its last commands: %s", script)
+	}
+}
+
+// dlakCut is the script with part removed, which it must hold once: a
+// throwaway copy that shows what a check does alone.
+func dlakCut(t *testing.T, script, part string) string {
+	t.Helper()
+	if strings.Count(script, part) != 1 {
+		t.Fatalf("the script does not hold %q once", part)
+	}
+	return strings.Replace(script, part, "", 1)
+}
+
+// dlakNotWhere is the stop line of both chains when the export folder is not
+// at its own path after cd -P.
+const dlakNotWhere = "stop: the export folder is not where it must be\n"
+
+// dlakRecExportChain: the export over temporary trees.
+func dlakRecExportChain(t *testing.T) {
+	c := dlakCaptureTree(t)
+	rec, sw := dlakSnapshot(t, filepath.Join(c.root, "rec")), dlakSnapshot(t, filepath.Join(c.root, "switch"))
+	var launches []string
+	for l := range dlakLaunches {
+		launches = append(launches, "launch "+l)
+	}
+	slices.Sort(launches)
+	last := func(e string) string {
+		return strings.Join(launches, "\n") + "\nthe capture is exported: " + e + ", 2 launches, 8 files\n"
+	}
+	for n := 1; n <= 2; n++ {
+		out, errOut, code := c.export(t)
+		e := c.base + "-" + strconv.Itoa(n)
+		if code != 0 || out != last(e) {
+			t.Fatalf("export %d: exit %d, %q (%s), want %q", n, code, out, errOut, last(e))
+		}
+		if got := dlakSnapshot(t, filepath.Join(e, "capture")); !reflect.DeepEqual(got, dlakSnapshot(t, c.src)) {
+			t.Errorf("export %d: the copy is not the capture: %v", n, got)
+		}
+		if got := dlakSnapshot(t, e); len(got) != len(dlakSnapshot(t, c.src))+1 || got["."] != "drwx------" {
+			t.Errorf("export %d: the export folder holds more than the copy or is not 0700: %v", n, got["."])
+		}
+	}
+	if !reflect.DeepEqual(dlakSnapshot(t, filepath.Join(c.root, "rec")), rec) || !reflect.DeepEqual(dlakSnapshot(t, filepath.Join(c.root, "switch")), sw) {
+		t.Error("the export changed the capture or the switch")
+	}
+	// A source of open modes, a launch folder of 0755 and a file of 0644 in it,
+	// exported under the typing shell's umask 022: no entry of the copy keeps a
+	// right of the group or others. A copy of the script without its umask 077
+	// and its chmod leaves such rights, which shows the case is what it checks.
+	for _, without := range []bool{false, true} {
+		c := dlakCaptureTree(t)
+		l := filepath.Join(c.src, "0123456789abcdef0123456789abcdef")
+		dlakChmod(t, l, 0o755)
+		dlakChmod(t, filepath.Join(l, "README.txt"), 0o644)
+		script := dlakExportScript(t)
+		if without {
+			script = dlakCut(t, dlakCut(t, script, "umask 077; "), "chmod -R go-rwx -- capture || fail; ")
+		}
+		out, errOut, code := dlakChainRunUmask(t, c.root, script, []string{c.sw, c.src, c.base}, dlakExportTools...)
+		if code != 0 || !strings.Contains(out, "the capture is exported: ") {
+			t.Fatalf("the export of open modes: exit %d, %q (%s)", code, out, errOut)
+		}
+		var open []string
+		err := filepath.WalkDir(c.base+"-1", func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			info, err := d.Info()
+			if err == nil && info.Mode().Perm()&0o077 != 0 {
+				open = append(open, p+" "+info.Mode().String())
+			}
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if without != (len(open) != 0) {
+			t.Errorf("the export of open modes (without the umask and the chmod: %v) leaves rights of the group or others on %v", without, open)
+		}
+	}
+	// N is one more than the highest number there: with only PROJECT-2, PROJECT-3.
+	c = dlakCaptureTree(t)
+	if err := os.Mkdir(c.base+"-2", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if out, errOut, code := c.export(t); code != 0 || out != last(c.base+"-3") {
+		t.Errorf("the gap: exit %d, %q (%s), want %q", code, out, errOut, last(c.base+"-3"))
+	}
+	if _, err := os.Lstat(c.base + "-1"); err == nil {
+		t.Error("the gap: the export made PROJECT-1")
+	}
+	a := filepath.Join("capture", "0123456789abcdef0123456789abcdef")
+	for _, b := range []struct {
+		name, stop string
+		make       func(t *testing.T, c dlakCapTree)
+	}{
+		{"a link", "stop: the export holds " + a + "/0002.txt\n", func(t *testing.T, c dlakCapTree) {
+			dlakLink(t, "README.txt", filepath.Join(c.src, "..", a, "0002.txt"))
+		}},
+		{"a fifo", "stop: the export holds " + a + "/0002.txt\n", func(t *testing.T, c dlakCapTree) {
+			if out, err := exec.Command("mkfifo", filepath.Join(c.src, "..", a, "0002.txt")).CombinedOutput(); err != nil {
+				t.Fatalf("mkfifo: %v %s", err, out)
+			}
+		}},
+		{"an unknown name", "stop: the export holds " + a + "/notes.md\n", func(t *testing.T, c dlakCapTree) { dlakWrite(t, filepath.Join(c.src, "..", a, "notes.md"), "x\n") }},
+		{"a name with an ESC byte", "stop: the export holds " + a + "/00?1.txt\n", func(t *testing.T, c dlakCapTree) {
+			dlakWrite(t, filepath.Join(c.src, "..", a, "00\x1b1.txt"), "x\n")
+		}},
+		{"a name with a newline", "stop: the export holds " + a + "/00?1.txt\n", func(t *testing.T, c dlakCapTree) {
+			dlakWrite(t, filepath.Join(c.src, "..", a, "00\n1.txt"), "x\n")
+		}},
+		{"a file one level too deep", "stop: the export holds " + a + "/sub\n", func(t *testing.T, c dlakCapTree) {
+			if err := os.Mkdir(filepath.Join(c.src, "..", a, "sub"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			dlakWrite(t, filepath.Join(c.src, "..", a, "sub", "0001.txt"), "x\n")
+		}},
+		{"a file beside the launches", "stop: the export holds capture/README.txt\n", func(t *testing.T, c dlakCapTree) { dlakWrite(t, filepath.Join(c.src, "README.txt"), "x\n") }},
+		{"a launch folder of another name", "stop: the export holds capture/0123\n", func(t *testing.T, c dlakCapTree) {
+			if err := os.Mkdir(filepath.Join(c.src, "0123"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"a missing switch", "", func(t *testing.T, c dlakCapTree) { dlakRemove(t, c.sw) }},
+		{"a linked switch", "", func(t *testing.T, c dlakCapTree) {
+			dlakWrite(t, filepath.Join(c.root, "other"), "")
+			dlakRemove(t, c.sw)
+			dlakLink(t, filepath.Join(c.root, "other"), c.sw)
+		}},
+		{"a missing source", "", func(t *testing.T, c dlakCapTree) {
+			if err := os.RemoveAll(c.src); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"a linked source", "", func(t *testing.T, c dlakCapTree) {
+			real := filepath.Join(filepath.Dir(c.src), "real")
+			if err := os.Rename(c.src, real); err != nil {
+				t.Fatal(err)
+			}
+			dlakLink(t, real, c.src)
+		}},
+	} {
+		c := dlakCaptureTree(t)
+		b.make(t, c)
+		rec, sw := dlakSnapshot(t, filepath.Join(c.root, "rec")), dlakSnapshot(t, filepath.Join(c.root, "switch"))
+		out, errOut, code := c.export(t)
+		if code != 1 || strings.Contains(out, "the capture is exported") {
+			t.Errorf("%s: exit %d, %q, want exit 1 without the last line", b.name, code, out)
+		}
+		if b.stop != "" && !strings.Contains(errOut, b.stop) {
+			t.Errorf("%s: the stop line is not %q: %q", b.name, b.stop, errOut)
+		}
+		if strings.ContainsAny(errOut, "\x1b") {
+			t.Errorf("%s: the stop line holds a byte outside printable ASCII: %q", b.name, errOut)
+		}
+		if entries, err := os.ReadDir(c.exports); err != nil || len(entries) != 0 {
+			t.Errorf("%s: a copy is left in the exports folder: %v %v", b.name, entries, err)
+		}
+		if !reflect.DeepEqual(dlakSnapshot(t, filepath.Join(c.root, "rec")), rec) || !reflect.DeepEqual(dlakSnapshot(t, filepath.Join(c.root, "switch")), sw) {
+			t.Errorf("%s: the export changed the capture or the switch", b.name)
+		}
+	}
+	// The exports folder a link: the export folder is made through it, the
+	// pwd -P check stops, and the emptied folder is removed again.
+	c = dlakCaptureTree(t)
+	real := filepath.Join(c.root, "real-exports")
+	if err := os.Rename(c.exports, real); err != nil {
+		t.Fatal(err)
+	}
+	dlakLink(t, real, c.exports)
+	if out, errOut, code := c.export(t); code != 1 || strings.Contains(out, "exported") || !strings.Contains(errOut, dlakNotWhere) {
+		t.Errorf("the exports folder a link: exit %d, %q, %q", code, out, errOut)
+	}
+	if entries, err := os.ReadDir(real); err != nil || len(entries) != 0 {
+		t.Errorf("the exports folder a link: something is left behind the link: %v %v", entries, err)
+	}
+	// The export folder's name turned into a link to another empty folder of
+	// root's form between the mkdir and the cd -P (a stub of mkdir makes the
+	// link): the pwd -P check alone stops it, and nothing lands in the other
+	// folder. The same script without the pwd -P check copies there, which
+	// shows the check is what bites.
+	for _, without := range []bool{false, true} {
+		c := dlakCaptureTree(t)
+		other := filepath.Join(c.root, "other")
+		if err := os.Mkdir(other, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		script := dlakExportScript(t)
+		if without {
+			script = dlakCut(t, script, `test "$(pwd -P)" = "$e" || { echo "stop: the export folder is not where it must be" >&2; gone; }; `)
+		}
+		stub := map[string]string{"mkdir": `ln -s '` + other + `' "$4"` + "\n"}
+		out, errOut, code := c.exportWith(t, script, stub, "ln")
+		entries, err := os.ReadDir(other)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if without {
+			if code != 0 || len(entries) == 0 {
+				t.Errorf("without the pwd -P check the export did not land in the other folder (exit %d, %q, %q): the case shows nothing", code, out, errOut)
+			}
+			continue
+		}
+		if code != 1 || strings.Contains(out, "exported") || !strings.Contains(errOut, dlakNotWhere) || len(entries) != 0 {
+			t.Errorf("the export folder a link: exit %d, %q, %q, the other folder holds %v", code, out, errOut, entries)
+		}
+	}
+}
+
+// dlakRecHandOverChain: the hand-over over temporary trees.
+func dlakRecHandOverChain(t *testing.T) {
+	if p, err := exec.LookPath("stat"); err != nil || p == "" {
+		t.Skip("no stat")
+	}
+	owner := func(t *testing.T, p string) string {
+		t.Helper()
+		out, err := exec.Command("stat", "-c", "%u:%g", "--", p).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	me := strconv.Itoa(os.Getuid()) + ":" + strconv.Itoa(os.Getgid())
+	exported := func(t *testing.T, n int) dlakCapTree {
+		t.Helper()
+		c := dlakCaptureTree(t)
+		for i := 0; i < n; i++ {
+			if _, errOut, code := c.export(t); code != 0 {
+				t.Fatalf("the export failed: %s", errOut)
+			}
+		}
+		return c
+	}
+	// The newest copy is given to the test's account, without rights for the
+	// group and others; the older copy stays as it is.
+	c := exported(t, 2)
+	newest := c.base + "-2"
+	readme := filepath.Join(newest, "capture/0123456789abcdef0123456789abcdef/README.txt")
+	dlakChmod(t, readme, 0o640)
+	older := dlakSnapshot(t, c.base+"-1")
+	out, errOut, code := c.handOver(t, false)
+	if code != 0 || out != "the capture is handed over: "+newest+"\n" {
+		t.Fatalf("the hand-over: exit %d, %q (%s)", code, out, errOut)
+	}
+	if info, err := os.Stat(readme); err != nil || info.Mode().Perm() != 0o600 || owner(t, readme) != me || owner(t, newest) != me {
+		t.Errorf("the newest copy is not the test's account's with no rights for others: %v %v", info, err)
+	}
+	if !reflect.DeepEqual(dlakSnapshot(t, c.base+"-1"), older) {
+		t.Error("the hand-over changed the older copy")
+	}
+	// The calls in their order, recorded by stubs that then run the real tools:
+	// the chmod of the whole export while root owns it, the recursive chown of
+	// capture, and the export folder itself last.
+	c = exported(t, 1)
+	log := filepath.Join(c.root, "calls")
+	stubs := map[string]string{}
+	for _, n := range []string{"chmod", "chown"} {
+		p, err := exec.LookPath(n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stubs[n] = `printf '%s\n' "` + n + ` $*" >> '` + log + `'` + "\nexec '" + p + `' "$@"` + "\n"
+	}
+	if out, errOut, code := dlakChainRun(t, c.root, dlakHandOverScript(t), []string{c.base, strconv.Itoa(os.Getuid()), strconv.Itoa(os.Getgid())}, stubs, "stat", "tr"); code != 0 || !strings.Contains(out, "handed over") {
+		t.Fatalf("the recorded hand-over: exit %d, %q (%s)", code, out, errOut)
+	}
+	want := "chmod -R go-rwx -- .\nchown -R -h -- " + me + " capture\nchown -h -- " + me + " .\n"
+	if got, err := os.ReadFile(log); err != nil || string(got) != want {
+		t.Errorf("the hand-over's calls are %q, want %q: the export folder must change owner last", got, want)
+	}
+	// The printed uid 0 refuses a copy that is not root's.
+	c = exported(t, 1)
+	before := dlakSnapshot(t, c.exports)
+	if out, _, code := c.handOver(t, true); code != 1 || strings.Contains(out, "handed over") || !reflect.DeepEqual(dlakSnapshot(t, c.exports), before) {
+		t.Errorf("the printed hand-over took a copy that is not root's: exit %d, %q", code, out)
+	}
+	// A BASE-N that is a link to another folder of the same uid, holding other
+	// names or a copy of the export's form, or a folder of other names (one
+	// with an ESC byte, one with a newline): refused, with nothing changed
+	// there. pre is the checks before cd -P; without them the pwd -P check
+	// alone refuses the link, and without that too the hand-over gives the
+	// other folder away, which shows the check is what bites.
+	const pre = `test ! -L "$e" && dir "$e" || { echo "stop: the newest export is not a folder of root with mode 700" >&2; exit 1; }; `
+	const pwd = ` && test "$(pwd -P)" = "$e"`
+	for _, k := range []struct {
+		name         string
+		linked, form bool
+		secret       string
+		cut          []string
+		stop         string
+	}{
+		{"a link to a folder of other names", true, false, "secret.txt", nil, "stop: the newest export is not a folder of root with mode 700\n"},
+		{"a link to a folder of the export's form", true, true, "", nil, "stop: the newest export is not a folder of root with mode 700\n"},
+		{"a link to a folder of the export's form, without the checks before cd -P", true, true, "", []string{pre}, dlakNotWhere},
+		{"a folder of other names", false, false, "secret.txt", nil, "stop: the export holds secret.txt\n"},
+		{"a folder of a name with an ESC byte", false, false, "se\x1bcret", nil, "stop: the export holds se?cret\n"},
+		{"a folder of a name with a newline", false, false, "se\ncret", nil, "stop: the export holds se?cret\n"},
+	} {
+		c := exported(t, 1)
+		other := filepath.Join(c.root, "other")
+		if !k.linked {
+			other = c.base + "-2"
+		}
+		if err := os.Mkdir(other, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if k.linked {
+			dlakLink(t, other, c.base+"-2")
+		}
+		secret := filepath.Join(other, k.secret)
+		if k.form {
+			secret = filepath.Join(other, "capture/0123456789abcdef0123456789abcdef/README.txt")
+			if err := os.MkdirAll(filepath.Dir(secret), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		dlakWrite(t, secret, "x\n")
+		dlakChmod(t, secret, 0o640)
+		before, first := dlakSnapshot(t, other), dlakSnapshot(t, c.base+"-1")
+		script := dlakHandOverScript(t)
+		for _, p := range k.cut {
+			script = dlakCut(t, script, p)
+		}
+		out, errOut, code := c.handOverWith(t, script)
+		if code != 1 || strings.Contains(out, "handed over") || !strings.Contains(errOut, k.stop) || strings.ContainsAny(errOut, "\x1b") {
+			t.Errorf("%s: exit %d, %q, %q, want exit 1 with %q and without the last line", k.name, code, out, errOut, k.stop)
+		}
+		if !reflect.DeepEqual(dlakSnapshot(t, other), before) || !reflect.DeepEqual(dlakSnapshot(t, c.base+"-1"), first) {
+			t.Errorf("%s: the hand-over changed a folder", k.name)
+		}
+		if len(k.cut) != 0 {
+			// The same without the pwd -P check: the other folder is given away.
+			out, _, code := c.handOverWith(t, dlakCut(t, script, pwd))
+			if info, err := os.Stat(secret); code != 0 || !strings.Contains(out, "handed over") || err != nil || info.Mode().Perm() != 0o600 {
+				t.Errorf("%s: without the pwd -P check the hand-over did not take the other folder (exit %d, %q): the case shows nothing", k.name, code, out)
+			}
+		}
+	}
+	// The exports folder a link: the pwd -P check stops, nothing changes behind it.
+	c = exported(t, 1)
+	real := filepath.Join(c.root, "real-exports")
+	if err := os.Rename(c.exports, real); err != nil {
+		t.Fatal(err)
+	}
+	dlakLink(t, real, c.exports)
+	dlakChmod(t, filepath.Join(real, "sample-1/capture/0123456789abcdef0123456789abcdef/README.txt"), 0o640)
+	before = dlakSnapshot(t, real)
+	if out, errOut, code := c.handOver(t, false); code != 1 || strings.Contains(out, "handed over") || !strings.Contains(errOut, dlakNotWhere) || !reflect.DeepEqual(dlakSnapshot(t, real), before) {
+		t.Errorf("the exports folder a link: exit %d, %q, %q", code, out, errOut)
+	}
+	// No export at all.
+	c = dlakCaptureTree(t)
+	if out, errOut, code := c.handOver(t, false); code != 1 || out != "" || !strings.Contains(errOut, "stop: there is no export") {
+		t.Errorf("no export: exit %d, %q, %q", code, out, errOut)
+	}
+}
+
+// dlakRecExportsOffChain: capture-off's second command over temporary trees
+// removes only the project's emptied PROJECT-N, N all digits, and never
+// another project's PROJECT-NAME-N.
+func dlakRecExportsOffChain(t *testing.T) {
+	cmds := dlakStepByID(dlakCaptureSteps(t), "capture-off").cmds
+	if len(cmds) != 2 {
+		t.Fatalf("capture-off prints %q, want two commands", cmds)
+	}
+	script, _ := dlakChain(t, cmds[1])
+	run := func(c dlakCapTree) (string, string, int) {
+		return dlakChainRun(t, c.root, script, []string{c.base}, nil, "rmdir")
+	}
+	c := dlakCaptureTree(t)
+	other := filepath.Join(c.root, "other")
+	for _, d := range []string{"sample-1", "sample-2", "sample-x-1", "sample-01", "sample-", "sample-1x", "sample-x"} {
+		if err := os.Mkdir(filepath.Join(c.exports, d), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(other, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dlakLink(t, other, c.base+"-3")
+	dlakWrite(t, filepath.Join(c.base+"-2", "capture"), "x\n")
+	out, errOut, _ := run(c)
+	if out != "exports removed: 1\n" {
+		t.Errorf("the removal printed %q (%s), want exports removed: 1", out, errOut)
+	}
+	if _, err := os.Lstat(c.base + "-1"); err == nil {
+		t.Error("the emptied sample-1 is still there")
+	}
+	for _, d := range []string{"sample-2", "sample-3", "sample-x-1", "sample-01", "sample-", "sample-1x", "sample-x"} {
+		if _, err := os.Lstat(filepath.Join(c.exports, d)); err != nil {
+			t.Errorf("the removal took %s: %v", d, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(c.base+"-2", "capture")); err != nil {
+		t.Errorf("the removal changed sample-2: %v", err)
+	}
+	if _, err := os.Stat(other); err != nil {
+		t.Errorf("the removal followed the link sample-3: %v", err)
+	}
+	if !strings.Contains(errOut, c.base+"-2") || !strings.Contains(errOut, c.base+"-3") || strings.Contains(errOut, "sample-x") || strings.Contains(errOut, "sample-01") {
+		t.Errorf("rmdir does not name exactly what it could not remove: %q", errOut)
+	}
+	// No export of this project: nothing removed, and the words say so.
+	c = dlakCaptureTree(t)
+	if err := os.Mkdir(filepath.Join(c.exports, "sample-x-1"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if out, errOut, code := run(c); code != 0 || out != "exports removed: 0\n" || errOut != "" {
+		t.Errorf("with no export: exit %d, %q, %q", code, out, errOut)
+	}
+	if _, err := os.Lstat(filepath.Join(c.exports, "sample-x-1")); err != nil {
+		t.Errorf("with no export the removal took another project's folder: %v", err)
 	}
 }

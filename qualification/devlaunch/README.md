@@ -895,6 +895,15 @@ the steps install them with. The kit installs none of them.
 | `desk.conf` | `/etc/ataniq/desk.conf` | `root:root` 0644 | the export, the daemon's and the desk account |
 | `waiver.draft.json` | `/etc/ataniq-devlaunch/waiver.json` | `root:root` 0644, the owner's | the export, the pins, the witness pair, the waiver inputs, a readable `etc/machine-id`, the launcher's digests and the production pins file |
 
+`desk.conf` holds the desk socket, the daemon's uid and
+`recordings=/var/lib/ataniq-devlaunch-recordings`, the dev layout's recordings
+folder, from which the desk shows each lead's recording state. A desk older
+than that key refuses the whole file. So after its `wrote desk.conf` line, and
+in `--dry` after the file's line, the kit prints one line that starts with
+`check desk.conf:` and gives the read-only check of the installed desk that
+comes before `desk.conf` goes in (step 13 of
+[After the dev witness](#after-the-dev-witness)).
+
 `DAEMON_GROUP` is the name of the daemon account's primary group. The waiver
 draft's `builds` pins the six release executables, and it also pins the render
 pair, `ataniq-render` and `ataniq-render-witness`, when the launcher's digests
@@ -1102,6 +1111,20 @@ at `witness`.
     install kit's `files` phase, the plan read and its digest confirmed.
 12. `managed-config` (root, lead): `managed.json` installed.
 13. `seat-desk` (root, lead): `seat-pins`, `desks` and `desk.conf` installed.
+    `desk.conf` holds a third line, `recordings=/var/lib/ataniq-devlaunch-recordings`,
+    which a desk older than that key refuses: the desk account could then not
+    open the desk. So before `desk.conf` goes in, the lead runs the check that
+    the kit prints after `desk.conf`, which reads the installed desk as data:
+    `grep -c -a -F 'desk configuration: recordings given twice' -- /usr/lib/ataniq-devlaunch/ataniq-desk`
+    must print a number above 0; at 0, deploy the new desk first. Beside it,
+    `getent passwd ataniq-desk-owner-dev | cut -d: -f7` should print
+    `/usr/lib/ataniq-devlaunch/ataniq-desk`; if it prints another file, the
+    grep is of that file, and the lead is told. On a machine that is already
+    set up, render the configuration kit again with the same arguments into a
+    new `OUT`, compare its files with the installed ones, and install only
+    `desk.conf`, after the check. While `desk.conf` holds `recordings=`, no
+    desk older than this key is deployed: a roll back would lock the desk
+    account out.
 14. `waiver` (root, owner): the owner reads the draft on the laptop, changes it
     only if they mean to, and installs the final file as root at the waiver's
     path. They record its SHA-256 on the laptop (`sha256sum` of the final file)
@@ -1172,8 +1195,9 @@ machine (N7 4.1, 4.3 and 4.4). It writes one of two profiles, by `--agent`:
 
 For one project it renders root's managed inputs file, its sources and a copy of
 the agent into a new folder, and prints the root steps that put them in place,
-with the workspace and the lead's clone before them and the prepare mode and the
-stamp after. It runs none of those steps. It never runs as root, never runs `git`,
+with the workspace and the lead's clone before them and the prepare mode, the
+recording of the lead's screen and the stamp after, and at the end the steps
+that switch the recording off and remove it. It runs none of those steps. It never runs as root, never runs `git`,
 `runuser`, `install`, `chown`, the prepare mode, the agent, pasta or
 bubblewrap, never starts, enables or reloads a unit, and runs no file of the
 dev executable folder. It does not touch the deploy kit's root helper, the
@@ -1283,7 +1307,7 @@ agent-kit.sh --self-test case DIR
 agent-kit.sh --self-test write ROOT OUT [standin|claude]
 agent-kit.sh --self-test update ROOT OUT fresh|continue
 agent-kit.sh --write OUT --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH] [--standin PATH]
-agent-kit.sh --write OUT --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH]
+agent-kit.sh --write OUT --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH] [--capture-disposable PROJECT]
 agent-kit.sh --update OUT --start fresh|continue --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --provider-host NAME [--revision N] [--pasta PATH] [--bwrap PATH]
 ```
 
@@ -1337,7 +1361,8 @@ inputs is an absolute clean path of letters, digits and `. _ + - /`.
   and two digits from 01 to 99, and its ids are canonical decimals from 1 to
   60999.
 - `--project NAME`: 1 to 63 bytes of lower-case letters, digits and hyphens,
-  starting with a letter, not ending with a hyphen.
+  starting with a letter, not ending with a hyphen, and not `capture`, the name
+  of the folder of the capture switches beside the projects' switch files.
 - The workspace (from that line) is at most 96 bytes (the start card's limit)
   and is not `/` or equal to or below `/home`, `/root`, `/usr`, `/etc`,
   `/proc`, `/sys`, `/dev`, `/run`, `/tmp`, `/var/tmp` or `/boot`.
@@ -1383,6 +1408,18 @@ default, because root states them. `--standin` is refused there.
 `--start fresh|continue` is for `--update` only, where it is required. There
 `--agent claude` is required too, and `--upstream` and `--branch` are refused:
 see [The update mode](#the-update-mode).
+
+`--capture-disposable PROJECT` is for `--write` with `--agent claude` only,
+and only for a project that the owner has named a disposable project. Its
+value must be `--project`'s value again. It prints the four capture steps of
+[Recordings and the capture](#recordings-and-the-capture). The update mode and
+the stand-in refuse it, and `--dry` takes no such option. With it the kit also
+refuses (`capture`) before anything is made: when the checkout's `AGENTS.md`
+does not hold the agent rule on recordings (the words `recording of a lead`),
+and when the kit runs as the project's holder or workload account, to which
+the hand-over would then give the copy. The
+self-test's sample with the option, `sample-claude-capture/args`, renders
+`golden-claude-capture/STEPS`, that folder's one file.
 
 ### The files
 
@@ -1486,9 +1523,13 @@ workload user, in the workspace, and outside those printed steps no agent runs
 the prepare mode on a host. The stamp is the last write, only after the prepare
 step exited 0, and a later re-provision starts by root removing it.
 
-Both profiles print the ten steps of this table. The Claude lead's prints eleven
-more, five before the stamp and six after the start: see
-[The owner's sign-in](#the-owners-sign-in).
+Both profiles print the sixteen steps of this table. The Claude lead's prints
+eleven more, five before the stamp and six after the start: see
+[The owner's sign-in](#the-owners-sign-in). With `--capture-disposable` it
+prints four more: `capture-on` before the stamp, and `capture-export`,
+`capture-hand-over` and `capture-off` after the start. The recording steps and
+the capture steps are in
+[Recordings and the capture](#recordings-and-the-capture).
 
 | Step | Who | Text names |
 |---|---|---|
@@ -1500,8 +1541,14 @@ more, five before the stamp and six after the start: see
 | `inputs` | root, lead | the folders and sources of the sandbox inputs, the lock, and last `lead.json` |
 | `check` | lead | the installed files' hashes against `OUT/SHA256SUMS`, and their owners and modes |
 | `prepare` | root, lead | `ataniq-probe --managed-prepare --inputs INPUTS` as the workload user in the workspace; it must print one line and exit 0 |
+| `recordings` | root, lead | the recordings folder and the switch folder (`root:root` 0755), the free space, and the project's folder (the holder's uid, the desk group, 2750) |
+| `recordings-age` | root, lead | the age rule, a systemd-tmpfiles file of the kit's own name (`root:root` 0644), its dry run and the clean timer |
+| `recordings-on` | root, lead | the project's switch file (`root:root` 0644) with the length `7d` |
 | `stamp` | root, lead | the stamp `lead.provisioned`; for a Claude lead also that `sign-in-check` must have passed |
 | `start` | rule | no step starts a unit, a holder or a lead; every start needs the seat decision |
+| `recordings-off` | root, lead | the removal of the project's switch file |
+| `recordings-remove` | root, lead | on the owner's word, the removal of the project's folder with its captures |
+| `recordings-age-off` | root, lead | when no project's folder is left, the removal of the age rule, the recordings folder put back |
 
 After the agent kit, root registers the enrolled and stamped project on the
 scratch machine. Run `/usr/lib/ataniq-devlaunch/ataniqd-devlaunch admin define --project NAME`
@@ -1561,7 +1608,7 @@ A failed start is searched through the journals of the holder, the launcher and
 the daemon. The rule ends only when the workspace is removed. That is the owner's decision. It is done as
 root, after `remove-login`, and no kit prints a command for it yet.
 
-Five steps come after `prepare` and before `stamp`:
+Five steps come after `prepare` and before the recording steps and `stamp`:
 
 1. `off-check` (root, lead): the host's `net.vsock.child_ns_mode` is `local`, the
    installed settings hold the six lines below, the lead's tree has no `.mcp.json`
@@ -1785,6 +1832,196 @@ Nobody has yet observed these on this version:
   `.claude.json` and `backups`, and then the fresh folder stays until the kit
   knows that name.
 
+### Recordings and the capture
+
+The holder records each managed lead's screen into the project's folder
+`/var/lib/ataniq-devlaunch-recordings/PROJECT` while root's switch file
+`/etc/ataniq-devlaunch/recording/PROJECT` holds a length. The recordings of
+every lead lie below `/var/lib/ataniq-devlaunch-recordings`. No agent opens,
+copies or plays anything below this folder; the only exception is a capture
+the owner exported from a disposable project. Every recording step says so.
+
+Both profiles print six recording steps, all `root, lead`: three right before
+the stamp, so that the first start is recorded, and three after the start. The
+update mode prints none of them.
+
+`recordings`, `recordings-age` and `recordings-on` need only a `prepare` that
+exited 0 and no step of the sign-in. For a Claude lead the kit prints them after
+`sign-in-check`, right before the stamp, but the lead types them right after
+`prepare`, before `off-check` and the owner's sign-in. A stop in one of them (a
+project's folder that exists, a host whose systemd-tmpfiles knows no age prefix,
+too little space) then comes while no login is on the host.
+
+- `recordings`: `install -d` makes the recordings folder and the switch folder
+  `root:root` 0755, whatever root's umask, also a folder that exists, and `stat`
+  must print `0:0 755 directory` twice. A read-only `df` of the recordings folder
+  must print `space: enough`: below the larger of 5 GiB and 10 percent of the file
+  system the recorder records nothing. Then `mkdir -m 0700` makes the project's
+  folder and fails when it exists, `chown` gives it to the holder's uid and the
+  desk group, `chmod` sets 2750, and `stat` must print `HOLDER_UID:ataniq-desk-dev
+  2750 directory`, the form the recorder and the desk accept. If `stat` prints
+  `0:0 700 directory`, it is this step's own half: root removes it with `rmdir`,
+  which takes only an empty folder, and types the step again. Any other existing
+  folder may belong to an earlier lead whose recording period is over (the period
+  starts with its `period-start` file): stop and tell the lead; only the owner
+  decides to remove it. At the first start the record line of the holder journal
+  must show the state `recording`. It shows `snapshot-wait` before that, until
+  the first screen is written, for 30 seconds at most. On `no-snapshot` the
+  recorder tries again a minute later: read the line again then, and if it shows
+  `no-snapshot` once more, stop and tell the lead. On any other state (`switch-off`,
+  `period-over`, `folder`, `start-file`, `low-space`, `disk-full`, `disk-hung`,
+  `disk-failed`, `not-attached`, or `desk-group` of the record part) stop and tell
+  the lead the code word, never a path. The desk shows a recording word for the
+  project only once the configuration kit's `desk.conf` with its `recordings`
+  line is installed.
+- `recordings-age`: the age rule, `/etc/tmpfiles.d/ataniq-devlaunch-recordings.conf`,
+  `root:root` 0644, made only if it does not exist, with three lines:
+
+  ```
+  e /var/lib/ataniq-devlaunch-recordings/* - - - m:30d
+  x /var/lib/ataniq-devlaunch-recordings/*/period-start
+  x /var/lib/ataniq-devlaunch-recordings/*/period-start.tmp
+  ```
+
+  The first removes every file below a project's folder 30 days after its last
+  write, the capture files too: the owner's 30 days hold for every recording. The
+  prefix `m` counts a file's last modification only, so the desk's reads of the
+  segments keep no file. The two `x` lines keep the period file and its
+  temporary name, so a quiet month does not start a new week. When an earlier
+  project's step made the file already, its first command fails at `test ! -e`:
+  that is expected, and the lead types the checks only. The checks are read-only:
+  the file's owner and mode, `systemd-tmpfiles --clean --dry-run` over this file
+  alone, which on the day of the step lists nothing, since no file is 30 days
+  old, and names a line it cannot parse, and the clean timer, which must be
+  `static` and `active` (it runs 15 minutes after boot and then once a day). A
+  host whose systemd-tmpfiles knows no age prefix must not keep the file: the
+  lead removes it and stops. The kit starts and reloads nothing. The form was
+  tried on the scratch machine with a throwaway folder: the dry run named a
+  segment file 40 days old, one that had been read that day, and an old capture
+  file two levels down, and neither period file; a real clean there removed
+  exactly those and kept every folder.
+- `recordings-on`: the project's switch file, `root:root` 0644, holding `7d`, a
+  length and never an end date. The week starts with the project's first
+  segment, not with this step. Removing the file stops a recording within a
+  minute.
+- `recordings-off`: removes the switch file. The recorder stops within a minute.
+- `recordings-remove`: only on the owner's word, `rm -r` of the project's folder.
+  It also removes every capture of the project, so it is typed only after the
+  owner's export showed its last words, or after the owner said that no capture
+  is wanted. It is typed when a secret was shown, or when the owner ends the
+  trial. It removes and never opens a recording.
+- `recordings-age-off`: only when no project's folder is left, `rmdir` of the
+  recordings folder, then `install -d` puts it back at once, then `rm` of the
+  age rule. The `rmdir` fails while a project's folder is there, and then
+  nothing is removed. The folder comes back so that the desk reads `not
+  recorded` and not `recording state unknown`. Removing the rule first would
+  leave files for ever. Its second command, `rmdir` of the exports folder of
+  the capture, fails and changes nothing while an export is there or when no
+  capture was ever exported.
+
+The capture is for a disposable project only: a project that the owner has
+named disposable, for making test fixtures from a throwaway project. While root's
+switch `/etc/ataniq-devlaunch/recording/capture/PROJECT` exists, the holder
+also writes a capture of each launch into
+`/var/lib/ataniq-devlaunch-recordings/PROJECT/capture`. A capture holds
+everything the lead's screen showed: a login address or code, the account's
+e-mail address and organisation name, tokens and file contents among it.
+Only `--capture-disposable PROJECT` prints the four capture steps, for a Claude
+lead:
+
+1. `capture-on` (root, lead): only for a project the owner has named
+   disposable, and only when `AGENTS.md` of the deployed commit holds the agent
+   rule on recordings. `install -d` makes the capture switch folder `root:root`
+   0755, `install` makes the project's empty switch file `root:root` 0644, and
+   `stat` must print `0:0 644 regular empty file`. It prints right after
+   `recordings-on` and is typed with it, right after `prepare`. At each start
+   the holder's event log names the code `capture-on` with the state
+   `part-capture`; `capture-off` there means that the switch was not seen. The
+   switch stays on until the words of a good export were seen.
+2. `capture-export` (root, owner): the owner's export into a new folder of
+   root's, `/var/lib/ataniq-devlaunch-recordings-exports/PROJECT-N`, with N one
+   more than the highest number there. The exports folder is the recordings
+   folder's path with `-exports` appended, beside it and outside the age rule's
+   lines. It needs only that no managed unit is loaded, so the owner may type
+   it before `end-login` and `remove-login`, although it prints after them. The
+   first command is the listing of `renew-sign-in` and must print only
+   `leads: listed`. The second, `pgrep -u` with the holder's uid number, must
+   print only `holder: no process`: no process of the holder's account runs, in
+   a managed unit or outside one, so nothing can change the capture or turn a
+   part of it into a link while it is copied. On anything else the owner stops.
+   The third makes the exports folder `root:root` 0755 with `install -d`, and
+   the fourth, its `stat`, must print `0:0 755 directory`: no other account can
+   write there, so no other account can rename an export or plant a link in its
+   place. The fifth, one `sh -c` with the switch, the capture folder and
+   `EXPORTS/PROJECT` as its arguments, sets `umask 077` first, whatever the
+   typing shell's, stops with nothing made unless the switch is a regular file
+   of root's and the capture a folder, makes the export folder root's with mode
+   0700, enters it with `cd -P`, checks with `pwd -P` that it is where it must
+   be and that it is empty and root's, copies the capture into it (`root:root`,
+   a link stays a link), takes every right of the group and others away with
+   `chmod -R go-rwx`, so that no right of the group or others is left on any
+   folder or file of the copy (an owner's mode stays as the source had it, less
+   the umask: a file of 0400 stays 0400), and walks the copy: only `capture`,
+   below it only launch folders named by 32 lower-case hex digits, in them only
+   `README.txt`, `titles.jsonl`, `osc7501.jsonl`, `LIMIT.txt`, `NNNN.txt` and
+   `NNNN.json`, and nothing deeper. It prints `launch INTENT` for each launch
+   and, as its last line, `the capture is exported: EXPORT, N launches, M
+   files`. On anything else it prints `stop: the export holds NAME` (the name
+   only, every byte outside printable ASCII shown as `?`), another stop line or
+   the copy's own error, removes the copy from inside and the emptied folder,
+   and exits 1. It never changes the capture or the switch, reads no login,
+   nothing of a workspace and no segment, which rests on the second command's
+   check, and may be typed again. Until the hand-over the copy is root's and no
+   agent opens it. The owner tells the lead the last line's words only. The
+   export never enters a repository, a clone or the drafts: it stays in the
+   exports folder.
+3. `capture-hand-over` (root, owner): at once or after the owner's own look,
+   as the owner decides. One `sh -c` with `EXPORTS/PROJECT` and the uid and gid
+   of the account that ran `--write` as its arguments takes the
+   highest-numbered `PROJECT-N` there, stops unless it is a folder of root's
+   with mode 0700 and not a link, enters it with `cd -P`, checks with `pwd -P`
+   that it is where it must be and that it is root's again, and walks it with
+   the export's list. Since only root writes the exports folder, no other
+   account can steer the `chown` to another folder. Then `chmod -R go-rwx`
+   takes every right of the group and others away while root still owns all of
+   it, and only after it `chown -R -h` gives the content to the lead's account
+   and then `chown -h` the export folder itself, last: a `chmod -R` after the
+   `chown` would walk a tree that the lead's account could already change under
+   it, and could be led by a link to a file outside the export, and while the
+   export folder is still root's with mode 0700 no other account can reach
+   anything below it during the recursive `chown`. Its last line is `the capture is handed over:
+   EXPORT`. A stop line shows a name the same way as the export's. From then on
+   the lead's sessions may read this one copy and nothing else of the capture.
+   The lead's account removes its content with `rm -r -- EXPORT/capture` when
+   the fixtures are merged, at the latest seven days after the export, and
+   logs it. A copy that was never handed over is removed by the owner as root.
+4. `capture-off` (root, lead): `rm` of the capture switch, only after the words
+   of a good export were seen or on the owner's word that no capture is
+   wanted. It removes the switch and no capture; `recordings-remove` and the
+   age rule remove the capture with the project's recordings. Its second
+   command, one `sh -c` with `EXPORTS/PROJECT` as its argument, is typed after
+   the lead's account has removed the content of each handed-over export: it
+   runs `rmdir` on each `PROJECT-N` there whose N is all digits, by the chains'
+   rule of the number, so that another project's folder whose name only starts
+   with `PROJECT-` is never touched. `rmdir` names each export it could not
+   remove, one that still holds its content, and changes nothing there. Its
+   last line is `exports removed: N`; with no export of the project it removes
+   nothing and prints `exports removed: 0`. `recordings-age-off` removes the
+   exports folder itself with `rmdir`, which fails while an export is there.
+
+No agent types `capture-export` or `capture-hand-over`, the lead included.
+
+Every command of these steps that names the recordings folder or the switch
+folder starts with `test`, `install`, `stat`, `mkdir`, `chown`, `chmod`,
+`printf`, `rm`, `rmdir`, `df` or `systemd-tmpfiles`, and none reads a recording,
+but for the three chains of the export, the hand-over and the removal of the
+emptied exports, which name every path only as an argument after the script.
+The exports folder's path starts with the recordings folder's, so its commands
+are held to the same list. The check of the holder's processes runs `pgrep`
+and names no folder. The dry run of the age rule is the only command that
+lists names there: what it would remove, segment names (their times) and
+capture file names, never content.
+
 ### The update mode
 
 A stopped lead can be started again in the same workspace, with its tree, its
@@ -1836,7 +2073,8 @@ command runs as the workload user, and every path a command names lies in the
 sandbox inputs, in the agents folder or in `OUT`, or is the pasta path or
 `/dev/null`. There is no `prepare`, no stamp and no sign-in: this mode prints no
 sign-in and no renewal step, because the lead's config folder lies below its
-state folder. A new login comes only through `renew-sign-in` and `renew-swap` of
+state folder. It prints no recording step either: the project's recording
+folder, its switch and the age rule stay as the first `STEPS` left them. A new login comes only through `renew-sign-in` and `renew-swap` of
 the first `STEPS`, then `renew-end-old`, which the kit only prints, and
 `end-login` and `remove-login` of the first `STEPS` still come after the lead's
 last run.
@@ -1853,13 +2091,19 @@ decision.
 
 A refusal prints `refused: CODE DETAIL` before anything was made:
 
-- `root`: the user id is 0, or cannot be told;
+- `root`: the user id is 0, or cannot be told, or (with `--write`) the group
+  id cannot be told;
 - `names`: `dev.names` is missing a name, holds one twice or in a form the kit
   refuses, its `MODE` is not `devlaunch`, or the agents folder is the dev
   executable folder or lies below or above it;
 - `usage`: wrong arguments or a missing required one;
 - `projects`: a rule of the projects file, or the project twice in it;
-- `project`: the project's name, or the project is not in the file;
+- `project`: the project's name, or the project is not in the file, or the
+  name is `capture`, the name of the capture switch folder;
+- `capture`: `--capture-disposable` is not the `--project` value, is given
+  with `--update` or for the stand-in, the checkout's `AGENTS.md` does not
+  hold the agent rule on recordings, or the kit runs as the project's holder
+  or workload account;
 - `workspace`, `upstream`, `branch`, `provider-host`, `revision`, `tool`,
   `standin`, `agent`, `model`, `task` and `budget`: the rule of that argument or
   file;
