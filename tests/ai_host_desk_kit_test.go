@@ -63,7 +63,7 @@ var deskKitCases = []deskKitCase{
 	{"DeskSocketFolderNotRootOwned", "DeskSocketFolderNotRootOwned", false, []string{"desk-socket-folder-not-root-owned", "desk-socket-folder-link"}},
 	{"DeskSocketFolderGroup", "DeskSocketFolderGroup", false, []string{"desk-socket-folder-group"}},
 	{"DeskSocketFolderMode", "DeskSocketFolderMode", false, []string{"desk-socket-folder-mode"}},
-	{"DeskSocketNotFromManager", "DeskSocketNotFromManager", false, []string{"desk-socket-mode", "desk-socket-unit-missing", "desk-socket-unit-options", "desk-socket-unit-twice", "desk-socket-dropin", "desk-socket-shadow-copy", "desk-socket-prefix-dropin", "desk-socket-type-dropin", "desk-socket-unit-service", "desk-socket-unit-accept"}},
+	{"DeskSocketNotFromManager", "DeskSocketNotFromManager", false, []string{"desk-socket-mode", "desk-socket-unit-missing", "desk-socket-unit-options", "desk-socket-unit-twice", "desk-socket-dropin", "desk-socket-shadow-copy", "desk-socket-prefix-dropin", "desk-socket-type-dropin", "desk-socket-unit-service", "desk-socket-unit-accept", "desk-socket-alias"}},
 	{"DesksMapWorldReadable", "DesksMapWorldReadable", false, []string{"desks-map-world-readable", "desks-map-n4-mode"}},
 	{"DesksMapMode", "DesksMapMode", false, []string{"desks-map-root-group", "desks-map-link", "desks-map-group-writable"}},
 	{"DesksMapGrammar", "DesksMapGrammar", false, []string{"desks-map-grammar", "desks-map-no-entry", "desks-map-no-final-lf"}},
@@ -1797,7 +1797,14 @@ var deskKitUnitPaths = []string{
 // The prefix folder is a finding, empty or not. A .conf of socket.d is one
 // unless it is a link to the null device, and a socket.d that is a link is one,
 // as its files cannot be seen. A socket.d with no .conf, or one that is not
-// directly in a unit path, gives no record and no finding.
+// directly in a unit path, gives no record and no finding. A link directly in a
+// unit path whose name ends in .socket and whose target has ataniqd-desk.socket
+// as one of its parts is a second name of the unit (systemd reads the drop-ins
+// of that name for it too): a record and a finding, the target never followed
+// and never looked for. A link of another name or type, one lower down, or one
+// whose target only ends like the unit's name gives no finding, and the first
+// three no record either. A target with a byte that cannot be printed is a
+// badname of the unit path and is never printed.
 func deskKitSocketDropInFolders(t *testing.T) {
 	deskKitUnprivileged(t)
 	const own = "unit f /etc/systemd/system/ataniqd-desk.socket"
@@ -1821,7 +1828,11 @@ func deskKitSocketDropInFolders(t *testing.T) {
 	for _, dir := range deskKitUnitPaths {
 		rel := strings.TrimPrefix(dir, "/")
 		prefix, conf := dir+"/ataniqd-.socket.d", dir+"/socket.d/10-x.conf"
+		alias := dir + "/other.socket"
 		cases = append(cases,
+			dropIn{"an alias of the unit in " + dir, func(tr *deskKitTree) {
+				deskKitLinkAt(tr, "/nowhere/ataniqd-desk.socket", rel+"/other.socket")
+			}, []string{"unit l " + alias + " -> /nowhere/ataniqd-desk.socket"}, alias + " is a second name (an alias) of ataniqd-desk.socket"},
 			dropIn{"an empty prefix folder in " + dir, func(tr *deskKitTree) {
 				deskKitDirAt(tr, rel+"/ataniqd-.socket.d", 0o755)
 			}, []string{"unit d " + prefix}, prefix + " is a drop-in folder"},
@@ -1872,6 +1883,45 @@ func deskKitSocketDropInFolders(t *testing.T) {
 			deskKitLinkAt(tr, deskKitPath(tr, "elsewhere"), "etc/systemd/system")
 		}, []string{"unit d /etc/systemd/system/ataniqd-.socket.d"}, "/etc/systemd/system/ataniqd-.socket.d is a drop-in folder"},
 	)
+	// The ways a link can name the unit: systemd tidies the target, and the
+	// last link of a chain names the unit itself.
+	const etc = "/etc/systemd/system"
+	const alias = etc + "/other.socket"
+	const second = etc + "/second.socket"
+	const aliasFound = alias + " is a second name (an alias) of ataniqd-desk.socket"
+	for _, target := range []string{
+		"ataniqd-desk.socket",
+		etc + "/ataniqd-desk.socket/",
+		etc + "/ataniqd-desk.socket/.",
+		etc + "/ataniqd-desk.socket/x/..",
+		etc + "/a b/ataniqd-desk.socket",
+	} {
+		cases = append(cases, dropIn{"an alias with the target " + target, func(tr *deskKitTree) {
+			deskKitLinkAt(tr, target, "etc/systemd/system/other.socket")
+		}, []string{"unit l " + alias + " -> " + target}, aliasFound})
+	}
+	cases = append(cases,
+		dropIn{"a chain that ends at the unit", func(tr *deskKitTree) {
+			deskKitLinkAt(tr, "second.socket", "etc/systemd/system/first.socket")
+			deskKitLinkAt(tr, etc+"/ataniqd-desk.socket", "etc/systemd/system/second.socket")
+		}, []string{"unit l " + second + " -> " + etc + "/ataniqd-desk.socket"}, second + " is a second name (an alias) of ataniqd-desk.socket"},
+		dropIn{"an alias that has a drop-in folder of its own", func(tr *deskKitTree) {
+			deskKitFileAt(tr, "etc/systemd/system/other.socket.d/10-x.conf", "[Socket]\n", 0o644)
+			deskKitLinkAt(tr, etc+"/ataniqd-desk.socket", "etc/systemd/system/other.socket")
+		}, []string{"unit l " + alias + " -> " + etc + "/ataniqd-desk.socket"}, aliasFound},
+		dropIn{"a link to the unit in a wants folder", func(tr *deskKitTree) {
+			deskKitLinkAt(tr, "../ataniqd-desk.socket", "etc/systemd/system/sub.wants/other.socket")
+		}, nil, ""},
+		dropIn{"a link to the unit that is not a socket", func(tr *deskKitTree) {
+			deskKitLinkAt(tr, "ataniqd-desk.socket", "etc/systemd/system/other.service")
+		}, nil, ""},
+		dropIn{"a socket that links to another socket", func(tr *deskKitTree) {
+			deskKitLinkAt(tr, "third.socket", "etc/systemd/system/other.socket")
+		}, nil, ""},
+		dropIn{"a link to a name that only ends like the unit's", func(tr *deskKitTree) {
+			deskKitLinkAt(tr, "/nowhere/xataniqd-desk.socket", "etc/systemd/system/other.socket")
+		}, []string{"unit l " + alias + " -> /nowhere/xataniqd-desk.socket"}, ""},
+	)
 	for _, tc := range cases {
 		tr := deskKitNewTree(t)
 		deskKitFileAt(tr, "etc/systemd/system/ataniqd-desk.socket", deskKitUnitText, 0o644)
@@ -1909,6 +1959,15 @@ func deskKitSocketDropInFolders(t *testing.T) {
 	out, _ := deskKitListing(t, tr)
 	if got := deskKitLines(out, "unit ", "badname "); !slices.Equal(got, []string{"badname /etc/systemd/system"}) {
 		t.Errorf("a name with a blank in a unit path: the records are %q", got)
+	}
+	// So is a link target with a byte that cannot be printed, and the byte stays
+	// out of the output.
+	tr = deskKitNewTree(t)
+	deskKitFileAt(tr, "etc/systemd/system/ataniqd-desk.socket", deskKitUnitText, 0o644)
+	deskKitLinkAt(tr, "/x\x1b[31m/ataniqd-desk.socket", "etc/systemd/system/other.socket")
+	out, _ = deskKitListing(t, tr)
+	if got := deskKitLines(out, "unit ", "badname "); !slices.Equal(got, []string{"badname /etc/systemd/system"}) || strings.Contains(out, "\x1b") {
+		t.Errorf("a link target with an escape byte: the records are %q", got)
 	}
 }
 
