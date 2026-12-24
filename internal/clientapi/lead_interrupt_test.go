@@ -67,8 +67,8 @@ func TestLeadInterruptReceiptLookup(t *testing.T) {
 			t.Errorf("accepted %s", raw)
 		}
 	}
-	// The same command under another operation is not an interrupt's, and an
-	// interrupt's lookup is not a lookup of another operation.
+	// A lookup without its command, with an extra member, or for an operation
+	// that does not exist is refused.
 	for _, raw := range []string{
 		`{"op":"lead.interrupt"}`,
 		`{"op":"lead.interrupt","command":` + command + `,"extra":1}`,
@@ -214,8 +214,9 @@ func TestLeadInterruptReceipts(t *testing.T) {
 			t.Errorf("the word %q is %q", want, got)
 		}
 	}
-	// The desk's own spacing is five seconds; the daemon's task holds the
-	// two equal.
+	// deskcontrol.DefaultInterruptSpacing is five seconds, and the two must
+	// be equal. This package cannot import deskcontrol, so it checks only its
+	// own value.
 	if InterruptSpacing != 5*time.Second {
 		t.Errorf("InterruptSpacing is %v", InterruptSpacing)
 	}

@@ -113,14 +113,17 @@ const (
 // code and keeps the draft.
 const CodeSendRefused ErrorCode = "send-refused"
 
-// The reasons of [CodeSendRefused], a closed list. None of them is a reason of
-// a send's receipt: those come after an admission. A refusal of the lead's
-// holder to take messages after admission stays the receipt's "disabled".
+// The reasons of [CodeSendRefused], a closed list that [CodeInterruptRefused]
+// shares: for an interrupt the words speak of that operation. None of them is
+// a reason of a send's receipt: those come after an admission. A refusal of
+// the lead's holder to take messages after admission stays the receipt's
+// "disabled".
 const (
 	// SendRefusedWaiver: the waiver no longer permits send.
 	SendRefusedWaiver = "waiver"
 	// SendRefusedRate: the principal had six sends admitted in the last
-	// minute.
+	// minute. For an interrupt it means that the lead's last admitted
+	// interrupt was less than [InterruptSpacing] ago.
 	SendRefusedRate = "rate"
 	// SendRefusedNotOffered: the lead does not take messages now, its launch
 	// is not the current one, or its holder did not say in time that it takes
@@ -138,7 +141,8 @@ const (
 	SendRefusedAdmission = "admission"
 )
 
-// sendRefusals is the closed list of the reasons of [CodeSendRefused].
+// sendRefusals is the closed list of the reasons of [CodeSendRefused] and of
+// [CodeInterruptRefused].
 var sendRefusals = []string{SendRefusedWaiver, SendRefusedRate, SendRefusedNotOffered, SendRefusedNoSession,
 	SendRefusedWindow, SendRefusedAdmission}
 

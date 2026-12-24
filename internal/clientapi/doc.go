@@ -103,17 +103,19 @@
 // The receipt of "not-done" has [InterruptDisabled] (the lead's holder writes
 // no interrupt) or [InterruptBusy] (nothing was written; it may be tried
 // again), and may have a reason that other commands have. The receipt of
-// "uncertain" has [InterruptUnproven]: it is not known whether the key
-// reached the lead, and no later lookup says more, so the operator decides.
+// "uncertain" may also have a reason that other commands have, such as
+// "in-progress"; only [InterruptUnproven] means that it is not known whether
+// the key reached the lead and that no later lookup says more, so the
+// operator decides.
 //
 // An interrupt refused before its admission is answered [CodeInterruptRefused]
 // with a reason of the list of [CodeSendRefused], never a second list: nothing
 // was admitted, and nothing reached the lead. [InterruptRefusalReason] reads
 // it. The server tells it even when the capability of the interrupt ended
 // while the handler ran. An interrupt whose capability is gone before the
-// handler runs is answered "forbidden", as a stop is. Any other answer of
-// "forbidden" or "internal", and a malformed reply, leave its outcome unknown
-// to the desk. The daemon's spacing for one lead is [InterruptSpacing]; the
+// handler runs is answered "forbidden", as a stop is. The desk cannot tell
+// that answer from one given after an admission, so every "forbidden" or
+// "internal" and a malformed reply leave the outcome unknown to it. The daemon's spacing for one lead is [InterruptSpacing]; the
 // desk withholds its key for that time, because the refusal for the rate is
 // counted and a few counted refusals close the window.
 //

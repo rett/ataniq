@@ -58,3 +58,51 @@ func TestLeadInterruptRefusalSurvivesTheWindow(t *testing.T) {
 		})
 	}
 }
+
+// receiptlessRefuser is a managed handler that is a [ReceiptReader] with no
+// receipt and a [SendRefuser] that counts its calls.
+type receiptlessRefuser struct {
+	*managedStub
+	refusals *int
+}
+
+func (receiptlessRefuser) RecoverReceipt(context.Context, string, string, json.RawMessage) *Admitted {
+	return nil
+}
+
+func (m receiptlessRefuser) RefuseSend(context.Context, string, json.RawMessage) *ErrorBody {
+	*m.refusals++
+	return SendRefusal(SendRefusedWindow)
+}
+
+// An interrupt whose capability is gone is "forbidden", as a stop is: the
+// handler that can refuse a send is not asked, whatever it would answer.
+func TestLeadInterruptWithoutCapabilityIsForbidden(t *testing.T) {
+	p := Principal{Issuer: "home", ClientID: "one"}
+	for _, tc := range []struct {
+		op       string
+		want     ErrorCode
+		refusals int
+	}{
+		{OpLeadInterrupt, CodeForbidden, 0},
+		{OpLeadStop, CodeForbidden, 0},
+		// The same server does ask for a send, so the stub is reachable.
+		{OpLeadSend, CodeSendRefused, 1},
+	} {
+		t.Run(tc.op, func(t *testing.T) {
+			m := &managedStub{policies: map[Principal]TargetCapabilities{p: {"a": {"conversation.read"}}}}
+			refusals := 0
+			peer, other := net.Pipe()
+			defer peer.Close()
+			defer other.Close()
+			s := NewManagedServer(receiptlessRefuser{m, &refusals}, ManagedOptions{ResolvePrincipal: func(context.Context, net.Conn) (Principal, error) {
+				return p, nil
+			}}).s
+			request := `{"protocol":"ataniq.client/2","request_id":"r","op":"` + tc.op + `","target":"a","params":{"v":1}}`
+			wantError(t, askManaged(t, s, peer, request, ProtocolV2), tc.want)
+			if m.calls != 0 || refusals != tc.refusals {
+				t.Fatalf("handler calls %d, RefuseSend calls %d", m.calls, refusals)
+			}
+		})
+	}
+}

@@ -25,8 +25,9 @@ const (
 // InterruptSpacing is the least time between two interrupts to one lead that
 // the daemon admits. The desk withholds its key for that time, because the
 // daemon's refusal for the rate ([SendRefusedRate]) is counted, and a few
-// counted refusals close the window. This package may not import the desk's
-// own constant: a test in the daemon's task holds the two equal.
+// counted refusals close the window. This package may not import deskcontrol,
+// so it has its own copy of deskcontrol.DefaultInterruptSpacing: the two must
+// be equal.
 const InterruptSpacing = 5 * time.Second
 
 // CodeInterruptRefused is the answer of [OpLeadInterrupt] that the daemon
