@@ -39,7 +39,9 @@ import (
 // off-check, trust, sign-in-check, remove-login, renew-swap, renew-call-off,
 // capture-export and capture-hand-over, on files in temporary folders, with
 // nothing on their PATH but sh and the tools that command names (grep, rm, ls,
-// rmdir, stat, mkdir, cp, chown, chmod and mv, or a stub of mv).
+// rmdir, stat, mkdir, cp, chown, chmod and mv, or a stub of mv). The tests of
+// memory-seed run its whole commands in the same way, with the workspace of the
+// prefix a temporary folder and without its runuser and env.
 
 const (
 	dlakScript  = "qualification/devlaunch/agent-kit.sh"
@@ -153,11 +155,19 @@ func dlakCaptureIDs() (ids []string) {
 	return ids
 }
 
-// dlakWithCapture is dlakClaudeWho with the capture steps in their places, the
-// table of K_CLAUDE_WHO and of a --capture-disposable output.
-func dlakWithCapture() [][2]string {
+// dlakMemoryWho are the two steps that only --memory-dir and --memory-list
+// print, in the form of dlakCaptureWho.
+var dlakMemoryWho = [][3]string{
+	{"memory-list", "lead", "trust"},
+	{"memory-seed", "root, lead", "memory-list"},
+}
+
+// dlakWith is dlakClaudeWho with the steps of the options given in their
+// places: the table of an output with those options and, with both, that of
+// K_CLAUDE_WHO.
+func dlakWith(options ...[][3]string) [][2]string {
 	who := slices.Clone(dlakClaudeWho)
-	for _, c := range dlakCaptureWho {
+	for _, c := range slices.Concat(options...) {
 		i := slices.IndexFunc(who, func(w [2]string) bool { return w[0] == c[2] })
 		who = slices.Insert(who, i+1, [2]string{c[0], c[1]})
 	}
@@ -180,7 +190,7 @@ func (a dlakAgent) who() [][2]string {
 }
 
 // dlakCodes are the refusal codes the README lists.
-var dlakCodes = strings.Fields("root names usage projects project capture workspace upstream branch provider-host revision tool standin out production-host no-dev-config no-dev-libdir no-probe provisioned sample agent agent-file model task budget pack start not-provisioned stamp installed")
+var dlakCodes = strings.Fields("root names usage projects project capture memory workspace upstream branch provider-host revision tool standin out production-host no-dev-config no-dev-libdir no-probe provisioned sample agent agent-file model task budget pack start not-provisioned stamp installed")
 
 func dlakRead(t *testing.T, rel string) []byte {
 	t.Helper()
@@ -1638,13 +1648,13 @@ func dlakClaudeWhoTable(t *testing.T) {
 		return p
 	}
 	dry, _ := dlakRun(t, dlakRunOpts{plain: dlakQuiet(t)}, "--dry", "--agent", "claude")
-	// The kit's table and a --capture-disposable output hold the capture steps;
-	// the default outputs are judged without them.
+	// The kit's table holds the steps of both options and a --capture-disposable
+	// output the capture steps; the default outputs are judged without either.
 	for what, c := range map[string]struct{ got, want [][2]string }{
-		"K_CLAUDE_WHO":                    {kit, dlakWithCapture()},
+		"K_CLAUDE_WHO":                    {kit, dlakWith(dlakCaptureWho, dlakMemoryWho)},
 		"--dry --agent claude":            {pairs(dlakSteps(dry)), dlakClaudeWho},
 		"the golden STEPS":                {pairs(dlakClaudeSteps(t)), dlakClaudeWho},
-		"the golden-claude-capture/STEPS": {pairs(dlakCaptureSteps(t)), dlakWithCapture()},
+		"the golden-claude-capture/STEPS": {pairs(dlakCaptureSteps(t)), dlakWith(dlakCaptureWho)},
 	} {
 		if !slices.Equal(c.got, c.want) {
 			t.Errorf("%s: the steps are %v, want %v", what, c.got, c.want)
@@ -2156,7 +2166,7 @@ func dlakAgentOptions(t *testing.T) {
 	} {
 		dlakWriteRefused(t, "refused: "+c.want+"\n", c.args...)
 	}
-	// The sample write takes the two agents' words only.
+	// The sample write takes the two agents' words and claude-memory only.
 	r := dlakRoot(t, "", dlakRootOpts{})
 	if text, code, _ := dlakSampleRun(t, "", r, filepath.Join(r, "out"), "other"); code != 2 || !strings.HasPrefix(text, "refused: usage ") {
 		t.Errorf("the sample write of another agent: exit %d, %q", code, text)
@@ -3119,7 +3129,7 @@ func dlakReadmeSection(t *testing.T) {
 	}
 	for _, mode := range []string{"agent-kit.sh --dry", "agent-kit.sh --self-test", "--self-test case DIR", "--self-test write ROOT OUT",
 		"agent-kit.sh --write OUT --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH] [--standin PATH]",
-		"`--agent standin` or `--agent claude`", "--self-test write ROOT OUT [standin|claude]",
+		"`--agent standin` or `--agent claude`", "--self-test write ROOT OUT [standin|claude|claude-memory]",
 		"agent-kit.sh --write OUT --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH]",
 		"agent-kit.sh --self-test update ROOT OUT fresh|continue",
 		"agent-kit.sh --update OUT --start fresh|continue --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --provider-host NAME [--revision N] [--pasta PATH] [--bwrap PATH]"} {
@@ -3747,7 +3757,7 @@ func dlakUpdateStampOwner(t *testing.T) {
 		t.Error("the live write and update do not run with SAMPLE=0")
 	}
 	var sets []string
-	for _, f := range []string{"sample_root", "st_golden", "st_golden_capture", "st_golden_update", "st_bad_one"} {
+	for _, f := range []string{"sample_root", "st_golden", "st_golden_capture", "st_golden_memory", "st_golden_update", "st_bad_one"} {
 		sets = append(sets, regexp.MustCompile(`SAMPLE=1`).FindAllString(dlakFunc(script, f), -1)...)
 	}
 	if n := strings.Count(script, "SAMPLE=1"); n != len(sets) || n == 0 {
@@ -5320,15 +5330,15 @@ func dlakRecGuide(t *testing.T) {
 		t.Errorf("the README's capture part lists %v, want %v, and no table row", listed, want)
 	}
 	for _, w := range []string{"With `--capture-disposable` it prints four more: `capture-on` before the stamp, and `capture-export`, `capture-hand-over` and `capture-off` after the start.",
-		"[--bwrap PATH] [--capture-disposable PROJECT]\nagent-kit.sh --update", "`/var/lib/ataniq-devlaunch-recordings-exports/PROJECT-N`", "`the capture is exported: EXPORT, N launches, M files`",
+		"[--bwrap PATH] [--capture-disposable PROJECT] [--memory-dir DIR --memory-list FILE]\nagent-kit.sh --update", "`/var/lib/ataniq-devlaunch-recordings-exports/PROJECT-N`", "`the capture is exported: EXPORT, N launches, M files`",
 		"checks with `pwd -P` that it is where it must be", "`rm -r -- EXPORT/capture`",
 		"`the capture is handed over: EXPORT`", "at the latest seven days after the export"} {
 		if !strings.Contains(flat, strings.Join(strings.Fields(w), " ")) && !strings.Contains(readme, w) {
 			t.Errorf("the README's agent kit section does not say: %s", w)
 		}
 	}
-	if !strings.Contains(dlakFunc(string(dlakRead(t, dlakScript)), "usage"), "--budget WORDS and the options above but --standin [--capture-disposable PROJECT] | --update") {
-		t.Error("the usage line does not end the Claude lead's --write form with [--capture-disposable PROJECT]")
+	if !strings.Contains(dlakFunc(string(dlakRead(t, dlakScript)), "usage"), "--budget WORDS and the options above but --standin [--capture-disposable PROJECT] [--memory-dir DIR --memory-list FILE] | --update") {
+		t.Error("the usage line does not end the Claude lead's --write form with [--capture-disposable PROJECT] and the memory options")
 	}
 }
 
@@ -5520,7 +5530,7 @@ func dlakRecCaptureSteps(t *testing.T) {
 		ids = append(ids, s.id)
 	}
 	var want []string
-	for _, w := range dlakWithCapture() {
+	for _, w := range dlakWith(dlakCaptureWho) {
 		want = append(want, w[0])
 	}
 	if !slices.Equal(ids, want) || len(ids) != 31 {
@@ -6215,5 +6225,1031 @@ func dlakRecExportsOffChain(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(c.exports, "sample-x-1")); err != nil {
 		t.Errorf("with no export the removal took another project's folder: %v", err)
+	}
+}
+
+// The memory files of a new Claude lead: --memory-dir DIR and --memory-list
+// FILE, for --write and the Claude lead only, copy the listed files of DIR into
+// OUT/memory and write their hashes as OUT/memory.sha256, whose own SHA-256 is
+// the digest the owner is shown.
+
+const (
+	dlakMemSample = dlakSamples + "/sample-claude-memory"
+	dlakMemGolden = dlakSamples + "/golden-claude-memory"
+	dlakMemIndex  = "MEMORY.md"
+
+	dlakMemName    = "not a name of letters, digits and . _ - that starts with a letter or a digit, ends in .md and has at most 100 bytes"
+	dlakMemRegular = "the file is not a readable regular file (a link is refused)"
+	dlakMemSize    = "the file is empty or over 64 KiB"
+	dlakMemControl = "the file holds a control byte (a CR, say)"
+)
+
+func TestDevLaunchAgentKitMemory(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		f    func(*testing.T)
+	}{
+		{"Options", dlakMemOptions},
+		{"ListRules", dlakMemListRules},
+		{"FileRules", dlakMemFileRules},
+		{"Copies", dlakMemCopies},
+		{"OffByDefault", dlakMemOff},
+		{"Golden", dlakMemGoldenFolder},
+		{"Guide", dlakMemGuide},
+	} {
+		t.Run(c.name, c.f)
+	}
+}
+
+// dlakMemNames are the names of the sample's list, in its order.
+func dlakMemNames(t *testing.T) []string {
+	t.Helper()
+	names := strings.Split(strings.TrimSuffix(string(dlakRead(t, dlakMemSample+"/memory.list")), "\n"), "\n")
+	if len(names) != 3 || !slices.Contains(names, dlakMemIndex) {
+		t.Fatalf("the sample's list is %q", names)
+	}
+	return names
+}
+
+// dlakMemSums is the text of memory.sha256 for the names, in their order, of
+// the files in dir.
+func dlakMemSums(t *testing.T, dir string, names []string) string {
+	t.Helper()
+	var sums strings.Builder
+	for _, n := range names {
+		b, err := os.ReadFile(filepath.Join(dir, n))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sums.WriteString(dlakSha(b) + "  " + n + "\n")
+	}
+	return sums.String()
+}
+
+func dlakMemOptions(t *testing.T) {
+	dlakUnprivileged(t)
+	sample := filepath.Join(root(t), dlakMemSample)
+	dir, list := filepath.Join(sample, "memory"), filepath.Join(sample, "memory.list")
+	claude := func(extra ...string) []string {
+		return dlakLiveArgs(t, append([]string{"--provider-host", "host.sample", "--agent", "claude", "--model", "sample-model-1", "--budget", "sample",
+			"--agent-file", "/srv/sample/claude", "--task", filepath.Join(root(t), dlakSamples, "sample-claude/task")}, extra...)...)
+	}
+	both := func(dir, list string) []string { return claude("--memory-dir", dir, "--memory-list", list) }
+	tmp := t.TempDir()
+	link, listLink, locked := filepath.Join(tmp, "link"), filepath.Join(tmp, "list-link"), filepath.Join(tmp, "locked")
+	dlakLink(t, dir, link)
+	dlakLink(t, list, listLink)
+	dlakWrite(t, locked, dlakMemIndex+"\n")
+	dlakChmod(t, locked, 0)
+	const (
+		folder   = "memory --memory-dir is not a folder (a link is refused)"
+		below    = "memory --memory-dir is the workspace or lies below it"
+		listIn   = "memory --memory-list is the workspace or lies below it"
+		listFile = "memory the list is not a readable regular file (a link is refused)"
+	)
+	ws := dlakSampleVals.ws
+	for _, c := range []struct {
+		want string
+		args []string
+	}{
+		{"usage --memory-list is required with --memory-dir", claude("--memory-dir", dir)},
+		{"usage --memory-dir is required with --memory-list", claude("--memory-list", list)},
+		{"usage --memory-dir is given twice", append(both(dir, list), "--memory-dir", dir)},
+		{"usage --memory-list is given twice", append(both(dir, list), "--memory-list", list)},
+		{"memory --memory-dir is not an absolute path", both("memory", list)},
+		{"memory --memory-list is not an absolute path", both(dir, "memory.list")},
+		{"memory --memory-dir is not a clean path without a blank or a quote", both(sample+"/../memory", list)},
+		{"memory --memory-dir is not a clean path without a blank or a quote", both(dir+"/", list)},
+		{"memory --memory-dir is not a clean path without a blank or a quote", both("/srv/a b", list)},
+		{"memory --memory-dir is not a clean path without a blank or a quote", both("/srv/a'b", list)},
+		{"memory --memory-list is not a clean path without a blank or a quote", both(dir, sample+"/./memory.list")},
+		{"memory --memory-list is not a clean path without a blank or a quote", both(dir, "/srv/a b")},
+		{below, both(ws, list)},
+		{below, both(ws+"/notes", list)},
+		{folder, both(ws+"-notes", list)}, // beside the workspace, and missing
+		{listIn, both(dir, ws)},
+		{listIn, both(dir, ws+"/memory.list")},
+		{folder, both(link, list)},
+		{folder, both(list, list)},
+		{folder, both(dir+"-missing", list)},
+		{listFile, both(dir, listLink)},
+		{listFile, both(dir, dir)},
+		{listFile, both(dir, list+".missing")},
+		{listFile, both(dir, filepath.Join(tmp, "missing", "memory.list"))},
+		{listFile, both(dir, locked)},
+		{"memory --memory-dir and --memory-list are for --agent claude only", dlakLiveArgs(t, "--provider-host", "host.sample", "--memory-dir", dir, "--memory-list", list)},
+		{"memory --memory-dir and --memory-list are for --agent claude only", dlakLiveArgs(t, "--provider-host", "host.sample", "--agent", "standin", "--memory-dir", dir)},
+		{"memory --memory-dir and --memory-list are for --agent claude only", dlakLiveArgs(t, "--provider-host", "host.sample", "--memory-list", list)},
+	} {
+		dlakWriteRefused(t, "refused: "+c.want+"\n", c.args...)
+	}
+	// A link on the way into the workspace: the text of neither path shows it.
+	// The workspace is a system folder that every host has, and the kit is
+	// refused before it looks for a file there.
+	line := strings.Split(string(dlakRead(t, dlakSamples+"/sample/projects")), "\n")[0]
+	projects := filepath.Join(tmp, "projects")
+	dlakWrite(t, projects, strings.Replace(line, "workspace="+ws+" ", "workspace=/var ", 1)+"\n")
+	way := filepath.Join(tmp, "way")
+	dlakLink(t, "/var", way)
+	for want, args := range map[string][]string{below: both(way+"/lib", list), listIn: both(dir, way+"/lib/memory.list")} {
+		args[slices.Index(args, "--projects")+1] = projects
+		dlakWriteRefused(t, "refused: "+want+"\n", args...)
+	}
+	// The update mode takes neither.
+	const once = "refused: memory --memory-dir and --memory-list are for --write only: the memory is seeded once\n"
+	for _, extra := range [][]string{{"--memory-dir", dir, "--memory-list", list}, {"--memory-dir", dir}, {"--memory-list", list}} {
+		dlakUpdateRefused(t, once, dlakUpdateLive(t, append([]string{"--agent", "claude", "--start", "fresh"}, extra...)...)...)
+	}
+	for _, args := range [][]string{{"--dry", "--memory-dir", dir}, {"--dry", "--agent", "claude", "--memory-dir", dir, "--memory-list", list}} {
+		if out, code := dlakRun(t, dlakRunOpts{plain: dlakQuiet(t)}, args...); code != 2 || !strings.HasPrefix(out, "refused: usage ") {
+			t.Errorf("%q: exit %d, %q", args, code, out)
+		}
+	}
+	// Good options pass a live run's first step: with a changed pack in a copied
+	// tree the refusal is the pack's, which comes right after the memory.
+	tree := dlakTree(t)
+	dlakWrite(t, filepath.Join(tree, dlakPack+"guard-hook"), "#!/bin/sh\nexit 0\n")
+	dlakWriteRefusedBy(t, filepath.Join(tree, dlakScript), false, "refused: pack guard-hook ", both(dir, list)...)
+}
+
+// dlakMemCase runs one case of the self-test, made at run time: the list, the
+// files of its folder memory (nil for the sample's own), what change does to the
+// case's folder, and the refusal's words after its code; "" when the case must
+// be taken.
+func dlakMemCase(t *testing.T, name, list string, files map[string]string, change func(memory string), want string) {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), name)
+	memory := filepath.Join(dir, "memory")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dlakWrite(t, filepath.Join(dir, "args"), string(dlakRead(t, dlakMemSample+"/args")))
+	dlakWrite(t, filepath.Join(dir, "memory.list"), list)
+	expected, code := "refused: memory "+want, 0
+	line := "self-test: ok bad " + name
+	if want == "" {
+		expected, code, line = "none", 1, "FAIL bad "+name+": not refused"
+	}
+	dlakWrite(t, filepath.Join(dir, "expected.txt"), expected+"\n")
+	if files != nil {
+		if err := os.Mkdir(memory, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for f, content := range files {
+			dlakWrite(t, filepath.Join(memory, f), content)
+		}
+	}
+	if change != nil {
+		change(memory)
+	}
+	if out, got := dlakRun(t, dlakRunOpts{plain: dlakQuiet(t)}, "--self-test", "case", dir); got != code || out != line+"\n" {
+		t.Errorf("case %s: exit %d, %q, want exit %d and %q", name, got, out, code, line)
+	}
+}
+
+func dlakMemListRules(t *testing.T) {
+	dlakUnprivileged(t)
+	const bytesWant = "the list is empty or holds a byte that is not printable ASCII or LF"
+	// 128 names of the full 100 bytes but the index, with their files.
+	full := []string{dlakMemIndex}
+	fullFiles := map[string]string{dlakMemIndex: "x\n"}
+	for i := 1; i < 128; i++ {
+		n := strconv.Itoa(1000+i) + strings.Repeat("n", 93) + ".md"
+		if len(n) != 100 {
+			t.Fatalf("a name of %d bytes", len(n))
+		}
+		full, fullFiles[n] = append(full, n), "x\n"
+	}
+	fullList := strings.Join(full, "\n") + "\n"
+	index := dlakMemIndex + "\n"
+	for _, c := range []struct{ name, list, want string }{
+		{"list-over-16-kib", strings.Repeat("a", 16384) + "\n", "the list is over 16 KiB"},
+		{"list-of-16-kib", strings.Repeat("a", 16383) + "\n", "LINE 1: " + dlakMemName},
+		{"list-empty", "", bytesWant},
+		{"list-with-cr", "MEMORY.md\r\n", bytesWant},
+		{"list-with-nul", "MEMORY.md\x00\n", bytesWant},
+		{"list-with-tab", "MEMORY.md\t\n", bytesWant},
+		{"list-not-ascii", index + "caf\u00e9.md\n", bytesWant},
+		{"list-without-final-lf", index + "sample-words.md", "the last line of the list has no LF"},
+		{"list-of-129-names", fullList + "one-more.md\n", "the list names more than 128 files"},
+		{"list-with-a-blank-line", index + "\nsample-words.md\n", "LINE 2: " + dlakMemName},
+		{"list-with-a-blank-last-line", index + "\n", "LINE 2: " + dlakMemName},
+		{"list-of-one-lf", "\n", "LINE 1: " + dlakMemName},
+		{"list-with-a-comment", "# notes\n" + index, "LINE 1: " + dlakMemName},
+		{"name-with-a-blank", index + "sample words.md\n", "LINE 2: " + dlakMemName},
+		{"name-with-a-final-blank", index + "sample-words.md \n", "LINE 2: " + dlakMemName},
+		{"name-with-a-star", index + "sample*.md\n", "LINE 2: " + dlakMemName},
+		{"name-leading-dot", index + ".sample.md\n", "LINE 2: " + dlakMemName},
+		{"name-of-the-ending-only", index + ".md\n", "LINE 2: " + dlakMemName},
+		{"name-out-of-the-folder", index + "../memory.md\n", "LINE 2: " + dlakMemName},
+		{"name-absolute", index + "/srv/sample.md\n", "LINE 2: " + dlakMemName},
+		{"name-in-capitals", index + "sample-words.MD\n", "LINE 2: " + dlakMemName},
+		{"name-of-101-bytes", index + strings.Repeat("n", 98) + ".md\n", "LINE 2: " + dlakMemName},
+		{"name-twice", index + "sample-words.md\nsample-checks.md\nsample-words.md\n", "LINE 4: the name is there twice"},
+		{"no-index", "sample-words.md\n", "the list does not name MEMORY.md"},
+		{"no-index-in-small-letters", "memory.md\n", "the list does not name MEMORY.md"},
+	} {
+		dlakMemCase(t, c.name, c.list, nil, nil, c.want)
+	}
+	dlakMemCase(t, "the-largest-list", fullList, fullFiles, nil, "")
+	dlakMemCase(t, "the-index-alone", index, nil, nil, "")
+	dlakMemCase(t, "short-names", "a.md\n0.md\nA_b-c.d.md\n"+index, map[string]string{"a.md": "x", "0.md": "x", "A_b-c.d.md": "x", dlakMemIndex: "x"}, nil, "")
+}
+
+func dlakMemFileRules(t *testing.T) {
+	dlakUnprivileged(t)
+	list := dlakMemIndex + "\nnote.md\n"
+	const at = "LINE 2: "
+	for _, c := range []struct{ name, note, want string }{
+		{"file-empty", "", at + dlakMemSize},
+		{"file-over-64-kib", strings.Repeat("a", 65537), at + dlakMemSize},
+		{"file-of-64-kib", strings.Repeat("a", 65536), ""},
+		{"file-with-cr", "note\r\n", at + dlakMemControl},
+		{"file-with-nul", "no\x00te\n", at + dlakMemControl},
+		{"file-with-escape", "\x1b[2J\n", at + dlakMemControl},
+		{"file-with-vertical-tab", "a\x0bb\n", at + dlakMemControl},
+		{"file-with-unit-separator", "a\x1fb\n", at + dlakMemControl},
+		{"file-with-del", "a\x7fb\n", at + dlakMemControl},
+		{"file-with-tab-and-high-bytes", "\ta ~ caf\u00e9 \u2014 \x80\xff\n", ""},
+		{"file-without-final-lf", "note", ""},
+	} {
+		dlakMemCase(t, c.name, list, map[string]string{dlakMemIndex: "x\n", "note.md": c.note}, nil, c.want)
+	}
+	note := func(memory string) string { return filepath.Join(memory, "note.md") }
+	for name, change := range map[string]func(memory string){
+		"file-missing":     func(string) {},
+		"file-is-a-folder": func(m string) { dlakMkdir(t, note(m)) },
+		"file-is-a-link": func(m string) {
+			dlakWrite(t, filepath.Join(m, "other.md"), "x\n")
+			dlakLink(t, "other.md", note(m))
+		},
+		"file-is-a-dangling-link": func(m string) { dlakLink(t, "nothing.md", note(m)) },
+		"file-not-readable": func(m string) {
+			dlakWrite(t, note(m), "x\n")
+			dlakChmod(t, note(m), 0)
+		},
+	} {
+		dlakMemCase(t, name, list, map[string]string{dlakMemIndex: "x\n"}, change, at+dlakMemRegular)
+	}
+	// 1 MiB together: sixteen files of the full size, and one byte more.
+	names, files := []string{dlakMemIndex}, map[string]string{dlakMemIndex: strings.Repeat("a", 65536)}
+	for i := range 15 {
+		n := "note-" + strconv.Itoa(i) + ".md"
+		names, files[n] = append(names, n), strings.Repeat("a", 65536)
+	}
+	dlakMemCase(t, "files-of-1-mib", strings.Join(names, "\n")+"\n", files, nil, "")
+	files["one-more.md"] = "a"
+	dlakMemCase(t, "files-over-1-mib", strings.Join(append(names, "one-more.md"), "\n")+"\n", files, nil, "the files are over 1 MiB together")
+}
+
+func dlakMkdir(t *testing.T, p string) {
+	t.Helper()
+	if err := os.Mkdir(p, 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// dlakMemWrite runs the sample write of claude-memory with the kit of a tree
+// ("" for the repository's) and, when body is not empty, with a cp of that body,
+// in which CP stands for the real program and $d is the copy's name.
+func dlakMemWrite(t *testing.T, tree, body string) (out, text string, code int) {
+	t.Helper()
+	script := ""
+	if tree != "" {
+		script = filepath.Join(tree, dlakScript)
+	}
+	r := dlakRoot(t, "", dlakRootOpts{})
+	out = filepath.Join(r, "out")
+	p := dlakQuiet(t)
+	if body != "" {
+		cp, err := exec.LookPath("cp")
+		if err != nil {
+			t.Fatal(err)
+		}
+		stub := testShebang + "for d; do :; done\n" + strings.ReplaceAll(body, "CP", "'"+cp+"'") + "\n"
+		if err := os.WriteFile(filepath.Join(p.dir, "cp"), []byte(stub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	text, code = dlakRun(t, dlakRunOpts{script: script, plain: p}, "--self-test", "write", r, out, "claude-memory")
+	p.noStubCalled(t, "the sample write of claude-memory")
+	if body == "" {
+		p.onlyUsed(t, "the sample write of claude-memory", strings.Fields(dlakQuoted(t, string(dlakRead(t, dlakScript)), "TOOLS"))...)
+	}
+	return out, text, code
+}
+
+func dlakMemCopies(t *testing.T) {
+	dlakUnprivileged(t)
+	names := dlakMemNames(t)
+	source := filepath.Join(root(t), dlakMemSample, "memory")
+	out, text, code := dlakMemWrite(t, "", "")
+	if code != 0 || !strings.HasSuffix(text, "write: ok\n") {
+		t.Fatalf("the sample write exited %d:\n%s", code, text)
+	}
+	// Exactly the listed files, with their bytes and modes.
+	want := map[string]string{".": "drwx------"}
+	for _, n := range names {
+		want[n] = "-rw------- " + dlakSha(dlakRead(t, dlakMemSample+"/memory/"+n))
+	}
+	if got := dlakSnapshot(t, filepath.Join(out, "memory")); !maps.Equal(got, want) {
+		t.Errorf("OUT/memory holds %v, want %v", got, want)
+	}
+	ents, err := os.ReadDir(source)
+	if err != nil || len(ents) != len(names)+1 {
+		t.Fatalf("the sample's folder does not hold one file more than its list: %v %v", ents, err)
+	}
+	for _, e := range ents {
+		if !slices.Contains(names, e.Name()) && strings.Contains(text, e.Name()) {
+			t.Errorf("the output names %s, which the list does not", e.Name())
+		}
+	}
+	sums, err := os.ReadFile(filepath.Join(out, "memory.sha256"))
+	if err != nil || string(sums) != dlakMemSums(t, filepath.Join(out, "memory"), names) {
+		t.Errorf("memory.sha256 is not the hashes of the copies in the list's order: %v\n%s", err, sums)
+	}
+	if info, err := os.Lstat(filepath.Join(out, "memory.sha256")); err != nil || info.Mode() != 0o600 {
+		t.Errorf("memory.sha256 is not a regular file of mode 0600: %v %v", info, err)
+	}
+	var lines strings.Builder
+	for _, l := range strings.SplitAfter(string(sums), "\n") {
+		if hex, n, ok := strings.Cut(strings.TrimSuffix(l, "\n"), "  "); ok {
+			lines.WriteString("wrote memory/" + n + " sha256 " + hex + "\n")
+		}
+	}
+	lines.WriteString("wrote memory.sha256 sha256 " + dlakSha(sums) + "\n")
+	if !strings.Contains(text, lines.String()) || strings.Count(text, "wrote memory") != len(names)+1 {
+		t.Errorf("the write does not print, once each,\n%s", lines.String())
+	}
+	// Nothing else changed: STEPS is the golden with the two memory steps, the
+	// other files are the Claude lead's goldens, and OUT holds no other file.
+	files := append(dlakClaude.goldenFiles(t), "SHA256SUMS", "STEPS")
+	for _, f := range files {
+		b, err := os.ReadFile(filepath.Join(out, f))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var golden string
+		switch f {
+		case dlakClaude.exe:
+			golden = string(dlakRead(t, dlakSamples+"/"+dlakClaude.sample))
+		case "STEPS":
+			golden = string(dlakRead(t, dlakMemGolden+"/STEPS"))
+		default:
+			golden = dlakClaude.golden(t, f)
+		}
+		if strings.ReplaceAll(string(b), out, "OUT") != golden {
+			t.Errorf("OUT/%s is not its golden", f)
+		}
+	}
+	for rel, v := range dlakSnapshot(t, out) {
+		if !strings.HasPrefix(v, "d") && filepath.Dir(rel) != "memory" && rel != "memory.sha256" && !slices.Contains(files, rel) {
+			t.Errorf("OUT holds %s", rel)
+		}
+	}
+	// No line of a note is printed. The STEPS are the golden's, so none is there.
+	for _, e := range ents {
+		for _, l := range strings.Split(string(dlakRead(t, dlakMemSample+"/memory/"+e.Name())), "\n") {
+			if l != "" && strings.Contains(text, l) {
+				t.Errorf("the output holds a line of %s", e.Name())
+			}
+		}
+	}
+
+	// The digest follows the list's order, and a copy is 0600 whatever the mode of
+	// its file.
+	tree := dlakTree(t)
+	turned := slices.Clone(names)
+	slices.Reverse(turned)
+	dlakWrite(t, filepath.Join(tree, dlakMemSample, "memory.list"), strings.Join(turned, "\n")+"\n")
+	dlakChmod(t, filepath.Join(tree, dlakMemSample, "memory", turned[0]), 0o755)
+	dlakChmod(t, filepath.Join(tree, dlakMemSample, "memory", turned[1]), 0o444)
+	out, text, code = dlakMemWrite(t, tree, "")
+	for _, n := range turned {
+		if info, err := os.Lstat(filepath.Join(out, "memory", n)); err != nil || info.Mode() != 0o600 {
+			t.Errorf("the copy %s is not a regular file of mode 0600: %v %v", n, info, err)
+		}
+	}
+	got, err := os.ReadFile(filepath.Join(out, "memory.sha256"))
+	if code != 0 || err != nil || string(got) != dlakMemSums(t, source, turned) || string(got) == string(sums) {
+		t.Errorf("a turned list: exit %d, %v:\n%s\n%s", code, err, got, text)
+	}
+	// What is hashed is the copy, not the file it came from.
+	out, text, code = dlakMemWrite(t, "", `CP "$@" || exit 1; case $d in */memory/MEMORY.md) echo later >> "$d" ;; esac`)
+	got, err = os.ReadFile(filepath.Join(out, "memory.sha256"))
+	if code != 0 || err != nil || string(got) != dlakMemSums(t, filepath.Join(out, "memory"), names) || string(got) == string(sums) ||
+		!strings.Contains(text, "wrote memory.sha256 sha256 "+dlakSha(got)+"\n") {
+		t.Errorf("a file that changed on the way: exit %d, %v:\n%s\n%s", code, err, got, text)
+	}
+	// A copy that no longer passes the rules, or that failed, ends the run, and
+	// no digest or step is written.
+	stopped := func(what, tree, body, want string) string {
+		t.Helper()
+		out, text, code := dlakMemWrite(t, tree, body)
+		if code != 1 || !strings.HasSuffix(text, "failed: "+want+"\n") || strings.Contains(text, "wrote ") {
+			t.Errorf("%s: exit %d, %q", what, code, text)
+		}
+		for _, f := range []string{"memory.sha256", "SHA256SUMS", "STEPS"} {
+			if _, err := os.Lstat(filepath.Join(out, f)); err == nil {
+				t.Errorf("%s: OUT holds %s", what, f)
+			}
+		}
+		return out
+	}
+	stopped("a copy with a control byte", "", `CP "$@" || exit 1; case $d in */memory/MEMORY.md) printf "\033" >> "$d" ;; esac`,
+		"the copies in memory do not pass: LINE 1: "+dlakMemControl)
+	stopped("a cp that fails", "", `case $d in */memory/*) exit 1 ;; esac; CP "$@"`, "the copy of a memory file could not be made")
+	// The folder and its files are judged again before the copies: one that became
+	// a link while the agent was copied is refused, and nothing is copied.
+	mv, err := exec.LookPath("mv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := exec.LookPath("ln")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ what, rel, want string }{
+		{"the folder turned into a link", "memory", "--memory-dir is not a folder (a link is refused)"},
+		{"a file turned into a link before the copies", "memory/" + dlakMemIndex, "LINE 1: " + dlakMemRegular},
+	} {
+		tree := dlakTree(t)
+		p := filepath.Join(tree, dlakMemSample, c.rel)
+		out := stopped(c.what, tree, `case $d in */out/claude) '`+mv+`' '`+p+`' '`+p+`.moved' && '`+ln+`' -s '`+p+`.moved' '`+p+`' || exit 1 ;; esac; CP "$@"`,
+			"the memory files pass no longer: "+c.want)
+		if ents, err := os.ReadDir(filepath.Join(out, "memory")); err != nil || len(ents) != 0 {
+			t.Errorf("%s: OUT/memory holds %v: %v", c.what, ents, err)
+		}
+	}
+	// A file that became a link after that is not followed: neither its target's
+	// bytes nor its target's mode change hands.
+	tree = dlakTree(t)
+	target := filepath.Join(t.TempDir(), "target")
+	dlakWrite(t, target, "outside the folder\n")
+	out = stopped("a file turned into a link", tree, `case $d in */memory/MEMORY.md) '`+ln+`' -sf '`+target+`' '`+filepath.Join(tree, dlakMemSample, "memory", dlakMemIndex)+`' ;; esac; CP "$@"`,
+		"the copies in memory do not pass: LINE 1: "+dlakMemRegular)
+	if got, err := os.Readlink(filepath.Join(out, "memory", dlakMemIndex)); err != nil || got != target {
+		t.Errorf("the copy of the link is not the link itself: %q %v", got, err)
+	}
+	if info, err := os.Stat(target); err != nil || info.Mode().Perm() != 0o644 {
+		t.Errorf("the link's target changed: %v %v", info, err)
+	}
+}
+
+// dlakMemOff: without the options the write makes nothing of the memory.
+func dlakMemOff(t *testing.T) {
+	dlakUnprivileged(t)
+	for _, a := range dlakAgents {
+		r := dlakRoot(t, "", dlakRootOpts{})
+		out := filepath.Join(r, "out")
+		text, code, _ := dlakSampleRun(t, "", r, out, a.name)
+		if code != 0 || strings.Contains(text, "wrote memory") {
+			t.Errorf("%s: exit %d:\n%s", a.name, code, text)
+		}
+		for _, f := range []string{"memory", "memory.sha256"} {
+			if _, err := os.Lstat(filepath.Join(out, f)); err == nil {
+				t.Errorf("%s: OUT holds %s", a.name, f)
+			}
+		}
+	}
+}
+
+// dlakMemGoldenFolder: golden-claude-memory holds memory.sha256, the hashes of
+// the sample's listed files, and STEPS, and the self-test compares both.
+func dlakMemGoldenFolder(t *testing.T) {
+	dlakUnprivileged(t)
+	ents, err := os.ReadDir(filepath.Join(root(t), dlakMemGolden))
+	if err != nil || len(ents) != 2 || ents[0].Name() != "STEPS" || ents[1].Name() != "memory.sha256" {
+		t.Errorf("golden-claude-memory holds %v (%v), want STEPS and memory.sha256 alone", ents, err)
+	}
+	names := dlakMemNames(t)
+	if got, want := string(dlakRead(t, dlakMemGolden+"/memory.sha256")), dlakMemSums(t, filepath.Join(root(t), dlakMemSample, "memory"), names); got != want {
+		t.Errorf("the golden memory.sha256 is\n%s\nwant\n%s", got, want)
+	}
+	if string(dlakRead(t, dlakMemSample+"/args")) != string(dlakRead(t, dlakSamples+"/sample-claude/args")) {
+		t.Error("sample-claude-memory/args is not sample-claude/args")
+	}
+	if !slices.ContainsFunc(names, func(n string) bool {
+		return slices.ContainsFunc(dlakRead(t, dlakMemSample+"/memory/"+n), func(b byte) bool { return b > 0x7e })
+	}) {
+		t.Error("no listed sample file holds a character that is not ASCII")
+	}
+	out, code := dlakRun(t, dlakRunOpts{plain: dlakQuiet(t)}, "--self-test")
+	for _, w := range []string{"golden-claude-memory memory.sha256", "golden-claude-memory STEPS", "golden-claude-memory holds memory.sha256 and STEPS only",
+		"steps-claude: the 27 ids of K_CLAUDE_WHO, in order", "steps-claude-capture: the 31 ids of K_CLAUDE_WHO, in order", "steps-claude-memory: the 29 ids of K_CLAUDE_WHO, in order"} {
+		if code != 0 || !strings.Contains(out, "self-test: ok "+w+"\n") {
+			t.Errorf("the self-test exited %d and does not say %q", code, w)
+		}
+	}
+	// A changed note, whose digest STEPS names, and a stray golden, in one copied
+	// tree.
+	tree := dlakTree(t)
+	dlakWrite(t, filepath.Join(tree, dlakMemSample, "memory", dlakMemIndex), "# Another index\n")
+	dlakWrite(t, filepath.Join(tree, dlakMemGolden, "SHA256SUMS"), "x\n")
+	out, code = dlakRun(t, dlakRunOpts{script: filepath.Join(tree, dlakScript), plain: dlakQuiet(t)}, "--self-test")
+	for _, w := range []string{"golden-claude-memory memory.sha256: differs from its golden", "golden-claude-memory STEPS: differs from its golden",
+		"golden-claude-memory holds another file than memory.sha256 and STEPS"} {
+		if code != 1 || !strings.Contains(out, "\nFAIL "+w+"\n") {
+			t.Errorf("the self-test of the changed tree exited %d and does not say %q", code, w)
+		}
+	}
+}
+
+// dlakMemGuide: the README and the fragment name the options, the code and the
+// files, and the kit's own synopsis holds the options.
+func dlakMemGuide(t *testing.T) {
+	readme := string(dlakRead(t, dlakReadme))
+	i := strings.Index(readme, "\n## The agent kit\n")
+	if i < 0 {
+		t.Fatal("the README has no section ## The agent kit")
+	}
+	section := readme[i:]
+	flat := strings.Join(strings.Fields(section), " ")
+	const both = "[--memory-dir DIR --memory-list FILE]"
+	for _, want := range []string{
+		"[--capture-disposable PROJECT] " + both + "\nagent-kit.sh --update", // the synopsis
+		"\n- `--memory-dir DIR`: ", "\n- `--memory-list FILE`: ", // the arguments
+		"\n- `OUT/memory`, mode 0700: ", "\n- `OUT/memory.sha256`, mode 0600: ", // the files
+	} {
+		if !strings.Contains(section, want) {
+			t.Errorf("the README's agent kit section does not say: %q", want)
+		}
+	}
+	_, refusals, _ := strings.Cut(section, "\n### Refusals and exit codes\n")
+	if !strings.Contains(refusals, "\n- `memory`: ") {
+		t.Error("the list of the refusals has no line of the code memory")
+	}
+	for _, want := range []string{"at most 16 KiB of printable ASCII and LF", "at most 128 names, none twice, each at most 100 bytes", "of 1 byte to 64 KiB", "at most 1 MiB",
+		"`MEMORY.md` must be among the names", "a trial lead gets nothing real", "the memory is seeded once", "`SHA256SUMS` does not list them",
+		"the workspace's own path, which the kit takes as the projects file writes it",
+		"C1 controls, bidirectional and zero-width characters pass", "for example `cat -v`",
+		"`OUT` then holds private notes. Remove `OUT/memory` after the lead's first start, and at once after a write that failed: `OUT` is kept as evidence then and still holds the notes.",
+		"`STEPS` holds the digest of the list and no name and no word of a note.", "With them the kit prints the two steps of [The memory seed](#the-memory-seed)."} {
+		if !strings.Contains(flat, want) {
+			t.Errorf("the README's agent kit section does not say: %s", want)
+		}
+	}
+	if strings.Contains(flat, "The kit prints no step for these files yet.") {
+		t.Error("the README's agent kit section still says that the kit prints no step for the memory files")
+	}
+	frag := string(dlakRead(t, "changelog.d/added-agent-kit-memory-seed.md"))
+	for _, want := range []string{"`--memory-dir DIR`", "`--memory-list FILE`", "`OUT/memory`", "`OUT/memory.sha256`"} {
+		if !strings.Contains(frag, want) {
+			t.Errorf("the fragment does not name %s", want)
+		}
+	}
+	script := string(dlakRead(t, dlakScript))
+	if header, _, _ := strings.Cut(script, "\nLC_ALL=C\n"); !strings.Contains(header, "[--capture-disposable PROJECT]\n#                "+both+"\n") {
+		t.Error("the kit's header does not name the options after --capture-disposable")
+	}
+	// The bounds the guide and the refusals name are the kit's.
+	for name, want := range map[string]string{"K_MEMORY_LIST_BYTES": "16384", "K_MEMORY_NAMES": "128", "K_MEMORY_NAME_BYTES": "100", "K_MEMORY_FILE_BYTES": "65536", "K_MEMORY_ALL_BYTES": "1048576"} {
+		if !strings.Contains(script, "\n"+name+"="+want+"\n") {
+			t.Errorf("the kit's %s is not %s", name, want)
+		}
+	}
+}
+
+// The two steps that only the memory options print, right after trust:
+// memory-list shows the owner the list and its digest, and memory-seed copies
+// the files into the new lead's config folder, once and before the sign-in.
+func TestDevLaunchAgentKitMemorySteps(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		f    func(*testing.T)
+	}{
+		{"Places", dlakSeedPlaces},
+		{"Commands", dlakSeedCommands},
+		{"SeedsOnce", dlakSeedsOnce},
+		{"StopsOnAnotherDigest", dlakSeedOtherDigest},
+		{"StopsHalfWay", dlakSeedHalfWay},
+		{"NamesNoLogin", dlakSeedNoLogin},
+		{"Guide", dlakSeedGuide},
+	} {
+		t.Run(c.name, c.f)
+	}
+}
+
+// dlakMemorySteps are the steps of golden-claude-memory/STEPS, the Claude
+// sample with the two memory options.
+func dlakMemorySteps(t *testing.T) []dlakStep {
+	t.Helper()
+	return dlakSteps(string(dlakRead(t, dlakMemGolden+"/STEPS")))
+}
+
+// dlakSeedPlaces: with the options the output is the Claude lead's and the two
+// steps, 29 in all; no other output holds one of the two.
+func dlakSeedPlaces(t *testing.T) {
+	steps := dlakMemorySteps(t)
+	var got [][2]string
+	for _, s := range steps {
+		got = append(got, [2]string{s.id, s.who})
+	}
+	if want := dlakWith(dlakMemoryWho); !slices.Equal(got, want) || len(got) != 29 {
+		t.Errorf("golden-claude-memory/STEPS prints %d steps, %v, want the 29 steps %v", len(got), got, want)
+	}
+	// Without the lines of the two steps it is golden-claude/STEPS, byte for byte.
+	text := string(dlakRead(t, dlakMemGolden+"/STEPS"))
+	from, to := strings.Index(text, "\nstep memory-list "), strings.Index(text, "\nstep account ")
+	if from < 0 || to < from || text[:from]+text[to:] != dlakClaude.golden(t, "STEPS") {
+		t.Error("without the memory steps golden-claude-memory/STEPS is not golden-claude/STEPS")
+	}
+	var ids []string
+	for _, m := range dlakMemoryWho {
+		ids = append(ids, m[0])
+	}
+	if got := dlakQuoted(t, string(dlakRead(t, dlakScript)), "K_MEMORY_IDS"); got != strings.Join(ids, " ") {
+		t.Errorf("K_MEMORY_IDS is %q", got)
+	}
+	others := dlakRecOutputs(t)
+	others["golden-claude-capture/STEPS"] = dlakCaptureSteps(t)
+	for _, u := range dlakUpdates {
+		others["the update golden "+u.form] = dlakSteps(u.golden(t, "STEPS"))
+	}
+	for what, out := range others {
+		if len(out) == 0 {
+			t.Errorf("%s has no step", what)
+		}
+		for _, s := range out {
+			if slices.Contains(ids, s.id) {
+				t.Errorf("%s prints the memory step %s", what, s.id)
+			}
+		}
+	}
+}
+
+// dlakSeedCommands: the printed commands of the sample, word for word, and what
+// the texts must say. The digest is that of the golden memory.sha256.
+func dlakSeedCommands(t *testing.T) {
+	const (
+		projects = "state/leads/lead/config/claude/projects"
+		notes    = projects + "/-work-sample/memory"
+	)
+	if key := strings.ReplaceAll(profile.TreeInside(dlakSample), "/", "-"); key != "-work-sample" {
+		t.Errorf("the lead's tree inside the sandbox gives the folder %s", key)
+	}
+	hex := dlakSha(dlakRead(t, dlakMemGolden+"/memory.sha256"))
+	w := dlakW(dlakSampleVals)
+	steps := dlakMemorySteps(t)
+	for id, want := range map[string][]string{
+		"memory-list": {"cat -- OUT/memory.sha256", "sha256sum -- OUT/memory.sha256"},
+		"memory-seed": {
+			`test "$(sha256sum < OUT/memory.sha256)" = "` + hex + `  -" && (cd -- OUT/memory && sha256sum --check --strict --quiet -- ../memory.sha256) && echo the memory list and its copies are the ones shown`,
+			w + ` sh -c 'mkdir -- "$0" && mkdir -- "$0/$1" && mkdir -- "$0/$1/memory"' ` + projects + " -work-sample",
+			"while read -r h n; do " + w + ` sh -c 'set -C && cat > "$0"' ` + notes + `/$n < OUT/memory/$n || { echo "stop: $n was not written" >&2; break; }; done < OUT/memory.sha256`,
+			`test "$(sha256sum < OUT/memory.sha256)" = "` + hex + `  -" && ` + w + ` sh -c 'cd -- "$0" && sha256sum --check --strict --quiet && echo the memory is seeded' ` + notes + " < OUT/memory.sha256",
+			w + " ls -A " + notes,
+		},
+	} {
+		if got := dlakStepByID(steps, id).cmds; !slices.Equal(got, want) {
+			t.Errorf("the commands of %s are\n%s\nwant\n%s", id, strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+	}
+	for id, phrases := range map[string][]string{
+		"memory-list": {"go on to memory-seed only on the owner's word for this digest", "The second must print the digest " + hex + ",",
+			"whoever chose the list has read them: no credential, no setting, no conversation, and nothing real for a trial lead."},
+		"memory-seed": {"only on the owner's word for the digest " + hex + ", and only before the sign-in", "They are copied once, never again and never back.",
+			"That is not confirmed for this build: the first start shows it.", "Stop on any failed command.",
+			"The first must print the words the memory list and its copies are the ones shown.", "The second makes the three folders and must print nothing.",
+			"a line that starts with stop: is its failure, because the loop itself exits 0", "The fourth must print the words the memory is seeded.",
+			"The fifth must print the names of the list and no other, in any order.", "sign-in-check will then also show the folder projects.",
+			"If the second command says at the first try that projects exists, the folder is not new: remove nothing, stop and report.",
+			"only before the sign-in, remove what this step made with " + w + " rm -r -- " + projects + " and type the step again from the first command."},
+	} {
+		text := dlakStepByID(steps, id).text
+		for _, p := range phrases {
+			if !strings.Contains(text, p) {
+				t.Errorf("the step %s does not say %q: %s", id, p, text)
+			}
+		}
+	}
+	if text := dlakStepByID(steps, "memory-seed").text; !strings.HasSuffix(text, " OUT holds private notes, so remove OUT/memory after the first start.") {
+		t.Errorf("memory-seed does not end with the removal of OUT/memory: %s", text)
+	}
+	// STEPS names no note and holds no line of one.
+	text := string(dlakRead(t, dlakMemGolden+"/STEPS"))
+	for _, n := range dlakMemNames(t) {
+		for _, l := range append(strings.Split(string(dlakRead(t, dlakMemSample+"/memory/"+n)), "\n"), n) {
+			if l != "" && strings.Contains(text, l) {
+				t.Errorf("STEPS holds the name or a line of %s", n)
+			}
+		}
+	}
+}
+
+// dlakSeed is a sample write with the memory options and a temporary workspace
+// with the config folder as trust leaves it.
+type dlakSeed struct {
+	out, ws, cfg, notes string
+	names               []string
+	steps               []dlakStep
+}
+
+const (
+	dlakSeedShown = "the memory list and its copies are the ones shown\n"
+	dlakSeedDone  = "the memory is seeded\n"
+)
+
+func dlakSeedRoom(t *testing.T) dlakSeed {
+	t.Helper()
+	dlakUnprivileged(t)
+	out, text, code := dlakMemWrite(t, "", "")
+	if code != 0 {
+		t.Fatalf("the sample write exited %d:\n%s", code, text)
+	}
+	steps, err := os.ReadFile(filepath.Join(out, "STEPS"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, trust := dlakConfigFolder(t)
+	cfg := filepath.Dir(trust)
+	dlakWrite(t, trust, "the trust entry\n")
+	dlakWrite(t, filepath.Join(cfg, "CLAUDE.md"), "")
+	dlakMkdir(t, filepath.Join(cfg, "skills"))
+	return dlakSeed{out: out, ws: ws, cfg: cfg, notes: filepath.Join(cfg, "projects/-work-sample/memory"), names: dlakMemNames(t), steps: dlakSteps(string(steps))}
+}
+
+// sh runs a printed command as root's shell would, under umask 022. Of the
+// prefix that makes it the workload user's it keeps the last part, the sh -c of
+// the umask and the cd, with the temporary workspace. The PATH holds only sh and
+// the tools.
+func (s dlakSeed) sh(t *testing.T, printed string, tools ...string) (string, string, int) {
+	t.Helper()
+	prefix := dlakW(dlakSampleVals)
+	last, ok := strings.CutSuffix(prefix[strings.Index(prefix, " sh -c 'umask 077 ")+1:], dlakSampleVals.ws)
+	if !ok || !strings.HasPrefix(last, "sh -c 'umask 077 ") {
+		t.Fatalf("the prefix does not end with its sh -c and the workspace: %s", prefix)
+	}
+	command := strings.ReplaceAll(printed, prefix, last+s.ws)
+	if strings.Contains(command, "runuser") || strings.Contains(command, dlakSampleVals.ws) {
+		t.Fatalf("the command holds more of the workload user than the prefix: %s", printed)
+	}
+	bin := testShDir(t)
+	for _, n := range tools {
+		p, err := exec.LookPath(n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dlakLink(t, p, filepath.Join(bin, n))
+	}
+	cmd := exec.Command(testShPath, "-c", "umask 022\n"+command)
+	cmd.Dir = t.TempDir()
+	cmd.Env = []string{"PATH=" + bin, "LC_ALL=C"}
+	var out, errOut strings.Builder
+	cmd.Stdout, cmd.Stderr = &out, &errOut
+	err := cmd.Run()
+	if _, ok := err.(*exec.ExitError); err != nil && !ok {
+		t.Fatal(err)
+	}
+	return out.String(), errOut.String(), cmd.ProcessState.ExitCode()
+}
+
+// run runs the command n, from 1, of memory-seed.
+func (s dlakSeed) run(t *testing.T, n int) (string, string, int) {
+	t.Helper()
+	cmds := dlakStepByID(s.steps, "memory-seed").cmds
+	if len(cmds) != 5 {
+		t.Fatalf("memory-seed has %d commands, want 5", len(cmds))
+	}
+	return s.sh(t, cmds[n-1], "sha256sum", "mkdir", "cat", "ls")
+}
+
+// good runs the commands given of memory-seed, each of which must exit 0 and
+// print its fixed words, or nothing.
+func (s dlakSeed) good(t *testing.T, commands ...int) {
+	t.Helper()
+	sorted := slices.Sorted(slices.Values(s.names))
+	want := []string{dlakSeedShown, "", "", dlakSeedDone, strings.Join(sorted, "\n") + "\n"}
+	for _, n := range commands {
+		out, errOut, code := s.run(t, n)
+		if n == 5 {
+			listed := strings.Fields(out)
+			slices.Sort(listed)
+			out = strings.Join(listed, "\n") + "\n"
+		}
+		if code != 0 || out != want[n-1] || errOut != "" {
+			t.Fatalf("command %d of memory-seed: exit %d, %q, %q, want exit 0 and %q", n, code, out, errOut, want[n-1])
+		}
+	}
+}
+
+// bad runs one command of memory-seed, which must fail and not print words.
+func (s dlakSeed) bad(t *testing.T, what string, n int, words string) {
+	t.Helper()
+	if out, _, code := s.run(t, n); code == 0 || strings.Contains(out, words) {
+		t.Errorf("%s: command %d of memory-seed exited %d with %q", what, n, code, out)
+	}
+}
+
+// stops runs the loop of memory-seed, which must stop at the name. Its own exit
+// status is 0, so only what it prints tells of the failure.
+func (s dlakSeed) stops(t *testing.T, what, name string) {
+	t.Helper()
+	if out, errOut, code := s.run(t, 3); code != 0 || out != "" || strings.Count(errOut, "stop: ") != 1 || !strings.HasSuffix(errOut, "stop: "+name+" was not written\n") {
+		t.Errorf("%s: the loop exited %d with %q and %q, want one stop at %s", what, code, out, errOut, name)
+	}
+}
+
+// dlakSeedsOnce: the owner sees the digest of what is copied, the files in
+// place are the listed ones, the workload user's alone to read, and nothing
+// else in the config folder or in OUT changes. A second run changes no byte,
+// also of a note that the lead edited since.
+func dlakSeedsOnce(t *testing.T) {
+	s := dlakSeedRoom(t)
+	sums, err := os.ReadFile(filepath.Join(s.out, "memory.sha256"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := dlakStepByID(s.steps, "memory-list")
+	if len(list.cmds) != 2 {
+		t.Fatalf("memory-list has %d commands, want 2", len(list.cmds))
+	}
+	for i, want := range []string{string(sums), dlakSha(sums) + "  " + s.out + "/memory.sha256\n"} {
+		if out, errOut, code := s.sh(t, list.cmds[i], "cat", "sha256sum"); code != 0 || out != want || errOut != "" {
+			t.Errorf("command %d of memory-list: exit %d, %q, %q, want %q", i+1, code, out, errOut, want)
+		}
+	}
+	want, kept := dlakSnapshot(t, s.cfg), dlakSnapshot(t, s.out)
+	s.good(t, 1, 2, 3, 4, 5)
+	for _, d := range []string{"projects", "projects/-work-sample", "projects/-work-sample/memory"} {
+		want[d] = "drwx------"
+	}
+	for _, n := range s.names {
+		want["projects/-work-sample/memory/"+n] = "-rw------- " + dlakSha(dlakRead(t, dlakMemSample+"/memory/"+n))
+	}
+	if got := dlakSnapshot(t, s.cfg); !maps.Equal(got, want) {
+		t.Errorf("the config folder holds %v, want %v", got, want)
+	}
+
+	s.bad(t, "a second run", 2, "\n")
+	s.stops(t, "a second run", s.names[0])
+	s.good(t, 4, 5)
+	if got := dlakSnapshot(t, s.cfg); !maps.Equal(got, want) {
+		t.Errorf("a second run left %v, want %v", got, want)
+	}
+
+	// The lead has edited the last note and removed none.
+	last := s.names[len(s.names)-1]
+	dlakWrite(t, filepath.Join(s.notes, last), "the lead's own words\n")
+	want["projects/-work-sample/memory/"+last] = "-rw------- " + dlakSha([]byte("the lead's own words\n"))
+	s.good(t, 1)
+	s.bad(t, "a run after an edit", 2, "\n")
+	s.stops(t, "a run after an edit", s.names[0])
+	s.bad(t, "a run after an edit", 4, dlakSeedDone)
+	if got := dlakSnapshot(t, s.cfg); !maps.Equal(got, want) {
+		t.Errorf("a run after an edit left %v, want %v", got, want)
+	}
+	if got := dlakSnapshot(t, s.out); !maps.Equal(got, kept) {
+		t.Errorf("the steps changed OUT to %v, want %v", got, kept)
+	}
+}
+
+// dlakSeedOtherDigest: the owner's word is for one digest. A copy, a list or a
+// file in place that is not what they saw makes the first command or the check
+// of the files in place fail, and neither then prints its words.
+func dlakSeedOtherDigest(t *testing.T) {
+	add := func(t *testing.T, p string) {
+		t.Helper()
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dlakWrite(t, p, string(b)+"more\n")
+	}
+	list := func(s dlakSeed) string { return filepath.Join(s.out, "memory.sha256") }
+	for _, c := range []struct {
+		what   string
+		after  int // the command after which the change comes
+		change func(*testing.T, dlakSeed)
+	}{
+		{"a changed copy", 0, func(t *testing.T, s dlakSeed) { add(t, filepath.Join(s.out, "memory", s.names[1])) }},
+		{"a changed copy after the first command", 1, func(t *testing.T, s dlakSeed) { add(t, filepath.Join(s.out, "memory", s.names[1])) }},
+		// The hashes are right in both, so only the digest tells.
+		{"a list in another order", 0, func(t *testing.T, s dlakSeed) {
+			turned := slices.Clone(s.names)
+			slices.Reverse(turned)
+			dlakWrite(t, list(s), dlakMemSums(t, filepath.Join(s.out, "memory"), turned))
+		}},
+		{"a changed copy with its line in the list", 1, func(t *testing.T, s dlakSeed) {
+			add(t, filepath.Join(s.out, "memory", s.names[1]))
+			dlakWrite(t, list(s), dlakMemSums(t, filepath.Join(s.out, "memory"), s.names))
+		}},
+		{"a file changed in place", 3, func(t *testing.T, s dlakSeed) { add(t, filepath.Join(s.notes, s.names[1])) }},
+	} {
+		s := dlakSeedRoom(t)
+		for n := 1; n <= 3; n++ {
+			if c.after == n-1 {
+				c.change(t, s)
+			}
+			if n == 1 && c.after == 0 {
+				s.bad(t, c.what, 1, dlakSeedShown)
+			} else {
+				s.good(t, n)
+			}
+		}
+		if c.after == 3 {
+			c.change(t, s)
+		}
+		s.bad(t, c.what, 4, dlakSeedDone)
+	}
+}
+
+// dlakSeedHalfWay: a file that already lies in the memory folder stops the loop
+// at its name. The removal that the text writes out clears what the step made
+// and nothing else, and then the step runs again from its first command.
+func dlakSeedHalfWay(t *testing.T) {
+	s := dlakSeedRoom(t)
+	before := dlakSnapshot(t, s.cfg)
+	s.good(t, 1, 2)
+	dlakWrite(t, filepath.Join(s.notes, s.names[1]), "already there\n")
+	dlakChmod(t, filepath.Join(s.notes, s.names[1]), 0o600)
+	s.stops(t, "a file that is there", s.names[1])
+	if got, want := dlakSnapshot(t, s.notes), map[string]string{
+		".":        "drwx------",
+		s.names[0]: "-rw------- " + dlakSha(dlakRead(t, dlakMemSample+"/memory/"+s.names[0])),
+		s.names[1]: "-rw------- " + dlakSha([]byte("already there\n")),
+	}; !maps.Equal(got, want) {
+		t.Errorf("the stopped loop left %v, want %v", got, want)
+	}
+	s.bad(t, "a stopped loop", 4, dlakSeedDone)
+
+	_, removal, _ := strings.Cut(dlakStepByID(s.steps, "memory-seed").text, "remove what this step made with ")
+	removal, _, ok := strings.Cut(removal, " and type the step again from the first command.")
+	if !ok {
+		t.Fatal("memory-seed's text does not write the removal out")
+	}
+	if out, errOut, code := s.sh(t, removal, "rm"); code != 0 || out != "" || errOut != "" {
+		t.Errorf("the removal exited %d with %q and %q", code, out, errOut)
+	}
+	if got := dlakSnapshot(t, s.cfg); !maps.Equal(got, before) {
+		t.Errorf("the removal left %v, want %v", got, before)
+	}
+	s.good(t, 1, 2, 3, 4, 5)
+}
+
+// dlakSeedNoLogin: neither step names the stored login, and both print before
+// the owner's first step of the sign-in.
+func dlakSeedNoLogin(t *testing.T) {
+	steps := dlakMemorySteps(t)
+	at := func(id string) int { return slices.IndexFunc(steps, func(s dlakStep) bool { return s.id == id }) }
+	for _, m := range dlakMemoryWho {
+		s := dlakStepByID(steps, m[0])
+		if strings.Contains(s.text+strings.Join(s.cmds, " "), ".credentials") {
+			t.Errorf("the step %s names the stored login", s.id)
+		}
+		if i := at(s.id); i < 0 || i > at("account") || at("account") > at("sign-in") {
+			t.Errorf("the step %s does not print before account and the sign-in", s.id)
+		}
+	}
+	if f := dlakFunc(string(dlakRead(t, dlakScript)), "memory_steps"); f == "" || strings.Contains(f, ".credentials") {
+		t.Errorf("memory_steps is missing or names the stored login:\n%s", f)
+	}
+}
+
+// dlakSeedGuide: the README's part on the seed with its numbered list, the
+// sentences elsewhere that count and mark the steps, the fragment and the kit's
+// header.
+func dlakSeedGuide(t *testing.T) {
+	readme := string(dlakRead(t, dlakReadme))
+	_, part, ok := strings.Cut(readme, "\n### The memory seed\n")
+	part, next, _ := strings.Cut(part, "\n### ")
+	if !ok || !strings.HasPrefix(next, "Recordings and the capture\n") || strings.Index(readme, "\n### The owner's sign-in\n") > strings.Index(readme, "\n### The memory seed\n") {
+		t.Fatal("the README has no part ### The memory seed between the sign-in and the recordings")
+	}
+	var listed, want [][2]string
+	for _, g := range regexp.MustCompile("(?m)^[0-9]+\\. `([a-z-]+)` \\(([a-z, ]+)\\): ").FindAllStringSubmatch(part, -1) {
+		listed = append(listed, [2]string{g[1], g[2]})
+	}
+	for _, m := range dlakMemoryWho {
+		want = append(want, [2]string{m[0], m[1]})
+	}
+	if !slices.Equal(listed, want) || strings.Contains(readme, "| `memory-") {
+		t.Errorf("the README's memory part lists %v, want %v, and no table row", listed, want)
+	}
+	flat := func(s string) string { return strings.Join(strings.Fields(s), " ") }
+	for _, w := range []string{"A trial lead gets nothing real.", "The notes are copied once, before the sign-in, and never back", "right after `trust` and before `account`",
+		"gives their word for this digest", "`projects/-work-PROJECT/memory`", "Its exit status is 0 even then", "`" + strings.TrimSpace(dlakSeedDone) + "`",
+		"remove nothing, stop and report", "only before the sign-in, remove what it made with the `rm` command that its text writes out", "A renewal leaves the notes alone",
+		"So does the update mode", "Remove `OUT/memory` after that start.", "Nobody has confirmed it for this build. The first start has to show"} {
+		if !strings.Contains(flat(part), w) {
+			t.Errorf("the README's memory part does not say: %s", w)
+		}
+	}
+	for _, w := range []string{"With `--memory-dir` and `--memory-list` it prints two more, `memory-list` and `memory-seed`, after `trust`",
+		"The lead types `off-check` and `trust`, and with the memory options also `memory-list` and `memory-seed`."} {
+		if !strings.Contains(flat(readme), w) {
+			t.Errorf("the README does not say: %s", w)
+		}
+	}
+	header, _, _ := strings.Cut(string(dlakRead(t, dlakScript)), "\nLC_ALL=C\n")
+	for what, text := range map[string]string{"fragment": string(dlakRead(t, "changelog.d/added-agent-kit-memory-seed.md")), "kit's header": header} {
+		for _, m := range dlakMemoryWho {
+			if !strings.Contains(text, m[0]) {
+				t.Errorf("the %s does not name %s", what, m[0])
+			}
+		}
+	}
+	if strings.Contains(header, "prints no step for them yet") {
+		t.Error("the kit's header still says that the kit prints no step for the memory files")
 	}
 }

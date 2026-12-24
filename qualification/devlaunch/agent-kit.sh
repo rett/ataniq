@@ -13,6 +13,13 @@
 # --capture-disposable the capture switch of a disposable project, the owner's
 # export of its capture and the hand-over of that copy. It runs none of them. Read README.md beside this file first (the section The agent kit).
 #
+# With --memory-dir and --memory-list it also copies the listed memory files of
+# that folder into OUT/memory and writes their hashes as OUT/memory.sha256, whose
+# own SHA-256 is the digest the owner is shown. It copies no file that the list
+# does not name, prints no content of one, and prints two more steps before the
+# sign-in: memory-list, which shows the owner the list and its digest, and
+# memory-seed, which copies the files into the new lead's config folder, once.
+#
 # The agent is the stand-in (the default) or, with --agent claude, a real
 # Claude Code lead of one pinned build, with the settings and the guard hook of
 # packs/claude/sandbox/dev/.
@@ -28,7 +35,7 @@
 #   agent-kit.sh --dry [--agent standin|claude]
 #   agent-kit.sh --self-test
 #   agent-kit.sh --self-test case DIR
-#   agent-kit.sh --self-test write ROOT OUT [standin|claude]
+#   agent-kit.sh --self-test write ROOT OUT [standin|claude|claude-memory]
 #   agent-kit.sh --self-test update ROOT OUT fresh|continue
 #   agent-kit.sh --write OUT --projects FILE --project NAME --upstream PATH
 #                --provider-host NAME [--branch NAME] [--revision N]
@@ -36,6 +43,7 @@
 #   agent-kit.sh --write OUT --agent claude --agent-file PATH --model NAME
 #                --task FILE --budget WORDS, and the options above but --standin,
 #                [--capture-disposable PROJECT]
+#                [--memory-dir DIR --memory-list FILE]
 #   agent-kit.sh --update OUT --start fresh|continue --agent claude
 #                --agent-file PATH --model NAME --task FILE --budget WORDS
 #                --projects FILE --project NAME --provider-host NAME
@@ -248,7 +256,8 @@ K_CLAUDE_COLORTERM=truecolor # terminal.colorterm of canary pass B
 K_CLAUDE_LANG=C.UTF-8 # terminal.lang of canary pass B
 K_CLAUDE_WORK_INSIDE=/work # internal/leadsandbox/profile WorkRootInside; the lead's tree is WorkRootInside/PROJECT, the folder that the trust entry names
 # The steps of the Claude lead, in the form of K_WHO: its sixteen, the seven of
-# the sign-in, the four of the renewal and the four of the capture
+# the sign-in, the two of the memory (K_MEMORY_IDS), which only --memory-dir and
+# --memory-list print, the four of the renewal and the four of the capture
 # (K_CAPTURE_IDS), which only --capture-disposable prints. Two more words say
 # who types a step: root, owner (a root step that only the owner types, on
 # every host) and owner (the owner, with no command on the host).
@@ -263,6 +272,8 @@ check lead
 prepare root, lead
 off-check root, lead
 trust root, lead
+memory-list lead
+memory-seed root, lead
 account owner
 sign-in root, owner
 sign-in-check root, owner
@@ -293,6 +304,16 @@ K_CLAUDE_PROFILE_DIGEST=516a944a14e1e85d02452ca32eaec7bf95bdbdb95450721c64081617
 # The values of the update mode (--update). The prompt of --start continue is
 # this constant alone: no text of a command line or a file becomes part of it.
 K_CLAUDE_CONTINUE_PROMPT='Continue from your handoff note in the work tree. End your turn with your question in plain text when you need an answer.' # agent.argv of --start continue, last, after --continue
+# The bounds of the memory files (--memory-dir and --memory-list): the list's
+# bytes, its names, a name's bytes, a file's bytes and those of all files.
+K_MEMORY_LIST_BYTES=16384
+K_MEMORY_NAMES=128
+K_MEMORY_NAME_BYTES=100
+K_MEMORY_FILE_BYTES=65536
+K_MEMORY_ALL_BYTES=1048576
+K_MEMORY_IDS='memory-list memory-seed' # the steps only the two memory options print
+K_MEMORY_INDEX=MEMORY.md # the index the client reads first: without it the other files are never found
+
 # The steps of the update mode, in the form of K_WHO. The agent step is printed
 # only when the installed lead.json names another client version.
 K_UPDATE_WHO='
@@ -326,6 +347,10 @@ PROJECTS_FILE=''
 AGENT=''
 AGENT_SRC=''
 TASK_FILE=''
+# The two memory options' values, or what stands in for them in the self-test.
+# An empty MEMORY_LIST means the option is off, for the memory steps too.
+MEMORY_DIR=''
+MEMORY_LIST=''
 # --capture-disposable's value: the capture steps print only when it is set.
 A_CAPTURE=''
 # The account that ran --write, to which capture-hand-over gives the export.
@@ -352,7 +377,7 @@ refuse_err() {
 }
 
 usage() {
-  refuse usage "$ME --dry [--agent standin|claude] | --self-test | --self-test case DIR | --self-test write ROOT OUT [standin|claude] | --self-test update ROOT OUT fresh|continue | --write OUT --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH] [--standin PATH] | --write OUT --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS and the options above but --standin [--capture-disposable PROJECT] | --update OUT --start fresh|continue --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --provider-host NAME [--revision N] [--pasta PATH] [--bwrap PATH]"
+  refuse usage "$ME --dry [--agent standin|claude] | --self-test | --self-test case DIR | --self-test write ROOT OUT [standin|claude|claude-memory] | --self-test update ROOT OUT fresh|continue | --write OUT --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH] [--standin PATH] | --write OUT --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS and the options above but --standin [--capture-disposable PROJECT] [--memory-dir DIR --memory-list FILE] | --update OUT --start fresh|continue --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --provider-host NAME [--revision N] [--pasta PATH] [--bwrap PATH]"
 }
 
 # --- the host's marker judge: byte for byte deploy-root.sh's -----------------------
@@ -521,6 +546,7 @@ reset_args() {
   A_PROJECT='' A_UPSTREAM='' A_BRANCH='' A_PROVIDER='' A_REVISION='' A_PASTA='' A_BWRAP=''
   A_PROJECTS_SET='' A_STANDIN_SET=''
   A_AGENT='' A_AGENT_FILE='' A_MODEL='' A_TASK='' A_BUDGET='' A_START='' A_CAPTURE=''
+  A_MEMORY_DIR='' A_MEMORY_LIST=''
   S_PROJECT='' S_WS='' S_WU='' S_WUID='' S_WGID='' S_HUID=''
 }
 
@@ -529,7 +555,7 @@ parse_opts() {
   while [ $# -gt 0 ]; do
     _o=$1
     case $_o in
-      --projects | --standin | --agent-file | --task)
+      --projects | --standin | --agent-file | --task | --memory-dir | --memory-list)
         if [ "$ST_MODE" = 1 ]; then
           ERR="refused: usage $_o is the self-test's own: the sample files stand in for it"
           return 1
@@ -567,6 +593,8 @@ parse_opts() {
       --budget) [ -z "$A_BUDGET" ] || { ERR="refused: usage $_o is given twice"; return 1; }; A_BUDGET=$_v ;;
       --start) [ -z "$A_START" ] || { ERR="refused: usage $_o is given twice"; return 1; }; A_START=$_v ;;
       --capture-disposable) [ -z "$A_CAPTURE" ] || { ERR="refused: usage $_o is given twice"; return 1; }; A_CAPTURE=$_v ;;
+      --memory-dir) [ -z "$A_MEMORY_DIR" ] || { ERR="refused: usage $_o is given twice"; return 1; }; A_MEMORY_DIR=$_v ;;
+      --memory-list) [ -z "$A_MEMORY_LIST" ] || { ERR="refused: usage $_o is given twice"; return 1; }; A_MEMORY_LIST=$_v ;;
     esac
     shift 2
   done
@@ -693,6 +721,10 @@ judge_mode() {
     ERR='refused: capture --capture-disposable is for --write only: the update mode prints no recording step'
     return 1
   fi
+  if [ -n "$A_MEMORY_DIR$A_MEMORY_LIST" ]; then
+    ERR='refused: memory --memory-dir and --memory-list are for --write only: the memory is seeded once'
+    return 1
+  fi
   if [ "${A_AGENT:-standin}" != claude ]; then
     ERR='refused: agent --update is for --agent claude only: define takes a stand-in only with no argument and no environment'
     return 1
@@ -736,6 +768,10 @@ judge_agent() {
       ERR='refused: capture --capture-disposable is for --agent claude only'
       return 1
     fi
+    if [ -n "$A_MEMORY_DIR$A_MEMORY_LIST" ]; then
+      ERR='refused: memory --memory-dir and --memory-list are for --agent claude only'
+      return 1
+    fi
     return 0
   fi
   if [ -n "$A_STANDIN_SET" ]; then
@@ -756,8 +792,9 @@ judge_agent() {
 }
 
 # judge_all ARGS: step 1 of --write. Everything that needs no read of the host
-# but the files the arguments name for it, the projects file and the task: the
-# arguments, those files and, for the Claude lead, the checkout's pack.
+# but the files the arguments name for it, the projects file, the task and the
+# memory files with their list: the arguments, those files and, for the Claude
+# lead, the checkout's pack.
 judge_all() {
   reset_args
   parse_opts "$@" || return 1
@@ -766,7 +803,7 @@ judge_all() {
   S_PROJECT=$A_PROJECT
   if [ "$ST_MODE" = 0 ]; then
     [ -n "$A_PROJECTS_SET" ] || { ERR='refused: usage --projects is required'; return 1; }
-    PROJECTS_FILE=$A_PROJECTS_SET
+    PROJECTS_FILE=$A_PROJECTS_SET MEMORY_DIR=$A_MEMORY_DIR MEMORY_LIST=$A_MEMORY_LIST
   fi
   [ -n "$A_PROJECT" ] || { ERR='refused: usage --project is required'; return 1; }
   if [ "$KIT_MODE" = write ]; then
@@ -798,6 +835,7 @@ judge_all() {
     judge_model || return 1
     judge_budget || return 1
     judge_task || return 1
+    judge_memory || return 1
     load_pack || return 1
   fi
   return 0
@@ -958,16 +996,22 @@ judge_tools() {
     ERR='refused: tool --bwrap is not an absolute clean path of letters, digits and . _ + - /'
     return 1
   fi
-  case $AGENT_SRC in
+  judge_path "$V_OPTION" "--$V_OPTION" "$AGENT_SRC"
+}
+
+# judge_path CODE OPTION VALUE: an absolute clean path that the kit reads and
+# names in no command.
+judge_path() {
+  case $3 in
     /*) ;;
     *)
-      ERR="refused: $V_OPTION --$V_OPTION is not an absolute path"
+      ERR="refused: $1 $2 is not an absolute path"
       return 1
       ;;
   esac
-  case $AGENT_SRC in
+  case $3 in
     / | */ | *//* | */./* | */../* | */. | */.. | *' '* | *"'"* | *'"'*)
-      ERR="refused: $V_OPTION --$V_OPTION is not a clean path without a blank or a quote"
+      ERR="refused: $1 $2 is not a clean path without a blank or a quote"
       return 1
       ;;
   esac
@@ -1040,6 +1084,162 @@ judge_task() {
   return 0
 }
 
+# judge_memory: the memory files that --memory-dir and --memory-list name. It
+# leaves the names in S_MEMORY, in the list's order.
+judge_memory() {
+  S_MEMORY=''
+  if [ "$ST_MODE" = 0 ]; then judge_memory_options || return 1; fi
+  [ -n "$MEMORY_LIST" ] || return 0
+  judge_memory_list || return 1
+  judge_memory_files "$MEMORY_DIR"
+}
+
+# in_workspace PATH: PATH is the workspace or lies below it. The self-test has no
+# such rule: a checkout may lie at any path.
+in_workspace() { [ "$ST_MODE" = 0 ] && below_or_equal "$1" "$S_WS"; }
+
+# judge_memory_dir: the folder of the memory files is no link and not in the
+# workspace, by its text before the kit looks at it, and then by its physical
+# path, to which a link on the way may lead.
+judge_memory_dir() {
+  if in_workspace "$MEMORY_DIR"; then
+    ERR='refused: memory --memory-dir is the workspace or lies below it'
+    return 1
+  fi
+  if [ -L "$MEMORY_DIR" ] || [ ! -d "$MEMORY_DIR" ] || ! _mp=$(cd -P -- "$MEMORY_DIR" 2>/dev/null && pwd -P); then
+    ERR='refused: memory --memory-dir is not a folder (a link is refused)'
+    return 1
+  fi
+  if in_workspace "$_mp"; then
+    ERR='refused: memory --memory-dir is the workspace or lies below it'
+    return 1
+  fi
+  return 0
+}
+
+# judge_memory_options: both options or neither, and the rules of their values.
+# The list, too, is refused in the workspace by its text and by its physical path.
+judge_memory_options() {
+  [ -n "$MEMORY_DIR$MEMORY_LIST" ] || return 0
+  if [ -z "$MEMORY_LIST" ]; then
+    ERR='refused: usage --memory-list is required with --memory-dir'
+    return 1
+  fi
+  if [ -z "$MEMORY_DIR" ]; then
+    ERR='refused: usage --memory-dir is required with --memory-list'
+    return 1
+  fi
+  judge_path memory --memory-dir "$MEMORY_DIR" || return 1
+  judge_path memory --memory-list "$MEMORY_LIST" || return 1
+  judge_memory_dir || return 1
+  if in_workspace "$MEMORY_LIST"; then
+    ERR='refused: memory --memory-list is the workspace or lies below it'
+    return 1
+  fi
+  # A folder of the list that cannot be entered leaves the list unreadable, which
+  # judge_memory_list refuses.
+  _mp=$(cd -P -- "${MEMORY_LIST%/*}/" 2>/dev/null && pwd -P) || _mp=/
+  if in_workspace "$_mp"; then
+    ERR='refused: memory --memory-list is the workspace or lies below it'
+    return 1
+  fi
+  return 0
+}
+
+# judge_memory_list: the list, one plain file name a line. A refusal of a line
+# names its number only.
+judge_memory_list() {
+  if [ -L "$MEMORY_LIST" ] || [ ! -f "$MEMORY_LIST" ] || [ ! -r "$MEMORY_LIST" ]; then
+    ERR='refused: memory the list is not a readable regular file (a link is refused)'
+    return 1
+  fi
+  if [ "$(($(wc -c < "$MEMORY_LIST")))" -gt "$K_MEMORY_LIST_BYTES" ]; then
+    ERR='refused: memory the list is over 16 KiB'
+    return 1
+  fi
+  if ! plain_text "$MEMORY_LIST"; then
+    ERR='refused: memory the list is empty or holds a byte that is not printable ASCII or LF'
+    return 1
+  fi
+  # From here on the text held here is judged, the one the names come from. The
+  # dot keeps the final LFs, so that a blank last line is a line.
+  _mleft=$(cat < "$MEMORY_LIST" && printf .) || _mleft=.
+  _mleft=${_mleft%.}
+  case $_mleft in
+    *"$NL") ;;
+    *)
+      ERR='refused: memory the last line of the list has no LF'
+      return 1
+      ;;
+  esac
+  _mseen=' ' _mi=0
+  while [ -n "$_mleft" ]; do
+    _mname=${_mleft%%"$NL"*}
+    _mleft=${_mleft#*"$NL"}
+    _mi=$((_mi + 1))
+    if [ "$_mi" -gt "$K_MEMORY_NAMES" ]; then
+      ERR='refused: memory the list names more than 128 files'
+      return 1
+    fi
+    _mok=0
+    case $_mname in
+      [!A-Za-z0-9]* | *[!A-Za-z0-9._-]*) ;;
+      *.md) [ "${#_mname}" -gt "$K_MEMORY_NAME_BYTES" ] || _mok=1 ;;
+    esac
+    if [ "$_mok" = 0 ]; then
+      ERR="refused: memory LINE $_mi: not a name of letters, digits and . _ - that starts with a letter or a digit, ends in .md and has at most 100 bytes"
+      return 1
+    fi
+    case $_mseen in
+      *" $_mname "*)
+        ERR="refused: memory LINE $_mi: the name is there twice"
+        return 1
+        ;;
+    esac
+    _mseen="$_mseen$_mname "
+  done
+  case $_mseen in
+    *" $K_MEMORY_INDEX "*) ;;
+    *)
+      ERR="refused: memory the list does not name $K_MEMORY_INDEX"
+      return 1
+      ;;
+  esac
+  S_MEMORY=${_mseen# }
+  return 0
+}
+
+# judge_memory_files DIR: each file of S_MEMORY, directly in DIR. --memory-dir is
+# judged before anything is made and again before the copies, and OUT/memory after
+# them.
+judge_memory_files() {
+  _mi=0 _mall=0
+  for _mname in $S_MEMORY; do
+    _mf=$1/$_mname
+    _mi=$((_mi + 1))
+    if [ -L "$_mf" ] || [ ! -f "$_mf" ] || [ ! -r "$_mf" ]; then
+      ERR="refused: memory LINE $_mi: the file is not a readable regular file (a link is refused)"
+      return 1
+    fi
+    _msz=$(($(wc -c < "$_mf")))
+    if [ "$_msz" -eq 0 ] || [ "$_msz" -gt "$K_MEMORY_FILE_BYTES" ]; then
+      ERR="refused: memory LINE $_mi: the file is empty or over 64 KiB"
+      return 1
+    fi
+    # LF, TAB and every byte from the blank up but DEL.
+    if [ "$(($(tr -d '\011\012\040-\176\200-\377' < "$_mf" | wc -c)))" -ne 0 ]; then
+      ERR="refused: memory LINE $_mi: the file holds a control byte (a CR, say)"
+      return 1
+    fi
+    _mall=$((_mall + _msz))
+  done
+  if [ "$_mall" -gt "$K_MEMORY_ALL_BYTES" ]; then
+    ERR='refused: memory the files are over 1 MiB together'
+    return 1
+  fi
+  return 0
+}
+
 # load_pack: the pack's settings and guard hook, as T_MS and T_GH without the
 # final LF. The kit writes them back with one LF, so a file is refused unless
 # that gives its bytes again. A CR LF ending would pass that and leave a hook
@@ -1106,6 +1306,15 @@ sha_stdin() {
 
 # sha_text TEXT: the SHA-256 of TEXT and one LF, as the file holds it.
 sha_text() { printf '%s\n' "$1" | sha_stdin; }
+
+# memory_sums DIR: the text of memory.sha256, one line "HEX  NAME" for each file
+# of S_MEMORY in DIR, as sha256sum prints them.
+memory_sums() {
+  for _mname in $S_MEMORY; do
+    _mh=$(sha_stdin < "$1/$_mname") || return 1
+    printf '%s  %s\n' "$_mh" "$_mname"
+  done
+}
 
 # set_dests: every destination, from the layout and the project.
 set_dests() {
@@ -1229,6 +1438,7 @@ set_placeholders() {
   S_PROJECT=PROJECT S_WS=WORKSPACE S_WU=WORKLOAD S_WUID=WORKLOAD_UID S_WGID=WORKLOAD_GID S_HUID=HOLDER_UID
   S_MANIFEST_SHA=MANIFEST_SHA256 S_INS_SHA=INSTRUCTION_SHA256 S_FILE_SHA=SKILL_SHA256
   S_UPSTREAM=UPSTREAM S_BRANCH=BRANCH S_PASTA=PASTA S_OUT=OUT S_HEX=HEX S_LUID=LEAD_UID S_LGID=LEAD_GID
+  S_MEM_SHA=MEMORY_SHA256
 }
 
 set_step_values() {
@@ -1385,6 +1595,7 @@ steps() {
     cmd "$S_W ls -A $_cfg"
     step trust "write the lead's first-run entry as the workload user: onboarding is done and the tree $_trusted is trusted. The command makes the file only if it does not exist. If it fails, the folder is not new: stop and report, and never overwrite the file."
     cmd "$S_W sh -c 'set -C && printf \"%s\\n\" \"\$1\" > \"\$0\"' $_cfg/.claude.json '{\"hasCompletedOnboarding\":true,\"projects\":{\"$_trusted\":{\"hasTrustDialogAccepted\":true}}}'"
+    [ -z "$MEMORY_LIST" ] || memory_steps
     step account "the owner, before the sign-in, on the account's own settings page: find the list that shows this account's logins one by one, so that one of them can be ended alone. The login of a Claude lead is one of the Claude Code entries there. It is not a web, desktop or phone session. The list was last seen under Settings, Account, Where you're logged in. If it shows no Claude Code entries, look under Settings, Claude Code, where each has a trash can. Write down the Claude Code entries that are there now. If the page has no such list, or cannot end one login alone, stop, do not sign in, and tell the lead. Note the time when you sign in. You will know this login by it."
     step sign-in "the owner signs in by hand, as the workload user, with the lead's config folder. Use your own terminal on this host, not recorded, with no agent session attached. Sign in here only while no stamp exists and no lead has run in this workspace: later a new login is made only by renew-sign-in, in a fresh folder that no lead could ever write. The first command must not show .credentials.json. If it does, stop and tell the lead. The second is the sign-in. The client should show a sign-in address and ask for a code. If it asks for anything else, stop. Neither the address nor the code goes into a log, a chat or a file. Once the code was entered, count it as a sign-in, however the client ends. Before a second try, or if you give up, do the first two commands of sign-in-check, then end-login and remove-login. No agent types this step."
     cmd "$S_W ls -A $_cfg"
@@ -1420,6 +1631,29 @@ steps() {
     [ -z "$A_CAPTURE" ] || capture_end_steps
   fi
   recording_end_steps
+}
+
+# memory_steps: the owner's look at the list of the memory files and its digest,
+# and the one copy of the files into the new lead's config folder, which only the
+# two memory options print. They come after off-check, which must find nothing in
+# that folder but the two mount points, and before the sign-in, after which no
+# agent touches it. Root opens the copies in OUT, the lead's folder, and the
+# workload user writes, so the files are that user's with mode 0600. A mkdir
+# without -p and set -C never write over what is there. The client should name
+# the folder of a tree's notes after the tree's path, with - for each / (not
+# confirmed for this build; the first start shows it).
+memory_steps() {
+  _key=$(printf '%s' "$_trusted" | tr / -)
+  _notes=$_cfg/projects/$_key/memory
+  step memory-list "show the owner the list of the memory files and its digest, and go on to memory-seed only on the owner's word for this digest. The first command prints one line for each file, its SHA-256 and its name. The second must print the digest $S_MEM_SHA, which covers the names, their order and the bytes. On another digest stop and report. The kit cannot tell what the notes say, so whoever chose the list has read them: no credential, no setting, no conversation, and nothing real for a trial lead."
+  cmd "cat -- $S_OUT/memory.sha256"
+  cmd "sha256sum -- $S_OUT/memory.sha256"
+  step memory-seed "only on the owner's word for the digest $S_MEM_SHA, and only before the sign-in: copy the listed files as the workload user into the new lead's config folder, in $_notes. They are copied once, never again and never back. The client should keep its notes on the tree $_trusted there. That is not confirmed for this build: the first start shows it. Stop on any failed command. The first must print the words the memory list and its copies are the ones shown. On anything else nothing was made: stop and report. The second makes the three folders and must print nothing. The third writes the files and must print nothing: a line that starts with stop: is its failure, because the loop itself exits 0. The fourth must print the words the memory is seeded. The fifth must print the names of the list and no other, in any order. sign-in-check will then also show the folder projects. If the second command says at the first try that projects exists, the folder is not new: remove nothing, stop and report. If a later command fails, or the second stops half way, and only before the sign-in, remove what this step made with $S_W rm -r -- $_cfg/projects and type the step again from the first command. $S_OUT holds private notes, so remove $S_OUT/memory after the first start."
+  cmd "test \"\$(sha256sum < $S_OUT/memory.sha256)\" = \"$S_MEM_SHA  -\" && (cd -- $S_OUT/memory && sha256sum --check --strict --quiet -- ../memory.sha256) && echo the memory list and its copies are the ones shown"
+  cmd "$S_W sh -c 'mkdir -- \"\$0\" && mkdir -- \"\$0/\$1\" && mkdir -- \"\$0/\$1/memory\"' $_cfg/projects $_key"
+  cmd "while read -r h n; do $S_W sh -c 'set -C && cat > \"\$0\"' $_notes/\$n < $S_OUT/memory/\$n || { echo \"stop: \$n was not written\" >&2; break; }; done < $S_OUT/memory.sha256"
+  cmd "test \"\$(sha256sum < $S_OUT/memory.sha256)\" = \"$S_MEM_SHA  -\" && $S_W sh -c 'cd -- \"\$0\" && sha256sum --check --strict --quiet && echo the memory is seeded' $_notes < $S_OUT/memory.sha256"
+  cmd "$S_W ls -A $_notes"
 }
 
 # recording_steps: the folders, the age rule and the switch of the project's
@@ -1772,6 +2006,30 @@ failed() {
   exit 1
 }
 
+# copy_memory: the listed memory files into OUT/memory, and memory.sha256 from
+# the copies, whose own SHA-256 is S_MEM_SHA. The folder and its files are judged
+# again right before the copies, though a swap between that and a copy stays
+# possible. cp -P copies a link as the link, and the copies are judged before
+# anything reads or changes them.
+copy_memory() {
+  mkdir -m 0700 -- "$OUT/memory" || failed 'the folder memory could not be made'
+  { judge_memory_dir && judge_memory_files "$MEMORY_DIR"; } || failed "the memory files pass no longer: ${ERR#refused: memory }"
+  for _mname in $S_MEMORY; do
+    cp -P -- "$MEMORY_DIR/$_mname" "$OUT/memory/$_mname" || failed 'the copy of a memory file could not be made'
+  done
+  judge_memory_files "$OUT/memory" || failed "the copies in memory do not pass: ${ERR#refused: memory }"
+  for _mname in $S_MEMORY; do
+    chmod 0600 -- "$OUT/memory/$_mname" || failed 'the mode of a memory file could not be set'
+  done
+  _msums=$(memory_sums "$OUT/memory") || failed 'the copies in memory could not be hashed'
+  S_MEM_SHA=$(sha_text "$_msums") || failed 'the file memory.sha256 could not be hashed'
+  if ! printf '%s\n' "$_msums" > "$OUT/memory.sha256" || ! chmod 0600 -- "$OUT/memory.sha256"; then
+    failed 'the file memory.sha256 could not be written'
+  fi
+  printf '%s\n' "$_msums" | while read -r _mh _mname; do say "wrote memory/$_mname sha256 $_mh"; done
+  say "wrote memory.sha256 sha256 $S_MEM_SHA"
+}
+
 # do_write: the common code of --write and the sample write, after step 1.
 do_write() {
   check_out || refuse_err
@@ -1789,6 +2047,7 @@ do_write() {
   if [ -n "$V_PIN" ] && [ "$R_AHASH" != "$V_PIN" ]; then
     failed "the copy of the agent is not the pinned executable of $V_WHAT"
   fi
+  [ -z "$MEMORY_LIST" ] || copy_memory
   # The Claude lead has no skill: its set is an empty folder, which the inputs
   # step compares.
   _set=$SET_REL
@@ -1818,19 +2077,29 @@ do_write() {
 
 # --- the sample write ----------------------------------------------------------
 
-# sample_of AGENT: the suffix of an agent's sample and golden folders.
+# sample_of SAMPLE: the suffix of a sample's sample and golden folders: an agent,
+# or claude-memory, the Claude lead with the two memory options.
 sample_of() {
   case $1 in
     standin) SFX='' ;;
     claude) SFX=-claude ;;
+    claude-memory) SFX=-claude-memory ;;
     *) usage ;;
   esac
 }
 
 # sample_files: the files the options of --write name. judge_all takes the
-# sample's agent.
+# sample's agent. The memory options are off until sample_memory.
 sample_files() {
   PROJECTS_FILE=$ST/sample/projects TASK_FILE=$ST/sample-claude/task
+  MEMORY_DIR='' MEMORY_LIST=''
+}
+
+# sample_memory DIR: DIR/memory.list and DIR/memory stand in for the two memory
+# options, or the sample's own folder when DIR holds no folder memory.
+sample_memory() {
+  MEMORY_LIST=$1/memory.list MEMORY_DIR=$1/memory
+  [ -d "$MEMORY_DIR" ] || MEMORY_DIR=$ST/sample-claude-memory/memory
 }
 
 # sample_root ROOT: the sample tree's own rules.
@@ -1849,10 +2118,11 @@ sample_root() {
   sample_files
 }
 
-# sample_write ROOT OUT AGENT: the write path over a sample tree.
+# sample_write ROOT OUT SAMPLE: the write path over a sample tree.
 sample_write() {
   sample_of "$3"
   sample_root "$1"
+  [ "$SFX" != -claude-memory ] || sample_memory "$ST/sample$SFX"
   OUT=$2
   judge_file "$ST/sample$SFX/args" || refuse_err
   do_write
@@ -1973,6 +2243,54 @@ st_golden_capture() {
   SFX=-claude A_CAPTURE=''
 }
 
+# st_golden_memory: the Claude sample with the two memory options. Its
+# memory.sha256 and its STEPS, with the memory steps, are the two files of
+# golden-claude-memory; every other rendered file is golden-claude's.
+st_golden_memory() {
+  KIT_MODE=write ROOT=/ SAMPLE=1 LIVE=0 ST_MODE=1
+  sample_of claude
+  sample_files
+  sample_memory "$ST/sample-claude-memory"
+  if ! judge_file "$ST/sample-claude-memory/args"; then
+    st_bad "sample-claude-memory: the sample is refused: ${ERR#refused: }"
+    return 0
+  fi
+  render "$AGENT_SRC" || { st_bad 'could not hash the sample'; return; }
+  if ! _msums=$(memory_sums "$MEMORY_DIR") || ! S_MEM_SHA=$(sha_text "$_msums"); then
+    st_bad 'could not hash the memory sample'
+    return
+  fi
+  S_OUT=OUT S_LUID=LEAD_UID S_LGID=LEAD_GID
+  set_step_values
+  _steps=$(all_steps)
+  _names=' '
+  for _f in $R_FILES; do
+    _nm=${_f%%:*}
+    eval "_ct=\$${_f#*:}"
+    st_cmp "$_nm" "$_ct"
+  done
+  st_cmp SHA256SUMS "$R_SUMS"
+  SFX=-claude-memory _names=' '
+  st_cmp memory.sha256 "$_msums"
+  st_cmp STEPS "$_steps"
+  _entries=$(find "$ST/golden$SFX" ! -type d -print) || { st_bad 'could not list the goldens'; return; }
+  _stray=0
+  while IFS= read -r _g; do
+    case ${_g#"$ST/golden$SFX/"} in
+      memory.sha256 | STEPS) ;;
+      *) _stray=1 ;;
+    esac
+  done <<EOF
+$_entries
+EOF
+  if [ "$_stray" = 0 ]; then
+    st_ok 'golden-claude-memory holds memory.sha256 and STEPS only'
+  else
+    st_bad 'golden-claude-memory holds another file than memory.sha256 and STEPS'
+  fi
+  SFX=-claude MEMORY_DIR='' MEMORY_LIST=''
+}
+
 # st_golden_update FORM START INSTALLED NEW: the update mode's sample with
 # --start START, over the installed lead.json INSTALLED, against the golden
 # golden-update-FORM; NEW is the U_NEWVERSION that INSTALLED must give.
@@ -2029,7 +2347,8 @@ $_entries
 EOF
 }
 
-# st_bad_one DIR: one case folder: args, optionally projects and task, and
+# st_bad_one DIR: one case folder: args, optionally projects, task and
+# memory.list, which turns the memory options on, with its folder memory, and
 # expected.txt, the one refusal line.
 st_bad_one() {
   _d=${1%/}
@@ -2038,6 +2357,7 @@ st_bad_one() {
   sample_files
   [ ! -f "$_d/projects" ] || PROJECTS_FILE=$_d/projects
   [ ! -f "$_d/task" ] || TASK_FILE=$_d/task
+  [ ! -f "$_d/memory.list" ] || sample_memory "$_d"
   if [ ! -f "$_d/args" ] || [ ! -f "$_d/expected.txt" ]; then
     st_bad "bad $_c: no args or no expected.txt"
     return 0
@@ -2062,22 +2382,28 @@ st_bad_cases() {
   done
 }
 
-# st_steps AGENT TABLE COUNT [capture]: the agent's table, named TABLE, and
-# steps() name the same COUNT steps in the same order: without the capture ids,
-# or with them for the word capture, as --capture-disposable prints them.
+# st_steps AGENT TABLE COUNT [capture|memory]: the agent's table, named TABLE,
+# and steps() name the same COUNT steps in the same order: without the ids that
+# only an option prints, or with those of the option that the word names, as
+# --capture-disposable or the two memory options print them.
 st_steps() {
   sample_of "$1"
   set_agent "$1"
   set_placeholders
-  _cap=${4-}
-  _want=$(printf '%s\n' "$V_WHO" | awk -v cap="$_cap" -v ids="$K_CAPTURE_IDS" 'BEGIN { n = split(ids, a, " "); for (i = 1; i <= n; i++) skip[a[i]] = 1 } NF && (cap != "" || !($1 in skip)) { print $1 }')
-  A_CAPTURE=$_cap
+  _opt=${4-}
+  _skip="$K_CAPTURE_IDS $K_MEMORY_IDS"
+  A_CAPTURE='' MEMORY_LIST=''
+  case $_opt in
+    capture) _skip=$K_MEMORY_IDS A_CAPTURE=$_opt ;;
+    memory) _skip=$K_CAPTURE_IDS MEMORY_LIST=$_opt ;;
+  esac
+  _want=$(printf '%s\n' "$V_WHO" | awk -v ids="$_skip" 'BEGIN { n = split(ids, a, " "); for (i = 1; i <= n; i++) skip[a[i]] = 1 } NF && !($1 in skip) { print $1 }')
   _got=$(all_steps | sed -n 's/^step \([a-z-]*\) (.*/\1/p')
-  A_CAPTURE=''
+  A_CAPTURE='' MEMORY_LIST=''
   if [ "$_want" = "$_got" ] && [ "$(printf '%s\n' "$_want" | wc -l | tr -d ' ')" = "$3" ]; then
-    st_ok "steps$SFX${_cap:+-$_cap}: the $3 ids of $2, in order"
+    st_ok "steps$SFX${_opt:+-$_opt}: the $3 ids of $2, in order"
   else
-    st_bad "steps$SFX${_cap:+-$_cap}: steps() and $2 differ"
+    st_bad "steps$SFX${_opt:+-$_opt}: steps() and $2 differ"
   fi
 }
 
@@ -2128,6 +2454,7 @@ self_test() {
   st_steps standin K_WHO 16
   st_steps claude K_CLAUDE_WHO 27
   st_steps claude K_CLAUDE_WHO 31 capture
+  st_steps claude K_CLAUDE_WHO 29 memory
   st_steps_update
   st_digest K_PROFILE_DIGEST "$K_PROFILE_DIGEST"
   st_digest K_CLAUDE_PROFILE_DIGEST "$K_CLAUDE_PROFILE_DIGEST"
@@ -2135,6 +2462,7 @@ self_test() {
   st_golden standin
   st_golden claude
   st_golden_capture
+  st_golden_memory
   # The installed lead.json of fresh and continue is the first mode's golden;
   # sample-update/lead.json names another client version.
   st_golden_update fresh fresh "$ST/golden-claude/lead.json" 0
