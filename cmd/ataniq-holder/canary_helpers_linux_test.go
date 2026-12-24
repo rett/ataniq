@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net/netip"
 	"os"
@@ -24,6 +25,7 @@ import (
 	"ataniq/internal/leadholder/fakeagent"
 	"ataniq/internal/leadholder/hookport"
 	"ataniq/internal/leadholder/sandboxstart"
+	"ataniq/internal/leadholder/serve"
 	"ataniq/internal/leadholder/session"
 	"ataniq/internal/leadholder/wire"
 	"ataniq/internal/leadsandbox/assert"
@@ -77,12 +79,37 @@ type canaryRig struct {
 	// rig's cleanup has not yet looked at (see endLeftAgents).
 	agents  []rigAgent
 	systems int
+	// holders are the holders start started, in their order (see awaitHolders).
+	holders []rigHolder
 }
 
 // rigAgent is an agent the launcher seam started: its pid, for the report, and
 // a pidfd opened where the pid was recorded, the only handle the rig ever
 // signals through.
 type rigAgent struct{ pid, fd int }
+
+// rigHolder is a holder that start started: its stderr, for the report, and
+// returned, which is closed once run has returned. It is a signal of its own
+// beside the rig's done, which holds the exit status for one reader, the test.
+type rigHolder struct {
+	stderr   *syncBuf
+	returned chan struct{}
+}
+
+// holderEndBound is how long the rig's cleanup waits for its holders to return
+// once their agents have ended. It is the sum of the limits the holder sets
+// itself from there on, which it meets one after the other: the session's wait
+// for the stream and for the tree, the service's flush to its clients (with
+// the second finishSession adds), the session's Close when the tree was not
+// seen gone (the stop rule's grace and ptyhost's killWait), and what canary
+// mode does at the end (hookport's invalidateWait, hookWait and recordWait).
+// The writes to the state folder have no limit of their own. A holder whose
+// agent is gone normally meets none of these limits and returns in
+// milliseconds, so what is left of the sum is room for those writes.
+const holderEndBound = session.DefaultStreamWait + session.DefaultTreeWait +
+	serve.DefaultFlushWait + time.Second +
+	assert.StopTermWait + 3*time.Second +
+	1500*time.Millisecond + hookWait + recordWait
 
 func newCanaryRig(t *testing.T) *canaryRig {
 	t.Helper()
@@ -93,11 +120,15 @@ func newCanaryRig(t *testing.T) *canaryRig {
 	}
 	c := &canaryRig{rig: r, base: filepath.Join(root, "c"), script: "wait", interval: 10 * time.Millisecond}
 	// Registered after newRig's cleanups, so it runs before them (last in,
-	// first out): the agent is gone before the temporary folder is removed. A
+	// first out): the agent is gone, and every holder that start started has
+	// returned and writes no more, before the temporary folder is removed. A
 	// cleanup of the test itself, registered later, runs before this one.
 	t.Cleanup(func() {
 		for _, pid := range c.endLeftAgents() {
 			t.Logf("the rig ended the agent %d that the test left running", pid)
+		}
+		for _, h := range c.awaitHolders(holderEndBound) {
+			t.Errorf("still running %s after the end of the test: %s", holderEndBound, h)
 		}
 	})
 	c.stateRoot, c.runRoot = filepath.Join(c.base, "state"), filepath.Join(c.base, "run")
@@ -234,8 +265,63 @@ func (c *canaryRig) deps() deps {
 
 func (c *canaryRig) start(args []string) {
 	c.t.Helper()
-	d := c.deps()
-	go func() { c.done <- run(args, d) }()
+	c.startWith(args, c.deps())
+}
+
+// startWith is start with deps that the test changed.
+func (c *canaryRig) startWith(args []string, d deps) {
+	h := rigHolder{stderr: c.errbuf, returned: make(chan struct{})}
+	c.mu.Lock()
+	c.holders = append(c.holders, h)
+	c.mu.Unlock()
+	go func() {
+		code := run(args, d)
+		close(h.returned)
+		c.done <- code
+	}()
+}
+
+// running names the holders start started that have not returned, by their
+// number in the order of the starts and what they said on stderr.
+func (c *canaryRig) running() (names []string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for i, h := range c.holders {
+		select {
+		case <-h.returned:
+		default:
+			names = append(names, fmt.Sprintf("holder %d of %d; stderr: %s", i+1, len(c.holders), h.stderr.String()))
+		}
+	}
+	return names
+}
+
+// awaitHolders waits, for at most bound in all, until every holder that start
+// started has returned, and names those that have not. It takes no exit status
+// from done. For each holder that still runs it first sends SIGTERM on the
+// rig's own channel: one whose agent has ended is returning anyway, but one
+// that a test left inside its start has no agent yet that endLeftAgents could
+// end, and would start one that nothing ends, or wait out the start's time
+// limit.
+func (c *canaryRig) awaitHolders(bound time.Duration) []string {
+	for range c.running() {
+		select {
+		case c.sigc <- syscall.SIGTERM:
+		default: // full of signals no holder has taken
+		}
+	}
+	c.mu.Lock()
+	holders := append([]rigHolder(nil), c.holders...)
+	c.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), bound)
+	defer cancel()
+	for _, h := range holders {
+		select {
+		case <-h.returned:
+		case <-ctx.Done():
+		}
+	}
+	return c.running()
 }
 
 func (c *canaryRig) runNow(args []string) int { return run(args, c.deps()) }
@@ -748,11 +834,36 @@ func (c *canaryRig) stopAndWait() {
 // afterwards the process is gone within the zombie bound. An agent that ended
 // by itself and was reaped is left alone: the cleanup asks the process's
 // pidfd, finds no child, signals nothing and ends no pid.
+//
+// When the cleanup is over, every holder has returned too, whether the rig
+// ended its agent, the test had it stopped or the holder had none yet. The
+// holders here take lateEnd longer than they need, so a cleanup that does not
+// wait for them is over well before they are.
 func TestCanaryRigEndsItsAgents(t *testing.T) {
+	const lateEnd = 200 * time.Millisecond
+	startLate := func(c *canaryRig) {
+		args := c.spec(c.digest()).build()
+		d := c.deps()
+		d.beforeLockRelease = func() { time.Sleep(lateEnd) }
+		c.startWith(args, d)
+	}
+	// rig is the rig of the subtest that ran last, its cleanup over.
+	var rig *canaryRig
+	allReturned := func() {
+		t.Helper()
+		if rig == nil {
+			t.Fatal("the subtest started no holder")
+		}
+		for _, h := range rig.running() {
+			t.Errorf("not returned when the rig's cleanup was over: %s", h)
+		}
+	}
+
 	left := 0
 	t.Run("an agent left running", func(t *testing.T) {
 		c := newCanaryRig(t)
-		c.start(c.spec(c.digest()).build())
+		startLate(c)
+		rig = c
 		c.waitReady()
 		c.mu.Lock()
 		pids := append([]int(nil), c.pids...)
@@ -765,6 +876,7 @@ func TestCanaryRigEndsItsAgents(t *testing.T) {
 		}
 		left = pids[0]
 	})
+	allReturned()
 	if left == 0 {
 		t.Fatal("the first subtest started no agent")
 	}
@@ -793,6 +905,60 @@ func TestCanaryRigEndsItsAgents(t *testing.T) {
 		}
 		if ended := c.endLeftAgents(); len(ended) != 0 {
 			t.Errorf("a second cleanup ended the agents %v", ended)
+		}
+	})
+
+	// Nothing for the cleanup to end, and a holder that still has to return.
+	// The exit status stays in done, for a wait that comes after the cleanup.
+	rig = nil
+	t.Run("a holder that was stopped and not waited for", func(t *testing.T) {
+		c := newCanaryRig(t)
+		startLate(c)
+		rig = c
+		c.waitReady()
+		if resp := c.mustControl(wire.Request{Op: wire.OpStop, Epoch: testEpoch}); !resp.OK {
+			t.Fatalf("stop: %+v", resp)
+		}
+		c.mu.Lock()
+		pid := c.pids[0]
+		c.mu.Unlock()
+		poll(t, func() string { return "the agent to end" }, func() bool { return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) })
+	})
+	allReturned()
+	select {
+	case code := <-rig.done:
+		if code != exitOK {
+			t.Errorf("exit %d; stderr: %s", code, rig.errbuf.String())
+		}
+	case <-time.After(patience):
+		t.Error("the cleanup took the exit status from done")
+	}
+
+	// The test ends while the holder is inside its start, before the launch.
+	rig = nil
+	t.Run("a holder left before its agent", func(t *testing.T) {
+		c := newCanaryRig(t)
+		digest := c.digest()
+		inStart := make(chan struct{})
+		c.sys.hook = map[string]func(){"CheckOwnClone": func() { close(inStart); time.Sleep(lateEnd) }}
+		c.start(c.spec(digest).build())
+		rig = c
+		<-inStart
+	})
+	allReturned()
+
+	t.Run("a holder that does not return is named", func(t *testing.T) {
+		c := newCanaryRig(t)
+		args := c.spec(c.digest()).build()
+		d := c.deps()
+		release := make(chan struct{})
+		d.beforeLockRelease = func() { <-release }
+		c.startWith(args, d)
+		c.waitReady()
+		still := c.awaitHolders(20 * time.Millisecond)
+		close(release)
+		if len(still) != 1 || !strings.Contains(still[0], "holder 1 of 1") || !strings.Contains(still[0], "ready:") {
+			t.Errorf("the holders named are %q, want the one that was held", still)
 		}
 	})
 }
