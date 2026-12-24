@@ -88,17 +88,26 @@ List the changed paths of a merge that come to the owner: every path that is
 not ordinary by itself under the policy, with its flags and their reasons. It
 reads the changes from standard input, as raw records in the form that review
 itself reads. It needs no state root and no git, and it starts nothing. Make
-the input with these commands, where TIP is what is merged into BASE:
+the input with this script, where TIP is what is merged into BASE:
 
-  M=$(git merge-base BASE TIP) &&
-  git diff-tree -r -z --raw --no-renames --no-ext-diff --no-textconv \
-    --full-index --end-of-options "$M" TIP > FILE.raw &&
+  B=$(git --no-replace-objects rev-parse --verify 'BASE^{commit}') || exit 3
+  T=$(git --no-replace-objects rev-parse --verify 'TIP^{commit}') || exit 3
+  M=$(git --no-replace-objects merge-base "$B" "$T") || exit 3
+  git --no-replace-objects diff-tree -r -z --raw --no-renames --no-ext-diff \
+    --no-textconv --ignore-submodules=none --full-index \
+    --end-of-options "$M" "$T" > FILE.raw || exit 3
   ataniq-intake classify --policy FILE < FILE.raw
 
+Merge exactly the commit $T, not the name TIP, which can move after the
+listing, and keep $B and $T with the listing. Each git command ends the script
+by itself when it fails: merge-base, too, ends with status 1, when there is no
+common ancestor, and that must not pass for the status 1 of classify.
+
 Never use the porcelain 'git diff --raw' for it: that follows the setting
-diff.renames and shortens the ids. Use a file and no pipe: a shell keeps only
-the last status of a pipe, and an input that git cut short would pass for a
-whole one.
+diff.renames and shortens the ids. Keep --ignore-submodules=none: without it a
+.gitmodules can hide a changed submodule. Use a file and no pipe: a shell keeps
+only the last status of a pipe, and an input that git cut short would pass for
+a whole one.
 
   --policy FILE    the policy (required). Its owner is not checked: give the
                    tracked file as it is at BASE, never as it is at TIP.
@@ -115,7 +124,8 @@ The listing judges the net change, one entry at a time. It does not see a path
 that was added and removed again, the folder that a symbolic link stands for,
 a size or a binary file: the review of each intake judges those.
 
-Exit status: 0 nothing is listed; 1 something is: read the listing; 2 usage;
+Exit status, of classify alone and not of the git commands before it:
+0 nothing is listed; 1 something is: read the listing; 2 usage;
 3 everything else, with nothing on standard output: a policy, a records folder
 or a record that cannot be read, an input over its bounds or in another form,
 or an empty one without --allow-empty.

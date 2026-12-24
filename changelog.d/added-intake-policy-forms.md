@@ -20,8 +20,8 @@
   and record what they did before.
 - `ataniq-intake classify --policy FILE [--records DIR] [--allow-empty]` lists
   the changed paths of a merge that come to the owner under the policy. It
-  reads the output of `git diff-tree -r -z --raw --no-renames --full-index`
-  from standard input, judges each entry as the review does, and with
+  reads raw records of `git diff-tree` from standard input (its usage gives the
+  commands that make them), judges each entry as the review does, and with
   `--records` also names the intakes that signed a listed path and those made
   under another policy. Exit status 0 means that nothing is listed, 1 that
   something is, 2 a usage error and 3 any other failure, with nothing on

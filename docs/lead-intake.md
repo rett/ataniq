@@ -1050,20 +1050,36 @@ the owner's own merge.
 `classify --policy FILE` lists the changed paths of a merge that come to the
 owner, whatever the intakes before it said. It reads the change from standard
 input, as the raw records that git writes and the review itself reads. `BASE` is
-the branch the merge goes to and `TIP` is what is merged:
+the branch the merge goes to and `TIP` is what is merged. Run this as a script,
+because `exit` ends the shell:
 
 ```sh
-M=$(git merge-base BASE TIP) &&
-git diff-tree -r -z --raw --no-renames --no-ext-diff --no-textconv \
-  --full-index --end-of-options "$M" TIP > FILE.raw &&
+B=$(git --no-replace-objects rev-parse --verify 'BASE^{commit}') || exit 3
+T=$(git --no-replace-objects rev-parse --verify 'TIP^{commit}') || exit 3
+M=$(git --no-replace-objects merge-base "$B" "$T") || exit 3
+git --no-replace-objects diff-tree -r -z --raw --no-renames --no-ext-diff \
+  --no-textconv --ignore-submodules=none --full-index \
+  --end-of-options "$M" "$T" > FILE.raw || exit 3
 ataniq-intake classify --policy FILE < FILE.raw
 ```
 
-Never use the porcelain `git diff --raw` for it: that follows the setting
-`diff.renames` and shortens the ids, and `classify` refuses its records. Write
-to a file, and use no pipe: `sh` keeps only the last status of a pipe, so a
-listing that git cut short could pass for a whole one. With `&&`, `classify`
-runs only when git ended with status 0.
+- **Ids, not names.** The first two commands turn the names into full commit
+  ids, `$B` and `$T`, and the others use only those. Merge exactly the commit
+  `$T`: the name `TIP` can move after the listing. Keep both ids with the
+  listing, so that it says what it was made of.
+- **A failure of git is handled on its own.** Each git command ends the script
+  with status 3 when it fails. `git merge-base` ends with status 1 when there is
+  no common ancestor, and that must not pass for the status 1 of `classify`.
+- **The words of `git diff-tree`** are the review's own. A checkout can hold what
+  the bare mirror does not: `--ignore-submodules=none` lists a changed submodule
+  that a `.gitmodules` or the configuration says to ignore, and
+  `--no-replace-objects` reads the real objects where a replacement is set.
+- **Never the porcelain `git diff --raw`**: it follows the setting
+  `diff.renames` and shortens the ids, and `classify` refuses its records.
+- **A file, and no pipe**: `sh` keeps only the last status of a pipe, so a
+  listing that git cut short could pass for a whole one.
+
+What `classify` does with it:
 
 - **The policy.** A merge gate gives `classify` the tracked policy file as it is
   at `develop`, never the feature's own copy, which the feature may have
@@ -1079,7 +1095,8 @@ runs only when git ended with status 0.
   project. Below a listed path it names each intake that signed that very path,
   with its time, tip and form. A second section lists each intake that was made
   under another policy, or under none.
-- **The status.** 0: nothing is listed. 1: something is, so read the listing.
+- **The status**, of `classify` alone and not of the git commands before it.
+  0: nothing is listed. 1: something is, so read the listing.
   2: an error in the arguments. 3: everything else, with nothing on standard
   output, such as a policy or a record that cannot be read, an input in another
   form or over 16 MiB or 100 000 records, or an input of no bytes. For a merge

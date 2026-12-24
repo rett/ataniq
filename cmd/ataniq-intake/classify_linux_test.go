@@ -115,7 +115,7 @@ func listedPaths(t *testing.T, out string) []string {
 
 // diffTreeArgs are the words of the review's own listing, as the usage of
 // classify documents them.
-var diffTreeArgs = []string{"diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-ext-diff", "--no-textconv", "--full-index", "--end-of-options"}
+var diffTreeArgs = []string{"diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "--full-index", "--end-of-options"}
 
 // TestClassifyAgreesWithReview: for one commit with an entry of every kind,
 // the listed paths are the flagged paths of the review under the same policy.
@@ -280,18 +280,20 @@ func TestClassifyRefusesOtherInput(t *testing.T) {
 // make its input, without the last one, which runs classify.
 func documentedListing(t *testing.T) string {
 	t.Helper()
-	_, rest, ok1 := strings.Cut(subUsage["classify"], "\n  M=$(")
-	script, _, ok2 := strings.Cut(rest, " &&\n  ataniq-intake classify --policy ")
+	_, rest, ok1 := strings.Cut(subUsage["classify"], "\n  B=$(")
+	script, _, ok2 := strings.Cut(rest, "\n  ataniq-intake classify --policy ")
 	if !ok1 || !ok2 {
 		t.Fatalf("the usage of classify gives no commands:\n%s", subUsage["classify"])
 	}
-	return "M=$(" + script
+	return "B=$(" + script
 }
 
 // TestClassifyReadsRealGitOutput: the documented commands, run by a shell in
-// a repository whose settings ask for renames, copies and short ids, make an
-// input that classify reads. The rename shows as the deletion of the
-// owner-first path. The bytes git printed are kept here too.
+// a checkout whose settings ask for renames, copies and short ids, whose
+// .gitmodules hides a submodule and which has a replacement for the tip, make
+// an input that classify reads. The rename shows as the deletion of the
+// owner-first path, and the submodule is listed. The bytes git printed are
+// kept here too. Without a common ancestor the commands end with status 3.
 func TestClassifyReadsRealGitOutput(t *testing.T) {
 	w := newWorld(t)
 	path, digest := listingPolicy(t, w)
@@ -315,6 +317,7 @@ func TestClassifyReadsRealGitOutput(t *testing.T) {
 	git("config", "core.abbrev", "7")
 	write("docs/a.md", "a\n")
 	write("tools/owner-only/guide.md", "a guide that moves\n")
+	write(".gitmodules", "[submodule \"sub\"]\n\tpath = docs/sub.md\n\turl = ./sub\n\tignore = all\n")
 	git("add", "-A")
 	git("commit", "--quiet", "--no-gpg-sign", "-m", "base")
 	git("checkout", "--quiet", "-b", "feature/topic")
@@ -322,18 +325,32 @@ func TestClassifyReadsRealGitOutput(t *testing.T) {
 	write("scripts/run.sh", "echo run\n")
 	git("mv", "tools/owner-only/guide.md", "docs/guide.md")
 	git("add", "-A")
+	git("update-index", "--add", "--cacheinfo", "160000,"+strings.Repeat("ab", 20)+",docs/sub.md")
 	git("commit", "--quiet", "--no-gpg-sign", "-m", "the feature")
 	// The target moves on: the merge base is not its tip.
 	git("checkout", "--quiet", "develop")
 	write("src/later.go", "package later\n")
 	git("add", "-A")
 	git("commit", "--quiet", "--no-gpg-sign", "-m", "later")
+	git("replace", "feature/topic", "develop~1")
+	git("checkout", "--quiet", "--orphan", "unrelated")
+	git("commit", "--quiet", "--no-gpg-sign", "-m", "no common ancestor")
+	git("checkout", "--quiet", "develop")
 
-	script := strings.NewReplacer("BASE", "develop", "TIP", "feature/topic", "FILE.raw", "feature.raw").Replace(documentedListing(t))
-	cmd := exec.Command("/bin/sh", "-c", script)
-	cmd.Dir, cmd.Env = repo, gitEnv()
-	if msg, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("%s\n%v: %s", script, err, msg)
+	listing := func(tip string) (*exec.Cmd, string, error) {
+		script := strings.NewReplacer("BASE", "develop", "TIP", tip, "FILE.raw", "feature.raw").Replace(documentedListing(t))
+		cmd := exec.Command("/bin/sh", "-c", script)
+		cmd.Dir, cmd.Env = repo, gitEnv()
+		msg, err := cmd.CombinedOutput()
+		return cmd, script + "\n" + string(msg), err
+	}
+	for _, tip := range []string{"unrelated", "no-such-branch"} {
+		if cmd, msg, err := listing(tip); err == nil || cmd.ProcessState.ExitCode() != exitFailed {
+			t.Errorf("tip %s: %v, want exit status 3\n%s", tip, err, msg)
+		}
+	}
+	if _, msg, err := listing("feature/topic"); err != nil {
+		t.Fatalf("%v: %s", err, msg)
 	}
 	made, err := os.ReadFile(filepath.Join(repo, "feature.raw"))
 	if err != nil {
@@ -341,6 +358,7 @@ func TestClassifyReadsRealGitOutput(t *testing.T) {
 	}
 	const printed = ":100644 100644 78981922613b2afb6025042ff6bd878ac1994e85 d49c2e721b44b101b9b65c1e2847063a0f0c53b9 M\x00docs/a.md\x00" +
 		":000000 100644 0000000000000000000000000000000000000000 0942076558674d9fd6d34fbc1f60ee8619fe71b6 A\x00docs/guide.md\x00" +
+		":000000 160000 0000000000000000000000000000000000000000 abababababababababababababababababababab A\x00docs/sub.md\x00" +
 		":000000 100644 0000000000000000000000000000000000000000 5bd7bd58778e6f16e1d1c147693b9abb354ecf34 A\x00scripts/run.sh\x00" +
 		":100644 000000 0942076558674d9fd6d34fbc1f60ee8619fe71b6 0000000000000000000000000000000000000000 D\x00tools/owner-only/guide.md\x00"
 	if string(made) != printed {
@@ -348,17 +366,18 @@ func TestClassifyReadsRealGitOutput(t *testing.T) {
 	}
 	offList := "not on the project's ordinary list"
 	want := "Policy digest: " + digest + "\n" + ownersHeading +
+		"  submodule (a submodule entry fetches and runs other code): docs/sub.md\n" +
 		"  exec-config (scripts the build and the tools run; " + offList + "): scripts/run.sh\n" +
 		"  exec-config (project addition; " + offList + "): tools/owner-only/guide.md\n" +
-		"Listed: 2 of 4 changed paths\n"
+		"Listed: 3 of 5 changed paths\n"
 	for name, input := range map[string]string{"what git made now": string(made), "the bytes kept here": printed} {
 		if code, out, errb := classifyRaw(strings.NewReader(input), "--policy", path); code != exitRefused || out != want || errb != "" {
 			t.Errorf("%s: exit %d\n%s\n%s\nwant\n%s", name, code, out, errb, want)
 		}
 	}
 
-	// The guide gives the same commands, and they hold the words of the
-	// review's own listing.
+	// The guide gives the same commands, and their words are those of the
+	// review's own listing, which stand in the source of internal/intake.
 	guide, err := os.ReadFile(filepath.Join("..", "..", "docs", "lead-intake.md"))
 	if err != nil {
 		t.Fatal(err)
@@ -367,8 +386,15 @@ func TestClassifyReadsRealGitOutput(t *testing.T) {
 	if !strings.Contains(flat(string(guide)), flat(documentedListing(t))) {
 		t.Errorf("the guide does not give the commands of the usage:\n%s", documentedListing(t))
 	}
-	if words := "git " + strings.Join(diffTreeArgs, " ") + ` "$M" TIP`; !strings.Contains(flat(strings.ReplaceAll(documentedListing(t), "\\\n", " ")), words) {
+	if words := "git --no-replace-objects " + strings.Join(diffTreeArgs, " ") + ` "$M" "$T"`; !strings.Contains(flat(strings.ReplaceAll(documentedListing(t), "\\\n", " ")), words) {
 		t.Errorf("the usage does not give %q", words)
+	}
+	source, err := os.ReadFile(filepath.Join("..", "..", "internal", "intake", "changes.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if words := `"` + strings.Join(diffTreeArgs, `", "`) + `", base, tip,`; !strings.Contains(flat(string(source)), words) {
+		t.Errorf("the review's own listing does not have the words %s", words)
 	}
 }
 

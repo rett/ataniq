@@ -33,12 +33,14 @@ type rawRecord struct {
 }
 
 // changes lists the net change of tip's tree against base's tree. Rename
-// detection is off, so every path is literal.
+// detection is off, so every path is literal, and a submodule is listed
+// whatever a .gitmodules or the configuration says of ignoring it. The guide
+// and the usage of ataniq-intake classify give the same words.
 func (r *runner) changes(ctx context.Context, base, tip string, lim Limits) ([]Change, error) {
 	sink := newCapture(2*lim.MaxPaths, maxFieldBytes, "paths")
 	_, err := r.git(ctx, []string{
-		"diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-ext-diff", "--no-textconv", "--full-index",
-		"--end-of-options", base, tip,
+		"diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-ext-diff", "--no-textconv",
+		"--ignore-submodules=none", "--full-index", "--end-of-options", base, tip,
 	}, nil, capFor(int64(lim.MaxPaths)*bytesPerRecord), sink)
 	if err != nil {
 		return nil, err
@@ -87,7 +89,7 @@ func netChange(recs []rawRecord) ([]Change, error) {
 // itself reads, and returns its entries for [JudgeEntry], sorted by path
 // bytes. The form is the output of
 //
-//	git diff-tree -r -z --raw --no-renames --full-index BASE TIP
+//	git diff-tree -r -z --raw --no-renames --ignore-submodules=none --full-index BASE TIP
 //
 // and anything else is an error: a record of a rename or a copy, an
 // abbreviated object id, a mode that does not fit the status, a path twice, a
