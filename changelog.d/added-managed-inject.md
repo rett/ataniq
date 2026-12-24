@@ -8,5 +8,5 @@
   that is not the daemon's header for that ID, a forged header in the body,
   and a character that draws nothing. Each refusal writes nothing. The
   holder's journal says once per started launch whether the launch is
-  sendable and, when it is not, which check refused it. The release and canary builds are
-  unchanged.
+  sendable and, when it is not, which check refused it. The release and
+  canary builds are unchanged.
