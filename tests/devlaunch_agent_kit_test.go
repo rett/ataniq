@@ -3936,19 +3936,24 @@ func dlakRenewNotBound(t *testing.T) {
 }
 
 // dlakRenewLoginUnread: no printed command prints, copies, hashes or archives a
-// login, and below the state folder the renewal makes only renew-swap's one
-// stat of the config folder and its one move.
+// login or a renewal folder (sign-in, config/claude), and below the state
+// folder the renewal makes only renew-swap's one stat of the config folder and
+// its one move.
 func dlakRenewLoginUnread(t *testing.T) {
 	steps := dlakClaudeSteps(t)
 	readers := strings.Fields("cat cp sha256sum sha1sum md5sum b2sum cksum sum tar zip gzip xz base64 basenc od xxd hexdump head tail less more dd grep sed awk wc cmp diff strings install ln rsync scp curl")
 	for _, s := range steps {
+		renew := slices.Contains(dlakRenewIDs, s.id)
 		for _, c := range s.cmds {
-			if !strings.Contains(c, ".credentials.json") {
+			// Every command that names the login, and every renewal command that
+			// names the fresh folder or the lead's config folder, so that a copy or
+			// an archive of a whole folder fails too.
+			if !strings.Contains(c, ".credentials.json") && !(renew && (strings.Contains(c, "sign-in") || strings.Contains(c, "config/claude"))) {
 				continue
 			}
 			for _, f := range strings.FieldsFunc(c, func(r rune) bool { return strings.ContainsRune(" '\"();&|$", r) }) {
 				if slices.Contains(readers, f) {
-					t.Errorf("the step %s runs %s on a command that names the login: %s", s.id, f, c)
+					t.Errorf("the step %s runs %s on a command that names the login or a renewal folder: %s", s.id, f, c)
 				}
 			}
 		}
