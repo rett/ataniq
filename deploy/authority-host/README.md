@@ -1928,11 +1928,13 @@ It prints one line per hit and the exit status:
     names. Change the file (a plain `PATH` or a literal path in place of a
     built one, an `eval` or a glob option taken out, a file made readable), or
     remove it, and run the check again. The check does not read these forms as
-    the shell may, so write the literal name in their place:
+    the shell may, so write the literal name in their place, or take the line
+    out:
     - a glob with a negated bracket (`[!a]`, `[^a]`) or a class in a bracket
       (`[[:alpha:]]`): `env-source` for a profile, `env-syntax` for a unit,
       `release-syntax` for a Caddyfile;
     - a brace list (`{a,b}`, `x{1..3}`) in a sourced path: `env-source`;
+    - a source of what a command prints (`. <(cmd)`): `env-source`;
     - an option named by an expansion (`set -o $opt`, `set +o "$opt"`):
       `env-syntax`;
     - an exported variable named by an expansion (`declare -x "$n=v"`, and
@@ -2233,7 +2235,10 @@ link above the last component does not change the ID and is not refused.
   is one expression up to its `]]` (a parenthesis of a regular
   expression in it starts no command). A command behind `builtin` or
   `command` (`command -p` and `--` included) is read as if it stood alone;
-  `command -v` and `command -V` only look one up and set nothing. A function
+  `command -v` and `command -V` only look one up and set nothing. A
+  redirection before or between the words of a command (`2>/dev/null export
+  NAME=value`, `{fd}>file`) is passed over with its descriptor and its target,
+  and a process substitution (`<(cmd)`) is one word. A function
   body (`NAME() { ... }`, `function NAME { ... }`) is followed by its braces:
   a plain `local`, `declare` or `typeset` in it is the function's own
   variable and is passed over, but one with a global or export flag
@@ -2280,7 +2285,7 @@ link above the last component does not change the ID and is not refused.
   bytes of the one that sets it. A root file that sources below such a folder
   is not blamed for it. Any other
   source at the top level or in a top-level loop (a relative path,
-  another variable, a command substitution, an array) is
+  another variable, a command or process substitution, an array) is
   `HIT incomplete env-source <file>`. A source in a function body runs
   only when the function is called, not at login: one the check can
   resolve is read, and one it cannot is `HIT incomplete env-source

@@ -647,7 +647,7 @@ func splitSystemd(v string) ([]string, bool) {
 
 // shWord is one shell word: lit is its text with quotes removed and
 // escapes applied, expansions kept as written; exp says it holds an
-// expansion ($..., `...`) outside single quotes, at expAt in lit;
+// expansion ($..., `...`, <(...)) outside single quotes, at expAt in lit;
 // assign is NAME when the word is an assignment NAME=... or NAME+=...
 // written plainly (no quote or expansion before the '=').
 type shWord struct {
@@ -690,7 +690,9 @@ var shOps = []string{"<<<", "<<-", ";;&", "&&", "||", ";;", ";&", "<<", ">>", "<
 
 // next returns the next operator (op != "") or word; at the end both are
 // empty and eof is true. A newline is the operator "\n"; the bodies of the
-// here-documents started on its line are skipped after it.
+// here-documents started on its line are skipped after it. The descriptor of
+// a redirection (see descriptor) is dropped, since it is no word of the
+// command. A "<(" or ">(" starts a word (see word).
 func (l *shLexer) next() (op string, w shWord, eof bool) {
 	for l.i < len(l.s) {
 		c := l.s[l.i]
@@ -707,7 +709,7 @@ func (l *shLexer) next() (op string, w shWord, eof bool) {
 			l.i++
 			l.bodies()
 			return "\n", shWord{}, false
-		case strings.IndexByte(shOpChars, c) >= 0:
+		case strings.IndexByte(shOpChars, c) >= 0 && !l.procSubst():
 			for _, op := range shOps {
 				if strings.HasPrefix(l.s[l.i:], op) {
 					l.i += len(op)
@@ -715,13 +717,38 @@ func (l *shLexer) next() (op string, w shWord, eof bool) {
 				}
 			}
 		default:
-			return "", l.word(), false
+			start := l.i
+			w := l.word()
+			if l.i < len(l.s) && (l.s[l.i] == '<' || l.s[l.i] == '>') && descriptor(l.s[start:l.i]) {
+				continue
+			}
+			return "", w, false
 		}
 	}
 	if len(l.heredocs) > 0 {
 		l.bad = true // a here-document never ended
 	}
 	return "", shWord{}, true
+}
+
+// descriptor reports whether raw, the text of a word as it is written with a
+// '<' or '>' right after it, is the descriptor of that redirection: digits
+// only (2>x), or {NAME} ({fd}>x). The text is judged with its quotes, since
+// "2">x and a2>x are a word and then a redirection. A number that is the
+// target of the redirection before it (the 1 of >&1>x) is dropped too, which
+// is harmless: the next word is then the target of both.
+func descriptor(raw string) bool {
+	raw = strings.ReplaceAll(raw, "\\\n", "")
+	if strings.HasPrefix(raw, "{") && strings.HasSuffix(raw, "}") {
+		return validName(raw[1 : len(raw)-1])
+	}
+	return raw != "" && strings.Trim(raw, "0123456789") == ""
+}
+
+// procSubst reports whether a process substitution, "<(" or ">(", starts at
+// the lexer's position.
+func (l *shLexer) procSubst() bool {
+	return strings.HasPrefix(l.s[l.i:], "<(") || strings.HasPrefix(l.s[l.i:], ">(")
 }
 
 // bodies skips the here-documents whose operator was on the line just
@@ -747,6 +774,9 @@ func (l *shLexer) bodies() {
 	l.heredocs = nil
 }
 
+// word reads the word that starts at the lexer's position. A process
+// substitution is an expansion in it, skipped as $(...) is: what it stands
+// for is no file the check can read.
 func (l *shLexer) word() shWord {
 	var lit strings.Builder
 	w := shWord{expAt: -1}
@@ -763,6 +793,14 @@ func (l *shLexer) word() shWord {
 			if c == '(' && w.assign != "" && strings.HasSuffix(lit.String(), "=") {
 				start := l.i
 				l.i = l.group(l.i, '(', ')')
+				lit.WriteString(l.s[start:l.i])
+				continue
+			}
+			if l.procSubst() {
+				plain = false
+				mark()
+				start := l.i
+				l.i = l.group(l.i+1, '(', ')')
 				lit.WriteString(l.s[start:l.i])
 				continue
 			}
