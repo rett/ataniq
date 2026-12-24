@@ -8,6 +8,7 @@ do, and each step names the one that holds the detail.
 It describes only what exists today: scratch leads, the console's leads view,
 `ataniqd run --scratch`, `ataniq-canary scratch-init` and `scratch-clean`, the
 canary run kit's owner-only scripts, the install kit of the managed layout (section 7),
+sending from the managed desk of a dev launch build (section 2.7),
 and the dev agent kit's renewal of a managed Claude lead's login (section 3.4). Everything here is provisional and
 unqualified, and it all runs on throwaway repositories (see [the scratch leads
 guide](scratch-leads.md)). **A step that depends on something that is not built
@@ -386,6 +387,27 @@ lead leaves the epoch's one message **spent**.
   "nothing to remove" for a lead with no folders. Never run it on a lead that is
   provisioned: that is the wrong tool (see section 6). If it fails, go to
   section 6.
+
+### 2.7 The desk does not offer `m`
+
+This part is about the managed desk, not the console's leads view.
+
+- You see: a managed lead runs and its control window is open, but the desk's
+  footer has no `m message`, and `m` does nothing.
+- It proves: one of two things, and the footer does not say which. The window is
+  from before the lead started, so it holds only stop and start. Or the daemon
+  offers no sending for this lead.
+- Do: press `c` and `y` to close the window. Press `w` to ask for a new one. Read
+  the seat card before you approve it. If it says that the desk may send
+  messages, approve it: the footer then shows `m message`.
+- If it does not work: if the card says nothing about messages, the daemon offers
+  no sending, and another window will not help. Only a daemon of the dev launch
+  build with a phase 2 waiver offers it, and only for a lead whose holder takes
+  messages (see
+  [when send is offered](desk-control.md#when-send-is-offered)). If the card did
+  say it and `m` is still missing, look for unresolved commands: press `n` and
+  read each receipt with `r`. Six unresolved messages, or one unresolved stop,
+  start or brake-stop, withhold `m`.
 
 ## 3. A revoked or expired agent login
 

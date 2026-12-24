@@ -976,8 +976,9 @@ reasons:
 - `not-ready`: the lead is working, or its screen does not take a message. The
   desk keeps the text, and the same text may be sent again later.
 - `blocked`: the lead waits for an answer to a dialog.
-- `untested`: the lead's runtime and version are not in the holder's send
-  table.
+- `untested`: the lead's runtime and version are not in the table of tested
+  ones that the check before the write uses. The holder's send table is another
+  one: it decides whether sending is offered at all.
 - `text`: the holder cannot deliver this text, for example because it holds a
   line that looks like the header.
 - `disabled`: the lead's holder takes no messages.
@@ -1009,6 +1010,12 @@ and send, so the seat card lists send. Press `m` to write a message to the
 selected lead. The footer shows `m message` only while this desk's window is
 open on that lead's launch, its status offers send and the window holds send.
 At any other time `m` does nothing.
+
+Sending needs a control window opened after the lead started. A lead that does
+not run offers no send, so a window from before the start holds only stop and
+start. Close it with `c`, ask again with `w` and approve the new one. If `m` is
+still missing, see
+[the runbook](runbooks.md#27-the-desk-does-not-offer-m).
 
 The compose screen takes every key as text, except these:
 

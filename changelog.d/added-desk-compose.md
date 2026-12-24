@@ -1,6 +1,7 @@
 - The managed desk can send a message to a lead: `m` opens a compose screen
   while the open control window's status offers send for the selected lead and
-  the window holds it, and `w` asks for send where the status offers it.
+  the window holds it, and `w` asks for send where the status offers it. Only a
+  daemon of the dev launch build with a phase 2 waiver offers sending.
   Ctrl-S shows the lead, the launch and the whole text as the lead receives
   it, header first, and only `y` on that prompt sends, with the guard of the
   stop prompt. The result reads `sent`, `not sent` with a plain reason (the
