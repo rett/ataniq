@@ -258,8 +258,9 @@ func TestReaderRecordsFlagUsage(t *testing.T) {
 }
 
 // TestReviewReadsAnotherRecordsFolder: with --records-owner, review prints what
-// it prints for the owner of the same records, with and without a policy, and
-// refuses the folder of any account but the named one. It writes nothing.
+// it prints for the owner of the same records, with and without a policy, but
+// for the heading of the records, which names the account. It refuses the
+// folder of any account but the named one, and writes nothing.
 func TestReviewReadsAnotherRecordsFolder(t *testing.T) {
 	s := newPolicyScene(t)
 	s.change(map[string]string{"docs/b.md": "b\n"})
@@ -282,7 +283,10 @@ func TestReviewReadsAnotherRecordsFolder(t *testing.T) {
 		if code != exitOK || errb != "" || !strings.Contains(out, r.want) {
 			t.Fatalf("%s, my own folder: exit %d, want %q\n%s\n%s", name, code, r.want, out, errb)
 		}
-		mine[name] = out
+		if strings.Count(out, "\nVerification of this tip (your records, shown escaped):\n") != 1 {
+			t.Fatalf("%s, my own folder, has not one heading of my records:\n%s", name, out)
+		}
+		mine[name] = strings.Replace(out, "(your records,", "(records of the account "+own()+",", 1)
 		if code, out, errb := r.read("--records-owner", own()); code != exitFailed || out != "" || !strings.Contains(errb, "mode 0700, not 2750") {
 			t.Errorf("%s, a folder that is not shared: exit %d\n%s\n%s", name, code, out, errb)
 		}
@@ -295,6 +299,7 @@ func TestReviewReadsAnotherRecordsFolder(t *testing.T) {
 		if code != exitOK || out != mine[name] || errb != "" {
 			t.Errorf("%s with --records-owner: exit %d\n%s\n%s\nwant\n%s", name, code, out, errb, mine[name])
 		}
+		checkOwnLines(t, name, out)
 		if code, out, errb := r.read("--records-owner", wrongOwner()); code != exitFailed || out != "" || !strings.Contains(errb, "the folder is owned by the user id "+own()) {
 			t.Errorf("%s, a wrong account: exit %d\n%s\n%s", name, code, out, errb)
 		}

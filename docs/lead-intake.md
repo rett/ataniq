@@ -1284,8 +1284,7 @@ is root's work.
   `--records DIR`. The folder must belong to exactly that account and have mode
   02750, and it is only read. The checking account reads its own shared folder
   in the same way, with its own number. A folder or a record that cannot be read
-  is exit status 3. The output is the one that the owner of the records gets, and
-  its headings say "your records" here too.
+  is exit status 3. The heading of the records in the review names the account.
 - **What a reader sees.** Every record in the folder, of every project, and so
   the ref names, the commit ids and the commands of the gates. It does not see
   the raw output of a gate: the `.out` files stay at mode 0600.

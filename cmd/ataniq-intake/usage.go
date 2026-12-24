@@ -267,8 +267,9 @@ lead has to commit the branch again.
   --records-owner UID the records folder belongs to the account with this
                       number (written as for --state-owner, see 'branches -h')
                       and has mode 02750. It is only read. You trust that
-                      account: a record in it is its word. Without this flag
-                      the folder must be yours, with mode 0700.
+                      account: a record in it is its word. The heading of the
+                      records names it. Without this flag the folder must be
+                      yours, with mode 0700.
   --diff              also print the sanitised patch of the change, after its
                       own heading, not indented and with tabs kept (the one
                       exception to the indented lead text)
