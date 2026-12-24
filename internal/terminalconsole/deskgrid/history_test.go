@@ -150,3 +150,70 @@ func TestHistoryChunkOrder(t *testing.T) {
 		}
 	}
 }
+
+func TestScrollFrame(t *testing.T) {
+	for _, dir := range []Scroll{ScrollOlder, ScrollNewer, ScrollLive} {
+		for _, rows := range []int{1, MaxRows} {
+			p, err := ScrollPayload(dir, rows)
+			if want := []byte{byte(dir), byte(rows >> 8), byte(rows)}; err != nil || !bytes.Equal(p, want) {
+				t.Fatalf("direction %d, %d rows: payload %v, want %v, %v", dir, rows, p, want, err)
+			}
+			var b bytes.Buffer
+			if err := WriteFrame(&b, KindScroll, p); err != nil {
+				t.Fatal(err)
+			}
+			f, err := ReadFrame(&b)
+			if err != nil || f.Kind != KindScroll || b.Len() != 0 {
+				t.Fatalf("direction %d, %d rows: %+v %v", dir, rows, f, err)
+			}
+			if d, r, err := ParseScroll(f.Payload); err != nil || d != dir || r != rows {
+				t.Fatalf("direction %d, %d rows: came back as %d, %d, %v", dir, rows, d, r, err)
+			}
+		}
+	}
+
+	for _, c := range []struct {
+		dir  Scroll
+		rows int
+		want string
+	}{
+		{0, 1, "scroll direction 0"},
+		{4, 1, "scroll direction 4"},
+		{ScrollOlder, 0, "pane of 0 rows"},
+		{ScrollOlder, -1, "pane of -1 rows"},
+		{ScrollOlder, MaxRows + 1, "pane of 257 rows"},
+		// Cut to the two bytes of a payload, this would be one row.
+		{ScrollLive, 1<<16 + 1, "pane of 65537 rows"},
+	} {
+		p, err := ScrollPayload(c.dir, c.rows)
+		wantFrameError(t, err, c.want)
+		if p != nil {
+			t.Errorf("direction %d, %d rows: payload %v", c.dir, c.rows, p)
+		}
+	}
+	for _, c := range []struct {
+		payload []byte
+		want    string
+	}{
+		{[]byte{0, 0, 1}, "scroll direction 0"},
+		{[]byte{4, 0, 1}, "scroll direction 4"},
+		{[]byte{1, 0, 0}, "pane of 0 rows"},
+		{[]byte{1, 1, 1}, "pane of 257 rows"},
+		{nil, "scroll payload of 0 bytes"},
+		{[]byte{1, 1}, "scroll payload of 2 bytes"},
+		{[]byte{1, 0, 1, 0}, "scroll payload of 4 bytes"},
+	} {
+		d, r, err := ParseScroll(c.payload)
+		wantFrameError(t, err, c.want)
+		if d != 0 || r != 0 {
+			t.Errorf("%v: parsed as %d, %d", c.payload, d, r)
+		}
+		var b bytes.Buffer
+		wantFrameError(t, WriteFrame(&b, KindScroll, c.payload), c.want)
+		if b.Len() != 0 {
+			t.Errorf("%v: %d bytes written", c.payload, b.Len())
+		}
+		_, err = ReadFrame(bytes.NewReader(kindFrame(KindScroll, c.payload)))
+		wantFrameError(t, err, c.want)
+	}
+}

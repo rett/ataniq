@@ -12,7 +12,9 @@
 //
 // Older rows, which scrolled off the lead's screen, go in as one history
 // ([WriteHistory], [ReadHistory]): bytes this package does not look into, in
-// chunks that nothing may interrupt, as a snapshot goes.
+// chunks that nothing may interrupt, as a snapshot goes. A scroll
+// ([ScrollPayload], [ParseScroll]) goes in to ask for an older part, a newer
+// one or the live one, and says how many rows the pane shows.
 //
 // The broker lays a grid out itself ([Draw]): it measures every rune with its
 // own table, clips the picture to the pane it gave that renderer (not to the

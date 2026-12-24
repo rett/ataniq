@@ -25,6 +25,22 @@ const (
 	// KindHistory carries one chunk of the lead's older rows, which scrolled
 	// off its screen, laid out as a chunk of a snapshot.
 	KindHistory Kind = 5
+	// KindScroll asks for another part of the picture: a [Scroll], then the
+	// number of rows the pane shows, two bytes, big-endian.
+	KindScroll Kind = 6
+)
+
+// Scroll is the direction byte of a KindScroll frame.
+type Scroll byte
+
+// The directions. Zero is none of them.
+const (
+	// ScrollOlder asks for the part above the one shown.
+	ScrollOlder Scroll = 1
+	// ScrollNewer asks for the part below the one shown.
+	ScrollNewer Scroll = 2
+	// ScrollLive asks for the newest part, the lead's screen.
+	ScrollLive Scroll = 3
 )
 
 // MaxPayload is the most bytes a frame carries.
@@ -62,6 +78,38 @@ func ParseResize(p []byte) (rows, cols int, err error) {
 	return rows, cols, nil
 }
 
+// ScrollPayload returns the payload of a KindScroll frame, or an error for
+// another direction or a number of rows outside 1..MaxRows.
+func ScrollPayload(dir Scroll, rows int) ([]byte, error) {
+	if err := checkScroll(dir, rows); err != nil {
+		return nil, err
+	}
+	return binary.BigEndian.AppendUint16([]byte{byte(dir)}, uint16(rows)), nil
+}
+
+// ParseScroll reads the direction and the rows of a KindScroll payload, with
+// the limits of ScrollPayload.
+func ParseScroll(p []byte) (Scroll, int, error) {
+	if len(p) != 3 {
+		return 0, 0, fmt.Errorf("%w: scroll payload of %d bytes", ErrFrame, len(p))
+	}
+	dir, rows := Scroll(p[0]), int(binary.BigEndian.Uint16(p[1:]))
+	if err := checkScroll(dir, rows); err != nil {
+		return 0, 0, err
+	}
+	return dir, rows, nil
+}
+
+func checkScroll(dir Scroll, rows int) error {
+	if dir < ScrollOlder || dir > ScrollLive {
+		return fmt.Errorf("%w: scroll direction %d", ErrFrame, dir)
+	}
+	if rows < 1 || rows > MaxRows {
+		return fmt.Errorf("%w: scroll by a pane of %d rows", ErrFrame, rows)
+	}
+	return nil
+}
+
 // checkFrame is the rule both directions apply.
 func checkFrame(kind Kind, payload []byte) error {
 	switch kind {
@@ -80,6 +128,9 @@ func checkFrame(kind Kind, payload []byte) error {
 		}
 	case KindResize:
 		_, _, err := ParseResize(payload)
+		return err
+	case KindScroll:
+		_, _, err := ParseScroll(payload)
 		return err
 	case KindReset:
 		if len(payload) != 0 {
