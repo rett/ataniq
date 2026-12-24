@@ -131,11 +131,18 @@ type Daemon interface {
 // to each decision's challenge it drew (package seatlink keeps the room of
 // its seat.decide at the gate). The app tells it, by the challenge's id,
 // when it drops a challenge whose decision it will then never send: a new
-// tap of the session took its place, or the tap was burnt or refused before
-// its decision was sent. The room is let go then rather than at the end of
-// the challenge's life. A session's end (logout, idle time, eviction) does
-// not tell it: the room of a decision pending then is left to the
-// challenge's life. A port without it is not told.
+// tap of the session took its place, the tap was burnt or refused before its
+// decision was sent, or the session ended (logout, a new login of the same
+// browser, idle time, age, eviction, a revoked key) with the decision still
+// pending or while its challenge was drawn. The room is let go then rather
+// than at the end of the challenge's life. The app notices an end by idle time
+// or age only when it next looks at the session (a request that names it, or
+// its hint stream) or at the next login; until then the room is left
+// to the challenge's life. A decision that was sent is never dropped by a
+// session's end. A port without it is not told.
+//
+// DropChallenge is called from the requests of any session. It must not block,
+// and an id the port does not know is no error.
 type ChallengeDropper interface {
 	DropChallenge(id string)
 }
@@ -331,6 +338,7 @@ func newApp(cfg Config) (*app, http.Handler, error) {
 		pushes: newLimiter(pushRequests, pushWindow), chats: newLimiter(30, time.Minute), controls: newLimiter(controlRequests, controlWindow), geneses: newLimiter(genesisRequests, genesisWindow),
 		streams: newStreamSlots(), fg: newForeground(), streamOpens: newLimiter(streamOpens, streamOpenWindow),
 		streamLife: streamLife, streamBeat: streamBeat, streamGap: streamGap, streamWrite: streamWrite}
+	a.sess.release = a.dropChallenge
 	a.push, _ = cfg.Notifier.(PushPort)
 
 	mux := http.NewServeMux()
