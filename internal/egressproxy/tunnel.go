@@ -52,12 +52,14 @@ func (t *tunnel) run() string {
 	t.upBytes.Add(int64(len(record)))
 	t.touch()
 
-	ends := make(chan string, 2)
-	go func() { ends <- t.pump(t.up, t.br, &t.upBytes, "client-closed", "upstream-closed") }()
-	go func() { ends <- t.pump(client, t.up, &t.downBytes, "upstream-closed", "client-closed") }()
-	first := <-ends
-	<-ends
-	return first
+	// The end is the one the session recorded first, at the moment a pump
+	// saw its source end or its write fail, not the pump that returns first.
+	pumped := make(chan struct{}, 2)
+	go func() { t.pump(t.up, t.br, &t.upBytes, "client-closed", "upstream-closed"); pumped <- struct{}{} }()
+	go func() { t.pump(client, t.up, &t.downBytes, "upstream-closed", "client-closed"); pumped <- struct{}{} }()
+	<-pumped
+	<-pumped
+	return t.ss.firstEnd()
 }
 
 // readHello reads the first TLS record and checks it. It answers the
@@ -121,11 +123,13 @@ func (t *tunnel) watch(done <-chan struct{}) {
 
 // pump copies src to dst. At the end of src it half-closes dst and lets
 // the other direction run on (until its own end or Idle); at any other
-// failure it closes both sides. It answers srcEnd when src ended and dstEnd
-// when writing dst failed. The first side to close names the tunnel's end
-// when the tunnel ended without force; an idle or shutdown force that ends
-// it, also after a half-close, names the end itself (session.force).
-func (t *tunnel) pump(dst net.Conn, src io.Reader, count *atomic.Int64, srcEnd, dstEnd string) string {
+// failure it closes both sides. It records srcEnd when src ended and dstEnd
+// when writing dst failed, under the session's lock and before it closes or
+// half-closes anything, so the side that closed first names the tunnel's
+// end when the tunnel ended without force, whichever pump returns first.
+// An idle or shutdown force that ends it, also after a half-close, names
+// the end itself (session.force).
+func (t *tunnel) pump(dst net.Conn, src io.Reader, count *atomic.Int64, srcEnd, dstEnd string) {
 	buf := make([]byte, 32<<10)
 	for {
 		n, err := src.Read(buf)
@@ -135,20 +139,22 @@ func (t *tunnel) pump(dst net.Conn, src io.Reader, count *atomic.Int64, srcEnd, 
 			count.Add(int64(w))
 			t.touch()
 			if werr != nil {
+				t.ss.sourceEnded(dstEnd)
 				t.ss.closeAll()
-				return dstEnd
+				return
 			}
 		}
 		if err == nil {
 			continue
 		}
+		t.ss.sourceEnded(srcEnd)
 		if errors.Is(err, io.EOF) {
 			if cw, ok := dst.(interface{ CloseWrite() error }); ok && cw.CloseWrite() == nil {
 				t.ss.sideClosed()
-				return srcEnd
+				return
 			}
 		}
 		t.ss.closeAll()
-		return srcEnd
+		return
 	}
 }

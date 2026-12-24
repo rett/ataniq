@@ -308,22 +308,26 @@ func TestEgressServesWithTestConfig(t *testing.T) {
 	if answer.String() != "HTTP/1.1 200 Connection established\r\nAtaniq-Egress: egress-command-test\r\n\r\n" {
 		t.Fatalf("answer %q", answer.String())
 	}
-	// A real ClientHello for the listed name goes through to the upstream.
-	go tls.Client(c, &tls.Config{ServerName: egressListed}).Handshake()
+	// A real ClientHello for the listed name goes through to the upstream
+	// unchanged. The client sends nothing else, so the counts are certain.
+	hello := clientHelloRecord(t, egressListed)
+	if _, err := c.Write(hello); err != nil {
+		t.Fatal(err)
+	}
 	up, err := upstream.Accept()
 	if err != nil {
 		t.Fatal(err)
 	}
 	up.SetDeadline(time.Now().Add(20 * time.Second))
-	hdr := make([]byte, 5)
-	if _, err := io.ReadFull(up, hdr); err != nil || hdr[0] != 22 {
-		t.Fatalf("the upstream read %x, %v", hdr, err)
+	got := make([]byte, len(hello))
+	if _, err := io.ReadFull(up, got); err != nil || !bytes.Equal(got, hello) {
+		t.Fatalf("the upstream read %x, %v", got, err)
 	}
-	body := make([]byte, int(hdr[3])<<8|int(hdr[4]))
-	if _, err := io.ReadFull(up, body); err != nil || body[0] != 1 {
-		t.Fatalf("the upstream read no ClientHello: %v", err)
-	}
+	// The upstream closes first; the client closes once it saw that end.
 	up.Close()
+	if rest, err := io.ReadAll(r); err != nil || len(rest) != 0 {
+		t.Fatalf("the client read %q, %v after the upstream's end", rest, err)
+	}
 	c.Close()
 	deadline := time.Now().Add(5 * time.Second)
 	for !strings.Contains(diag.String(), "tunnel ") && time.Now().Before(deadline) {
@@ -339,13 +343,33 @@ func TestEgressServesWithTestConfig(t *testing.T) {
 		t.Fatal("the egress command did not stop")
 	}
 	line := strings.TrimSuffix(diag.String(), "\n")
-	prefix := "tunnel host=" + egressListed + " port=443 up=" + strconv.Itoa(5+len(body)) + " down=0 seconds="
-	if !strings.HasPrefix(line, prefix) || strings.Contains(line, "\n") {
-		t.Fatalf("journal %q, want a line starting %q", line, prefix)
+	prefix := "tunnel host=" + egressListed + " port=443 up=" + strconv.Itoa(len(hello)) + " down=0 seconds="
+	if !strings.HasPrefix(line, prefix) || !strings.HasSuffix(line, " end=upstream-closed") || strings.Contains(line, "\n") {
+		t.Fatalf("journal %q, want a line starting %q and ending end=upstream-closed", line, prefix)
 	}
 	if dials.Load() != 1 || dialed.Load() != "tcp "+egressListed+":443" {
 		t.Fatalf("dials %d: %v", dials.Load(), dialed.Load())
 	}
+}
+
+// clientHelloRecord is the first TLS record crypto/tls sends for name,
+// taken from a pipe; the handshake is then abandoned.
+func clientHelloRecord(t *testing.T, name string) []byte {
+	t.Helper()
+	a, b := net.Pipe()
+	defer a.Close()
+	defer b.Close()
+	go tls.Client(a, &tls.Config{ServerName: name}).Handshake()
+	b.SetDeadline(time.Now().Add(10 * time.Second))
+	hdr := make([]byte, 5)
+	if _, err := io.ReadFull(b, hdr); err != nil || hdr[0] != 22 {
+		t.Fatalf("the TLS client sent %x, %v", hdr, err)
+	}
+	body := make([]byte, int(hdr[3])<<8|int(hdr[4]))
+	if _, err := io.ReadFull(b, body); err != nil || body[0] != 1 {
+		t.Fatalf("the TLS client sent no ClientHello: %v", err)
+	}
+	return append(hdr, body...)
 }
 
 // dupFD answers a copy of a socket's descriptor for the real Listener to

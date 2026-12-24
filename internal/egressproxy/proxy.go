@@ -340,8 +340,28 @@ type session struct {
 	mu       sync.Mutex
 	upstream net.Conn
 	forced   string // idle or shutdown, when the server ended it
+	first    string // client-closed or upstream-closed: the first side seen to end
 	halves   int    // the directions of the tunnel that ended at their source
 	ended    bool   // the session ended without force
+}
+
+// sourceEnded records that a pump saw its source end (or its write fail)
+// with reason. Only the first one counts: it is recorded before the pump
+// closes or half-closes anything, so the other direction can only end
+// after it.
+func (ss *session) sourceEnded(reason string) {
+	ss.mu.Lock()
+	defer ss.mu.Unlock()
+	if ss.first == "" {
+		ss.first = reason
+	}
+}
+
+// firstEnd is the end that sourceEnded recorded first.
+func (ss *session) firstEnd() string {
+	ss.mu.Lock()
+	defer ss.mu.Unlock()
+	return ss.first
 }
 
 // force closes both sides. Unless the session already ended without it, it
