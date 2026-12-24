@@ -3,8 +3,12 @@ package intake
 import (
 	"context"
 	"errors"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
+
+	"ataniq/internal/intake/execconfig"
 )
 
 func noChange(t *testing.T, r *Review, path string) {
@@ -230,4 +234,104 @@ func TestHistoryOnlyMergeOfUpstreamIsNotTheLeads(t *testing.T) {
 	r = s.inspect()
 	noChange(t, r, "Makefile")
 	flagFor(t, r.Flagged, FlagHistory, "Makefile")
+}
+
+// TestHistoryOnlyOddPath: an odd path that a commit adds and a later one
+// removes gets the flag history-only in a strict review and in merge mode, and
+// none in a review of a lead branch that is not strict. A path of the net
+// change gets nothing new: its odd-path flag is there.
+func TestHistoryOnlyOddPath(t *testing.T) {
+	s := newScene(t)
+	s.put("docs/a:b.md", "odd\n")
+	s.put("docs/plain.md", "plain\n")
+	s.put("docs/stays.md", "stays\n")
+	s.commit("add an odd path and two plain ones\n")
+	s.remove("docs/a:b.md")
+	s.remove("docs/plain.md")
+	s.commit("remove the odd path and a plain one\n")
+	s.finish()
+
+	// oneFlag returns the only flag of the review, history-only on the odd path.
+	oneFlag := func(name string, r *Review, path string) Flag {
+		t.Helper()
+		noChange(t, r, path)
+		if len(r.Flagged) != 1 || r.Flagged[0].Kind != FlagHistory || r.Flagged[0].Path != path || r.Flagged[0].Pattern != "" {
+			t.Fatalf("%s: flagged %+v, want one history-only flag on %q", name, r.Flagged, path)
+		}
+		for _, want := range []string{"added and removed again", "an odd path (a colon)"} {
+			if !strings.Contains(r.Flagged[0].Reason, want) {
+				t.Errorf("%s: reason %q lacks %q", name, r.Flagged[0].Reason, want)
+			}
+		}
+		return r.Flagged[0]
+	}
+
+	f := oneFlag("strict, no list", s.inspectWith(nil, "", true, execconfig.Set{}), "docs/a:b.md")
+	if strings.Contains(f.Reason, reasonOffList) {
+		t.Errorf("without a list the reason speaks of one: %q", f.Reason)
+	}
+	if r := s.inspectWith(nil, "", false, execconfig.Set{}); len(r.Flagged) != 0 {
+		t.Errorf("a lead branch reviewed without a policy: flagged %+v", r.Flagged)
+	}
+	// As a policy's own list, this one never holds an odd path. The reason
+	// then has both parts.
+	list := func(p string) bool { return docsOnly(p) && OddPath(p) == "" }
+	f = oneFlag("strict, with a list", s.inspectWith(list, "list", true, execconfig.Set{}), "docs/a:b.md")
+	if !strings.Contains(f.Reason, reasonOffList) {
+		t.Errorf("the reason %q lacks the list's words", f.Reason)
+	}
+
+	// Merge mode, not strict: the feature's commits add and remove the path,
+	// and the merge does not hold it.
+	m := newMergeScene(t, func(l *lab) { l.put("feature.txt", "one\n") })
+	m.checkout(m.feature)
+	m.put("a:stream", "x\n")
+	m.commit("add an odd path\n")
+	m.remove("a:stream")
+	m.feature = m.commit("remove it again\n")
+	m.checkout(m.merge)
+	m.merge = m.rawCommit("", "Merge feature/x into main\n", m.target, m.feature)
+	m.publish(testPin, m.merge)
+	r := m.inspectMerge()
+	oneFlag("merge mode", r, "a:stream")
+	so := okSignOff(r)
+	if err := r.CheckSignOff(so); err != nil {
+		t.Errorf("the full sign-off is refused: %v", err)
+	}
+	so.Paths = slices.DeleteFunc(slices.Clone(so.Paths), func(p string) bool { return p == "a:stream" })
+	if err := r.CheckSignOff(so); err == nil {
+		t.Error("a sign-off without the odd path is accepted")
+	}
+	// The same commits read as a lead branch without a policy carry no flag.
+	m.publish(leadRef, m.merge)
+	if lr := m.inspect(); len(lr.Flagged) != 0 {
+		t.Errorf("the merge read as a lead branch: flagged %+v", lr.Flagged)
+	}
+}
+
+// TestHistoryOnlyOddPathOfTheNetChange: an odd path that is in the net change
+// has its odd-path flag there. The history pass gives it no flag for its name,
+// and a history-only flag it has for another cause (an executable file inside
+// the branch, none at its tip) says nothing of the name.
+func TestHistoryOnlyOddPathOfTheNetChange(t *testing.T) {
+	s := newScene(t)
+	s.put("docs/a:b.md", "one\n")
+	s.putMode("docs/was:x.md", "100755", "was\n")
+	s.commit("two odd paths, one an executable file\n")
+	s.put("docs/a:b.md", "two\n")
+	s.put("docs/was:x.md", "was\n")
+	s.commit("no longer executable\n")
+	s.finish()
+
+	r := s.inspectWith(nil, "", true, execconfig.Set{})
+	if got := kinds(flagsOf(r, "docs/a:b.md")); !reflect.DeepEqual(got, []FlagKind{FlagOddPath}) {
+		t.Errorf("docs/a:b.md: kinds %v", got)
+	}
+	if got := kinds(flagsOf(r, "docs/was:x.md")); !reflect.DeepEqual(got, []FlagKind{FlagHistory, FlagOddPath}) {
+		t.Fatalf("docs/was:x.md: kinds %v", got)
+	}
+	f := flagFor(t, r.Flagged, FlagHistory, "docs/was:x.md")
+	if !strings.Contains(f.Reason, reasonExecutable) || strings.Contains(f.Reason, "odd path") {
+		t.Errorf("docs/was:x.md: reason %q", f.Reason)
+	}
 }

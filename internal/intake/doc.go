@@ -217,7 +217,9 @@
 //   - The repository's "info/attributes" is checked ([gitenv.CheckInfoAttributes],
 //     [ErrAttributes]) before each pinned diff: by Inspect, [Diff] of a merge
 //     review and [Summarize]. Lead mode does not run it, as before.
-//   - A path that is odd gets the flag [FlagOddPath].
+//   - A path of the net change that is odd gets the flag [FlagOddPath]. One
+//     that is not in the net change, but in the change of some commit, gets
+//     the flag history-only.
 //   - Only a merge-mode verification record counts for the merge, one whose
 //     tip is the merge and whose base is the review's base. A lead-mode record
 //     of the same commit id, and a merge record made against another base, are
@@ -243,7 +245,8 @@
 // changed path that is not on the list, and a regular file with an execute
 // bit on either side, get the flag exec-config in the net change, and the
 // flag history-only when they are only in the change of some commit of the
-// branch. An odd path gets [FlagOddPath] on a lead branch too. The built-in
+// branch. An odd path gets [FlagOddPath] on a lead branch too, or the flag
+// history-only when only the change of some commit shows it. The built-in
 // rules and [Request.Rules] still apply. [JudgeEntry] is the judgement of one
 // entry by itself, and every listing that judges entries one by one calls it.
 // [RawEntries] reads the entries of such a listing with the review's own parser
@@ -306,8 +309,10 @@
 // "~" and a digit, or a form that is not NFC. The module carries no
 // normalization tables, so the NFC test is a superset (it also flags a path
 // with a combining mark that is in form C). Merge mode and the strict review
-// flag such a path [FlagOddPath], so it needs its own sign-off whatever the
-// matcher says of it.
+// flag such a path [FlagOddPath] in the net change, and history-only when it is
+// only in the change of some commit of the branch, so it needs its own sign-off
+// whatever the matcher says of it. The review of a lead branch without a policy
+// does neither.
 //
 // # What it does not do
 //
