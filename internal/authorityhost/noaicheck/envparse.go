@@ -691,6 +691,13 @@ func (w shWord) name() (string, bool) {
 	return n, (!w.exp || w.expAt >= len(n)) && !strings.ContainsAny(n, "{[*?~") && len(n) <= maxNameLen
 }
 
+// element reports whether the word, raw as it is written, assigns an element of
+// the array n: n[...]=value, with no quote before the [ or at the =.
+func element(raw, n string) bool {
+	raw = strings.ReplaceAll(raw, "\\\n", "")
+	return strings.HasPrefix(raw, n+"[") && (strings.Contains(raw, "]=") || strings.Contains(raw, "]+="))
+}
+
 // mayBeOption reports whether the word, where a command takes its options,
 // may be any of them: it starts with an expansion, or with a - or a + and
 // holds one.
@@ -770,6 +777,12 @@ func (l *shLexer) next() (op string, w shWord, eof bool) {
 		l.bad = true // a here-document never ended
 	}
 	return "", shWord{}, true
+}
+
+// lineEnds reports whether nothing but blanks is left on the line.
+func (l *shLexer) lineEnds() bool {
+	rest := strings.TrimLeft(l.s[l.i:], " \t\r")
+	return rest == "" || rest[0] == '\n'
 }
 
 // descriptor reports whether raw, the text of a word as it is written with a
@@ -1443,6 +1456,7 @@ func parseShell(r *envParse, data string, fish bool, funcs map[string]bool, m *p
 		setRest          // it is a positional parameter, and so are the ones after it
 	)
 	cmdPos, args, redirect, here, strip := true, argNone, false, false, false
+	begun := false    // a word of the command is read, though cmdPos holds: no { or function behind it is a reserved word
 	decl := ""        // the command of an argExport, argDeclare or argFuncDecl
 	declFlag := false // a function's declaration is global or exported (argFuncDecl)
 	declX := false    // a declaration has -x (argDeclare, argFuncDecl)
@@ -1551,7 +1565,7 @@ loop:
 		if op != "" {
 			banged = false // the ! of >! was the file's name
 			if !strings.ContainsAny(op, "<>") {
-				prefix, both = "", false // any operator but a redirection ends the command
+				prefix, both, begun = "", false, false // any operator but a redirection ends the command
 				// csh's >>& is a > and a &, and so is the | of zsh's >>|
 				// where it is not read as zsh does.
 				if op != "&" && (op != "|" || fish) {
@@ -1643,8 +1657,12 @@ loop:
 			redirect = false
 			banged = force >= 0 && strings.ReplaceAll(l.s[force:l.i], "\\\n", "") == "!"
 			continue
-		case !w.exp && w.lit == "{":
-			if cmdPos || pending {
+		case !w.exp && !w.quoted && w.lit == "{" && (cmdPos || pending || args != argExport && args != argDeclare && args != argFuncDecl && args != argEnv && (args != argEval || l.lineEnds())):
+			// Where it opens no group, zsh may still take it for one (function a
+			// b {): what is behind it is read as a command all the same. An eval
+			// of a { alone runs nothing, of a { and more what that says.
+			begun = !pending && (!cmdPos || begun)
+			if !begun {
 				f := ""
 				if pending {
 					f = name
@@ -1661,6 +1679,7 @@ loop:
 			if cmdPos && len(braces) > 0 {
 				braces = braces[:len(braces)-1]
 			}
+			begun = begun || !cmdPos
 			pending = false
 			cmdPos, args = true, argNone
 			continue
@@ -1673,10 +1692,16 @@ loop:
 		if cmdPos {
 			if w.assign != "" {
 				set(w.assign, w, fn())
-				valueEnd = l.i
+				valueEnd, begun = l.i, true
+				continue
+			}
+			if w.exp && w.expAt == 0 && (strings.HasPrefix(w.lit, "<(") || strings.HasPrefix(w.lit, ">(")) {
+				// An empty one is no word for bash, and the next is the command.
+				r.bad, begun = true, true
 				continue
 			}
 			if !w.exp && (shReserved[w.lit] || (fish && fishReserved[w.lit])) {
+				begun = begun || w.quoted
 				continue
 			}
 			if !w.exp && w.lit == "[[" {
@@ -1684,8 +1709,12 @@ loop:
 				continue
 			}
 			if n, known := w.name(); known && w.eq >= 0 && validName(n) {
-				set(n, w, fn()) // NAME[0]=value, before a command too
-				continue
+				if element(data[w.at:l.i], n) {
+					set(n, w, fn()) // NAME[0]=value, before a command too
+					begun = true
+					continue
+				}
+				r.add(n) // 'NAME=value' is the command's name
 			}
 			cmdPos, args = false, argWord
 			decl, declFlag, declX, declShow, optEnd = w.lit, false, false, false, false
@@ -1705,9 +1734,12 @@ loop:
 			hdr, name = 1, w.lit // NAME of NAME ( ) { ... }, when "(" follows
 			if shPrefixes[w.lit] {
 				prefix, cmdPos = w.lit, true
+				begun = begun || w.quoted || w.lit != "time"
 				continue
 			}
 			prefix = ""
+			reserved := !begun && !w.quoted
+			begun = false
 			if funcs[w.lit] {
 				args = argPathCall
 			}
@@ -1745,7 +1777,9 @@ loop:
 			case ".", "source":
 				args = argSource
 			case "function":
-				args = argFunc
+				if reserved {
+					args = argFunc
+				}
 			case "for":
 				args = argForName
 			case "alias":

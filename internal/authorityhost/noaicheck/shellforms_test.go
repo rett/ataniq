@@ -226,6 +226,46 @@ func TestShellDescriptorThatIsAWord(t *testing.T) {
 	checkShellForms(t, bashFile, forms)
 }
 
+// A { opens a group only as the first word of a command. Behind an assignment,
+// a word that looks like one or a word that runs a command it is a word, and a
+// function it seems to belong to ends at the next }.
+func TestShellBraceThatOpensNoGroup(t *testing.T) {
+	var forms []shellForm
+	for _, w := range []string{"'A=1'", `\A=1`, `"A=1"`, "'A[0]=1'", "A[0]'=1'", "A=1", "A[0]=1", "A[0]+=1", "command", "exec", "builtin", "noglob", "A=1 {", "x {", "x }", "x", "exec time", "'time'", "'!'"} {
+		forms = append(forms, shellForm{"behind " + w, "f() { " + w + " {\n}\ndeclare SEAT_API_KEY=v\n", "SEAT_API_KEY"})
+	}
+	checkShellForms(t, bashFile, append(forms, []shellForm{
+		{"a quoted {", "f() { '{'\n}\ndeclare SEAT_API_KEY=v\n", "SEAT_API_KEY"},
+		{"an escaped {", "f() { \\{\n}\ndeclare SEAT_API_KEY=v\n", "SEAT_API_KEY"},
+		{"a { that is an argument of export", "export { SEAT_API_KEY\n", "SEAT_API_KEY bad"},
+		{"a function that is an argument", "'A=1' function g {\ndeclare SEAT_API_KEY=v\n", "SEAT_API_KEY"},
+		{"a function behind an assignment", "A=1 function g {\ndeclare SEAT_API_KEY=v\n", "SEAT_API_KEY"},
+		{"a function behind a word that runs a command", "command function g {\ndeclare SEAT_API_KEY=v\n", "SEAT_API_KEY"},
+		{"a quoted function", "'function' g {\ndeclare SEAT_API_KEY=v\n", "SEAT_API_KEY"},
+		{"a quoted assignment is a command's name", "'A=1' eval x\n", ""},
+		{"an eval of a brace alone", "eval {\n", ""},
+		{"an eval of a brace and more", "eval { \"export SEAT_API_KEY=v; }\"\n", "bad"},
+		{"a quoted assignment of a key", "'SEAT_API_KEY=v' x\n", "SEAT_API_KEY"},
+
+		{"a group behind time and !", "f() { time { declare SEAT_API_KEY=v; }; ! { declare SEAT_API_KEY=v; }; declare SEAT_API_KEY=v; }\n", ""},
+		{"a function's own variable", "function g { declare SEAT_API_KEY=v; }\ntime function h { declare SEAT_API_KEY=v; }\n", ""},
+		{"zsh's function of two names", "function g h { export SEAT_API_KEY=v }\n", "SEAT_API_KEY"},
+		{"a group behind an assignment's end", "f() { A=1; { declare SEAT_API_KEY=v; }; declare SEAT_API_KEY=v; }\n", ""},
+	}...))
+}
+
+// An empty process substitution is no word for bash, so the word behind it is
+// the command.
+func TestShellProcessSubstitutionAsACommand(t *testing.T) {
+	checkShellForms(t, bashFile, []shellForm{
+		{"before a source", "<( ) . ~/d/k.sh\n", "bad d/k.sh"},
+		{"before a command that runs a source", "<( ) command . ~/d/k.sh\n", "bad d/k.sh"},
+		{"a >( ) before a source", ">( ) . ~/d/k.sh\n", "bad d/k.sh"},
+		{"behind an assignment", "A=1 <( ) . ~/d/k.sh\n", "bad d/k.sh"},
+		{"behind a word that runs a command", "command <( ) . ~/d/k.sh\n", "bad d/k.sh"},
+	})
+}
+
 // Where a written name is a finding, one the check cannot know makes the file
 // incomplete, and so does an option that may be any; near forms that set
 // nothing, or nothing that outlives a function, are clean.

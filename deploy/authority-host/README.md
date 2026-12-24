@@ -1991,6 +1991,8 @@ It prints one line per hit and the exit status:
     - digits or a `{NAME}` before a redirection where a source has its path
       (`. 10>file`, `. {fd}>file`), which is the path for dash: `env-syntax`; put
       the redirection behind the path;
+    - a command that starts with `<(...)` or `>(...)` (`<( ) . file`):
+      `env-syntax`; take it out;
     - a word of the command behind the file of `&>` or `&>>` (`cmd &>file arg`,
       `&>file cmd`), which starts another command in dash: `env-syntax`; put the
       redirection last (`cmd arg &>file`), or write `>file 2>&1`;
@@ -2320,7 +2322,9 @@ link above the last component does not change the ID and is not refused.
   dash knows descriptors of one digit only: for it `10` and `{fd}` are words, so
   a source with one where its path stands (`. 10>file`) is `HIT incomplete
   env-syntax <file>`, and behind `<<` they are the here-document's delimiter. A
-  process substitution (`<(cmd)`) is one word, whose commands are not read. Shells differ on some
+  process substitution (`<(cmd)`) is one word, whose commands are not read; one
+  that a command starts with makes the file incomplete too, since an empty one
+  is no word for bash and the next word is the command. Shells differ on some
   redirections. A word behind `>!`, `>>!` or `>&!` is the file for zsh and csh. For bash the file is named `!` and the word
   belongs to the command (`. >! ~/x` sources `~/x`), and so it is for dash, which
   refuses only `>&!`. The same goes for `&>!` and `&>>!`, and `<>!` is treated
