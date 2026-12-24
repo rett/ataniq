@@ -53,18 +53,23 @@ type sendHolderFake struct {
 	ctx context.Context
 	// inStatus, when set, runs in each status request before it answers.
 	inStatus func()
+	// atStatus is as inStatus, with the target of the request.
+	atStatus func(target string)
 }
 
-func (f *sendHolderFake) takesMessages(ctx context.Context, _ clientapi.Principal, _ string, _ deskcontrol.LaunchID) bool {
+func (f *sendHolderFake) takesMessages(ctx context.Context, _ clientapi.Principal, target string, _ deskcontrol.LaunchID) bool {
 	f.mu.Lock()
 	f.statuses++
 	// The question's own context ends with its bound; the kept one has its
 	// principal and connection and no deadline.
 	f.ctx = context.WithoutCancel(ctx)
-	takes, hook := f.takes, f.inStatus
+	takes, hook, atStatus := f.takes, f.inStatus, f.atStatus
 	f.mu.Unlock()
 	if hook != nil {
 		hook()
+	}
+	if atStatus != nil {
+		atStatus(target)
 	}
 	return takes
 }
@@ -106,12 +111,18 @@ type sendFixture struct {
 	mu     sync.Mutex
 	permit error
 	epoch  uint64
+	// others holds the launched leads beside alpha, by project.
+	others map[string]sendLead
 }
+
+// sendLead is a lead as a send names it.
+type sendLead struct{ target, launch string }
 
 // newSendFixture composes the managed desk with send among its operations,
 // through the test seam of the waiver check, and a launched lead whose holder
-// takes messages and submits every message.
-func newSendFixture(t *testing.T) *sendFixture {
+// takes messages and submits every message, and one more such lead for each
+// project of more.
+func newSendFixture(t *testing.T, more ...string) *sendFixture {
 	t.Helper()
 	f := newSendFixtureWith(t, func(x *mrRun, f *sendFixture) {
 		x.cfg.sendPermit = func() error {
@@ -119,28 +130,35 @@ func newSendFixture(t *testing.T) *sendFixture {
 			defer f.mu.Unlock()
 			return f.permit
 		}
-	})
+	}, more...)
 	if !f.m.sendBuilt {
 		t.Fatalf("the desk was composed without send\nlog:\n%s", f.x.log)
 	}
 	return f
 }
 
-// newSendFixtureWith is the managed desk over a launched lead, with the fake
-// holders of a send and the run's configuration changed by before.
-func newSendFixtureWith(t *testing.T, before func(*mrRun, *sendFixture)) *sendFixture {
+// newSendFixtureWith is the managed desk over a launched lead, and one for
+// each project of more, with the fake holders of a send and the run's
+// configuration changed by before.
+func newSendFixtureWith(t *testing.T, before func(*mrRun, *sendFixture), more ...string) *sendFixture {
 	t.Helper()
 	r := newControlRig(t)
 	r.define("alpha")
 	_, in := r.requested("alpha")
+	others := map[string]sendLead{}
+	for _, project := range more {
+		r.define(project)
+		_, in := r.requested(project)
+		others[project] = sendLead{string(r.target(project)), fmt.Sprintf("launch/%d/%s", in.Epoch, in.ID)}
+	}
 	x := newMRRun(t, r)
-	f := &sendFixture{holder: &sendHolderFake{takes: true, answer: injectSubmitted}}
+	f := &sendFixture{holder: &sendHolderFake{takes: true, answer: injectSubmitted}, others: others}
 	before(x, f)
 	x.cfg.sendHolders = f.holder
 	w := &mrWitness{}
 	w.sess.SessionKeyID, w.sess.Fence = x.home.session()
 	x.cfg.Home.Witness = w
-	f.windowFixture = composeWindowFixture(t, x, fmt.Sprintf("launch/%d/%s", in.Epoch, in.ID))
+	f.windowFixture = composeWindowFixture(t, x, fmt.Sprintf("launch/%d/%s", in.Epoch, in.ID), more...)
 	f.homeSession()
 	return f
 }
@@ -184,7 +202,14 @@ func (f *sendFixture) openWindow(ops ...deskcontrol.Op) {
 }
 
 func (f *sendFixture) params(id, uncertain, text string) string {
-	b, err := json.Marshal(clientapi.LeadSend{Version: 1, CommandID: id, Launch: f.launch, WindowEpoch: f.epoch, UncertainID: uncertain, Text: text})
+	f.t.Helper()
+	return f.paramsTo(f.launch, id, uncertain, text)
+}
+
+// paramsTo is params for a lead's launch.
+func (f *sendFixture) paramsTo(launch, id, uncertain, text string) string {
+	f.t.Helper()
+	b, err := json.Marshal(clientapi.LeadSend{Version: 1, CommandID: id, Launch: launch, WindowEpoch: f.epoch, UncertainID: uncertain, Text: text})
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -469,10 +494,14 @@ func testSendLock(t *testing.T) {
 		t.Fatalf("%d holder requests, want 4", n)
 	}
 
-	// The lock belongs to the launch: a send of the target's current launch
-	// drops the locks of its other launches, which have ended, and leaves
-	// the other targets' alone.
+	// The lock belongs to the launch: an admission of the target's current
+	// launch drops the locks of its other launches, which have ended, and
+	// it and the send's result leave the other targets' alone.
 	ss := &managedSends{locks: map[sendLaunch]string{{"t", "1/a"}: "old", {"u", "1/a"}: "other"}}
+	ss.dropEnded(sendLaunch{"t", "2/b"})
+	if !reflect.DeepEqual(ss.locks, map[sendLaunch]string{{"u", "1/a"}: "other"}) {
+		t.Fatalf("locks %v", ss.locks)
+	}
 	ss.settle(sendLaunch{"t", "2/b"}, "new", resultDone)
 	if !reflect.DeepEqual(ss.locks, map[sendLaunch]string{{"u", "1/a"}: "other"}) {
 		t.Fatalf("locks %v", ss.locks)
@@ -709,8 +738,8 @@ type atOnce struct {
 	release chan func(string, string) (wire.Response, error)
 }
 
-func newAtOnce(t *testing.T) *atOnce {
-	f := newSendFixture(t)
+func newAtOnce(t *testing.T, more ...string) *atOnce {
+	f := newSendFixture(t, more...)
 	f.openWindow(deskcontrol.OpSend)
 	f.want("w0", "", resultDone, "")
 	f.holder.mu.Lock()
@@ -740,14 +769,22 @@ func (a *atOnce) blockInject(id string) {
 	})
 }
 
-// call runs one send in its own goroutine.
+// call runs one send to alpha in its own goroutine.
 func (a *atOnce) call(id, uncertain string) <-chan sendReply {
+	a.t.Helper()
+	return a.callTo(sendLead{a.target, a.launch}, id, uncertain)
+}
+
+// callTo runs one send to lead in its own goroutine. A refusal is answered as
+// a receipt whose result names its code and whose reason is its message.
+func (a *atOnce) callTo(lead sendLead, id, uncertain string) <-chan sendReply {
+	a.t.Helper()
 	out := make(chan sendReply, 1)
-	raw := json.RawMessage(a.params(id, uncertain, "hello"))
+	raw := json.RawMessage(a.paramsTo(lead.launch, id, uncertain, "hello"))
 	go func() {
-		v, fail := a.ops.send(a.ctx, a.target, raw)
+		v, fail := a.ops.send(a.ctx, lead.target, raw)
 		if fail != nil {
-			out <- sendReply{receipt: clientapi.LeadReceipt{Result: "refused " + string(fail.Code)}}
+			out <- sendReply{receipt: clientapi.LeadReceipt{Result: "refused " + string(fail.Code), Reason: fail.Message}}
 			return
 		}
 		b, err := json.Marshal(v)
@@ -897,11 +934,20 @@ func testSendRate(t *testing.T) {
 	for i := range maxSendsPerMinute {
 		f.want("r"+strconv.Itoa(i), "", resultNotDone, clientapi.SendNotReady)
 	}
-	before := f.commands()
+	// The rate is checked before the question: a holder that takes no messages
+	// is not asked, and the reason is the rate.
+	statuses := func() int {
+		f.holder.mu.Lock()
+		defer f.holder.mu.Unlock()
+		return f.holder.statuses
+	}
+	f.holder.set(false, nil)
+	before, asked := f.commands(), statuses()
 	f.refusedBefore(f.send("over", "", "hello"), clientapi.SendRefusedRate)
-	if f.commands() != before || len(f.holder.calls()) != maxSendsPerMinute {
+	if f.commands() != before || len(f.holder.calls()) != maxSendsPerMinute || statuses() != asked {
 		t.Fatal("a seventh send in a minute wrote or reached the holder")
 	}
+	f.holder.set(true, nil)
 	f.x.cfg.Clock.(*leadunit.FakeClock).Advance(time.Minute)
 	f.want("later", "", resultNotDone, clientapi.SendNotReady)
 }

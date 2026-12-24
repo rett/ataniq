@@ -53,11 +53,16 @@ func newWindowFixture(t *testing.T) *windowFixture {
 	return composeWindowFixture(t, newMRRun(t, r), fmt.Sprintf("launch/%d/%s", in.Epoch, in.ID))
 }
 
-func composeWindowFixture(t *testing.T, x *mrRun, launch string) *windowFixture {
+// composeWindowFixture composes the desk over alpha's row, whose launch is
+// launch, and over the row of each project of more.
+func composeWindowFixture(t *testing.T, x *mrRun, launch string, more ...string) *windowFixture {
 	t.Helper()
 	r := x.r
 	x.cfg.Clock = leadunit.NewFakeClock(cgStart)
 	x.home.rows = []homegate.SnapshotRow{mrRow(t, r, "alpha")}
+	for _, project := range more {
+		x.home.rows = append(x.home.rows, mrRow(t, r, project))
+	}
 	m := composeDeskFixture(t, x)
 	seat := newCGRig(t)
 	seat.svc.cfg.Desk = m.desk
