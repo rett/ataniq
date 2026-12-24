@@ -6,11 +6,13 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	"ataniq/internal/hostlayout"
 	"ataniq/internal/leadrole"
+	"ataniq/internal/leadsandbox/sandboxnet"
 	"ataniq/internal/leadunit"
 	"ataniq/internal/managedprovision"
 	"ataniq/internal/unitid"
@@ -138,16 +140,41 @@ func TestBuildSpec(t *testing.T) {
 	}
 }
 
-// networkGolden is the network limit of a started workload, written out: the
-// denied prefixes of the policy drop-local/1, then the prefixes of the host's
-// own addresses, and the one allowed prefix.
+// launcherPolicy is the network policy of the launcher, whatever it names. The
+// tests take every prefix from it: sandboxnet holds the values of each policy.
+func launcherPolicy() sandboxnet.Policy {
+	p, err := sandboxnet.LookupPolicy(networkPolicy)
+	if err != nil {
+		panic(err)
+	}
+	return p
+}
+
+// networkGolden is the network limit of a started workload: the denied IPv4 and
+// then IPv6 prefixes of the launcher's policy, then the given prefixes of the
+// host's own addresses, and the policy's allowed prefixes.
 func networkGolden(host ...string) *leadunit.Network {
-	n := &leadunit.Network{Allow: []netip.Prefix{netip.MustParsePrefix("::1/128")}}
-	for _, p := range append([]string{"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "168.63.129.16/32", "169.254.0.0/16", "172.16.0.0/12",
-		"192.0.0.0/24", "192.168.0.0/16", "198.18.0.0/15", "224.0.0.0/4", "240.0.0.0/4", "::/0"}, host...) {
-		n.Deny = append(n.Deny, netip.MustParsePrefix(p))
+	p := launcherPolicy()
+	n := &leadunit.Network{Deny: append(p.DenyIPv4(), p.DenyIPv6()...), Allow: p.Allow()}
+	for _, h := range host {
+		n.Deny = append(n.Deny, netip.MustParsePrefix(h))
 	}
 	return n
+}
+
+// addedPrefixes are the prefixes of the list, each a host's own address, that
+// the launcher adds to the policy's: those that no denied prefix holds already.
+// Under a policy that denies all of IPv4 there is none.
+func addedPrefixes(list ...string) []string {
+	p := launcherPolicy()
+	var out []string
+	for _, h := range list {
+		a := netip.MustParsePrefix(h).Addr()
+		if !slices.ContainsFunc(append(p.DenyIPv4(), p.DenyIPv6()...), func(d netip.Prefix) bool { return d.Contains(a) }) {
+			out = append(out, h)
+		}
+	}
+	return out
 }
 
 // testBuildSpecInputs checks the workload's last two arguments: the flag, and

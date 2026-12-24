@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"reflect"
 	"slices"
 	"strings"
@@ -164,7 +165,8 @@ func TestNetworkProofFollowsTheRecords(t *testing.T) {
 		t.Errorf("answer %+v", ok.State)
 	}
 	rg.mustBeSent(l.workload)
-	want := []proofCall{{l.workload, *networkGolden("198.51.100.4/32", "203.0.113.7/32")}}
+	added := addedPrefixes("198.51.100.4/32", "203.0.113.7/32")
+	want := []proofCall{{l.workload, *networkGolden(added...)}}
 	if got := rg.proofCalls(); !reflect.DeepEqual(got, want) {
 		t.Errorf("proofs\n got  %+v\n want %+v", got, want)
 	}
@@ -174,7 +176,7 @@ func TestNetworkProofFollowsTheRecords(t *testing.T) {
 	if len(kinds) == 0 || kinds[len(kinds)-1] != "observed "+l.workload || len(files) != 0 {
 		t.Errorf("at the proof: records %q, go-files %v", kinds, files)
 	}
-	if got := rg.journal.String(); got != provenLine(l.workload, 2) {
+	if got := rg.journal.String(); got != provenLine(l.workload, len(added)) {
 		t.Errorf("journal %q", got)
 	}
 }
@@ -503,9 +505,34 @@ func (h *hostSource) Query(group string) (netproof.Cgroup, error) {
 	return h.programs, nil
 }
 
+// words are the prefixes as one property of the manager shows them, last first:
+// the manager keeps no order.
+func words(list []netip.Prefix) string {
+	var out []string
+	for _, p := range slices.Backward(list) {
+		out = append(out, p.String())
+	}
+	return strings.Join(out, " ")
+}
+
+// allMissing is netproof's reason when the manager shows none of the denied
+// prefixes: their count, the first three in order, and how many more.
+func allMissing(deny []netip.Prefix) string {
+	sorted := slices.SortedFunc(slices.Values(deny), netip.Prefix.Compare)
+	reason := fmt.Sprintf("IPAddressDeny: %d missing, 0 unexpected; missing", len(sorted))
+	for _, p := range sorted[:min(len(sorted), 3)] {
+		reason += " " + p.String()
+	}
+	if n := len(sorted) - 3; n > 0 {
+		reason += fmt.Sprintf(" and %d more", n)
+	}
+	return reason
+}
+
 // realProof makes the rig run the real proof over a host whose workload is in
-// the control group of a managed unit, which the fake manager then names too.
-func (rg *rig) realProof(change func(*hostSource)) {
+// the control group of a managed unit, which the fake manager then names too. The
+// manager shows the lists of shown.
+func (rg *rig) realProof(shown *leadunit.Network, change func(*hostSource)) {
 	group := func(unit string) string {
 		return (&hostSource{unit: unit, slice: profileNames().slicePrefix + tInst16 + ".slice"}).group()
 	}
@@ -521,9 +548,7 @@ func (rg *rig) realProof(change func(*hostSource)) {
 		}
 		h := &hostSource{unit: unit, slice: profileNames().slicePrefix + tInst16 + ".slice",
 			state: func() leadunit.State { st, _ := rg.fake.Inspect(ctx, unit); return st },
-			deny: "203.0.113.7/32 ::/0 240.0.0.0/4 224.0.0.0/4 198.18.0.0/15 192.168.0.0/16 192.0.0.0/24 172.16.0.0/12 169.254.0.0/16 " +
-				"168.63.129.16/32 100.64.0.0/10 10.0.0.0/8 0.0.0.0/8",
-			allow: "::1/128", programs: netproof.Cgroup{Ingress: skb(41), Egress: skb(42)}}
+			deny:  words(shown.Deny), allow: words(shown.Allow), programs: netproof.Cgroup{Ingress: skb(41), Egress: skb(42)}}
 		change(h)
 		return proveNetworkOf(h, unit, want)
 	})
@@ -534,6 +559,9 @@ func (rg *rig) realProof(change func(*hostSource)) {
 func TestNetworkProofForReal(t *testing.T) {
 	slice := profileNames().slicePrefix + tInst16 + ".slice"
 	long := strings.Repeat("x", 2*maxNetworkReason)
+	added := addedPrefixes("203.0.113.7/32")
+	golden := networkGolden(added...)
+	last := golden.Deny[len(golden.Deny)-1].String()
 	for _, c := range []struct {
 		name   string
 		change func(*hostSource)
@@ -541,9 +569,10 @@ func TestNetworkProofForReal(t *testing.T) {
 	}{
 		{"passes", func(*hostSource) {}, ""},
 		{"an empty deny list", func(h *hostSource) { h.deny = "" },
-			"IPAddressDeny: 13 missing, 0 unexpected; missing 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 and 10 more"},
-		{"without the host's address", func(h *hostSource) { h.deny = strings.TrimPrefix(h.deny, "203.0.113.7/32 ") },
-			"IPAddressDeny: 1 missing, 0 unexpected; missing 203.0.113.7/32"},
+			allMissing(golden.Deny)},
+		// The last is the host's own address where the launcher adds one.
+		{"without the last denied prefix", func(h *hostSource) { h.deny = strings.TrimPrefix(h.deny, last+" ") },
+			"IPAddressDeny: 1 missing, 0 unexpected; missing " + last},
 		{"a wider allow list", func(h *hostSource) { h.allow += " 10.0.0.0/8" },
 			"IPAddressAllow: 0 missing, 1 unexpected; unexpected 10.0.0.0/8"},
 		{"accounting on the unit's slice", func(h *hostSource) { h.accounting = slice },
@@ -560,14 +589,14 @@ func TestNetworkProofForReal(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			rg := newRig(t)
 			rg.setAddrs(hostAddrs("203.0.113.7"))
-			rg.realProof(c.change)
+			rg.realProof(golden, c.change)
 			l := rg.startLead(1, 'a')
 			ok, ref := rg.startWorkload(l.line)
 			rg.mustBeSent(l.workload)
 			if got := rg.lastSpec().Slice; got != slice {
 				t.Fatalf("the workload's slice is %s, the test's %s", got, slice)
 			}
-			line := provenLine(l.workload, 1)
+			line := provenLine(l.workload, len(added))
 			if c.reason == "" {
 				if got := rg.mustOK(ok, ref).State.ControlGroup; !strings.HasPrefix(got, "/ataniq.slice/") || !strings.HasSuffix(got, "/"+slice+"/"+l.workload) {
 					t.Errorf("the control group %s is not one of a managed unit", got)
@@ -577,7 +606,7 @@ func TestNetworkProofForReal(t *testing.T) {
 				if want := brokerwire.Detail("the network limit is not proven: " + c.reason); ref.Detail != want {
 					t.Errorf("detail %q, want %q", ref.Detail, want)
 				}
-				line = notProvenLine(l.workload, 1, c.reason)
+				line = notProvenLine(l.workload, len(added), c.reason)
 			}
 			if got := rg.journal.String(); got != line {
 				t.Errorf("journal\n got  %q\n want %q", got, line)
