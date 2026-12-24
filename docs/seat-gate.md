@@ -210,8 +210,12 @@ This refusal answers for a seat older than these modes. When it is the only
 reason the check prints, the owner may still install a seat that knows them,
 although the check exits 1. When the check also prints
 `refused: legacy-rollback the seat journal holds key-add words`, the rule for
-those words holds as before. The check of a seat built before this refusal
-exits 0 for such a journal, so do not rely on it for these modes.
+those words holds as before.
+
+The check of an installed seat that knows these modes but was built before this
+refusal says nothing about them and can exit 0 for such a journal, so do not
+rely on it for these modes. The check of a still older seat cannot decode the
+card: it says that the journal cannot be read in full and exits 1.
 
 ## Order of a first setup
 
