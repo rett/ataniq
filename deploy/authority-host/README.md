@@ -660,8 +660,8 @@ are stopped and decisions stay inhibited, see step 4).
    `ExecStop=`, `ExecStopPost=` and `ExecCondition=`) lines refer to
    (see the rules below for what systemd expands), and the `Environment=`
    lines, `PassEnvironment=` names and `EnvironmentFile=` files the unit and its drop-ins (the
-   release's and the host's own, see the rules below) name, read as they
-   are on the host, below `--root`. systemd expands a variable
+   release's and the host's own, see the rules below) name, read as the
+   switch will leave them on the host, below `--root`. systemd expands a variable
    nothing sets to nothing and starts the program all the same, so a host
    whose `seat.env` predates its unit (it still holds `SEAT_GATE` where the
    unit takes `SEAT_GATE_ARGS`) would fail only when the program exits
@@ -669,9 +669,11 @@ are stopped and decisions stay inhibited, see step 4).
    check refuses that before anything is stopped or moved: `step 1/9 verify:
    FAILED: unit-env-missing: unit ataniq-seat.service: ExecStart refers to
    $SEAT_GATE_ARGS, which nothing sets: ...`, naming the unit, the variable
-   and the file to fix. With `--from` the refused release is not imported,
-   so the same command runs again once the file is fixed, and a dry run
-   refuses the same way. The rules:
+   and what to correct: a file of the host, a drop-in or link of the host to
+   change or remove, or that it takes a release that sets the variable. With
+   `--from` the refused release is not imported, so the same command runs
+   again once the host is corrected, and a dry run refuses the same way. The
+   rules:
    - A variable is set when an `Environment=` line, a `PassEnvironment=`
      name or a line of an environment file gives it a value; the files are
      read in the order listed, a later one overriding an earlier one and
@@ -680,7 +682,8 @@ are stopped and decisions stay inhibited, see step 4).
      `PassEnvironment=` or `EnvironmentFile=` line drops what came before it
      in its own list only: an empty `Environment=` keeps the
      `PassEnvironment=` names, and an empty `PassEnvironment=` keeps what
-     `Environment=` gave.
+     `Environment=` gave. A refusal names the file whose empty line dropped
+     the variable or the environment files.
      The check reads names and whether a value is empty, never a value, and
      prints no value.
    - The host's drop-ins are those systemd applies to the unit: the `*.conf`
@@ -708,17 +711,26 @@ are stopped and decisions stay inhibited, see step 4).
      that ends at `/dev/null` is an empty file. A link whose target climbs
      above the root, on the host's own root `/` too, or a loop of links, is
      refused as unreadable, naming the path.
+   - `/opt/authority-host` is read as the switch will leave it: `current`
+     leads to the new release, `previous` to the release that is live now (on a
+     first switch it stays as it is), and `releases/ID` holds the new release,
+     also when `--from` has not imported it yet. So a drop-in, a folder of
+     drop-ins or an environment file that the host links through `current` is
+     that of the new release, never that of the live one, and the check says
+     the same of a release before the switch and after it. A message names such
+     a path of the host with the place it leads to, `/etc/x.env (after the
+     switch /opt/authority-host/releases/ID/etc/x.env)`: the live release may
+     hold another file there. A file of a release is never the owner's to edit
+     or create. The message says to remove the link, to set the variable in a
+     drop-in of the host, or to take a release that sets it.
    - A drop-in of the host that is a link to a target that does not exist is
      passed over when no other drop-in of the same name says anything: there
      is none, or it is empty or masked. Beside a drop-in of the same name with
      text, in a later folder of the host or else in the release, the check
      cannot say which of the two systemd uses. It refuses and names both
-     files: remove the link or restore its target. A link to a missing target
-     in `/opt/authority-host`, or through a link of that folder, is refused as
-     unreadable instead. The switch moves `current` and `previous` there and
-     imports the new release, so the target may exist afterwards. Remove the
-     link, and if the new release ships the file, put it back after the
-     switch.
+     files: remove the link or restore its target. A link into
+     `/opt/authority-host` follows the same rule when its target does not exist
+     after the switch. The remedy is then to remove the link.
    - A variable that is defined but empty (`NAME=` or `NAME=""`) is refused,
      as one that is missing is: the program gets nothing either way. A unit
      declares a variable it takes optionally with a comment line of its
@@ -753,7 +765,9 @@ are stopped and decisions stay inhibited, see step 4).
      source, and `$$` is a literal dollar sign.
    - A rollback is never refused for it: the old release goes back to a host
      that may have moved on, so what the check finds is printed as
-     `unit environment: WARNING: ...` and the rollback goes on.
+     `unit environment: WARNING: ...` and the rollback goes on. `current` is
+     then read as the release that is gone back to, and `previous` as the one
+     that is live now.
 2. **counter**: the counter must be above the highest ever attempted
    (`highest-counter`) and above every counter the host shows besides it:
    the releases `current` and `previous` point at, the counter of the last
