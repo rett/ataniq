@@ -406,13 +406,12 @@ func (s *deskState) review() {
 }
 
 // sendStillShown reports whether the send the confirmation shows can still be
-// submitted: the same lead, launch and window, and the same uncertain send.
-// Unlike a stop, a changed coordinator count or start card does not matter.
+// submitted: the same lead, launch and window (see leadStillShown), and the same
+// uncertain send.
 func (s deskState) sendStillShown(c desk.Confirmation) bool {
-	cur := s.selectionFor(c.Op)
 	return s.send.request.CommandID != "" && s.send.request.Launch == c.Launch && s.send.request.WindowEpoch == c.Epoch &&
 		s.send.uncertain == s.pending.uncertainSend(c.Target, c.Launch) &&
-		cur.Target == c.Target && cur.Launch == c.Launch && cur.Role == c.Role && cur.Epoch == c.Epoch && s.can(c.Op)
+		s.leadStillShown(c)
 }
 
 // submitSend sends the confirmed message. It names the uncertain send the

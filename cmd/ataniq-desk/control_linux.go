@@ -553,7 +553,8 @@ func (s *deskState) request(ctx context.Context, c deskRPC, op string) error {
 }
 
 // A close or lock reduces access across the connection. A changed row or
-// epoch cannot invalidate that intent. Lead commands bind the full selection.
+// epoch cannot invalidate that intent. Stops and starts bind the full selection,
+// sends and interrupts what leadStillShown compares.
 func (s deskState) canSubmit(c desk.Confirmation) bool {
 	switch c.Op {
 	case clientapi.OpWindowClose, clientapi.OpDeskLock:
@@ -564,8 +565,19 @@ func (s deskState) canSubmit(c desk.Confirmation) bool {
 		}
 	case clientapi.OpLeadSend:
 		return s.sendStillShown(c)
+	case clientapi.OpLeadInterrupt:
+		return s.leadStillShown(c)
 	}
 	return s.selectionFor(c.Op) == c.Selection && s.can(c.Op)
+}
+
+// leadStillShown reports whether c, a send or an interrupt, still names the
+// selected lead, its launch and this desk's window, and the desk offers it.
+// Unlike for a stop or a start, whose selection must be the same in full, a
+// changed coordinator count or start card does not matter.
+func (s deskState) leadStillShown(c desk.Confirmation) bool {
+	cur := s.selectionFor(c.Op)
+	return cur.Target == c.Target && cur.Launch == c.Launch && cur.Role == c.Role && cur.Epoch == c.Epoch && s.can(c.Op)
 }
 
 // errReadFailed marks a failed read that an action made before it acted. Such

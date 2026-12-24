@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"ataniq/internal/clientapi"
+	"ataniq/internal/terminalconsole/leadctl/desk"
 )
 
 // interruptStart is the worker with a seat window open on the fixture's lead,
@@ -157,6 +158,72 @@ func TestDeskInterruptWindowRequest(t *testing.T) {
 				}
 				if !slices.Equal(params.Ops, tc.want) {
 					t.Fatalf("ops %q, want %q", params.Ops, tc.want)
+				}
+			})
+		})
+	}
+}
+
+// Between i and y a changed coordinator count or start card does not cancel the
+// interrupt, whose line names neither. Another launch, role or window does.
+func TestDeskInterruptStillShown(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		card   bool // an approved start card is held at i
+		change func(*controlFixture)
+		sent   bool
+	}{
+		{"nothing", false, func(*controlFixture) {}, true},
+		{"count", false, func(f *controlFixture) { f.count = 3 }, true},
+		{"count unknown", false, func(f *controlFixture) { f.row.Coordinators = new(9) }, true},
+		{"start card ends", true, func(f *controlFixture) { f.approved = false }, true},
+		{"launch", false, func(f *controlFixture) {
+			f.row.Launch = &clientapi.DirectoryLaunch{Epoch: 13, Intent: strings.Repeat("d", 32)}
+		}, false},
+		{"role", false, func(f *controlFixture) { // a target names its role, so both change
+			f.row.LeadRole = "tools/other"
+			f.row.Target = f.row.DirectoryTarget.ID()
+		}, false},
+		{"epoch", false, func(f *controlFixture) { f.epoch = 8 }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f, w := interruptStart(t)
+				if tc.card {
+					w.press('s')
+					f.set(func() { f.pending, f.approved = "", true })
+					w.next()
+				}
+				w.press('i')
+				shown := w.screen.confirm
+				if !w.screen.promptLive() || (shown.CardID != "") != tc.card {
+					t.Fatalf("prompt %+v", shown)
+				}
+				// Each member of the comparison by itself, which no daemon sends.
+				for name, change := range map[string]func(*desk.Confirmation){
+					"target": func(c *desk.Confirmation) { c.Target = "x" },
+					"launch": func(c *desk.Confirmation) { c.Launch = "x" },
+					"role":   func(c *desk.Confirmation) { c.Role = "x" },
+					"epoch":  func(c *desk.Confirmation) { c.Epoch++ },
+				} {
+					other := shown
+					if change(&other); !w.screen.canSubmit(shown) || w.screen.canSubmit(other) {
+						t.Errorf("another %s: the interrupt can still be submitted", name)
+					}
+				}
+				f.set(func() { tc.change(f) })
+				before := f.requestIndex()
+				w.press('y')
+				if !tc.sent {
+					f.checkOperations(before)
+					return
+				}
+				f.checkOperations(before, clientapi.OpLeadInterrupt)
+				if cmd := f.interrupts()[0]; cmd.Launch != shown.Launch || cmd.WindowEpoch != shown.Epoch {
+					t.Fatalf("sent %+v, confirmed %+v", cmd, shown)
+				}
+				if now := w.screen.selection(); tc.name != "nothing" && now.Count == shown.Count && now.CardID == shown.CardID {
+					t.Fatalf("the test changed nothing: %+v", now)
 				}
 			})
 		})
