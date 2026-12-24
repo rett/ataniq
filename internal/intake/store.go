@@ -478,9 +478,32 @@ func (s *Store) read(f recordFile, v any) error {
 // Verifications returns every verification record for the tip, oldest first.
 // The tip is a full commit id. Every record file in the folder is read, also
 // those of other tips: one that cannot be read or decoded is an error that
-// names it.
+// names it. All the records of the tip are held in memory at once, as many as
+// the folder has, so a caller that reads the folder of another account, where
+// the number is not its own to bound, uses [Store.LastVerifications].
 func (s *Store) Verifications(tip string) ([]VerificationRecord, error) {
-	return s.verifications(func(v VerificationRecord) bool { return v.Tip == tip })
+	var out []VerificationRecord
+	err := s.eachVerification(func(v VerificationRecord) {
+		if v.Tip == tip {
+			out = append(out, v)
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// LastVerifications returns the newest max verification records of the project
+// for the tip, oldest first, and the number of all the records of the project
+// for the tip. max is not negative. Every record file in the folder is read and
+// decoded, as in [Store.Verifications], and one that cannot be read is an error
+// that names it and gives no record. At most max records are held in memory,
+// whatever the folder holds.
+func (s *Store) LastVerifications(project, tip string, max int) ([]VerificationRecord, int, error) {
+	return s.lastVerifications(max, func(v VerificationRecord) bool {
+		return v.Project == project && v.Tip == tip
+	})
 }
 
 // FailedCheck returns the oldest verification record that is a final failure
@@ -488,40 +511,84 @@ func (s *Store) Verifications(tip string) ([]VerificationRecord, error) {
 // digest, on these files: a record with the tree, or, for a record written
 // before the tree was, with the tip. It reports whether there is one. The mode
 // of the record and what came after it do not matter. tip and tree are full
-// object ids ([TreeOf]). Every record file is read, as in
-// [Store.Verifications], and one that cannot be read is an error.
+// object ids ([TreeOf]). Every record file is read, also after the failure is
+// found, and one that cannot be read is an error.
 func (s *Store) FailedCheck(project, policyDigest, tip, tree string) (VerificationRecord, bool, error) {
-	failed, err := s.verifications(func(v VerificationRecord) bool {
+	return s.firstVerification(func(v VerificationRecord) bool {
 		return v.FinalFailure() && v.Project == project && v.PolicyDigest == policyDigest &&
 			(v.Tip == tip || v.Tree != "" && v.Tree == tree)
 	})
-	if err != nil || len(failed) == 0 {
-		return VerificationRecord{}, false, err
-	}
-	return failed[0], true, nil
 }
 
-// verifications reads every verification record and returns those that keep
-// wants, oldest first.
-func (s *Store) verifications(keep func(VerificationRecord) bool) ([]VerificationRecord, error) {
+// eachVerification reads and decodes every verification record, oldest first,
+// and gives each to visit, which may keep it or not. The walk keeps none, so
+// what it holds does not depend on the number of records. A record that cannot
+// be read or decoded ends it with an error that names it.
+func (s *Store) eachVerification(visit func(VerificationRecord)) error {
 	files, err := s.recordFiles()
 	if err != nil {
-		return nil, err
+		return err
 	}
-	var out []VerificationRecord
 	for _, f := range files {
 		if f.kind != "verification" {
 			continue
 		}
 		var rec VerificationRecord
 		if err := s.read(f, &rec); err != nil {
-			return nil, err
+			return err
 		}
-		if keep(rec) {
-			out = append(out, rec)
-		}
+		visit(rec)
 	}
-	return out, nil
+	return nil
+}
+
+// firstVerification returns the oldest record that keep wants and reports
+// whether there is one. keep is called for every record, also after the first
+// match: a record that cannot be read could be one that changes the answer, so
+// the walk goes on to the end. After an error it returns no record.
+func (s *Store) firstVerification(keep func(VerificationRecord) bool) (VerificationRecord, bool, error) {
+	var first VerificationRecord
+	found := false
+	err := s.eachVerification(func(v VerificationRecord) {
+		if keep(v) && !found {
+			first, found = v, true
+		}
+	})
+	if err != nil {
+		return VerificationRecord{}, false, err
+	}
+	return first, found, nil
+}
+
+// lastVerifications returns the newest max records that keep wants, oldest
+// first, and the number of all the records that keep wants. keep is called for
+// every record. At most max records are held, and one that falls out of the
+// window is dropped with its slot cleared, so that it can be freed. After an
+// error it returns no record.
+func (s *Store) lastVerifications(max int, keep func(VerificationRecord) bool) ([]VerificationRecord, int, error) {
+	if max < 0 {
+		return nil, 0, errors.New("intake: the number of records to keep is negative")
+	}
+	var last []VerificationRecord
+	n := 0
+	err := s.eachVerification(func(v VerificationRecord) {
+		if !keep(v) {
+			return
+		}
+		n++
+		if max == 0 {
+			return
+		}
+		if len(last) == max {
+			// Not last[1:]: that would keep the dropped record alive.
+			last = slices.Delete(last, 0, 1)
+		}
+		last = append(last, v)
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	return last, n, nil
 }
 
 // Intakes returns every intake record, oldest first. A record file that

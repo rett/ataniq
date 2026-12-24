@@ -1371,7 +1371,11 @@ accounts is root's work.
   strict review, the allowed targets and, in the ordinary form, the bounds of a
   small change stand before the move. The checking account can also stop or slow
   an integration, by removing its passes, by a malformed record or by filling the
-  folder, so root sets a quota on it.
+  folder, so root sets a quota on it. `review` and `integrate` hold only a few
+  records in memory, however many the folder has: the newest three, and one for
+  the pass. They still read and decode every verification record, because one
+  that cannot be read could be the failure that withdraws a pass. So the time
+  grows with the folder, and the quota is what bounds it.
 
 `integrate` takes the verification records of the checking account with
 `--verifications DIR --verifications-owner UID`. Neither flag goes alone. DIR

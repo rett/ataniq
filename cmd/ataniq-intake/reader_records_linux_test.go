@@ -354,3 +354,28 @@ func TestReviewReadsAnotherRecordsFolder(t *testing.T) {
 		t.Errorf("a reading changed the folder:\n%s\nwas:\n%s", got, before)
 	}
 }
+
+// TestReviewShowsTheNewestThreeRecords: of five runs for one tip, review shows
+// the gates of the newest three, newest first, and the number of the others.
+// The newest says that it decides, and no other does.
+func TestReviewShowsTheNewestThreeRecords(t *testing.T) {
+	w, _ := collected(t)
+	for i := 1; i <= 5; i++ {
+		w.mustOK(w.sub("verify", w.verifyArgs(testRole, "feature", "echo run-"+strconv.Itoa(i))...))
+	}
+	text := w.review(testRole, "feature", "main", "--records", w.records).text
+	pos := func(n int) int { return strings.Index(text, "    gate check: echo run-"+strconv.Itoa(n)+"\n") }
+	if !(pos(5) > 0 && pos(5) < pos(4) && pos(4) < pos(3)) || pos(2) >= 0 || pos(1) >= 0 {
+		t.Errorf("review does not show run-5, run-4 and run-3 in this order and no other:\n%s", text)
+	}
+	if got := strings.Count(text, "\n2 earlier records are not shown.\n"); got != 1 {
+		t.Errorf("%d lines that say 2 earlier records are not shown:\n%s", got, text)
+	}
+	if got := strings.Count(text, "the newest, which decides"); got != 1 {
+		t.Errorf("%d times the newest, which decides:\n%s", got, text)
+	}
+	first := strings.Index(text, "\n  pass of ")
+	if first < 0 || !strings.Contains(strings.SplitN(text[first+1:], "\n", 2)[0], "the newest, which decides") {
+		t.Errorf("the newest record is not the first:\n%s", text)
+	}
+}

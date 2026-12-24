@@ -391,23 +391,23 @@ func Integrate(ctx context.Context, src Source, req IntegrateRequest) (IntakeRec
 // under a policy: [Store.FailedCheck] does.
 func NewestVerification(st *Store, project string, rev *Review) (VerificationRecord, error) {
 	tip := rev.Tip
-	all, err := st.Verifications(tip)
+	// One record is held, and the number of all that count is kept.
+	last, count, err := st.lastVerifications(1, func(v VerificationRecord) bool {
+		return v.Tip == tip && v.Project == project && v.Merge == rev.Merge && (!rev.Merge || v.Base == rev.Base)
+	})
 	if err != nil {
 		return VerificationRecord{}, err
 	}
-	all = slices.DeleteFunc(all, func(v VerificationRecord) bool {
-		return v.Project != project || v.Merge != rev.Merge || (rev.Merge && v.Base != rev.Base)
-	})
-	if len(all) == 0 {
+	if count == 0 {
 		if rev.Merge {
 			return VerificationRecord{}, fmt.Errorf("%w: no merge-mode verification record for merge %s on base %s", ErrNotVerified, tip, rev.Base)
 		}
 		return VerificationRecord{}, fmt.Errorf("%w: no verification record for tip %s", ErrNotVerified, tip)
 	}
-	newest := all[len(all)-1]
+	newest := last[0]
 	if !newest.passing() {
 		return VerificationRecord{}, fmt.Errorf("%w: the newest of %d record(s) for tip %s is not a clean pass (passed %v, exit %d, stopped %q, output cut %v)",
-			ErrNotVerified, len(all), tip, newest.Passed, newest.Exit, newest.Stopped, newest.OutputCut)
+			ErrNotVerified, count, tip, newest.Passed, newest.Exit, newest.Stopped, newest.OutputCut)
 	}
 	return newest, nil
 }
