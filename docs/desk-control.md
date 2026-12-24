@@ -467,30 +467,38 @@ one is dropped too, because a new screen follows. A dropped key never acts
 later: a key acts only on the screen it was typed at. A window request that
 waits for the seat can count as a change at any read.
 
-While a key waits, and after it was dropped, the footer starts with
-`Key missed. Press again.` if the key would do something: a `y` for the prompt
-that is still shown, or a key that the desk offers. So the note alone does not
-prove that the key was dropped. A read can take up to about five seconds, and
-until it ends the key can still act. The note goes when the desk takes the key.
-If it stays after the read, a key was dropped and the desk sent nothing for it:
-press that key again. Pressing the same key while it still waits is safe. The
-second takes the place of the first, and the desk acts once. If you typed another
-key while the first one waited, the note stays after the first one acted, as long
-as the other key would do something on the screen that follows. If a new screen
-dropped both keys, the note shows when either would do something there. On the compose
-screen, typing on drops a Ctrl-S or Ctrl-X that still waits, so that no review
-opens while you type. The text stays in the draft and the note stays: press the
-key again when you are done.
+The footer starts with a note on a key that would do something: a `y` for the
+prompt that is still shown, or a key that the desk offers.
 
-At a prompt on a terminal narrower than 60 columns the footer is
-`Missed. y again, other key cancels`. On the compose screen, except while a
-[paste](#writing-a-message-at-the-desk-m) is open, the note comes
-before the shortest help that fits beside it, and on a terminal narrower than
-45 columns the footer is `Key missed. ^C quit`. The note goes when the desk takes
+- `Key waits.` means that the desk has the key and can still act on it. Do
+  nothing: a read can take up to about five seconds, and when it ends the key
+  acts or is dropped. At a prompt, any other key cancels a `y` that waits.
+  Pressing the same key again is safe. The second takes the place of the first,
+  and the desk acts once.
+- `Key missed. Press again.` means that a key was dropped. The desk sent nothing
+  for it, and it can no longer act. Press that key again.
+
+`Key waits.` goes when the desk takes the key. If you typed another key while the
+first one waited, the footer goes on saying `Key waits.` until the desk takes the
+first. It then says `Key missed.` for the other key, as long as that key would do
+something on the screen shown. If a new screen dropped both keys, the footer says
+`Key missed.` when either would do something there. On the compose
+screen, typing on drops a Ctrl-S or Ctrl-X that still waits, so that no review
+opens while you type. The text stays in the draft and the footer says
+`Key missed.`: press the key again when you are done.
+
+At a prompt without room for the note and the keys, the footer is
+`Waits. Other key cancels` below 46 columns and
+`Missed. y again, other key cancels` below 60. On the compose screen, except while
+a [paste](#writing-a-message-at-the-desk-m) is open, the note comes
+before the longest help that fits beside it. Where none fits, the footer is
+`Key waits. ^C quit` below 31 columns and `Key missed. ^C quit` below 45.
+`Key missed.` goes when the desk takes
 a key and no other was typed while that one waited, when the missed key would no
-longer do anything, or when the prompt no longer fits. A dropped key without a
-meaning shows nothing, nor does a repeat of a key
-that the desk has taken, typed before the desk showed the result. The keys
+longer do anything, or when the prompt no longer fits. A key without a
+meaning shows neither note, nor does a key that cancels a prompt. A repeat of a key
+that the desk has taken, typed before the desk showed the result, can show
+`Key waits.` until then, but never `Key missed.` when it is dropped. The keys
 dropped in the first 600 ms of a prompt or because of a resize show nothing
 either. One case differs: a `y` that the desk had already read when the terminal
 was resized shows the note if the prompt still fits, and the first 600 ms of the
@@ -1039,7 +1047,7 @@ The compose screen takes every key as text, except these:
 A paste (bracketed by the terminal) is taken whole or refused whole, also
 when it holds a sequence. While a paste is open, every key goes into it, Ctrl-C
 included. The footer then says `Pasting: every key goes into the paste`, or only
-`Pasting` below 38 columns, in place of the keys and of the missed key note. If
+`Pasting` below 38 columns, in place of the keys and of the notes on a key. If
 the terminal never ends the paste, close the terminal: that ends it. An open paste
 goes on taking keys after the compose screen has closed, until its end arrives. The
 line under the draft counts its bytes, up to 3840, or says why the last input was

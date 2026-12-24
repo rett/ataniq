@@ -742,27 +742,30 @@ func TestDeskComposeNarrow(t *testing.T) {
 				t.Errorf("%d columns: %q", cols, rows)
 			}
 		}
-		for _, cols := range []int{24, 40, 44, 45, 60, 80} {
-			for _, missed := range []bool{false, true} {
+		// The narrow footer of each note, and the first width with room for a help.
+		narrow := map[keyNote]string{keyMissed: composeMissedNarrow, keyWaits: composeWaitsNarrow}
+		room := map[keyNote]int{keyMissed: 45, keyWaits: 31}
+		for _, cols := range []int{24, 30, 31, 40, 44, 45, 60, 80} {
+			for _, note := range []keyNote{noKeyNote, keyMissed, keyWaits} {
 				s := *w.screen
-				s.missed = missed
+				s.missed = note
 				help := composeHelpFor(cols)
-				if missed {
-					help = composeMissedFor(cols)
+				if note != noKeyNote {
+					help = composeNotedFor(cols, note)
 				}
 				if page := string(s.paint(12, cols, time.Now())); !strings.Contains(help, "^C quit") || len(help) > cols || !strings.Contains(page, help) {
-					t.Errorf("%d columns, missed %v: footer %q", cols, missed, help)
+					t.Errorf("%d columns, note %v: footer %q", cols, note, help)
 				}
-				if missed && cols >= 45 && !strings.HasPrefix(help, missedNote+"   ") {
-					t.Errorf("%d columns: the missed note is not shown: %q", cols, help)
+				if note != noKeyNote && cols >= room[note] && !strings.HasPrefix(help, note.words()+"   ") {
+					t.Errorf("%d columns: the note %v is not shown: %q", cols, note, help)
 				}
-				if missed && cols < 45 && help != composeMissedNarrow {
-					t.Errorf("%d columns: missed footer %q", cols, help)
+				if note != noKeyNote && cols < room[note] && help != narrow[note] {
+					t.Errorf("%d columns: footer %q with the note %v", cols, help, note)
 				}
 			}
 		}
 		s := *w.screen
-		s.missed = true
+		s.missed = keyMissed
 		if page := string(s.paint(12, 60, time.Now())); !strings.Contains(page, missedNote+"   "+composeHelpShort) {
 			t.Errorf("60 columns: no missed note: %q", page)
 		}
@@ -770,27 +773,27 @@ func TestDeskComposeNarrow(t *testing.T) {
 }
 
 // While a paste is open every key goes into it, Ctrl-C too, so the footer names
-// no key and shows no missed one. After the paste the usual footer is back.
+// no key and shows no note on one. After the paste the usual footer is back.
 func TestDeskComposePastingFooter(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		_, w := composeStart(t)
 		w.press('m')
 		c := w.screen.compose
-		check := func(when string, want func(cols int, missed bool) string) {
+		check := func(when string, want func(cols int, note keyNote) string) {
 			t.Helper()
 			for _, cols := range []int{24, 37, 38, 40, 80} {
-				for _, missed := range []bool{false, true} {
+				for _, note := range []keyNote{noKeyNote, keyMissed, keyWaits} {
 					s := *w.screen
-					s.missed = missed
-					if got := s.painted(12, cols)[11]; got != want(cols, missed) {
-						t.Errorf("%s, %d columns, missed %v: footer %q, want %q", when, cols, missed, got, want(cols, missed))
+					s.missed = note
+					if got := s.painted(12, cols)[11]; got != want(cols, note) {
+						t.Errorf("%s, %d columns, note %v: footer %q, want %q", when, cols, note, got, want(cols, note))
 					}
 				}
 			}
 		}
-		usual := func(cols int, missed bool) string {
-			if missed {
-				return composeMissedFor(cols)
+		usual := func(cols int, note keyNote) string {
+			if note != noKeyNote {
+				return composeNotedFor(cols, note)
 			}
 			return composeHelpFor(cols)
 		}
@@ -798,7 +801,7 @@ func TestDeskComposePastingFooter(t *testing.T) {
 		if key := c.input([]byte("\x1b[200~ab\x03")); key != 0 {
 			t.Fatalf("the open paste gave the key %#x", key)
 		}
-		check("open", func(cols int, _ bool) string {
+		check("open", func(cols int, _ keyNote) string {
 			if cols < 38 {
 				return "Pasting"
 			}
