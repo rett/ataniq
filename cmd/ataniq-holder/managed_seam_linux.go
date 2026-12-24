@@ -16,7 +16,8 @@ package main
 //
 //  1. prepare, before session.Start: it is given a copy of the session's
 //     configuration and the launch facts, may add OSC hooks to the copy (a
-//     session takes no hook later) or wrap those that are there, and returns
+//     session takes no hook later), wrap those that are there or make the
+//     session keep recent rows, and returns
 //     the part's other three steps for this launch. The copy becomes the
 //     configuration only when prepare returned nil in time;
 //  2. serve, once before the attach and control service is made: it may fill

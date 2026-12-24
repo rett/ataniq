@@ -504,7 +504,8 @@ show what it writes in that time.
 A build can add optional parts to the managed session, each in a
 build-tagged file of its own (`managed_seam_linux.go` is the seam). The
 release and canary builds add none. A part takes four steps for a launch.
-It prepares before the session starts, where it may add terminal hooks. It
+It prepares before the session starts, where it may add terminal hooks
+or make the session keep recent rows. It
 may fill the service's injection seam before the service is made. It starts
 once the start was released. It ends on every path after the session is
 closed. No part can refuse or delay a start, change the exit status or keep
@@ -809,7 +810,8 @@ writer, the holder's own terminal replies, and (later) an injection.
 ## Caps
 
 Everything a hosted program prints is untrusted, so the holder bounds what it
-keeps. A cap that is hit is counted, not silent.
+keeps. A cap that is hit is counted, not silent, except for the recent rows,
+whose oldest are dropped without a counter.
 
 | What | Cap | Counter when hit |
 | --- | --- | --- |
