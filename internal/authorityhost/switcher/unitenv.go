@@ -27,7 +27,10 @@ import (
 // program exits with a usage error, after the switch stopped the services.
 // The check reads the new release's units and the files they name, as the
 // switch will leave them on the host (see hostView), before anything is
-// stopped, and refuses the switch for a variable nothing sets.
+// stopped, and refuses the switch for a variable nothing sets. After a package
+// step, which may have changed those files, it runs again before a link moves:
+// a refusal there comes with the decision services stopped and decisions
+// inhibited (see checkUnitEnv).
 //
 // Which variable is "set":
 //
