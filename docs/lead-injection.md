@@ -1105,8 +1105,8 @@ version, before any lead is injected:
   screen instead. The lead writes the text it received into a file of its work
   tree and commits it. The blob ID that `git show --raw --abbrev=40` shows on
   its screen for that file must equal `git hash-object` of the sent text,
-  computed outside the lead. A hash that the lead computes is no proof: its
-  profile allows no hash tool, and a model's own arithmetic is no evidence. This
+  computed outside the lead. A hash that the lead reports is no proof: whatever
+  program or arithmetic made it, the value comes from the lead itself. This
   proof depends on the lead copying the text faithfully, so it is weaker
   evidence than the conversation file.
 - **I-2.** Inject while the agent works, and while only a background task runs.
