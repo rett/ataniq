@@ -895,6 +895,15 @@ the steps install them with. The kit installs none of them.
 | `desk.conf` | `/etc/ataniq/desk.conf` | `root:root` 0644 | the export, the daemon's and the desk account |
 | `waiver.draft.json` | `/etc/ataniq-devlaunch/waiver.json` | `root:root` 0644, the owner's | the export, the pins, the witness pair, the waiver inputs, a readable `etc/machine-id`, the launcher's digests and the production pins file |
 
+`desk.conf` holds the desk socket, the daemon's uid and
+`recordings=/var/lib/ataniq-devlaunch-recordings`, the dev layout's recordings
+folder, from which the desk shows each lead's recording state. A desk older
+than that key refuses the whole file. So after its `wrote desk.conf` line, and
+in `--dry` after the file's line, the kit prints one line that starts with
+`check desk.conf:` and gives the read-only check of the installed desk that
+comes before `desk.conf` goes in (step 13 of
+[After the dev witness](#after-the-dev-witness)).
+
 `DAEMON_GROUP` is the name of the daemon account's primary group. The waiver
 draft's `builds` pins the six release executables, and it also pins the render
 pair, `ataniq-render` and `ataniq-render-witness`, when the launcher's digests
@@ -1102,6 +1111,20 @@ at `witness`.
     install kit's `files` phase, the plan read and its digest confirmed.
 12. `managed-config` (root, lead): `managed.json` installed.
 13. `seat-desk` (root, lead): `seat-pins`, `desks` and `desk.conf` installed.
+    `desk.conf` holds a third line, `recordings=/var/lib/ataniq-devlaunch-recordings`,
+    which a desk older than that key refuses: the desk account could then not
+    open the desk. So before `desk.conf` goes in, the lead runs the check that
+    the kit prints after `desk.conf`, which reads the installed desk as data:
+    `grep -c -a -F 'desk configuration: recordings given twice' -- /usr/lib/ataniq-devlaunch/ataniq-desk`
+    must print a number above 0; at 0, deploy the new desk first. Beside it,
+    `getent passwd ataniq-desk-owner-dev | cut -d: -f7` should print
+    `/usr/lib/ataniq-devlaunch/ataniq-desk`; if it prints another file, the
+    grep is of that file, and the lead is told. On a machine that is already
+    set up, render the configuration kit again with the same arguments into a
+    new `OUT`, compare its files with the installed ones, and install only
+    `desk.conf`, after the check. While `desk.conf` holds `recordings=`, no
+    desk older than this key is deployed: a roll back would lock the desk
+    account out.
 14. `waiver` (root, owner): the owner reads the draft on the laptop, changes it
     only if they mean to, and installs the final file as root at the waiver's
     path. They record its SHA-256 on the laptop (`sha256sum` of the final file)

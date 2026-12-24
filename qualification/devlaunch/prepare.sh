@@ -51,6 +51,7 @@ L_DESKS=/etc/ataniq-devlaunch/desks # hostlayout dev Desks
 L_WAIVER=/etc/ataniq-devlaunch/waiver.json # hostlayout dev RecordPath
 L_PRODUCTION_PINS=/etc/ataniq-devlaunch/production-pins # hostlayout dev ProductionPinsPath
 L_DESK_CONF=/etc/ataniq/desk.conf # cmd/ataniq-desk confPath
+L_RECORDINGS=/var/lib/ataniq-devlaunch-recordings # hostlayout dev RecordingsDir
 
 # markers: hostlayout dev CheckHost, in its order
 L_MARKERS='
@@ -114,6 +115,11 @@ WAIVER_PHASE=1
 PHASE_GIVEN=0
 # What the kit prints when it writes a draft of phase 2.
 PHASE2_TEXT='waiver phase 2: with this waiver the desk may send messages to a running lead when a control window lists send. A message approves nothing.'
+# The words that only a desk which takes the recordings line of desk.conf
+# holds: the error of cmd/ataniq-desk parseConf for a second recordings line.
+# An older desk refuses the whole file, and the desk account then cannot open
+# the desk.
+DESK_RECORDINGS_WORDS='desk configuration: recordings given twice'
 
 # --- messages -----------------------------------------------------------------
 
@@ -777,8 +783,14 @@ f_desk_conf() {
     WHY='no desk account'
     return 1
   fi
-  CT=$(printf 'socket=%s/%s/desk/desk.sock\nuid=%s' "$N_INSTANCE_RUN" "$X_INST16" "$_duid")
+  CT=$(printf 'socket=%s/%s/desk/desk.sock\nuid=%s\nrecordings=%s' "$N_INSTANCE_RUN" "$X_INST16" "$_duid" "$L_RECORDINGS")
   return 0
+}
+
+# desk_check: the read-only check of the installed desk before desk.conf with
+# its recordings line goes in. It reads the desk as data and runs it not.
+desk_check() {
+  say "check desk.conf: before desk.conf goes in, grep -c -a -F '$DESK_RECORDINGS_WORDS' -- $N_LIB_DIR/$N_DESK_EXE must print a number above 0. At 0 the installed desk is older than the recordings line, refuses the file and leaves the desk account without a desk: deploy the new desk first. Beside it, getent passwd $N_DESK_USER | cut -d: -f7 should print $N_LIB_DIR/$N_DESK_EXE. If it prints another file, the grep is of that file, and the lead is told."
 }
 
 # The release names of the six executables the waiver's builds member pins.
@@ -981,6 +993,7 @@ do_dry() {
   say "file seat-pins: $L_SEAT_PINS, root:root 0644, needs the seat inputs"
   say "file desks: $L_DESKS, root:DAEMON_GROUP 0640, needs the desk account"
   say "file desk.conf: $L_DESK_CONF, root:root 0644, needs EXPORT, the daemon account and the desk account"
+  desk_check
   say "file waiver.draft.json: $L_WAIVER, root:root 0644 (the owner installs it; the kit never does), needs EXPORT, PINS, the witness inputs, the waiver inputs, etc/machine-id, $N_LAUNCHER_DIGESTS and $L_PRODUCTION_PINS"
   say 'dry: nothing was written, installed or started'
 }
@@ -1125,6 +1138,9 @@ do_write() {
     say "wrote $_nm sha256 $_h"
     if [ "$_nm" = waiver.draft.json ] && [ "$WAIVER_PHASE" = 2 ]; then
       say "$PHASE2_TEXT"
+    fi
+    if [ "$_nm" = desk.conf ]; then
+      desk_check
     fi
   done
   if ! printf '%s' "$_sums" > "$OUTP/SHA256SUMS" || ! printf '%s\n' "$_steps" > "$OUTP/STEPS"; then
