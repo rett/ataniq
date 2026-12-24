@@ -220,7 +220,7 @@ func TestReplayResultIsNotWrittenThroughALink(t *testing.T) {
 		if err == nil {
 			t.Fatal("Run wrote through a link")
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(testBound):
 		t.Fatal("Run did not return")
 	}
 	if b, _ := os.ReadFile(target); string(b) != "keep\n" {
