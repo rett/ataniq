@@ -716,11 +716,33 @@ typing arguments:
 - `--tip` and `--digest`, as `review` printed them. They bind the sign-off to
   the review you saw.
 - `--accept-change`, which accepts the change as a whole.
-- one `--accept-path` for each path under "Needs your sign-off", as printed.
+- each path under "Needs your sign-off": by `--accept-path-sha256 HEX`, or by
+  `--accept-path`, a path that you type yourself as an escaped path.
 - the same `--path-rule` list you gave to `review`. The digest covers the
   flags, not the list: a list that flags a different set of paths changes the
   digest, and `integrate` refuses; a rule that flags nothing in this change
   goes unnoticed.
+
+**A path by its digest.** `--accept-path-sha256 HEX` accepts one flagged path
+by its digest: the SHA-256 of the raw bytes of the path, as 64 lower-case hex
+digits. It has no prefix and no domain string. Give it once for each path,
+alone or together with `--accept-path`. A path that both name counts once. To
+check a digest by hand, run `printf %s PATH | sha256sum` with the path as raw
+bytes. A value that is not 64 lower-case hex digits is a usage error, and so
+is `--ordinary` with it.
+
+The digest names the path and not the change. What binds the sign-off to the
+change is `--digest`, as before. For that reason the command makes the review
+itself first, from the same request that it gives the integration, and looks
+the digests up among the flagged paths of that review. If its tip or digest is
+not the one you signed, it refuses as in step 2 (a review that moved), and
+the integration is not called: the digests would be looked up in another
+review than the one you signed. A lead branch that is at the upstream branch
+already goes on, and the integration says so. A digest that no flagged path of
+this review has is refused, with status 1 and the words "refused: no flagged
+path of this review has the digest HEX". The refusal names no path, because
+there is none. The integration then reviews again and checks the tip, the
+digest and the sign-off, as in steps 1 to 3.
 
 The command then does these things, in this order, and stops at the first that
 fails:
@@ -771,15 +793,16 @@ before it computes its verdict: `needs-owner: no-pass` would send the reader
 to the owner's form, which refuses it too. In the owner's form the library
 refuses and the command prints the same words.
 
-- **The owner's form**, `--policy FILE` alone, wants the sign-off of step 3, one
-  `--accept-path` for each flagged path. The size of the change does not
-  matter.
+- **The owner's form**, `--policy FILE` alone, wants the sign-off of step 3,
+  each flagged path accepted by `--accept-path-sha256` or `--accept-path`. The
+  size of the change does not matter.
 - **The ordinary form**, `--policy FILE --ordinary`, takes only a change that
   the policy's verdict calls ordinary (see [review](#review)). Any other change
   is refused with the reasons, such as "refused: needs-owner: flagged 1,
   too-large 1; nothing was moved". There is no path to accept, so
-  `--accept-path` does not go with it. `--accept-change` is still needed, and a
-  tip or digest that is not the reviewed one is refused before the verdict.
+  `--accept-path` and `--accept-path-sha256` do not go with it.
+  `--accept-change` is still needed, and a tip or digest that is not the
+  reviewed one is refused before the verdict.
 
 The intake record holds the form (`ordinary` or `owner`) and the policy's
 digest, and the command prints both after the review digest.

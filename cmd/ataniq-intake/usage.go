@@ -366,7 +366,8 @@ Exit status 0 only for a pass. A pass is evidence, not proof.
 `,
 	"integrate": `Usage: ataniq-intake integrate --state DIR --project NAME --role ROLE --branch BRANCH
                               --target TARGET --tip ID --digest DIGEST --accept-change
-                              [--accept-path PATH]... [--path-rule PATTERN]... --records DIR
+                              [--accept-path-sha256 HEX]... [--accept-path PATH]...
+                              [--path-rule PATTERN]... --records DIR
                               [--verifications DIR --verifications-owner UID]
                               [--policy FILE [--ordinary]]
 
@@ -377,8 +378,18 @@ only, in the mirror. Your working checkout is not touched.
   --digest DIGEST     the review digest that 'review' printed (required)
   --accept-change     you accept the change as a whole; needed for the
                       integration
-  --accept-path PATH  you accept one flagged path, as 'review' printed it;
-                      one for each path under "Needs your sign-off"
+  --accept-path-sha256 HEX
+                      you accept one flagged path by its digest: the SHA-256 of
+                      the raw bytes of the path, as 64 lower-case hex digits.
+                      'printf %s PATH | sha256sum' gives it. The digest names
+                      the path and not the change: --digest binds the sign-off
+                      to the change. The command makes the review again and
+                      looks the digest up among its flagged paths. It refuses
+                      a review that moved, and a digest that no flagged path
+                      has. Not with --ordinary.
+  --accept-path PATH  you accept one flagged path that you type yourself, as
+                      an escaped path; one for each path under "Needs your
+                      sign-off" that you do not give by its digest
   --path-rule PATTERN the same list that you gave to review
   --records DIR       your records folder, mode 0700 (required). The intake
                       record is written there.
@@ -401,12 +412,13 @@ only, in the mirror. Your working checkout is not touched.
                       not go with it.
   --ordinary          with --policy: the ordinary form. It integrates only a
                       change whose verdict is ordinary (see 'review -h') and
-                      takes no --accept-path; --accept-change is still needed.
+                      takes no path to accept, by --accept-path-sha256 or
+                      --accept-path; --accept-change is still needed.
                       Any other change is refused, with the reasons:
                       "refused: needs-owner: flagged 1, too-large 1".
 
 Under a policy without --ordinary it is the owner's form: each flagged path
-needs its --accept-path, and the size of the change does not matter. The record
+needs to be accepted, and the size of the change does not matter. The record
 holds the form and the policy's digest, and both are printed.
 
 It refuses, and lists everything missing with the exact arguments to add,
