@@ -140,3 +140,69 @@ func TestProfileThatChangesAGlobIsIncomplete(t *testing.T) {
 		})
 	}
 }
+
+// A sourced path the shell reads otherwise than the check, by a bracket of
+// its glob or a brace list, is "incomplete env-source" for the profile that
+// names it, as the word of a source and as a word of the loop that sources it.
+func TestSourcedNameTheShellReadsOtherwise(t *testing.T) {
+	for word, want := range map[string]bool{
+		"~/d/[!a]*":               true,
+		"~/d/[^a]*":               true,
+		"~/d/[[:alpha:]]*":        true,
+		"~/d/[0[:alpha:]]*":       true,
+		"~/d/[[.b.]]*":            true,
+		"~/d/[[=b=]]*":            true,
+		"~/d/[a[.b.]]*":           true,
+		"~/d/{a,b}.sh":            true,
+		"~/d/x{1..3}":             true,
+		"~/{d,e}/b.sh":            true,
+		"~/d/{a{b}c,b}.sh":        true,
+		"$HOME/d/{a,b}.sh":        true,
+		"/etc/extra.d/{a,b}.sh":   true,
+		"'/etc/extra.d/{a,b}.sh'": true, // literal in the shell: the safe side
+		"~/d/[ab]*":               false,
+		"~/d/[ab][.]sh":           false,
+		"~/d/{b}.sh":              false,
+		"~/d/a,b..c":              false,
+		"\"${HOME}/d/b.sh\"":      false,
+		"\"${XDG_CONFIG_HOME:-$HOME/.config}/x\"": false,
+	} {
+		for form, profile := range map[string]string{
+			"source": ". " + word + "\n",
+			"loop":   "for f in " + word + "; do . \"$f\"; done\n",
+		} {
+			t.Run(form+" "+word, func(t *testing.T) {
+				f := cleanFixture(t)
+				f.file("home/user/.bashrc", profile)
+				f.file("home/user/d/b.sh", "export LANG=C\n")
+				c := f.checker(testLists())
+				within(t, c.CheckEnv)
+				r := c.Report()
+				var hits []Hit
+				exit := ExitClean
+				if want {
+					hits = []Hit{{Kind: KindIncomplete, Path: PathEnvSource, Detail: "/home/user/.bashrc"}}
+					exit = ExitAIFinding
+				}
+				if !slices.Equal(r.Hits, hits) || r.ExitStatus() != exit {
+					t.Errorf("hits %v exit %d, want %v exit %d", r.Hits, r.ExitStatus(), hits, exit)
+				}
+			})
+		}
+	}
+}
+
+// An EnvironmentFile= glob with a bracket the check does not match as systemd
+// does is "incomplete env-syntax" for the unit.
+func TestEnvironmentFileGlobTheCheckCannotMatch(t *testing.T) {
+	f := cleanFixture(t)
+	f.file("etc/app/b.env", "SEAT_API_KEY=x\n")
+	f.file("etc/systemd/system/app.service", "[Service]\nEnvironmentFile=-/etc/app/[!a]*.env\n")
+	c := f.checker(testLists())
+	within(t, c.CheckEnv)
+	r := c.Report()
+	want := []Hit{{Kind: KindIncomplete, Path: PathEnvSyntax, Detail: "/etc/systemd/system/app.service"}}
+	if !slices.Equal(r.Hits, want) || r.ExitStatus() != ExitAIFinding {
+		t.Errorf("hits %v exit %d, want %v exit %d", r.Hits, r.ExitStatus(), want, ExitAIFinding)
+	}
+}

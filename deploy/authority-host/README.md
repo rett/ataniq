@@ -1894,8 +1894,15 @@ It prints one line per hit and the exit status:
     `HIT unreadable ...`: the check could not read or resolve what the file
     names. Change the file (a plain `PATH` or a literal path in place of a
     built one, an `eval` or a glob option taken out, a file made readable), or
-    remove it, and run the check again. A package whose profile cannot be read
-    by the check is not installed on this host.
+    remove it, and run the check again. The check does not read these forms as
+    the shell may, so write the literal name in their place:
+    - a glob with a negated bracket (`[!a]`, `[^a]`) or a class in a bracket
+      (`[[:alpha:]]`): `env-source` for a profile, `env-syntax` for a unit,
+      `release-syntax` for a Caddyfile;
+    - a brace list (`{a,b}`, `x{1..3}`) in a sourced path: `env-source`.
+
+    A package whose profile needs such a form, or cannot be read by the check
+    for another reason, is not installed on this host: remove it.
   - `HIT incomplete budget`, `depth`, `input`, `proc`, `env-file`, `env-xdg`,
     `caddy-import`, `caddy-import-depth`, `packages`, `nft`, a `HIT policy`:
     fix what it names (a tree too wide or deep, a missing file or listing) and
@@ -1991,8 +1998,9 @@ This run covers the check only, not the reload list and the health check that
     placeholder stands for or a `dynamic` line finds at run time, is
     `HIT proxy <file> outbound-target`, never the target's text. Its own
     imports are followed in turn, down to 8 levels. An imported file that
-    is not there is `HIT incomplete caddy-import <path>`, a placeholder
-    or a relative path with a separator in an `import`, is incomplete too
+    is not there is `HIT incomplete caddy-import <path>`, a placeholder,
+    a relative path with a separator, or a glob with a negated bracket or a
+    class in a bracket in an `import` is incomplete too
     (`release-syntax <file>`), a file past 8 levels is `HIT incomplete
     caddy-import-depth <file>`, and one that cannot be read is `HIT unreadable`: the
     import is a pass only when the file was read. The release's own files
@@ -2192,6 +2200,11 @@ folder whose `share/` holds the lists (and, in `pre` and `post`, whose
   matched only by a pattern that begins with an explicit dot (`.*.conf`), never
   by `*`, `?` or a bracket (a profile that sets an option, `GLOBIGNORE` or a
   qualifier that changes that is `HIT incomplete env-syntax`, see below).
+  Two forms of a path are not resolved, because the check and the shell may
+  read them differently: a glob with a negated bracket (`[!a]`, `[^a]`) or
+  with a class in a bracket (`[[:alpha:]]`, `[[.a.]]`, `[[=a=]]`), and a brace
+  list (`{a,b}`, `x{1..3}`), a quoted one, which the shell reads literally,
+  included. Each is `HIT incomplete env-source <file>`.
   `$XDG_CONFIG_HOME` stands for the home's `.config` and for every folder
   a startup file gives `XDG_CONFIG_HOME` (`export XDG_CONFIG_HOME=...`,
   `XDG_CONFIG_HOME=...` in an environment file), resolved like a source's
@@ -2215,8 +2228,9 @@ folder whose `share/` holds the lists (and, in `pre` and `post`, whose
   keys (systemd's quoting) and `EnvironmentFile=` (quoted or not, a
   leading `-` for an optional file, the specifiers above, a glob in the
   last component matched within the root, a name that begins with a dot only
-  by a pattern that begins with an explicit dot). A required file that is not
-  there, or a required glob that matches nothing, is
+  by a pattern that begins with an explicit dot; a glob with a negated bracket
+  or a class in a bracket is `HIT incomplete env-syntax <unit>`). A required
+  file that is not there, or a required glob that matches nothing, is
   `HIT incomplete env-file <path>`: systemd would not start the unit,
   and the check cannot know what the file would set once it is there.
   `/etc/environment`, `environment.d` and the files `EnvironmentFile=`

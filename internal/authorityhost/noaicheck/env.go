@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io/fs"
 	"path"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -394,8 +395,9 @@ func (c *Checker) expand(p string, m manager) (string, int64, error) {
 // envFileGlob passes the path rel (relative to the root, as spelled: see
 // rooted) of a file a unit, a profile or a Caddyfile names to found, or, when
 // its last component is a glob, every entry of its folder that matches, each
-// named from the folder's spelling (see join). A glob in a folder's name, or a pattern that is not valid, cannot be
-// resolved: false.
+// named from the folder's spelling (see join). A glob in a folder's name, a
+// pattern that is not valid, or one with a bracket the shell and path.Match
+// may read differently (see oddBracket) cannot be resolved: false.
 func (c *Checker) envFileGlob(rel string, found func(rel string)) bool {
 	dir, base := dirOf(rel), rel
 	if i := strings.LastIndexByte(rel, '/'); i >= 0 {
@@ -408,7 +410,7 @@ func (c *Checker) envFileGlob(rel string, found func(rel string)) bool {
 		found(rel)
 		return true
 	}
-	if _, err := path.Match(base, ""); err != nil {
+	if _, err := path.Match(base, ""); err != nil || oddBracket.MatchString(base) {
 		return false
 	}
 	c.walk(dir, 1, func(e *wentry) bool {
@@ -419,6 +421,12 @@ func (c *Checker) envFileGlob(rel string, found func(rel string)) bool {
 	})
 	return true
 }
+
+// oddBracket matches a bracket of a glob that path.Match does not read as
+// every shell does: a negated one ([!a], which path.Match reads literally,
+// and [^a], which some shells do), and one with a class, a collating symbol
+// or an equivalence class ([[:alpha:]], [[.a.]], [[=a=]]).
+var oddBracket = regexp.MustCompile(`\[[!^:]|\[[^]]*\[[:.=]`)
 
 // isGlob reports whether s holds a character of a glob pattern.
 func isGlob(s string) bool { return strings.ContainsAny(s, "*?[") }

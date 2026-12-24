@@ -72,6 +72,9 @@ func TestCheckReleaseFollowsCaddyImports(t *testing.T) {
 			f.file("etc/authority-host/seat/a.caddy", "reverse_proxy 203.0.113.9:80\n")
 			f.file("etc/authority-host/seat/b.txt", "reverse_proxy 203.0.113.8:80\n")
 		}, []Hit{{Kind: KindProxy, Path: "/etc/authority-host/seat/a.caddy", Detail: DetailOutbound}}},
+		{"a glob with a negated bracket", "import /etc/authority-host/seat/[!a]*.caddy\n", func(f *fixture) {
+			f.file("etc/authority-host/seat/b.caddy", "reverse_proxy 203.0.113.9:80\n")
+		}, []Hit{{Kind: KindIncomplete, Path: PathReleaseSyntax, Detail: "/" + importer}}},
 		{"an import of an import", imp, func(f *fixture) {
 			f.file("etc/authority-host/seat/site.caddy", "import /etc/authority-host/seat/more.caddy\nimport extra.caddy\n")
 			f.file("etc/authority-host/seat/more.caddy", "respond {env.CODEX_HOME_API_KEY}\n")
