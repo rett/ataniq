@@ -1,0 +1,9 @@
+stamp present
+json present
+lock present
+lead.d present
+workspace present
+temp/tmp present
+temp/var/tmp present
+temp/dev/shm present
+upstream present
