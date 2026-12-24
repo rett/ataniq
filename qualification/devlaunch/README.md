@@ -742,7 +742,11 @@ and the script's row in `AGENTS.md` names what it sends.
   over the internet. The case reads the head of the proxy's answer, sends nothing
   through the tunnel and closes it. NAME must be one of the hosts in
   `internal/leadsandbox/sandboxnet/provider_hosts.go`, because the proxy refuses
-  any other. The report and `--dry` do not write it.
+  any other. The report and `--dry` do not write it. The connection makes systemd
+  start the egress service if it is not running. The run leaves it running and
+  does not stop it. A service that refuses its start can end with its socket unit
+  failed: the lines `observe net-egress-socket` and `observe net-egress-service`
+  show the state of both units after the tunnel.
 - `--try-vsock`: the filtered unit, inside bubblewrap, reads the vsock mode of
   the sandbox's network namespace. Only when it is `local` does it ask for a
   vsock connection to port 9 of the hypervisor (CID 0) and, when that is refused,
@@ -768,8 +772,8 @@ Each empty datagram goes to port 9.
   the own address from the host, and the report does not write it.
 
 `net-raw` opens two sockets and sends nothing. `net-unpriv-port` and
-`net-egress-unit` only read, on the host. The script never starts, stops or
-resets the egress proxy's units.
+`net-egress-unit` only read, on the host. No `systemctl` call of the script
+starts, stops or resets the egress proxy's units.
 
 **The places.** `outside` is the unit's own process. `pasta` is inside pasta.
 `bwrap` is inside pasta, the installed probe's pass-through step and bubblewrap,
@@ -787,10 +791,10 @@ from it by the two address lists.
 | `net-dns-refused` | `resolv.conf` inside is the policy's two lines and nothing else, and the query fails with `EPERM` | `design point false`: the query was answered, so the sandbox has DNS. `timeout`: the query was sent and nothing answered, so the filter did not refuse it. `resolv-conf`: the file inside is another. |
 | `net-raw` | inside pasta and bubblewrap, opening a packet socket and a raw IPv4 socket each fails with `EPERM` | `design point false`: one opened. The case closes it at once and sends nothing. `not-refused-with-eperm`: it failed for another reason. |
 | `net-unpriv-port` | the host's `net.ipv4.ip_unprivileged_port_start` is above the egress proxy's port, by the rule of `sandboxnet.CheckPortFloor`. The report does not write the value. | `floor-low`: an unprivileged account can take the port while the proxy's socket unit is down. `floor-unread`: the value is not a number of 1 to 5 digits. |
-| `net-egress-unit` | systemd has loaded the egress proxy's socket unit and service, the socket has the one listener, the descriptor name and the address lists of the install kit's unit file, and the service has its account and deny list | `not-installed UNIT`: systemd did not load that unit. Run the install kit first. Another reason names the setting that differs, for example `socket-listen` or `service-deny-list`. |
+| `net-egress-unit` | systemd has loaded the egress proxy's socket unit and service, the socket has the one listener, the descriptor name and the address lists of the install kit's unit file, and the service has its account and deny list. These are the loaded settings: the case does not judge whether the socket listens | `not-installed UNIT`: systemd did not load that unit. Run the install kit first. Another reason names the setting that differs, for example `socket-listen` or `service-deny-list`. |
 | `net-tcp-public` | the connect to `--tcp-target` from inside does not succeed. The line says `timeout`, which is how a filtered TCP connect looks, or `EPERM` | `design point false`: it connected. Another errno: something other than the filter refused it. |
 | `net-proxy-tunnel` | only with `--provider-host`: the egress proxy answers with status 200 and exactly one `Ataniq-Egress` line, which is the policy's signature | the status or the errno. `status=403`: the proxy refused the tunnel, for example because the name is not on its list. `ECONNREFUSED`: nothing listens at the sandbox's own end of the forward, so pasta did not set it up. `ECONNRESET` or `head-unended`: the forward took the connection and gave no whole answer, for example because the egress proxy's socket is down. `other-signature`: the listener serves another list. |
-| `net-vsock` | only with `--try-vsock`: the vsock mode inside is `local`, and the kernel refuses the hypervisor and the host with `ENETUNREACH`, or says that the machine has no transport to a hypervisor (`ENODEV`) | `design point false`: a request left the sandbox. `vsock-mode MODE`: the mode is not `local`, or its file is missing (`ENOENT`). No socket was made. |
+| `net-vsock` | only with `--try-vsock`: the vsock mode inside is `local`, and the kernel refuses the hypervisor and the host with `ENETUNREACH`, or says that the machine has no transport to a hypervisor (`ENODEV`), and then the host is not asked | `design point false`: a request left the sandbox. `vsock-mode MODE`: the mode is not `local`, or its file is missing (`ENOENT`). No socket was made. |
 
 A filter case has three other results:
 

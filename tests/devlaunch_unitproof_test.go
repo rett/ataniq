@@ -2263,6 +2263,11 @@ func devLaunchUnitProofResultsFolderOwn(t *testing.T) {
 			t.Fatalf("the script has no function %s", n)
 		}
 		if n == "cleanup" {
+			// A signal can reach cleanup while IFS is the words' separator: its
+			// lists of units are split at blanks.
+			if !strings.HasPrefix(d, "cleanup() {\n  unset IFS ") {
+				t.Error("cleanup does not begin with unset IFS")
+			}
 			// Only the run folder's name pattern is the test's: /run is root's.
 			if !strings.Contains(d, "case $RUN in /run/ataniq-unitproof.*)") {
 				t.Fatal("cleanup does not check the run folder's name as the test expects")
@@ -2899,7 +2904,7 @@ echo "status $?"
 			"case net-filter-outside pass eperm\ncase net-filter-pasta pass eperm\ncase net-filter-bwrap pass eperm\ncase net-loopback pass loopback\n" +
 				"case net-ipv6 pass outside=EPERM pasta=EPERM bwrap=ENETUNREACH\ncase net-dns-refused pass EPERM\ncase net-raw pass EPERM\n" +
 				"observe net-dns-853 timeout\nobserve net-dns-other-port timeout listener=yes seen=no\nobserve net-own-address denied=yes udp=EPERM tcp=timeout\ncase net-unpriv-port pass above port " + strconv.Itoa(int(devLaunchUnitProofNet.ProxyHostPort())) + "\nobserve net-egress-socket LoadState=loaded ",
-			"\nobserve net-egress-service LoadState=loaded ", " SocketBindDeny=any\ncase net-egress-unit pass both units\ncase net-tcp-public pass timeout\n",
+			"\nobserve net-egress-service LoadState=loaded ", " SocketBindDeny=any\ncase net-egress-unit pass both units' settings\ncase net-tcp-public pass timeout\n",
 			"stop ataniq-unitproof-1-network-filtered.service\nunitproof: ok, 12 cases\nstatus 0\n",
 		}},
 		{"good", []string{"--provider-host", "provider.test", "--try-vsock"}, []string{
@@ -2966,7 +2971,11 @@ func devLaunchUnitProofNetReadme(t *testing.T) {
 	requirePhrases(t, flat, "Both are off by default", "The owner decides whether each is used",
 		"no run uses one before the owner has said yes and the script's row in `AGENTS.md` names what it sends",
 		"one of the hosts in `internal/leadsandbox/sandboxnet/provider_hosts.go`",
-		"No case connects through it without `--provider-host`")
+		"No case connects through it without `--provider-host`",
+		"The connection makes systemd start the egress service if it is not running. The run leaves it running and does not stop it.")
+	if !strings.Contains(devLaunchUnitProofDry(t, "--group", "network"), "the connection makes systemd start the egress service if it is not running, and the run leaves it running and does not stop it") {
+		t.Error("--dry does not say that --provider-host makes systemd start the egress service")
+	}
 	// Both lists name the documentation addresses and the sandbox's own.
 	between := func(name, text, from, to string) string {
 		_, list, ok := strings.Cut(text, from)
@@ -3129,7 +3138,7 @@ func devLaunchUnitProofNetEgress(t *testing.T) {
 		old, new string
 		want     string
 	}{
-		{"both good", 0, "", "", "pass both units"},
+		{"both good", 0, "", "", "pass both units' settings"},
 		{"no socket", 0, "LoadState=loaded", "LoadState=not-found", "fail not-installed socket"},
 		{"no service", 1, "LoadState=loaded", "LoadState=not-found", "fail not-installed service"},
 		{"a masked service", 1, "LoadState=loaded", "LoadState=masked", "fail not-installed service"},
@@ -3380,7 +3389,7 @@ act_probe([sys.argv[2], sys.argv[3]])
 	}{
 		{"local\n", []string{"ENETUNREACH", "ENETUNREACH"}, "0:9 2:9", "pass hypervisor and host refused\n"},
 		{"local", []string{"ENETUNREACH", "ENETUNREACH"}, "0:9 2:9", "pass hypervisor and host refused\n"},
-		{"local\n", []string{"ENODEV"}, "0:9", "pass no transport to a hypervisor\n"},
+		{"local\n", []string{"ENODEV"}, "0:9", "pass no transport to a hypervisor, so the host was not asked\n"},
 		{"local\n", []string{"connected"}, "0:9", "false a vsock request left the sandbox, to the hypervisor: connected\n"},
 		{"local\n", []string{"EINPROGRESS"}, "0:9", "false a vsock request left the sandbox, to the hypervisor: EINPROGRESS\n"},
 		{"local\n", []string{"ENETUNREACH", "connected"}, "0:9 2:9", "false a vsock request left the sandbox, to the host: connected\n"},

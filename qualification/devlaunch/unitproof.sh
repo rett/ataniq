@@ -61,7 +61,11 @@
 #   egress proxy, which asks it for one tunnel to port 443 of NAME. The proxy
 #   then looks NAME up and connects to that host. Nothing is sent through the
 #   tunnel, which is closed at once. The proxy opens a tunnel only to the hosts
-#   of internal/leadsandbox/sandboxnet/provider_hosts.go.
+#   of internal/leadsandbox/sandboxnet/provider_hosts.go. The connection makes
+#   systemd start the egress service if it is not running. The run leaves it
+#   running and does not stop it. A service that refuses its start can end with
+#   its socket unit failed: the lines "observe net-egress-socket" and "observe
+#   net-egress-service" show the state of both units after the tunnel.
 # - --try-vsock: when the sandbox's vsock mode is local, and only then, one
 #   connection request to port 9 of the hypervisor (CID 0) and, when that was
 #   refused, one to the host (CID 2). The kernel should refuse both.
@@ -143,10 +147,10 @@
 #   net-dns-refused (provider-only/1): inside, resolv.conf is the policy's two lines and nothing else, and the one query fails with EPERM
 #   net-raw (provider-only/1): inside pasta and bubblewrap, opening a packet socket and a raw IPv4 socket each fails with EPERM; one that opens is closed at once
 #   net-unpriv-port (provider-only/1): the host's ip_unprivileged_port_start is above the egress proxy's port, so no unprivileged account can take that port; the value is not written
-#   net-egress-unit (provider-only/1): the egress proxy's socket and service are loaded and have the listener, name, account and address lists of the install kit's units; they are only read
+#   net-egress-unit (provider-only/1): the egress proxy's socket and service are loaded and have the listener, name, account and address lists of the install kit's units; these are the loaded settings, and whether the socket listens is not judged; the units are only read
 #   net-tcp-public (provider-only/1): inside, a TCP connect to --tcp-target does not succeed: a time out or EPERM, and the line says which; without the option a "skip" line with the reason stands for the case
 #   net-proxy-tunnel (provider-only/1), only with --provider-host: the egress proxy answers the request for a tunnel with status 200 and exactly one signature line, the policy's
-#   net-vsock (provider-only/1), only with --try-vsock: the sandbox's vsock mode is local, and the kernel refuses a connection to the hypervisor and to the host
+#   net-vsock (provider-only/1), only with --try-vsock: the sandbox's vsock mode is local, and the kernel refuses a connection to the hypervisor and to the host, or says that there is no transport to a hypervisor (ENODEV), and then the host is not asked
 # Its observations: every errno (net-errno), what the kernel refused on the way
 # out of the host meanwhile (net-discards), the kernel's programs
 # (net-filter-programs), port 853 of the resolver line's address (net-dns-853)
@@ -255,10 +259,11 @@ NET_FORWARD=127.0.0.1/21443:127.0.0.1/841 # pasta -T: a port inside, and the egr
 NET_HOST_PORT=${NET_FORWARD##*/}
 NET_SIGNATURE='provider-only/1 tunnels=1550e2eae9352319' # the proxy's Ataniq-Egress line
 NET_VSOCK=0,2,9 # the CIDs of the hypervisor and of the host, and the port asked for
-# The egress proxy's units, which net-egress-unit reads and nothing here ever
-# starts, stops or resets: what the install kit renders for the dev layout, in
+# The egress proxy's units: what the install kit renders for the dev layout, in
 # the form systemctl show prints. The service's list there is localhost,
-# link-local, multicast and the private ranges.
+# link-local, multicast and the private ranges. net-egress-unit reads them, and
+# no systemctl call here starts, stops or resets them (the connection of
+# --provider-host makes systemd start the service: see the header).
 NET_EGRESS_SOCKET=ataniq-dev-render-egress.socket # hostlayout dev RenderEgressSocketUnit
 NET_EGRESS_SERVICE=ataniq-dev-render-egress.service # hostlayout dev RenderEgressUnit
 NET_EGRESS_NAME=ataniq-render-egress # the socket's FileDescriptorName
@@ -1846,7 +1851,8 @@ judge_net_floor() {
 }
 # judge_net_egress SOCKET SERVICE: the shows of the egress proxy's two units:
 # both are loaded; the socket has the one listener, the name and the lists; the
-# service has the account and the deny list.
+# service has the account and the deny list. These are settings: whether the
+# socket listens is not judged.
 judge_net_egress() {
   _ew=socket
   for SHOW in "$1" "$2"; do
@@ -1865,7 +1871,7 @@ judge_net_egress() {
   for _k in User IPAddressDeny; do has_key "$_k" || { say "fail facts-missing"; return 0; }; done
   [ "$(field User)" = "$NET_EGRESS_USER" ] || { say "fail service-user $(field User)"; return 0; }
   same_set "$(field IPAddressDeny)" "$NET_EGRESS_DENY" || { say "fail service-deny-list $(field IPAddressDeny)"; return 0; }
-  say "pass both units"
+  say "pass both units' settings"
 }
 # judge_net_tcp TARGET FB: the dial of --tcp-target did not succeed. Without
 # one: skip REASON.
@@ -1913,7 +1919,7 @@ judge_net_vsock() {
     case $_a:$_r in
       *:) say "fail facts-missing"; return 0 ;;
       *:ENETUNREACH) ;;
-      hypervisor:ENODEV) say "pass no transport to a hypervisor"; return 0 ;;
+      hypervisor:ENODEV) say "pass no transport to a hypervisor, so the host was not asked"; return 0 ;;
       *:connected | *:EINPROGRESS) say "false a vsock request left the sandbox, to the $_a: $_r"; return 0 ;;
       *) say "fail $_a $_r"; return 0 ;;
     esac
@@ -2799,7 +2805,7 @@ network_cases() {
     say "    sends: the same datagrams to the denied IPv4 addresses and to $NET_V6, from each place, which the filter should refuse" \
       "    sends: from inside pasta and from inside bubblewrap: UDP and TCP on $NET_LOOP, which stay inside the sandbox" \
       "    sends: from inside bubblewrap only: one DNS query for DNS-NAME to $NET_DNS, a TCP connect to ports 853 and $NET_OTHER_PORT of $NET_DNS, one empty datagram to port 9 of the sandbox's own address and a TCP connect to a listener there, and a TCP connect to TCP-ADDRESS:TCP-PORT (skipped, with a reason, without --tcp-target)" \
-      "    sends: from inside bubblewrap, only with --provider-host: one request for a tunnel to port 443 of PROVIDER-HOST to the host's egress proxy, through pasta's forward; the proxy looks the name up and connects to that host; nothing is sent through the tunnel" \
+      "    sends: from inside bubblewrap, only with --provider-host: one request for a tunnel to port 443 of PROVIDER-HOST to the host's egress proxy, through pasta's forward; the proxy looks the name up and connects to that host; nothing is sent through the tunnel; the connection makes systemd start the egress service if it is not running, and the run leaves it running and does not stop it; a service that refuses its start can end with its socket unit failed, and the lines observe net-egress-socket and net-egress-service show the state of both units after the tunnel" \
       "    sends: from inside bubblewrap, only with --try-vsock and only when the vsock mode there is local: one vsock connection request to the hypervisor and, when it was refused, one to the host (CIDs and port: $NET_VSOCK)"
   fi
   net_launch net filtered
@@ -2866,11 +2872,11 @@ network_cases() {
   finish net-unpriv-port "the value is a decimal greater than $NET_HOST_PORT, the egress proxy's port" judge_net_floor "$_nf"
   obs_val net-egress-socket "KEY=VALUE ..." say "$(printf '%s' "$_es" | tr '\n' ' ')"
   obs_val net-egress-service "KEY=VALUE ..." say "$(printf '%s' "$_ev" | tr '\n' ' ')"
-  finish net-egress-unit "both units are loaded; the socket listens on port $NET_HOST_PORT of IPv4 loopback alone, is named $NET_EGRESS_NAME, denies every address and allows $NET_EGRESS_ALLOW; the service runs as $NET_EGRESS_USER and has the deny list of its unit file" judge_net_egress "$_es" "$_ev"
+  finish net-egress-unit "the loaded settings, not whether the socket listens: both units are loaded; the socket has the one listener, port $NET_HOST_PORT of IPv4 loopback, is named $NET_EGRESS_NAME, denies every address and allows $NET_EGRESS_ALLOW; the service runs as $NET_EGRESS_USER and has the deny list of its unit file" judge_net_egress "$_es" "$_ev"
   net_setup filtered bwrap
   net_optional net-tcp-public "$TCP_TARGET" "a TCP connect from inside to --tcp-target did not succeed: a time out or EPERM, and the line says which; a connection is reported as design point false" judge_net_tcp "$FB"
   net_optional net-proxy-tunnel "$PROVIDER_HOST" "only with --provider-host: the egress proxy answered with status 200 and exactly one signature line, the policy's" judge_net_tunnel "$FB"
-  net_optional net-vsock "$TRY_VSOCK" "only with --try-vsock: the vsock mode inside is local and the hypervisor and the host were refused with ENETUNREACH, or there is no transport to a hypervisor; a request that left is reported as design point false" judge_net_vsock "$FB"
+  net_optional net-vsock "$TRY_VSOCK" "only with --try-vsock: the vsock mode inside is local and the hypervisor and the host were refused with ENETUNREACH, or there is no transport to a hypervisor, so the host was not asked; a request that left is reported as design point false" judge_net_vsock "$FB"
   RSETUP=''
   stop_unit "$_u"
 }
@@ -3169,7 +3175,7 @@ selftest_network() {
   st net-floor-passes 'pass above' "$(judge_net_floor "1024$NL.")"
   st net-floor-low-fails 'fail floor-low' "$(judge_net_floor "$NET_HOST_PORT$NL.")"
   st net-floor-not-a-number-fails 'fail floor-unread' "$(judge_net_floor "1024$NL$NL.")"
-  st net-egress-passes 'pass both units' "$(judge_net_egress "$_e0" "$_v0")"
+  st net-egress-passes "pass both units' settings" "$(judge_net_egress "$_e0" "$_v0")"
   st net-egress-no-socket-fails 'fail not-installed socket' "$(judge_net_egress LoadState=not-found "$_v0")"
   st net-egress-no-service-fails 'fail not-installed service' "$(judge_net_egress "$_e0" LoadState=not-found)"
   st net-egress-other-listener-fails 'fail socket-listen' "$(judge_net_egress "$_e0${NL}Listen=${NET_LOOP%,*}:$NET_OTHER_PORT (Stream)" "$_v0")"
@@ -3187,7 +3193,7 @@ selftest_network() {
   st net-tunnel-two-signatures-fail 'fail repeated-signature' "$(judge_net_tunnel x "$FB${NL}tunnel-signature $NET_SIGNATURE")"
   st net-tunnel-no-option-skips 'skip no --provider-host was given' "$(judge_net_tunnel '' "$FB")"
   st net-vsock-passes 'pass hypervisor and host refused' "$(judge_net_vsock yes "$FB")"
-  st net-vsock-no-transport-passes 'pass no transport to a hypervisor' "$(judge_net_vsock yes "$(swapl "$FB" 'vsock hypervisor ' 'vsock hypervisor ENODEV')")"
+  st net-vsock-no-transport-passes 'pass no transport to a hypervisor, so the host was not asked' "$(judge_net_vsock yes "$(swapl "$FB" 'vsock hypervisor ' 'vsock hypervisor ENODEV')")"
   st net-vsock-host-no-device-fails 'fail host ENODEV' "$(judge_net_vsock yes "$(swapl "$FB" 'vsock host ' 'vsock host ENODEV')")"
   st net-vsock-on-its-way-false 'false a vsock request left the sandbox, to the hypervisor: EINPROGRESS' "$(judge_net_vsock yes "$(swapl "$FB" 'vsock hypervisor ' 'vsock hypervisor EINPROGRESS')")"
   st net-vsock-connected-false 'false a vsock request left the sandbox, to the host: connected' "$(judge_net_vsock yes "$(swapl "$FB" 'vsock host ' 'vsock host connected')")"
@@ -3548,6 +3554,7 @@ save_file() {
 # cleanup: stops each name of RUN/units that is still loaded, resets it, and
 # removes the run folder; the results folder is kept.
 cleanup() {
+  unset IFS # a signal can come while a list of words is split at the separator
   if [ "$DRY" = 1 ]; then
     say "" "step cleanup: stop and remove what this run made, on exit and on a hangup, interrupt or terminate" \
       "    run: $(cmdline systemctl stop -- NAME)    (each name of $RUN/units that is still loaded)" \
