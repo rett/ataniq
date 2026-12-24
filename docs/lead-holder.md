@@ -634,18 +634,20 @@ written for the newest state code when it differs from the last one written.
 A code that is replaced before the part's writer runs is not written. The
 last line alone carries `final=1`, and no state line follows it. A part
 without a recorder writes no last line: `desk-group` or `config` is then its
-only line, and when the holder judged the start late before it started the
-recorder, the recorder never starts and the part writes no line. When the writer of the state lines has not returned by the
-end's deadline, the last line is left out, so that no state line can follow
-it. The code is the recorder's state (`snapshot-wait`,
-`recording`, `no-snapshot`, `switch-off`, `period-over`, `folder`,
-`start-file`, `low-space`, `disk-full`, `disk-hung`, `disk-failed`,
-`not-attached` or `ended`) or one
-of the part's own: `desk-group` (the desk group cannot be looked up) and
-`config` (the recorder refused its configuration), each without a recorder,
-and `no-state` for a recorder that has no state yet. The counts
-are `attaches`, `segments`, `records`, `bytes`, `bytes-per-hour` (the bytes
-written in the last 60 minutes), `early` (frames dropped before a
+only line, and when the holder judged the start late before the recorder was
+started, the recorder never starts and `not-started` is the only line. When
+the writer of the state lines has not returned by the end's deadline, the
+last line is left out, so that no state line can follow it. The code is the
+recorder's state (`snapshot-wait`, `recording`, `no-snapshot`, `switch-off`,
+`period-over`, `folder`, `start-file`, `low-space`, `disk-full`, `disk-hung`,
+`disk-failed`, `not-attached` or `ended`) or one of the part's own:
+`desk-group` (the desk group cannot be looked up),
+`config` (the recorder refused its configuration) and `not-started` (the
+start was judged late, or the end came, before the recorder was started),
+each without a recorder and without counts, and `no-state` for a recorder
+that has no state yet. The counts are `attaches`, `segments`, `records`,
+`bytes`, `bytes-per-hour` (the bytes written in the last 60 minutes),
+`early` (frames dropped before a
 connection's first snapshot), `refused`, `failures` and `removed`. No line
 holds a path, a recorded byte or a text of the screen. The recorder is
 `snapshot-wait` from its attach until the connection's first snapshot record

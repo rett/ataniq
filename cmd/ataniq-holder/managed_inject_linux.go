@@ -29,8 +29,11 @@ package main
 // answers disabled as before, and the status never says takes_messages. Once
 // the start was released, the part's start step writes one journal line:
 // sendable, or the code word of the first check that refused the launch
-// (prepareInject). A refused start writes no line of the part, so the line
-// appears for a started lead only.
+// (prepareInject). The word sendable says that every check of the launch
+// passed, not that sending is on: a start that the seam judged late writes it
+// too, and only the event line start-late shows that sending did not stay on.
+// A refused start writes no line of the part, so the line appears for a
+// started lead only.
 //
 // With a match the deliverer is set before the service is made, and sending
 // is turned on only by the part's start, once the start was released: it
@@ -149,11 +152,11 @@ type injectPart struct {
 	ids     injectIDs
 }
 
-// The code words of the part's one journal line of a started launch: the
-// launch is sendable, or the first check that refused it, in the order
-// prepareInject runs them.
+// The code words of the part's one journal line of a started launch: every
+// check of the launch passed (sendable), or the first check that refused it,
+// in the order prepareInject runs them. None of them says that sending is on.
 const (
-	injectSendable   = "sendable"
+	injectSendable   = "sendable"             // every check passed; a start judged late writes it too
 	injectNoCard     = "not-sendable-card"    // the managed file does not decode, or has no card
 	injectBadArgv    = "not-sendable-argv"    // the arguments are not the kit's form with the card's mode
 	injectNoTracker  = "not-sendable-tracker" // no tracker was handed over: the capture was not taken
@@ -164,8 +167,9 @@ const (
 // prepareInject works out from the launch whether a message may be sent, and
 // gives the part's serve step only when it may. It writes nothing itself: it
 // keeps the word of the first check that refused the launch, or the word
-// sendable, and its start step writes that word as the part's one journal
-// line, once the start was released. A refused start runs no start step, so
+// sendable when every check passed, and its start step writes that word as
+// the part's one journal line, once the start was released, also when the
+// seam judges that step late. A refused start runs no start step, so
 // it writes no line of the part, and the line can never take the room on a
 // full journal stream that the holder's refusal line needs. The line carries
 // no value of the key, no error text, no path and no argument. Sending turns
@@ -294,7 +298,9 @@ func (p *injectPart) serve(ic *serve.InjectConfig) error {
 }
 
 // start turns sending on over the released session, and writes the part's
-// journal line sendable.
+// journal line sendable. The line says that every check of the launch passed,
+// not that sending is on: a start judged late writes it too, and its sending
+// does not stay on.
 func (p *injectPart) start(st partStart) error {
 	inner := newInner(st.Session, injectbridge.Config{Runtime: p.key.Runtime, Version: p.key.Version, Tracker: p.tracker}, p.key.PermissionMode)
 	p.on(inner, st.Session.Done(), st.Stopped)
