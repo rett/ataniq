@@ -229,9 +229,37 @@ func TestIdleControlDelaysNothing(t *testing.T) {
 }
 
 // Once the holder is closing no request joins those its end waits for: a stop
-// and a release-writer are refused and carry out nothing, and a status is
-// answered but not waited for.
+// and a release-writer are refused and carry out nothing, and a status and a
+// drain are answered but not waited for.
 func TestCommandRefusedWhileFinishing(t *testing.T) {
+	t.Run("drain", func(t *testing.T) {
+		var at atomic.Pointer[env]
+		var owed atomic.Int64
+		m := newManaged(t, func(c *Config) {
+			c.beforeAnswer = func() { owed.Store(int64(owedAnswers(at.Load().srv))) }
+		})
+		at.Store(m.e)
+		a := m.bindFor(deskHash("finishing A"))
+		m.issue(a.DeskConn)
+		// The ticket's own answer is off the count before the drain is asked.
+		poll(t, func() string { return "the ticket's answer to be settled" }, func() bool { return owedAnswers(m.e.srv) == 0 })
+		finishing := func(v bool) {
+			m.e.srv.mu.Lock()
+			defer m.e.srv.mu.Unlock()
+			m.e.srv.finishing = v
+		}
+		finishing(true)
+		m.mustReceipt(m.drain(1, a.DeskConn), 1, 0, 1)
+		if n := owed.Load(); n != 0 {
+			t.Errorf("a drain while the holder finishes: %d answers were owed, want 0", n)
+		}
+		finishing(false)
+		m.mustReceipt(m.drain(2, a.DeskConn), 2, 0, 0)
+		if n := owed.Load(); n != 1 {
+			t.Errorf("a drain while the holder runs: %d answers were owed, want 1", n)
+		}
+	})
+
 	var at atomic.Pointer[env]
 	var owed atomic.Int64
 	e := newEnv(t, "raw; say READY; wait", func(o *envOpts) {
@@ -302,10 +330,10 @@ func TestCommandRefusedWhileFinishing(t *testing.T) {
 // Close ends it. The viewer is the recorder's kind, over a pipe that nobody
 // reads, so that it takes none of its last frames.
 func TestAnswerWaitRunsBesideTheFlush(t *testing.T) {
-	begin := func(t *testing.T, flushWait time.Duration) (*env, time.Time) {
+	begin := func(t *testing.T, flushWait, answerWait time.Duration) (*env, time.Time) {
 		e := newEnv(t, "raw; say READY; wait", func(o *envOpts) {
 			o.cfg = func(c *Config) {
-				c.answerWait, c.FlushWait = time.Hour, flushWait
+				c.answerWait, c.FlushWait = answerWait, flushWait
 				c.HandshakeTimeout, c.Stall = time.Hour, time.Hour
 			}
 		})
@@ -320,7 +348,7 @@ func TestAnswerWaitRunsBesideTheFlush(t *testing.T) {
 
 	t.Run("bound", func(t *testing.T) {
 		const flushWait = time.Second
-		e, from := begin(t, flushWait)
+		e, from := begin(t, flushWait, time.Hour)
 		done := time.Now()
 		serveReturns(t, e, patience)
 		if d := time.Since(from); d < flushWait+time.Second {
@@ -331,8 +359,23 @@ func TestAnswerWaitRunsBesideTheFlush(t *testing.T) {
 		}
 	})
 
+	// The answer bound is over just before the flush, so the flush is the end.
+	// A bound that began after the flush would run into the FlushWait+1s.
+	t.Run("together", func(t *testing.T) {
+		const flushWait = 2 * time.Second
+		e, from := begin(t, flushWait, flushWait-100*time.Millisecond)
+		done := time.Now()
+		serveReturns(t, e, patience)
+		if d := time.Since(done); d >= flushWait+700*time.Millisecond {
+			t.Errorf("Serve returned %v after the session ended with a FlushWait of %v: the answer bound did not begin with the flush", d, flushWait)
+		}
+		if d := time.Since(from); d < flushWait {
+			t.Errorf("Serve returned %v after the stop was asked for, before the viewer's FlushWait of %v", d, flushWait)
+		}
+	})
+
 	t.Run("close", func(t *testing.T) {
-		e, _ := begin(t, time.Hour)
+		e, _ := begin(t, time.Hour, time.Hour)
 		poll(t, func() string { return "the service to finish" }, func() bool { return isFinishing(e.srv) })
 		if n := owedAnswers(e.srv); n != 1 {
 			t.Fatalf("%d answers are owed, want 1", n)
