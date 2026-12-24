@@ -556,6 +556,7 @@ func (s *Switcher) run(ctx context.Context, arg string, rollback bool) int {
 		argv := []string{filepath.Join(rel.dir, PackageStepProgram), "--release", rel.dir, "--from", from, "--to", manifest.PackageSnapshot}
 		if s.cfg.Dry {
 			s.step(3, "would run %s", qargv(argv))
+			s.step(3, "would check the unit environment again: this dry run cannot see what the packages change")
 		} else {
 			t.j.PackageFrom, t.j.PackageTo = from, manifest.PackageSnapshot
 			a.t = t
@@ -567,6 +568,12 @@ func (s *Switcher) run(ctx context.Context, arg string, rollback bool) int {
 			}
 			a.rec.PackageSnapshot = manifest.PackageSnapshot
 			s.step(3, "package step done: snapshot %s", q(manifest.PackageSnapshot))
+			// The packages may have brought a drop-in, an environment file
+			// or the target of a dangling link: the units are judged again
+			// on the host as it now is, before anything else runs.
+			if err := s.checkUnitEnv(a, rel); err != nil {
+				return s.fail(a, 3, err)
+			}
 		}
 		stepRan = true
 	}

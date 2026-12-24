@@ -660,8 +660,8 @@ are stopped and decisions stay inhibited, see step 4).
    `ExecStop=`, `ExecStopPost=` and `ExecCondition=`) lines refer to
    (see the rules below for what systemd expands), and the `Environment=`
    lines, `PassEnvironment=` names and `EnvironmentFile=` files the unit and its drop-ins (the
-   release's and the host's own, see the rules below) name, read as they
-   are on the host, below `--root`. systemd expands a variable
+   release's and the host's own, see the rules below) name, read as the
+   switch will leave them on the host, below `--root`. systemd expands a variable
    nothing sets to nothing and starts the program all the same, so a host
    whose `seat.env` predates its unit (it still holds `SEAT_GATE` where the
    unit takes `SEAT_GATE_ARGS`) would fail only when the program exits
@@ -669,9 +669,11 @@ are stopped and decisions stay inhibited, see step 4).
    check refuses that before anything is stopped or moved: `step 1/9 verify:
    FAILED: unit-env-missing: unit ataniq-seat.service: ExecStart refers to
    $SEAT_GATE_ARGS, which nothing sets: ...`, naming the unit, the variable
-   and the file to fix. With `--from` the refused release is not imported,
-   so the same command runs again once the file is fixed, and a dry run
-   refuses the same way. The rules:
+   and what to correct: a file of the host, a drop-in or link of the host to
+   change or remove, or that it takes a release that sets the variable. With
+   `--from` the refused release is not imported, so the same command runs
+   again once the host is corrected, and a dry run refuses the same way. The
+   check runs a second time in step 3, after a package step. The rules:
    - A variable is set when an `Environment=` line, a `PassEnvironment=`
      name or a line of an environment file gives it a value; the files are
      read in the order listed, a later one overriding an earlier one and
@@ -680,7 +682,8 @@ are stopped and decisions stay inhibited, see step 4).
      `PassEnvironment=` or `EnvironmentFile=` line drops what came before it
      in its own list only: an empty `Environment=` keeps the
      `PassEnvironment=` names, and an empty `PassEnvironment=` keeps what
-     `Environment=` gave.
+     `Environment=` gave. A refusal names the file whose empty line dropped
+     the variable or the environment files.
      The check reads names and whether a value is empty, never a value, and
      prints no value.
    - The host's drop-ins are those systemd applies to the unit: the `*.conf`
@@ -692,7 +695,11 @@ are stopped and decisions stay inhibited, see step 4).
      (the unit's own before the prefix and the type, `/etc` before `/run`
      before `/usr`) hides the later one, and a file of the host replaces a
      release drop-in of the same name; the files are applied in the order of
-     their names.
+     their names. A folder that does not exist, a link to nothing and a path
+     that is no folder hold no drop-in. A folder that cannot be read (a loop
+     of links, a link that climbs above the root, a permission, a listing that
+     breaks off) is refused, naming the unit, the folder and the reason, since
+     it may hold a drop-in that changes the unit: correct or remove it.
    - The check does not read the environment of the manager itself:
      `DefaultEnvironment=` of `system.conf` and its drop-ins and what
      `systemctl set-environment` set are state of the running manager. A
@@ -708,17 +715,28 @@ are stopped and decisions stay inhibited, see step 4).
      that ends at `/dev/null` is an empty file. A link whose target climbs
      above the root, on the host's own root `/` too, or a loop of links, is
      refused as unreadable, naming the path.
+   - `/opt/authority-host` is read as the switch will leave it: `current`
+     leads to the new release, `previous` to the release that is live now (on a
+     first switch it stays as it is), and `releases/ID` holds the new release,
+     also when `--from` has not imported it yet. So a drop-in, a folder of
+     drop-ins or an environment file that the host links through `current` is
+     that of the new release, never that of the live one, and the check says
+     the same of a release before the switch and after it. A message names such
+     a path of the host with the place it leads to, `/etc/x.env (after the
+     switch /opt/authority-host/releases/ID/etc/x.env)`: the live release may
+     hold another file there. A file of a release is never the owner's to edit
+     or create. The message says to remove the link, to set the variable in a
+     drop-in of the host, or to take a release that sets it. When a folder is
+     linked, the link to remove is that of the folder: the paths behind it are
+     files of the live release today, so nothing is removed or added there.
    - A drop-in of the host that is a link to a target that does not exist is
      passed over when no other drop-in of the same name says anything: there
      is none, or it is empty or masked. Beside a drop-in of the same name with
      text, in a later folder of the host or else in the release, the check
      cannot say which of the two systemd uses. It refuses and names both
-     files: remove the link or restore its target. A link to a missing target
-     in `/opt/authority-host`, or through a link of that folder, is refused as
-     unreadable instead. The switch moves `current` and `previous` there and
-     imports the new release, so the target may exist afterwards. Remove the
-     link, and if the new release ships the file, put it back after the
-     switch.
+     files: remove the link or restore its target. A link into
+     `/opt/authority-host` follows the same rule when its target does not exist
+     after the switch. The remedy is then to remove the link.
    - A variable that is defined but empty (`NAME=` or `NAME=""`) is refused,
      as one that is missing is: the program gets nothing either way. A unit
      declares a variable it takes optionally with a comment line of its
@@ -753,7 +771,9 @@ are stopped and decisions stay inhibited, see step 4).
      source, and `$$` is a literal dollar sign.
    - A rollback is never refused for it: the old release goes back to a host
      that may have moved on, so what the check finds is printed as
-     `unit environment: WARNING: ...` and the rollback goes on.
+     `unit environment: WARNING: ...` and the rollback goes on, in step 3 too.
+     `current` is then read as the release that is gone back to, and `previous`
+     as the one that is live now.
 2. **counter**: the counter must be above the highest ever attempted
    (`highest-counter`) and above every counter the host shows besides it:
    the releases `current` and `previous` point at, the counter of the last
@@ -818,6 +838,17 @@ are stopped and decisions stay inhibited, see step 4).
    then `done`), and on success the new snapshot is what `deploy.json`
    records from then on, even when a later step fails.
 
+   After the step the unit environment check of step 1 runs again, before
+   anything else: the packages may have installed a drop-in, an environment
+   file or the target of a dangling link, and nothing says before the step what
+   it will write. A refusal is `step 3/9 packages: FAILED: unit-env-missing:
+   ...`. `current` was not moved and no counter was used, but the new packages
+   are installed, so it ends as every failure after a package step does (step
+   4): the decision services are stopped and decisions stay inhibited. Correct
+   what the message names, acknowledge the outcome owed and switch to the same
+   release again without `--from`; the package step does not run again. A dry
+   run cannot see what the packages change, and says so.
+
    A step that exits with a failure, or is interrupted, may have changed
    some packages: the host's package state is then **unknown**.
    `deploy.json` says `package_state: unknown` with the two ends of the step
@@ -853,10 +884,11 @@ are stopped and decisions stay inhibited, see step 4).
    `bin/ah-noaicheck --phase pre --root ROOT --release DIR --require-policy`,
    and must exit 0 within 5 minutes: before the package step when there is
    one (a failure then changes nothing), and before the validators on the
-   host as it now is. A failure of the second, or of a validator, after a
-   package step ran is a failure of a host that changed and that nothing
-   qualified since: the transaction stops the decision services (the
-   stopping phase, below), decisions stay inhibited, and it exits 1. This
+   host as it now is. A failure of the second, of a validator, or of the unit
+   environment check of step 3, after a package step ran is a failure of a host
+   that changed and that nothing qualified since: the transaction stops the
+   decision services (the stopping phase, below), decisions stay inhibited, and
+   it exits 1. This
    phase scans the release's own files (the units under its `etc/systemd`
    and the environment names they set) and the host's AI binaries and
    credentials, but not the listening ports and the firewall digest: those
@@ -1680,6 +1712,7 @@ see its messages. The text of a broken state file is not repeated either.
 | The snapshot changes and there is no package step | Refused at packages; `current` unchanged |
 | A static release while the package state is unknown, or on a host with a `current` and no recorded snapshot (`deploy.json` lost) | Refused at packages before anything begins (`package-state-unknown`, `package-step-failed`); nothing runs, the state stays as it was |
 | Package step fails | Failed at packages; `current` unchanged; the decision services are stopped and decisions stay inhibited; the package state is unknown, and every switch is refused until `recover --package-state` or a switch to the same new snapshot runs the step to the end (a release with a package step of its own; a static release is refused) |
+| A unit's environment lacks a variable after the package step (`unit-env-missing`) | Failed at packages; `current` unchanged and no counter used; the new packages are installed and their snapshot is recorded; the decision services are stopped and decisions stay inhibited |
 | No-AI check fails before the package step (phase pre) | Refused at noaicheck (`noaicheck-failed`, `run it by hand to see its hits`: the switch never prints the checker's `HIT` lines); nothing ran, nothing began |
 | No-AI check (phase pre) or a validator fails after the package step | Failed at noaicheck or validate; `current` unchanged; the decision services are stopped and decisions stay inhibited |
 | No-AI check fails before activation, with no package step | Refused at noaicheck; no validator runs |
