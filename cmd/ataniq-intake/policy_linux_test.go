@@ -391,8 +391,12 @@ func TestReviewPolicyNamesAnotherPass(t *testing.T) {
 	}
 }
 
-// TestIntegrateOrdinaryNeedsOwner: every reason of the verdict refuses the
-// ordinary form before the integration is called.
+// TestIntegrateOrdinaryNeedsOwner: a verdict that is not ordinary refuses the
+// ordinary form before the integration is called. The table covers the
+// reasons flagged, binary, too-large (by each of its four bounds) and
+// no-pass. It does not cover target, which both forms refuse earlier
+// (TestIntegratePolicyRefusesTargets), nor gates, which a pass made by
+// verify --policy cannot give.
 func TestIntegrateOrdinaryNeedsOwner(t *testing.T) {
 	small := func(key string, v int) func(*policyScene) {
 		return func(s *policyScene) {
@@ -426,6 +430,9 @@ func TestIntegrateOrdinaryNeedsOwner(t *testing.T) {
 				s.commit(testRole, "a first commit")
 			},
 			files: map[string]string{"docs/a.md": "a\n"}, want: "too-large 1",
+		},
+		"too many paths": {
+			setup: small("max_paths", 1), files: map[string]string{"docs/a.md": "a\n", "docs/b.md": "b\n"}, want: "too-large 1",
 		},
 		"too large a file":  {setup: small("max_file_bytes", 10), files: map[string]string{"docs/a.md": "eleven byte\n"}, want: "too-large 1"},
 		"too large a patch": {setup: small("max_patch_bytes", 50), files: map[string]string{"docs/a.md": "a\n"}, want: "too-large 1"},

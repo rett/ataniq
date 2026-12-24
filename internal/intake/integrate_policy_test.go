@@ -48,8 +48,9 @@ func (g *rig) policyReq(r *Review, form string, paths ...string) IntegrateReques
 
 // TestIntegrateOrdinaryFormHoldsTheReview: the ordinary form refuses a review
 // that is not strict, a sign-off that names a path and a review that flags
-// one, signed or not, and moves nothing. The owner's form moves the same
-// flagged change with the path signed.
+// one, signed or not, and moves nothing. A path off the list that arrives
+// after the sign-off is ErrMoved: the digest is compared first. The owner's
+// form moves the same flagged change with the path signed.
 func TestIntegrateOrdinaryFormHoldsTheReview(t *testing.T) {
 	g, r := policyRig(t, "docs/a.md")
 	g.record(underPolicy)
@@ -64,6 +65,15 @@ func TestIntegrateOrdinaryFormHoldsTheReview(t *testing.T) {
 	}
 	if err := g.refuse("a signed path", g.policyReq(r, FormOrdinary, "docs/a.md")); !errors.Is(err, ErrNotOrdinary) {
 		t.Errorf("a signed path: %v, want ErrNotOrdinary", err)
+	}
+	signed := g.policyReq(r, FormOrdinary)
+	g.checkout(g.tip)
+	g.put("src/late.go", "text\n")
+	late := g.commit("late\n")
+	g.publish(leadRef, late)
+	g.recordFor(late, underPolicy)
+	if err := g.refuse("a commit after the sign-off", signed); !errors.Is(err, ErrMoved) || errors.Is(err, ErrNotOrdinary) {
+		t.Errorf("a commit after the sign-off: %v, want ErrMoved and not ErrNotOrdinary", err)
 	}
 
 	g, r = policyRig(t, "docs/a.md", "src/off.go", "src/off2.go")
