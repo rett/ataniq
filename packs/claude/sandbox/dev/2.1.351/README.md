@@ -36,6 +36,33 @@ Artifacts are off (`enableArtifact`). Publishing one is a way out of the sandbox
 through the account. From 2.1.337 the built-in `claude-artifacts` server loads
 without an allow entry, so the empty `allowedMcpServers` list does not stop it.
 
+## No question and no plan approval
+
+A dialog that waits for an answer must never be open in a managed lead: nobody
+is at its screen, and a message typed into the lead and ended with Enter could
+answer the dialog instead. Three of the provider's tools open such a dialog: `AskUserQuestion`
+asks the user a question, and `EnterPlanMode` and `ExitPlanMode` enter plan mode
+and ask for the plan's approval.
+
+Two settings keep them out:
+
+- The provider's settings reference says that `denyInsteadOfPrompting` makes the
+  client leave these three tools out.
+- The `deny` list also names all three. This second barrier does not depend on
+  that side effect of `denyInsteadOfPrompting`.
+
+What was observed: in the first attended run no prompt and no dialog appeared.
+Nobody has yet observed a call of one of the three tools being refused, so
+neither barrier has been seen to work on its own.
+
+The `deny` list does not cover:
+
+- a request by an MCP server for an answer. The profile allows no MCP server.
+- notices the client opens by itself, such as an update notice, a usage-limit
+  notice, a trust screen or a login screen.
+- any tool or dialog that a newer client version adds. The settings pin the
+  build to 2.1.351, and a new build needs this list checked again.
+
 ## What can still prompt
 
 `denyInsteadOfPrompting` covers tool calls. It does not cover the workspace

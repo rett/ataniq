@@ -168,7 +168,7 @@ remove-login root, owner
 # The digest of golden-claude/, as K_PROFILE_DIGEST is that of golden/. It
 # covers the settings' SHA-256, the version, the environment and the network
 # policy: a change of one needs a new value here and new goldens.
-K_CLAUDE_PROFILE_DIGEST=b64dff6245f56d0c73f949348023da65cdaf98b0580f9b61a1a239d78723e259
+K_CLAUDE_PROFILE_DIGEST=32d1664610cef1f972695fb635fd95d72c7cc181ef63a7d660e229b601d6cd29
 
 ME=agent-kit.sh
 NL='
