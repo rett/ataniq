@@ -6460,6 +6460,9 @@ func dlakMemWrite(t *testing.T, tree, body string) (out, text string, code int) 
 	}
 	text, code = dlakRun(t, dlakRunOpts{script: script, plain: p}, "--self-test", "write", r, out, "claude-memory")
 	p.noStubCalled(t, "the sample write of claude-memory")
+	if body == "" {
+		p.onlyUsed(t, "the sample write of claude-memory", strings.Fields(dlakQuoted(t, string(dlakRead(t, dlakScript)), "TOOLS"))...)
+	}
 	return out, text, code
 }
 
@@ -6535,12 +6538,20 @@ func dlakMemCopies(t *testing.T) {
 		}
 	}
 
-	// The digest follows the list's order.
+	// The digest follows the list's order, and a copy is 0600 whatever the mode of
+	// its file.
 	tree := dlakTree(t)
 	turned := slices.Clone(names)
 	slices.Reverse(turned)
 	dlakWrite(t, filepath.Join(tree, dlakMemSample, "memory.list"), strings.Join(turned, "\n")+"\n")
+	dlakChmod(t, filepath.Join(tree, dlakMemSample, "memory", turned[0]), 0o755)
+	dlakChmod(t, filepath.Join(tree, dlakMemSample, "memory", turned[1]), 0o444)
 	out, text, code = dlakMemWrite(t, tree, "")
+	for _, n := range turned {
+		if info, err := os.Lstat(filepath.Join(out, "memory", n)); err != nil || info.Mode() != 0o600 {
+			t.Errorf("the copy %s is not a regular file of mode 0600: %v %v", n, info, err)
+		}
+	}
 	got, err := os.ReadFile(filepath.Join(out, "memory.sha256"))
 	if code != 0 || err != nil || string(got) != dlakMemSums(t, source, turned) || string(got) == string(sums) {
 		t.Errorf("a turned list: exit %d, %v:\n%s\n%s", code, err, got, text)
