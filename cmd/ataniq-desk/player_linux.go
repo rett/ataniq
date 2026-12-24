@@ -711,6 +711,21 @@ func (r *playRun) sinkNews() playEvent {
 	return playSinkNews
 }
 
+// sinkBroken reports whether the renderer has failed, which display shows at
+// once, before the goroutine has handled it.
+func (r *playRun) sinkBroken() bool {
+	if r.sink == nil {
+		return false
+	}
+	select {
+	case <-r.sink.Done():
+		return true
+	default:
+	}
+	state, _ := r.sink.display()
+	return playSinkFailed(state)
+}
+
 func (r *playRun) startTimer(d time.Duration) {
 	r.dueSince = r.env.clock.now()
 	r.due, r.stop = r.env.clock.timer(d)
@@ -758,8 +773,13 @@ func (r *playRun) goTo(i int, byKey bool) {
 }
 
 // goOn is what follows an entry that has ended: the next one, or after the last
-// the end of the recording.
+// the end of the recording. A failed renderer stays at its entry, which is the
+// one that the failure is shown with.
 func (r *playRun) goOn() {
+	if r.sinkBroken() {
+		r.fail(playFailed)
+		return
+	}
 	if r.entry < len(r.cat.entries)-1 {
 		r.goTo(r.entry+1, false)
 		return
@@ -1041,8 +1061,13 @@ func (r *playRun) moveOn() {
 	}
 }
 
-// press does what the key k asks for.
+// press does what the key k asks for. A renderer that failed while the
+// goroutine was in a file operation is handled first: the failure is on the
+// screen already, so the key is one pressed after it.
 func (r *playRun) press(k byte) {
+	if r.sinkBroken() {
+		r.fail(playFailed)
+	}
 	if i, ok := r.jump(k); ok {
 		r.goTo(i, true)
 		return

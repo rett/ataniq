@@ -1412,6 +1412,32 @@ func TestPlaybackSinkFailure(t *testing.T) {
 			t.Error("the failed play went on")
 		}
 	}
+	// afterDeath ends the sink of entry from while gate holds the goroutine,
+	// presses keys and lets the goroutine go.
+	afterDeath := func(t *testing.T, r *playerRig, sink *playerSink, gate *playerGate, from int) {
+		t.Helper()
+		sink.die()
+		if d := r.display(); d.state != playFailed || d.entry != from || d.grid != nil {
+			t.Fatalf("the failure: %+v", d)
+		}
+		opened := r.done(playFileOpen)
+		for _, k := range " +{" {
+			r.p.key(byte(k))
+		}
+		gate.open()
+		r.see("the entry before", func(d playDisplay) bool { return d.entry == from-1 })
+		r.pass(playKeyWait)
+		d := r.seeEntry(from - 1)
+		if d.text() != fmt.Sprintf("s%d", from-1) || d.state != playPlaying || d.paused || d.speed != 1 {
+			t.Errorf("after the keys: %+v %q", d, d.text())
+		}
+		if n := r.opener.opens(); n != 2 || r.opener.last(t) == sink {
+			t.Errorf("%d sinks were asked for", n)
+		}
+		if n := r.done(playFileOpen) - opened; n != 1 {
+			t.Errorf("%d segments were opened after the failure", n)
+		}
+	}
 	t.Run("a refused feed", func(t *testing.T) {
 		r := setup(t)
 		sink := r.opener.last(t)
@@ -1450,6 +1476,42 @@ func TestPlaybackSinkFailure(t *testing.T) {
 		}
 		sink.news()
 		failure(t, r, playFailed, sink)
+	})
+	// The failure is on the screen while the goroutine is still in a file
+	// operation. A key pressed then is a key after the failure.
+	for _, tc := range []struct {
+		name string
+		gate playFile
+		hold func(r *playerRig) // from the first wait of entry 3 into the gate
+		from int                // the entry that fails
+	}{
+		{"a key while a segment is opened", playFileOpen, func(r *playerRig) {
+			r.p.key('{')
+			r.pass(playKeyWait)
+		}, 2},
+		{"a key while a record is read", playFileRead, func(r *playerRig) { r.pass(500 * time.Millisecond) }, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := setup(t)
+			r.waitsFor(500 * time.Millisecond)
+			sink, gate := r.opener.last(t), r.gates[tc.gate]
+			gate.close()
+			tc.hold(r)
+			waitFor(t, "the file operation", gate.held)
+			afterDeath(t, r, sink, gate, tc.from)
+		})
+	}
+	t.Run("a key while the end of a segment is read", func(t *testing.T) {
+		r := setup(t)
+		r.p.key('{')
+		r.pass(playKeyWait)
+		r.pass(500 * time.Millisecond)
+		r.waitsFor(500 * time.Millisecond)
+		sink, gate := r.opener.last(t), r.gates[playFileRead]
+		gate.close()
+		r.pass(500 * time.Millisecond)
+		waitFor(t, "the file operation", gate.held)
+		afterDeath(t, r, sink, gate, 2)
 	})
 	t.Run("an opener that refuses", func(t *testing.T) {
 		r := setup(t)
