@@ -42,6 +42,7 @@ type viewInput struct {
 	DirectoryCount                 *int
 	Waiting, StaleFirst            bool
 	AwaitReceipt, BrakeBlocked     bool
+	SendBlocked                    bool // no room for a send, or another command is unresolved
 	Now                            time.Time
 }
 
@@ -155,6 +156,10 @@ func deriveView(in viewInput) deskView {
 			Start:        in.Confirmable && startHere && !in.StaleFirst && st.approves(in.StartID, in.Now) && !pending && !cardHeld && offered(clientapi.OpLeadStart),
 			Stop: in.Confirmable && launch && offered(clientapi.OpLeadStop) &&
 				((usable && countKnown) || (root && rootCountKnown)),
+			// Send needs the open window's status to offer it for the row and
+			// the daemon to give the row the operation: the window holds send.
+			Send: in.Confirmable && usable && launch && !in.StaleFirst && !in.SendBlocked &&
+				st.Offers(clientapi.WindowOpSend) && offered(clientapi.OpLeadSend),
 		},
 	}
 	// Only an independently authorized brake on another target can
@@ -187,7 +192,7 @@ func deriveView(in viewInput) deskView {
 
 // deskOps is a set of the desk's operations.
 type deskOps struct {
-	View, Request, StartRequest, Start, Stop, Brake, Close, Lock bool
+	View, Request, StartRequest, Start, Stop, Brake, Close, Lock, Send bool
 }
 
 func (o deskOps) has(op string) bool {
@@ -208,6 +213,8 @@ func (o deskOps) has(op string) bool {
 		return o.Close
 	case clientapi.OpDeskLock:
 		return o.Lock
+	case clientapi.OpLeadSend:
+		return o.Send
 	}
 	return false
 }

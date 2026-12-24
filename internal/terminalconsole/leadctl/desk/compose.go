@@ -14,8 +14,9 @@ import (
 // its own: the byte budget bounds it.
 //
 // The package imports nothing of this repository, so the values it takes from
-// the holder's wire (internal/leadholder/wire) are copied here, and a test
-// holds each to its source.
+// the holder's wire (internal/leadholder/wire) and from the desk's send
+// request (internal/clientapi) are copied here, and a test holds each to its
+// source: TestDeskSendAgreement in internal/inject holds the copies equal.
 const (
 	// MaxTextBytes is the most bytes of one whole text, header included: the
 	// holder's wire.MaxInjectText, which is the fence's inject.MaxTextBytes

@@ -824,6 +824,70 @@ send's record as `command`: the same fields with `text_sha256`, the SHA-256 of
 the text in lower-case hexadecimal, in place of `text`. See
 [recover a lost desk reply](desk-receipts.md).
 
+### Writing a message at the desk (`m`)
+
+When the status of the selected row offers send, `w` asks for stop, start
+and send, so the seat card lists send. Press `m` to write a message to the
+selected lead. The footer shows `m message` only while this desk's window is
+open on that lead's launch, its status offers send and the window holds send.
+At any other time `m` does nothing.
+
+The compose screen takes every key as text, except these:
+
+| Key | Action |
+| --- | --- |
+| Enter | Start a new line. |
+| Backspace, Delete, arrows, Home, End | Edit and move the cursor. |
+| Ctrl-S | Review the message for sending. |
+| Ctrl-X | Close the compose screen. The draft is kept for that lead and launch, and `m` opens it again. |
+| Ctrl-C, Ctrl-D | Leave the desk. |
+
+A paste (bracketed by the terminal) is taken whole or refused whole, also
+when it holds a sequence. The line under the draft counts its bytes, up to
+3840, or says why the last input was refused. After `Character not allowed.`
+the screen lists the kinds the draft refuses: characters that draw nothing,
+controls such as tab and escape, format characters such as a bidirectional
+mark, line and paragraph separators, and spaces other than the plain space.
+The screen also says, in one line, that nothing here can answer a prompt of
+the lead or approve anything.
+
+Ctrl-S shows the confirmation: the lead and the launch on the last line but
+one, and above it the whole text as the lead receives it, the header line with
+the send's new command ID first. A reversed cell starts each line of the text;
+a row without one continues the line above. If the text holds combining marks,
+which this screen does not draw, a line says how many. The whole text must
+fit on the screen. Otherwise the footer says `Enlarge terminal to confirm`.
+A resize lays the text out again, and a key read across a resize cancels the
+prompt. Then `y` sends, with the same guard
+against an early, held or crossed key as a stop: the 600 ms wait, the input
+flush and the size checks. Any other key cancels, and the draft is kept. The
+request carries the draft as its text. Its command ID is the message ID.
+
+The result shows as a receipt of `lead.send`:
+
+- `sent`: the draft is cleared.
+- `not sent`, with a plain reason: nothing was written. The draft is kept,
+  and the next try gets a new command ID.
+- `uncertain: look at the view; it is not sent again`: the draft is cleared
+  and the desk keeps the command ID for that launch, as an unresolved
+  command. `r` reads its receipt. The desk never sends a message again by
+  itself.
+
+While a send to that launch is unresolved (its reply was lost, or it is
+uncertain), the next confirmation for the launch names its command ID and
+says that sending this one says you have looked at it. Only when you press
+`y` does the request name it in `uncertain_id`. A send that reaches the
+holder settles it, and the desk drops it. The result
+`not sent: an earlier message's outcome is uncertain; look at it first`
+means that the daemon holds a send of the launch uncertain that this one did
+not name: look at the lead's view and the receipts first. An unresolved send
+never withholds stop, start or brake-stop. Sending waits while a start, stop
+or brake-stop is unresolved, or while eight commands are.
+
+The text of a message stays on the compose and confirmation screens. A
+receipt, a note, an error and the exit diagnostic name the command ID only.
+A reconnect drops the draft, as it drops every key.
+
 ### What the holder must hold
 
 The daemon checks none of these itself and relies on the lead's holder for

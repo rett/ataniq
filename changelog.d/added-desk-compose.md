@@ -1,0 +1,10 @@
+- The managed desk can send a message to a lead: `m` opens a compose screen
+  while the open control window's status offers send for the selected lead and
+  the window holds it, and `w` asks for send where the status offers it.
+  Ctrl-S shows the lead, the launch and the whole text as the lead receives
+  it, header first, and only `y` on that prompt sends, with the guard of the
+  stop prompt. The result reads `sent`, `not sent` with a plain reason (the
+  draft is kept, and the next try has a new command ID) or `uncertain` (never
+  sent again by itself). The next send to that launch names the uncertain one
+  after `y`. An unresolved send never withholds stop, start or brake-stop. The
+  text stays out of receipts, notes, errors and the exit diagnostic.

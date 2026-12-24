@@ -121,9 +121,15 @@ type inputPrompt struct {
 	generation *confirmationGeneration
 	fits       bool
 	lineWidth  int
+	// exact: the prompt fits only at the size it was drawn at. A send's
+	// confirmation shows its whole text, laid out for that size.
+	exact      bool
 	outputFD   uintptr
 	rows, cols int
 	resize     uint64 // SIGWINCH can coalesce a resize away and back
+	// compose is the compose screen's session, which then takes the keyboard
+	// (see deskTerminal.decode). It is never set with a generation.
+	compose *composeSession
 }
 
 func (p inputPrompt) sampleOutput() (matches, fits bool) {
@@ -131,7 +137,8 @@ func (p inputPrompt) sampleOutput() (matches, fits bool) {
 		return true, true
 	}
 	rows, cols, known := termSize(p.outputFD)
-	return known && rows == p.rows && cols == p.cols, known && confirmationFits(rows, cols, p.lineWidth)
+	matches = known && rows == p.rows && cols == p.cols
+	return matches, known && confirmationFits(rows, cols, p.lineWidth) && (matches || !p.exact)
 }
 
 // Under mu, check the output geometry on both sides of the input read.
@@ -186,6 +193,14 @@ func (t *deskTerminal) keyboard(f *os.File) {
 }
 
 func (t *deskTerminal) decode(buf []byte) []byte {
+	if c := t.prompt.compose; c != nil {
+		// The compose screen takes every byte, a paste among them, and gives
+		// back only its own keys. The parser does not see them.
+		if key := c.input(buf); key != 0 {
+			return []byte{key}
+		}
+		return nil
+	}
 	single := len(buf) == 1 && !t.pasting && t.mouseBytes == 0 && t.parser.State() == parser.GroundState
 	for _, b := range buf {
 		if t.mouseBytes > 0 {
@@ -341,6 +356,19 @@ func (t *deskTerminal) publishPaint(prompt inputPrompt) error {
 	if err := t.drainInput(); err != nil {
 		return err
 	}
+	if old := t.prompt.compose; old != prompt.compose {
+		if old != nil {
+			// Back to single keys: the parser starts afresh, inside a paste
+			// if the compose screen ended in one.
+			if t.parser != nil {
+				t.parser.Reset()
+			}
+			t.pasting, t.mouseBytes = old.pasting(), 0
+		}
+		if prompt.compose != nil {
+			prompt.compose.enter(t.pasting)
+		}
+	}
 	newGeneration := prompt.generation != t.prompt.generation
 	if newGeneration {
 		t.cancellable = false
@@ -436,6 +464,9 @@ func (s *deskScreen) wants(k missedKey, now time.Time) bool {
 	case s.promptLive():
 		// A quit typed at this prompt has cancelled it.
 		return k.key == 'y' && k.prompt == s.generation
+	case s.compose != nil:
+		// The compose screen gives only its own keys and Ctrl-C and Ctrl-D.
+		return k.key == keyReview || k.key == keyComposeClose || k.key == 3 || k.key == 4
 	case isQuit([]byte{k.key}):
 		return true
 	case k.key == 0 || s.waiting != "" || s.submitting != nil:
@@ -615,19 +646,8 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 		// connection-wide close.
 		header += "   window status unavailable"
 	}
-	info := s.note
 	pending := s.pending.current()
-	switch {
-	case pending.Op != "":
-		info = pending.message()
-	case info == "" && v.NoteDialogWaiting:
-		info = "Waiting on a dialog nobody can answer here."
-	case info == "" && v.NoteStopCountUnknown:
-		info = "Root Stop needs a confirmed coordinator count."
-	case info == "" && v.NoteCountUnknown:
-		info = "Brake-stop unavailable: coordinator count unknown."
-	}
-	notes := noteRows(info, cols)
+	notes := noteRows(s.info(v), cols)
 	firstNote := rows - 1 - len(notes)
 	pane, details := deskPane(s.row(), rows, cols, len(notes))
 	// Lead cells occupy rows 4 through the row before the launch details.
@@ -670,6 +690,16 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 			label += greeting
 		}
 	}
+	// The compose screen and a send's confirmation take the pane, and the
+	// lead's output stays hidden while they show. The confirmation shows the
+	// whole text, or the footer asks for a larger terminal.
+	sending := s.promptLive() && s.confirm.Op == clientapi.OpLeadSend && v.Ops.has(s.confirm.Op)
+	switch {
+	case s.compose != nil:
+		grid, label = s.compose.grid(pane.Rows, cols), "Message to "+r.LeadRole
+	case sending:
+		grid, label = s.send.grid(cols), "Review the message to "+r.LeadRole
+	}
 	out := deskgrid.Draw(nil, pane, grid)
 	out = bar(out, 1, cols, header)
 	out = deskgrid.Text(out, 2, 1, cols, label)
@@ -696,11 +726,13 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 		help = "j/k select   " + help
 	}
 	if line != "" {
-		if s.fits(rows, cols) {
+		if s.fitsAt(rows, cols, now) {
 			help = "y confirm   any other key cancels"
 		} else {
 			help = "Enlarge terminal to confirm"
 		}
+	} else if s.compose != nil {
+		line, help = s.compose.status(), composeHelp
 	} else {
 		if pending.Op != "" {
 			line = s.note
@@ -746,8 +778,36 @@ func (s *deskScreen) viewAt(now time.Time) deskView {
 	return deriveView(in)
 }
 
-func (s *deskScreen) fits(rows, cols int) bool {
-	return confirmationFits(rows, cols, len(s.confirmationLine()))
+func (s *deskScreen) fits(rows, cols int) bool { return s.fitsAt(rows, cols, time.Now()) }
+
+// fitsAt reports whether the confirmation fits completely: its line, and for
+// a send the whole text in the pane that paint gives it at now.
+func (s *deskScreen) fitsAt(rows, cols int, now time.Time) bool {
+	if !confirmationFits(rows, cols, len(s.confirmationLine())) {
+		return false
+	}
+	if s.confirm.Op != clientapi.OpLeadSend {
+		return true
+	}
+	rows, cols = min(rows, deskgrid.MaxRows), min(cols, deskgrid.MaxCols)
+	pane, _ := deskPane(s.row(), rows, cols, len(noteRows(s.info(s.viewAt(now)), cols)))
+	return len(s.send.grid(cols).Rows) <= pane.Rows
+}
+
+// info is the note the screen shows above the confirmation line.
+func (s *deskScreen) info(v deskView) string {
+	info := s.note
+	switch pending := s.pending.current(); {
+	case pending.Op != "":
+		info = pending.message()
+	case info == "" && v.NoteDialogWaiting:
+		info = "Waiting on a dialog nobody can answer here."
+	case info == "" && v.NoteStopCountUnknown:
+		info = "Root Stop needs a confirmed coordinator count."
+	case info == "" && v.NoteCountUnknown:
+		info = "Brake-stop unavailable: coordinator count unknown."
+	}
+	return info
 }
 
 func confirmationFits(rows, cols, width int) bool {
@@ -760,7 +820,7 @@ var bindings = []struct {
 }{
 	{'v', "view", viewwire.OpViewOpen}, {'w', "request window", clientapi.OpWindowRequest},
 	{'s', "request start", clientapi.OpStartRequest}, {'s', "start", clientapi.OpLeadStart},
-	{'x', "stop", clientapi.OpLeadStop}, {'b', "brake-stop", clientapi.OpBrakeStop},
+	{'x', "stop", clientapi.OpLeadStop}, {'m', "message", clientapi.OpLeadSend}, {'b', "brake-stop", clientapi.OpBrakeStop},
 	{'c', "close window", clientapi.OpWindowClose}, {'L', "lock desk", clientapi.OpDeskLock},
 }
 
@@ -861,9 +921,11 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 		if s.promptLive() {
 			width := len(s.confirmationLine())
 			prompt = inputPrompt{
-				generation: s.generation, fits: confirmationFits(rows, cols, width), lineWidth: width,
-				outputFD: outputFD, rows: rows, cols: cols, resize: resize,
+				generation: s.generation, fits: s.fitsAt(rows, cols, now), lineWidth: width,
+				exact: s.confirm.Op == clientapi.OpLeadSend, outputFD: outputFD, rows: rows, cols: cols, resize: resize,
 			}
+		} else if s.compose != nil {
+			prompt = inputPrompt{compose: s.compose}
 		}
 		// Only y is wanted at a prompt, and it cancels one that does not fit.
 		if !s.wants(missed, now) || (prompt.generation != nil && !prompt.fits) {
@@ -978,6 +1040,9 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 			if s.promptLive() && key != 'y' {
 				s.generation.cancelled.Store(true)
 				key = 0 // this key cancels the prompt; it cannot open another
+			}
+			if s.compose != nil && key != keyReview && key != keyComposeClose {
+				continue // the reader put any text in the draft: paint it
 			}
 			if deskFrameFits(rows, cols) {
 				action := deskKey{s, key, rows, cols, prompt.resize}
