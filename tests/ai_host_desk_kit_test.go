@@ -63,7 +63,7 @@ var deskKitCases = []deskKitCase{
 	{"DeskSocketFolderNotRootOwned", "DeskSocketFolderNotRootOwned", false, []string{"desk-socket-folder-not-root-owned", "desk-socket-folder-link"}},
 	{"DeskSocketFolderGroup", "DeskSocketFolderGroup", false, []string{"desk-socket-folder-group"}},
 	{"DeskSocketFolderMode", "DeskSocketFolderMode", false, []string{"desk-socket-folder-mode"}},
-	{"DeskSocketNotFromManager", "DeskSocketNotFromManager", false, []string{"desk-socket-mode", "desk-socket-unit-missing", "desk-socket-unit-options", "desk-socket-unit-twice", "desk-socket-dropin", "desk-socket-shadow-copy", "desk-socket-prefix-dropin", "desk-socket-type-dropin", "desk-socket-unit-service", "desk-socket-unit-accept"}},
+	{"DeskSocketNotFromManager", "DeskSocketNotFromManager", false, []string{"desk-socket-mode", "desk-socket-unit-missing", "desk-socket-unit-options", "desk-socket-unit-twice", "desk-socket-dropin", "desk-socket-shadow-copy", "desk-socket-prefix-dropin", "desk-socket-type-dropin", "desk-socket-unit-service", "desk-socket-unit-accept", "desk-socket-alias", "desk-socket-type-folder-mount"}},
 	{"DesksMapWorldReadable", "DesksMapWorldReadable", false, []string{"desks-map-world-readable", "desks-map-n4-mode"}},
 	{"DesksMapMode", "DesksMapMode", false, []string{"desks-map-root-group", "desks-map-link", "desks-map-group-writable"}},
 	{"DesksMapGrammar", "DesksMapGrammar", false, []string{"desks-map-grammar", "desks-map-no-entry", "desks-map-no-final-lf"}},
@@ -285,6 +285,7 @@ func TestDeskKit(t *testing.T) {
 	t.Run("KeyFileLinkIsNotRead", deskKitKeyFileLinkIsNotRead)
 	t.Run("SocketUnitIsReadAsSystemdReadsIt", deskKitSocketUnitIsReadAsSystemdReadsIt)
 	t.Run("SocketDropInFolders", deskKitSocketDropInFolders)
+	t.Run("SocketTypeFolderOnAnotherFilesystem", deskKitSocketTypeFolderOnAnotherFilesystem)
 	t.Run("SocketUnitServiceAndAccept", deskKitSocketUnitServiceAndAccept)
 	t.Run("DeskHomeWithAtOrPlusIsRefused", deskKitDeskHomeWithAtOrPlusIsRefused)
 	t.Run("LogindSemantics", deskKitLogindSemantics)
@@ -310,24 +311,35 @@ func TestDeskKit(t *testing.T) {
 // deskKitMyUid is the one line of the script that finds the user number.
 const deskKitMyUid = "my_uid() { id -u; }"
 
-// deskKitWithUid writes a copy of the script, in a folder of its own, whose
-// my_uid prints the given number, and returns its path. The copy has no
-// self-test folder beside it: what it must do before any read is refuse.
-func deskKitWithUid(t *testing.T, uid string) string {
+// deskKitFolderDev is the one line of the script that finds the device number
+// of a folder; a test cannot make a mount, so a copy says another number.
+const deskKitFolderDev = `folder_dev() { stat -c '%d' -- "$RT$1" 2>/dev/null; }`
+
+// deskKitWithLine writes a copy of the script, in a folder of its own, in
+// which the one line old is replaced by the line repl, and returns its path.
+// The copy has no self-test folder beside it.
+func deskKitWithLine(t *testing.T, old, repl string) string {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(root(t), deskKitScript))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := strings.Count(string(data), deskKitMyUid); n != 1 {
-		t.Fatalf("the script has %d lines %q, want 1", n, deskKitMyUid)
+	if n := strings.Count(string(data), old); n != 1 {
+		t.Fatalf("the script has %d lines %q, want 1", n, old)
 	}
-	mod := strings.Replace(string(data), deskKitMyUid, "my_uid() { printf '"+uid+"\\n'; }", 1)
+	mod := strings.Replace(string(data), old, repl, 1)
 	path := filepath.Join(t.TempDir(), "desk-kit.sh")
 	if err := os.WriteFile(path, []byte(mod), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	return path
+}
+
+// deskKitWithUid is a copy of the script whose my_uid prints the given number.
+// What it must do before any read is refuse.
+func deskKitWithUid(t *testing.T, uid string) string {
+	t.Helper()
+	return deskKitWithLine(t, deskKitMyUid, "my_uid() { printf '"+uid+"\\n'; }")
 }
 
 // deskKitRunCopy runs a script copy with sh, in a folder of its own.
@@ -1797,7 +1809,14 @@ var deskKitUnitPaths = []string{
 // The prefix folder is a finding, empty or not. A .conf of socket.d is one
 // unless it is a link to the null device, and a socket.d that is a link is one,
 // as its files cannot be seen. A socket.d with no .conf, or one that is not
-// directly in a unit path, gives no record and no finding.
+// directly in a unit path, gives no record and no finding. A link directly in a
+// unit path whose name ends in .socket and whose target has ataniqd-desk.socket
+// as one of its parts is a second name of the unit (systemd reads the drop-ins
+// of that name for it too): a record and a finding, the target never followed
+// and never looked for. A link of another name or type, one lower down, or one
+// whose target only ends like the unit's name gives no finding, and the first
+// three no record either. A target with a byte that cannot be printed is a
+// badname of the unit path and is never printed.
 func deskKitSocketDropInFolders(t *testing.T) {
 	deskKitUnprivileged(t)
 	const own = "unit f /etc/systemd/system/ataniqd-desk.socket"
@@ -1821,7 +1840,11 @@ func deskKitSocketDropInFolders(t *testing.T) {
 	for _, dir := range deskKitUnitPaths {
 		rel := strings.TrimPrefix(dir, "/")
 		prefix, conf := dir+"/ataniqd-.socket.d", dir+"/socket.d/10-x.conf"
+		alias := dir + "/other.socket"
 		cases = append(cases,
+			dropIn{"an alias of the unit in " + dir, func(tr *deskKitTree) {
+				deskKitLinkAt(tr, "/nowhere/ataniqd-desk.socket", rel+"/other.socket")
+			}, []string{"unit l " + alias + " -> /nowhere/ataniqd-desk.socket"}, alias + " is a second name (an alias) of ataniqd-desk.socket"},
 			dropIn{"an empty prefix folder in " + dir, func(tr *deskKitTree) {
 				deskKitDirAt(tr, rel+"/ataniqd-.socket.d", 0o755)
 			}, []string{"unit d " + prefix}, prefix + " is a drop-in folder"},
@@ -1872,6 +1895,45 @@ func deskKitSocketDropInFolders(t *testing.T) {
 			deskKitLinkAt(tr, deskKitPath(tr, "elsewhere"), "etc/systemd/system")
 		}, []string{"unit d /etc/systemd/system/ataniqd-.socket.d"}, "/etc/systemd/system/ataniqd-.socket.d is a drop-in folder"},
 	)
+	// The ways a link can name the unit: systemd tidies the target, and the
+	// last link of a chain names the unit itself.
+	const etc = "/etc/systemd/system"
+	const alias = etc + "/other.socket"
+	const second = etc + "/second.socket"
+	const aliasFound = alias + " is a second name (an alias) of ataniqd-desk.socket"
+	for _, target := range []string{
+		"ataniqd-desk.socket",
+		etc + "/ataniqd-desk.socket/",
+		etc + "/ataniqd-desk.socket/.",
+		etc + "/ataniqd-desk.socket/x/..",
+		etc + "/a b/ataniqd-desk.socket",
+	} {
+		cases = append(cases, dropIn{"an alias with the target " + target, func(tr *deskKitTree) {
+			deskKitLinkAt(tr, target, "etc/systemd/system/other.socket")
+		}, []string{"unit l " + alias + " -> " + target}, aliasFound})
+	}
+	cases = append(cases,
+		dropIn{"a chain that ends at the unit", func(tr *deskKitTree) {
+			deskKitLinkAt(tr, "second.socket", "etc/systemd/system/first.socket")
+			deskKitLinkAt(tr, etc+"/ataniqd-desk.socket", "etc/systemd/system/second.socket")
+		}, []string{"unit l " + second + " -> " + etc + "/ataniqd-desk.socket"}, second + " is a second name (an alias) of ataniqd-desk.socket"},
+		dropIn{"an alias that has a drop-in folder of its own", func(tr *deskKitTree) {
+			deskKitFileAt(tr, "etc/systemd/system/other.socket.d/10-x.conf", "[Socket]\n", 0o644)
+			deskKitLinkAt(tr, etc+"/ataniqd-desk.socket", "etc/systemd/system/other.socket")
+		}, []string{"unit l " + alias + " -> " + etc + "/ataniqd-desk.socket"}, aliasFound},
+		dropIn{"a link to the unit in a wants folder", func(tr *deskKitTree) {
+			deskKitLinkAt(tr, "../ataniqd-desk.socket", "etc/systemd/system/sub.wants/other.socket")
+		}, nil, ""},
+		dropIn{"a link to the unit that is not a socket", func(tr *deskKitTree) {
+			deskKitLinkAt(tr, "ataniqd-desk.socket", "etc/systemd/system/other.service")
+		}, nil, ""},
+		dropIn{"a socket that links to another socket", func(tr *deskKitTree) {
+			deskKitLinkAt(tr, "third.socket", "etc/systemd/system/other.socket")
+		}, nil, ""},
+		dropIn{"a link to a name that only ends like the unit's", func(tr *deskKitTree) {
+			deskKitLinkAt(tr, "/nowhere/xataniqd-desk.socket", "etc/systemd/system/other.socket")
+		}, []string{"unit l " + alias + " -> /nowhere/xataniqd-desk.socket"}, ""},
+	)
 	for _, tc := range cases {
 		tr := deskKitNewTree(t)
 		deskKitFileAt(tr, "etc/systemd/system/ataniqd-desk.socket", deskKitUnitText, 0o644)
@@ -1909,6 +1971,89 @@ func deskKitSocketDropInFolders(t *testing.T) {
 	out, _ := deskKitListing(t, tr)
 	if got := deskKitLines(out, "unit ", "badname "); !slices.Equal(got, []string{"badname /etc/systemd/system"}) {
 		t.Errorf("a name with a blank in a unit path: the records are %q", got)
+	}
+	// So is a link target with a byte that cannot be printed, and the byte stays
+	// out of the output.
+	tr = deskKitNewTree(t)
+	deskKitFileAt(tr, "etc/systemd/system/ataniqd-desk.socket", deskKitUnitText, 0o644)
+	deskKitLinkAt(tr, "/x\x1b[31m/ataniqd-desk.socket", "etc/systemd/system/other.socket")
+	out, _ = deskKitListing(t, tr)
+	if got := deskKitLines(out, "unit ", "badname "); !slices.Equal(got, []string{"badname /etc/systemd/system"}) || strings.Contains(out, "\x1b") {
+		t.Errorf("a link target with an escape byte: the records are %q", got)
+	}
+}
+
+// find does not go into a mount point, so a socket.d that is a folder on
+// another filesystem than its unit path leaves no trace in what it lists. The
+// collector compares the folder's device number with its unit path's and
+// prints "unit d" for it, which is a finding; a number it cannot get is a stop.
+// A test cannot mount, so a copy of the script says what folder_dev prints. A
+// socket.d that is a link has its own record, whatever the number says.
+func deskKitSocketTypeFolderOnAnotherFilesystem(t *testing.T) {
+	deskKitUnprivileged(t)
+	const own = "unit f /etc/systemd/system/ataniqd-desk.socket"
+	const folder = "/usr/lib/systemd/system/socket.d"
+	other := deskKitWithLine(t, deskKitFolderDev, "folder_dev() { printf 'x\\n'; }")
+	fails := deskKitWithLine(t, deskKitFolderDev, "folder_dev() { return 1; }")
+	tree := func(link bool) *deskKitTree {
+		tr := deskKitNewTree(t)
+		deskKitFileAt(tr, "etc/systemd/system/ataniqd-desk.socket", deskKitUnitText, 0o644)
+		if link {
+			deskKitDirAt(tr, "elsewhere", 0o755)
+			deskKitLinkAt(tr, deskKitPath(tr, "elsewhere"), "usr/lib/systemd/system/socket.d")
+		} else {
+			deskKitDirAt(tr, "usr/lib/systemd/system/socket.d", 0o755)
+		}
+		return tr
+	}
+	// records are the unit and find-badline records of a copy's listing of the tree.
+	records := func(tr *deskKitTree, script string) []string {
+		out, code, _ := deskKitRunCopy(t, script, "--self-test", "--tree", tr.root)
+		if code != 0 {
+			t.Fatalf("--tree: exit %d\n%s", code, out)
+		}
+		var got []string
+		for _, l := range deskKitLines(out, "unit ", "badline find ", "badname ") {
+			got = append(got, strings.Replace(l, tr.root, "TREE", 1))
+		}
+		return got
+	}
+	// The script as it is: a folder on its unit path's filesystem has no record.
+	tr := tree(false)
+	if out, _ := deskKitListing(t, tr); slices.Contains(deskKitLines(out, "unit "), "unit d "+folder) || len(deskKitLines(out, "badline find ")) != 0 {
+		t.Errorf("the script as it is: a record for a folder on the same filesystem\n%s", out)
+	}
+	if got := records(tr, deskKitWithLine(t, deskKitFolderDev, deskKitFolderDev)); !slices.Equal(got, []string{own}) {
+		t.Errorf("a copy of the script as it is: the records are %q, want the unit's own only", got)
+	}
+	// Another number: one more record, one finding.
+	got := records(tr, other)
+	if !slices.Equal(got, []string{own, "unit d " + folder}) && !slices.Equal(got, []string{"unit d " + folder, own}) {
+		t.Errorf("another number: the records are %q", got)
+	}
+	report, code := deskKitJudged(t, []string{"unit"}, got)
+	findings := deskKitLines(report, "finding: ", "stop: ")
+	if code != 1 || len(findings) != 1 || !strings.HasPrefix(findings[0], "finding: DeskSocketNotFromManager: "+folder+" is on another filesystem than its unit path") {
+		t.Errorf("another number: exit %d, findings %q, want one", code, findings)
+	}
+	// No number: a stop.
+	got = records(tr, fails)
+	if !slices.Contains(got, "badline find "+folder) || slices.Contains(got, "unit d "+folder) {
+		t.Errorf("no number: the records are %q, want the badline and no unit d", got)
+	}
+	report, code = deskKitJudged(t, []string{"unit"}, got)
+	if findings = deskKitLines(report, "finding: ", "stop: "); code != 3 || len(findings) != 1 || !strings.HasPrefix(findings[0], "stop: UnparsedLine: ") {
+		t.Errorf("no number: exit %d, findings %q, want one stop", code, findings)
+	}
+	// A link is not asked for a number.
+	tr = tree(true)
+	got = records(tr, other)
+	want := "unit l " + folder + " -> TREE/elsewhere"
+	if len(got) != 2 || !slices.Contains(got, own) || !slices.Contains(got, want) {
+		t.Errorf("a link: the records are %q, want the unit's own and %q", got, want)
+	}
+	if got = records(tr, fails); slices.ContainsFunc(got, func(l string) bool { return strings.HasPrefix(l, "badline find ") }) {
+		t.Errorf("a link: the records are %q, want no badline", got)
 	}
 }
 
