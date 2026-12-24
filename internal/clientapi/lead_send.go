@@ -113,14 +113,17 @@ const (
 // code and keeps the draft.
 const CodeSendRefused ErrorCode = "send-refused"
 
-// The reasons of [CodeSendRefused], a closed list. None of them is a reason of
-// a send's receipt: those come after an admission. A refusal of the lead's
-// holder to take messages after admission stays the receipt's "disabled".
+// The reasons of [CodeSendRefused], a closed list that [CodeInterruptRefused]
+// shares: for an interrupt the words speak of that operation. None of them is
+// a reason of a send's receipt: those come after an admission. A refusal of
+// the lead's holder to take messages after admission stays the receipt's
+// "disabled".
 const (
 	// SendRefusedWaiver: the waiver no longer permits send.
 	SendRefusedWaiver = "waiver"
 	// SendRefusedRate: the principal had six sends admitted in the last
-	// minute.
+	// minute. For an interrupt it means that the lead's last admitted
+	// interrupt was less than [InterruptSpacing] ago.
 	SendRefusedRate = "rate"
 	// SendRefusedNotOffered: the lead does not take messages now, its launch
 	// is not the current one, or its holder did not say in time that it takes
@@ -138,17 +141,38 @@ const (
 	SendRefusedAdmission = "admission"
 )
 
-// sendRefusals is the closed list of the reasons of [CodeSendRefused].
+// sendRefusals is the closed list of the reasons of [CodeSendRefused] and of
+// [CodeInterruptRefused].
 var sendRefusals = []string{SendRefusedWaiver, SendRefusedRate, SendRefusedNotOffered, SendRefusedNoSession,
 	SendRefusedWindow, SendRefusedAdmission}
 
 // SendRefusal returns the error body of a send refused before its admission
 // for reason, which must be one of the list.
 func SendRefusal(reason string) *ErrorBody {
+	return refusalBody(CodeSendRefused, reason)
+}
+
+// refusalBody is the body of a refusal before admission with code: the reason
+// when it is one of [sendRefusals], else [SendRefusedAdmission]. A send and an
+// interrupt share the list and differ in the code.
+func refusalBody(code ErrorCode, reason string) *ErrorBody {
 	if !slices.Contains(sendRefusals, reason) {
 		reason = SendRefusedAdmission
 	}
-	return &ErrorBody{Code: CodeSendRefused, Message: reason}
+	return &ErrorBody{Code: code, Message: reason}
+}
+
+// refusalReason reports whether err is an [*Error] with code, and returns its
+// message when it is one of [sendRefusals], or "" for any other word.
+func refusalReason(err error, code ErrorCode) (reason string, refused bool) {
+	var e *Error
+	if !errors.As(err, &e) || e.Code != code {
+		return "", false
+	}
+	if slices.Contains(sendRefusals, e.Message) {
+		return e.Message, true
+	}
+	return "", true
 }
 
 // SendRefusalReason reports whether err is the daemon's refusal of a send
@@ -156,14 +180,7 @@ func SendRefusal(reason string) *ErrorBody {
 // reason when the reason is one of the list, or "" for a word this version
 // does not know. The reason is never other text from the daemon.
 func SendRefusalReason(err error) (reason string, refused bool) {
-	var e *Error
-	if !errors.As(err, &e) || e.Code != CodeSendRefused {
-		return "", false
-	}
-	if slices.Contains(sendRefusals, e.Message) {
-		return e.Message, true
-	}
-	return "", true
+	return refusalReason(err, CodeSendRefused)
 }
 
 // LeadSend is the request of [OpLeadSend]. It is the only type here that has
