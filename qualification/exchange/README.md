@@ -32,3 +32,51 @@ to collect a managed lead's commits on the dev server. The format is
   words of both serving lists, that the `verify` section equals the canary's
   and that nothing in the file names the lead's tree. It starts no launcher,
   connects to no socket and runs no bubblewrap.
+
+## The template that verifies this repository
+
+The canary's verify view holds no Go toolchain and no module cache, so no gate
+of this repository can build in it. `ataniq-intake.json` is a second template
+for that: its `serve` section is `exchange-intake.json`'s, unchanged, and its
+`verify` section is the canary's with these additions and nothing else.
+
+- **Two read-only folders on the dev server**, each shown at its own path:
+  - `/usr/lib/ataniq-devlaunch-go` holds the Go toolchain that
+    [`.go-version`](../../.go-version) pins, a whole Go root, so that
+    `bin/go version` prints exactly that version. Its `bin` comes first on the
+    view's `PATH`, which is how `scripts/go-tool.sh` finds it: a scratch clone
+    has no `build/go-toolchain` record.
+  - `/var/lib/ataniq-devlaunch-exchange/modcache` holds the modules of
+    [`go.sum`](../../go.sum), as `make bootstrap` downloads them. It is the
+    view's `GOMODCACHE`, and the build only reads it.
+
+  Root makes both and owns them. The step that makes them is not built yet.
+- **The variables:** `GOMODCACHE` as above, `GOCACHE=/ataniq/scratch/go-cache`
+  and `GOTMPDIR=/ataniq/scratch`, so the build cache and Go's work files lie in
+  the scratch folder on disk, outside the checked-out tree, and not in the
+  memory-backed `/tmp`. `CGO_ENABLED=0`, the setting of the Makefile's release
+  builds, so the build runs no C compiler of `/usr`. The view sets no
+  `GOFLAGS`: the wrapper clears it and sets `GOTOOLCHAIN=local`,
+  `GOPROXY=off` and `GOSUMDB=off` itself.
+- **The gates proposed:** `sh scripts/go-tool.sh build ./...` and
+  `sh scripts/go-tool.sh test -run '^$' ./...`. The second builds every test
+  binary and starts each with no test selected, so every package initialiser
+  and every `TestMain` runs. Both run the branch's own code, and
+  `scripts/go-tool.sh` is the branch's own copy of the wrapper. The verify view
+  is the only fence around them.
+- **The test:** `go test ./qualification/exchange/` also checks this file for
+  form: the intake's loader accepts it and makes valid plans, its `serve`
+  section equals `exchange-intake.json`'s, and its verify view differs from
+  the canary's only by the additions above, binds no home folder, `/etc`,
+  `/run` or lead state, writes only the scratch and the home folder and keeps
+  the network off. Whether the gates pass in the view is shown only on the dev
+  server.
+
+## Both templates
+
+The verify view gives whatever a gate runs a memory-backed `/tmp` without a
+size and two writable folders on the collector's disk (scratch and home),
+bounded only by the run's time and output limits (`verify.Limits`). The
+socket path is built from project and role
+(`/run/ataniq-devlaunch-exchange/PROJECT/ROLE.sock`), so long names can pass
+the 107 bytes a socket path may have, and `connect` then refuses at usage.
