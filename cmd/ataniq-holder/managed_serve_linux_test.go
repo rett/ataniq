@@ -82,6 +82,10 @@ func (s *fakeServer) Serve() error {
 
 func (s *fakeServer) Close() error { s.once.Do(func() { close(s.stop) }); return nil }
 
+// Record attaches no recorder: the test's service records nothing, as the real
+// one answers once it is closing.
+func (s *fakeServer) Record(net.Conn) error { return serve.ErrRecordClosed }
+
 // startPhase and startPhases read the phase and the phases taken under the
 // server's lock.
 func (s *fakeServer) startPhase() wire.StartPhase { s.mu.Lock(); defer s.mu.Unlock(); return s.phase }

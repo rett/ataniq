@@ -497,6 +497,19 @@ holder closes the terminal. So a lead that is still ending loses its terminal
 before the 2 seconds that its starter gives it are over, and the record does not
 show what it writes in that time.
 
+A build can add optional parts to the managed session, each in a
+build-tagged file of its own (`managed_seam_linux.go` is the seam). The
+release and canary builds add none. A part takes four steps for a launch.
+It prepares before the session starts, where it may add terminal hooks. It
+may fill the service's injection seam before the service is made. It starts
+once the start was released. It ends on every path after the session is
+closed. No part can refuse or delay a start, change the exit status or keep
+the holder past its stop budget. The holder waits at most 100 ms for each of
+the first three steps, for all parts together, and at most 250 ms for their
+ends. A step that fails, panics or is late is one event line, the state
+`part-<name>` with the reason `<step>-failed`, `<step>-panicked` or
+`<step>-late`. The lead runs on and that part takes no later step but its end.
+
 A drain on the authenticated control connection fences the named views and
 waits for their senders to finish. The holder reports command completion
 after writing the full drain receipt. An interrupted receipt leaves the fence
