@@ -114,6 +114,12 @@ type injectState struct {
 	// interruptTimeout is the interrupt's time when it is not zero (a test
 	// sets it; the default is [InterruptTimeout]).
 	interruptTimeout atomic.Int64
+	// beforeLastLook, when it is not nil, runs when an interrupt's handler has
+	// seen the end of the time or of the holder and has not yet looked for a
+	// result that came with it. It is given the channel the result comes on,
+	// to wait until it is there and never to take it. Only a test sets it,
+	// before the first request.
+	beforeLastLook func(done <-chan wire.Response)
 }
 
 // The results the handler makes up when it has no valid one from the
@@ -340,6 +346,9 @@ func (s *Server) interrupt(wire.Request) wire.Response {
 	case <-ctx.Done():
 	case <-s.stop:
 		cancel()
+	}
+	if hook := s.inj.beforeLastLook; hook != nil {
+		hook(done)
 	}
 	// A result that came with the end is the answer.
 	select {

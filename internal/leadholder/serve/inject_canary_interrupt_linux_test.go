@@ -306,6 +306,61 @@ func TestInterruptOutlastsItsTime(t *testing.T) {
 	})
 }
 
+// A result that came with the end of the time, or with the close of the holder,
+// is the answer. The hook holds the handler after it has seen the end and before
+// its last look, a window of a few instructions, until the result is there.
+func TestInterruptResultInTheLastLookWindow(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		err    error
+		closes bool
+		want   wire.Response
+	}{
+		{"written, its time ends", nil, false, wire.Response{OK: true}},
+		{"not written, its time ends", ErrInterruptNotWritten, false, wire.Response{Code: wire.CodeBusy, Text: "the interrupt key was not written"}},
+		{"written, the holder closes", nil, true, wire.Response{OK: true}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			release := make(chan struct{})
+			i := &fakeInterrupter{entered: make(chan struct{}, 1), fn: func(ctx context.Context) error {
+				<-ctx.Done()
+				<-release // still running when the handler sees the end
+				return c.err
+			}}
+			e := interruptEnv(t, i, nil)
+			hooked := 0
+			e.srv.inj.beforeLastLook = func(done <-chan wire.Response) {
+				hooked++
+				close(release)
+				poll(t, func() string { return "the interrupter's result" }, func() bool { return len(done) == 1 })
+			}
+			closed := make(chan error, 1)
+			if c.closes {
+				e.srv.inj.interruptTimeout.Store(int64(2 * patience))
+				go func() {
+					<-i.entered
+					closed <- e.srv.Close()
+				}()
+			} else {
+				e.srv.inj.interruptTimeout.Store(int64(50 * time.Millisecond))
+				closed <- nil
+			}
+			// Called here, not through the socket, so the hook runs in the
+			// test's goroutine.
+			r := e.srv.interrupt(interruptReq("int-window"))
+			if hooked != 1 || i.calls() != 1 {
+				t.Fatalf("the handler saw the end %d times, with %d calls, want once and one", hooked, i.calls())
+			}
+			if r != c.want {
+				t.Errorf("answer %+v, want the interrupter's %+v", r, c.want)
+			}
+			if err := <-closed; err != nil {
+				t.Error(err)
+			}
+		})
+	}
+}
+
 // The status says takes_interrupt exactly while an interrupter was given and
 // its TakesInterrupt says yes, and follows that answer at every request.
 // Without either, and for a deliverer alone as the canary holder gives it, the
