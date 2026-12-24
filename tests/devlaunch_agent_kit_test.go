@@ -4624,6 +4624,15 @@ func dlakRenewWords(t *testing.T) {
 	}
 	readme := string(dlakRead(t, dlakReadme))
 	kit := string(dlakRead(t, dlakScript))
+	// The header names both places of a login that no agent touches.
+	header, _, _ := strings.Cut(kit, "\n\n")
+	flatHeader := strings.Join(strings.Fields(strings.ReplaceAll(header, "\n# ", "\n")), " ")
+	for _, want := range []string{"or anything in WORKSPACE/sign-in, the fresh folder of a renewal",
+		"In that fresh folder only the owner's steps renew-sign-in, renew-swap and renew-call-off act."} {
+		if !strings.Contains(flatHeader, want) {
+			t.Errorf("the kit's header does not say: %s", want)
+		}
+	}
 	golden := dlakClaude.golden(t, "STEPS")
 	for what, text := range map[string]string{"the kit": kit, "golden-claude/STEPS": golden, "the README": readme,
 		"the update fragment": string(dlakRead(t, "changelog.d/added-agent-kit-update.md"))} {
