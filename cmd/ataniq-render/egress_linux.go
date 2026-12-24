@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -15,6 +16,8 @@ import (
 	"ataniq/internal/activation/selfcheck"
 	"ataniq/internal/egressproxy"
 	"ataniq/internal/hostlayout"
+	"ataniq/internal/leadsandbox/sandboxnet"
+	"ataniq/internal/renderbroker/transport"
 )
 
 // egressFDName is the egress proxy's listening socket in LISTEN_FDNAMES,
@@ -44,17 +47,65 @@ type egressOptions struct {
 	env    egressEnv
 }
 
-var errEgressUnwired = errors.New("refused: egress is not wired to a network policy yet")
+// egressPolicy is what the egress command reads of a network policy;
+// sandboxnet.Policy satisfies it.
+type egressPolicy interface {
+	Name() sandboxnet.PolicyName
+	HasProxy() bool
+	Ready() bool
+	TunnelHosts() []string
+	ProxyHostAddr() netip.AddrPort
+	EgressSignature() string
+}
 
-// unwiredEgress is the real configuration until the task egress-wire, which
-// replaces it: it looks up sandboxnet.LookupPolicy(sandboxnet.ManagedPolicy)
-// and refuses a policy that has no proxy or is not Ready, so the proxy
-// always serves the managed policy's list; it dials through
-// transport.NewPinnedDialer(policy.TunnelHosts()), listens on
-// policy.ProxyHostAddr(), signs with policy.EgressSignature(), bounds a dial
-// by sandboxnet.ProxyDialTimeout, and checks that the proxy runs as its own
-// account, RenderEgressUser. Until then the command refuses to serve.
-func unwiredEgress() (egressSetup, error) { return egressSetup{}, errEgressUnwired }
+// egressTunnelPort is the one port the proxy opens a tunnel to.
+const egressTunnelPort = 443
+
+// egressSetupOf is the setup of the policy p. It refuses a policy that has
+// no egress proxy or is not ready, and otherwise serves exactly p's host
+// list and signature on p's host address, dialing through dial(hosts) within
+// sandboxnet.ProxyDialTimeout. A failure of dial is a refusal.
+func egressSetupOf(p egressPolicy, dial func([]string) (egressproxy.Dialer, error)) (egressSetup, error) {
+	if !p.HasProxy() {
+		return egressSetup{}, fmt.Errorf("refused: the managed network policy %s has no egress proxy", p.Name())
+	}
+	if !p.Ready() {
+		return egressSetup{}, fmt.Errorf("refused: the managed network policy %s is not ready", p.Name())
+	}
+	hosts := p.TunnelHosts()
+	d, err := dial(slices.Clone(hosts))
+	if err != nil {
+		return egressSetup{}, fmt.Errorf("refused: the egress dialer of the managed network policy %s: %w", p.Name(), err)
+	}
+	return egressSetup{Listen: p.ProxyHostAddr(), Config: egressproxy.Config{
+		Hosts: hosts, Port: egressTunnelPort, Signature: p.EgressSignature(), Dialer: d, DialTime: sandboxnet.ProxyDialTimeout}}, nil
+}
+
+// managedEgress is the real configuration: the setup of the managed network
+// policy, sandboxnet.ManagedPolicy, dialing through the render broker's
+// pinned dialer, so the proxy always serves the managed policy's list. The
+// check that the proxy runs as an account of its own follows with that
+// account's name (task egress-names-install).
+func managedEgress() (egressSetup, error) { return managedEgressWith(pinnedDial) }
+
+// managedEgressWith is managedEgress with another dial function.
+func managedEgressWith(dial func([]string) (egressproxy.Dialer, error)) (egressSetup, error) {
+	p, err := sandboxnet.LookupPolicy(sandboxnet.ManagedPolicy)
+	if err != nil {
+		return egressSetup{}, fmt.Errorf("refused: the managed network policy %s: %w", sandboxnet.ManagedPolicy, err)
+	}
+	return egressSetupOf(p, dial)
+}
+
+// pinnedDial answers the render broker's pinned dialer for hosts. It makes
+// no network call.
+func pinnedDial(hosts []string) (egressproxy.Dialer, error) {
+	d, err := transport.NewPinnedDialer(hosts)
+	if err != nil {
+		return nil, err
+	}
+	return d, nil
+}
 
 // realEgressEnv is the process's own environment and descriptors.
 type realEgressEnv struct{}
@@ -94,9 +145,10 @@ func (realEgressEnv) Listener(fd int) (net.Listener, error) {
 
 // serveEgress serves the egress proxy until ctx ends. In this order it
 // verifies its running image, refuses root and the render accounts, takes
-// its configuration (the real one refuses until egress-wire, before any
-// descriptor is touched), takes its one inherited socket, which must listen
-// on the configured IPv4 address and port, and serves. Every refusal's text
+// its configuration (the real one refuses a managed policy without a ready
+// egress proxy, before any descriptor is touched), takes its one inherited
+// socket, which must listen on the configured IPv4 address and port, unsets
+// the activation variables, as serve does, and serves. Every refusal's text
 // starts with "refused:". Journal lines go to stderr unless the
 // configuration names its own Log.
 func serveEgress(ctx context.Context, stderr io.Writer, h host, l hostlayout.Layout, o egressOptions) error {
@@ -108,7 +160,7 @@ func serveEgress(ctx context.Context, stderr io.Writer, h host, l hostlayout.Lay
 	}
 	config := o.config
 	if config == nil {
-		config = unwiredEgress
+		config = managedEgress
 	}
 	setup, err := config()
 	if err != nil {
@@ -126,6 +178,11 @@ func serveEgress(ctx context.Context, stderr io.Writer, h host, l hostlayout.Lay
 		return err
 	}
 	defer ln.Close()
+	for _, k := range []string{"LISTEN_PID", "LISTEN_FDS", "LISTEN_FDNAMES"} {
+		if err := h.Unsetenv(k); err != nil {
+			return fmt.Errorf("refused: unsetting %s: %w", k, err)
+		}
+	}
 	c := setup.Config
 	if c.Log == nil {
 		out := &lockedWriter{w: stderr}

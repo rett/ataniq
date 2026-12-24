@@ -91,7 +91,7 @@ missing successor returns `SUCCESSOR_CONFLICT`.
 | Transport | `internal/renderbroker/transport` | The provider client: Varlink name resolution, exact-name pinning, refusal of local addresses. |
 | Packs | `internal/renderbroker/packfs` | The root-owned packs folder, read by a no-follow walk. |
 | Credentials | `internal/renderbroker/credstore` | The provider keys the owner entered. |
-| Egress proxy | `internal/egressproxy`, `ataniq-render egress` | The managed leads' CONNECT proxy to a fixed list of names on port 443. It refuses before any dial, so a refused name is never resolved. It holds no key and no credential. Not wired yet: it refuses to serve ([below](#the-egress-proxy)). |
+| Egress proxy | `internal/egressproxy`, `ataniq-render egress` | The managed leads' CONNECT proxy to a fixed list of names on port 443. It refuses before any dial, so a refused name is never resolved. It holds no key and no credential. It serves only the managed network policy's list, and refuses to serve while that policy has no egress proxy ([below](#the-egress-proxy)). |
 | Service | `cmd/ataniq-render` | `ataniq-render serve`: assembles the parts and serves the sockets. The same program holds root's operator commands and the receipts read ([below](#operator-commands)). |
 
 ## Accounts
@@ -573,8 +573,9 @@ the TLS bytes.
   tunnel has no total time limit.
 - It takes exactly one inherited listening IPv4 socket, named
   `ataniq-render-egress` in `LISTEN_FDNAMES`, on the configured address and
-  port, and refuses any other. It refuses to run as root or as the broker's,
-  the witness's or the anchor relay's account.
+  port, and refuses any other. Once it holds that socket it unsets
+  `LISTEN_PID`, `LISTEN_FDS` and `LISTEN_FDNAMES`. It refuses to run as root
+  or as the broker's, the witness's or the anchor relay's account.
 - One proxy serves every managed lead with one connection limit, so one lead
   can hold the connections the others need. A listener per lead is the later
   fix.
@@ -598,14 +599,23 @@ seconds, as when a probe closes after the `200`), `sni-mismatch`, `ech` or
 host of a CONNECT request, escaped to printable ASCII and cut to 64 bytes. A
 request with any other method names no host, since its target can carry a path
 and a query. The `malformed`, `oversized` and `busy` lines name none either,
-nor does a `header-time` line that came before the request line. At most 10
-refusal lines are written a minute. The rest are counted in one `refused-held`
-line when the minute ends.
+nor does a `header-time` line that came before the request line. The refusal
+lines and the lines of tunnels that ended before an accepted ClientHello
+(`no-hello`, `not-tls`, `sni-mismatch` and `ech`) share one budget: at most 10
+of them are written a minute. The rest are counted in one `refused-held` line
+when the minute ends. A tunnel that carried an accepted ClientHello is always
+logged.
 
-**Not wired yet.** The command does not yet read the provider-only network
-policy. It checks its running image and its account, and then refuses to serve
-with `refused: egress is not wired to a network policy yet`, before it touches
-any descriptor.
+**The managed policy.** The command serves only the host list, the signature
+and the listen address of the managed network policy, the one policy of every
+managed start. While that policy has no egress proxy (today it is
+`drop-local/1`), the command checks its running image and its account and then
+refuses to serve with
+`refused: the managed network policy NAME has no egress proxy`, before it
+touches any descriptor. A managed policy with a proxy whose list is not ready
+is refused the same way, with
+`refused: the managed network policy NAME is not ready`. The tunnels that end
+before an accepted ClientHello share the refusal lines' budget (above).
 
 ## The transport
 

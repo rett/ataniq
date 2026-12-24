@@ -62,8 +62,8 @@
 //
 // The egress command serves the managed leads' CONNECT proxy
 // (internal/egressproxy) on its one inherited socket (egress_linux.go). It
-// holds no key and no credential. Until the network policy is wired to it,
-// it refuses to serve.
+// holds no key and no credential. It serves only the managed network
+// policy's list, and refuses to serve while that policy has no egress proxy.
 package main
 
 import (

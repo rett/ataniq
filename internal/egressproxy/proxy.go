@@ -24,8 +24,12 @@
 //
 // The proxy holds no credential and no key: it sees only the TLS bytes and
 // never logs headers, content or ClientHello bytes. It writes one journal
-// line through Config.Log per tunnel and per refusal, the refusal lines
-// limited to RefusalLinesPerMinute. A refusal line names the CONNECT host;
+// line through Config.Log per tunnel and per refusal. The refusal lines and
+// the lines of the tunnels that ended before an accepted ClientHello
+// (no-hello, not-tls, sni-mismatch, ech) share one budget of
+// RefusalLinesPerMinute; the lines over it are counted in one refused-held
+// line when the minute ends. A tunnel that carried an accepted ClientHello
+// is always logged. A refusal line names the CONNECT host;
 // it names no host for any other method, whose target can carry a path and
 // a query.
 //
@@ -93,7 +97,8 @@ type Config struct {
 	// MaxConns bounds the connections open at once, from accept to close
 	// (64).
 	MaxConns int
-	// RefusalLinesPerMinute bounds the refusal lines of one minute (10).
+	// RefusalLinesPerMinute bounds the refusal lines of one minute, together
+	// with the lines of the tunnels that ended before an accepted hello (10).
 	RefusalLinesPerMinute int
 }
 
@@ -459,8 +464,16 @@ func (s *Server) handle(ctx context.Context, ss *session) {
 		end = f
 	}
 	secs := int64(s.now().Sub(start) / time.Second)
-	s.log(fmt.Sprintf("tunnel host=%s port=%d up=%d down=%d seconds=%d end=%s",
-		host, s.c.Port, t.upBytes.Load(), t.downBytes.Load(), secs, end))
+	line := fmt.Sprintf("tunnel host=%s port=%d up=%d down=%d seconds=%d end=%s",
+		host, s.c.Port, t.upBytes.Load(), t.downBytes.Load(), secs, end)
+	if !t.hello {
+		// A tunnel that ended before an accepted hello (no-hello, not-tls,
+		// sni-mismatch, ech, or a shutdown while the hello was awaited) is
+		// as cheap to cause as a refusal, so its line shares their budget.
+		s.refusal(line)
+		return
+	}
+	s.log(line)
 }
 
 // judge refuses a well-formed request that names no listed name on the
@@ -564,8 +577,9 @@ func (s *Server) log(line string) {
 	s.c.Log(line)
 }
 
-// refusal writes a refusal line unless this minute's lines are spent, and
-// then counts it as held.
+// refusal writes a refusal line, or the line of a tunnel that ended before
+// an accepted hello, unless this minute's lines are spent, and then counts
+// it as held.
 func (s *Server) refusal(line string) {
 	s.mu.Lock()
 	if s.shown >= s.c.RefusalLinesPerMinute {

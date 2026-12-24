@@ -510,10 +510,22 @@ func TestRefusalLinesLimited(t *testing.T) {
 		}
 	}
 	refuse(5)
-	// A tunnel's line is not a refusal and is not held.
-	c, _, _ := h.connect(listed, nil)
+	// A tunnel with an accepted hello is never held, also with the budget
+	// spent: it sends a hello, and both sides then close.
+	hello := helloFor(listed)
+	c, _, answer := h.connect(listed, hello)
+	if answer != ok200() {
+		t.Fatalf("answer %q", answer)
+	}
+	up := h.takeUpstream()
+	if got := readN(t, up, len(hello)); got != string(hello) {
+		t.Fatalf("the upstream read %q", got)
+	}
+	up.Close()
 	c.Close()
-	h.log.wait(t, "tunnel ")
+	if line := h.log.wait(t, "tunnel "); !strings.Contains(line, fmt.Sprintf(" up=%d ", len(hello))) {
+		t.Fatalf("journal %q, want the tunnel that carried the hello", line)
+	}
 	count := func(prefix string) int {
 		n := 0
 		for _, l := range h.log.all() {
@@ -553,6 +565,123 @@ func TestRefusalLinesLimited(t *testing.T) {
 	h.stop()
 	if n := count("refused-held "); n != 1 {
 		t.Fatalf("%d held lines, want 1: %q", n, h.log.all())
+	}
+}
+
+func TestEarlyTunnelEndsShareTheRefusalBudget(t *testing.T) {
+	h := start(t, func(c *Config) { c.RefusalLinesPerMinute = 3 })
+	// spent waits until this minute's budget has counted n lines, written
+	// or held.
+	spent := func(n int) {
+		t.Helper()
+		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+			h.s.mu.Lock()
+			got := h.s.shown + h.s.held
+			h.s.mu.Unlock()
+			if got == n {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("the budget counted %d lines, want %d: %q", got, n, h.log.all())
+			}
+		}
+	}
+	lines := func(prefix string) []string {
+		var got []string
+		for _, l := range h.log.all() {
+			if strings.HasPrefix(l, prefix) {
+				got = append(got, l)
+			}
+		}
+		return got
+	}
+	earlyEnd := func(first []byte) {
+		t.Helper()
+		c, r, answer := h.connect(listed, first)
+		if answer != ok200() {
+			t.Fatalf("answer %q", answer)
+		}
+		up := h.takeUpstream()
+		if first == nil {
+			c.Close()
+		} else {
+			expectClosed(t, r)
+		}
+		expectClosed(t, up)
+	}
+	// Five early ends, one of each and a second no-hello, in a minute
+	// with a budget of 3.
+	ends := []struct {
+		first []byte
+		end   string
+	}{
+		{nil, "no-hello"},
+		{[]byte("GET / HTTP/1.1\r\nHost: x\r\n\r\n"), "not-tls"},
+		{helloFor("other.example.test"), "sni-mismatch"},
+		{record(helloBody(helloSpec{names: []string{listed}, ech: true})), "ech"},
+		{nil, "no-hello"},
+	}
+	for i, e := range ends {
+		earlyEnd(e.first)
+		spent(i + 1)
+	}
+	got := lines("tunnel ")
+	if len(got) != 3 {
+		t.Fatalf("%d tunnel lines in the minute, want the budget of 3: %q", len(got), h.log.all())
+	}
+	for i, l := range got {
+		if want := "tunnel host=" + listed + " port=443 up=0 down=0 seconds=0 end=" + ends[i].end; l != want {
+			t.Fatalf("line %d is %q, want %q", i, l, want)
+		}
+	}
+	// A refusal is held in the same count.
+	c := h.dial()
+	io.WriteString(c, "GET / HTTP/1.1\r\n\r\n")
+	if got := readAnswer(t, bufio.NewReader(c)); got != refusal(405, "Method Not Allowed") {
+		t.Fatalf("answer %q", got)
+	}
+	c.Close()
+	spent(6)
+	if got := lines("refused reason="); len(got) != 0 {
+		t.Fatalf("a refusal was written over the budget: %q", got)
+	}
+	// A tunnel with an accepted hello is always logged.
+	hello := helloFor(listed)
+	c, _, answer := h.connect(listed, hello)
+	if answer != ok200() {
+		t.Fatalf("answer %q", answer)
+	}
+	up := h.takeUpstream()
+	if got := readN(t, up, len(hello)); got != string(hello) {
+		t.Fatalf("the upstream read %q", got)
+	}
+	up.Close()
+	c.Close()
+	want := fmt.Sprintf("tunnel host=%s port=443 up=%d down=0 seconds=", listed, len(hello))
+	for deadline := time.Now().Add(5 * time.Second); len(lines(want)) != 1; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the tunnel with a hello was not logged: %q", h.log.all())
+		}
+	}
+	h.s.mu.Lock()
+	held := h.s.held
+	h.s.mu.Unlock()
+	if held != 3 {
+		t.Fatalf("%d lines held, want 3", held)
+	}
+	// The minute's end writes one count of the two early ends and the
+	// refusal; the next minute writes an early end again.
+	h.minute <- time.Now()
+	h.log.wait(t, "refused-held count=3")
+	earlyEnd(nil)
+	for deadline := time.Now().Add(5 * time.Second); len(lines("tunnel ")) != 5; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the new minute's early end was not written: %q", h.log.all())
+		}
+	}
+	h.stop()
+	if got := lines("refused-held "); len(got) != 1 {
+		t.Fatalf("held lines %q, want one", got)
 	}
 }
 
