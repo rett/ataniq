@@ -1423,6 +1423,9 @@ func TestDevLaunchRemoveKitNeverRuns(t *testing.T) {
 // chown, a program.
 var drkRecordingNames = []string{"20000101T", ".seg", "period-start", "0123456789abcdef0123456789abcdef", "_0001.txt", "sample bytes", "sample screen", drkRec + "/alpha/", drkRec + "/beta/"}
 
+// drkLinks is the kit's sentence on a recording with a second link.
+const drkLinks = drkRec + "/alpha holds a file with more than one link, and recordings keep would change the owner of that file under its other name too"
+
 // drkNoRecording fails when an output names a recording, or holds a line about
 // the project's recordings folder that is not one of the kit's fixed lines.
 func drkNoRecording(t *testing.T, what, out string) {
@@ -1438,6 +1441,8 @@ func drkNoRecording(t *testing.T, what, out string) {
 		"  run: chown -R -h -P root:ataniq-desk-dev " + drkRec + "/alpha",
 		"  recordings folder " + drkRec + "/alpha",
 		"refused: recordings-parent " + drkRec + "/alpha is not a folder (a link is refused)",
+		"refused: recordings-links " + drkLinks,
+		drkLinks,
 	}
 	for _, l := range strings.Split(out, "\n") {
 		if strings.Contains(l, drkRec+"/alpha") && !strings.HasPrefix(l, "  9 recordings: ") && !strings.HasPrefix(l, "self-test: ok ") && !slices.Contains(fixed, l) {
@@ -1596,6 +1601,52 @@ func TestDevLaunchRemoveKitRecordingsKeep(t *testing.T) {
 			p.check(t, "the apply", true)
 		})
 	}
+	for _, name := range []string{"/o911_931_20000101T000000.000Z.seg", "/capture/0123456789abcdef0123456789abcdef/o911_911_0001.txt"} {
+		t.Run("ASecondLink "+filepath.Base(filepath.Dir(name)), func(t *testing.T) {
+			p, r := drkSample(t, drkOpts{})
+			drkSetWord(t, r, word)
+			if err := os.Link(r+drkRec+"/alpha"+name, r+"/mnt/share/elsewhere"); err != nil {
+				t.Fatal(err)
+			}
+			before := drkSnap(t, r)
+			out, code := drkRun(t, p, "--self-test", "run", r, "--project", "alpha")
+			if code != 2 || out != "refused: recordings-links "+drkLinks+"\n" {
+				t.Errorf("exit %d:\n%s", code, out)
+			}
+			if !mapsEqual(before, drkSnap(t, r)) {
+				t.Errorf("the refusal changed the sample")
+			}
+			drkNoRecording(t, "the refusal", out)
+			// To delete the folder takes one name away and changes no owner.
+			drkSetWord(t, r, drkWordText)
+			drkApply(t, p, r)
+			drkGone(t, r, drkRec+"/alpha")
+			if _, err := os.Lstat(r + "/mnt/share/elsewhere"); err != nil {
+				t.Errorf("the other name is gone: %v", err)
+			}
+		})
+	}
+	t.Run("ASecondLinkAfterThePlan", func(t *testing.T) {
+		// The link appears while step 9 removes the switches, after the plan
+		// and its confirmation: the check right before the chown finds it.
+		r := drkRoot(t)
+		ln := drkReal(drkFixed(t), "ln")
+		hook := "for a; do if [ \"$a\" = '" + r + drkSwitch + "/alpha' ]; then '" + ln + "' '" + r + drkRec + "/alpha/o911_931_period-start' '" + r + "/mnt/share/elsewhere'; fi; done\n"
+		p := drkPath(t, drkOpts{hook: map[string]string{"rm": hook}})
+		if out, code := drkRun(t, p, "--self-test", "tree", r); code != 0 {
+			t.Fatalf("tree: %d %s", code, out)
+		}
+		drkSetWord(t, r, word)
+		_, d := drkPlan(t, p, r)
+		out, code := drkRun(t, p, "--self-test", "run", r, "--project", "alpha", "--confirm", d)
+		if code != 1 || !strings.Contains(out, "\n"+drkLinks+"\nfailed step 9: ") {
+			t.Errorf("exit %d:\n%s", code, out)
+		}
+		if strings.Contains(drkRead(t, r+"/tools/calls"), "chown ") {
+			t.Errorf("chown ran although a file has a second link")
+		}
+		drkNoRecording(t, "the failed apply", out)
+	})
 	t.Run("OneCommand", func(t *testing.T) {
 		// The host's chown is written once, in the function of the two bodies.
 		if n := len(regexp.MustCompile(`(?m)^[^#\n]*\$\(chown `).FindAllString(drkText(t), -1)); n != 1 {

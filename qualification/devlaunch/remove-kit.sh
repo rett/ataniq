@@ -2055,6 +2055,38 @@ recordings_left() {
   state recordings && ! cleanup_only
 }
 
+# recordings_links: LINKS, not empty when something other than a folder in the
+# project's recordings folder has more than one link: chown would change the
+# owner of the same file under its other name, wherever that is. Only whether
+# there is one leaves find: no name, and none of its messages, which hold names.
+recordings_links() {
+  if [ -n "$CASE" ]; then
+    cfv recordings-links ''
+    LINKS=$CFV
+    return 0
+  fi
+  place_dir "$D_REC"
+  LINKS=$(find -P "$P" -xdev ! -type d -links +1 -printf x -quit 2> /dev/null)
+}
+
+# judge_links: ERR for "recordings keep": no file of the folder has a second
+# link. It runs for the plan and once more right before the chown.
+judge_links() {
+  recordings_links || {
+    fail recordings-links "the search of $D_REC for files with more than one link did not finish"
+    return 1
+  }
+  [ -n "$LINKS" ] || return 0
+  fail recordings-links "$D_REC holds a file with more than one link, and recordings keep would change the owner of that file under its other name too"
+  return 1
+}
+
+# judge_keep: what "recordings keep" needs before anything changes.
+judge_keep() {
+  [ "$W_RECORDINGS" = keep ] && recordings_left || return 0
+  judge_links || return 1
+}
+
 judge_hits() {
   if [ -n "$F_REMOVING" ]; then
     fail other-removal "another removal is under way (its lead.removing is there): $(printf '%s\n' "$F_REMOVING" | awk 'NF { printf "%s%s", s, $0; s = " " }')"
@@ -2393,6 +2425,7 @@ plan_all() {
   }
   judge_switches || return 1
   gather_state || return 1
+  judge_keep || return 1
   gather_procs || return 1
   gather_units || return 1
   judge_hits || return 1
@@ -2545,6 +2578,10 @@ do_run() {
       # Step 9 on the word "recordings keep": this one form, on the project's
       # recordings folder alone.
       [ "$*" = "chown -R -h -P root:$L_DESK_GROUP $D_REC" ] || return 1
+      judge_links || {
+        say "${ERR#* }"
+        return 1
+      }
       _dr_rc=0
       fact_chown "$5" "$6" || _dr_rc=$?
       if [ "$_dr_rc" != 0 ]; then
