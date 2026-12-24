@@ -1601,6 +1601,10 @@ func TestDevLaunchRemoveKitRecordingsKeep(t *testing.T) {
 		if n := len(regexp.MustCompile(`(?m)^[^#\n]*\$\(chown `).FindAllString(drkText(t), -1)); n != 1 {
 			t.Errorf("the kit runs chown in %d places, want one", n)
 		}
+		host := `    _fc=$(chown -R -h -P "$1" "$P" 2>&1)`
+		if n := strings.Count(drkText(t), "\n"+host+"\n"); n != 1 {
+			t.Errorf("the kit has the line %q %d times, want once", host, n)
+		}
 	})
 }
 
