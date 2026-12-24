@@ -1039,7 +1039,8 @@ func (l *shLexer) assigns(s string) {
 // maxNameLen bytes only, so that a text of many "${a[" is read in linear
 // time. Without it the expansion counts as one that sets: a subscript's as one
 // of NAME, which is a finding only when the name is one, and the flags' as
-// one of an unknown name (no shell expands flags without an end).
+// one of an unknown name (no shell expands flags without an end). So a
+// subscript with no end behind a ! or flags makes the file incomplete.
 func assigningName(s string) (name string, unknown bool) {
 	j := 0
 	switch {
@@ -1080,11 +1081,13 @@ func assigningName(s string) (name string, unknown bool) {
 }
 
 // subscript returns the length of the subscript [...] s starts with, over
-// the brackets in it, or 0 when its end is not in s.
+// the brackets in it (but not an escaped one), or 0 when its end is not in s.
 func subscript(s string) int {
 	depth := 0
 	for i := 0; i < len(s); i++ {
 		switch s[i] {
+		case '\\':
+			i++
 		case '[':
 			depth++
 		case ']':
