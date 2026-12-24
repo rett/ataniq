@@ -601,11 +601,37 @@ ends the run.
   digest after the line of the gates, and the record holds it. It says which
   policy the command was given; a run made without `--policy`, with the same
   gates, has none and does not count under the policy.
+- **A failed check is final.** Under a policy, a run that ends by itself with a
+  status other than 0, after a gate has begun, is final for the files it ran
+  on. The record then also holds the tree of the tip, the id of its files,
+  whatever the commit's message, author, date and parents are. A later
+  `verify --policy` of that tip, or of another commit with the same tree, is
+  refused before anything starts: `refused: check-failed-final:`, the commit
+  and the start time of the failed run, and status 1. The command makes no
+  scratch folder, runs nothing and writes no record. A change to the files has
+  another tree and is checked on its own. A failed run ends its output with one
+  more line of the command's own, `Final: this failure is final for this tree
+  under this policy; it is not repeated`, which it takes from the record it
+  stored. Without `--policy` nothing of this applies: the record holds no tree,
+  and a failure may be run again as before. What gives no verdict is not final
+  and may be repeated: a run that was stopped (the time limit, the output limit
+  or an error), a run that ended before its first gate (no line
+  `ataniq-verify: gate NAME` in its output), and a pass whose output was cut.
+  A gate that hangs or floods therefore gives no verdict. The limits of this
+  are in [policy mode](#policy-mode-and-the-merge-listing).
+- **`--tip ID`.** Optional, with a policy and without one. It is the full
+  commit id that the caller means to check, 40 or 64 lower-case hexadecimal
+  digits; any other form is a usage error. When the lead branch is at another
+  commit the command refuses with `refused: tip-moved: the branch is at ID`
+  and status 1, before anything starts. A caller that decided on a commit, and
+  must not check another that the branch has moved to, gives it. The check of
+  the tip in the script of the run (status 90) stays.
 - **The records.** The result is written to the records folder as a JSON file
   named `<UTC time>-verification-<id>.json`. It holds the project, the lead ref,
   the tip, the gates, the digest of the plan, the digest of the policy when
-  there was one, the outcome and the hash and length of the output. The raw output, if there was any, is written beside it
-  with the suffix `.out`. Nothing ever overwrites or deletes a record. The
+  there was one and then also the tree of the tip and whether a gate began, the
+  outcome and the hash and length of the output. The raw output, if there was
+  any, is written beside it with the suffix `.out`. Nothing ever overwrites or deletes a record. The
   command prints the outcome and the last 40 lines of the output, escaped. A
   failed run is recorded too: the newest record decides, so a later failure
   withdraws an earlier pass.
@@ -1038,6 +1064,17 @@ record hold it.
   `integrate` moves it. The coordinating lead's own commits go on its feature
   branch, never on the accepted line.
 - **The two forms of `integrate`** are described [above](#integrate).
+- **A failed check is final** for the files it ran on, under the policy it ran
+  under ([verify](#verify) says what counts). Its limits:
+  - A gate that hangs or floods gives no verdict, and the run can be repeated.
+  - A failure whose record could not be written is not remembered.
+  - A new policy file, also one with the same gates, has another digest and
+    starts anew.
+  - The records folder is where the failure is remembered. A folder that was
+    moved or emptied forgets it, and so does the use of another one.
+  - The records belong to the account that runs the command, so this is a rule
+    that keeps a slip or a retry from passing a failed tree. It is no fence
+    against that account.
 
 What the forms do not do: the command cannot tell who typed it, and the mirror
 and the records belong to the account that runs it. That account can name the

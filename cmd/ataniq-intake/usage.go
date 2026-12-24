@@ -69,7 +69,8 @@ are the same folder or one is inside the other, with symlinks resolved. --state
 must be a real folder that you own.
 
 Exit status: 0 success (also with a warning on standard error); 1 a refusal you
-can act on (sign-off incomplete, not verified, not ordinary, moved, nothing to
+can act on (sign-off incomplete, not verified, a failed check that is final,
+not ordinary, moved, a tip that is not the one asked for, nothing to
 integrate, a limit, a hostile tree, a commit that names an encoding other than
 UTF-8 or is not in the form git writes, a template path that exists on the
 host, busy, no usable sandbox, a policy, template or target that is refused);
@@ -270,7 +271,7 @@ named exactly.
 `,
 	"verify": `Usage: ataniq-intake verify --state DIR --project NAME --role ROLE --branch BRANCH
                            {--gate NAME=COMMAND... | --policy FILE} --sandbox FILE
-                           --records DIR --work DIR [--timeout D]
+                           --records DIR --work DIR [--timeout D] [--tip ID]
 
 Run the gates on the tip of the lead branch in the verification sandbox of the
 template FILE, in a scratch clone taken from the mirror. Each COMMAND is run
@@ -292,6 +293,22 @@ folder and the outcome and the tail of the output are printed, escaped.
                        template is refused before anything runs. The record
                        holds the policy's digest, which is printed too. Without
                        it at least one --gate is required.
+  --tip ID             the full commit id that you mean to check. When the
+                       branch is at another commit the command refuses with
+                       "refused: tip-moved: the branch is at ID", before
+                       anything starts. Any other form of the id is a usage
+                       error.
+
+Under a policy a failed check is final for its tree: a run that ended by itself
+with a status other than 0 after a gate had begun. The command prints one more
+line for it, "Final: ...", and a later verify of any commit with the same files
+is refused before anything starts, with "refused: check-failed-final: ...", the
+commit and the time of the failed run; nothing is written. A change to the files
+is checked on its own. These give no verdict and are run again: a run that was
+stopped (a time limit, the output limit, an error of the sandbox), one that
+ended before its first gate, and a pass whose output was cut. A new policy file
+starts anew, also with the same gates, and so does a records folder that is
+empty or another. Without --policy nothing of this applies.
 
 Exit status 0 only for a pass. A pass is evidence, not proof.
 `,

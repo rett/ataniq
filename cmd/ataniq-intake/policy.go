@@ -36,6 +36,39 @@ func policyForm(given map[string]bool, path string) (bool, error) {
 	return given["policy"], nil
 }
 
+// finalFailure is the one lookup of a failed check that is final for the files
+// of a commit, for verify, review and integrate: it reads the tree of tip and
+// asks the store ([intake.Store.FailedCheck]) under the policy with this
+// digest. It returns the tree too, which verify records. tip is a full commit
+// id.
+func (e *env) finalFailure(src intake.Source, store *intake.Store, project, policyDigest, tip string) (tree string, failed intake.VerificationRecord, found bool, err error) {
+	if tree, err = intake.TreeOf(e.ctx, src, tip); err != nil {
+		return "", intake.VerificationRecord{}, false, err
+	}
+	failed, found, err = store.FailedCheck(project, policyDigest, tip, tree)
+	return tree, failed, found, err
+}
+
+// checkFailedError is the refusal of a final failure. It is an
+// [intake.ErrCheckFailed] and carries the command's own words, so that the
+// forms of integrate and verify read alike, whatever the library says.
+type checkFailedError struct{ msg string }
+
+func (e *checkFailedError) Error() string { return e.msg }
+
+func (e *checkFailedError) Is(target error) bool { return target == intake.ErrCheckFailed }
+
+// checkFailed is the refusal for the failed run, as the store found it. what
+// says what was not done: "nothing was run" or "nothing was moved". A zero
+// failed record leaves out the run.
+func checkFailed(failed intake.VerificationRecord, what string) error {
+	run := "a check of the policy failed on these files"
+	if failed.Tip != "" {
+		run = fmt.Sprintf("a check of the policy failed on commit %s (run started at %s)", failed.Tip, utc(failed.Started))
+	}
+	return &checkFailedError{msg: "refused: check-failed-final: " + run + ", and that is final for this tree under this policy; " + what}
+}
+
 // policyRequest is the review request under a policy: the policy's rules and
 // ordinary list, named by its digest, and the strict review.
 func policyRequest(pol *policy.Policy, baseRef, tipRef string) intake.Request {
