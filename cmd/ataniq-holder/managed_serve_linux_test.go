@@ -1062,7 +1062,7 @@ func managedServeCases(t *testing.T) {
 					r.open(serve.ProvenAgreement)
 				}
 				if how == "released" {
-					<-r.started
+					starterOf(t, r)
 					r.slave.Close()
 				}
 				r.ended()
@@ -1619,7 +1619,7 @@ func managedServeCases(t *testing.T) {
 		r.sigc = make(chan os.Signal) // a send returns only once the holder took it
 		r.serving()
 		r.open(serve.ProvenAgreement)
-		starter := <-r.started
+		starter := starterOf(t, r)
 		r.stillServing()
 		if _, err := starter.Write([]byte{1}); err != nil {
 			t.Fatalf("the starter's connection is closed while the terminal lives: %v", err)
@@ -1705,7 +1705,7 @@ func managedServeCases(t *testing.T) {
 		r.sigc = make(chan os.Signal) // a send returns only once the holder took it
 		r.serving()
 		r.open(serve.ProvenAgreement)
-		starter := <-r.started
+		starter := starterOf(t, r)
 		r.stillServing()
 		r.srv.Close()
 		r.endedWith(exitRefuse, codeServeEnded, "the attach and control service ended by itself after the release")
@@ -1755,7 +1755,7 @@ func managedServeCases(t *testing.T) {
 		r.sigc = make(chan os.Signal) // a send returns only once the holder took it
 		r.serving()
 		r.open(serve.ProvenAgreement)
-		<-r.started
+		starterOf(t, r)
 		r.stillServing()
 		r.signal(syscall.SIGTERM)
 		r.endedWith(exitOK, "", "")
