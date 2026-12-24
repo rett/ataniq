@@ -26,8 +26,9 @@ func publish(ctx context.Context, updates chan<- *deskScreen, s *deskScreen) boo
 // Only the last notice and unresolved receipts survive a reconnect. Never
 // carry window state, grants, confirmations or keyboard input across it.
 type deskOutcome struct {
-	note    string
-	pending pendingCommands
+	note     string
+	pending  pendingCommands
+	dropNote string // the last note of dropEndedSends
 }
 
 func (o deskOutcome) viewer() deskState {
@@ -235,7 +236,7 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 				return refreshError(err)
 			}
 			// Not inside refresh: its other callers write their own note after it.
-			s.dropEndedSends(&outcome.note)
+			s.dropEndedSends(outcome)
 			watch.poll(&s.deskState, views.now())
 			republish = !s.unchanged(shown)
 		case r := <-watch.result:

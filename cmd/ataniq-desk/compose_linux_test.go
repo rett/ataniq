@@ -1026,6 +1026,96 @@ func TestDeskComposeEndedLaunchFreesRoom(t *testing.T) {
 	})
 }
 
+// A drop waits while the screen has another note, which can be the only word on
+// a settled command. It goes on once a key has cleared that note.
+func TestDeskComposeEndedLaunchKeepsNote(t *testing.T) {
+	stays := func(w *controlWorker, words string) {
+		w.t.Helper()
+		for range 3 {
+			w.next()
+			if w.screen.pending.count != 1 || !strings.Contains(w.painted(), words) {
+				w.t.Fatalf("%d unresolved, want %q: %s", w.screen.pending.count, words, w.painted())
+			}
+		}
+	}
+	follows := func(w *controlWorker, id string) {
+		w.t.Helper()
+		w.next()
+		if w.screen.pending.count != 0 || !strings.Contains(w.painted(), "launch ended ("+id+")") {
+			w.t.Fatalf("%d unresolved after the note was cleared: %s", w.screen.pending.count, w.painted())
+		}
+	}
+	// The refused start itself made the higher epoch.
+	t.Run("refused start", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			f := newControlPeer(t)
+			send := unresolved(clientapi.OpLeadSend, f.row.Target, f.row.Launch.ID())
+			w := f.workerHolding(0, send)
+			w.press('w')
+			f.approveWorkerWindow(w)
+			w.press('s')
+			f.set(func() { f.pending, f.approved, f.leadResult = "", true, "uncertain" })
+			w.next()
+			w.press('s')
+			w.press('y')
+			start := w.screen.pending.current()
+			f.set(func() {
+				f.lookupReply = clientapi.Admitted{CommandID: start.Command.CommandID, Admission: "adm",
+					Receipt: clientapi.LeadReceipt{Result: "not-done", Reason: "holder-preflight-refused-launch-dir"}}
+			})
+			w.press('r')
+			refusal := "lead.start: refused: launch-dir (" + start.Command.CommandID + ")"
+			f.set(func() { f.row.Launch, f.epoch, f.approved = launchOf(13, "b"), 0, false })
+			stays(w, refusal)
+			f.set(func() { f.parent.Close() })
+			for w.next(); w.screen.waiting == ""; w.next() {
+			}
+			stays(w, refusal) // the outcome kept it too
+			w.press('n')
+			follows(w, send.Command.CommandID)
+		})
+	})
+	// n has no other command to show here, and r gets no answer. m clears the note.
+	t.Run("no receipt", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			f := newControlPeer(t)
+			f.sendOffered, f.sendGranted = true, true
+			send := unresolved(clientapi.OpLeadSend, f.row.Target, f.row.Launch.ID())
+			w := f.workerHolding(0, send)
+			f.set(func() { f.refuseOp = clientapi.OpReceiptLookup })
+			w.press('r')
+			f.set(func() { f.row.Launch = launchOf(13, "b") })
+			w.press('n')
+			stays(w, "Receipt unavailable.")
+			w.press('w')
+			f.approveWorkerWindow(w)
+			stays(w, "Receipt unavailable.")
+			w.press('m')
+			follows(w, send.Command.CommandID)
+			if w.screen.compose == nil {
+				t.Error("the drop closed the compose screen")
+			}
+		})
+	})
+	// The note of a drop is no such word: the next drop takes its place.
+	t.Run("another drop", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			f := newControlPeer(t)
+			other := addOtherLead(f)
+			first := unresolved(clientapi.OpLeadSend, f.row.Target, f.row.Launch.ID())
+			second := unresolved(clientapi.OpLeadSend, other.Target, other.Launch.ID())
+			f.row.Launch = launchOf(13, "b")
+			w := f.workerHolding(0, first, second)
+			w.next()
+			if !strings.Contains(w.painted(), first.Command.CommandID) {
+				t.Fatal("no first drop:", w.painted())
+			}
+			f.set(func() { f.others[0].Launch = launchOf(15, "d") })
+			follows(w, second.Command.CommandID)
+		})
+	})
+}
+
 // Only a fresh row of the same lead with a launch of a higher epoch proves that
 // the launch of a message has ended. Other commands stay in any case.
 func TestDeskComposeEndedLaunchNeedsProof(t *testing.T) {

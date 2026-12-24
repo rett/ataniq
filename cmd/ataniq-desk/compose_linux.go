@@ -560,10 +560,18 @@ func (s *deskState) launchEnded(target, launch string) bool {
 // dropEndedSends takes the unresolved sends of ended launches out of the table.
 // Nobody sends to such a launch again, so no later send would settle them and
 // free their places. Whether they arrived stays unknown, which the note says
-// once, with the ID of the newest. It also goes to outcome, so that a lost
+// once, with the ID of the newest. It also goes to o, so that a lost
 // connection cannot take it off the screen. The cursor then shows no command:
 // r must not read the receipt of another one than the user last saw.
-func (s *deskState) dropEndedSends(outcome *string) {
+//
+// The note takes the place of an earlier one of its kind only. Any other can be
+// the only word on a settled command, such as the refusal of the very start that
+// ended the launch. The sends then wait in the table for a later read, until a
+// key has cleared that note: n does so whenever more than the shown command waits.
+func (s *deskState) dropEndedSends(o *deskOutcome) {
+	if s.note != "" && s.note != o.dropNote {
+		return
+	}
 	var kept pendingCommands
 	var dropped int
 	var newest string
@@ -583,7 +591,7 @@ func (s *deskState) dropEndedSends(outcome *string) {
 	if dropped > 1 {
 		s.note = fmt.Sprintf("lead.send: arrival of %d unknown, launches ended (%s)", dropped, newest)
 	}
-	*outcome = s.note
+	o.note, o.dropNote = s.note, s.note
 }
 
 // awaits reports whether a command other than a send is unresolved. An
