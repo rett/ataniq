@@ -103,11 +103,17 @@ func TestPlaybackHeader(t *testing.T) {
 			if len(out) != rows {
 				t.Errorf("at %v %d rows are drawn", size, len(out))
 			}
-			for _, row := range []int{1, rows - 1} {
+			const reversed = "\x1b[0m\x1b[0;7m"
+			for row, want := range map[int]string{
+				1: reversed + playBar, 3: reversed, rows - 2: reversed, rows - 1: reversed + playBar, rows: reversed,
+			} {
 				text := strings.TrimPrefix(out[row], fmt.Sprintf("\x1b[%d;1H", row))
-				if want := "\x1b[0m\x1b[0;7m" + playBar; !strings.HasPrefix(text, want) {
+				if !strings.HasPrefix(text, want) {
 					t.Errorf("at %v row %d starts %.50q, want %q", size, row, text, want)
 				}
+			}
+			if strings.Contains(out[2], ";7m") {
+				t.Errorf("at %v row 2 is reversed: %q", size, out[2])
 			}
 		}
 	})

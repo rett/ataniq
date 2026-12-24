@@ -12,7 +12,8 @@ import (
 // the help say RECORDING and "not live" at every size, whatever is between them.
 
 // Every fixed text of the frame. A text that starts or ends in a space goes with
-// a number or an intent there. The desk guide explains each of them.
+// a number or an intent there, except playBar: its space is the margin of the
+// bar. The desk guide explains each of them.
 const (
 	playBar            = " RECORDING   not live" // the start of both bars; it fits the narrowest screen
 	playBarNoKey       = "no key here reaches a lead"

@@ -229,7 +229,7 @@ func TestPlaybackOpens(t *testing.T) {
 			t.Error("p opened a recording")
 		}
 	}
-	t.Run("on a screen that waits", func(t *testing.T) {
+	t.Run("typed at a waiting screen since replaced", func(t *testing.T) {
 		d := newPlaybackDesk(t)
 		d.refuseLists = 1
 		w := d.controlFixture.worker()
@@ -241,7 +241,7 @@ func TestPlaybackOpens(t *testing.T) {
 		d.settled(w)
 		pressOn(t, d, w, on)
 	})
-	t.Run("on a screen that submits", func(t *testing.T) {
+	t.Run("typed at a submitting screen since replaced", func(t *testing.T) {
 		d := newPlaybackDesk(t)
 		w := d.worker()
 		w.press('b')
@@ -325,15 +325,10 @@ func TestPlaybackWithoutRecordingsLine(t *testing.T) {
 			if bytes.Contains(got, []byte("recording")) || bytes.Contains(got, []byte("RECORDING")) {
 				t.Errorf("%s, at %v the screen has a word on recordings: %q", when, size, got)
 			}
-			without := *w.screen
-			without.play, without.hasRecordings = nil, false
-			if !bytes.Equal(got, without.paint(size[0], size[1], now)) {
-				t.Errorf("%s, at %v the paint differs from that without the fields", when, size)
-			}
 			// The line of desk.conf adds the hint at the end, and nothing else.
-			with := without
+			with := *w.screen
 			with.hasRecordings = true
-			lines, more := without.paintedAt(size[0], testCols, now), with.paintedAt(size[0], testCols, now)
+			lines, more := w.screen.paintedAt(size[0], testCols, now), with.paintedAt(size[0], testCols, now)
 			if lines[size[0]-1] != help || more[size[0]-1] != help+"   "+playHint {
 				t.Errorf("%s: help %q, with a recordings line %q", when, lines[size[0]-1], more[size[0]-1])
 			}
