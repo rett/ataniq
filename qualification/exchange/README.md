@@ -58,7 +58,9 @@ for that: its `serve` section is `exchange-intake.json`'s, unchanged, and its
   builds, so the build runs no C compiler of `/usr`. The view sets no
   `GOFLAGS`: the wrapper clears it and sets `GOTOOLCHAIN=local`,
   `GOPROXY=off` and `GOSUMDB=off` itself.
-- **The gates proposed:** `sh scripts/go-tool.sh build ./...` and
+- **The gates:** [`ataniq.policy.json`](#the-two-policies) holds two gates
+  and nothing else: `build`, which runs `sh scripts/go-tool.sh build ./...`,
+  and `test-binaries`, which runs
   `sh scripts/go-tool.sh test -run '^$' ./...`. The second builds every test
   binary and starts each with no test selected, so every package initialiser
   and every `TestMain` runs. Both run the branch's own code, and
@@ -80,3 +82,83 @@ bounded only by the run's time and output limits (`verify.Limits`). The
 socket path is built from project and role
 (`/run/ataniq-devlaunch-exchange/PROJECT/ROLE.sock`), so long names can pass
 the 107 bytes a socket path may have, and `connect` then refuses at usage.
+
+## The two policies
+
+A policy says, for one project and one lead role, which changed paths the
+coordinating lead may integrate by itself and which come to the owner first.
+Its format is package `internal/intake/policy`'s. This folder holds two.
+
+- **`proof.policy.json`** is the proof project's (`exchange-proof`). It binds
+  `exchange-intake.json` by its SHA-256. Its ordinary list holds the files
+  whose names end in `.md` or `.txt`, at depths one to eight: the list matches
+  whole paths, so each depth is a pattern of its own, and a deeper file is the
+  owner's. It adds no owner-first rule. Its one gate, `tree`, runs
+  `test -f README.md`, a test of the shell alone: the canary's verify view
+  has no Go toolchain.
+- **`ataniq.policy.json`** is this repository's. It binds
+  `ataniq-intake.json` by its SHA-256 and holds the two gates above. Its
+  ordinary list is the changelog fragments (`/changelog.d/*.md`) and the
+  guides (`/docs/*.md`), and nothing else.
+- **Both** are for the role `lead`, take the same numbers for the fetch, the
+  arrival screen and a small change, and allow only targets below `accepted/`.
+  Neither names a login name or a marker: the content scan of the arrival
+  screen is empty until the owner approves a list of markers.
+- **An allow list:** the ordinary list names what is ordinary, and every
+  changed path that is not on it comes to the owner. A pattern of the list is
+  anchored at the repository root and matches a whole path, element by
+  element. The owner-first patterns are added to the built-in set of
+  execution-config rules, and a path they match comes to the owner whatever
+  the ordinary list says. So a later widening of the ordinary list cannot
+  reach them.
+- **The installed copy:** on the dev server the copy that the intake reads is
+  root's. The intake names it by its SHA-256, and the tracked file here is the
+  source: the two are compared by digest, so an installed copy that differs is
+  a different policy.
+- **A change:** a change of a policy is the owner's. Both files lie below
+  `/qualification/`, which `ataniq.policy.json` makes owner-first, so no
+  change of either can be ordinary.
+- **A wider list:** to propose one, change the ordinary list of
+  `ataniq.policy.json` and the golden
+  [`testdata/ordinary-border.golden`](testdata/ordinary-border.golden) in the
+  same change (`go test ./qualification/exchange/ -run
+  TestRepoPolicyBorderGolden -update` rewrites it). Both are owner-first. The
+  golden holds the top-level folders that hold an ordinary file and, in each,
+  the entries that are not ordinary. A new changelog fragment or a new guide
+  on the list does not change it; a change of the border does, and so shows
+  in review.
+- **Guides that are rules:** an agent reads a guide that
+  [`AGENTS.md`](../../AGENTS.md) links as a rule of what it may run, and
+  [`docs/lead-intake.md`](../../docs/lead-intake.md) is the manual of the
+  commands the coordinating lead runs. So these guides are the owner's, each
+  named in `owner_first` by its whole path, and so is every guide that names a
+  root command (`sudo`, `systemctl`, `runuser`, `systemd-run`, `pkexec`,
+  `doas`, `run0` or `su -c`), and so is a guide that tells an agent which
+  commands to run (`docs/qualification-codex.md`,
+  `docs/qualification-lead-mirror.md` and `docs/terminal-qualification.md`),
+  which is named by hand: no test finds a new one. A new link in `AGENTS.md`
+  to a guide of `docs/` needs the guide on that list, and a new guide with a
+  root command too: the tests fail until it is there. `docs/design/` and
+  `changelog.d/README.md` are owner-first as well.
+- **What no widening may reach:** four kinds change what a test or a build
+  runs: the files below a `testdata` folder, goldens, `*_test.go` files and the
+  inputs of `go:embed`. The first three are owner-first patterns. The inputs
+  of `go:embed` have no pattern: the test reads every embed line of the
+  tree's Go files and holds that no file they name is ordinary. Scripts, make
+  files, the toolchain and module files, unit, names and template files, the
+  instruction files, the folders `deploy`, `qualification`, `packs`,
+  `third_party`, `scripts`, `tests` and `.github`, the import guards and the
+  intake's own packages and command are owner-first patterns too.
+- **The gates:** with `ataniq-intake.json` the gates of
+  `ataniq.policy.json` build the branch's code. Whether they pass in the
+  verify view is shown only on the dev server.
+- **The tests:** `go test ./qualification/exchange/` reads both policies
+  with the intake's parser and checks their values and template digests. It
+  walks the working tree from the repository root, skipping only `.git`,
+  `build` and `.claude/worktrees`, and judges each file
+  as the review would, with its mode from the tree: no file of a mechanical
+  kind (above, and any file that starts with `#!` or has an executable bit),
+  no Go file and no file below `cmd` or `internal` is ordinary. It also holds
+  the golden, the guides by name, and that no path of the tree holds a login
+  name and no file a marker of the policy. Run it on a clean tree: an
+  untracked file is judged like any other.

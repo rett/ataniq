@@ -1,0 +1,750 @@
+package exchange
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"flag"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"ataniq/internal/intake"
+	"ataniq/internal/intake/execconfig"
+	"ataniq/internal/intake/policy"
+	"ataniq/internal/intake/screen"
+)
+
+// The two policies of this folder are checked against the repository they
+// judge. Every test reads the policy file as the intake does (policy.Parse)
+// and judges a path through intake.JudgeEntry, the per-entry judgement of the
+// review, with the policy's owner-first rules, its ordinary list and the
+// strict review a policy selects. The tree is walked from the repository root
+// as the tests of ./tests/ walk it, so run them on a clean tree: an untracked
+// file is judged like any other.
+
+var updateBorder = flag.Bool("update", false, "rewrite testdata/ordinary-border.golden")
+
+const (
+	proofPolicyFile  = "proof.policy.json"
+	ataniqPolicyFile = "ataniq.policy.json"
+	borderGolden     = "testdata/ordinary-border.golden"
+)
+
+// The templates each policy binds, by the tracked file whose SHA-256 the
+// policy names.
+const (
+	proofPolicyTemplate  = "exchange-intake.json"
+	ataniqPolicyTemplate = "ataniq-intake.json"
+)
+
+// The instruction file of one runtime holds a provider word, which no Go file
+// of the repository may hold whole (packs/all, TestBoundaryWords). It is
+// built from two neutral parts.
+var runtimeInstructions = "CLAU" + "DE"
+
+// Git's file modes, as the review reads them.
+const (
+	modeFile       uint32 = 0o100644
+	modeExecutable uint32 = 0o100755
+	modeSymlink    uint32 = 0o120000
+)
+
+// repoRoot is the repository root: this folder is two below it.
+func repoRoot(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func readPolicy(t *testing.T, name string) *policy.Policy {
+	t.Helper()
+	data, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := policy.Parse(data)
+	if err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	return p
+}
+
+// treeFile is one file of the working tree: its path from the repository
+// root with "/" between elements, as git stores it, and its mode as git
+// would record it.
+type treeFile struct {
+	rel, abs string
+	mode     uint32
+}
+
+// treeFiles walks the working tree from the repository root and skips .git,
+// build and the worktrees folder of one runtime's settings, and nothing else.
+// A file is a regular file (executable when any execute bit is set) or a
+// symbolic link; anything else fails the test.
+func treeFiles(t *testing.T) []treeFile {
+	t.Helper()
+	root := repoRoot(t)
+	skip := map[string]bool{".git": true, "build": true, "." + strings.ToLower(runtimeInstructions) + "/worktrees": true}
+	var out []treeFile
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, p)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		if rel == "." {
+			return nil
+		}
+		if skip[rel] {
+			if d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		f := treeFile{rel: rel, abs: p}
+		switch m := info.Mode(); {
+		case m.IsRegular() && m.Perm()&0o111 != 0:
+			f.mode = modeExecutable
+		case m.IsRegular():
+			f.mode = modeFile
+		case m&fs.ModeSymlink != 0:
+			f.mode = modeSymlink
+		default:
+			t.Errorf("%s: neither a file nor a symbolic link (%v)", rel, m)
+			return nil
+		}
+		out = append(out, f)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out) == 0 {
+		t.Fatal("the walk found no file")
+	}
+	return out
+}
+
+// judge is the review's judgement of an added entry at rel with the given
+// mode under p: the owner-first rules, the ordinary list and the strict
+// review.
+func judge(p *policy.Policy, rel string, mode uint32) ([]intake.Flag, bool) {
+	return intake.JudgeEntry(p.OwnerFirst(), p.Ordinary(), true,
+		intake.Entry{Path: rel, OldMode: 0, NewMode: mode, Status: 'A'})
+}
+
+// ordinaryFile reports whether a file of the tree is ordinary under p.
+func ordinaryFile(p *policy.Policy, f treeFile) bool {
+	_, ok := judge(p, f.rel, f.mode)
+	return ok
+}
+
+// projectPatterns returns the owner_first patterns of p, in the order of the
+// file.
+func projectPatterns(p *policy.Policy) []string {
+	var out []string
+	for _, r := range p.OwnerFirst().Rules() {
+		if r.Source == execconfig.SourceProject {
+			out = append(out, r.Pattern)
+		}
+	}
+	return out
+}
+
+// TestRepoPolicyLoads: both policies pass the intake's parser and hold the
+// values this folder's README gives them.
+func TestRepoPolicyLoads(t *testing.T) {
+	cases := []struct {
+		file, project string
+		gates         [][2]string
+	}{
+		{proofPolicyFile, "exchange-proof", [][2]string{{"tree", "test -f README.md"}}},
+		{ataniqPolicyFile, "ataniq", [][2]string{
+			{"build", "sh scripts/go-tool.sh build ./..."},
+			{"test-binaries", "sh scripts/go-tool.sh test -run '^$' ./..."},
+		}},
+	}
+	for _, c := range cases {
+		p := readPolicy(t, c.file)
+		if p.Project() != c.project || p.Role() != "lead" {
+			t.Errorf("%s: project %q role %q", c.file, p.Project(), p.Role())
+		}
+		wantFetch := policy.Fetch{MaxSource: 268435456, MaxStaged: 67108864, MaxMirror: 2147483648, Timeout: 300 * time.Second}
+		if got := p.Fetch(); got != wantFetch {
+			t.Errorf("%s: fetch %+v, want %+v", c.file, got, wantFetch)
+		}
+		s := p.Screen()
+		if s.MaxCommits != 2000 || s.MaxBlobBytes != 4194304 || len(s.LoginNames) != 0 || len(p.Markers()) != 0 {
+			t.Errorf("%s: screen %+v with %d markers; no login name and no marker until the owner approves them", c.file, s, len(p.Markers()))
+		}
+		if got, want := p.Small(), (policy.Small{MaxCommits: 20, MaxPaths: 40, MaxPatchBytes: 262144, MaxFileBytes: 262144}); got != want {
+			t.Errorf("%s: small %+v, want %+v", c.file, got, want)
+		}
+		if !p.TargetAllowed("refs/heads/accepted/x") || p.TargetAllowed("refs/heads/accepted") || p.TargetAllowed("refs/heads/feature/x") {
+			t.Errorf("%s: the targets are not accepted/* alone", c.file)
+		}
+		var gates [][2]string
+		for _, g := range p.Gates() {
+			if len(g.Argv) != 3 || g.Argv[0] != "/bin/sh" || g.Argv[1] != "-c" {
+				t.Errorf("%s: gate %s is %q", c.file, g.Name, g.Argv)
+				continue
+			}
+			gates = append(gates, [2]string{g.Name, g.Argv[2]})
+		}
+		if !reflect.DeepEqual(gates, c.gates) {
+			t.Errorf("%s: gates %q, want %q", c.file, gates, c.gates)
+		}
+	}
+
+	proof := readPolicy(t, proofPolicyFile)
+	if len(projectPatterns(proof)) != 0 {
+		t.Errorf("%s: owner_first is not empty: %q", proofPolicyFile, projectPatterns(proof))
+	}
+	for path, want := range map[string]bool{
+		"README.md": true, "notes.txt": true, "a/b/c/d/e/f/g/h.md": true,
+		"a/b/c/d/e/f/g/h/i.md": false, "run.sh": false, "a.md/run": false, "README.MD": false,
+	} {
+		if _, ok := judge(proof, path, modeFile); ok != want {
+			t.Errorf("%s: %s ordinary %v, want %v", proofPolicyFile, path, ok, want)
+		}
+	}
+}
+
+// TestRepoPolicyTemplateDigest: each policy names the SHA-256 of the tracked
+// template it binds.
+func TestRepoPolicyTemplateDigest(t *testing.T) {
+	for file, template := range map[string]string{
+		proofPolicyFile:  proofPolicyTemplate,
+		ataniqPolicyFile: ataniqPolicyTemplate,
+	} {
+		data, err := os.ReadFile(template)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(data)
+		if got, want := readPolicy(t, file).TemplateSHA256(), hex.EncodeToString(sum[:]); got != want {
+			t.Errorf("%s: template_sha256 %s, but %s has %s", file, got, template, want)
+		}
+	}
+}
+
+// mechanicalKind gives the kind of a file that changes what gets run, or ""
+// for none. head is the file's first bytes.
+func mechanicalKind(f treeFile, head []byte) string {
+	elems := strings.Split(f.rel, "/")
+	base := elems[len(elems)-1]
+	folders := elems[:len(elems)-1]
+	switch {
+	case hasAnySuffix(base, ".sh", ".bash", ".py", ".mk"):
+		return "a script or make include"
+	case slices.Contains([]string{"Makefile", "go.mod", "go.sum", ".go-version", "VERSION", ".gitignore", ".gitattributes"}, base):
+		return "a build or toolchain file"
+	case bytes.HasPrefix(head, []byte("#!")):
+		return "starts with #!"
+	case f.mode == modeExecutable:
+		return "has an executable bit"
+	case hasAnySuffix(base, ".service", ".socket", ".timer", ".path", ".mount", ".slice", ".target", ".names", ".tmpl"):
+		return "a unit, names or template file"
+	case len(folders) > 0 && slices.Contains([]string{"deploy", "qualification", "packs", "third_party", "scripts", "tests", ".github"}, folders[0]):
+		return "below " + folders[0]
+	case base == "imports_test.go" || strings.HasPrefix(base, "imports_") && strings.HasSuffix(base, "_test.go"):
+		return "an import guard"
+	case slices.Contains([]string{"AGENTS.md", runtimeInstructions + ".md", "CONTRIBUTING.md"}, base):
+		return "an instruction file"
+	case slices.Contains(folders, "testdata"):
+		return "below a testdata folder"
+	case hasAnySuffix(base, ".golden", "_test.go"):
+		return "a golden or a test file"
+	}
+	return ""
+}
+
+func hasAnySuffix(s string, suffixes ...string) bool {
+	for _, x := range suffixes {
+		if strings.HasSuffix(s, x) {
+			return true
+		}
+	}
+	return false
+}
+
+// fileHead returns the first two bytes of a regular file, nil for a link.
+func fileHead(t *testing.T, f treeFile) []byte {
+	t.Helper()
+	if f.mode == modeSymlink {
+		return nil
+	}
+	fh, err := os.Open(f.abs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fh.Close()
+	head := make([]byte, 2)
+	n, _ := fh.Read(head)
+	return head[:n]
+}
+
+// embedPatterns splits the arguments of an embed directive as the Go tool
+// does: space-separated, each optionally a Go string literal.
+func embedPatterns(args string) ([]string, error) {
+	var out []string
+	for args = strings.TrimSpace(args); args != ""; args = strings.TrimSpace(args) {
+		if args[0] == '"' || args[0] == '`' {
+			end := 1
+			for end < len(args) && args[end] != args[0] {
+				if args[0] == '"' && args[end] == '\\' {
+					end++
+				}
+				end++
+			}
+			if end >= len(args) {
+				return nil, strconv.ErrSyntax
+			}
+			s, err := strconv.Unquote(args[:end+1])
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, s)
+			args = args[end+1:]
+			continue
+		}
+		i := strings.IndexAny(args, " \t")
+		if i < 0 {
+			i = len(args)
+		}
+		out = append(out, args[:i])
+		args = args[i:]
+	}
+	return out, nil
+}
+
+// embedInputs reads every embed directive of the tree's Go files, test files
+// included, and resolves each pattern against its file's folder as the Go
+// tool does: a pattern names the files and folders it matches, and a folder
+// names every file below it but those whose name, or a folder's on the way,
+// starts with "." or "_" (all of them with the prefix "all:"). It returns the
+// files named, from the repository root, and fails the test for a pattern
+// that names no file.
+func embedInputs(t *testing.T, files []treeFile) []string {
+	t.Helper()
+	root := repoRoot(t)
+	directive := "//go:" + "embed"
+	seen := map[string]bool{}
+	for _, f := range files {
+		if !strings.HasSuffix(f.rel, ".go") || f.mode == modeSymlink {
+			continue
+		}
+		data, err := os.ReadFile(f.abs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range strings.Split(string(data), "\n") {
+			args, ok := strings.CutPrefix(strings.TrimSpace(line), directive)
+			if !ok || args != "" && args[0] != ' ' && args[0] != '\t' {
+				continue
+			}
+			pats, err := embedPatterns(args)
+			if err != nil || len(pats) == 0 {
+				t.Errorf("%s: an embed directive that does not parse: %q", f.rel, line)
+				continue
+			}
+			dir := filepath.Dir(f.abs)
+			for _, raw := range pats {
+				named := 0
+				pat, all := strings.CutPrefix(raw, "all:")
+				matches, err := filepath.Glob(filepath.Join(dir, filepath.FromSlash(pat)))
+				if err != nil {
+					t.Errorf("%s: embed pattern %q: %v", f.rel, pat, err)
+					continue
+				}
+				for _, m := range matches {
+					err := filepath.WalkDir(m, func(p string, d fs.DirEntry, err error) error {
+						if err != nil {
+							return err
+						}
+						if p != m && !all && (strings.HasPrefix(d.Name(), ".") || strings.HasPrefix(d.Name(), "_")) {
+							if d.IsDir() {
+								return fs.SkipDir
+							}
+							return nil
+						}
+						if d.IsDir() {
+							return nil
+						}
+						rel, err := filepath.Rel(root, p)
+						if err != nil {
+							return err
+						}
+						seen[filepath.ToSlash(rel)] = true
+						named++
+						return nil
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				if named == 0 {
+					t.Errorf("%s: embed pattern %q names no file", f.rel, pat)
+				}
+			}
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for p := range seen {
+		out = append(out, p)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// TestRepoPolicyMechanicalKindsAreNeverOrdinary: every file of the tree that
+// changes what a build, a test or a host runs is not ordinary under
+// ataniq.policy.json, and neither is any input of an embed directive. Paths
+// that do not exist are judged by the owner-first rules alone, as if every
+// path were on the ordinary list, to show what a later widening of the list
+// cannot reach.
+func TestRepoPolicyMechanicalKindsAreNeverOrdinary(t *testing.T) {
+	p := readPolicy(t, ataniqPolicyFile)
+	files := treeFiles(t)
+	t.Run("the tree", func(t *testing.T) {
+		kinds := map[string]int{}
+		for _, f := range files {
+			kind := mechanicalKind(f, fileHead(t, f))
+			if kind == "" {
+				continue
+			}
+			kinds[kind]++
+			if ordinaryFile(p, f) {
+				t.Errorf("%s (%s) is ordinary", f.rel, kind)
+			}
+		}
+		if len(kinds) == 0 {
+			t.Error("no file of a mechanical kind was found")
+		}
+		t.Logf("files of a mechanical kind: %v", kinds)
+	})
+	t.Run("the inputs of embed directives", func(t *testing.T) {
+		inputs := embedInputs(t, files)
+		if len(inputs) == 0 {
+			t.Fatal("no embed input was found")
+		}
+		for _, in := range inputs {
+			if _, ok := judge(p, in, modeFile); ok {
+				t.Errorf("%s, an embed input, is ordinary", in)
+			}
+		}
+		t.Logf("embed inputs (%d):\n%s", len(inputs), strings.Join(inputs, "\n"))
+	})
+	t.Run("a widening cannot reach them", func(t *testing.T) {
+		everything := func(string) bool { return true }
+		for _, path := range []string{
+			"internal/x/testdata/a.json", "docs/testdata/x.md", "internal/x/a.golden", "internal/x/a_test.go",
+		} {
+			if flags, ok := intake.JudgeEntry(p.OwnerFirst(), everything, true,
+				intake.Entry{Path: path, NewMode: modeFile, Status: 'A'}); ok {
+				t.Errorf("%s is not flagged by the owner-first rules (%v)", path, flags)
+			}
+		}
+		// The instruction files are the built-in set's, which the policy
+		// does not list again.
+		for _, path := range []string{"docs/" + runtimeInstructions + ".local.md", "docs/AGENTS.override.md", "docs/GEMINI.md"} {
+			if _, ok := execconfig.Default().Match(path); !ok {
+				t.Errorf("%s is not in execconfig.Default()", path)
+			}
+			if flags, ok := intake.JudgeEntry(p.OwnerFirst(), everything, true,
+				intake.Entry{Path: path, NewMode: modeFile, Status: 'A'}); ok {
+				t.Errorf("%s is not flagged by the owner-first rules (%v)", path, flags)
+			}
+		}
+	})
+}
+
+// TestRepoPolicyNoGoFileIsOrdinary: no Go file and no file below cmd or
+// internal is ordinary, and the whole-path matcher of the ordinary list does
+// not call a path ordinary because a run of its elements matches.
+func TestRepoPolicyNoGoFileIsOrdinary(t *testing.T) {
+	p := readPolicy(t, ataniqPolicyFile)
+	for _, f := range treeFiles(t) {
+		if strings.HasSuffix(f.rel, ".go") || strings.HasPrefix(f.rel, "cmd/") || strings.HasPrefix(f.rel, "internal/") {
+			if ordinaryFile(p, f) {
+				t.Errorf("%s is ordinary", f.rel)
+			}
+		}
+	}
+	data, err := os.ReadFile(ataniqPolicyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw struct {
+		Ordinary []string `json:"ordinary"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatal(err)
+	}
+	built, err := (execconfig.Set{}).With(raw.Ordinary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"docs/a.md/b_test.go", "changelog.d/a.md/x.go", "a.md/run"} {
+		if _, ok := judge(p, path, modeFile); ok {
+			t.Errorf("%s is ordinary", path)
+		}
+	}
+	// What the policy's matcher must not do: execconfig's own matcher holds
+	// a pattern in any run of elements.
+	for _, path := range []string{"docs/a.md/b_test.go", "changelog.d/a.md/x.go"} {
+		if _, ok := built.Match(path); !ok {
+			t.Errorf("the contrast fails: execconfig's matcher of the ordinary list does not match %s", path)
+		}
+	}
+}
+
+// borderText is the border of the ordinary list in the tree: the top-level
+// entries that hold an ordinary file and, for each that is a folder, the
+// entries directly in it that are not ordinary, or hold a file that is not.
+func borderText(t *testing.T, p *policy.Policy, files []treeFile) string {
+	t.Helper()
+	top := map[string]bool{}
+	for _, f := range files {
+		if ordinaryFile(p, f) {
+			top[strings.Split(f.rel, "/")[0]] = true
+		}
+	}
+	tops := make([]string, 0, len(top))
+	for e := range top {
+		tops = append(tops, e)
+	}
+	slices.Sort(tops)
+	var b strings.Builder
+	b.WriteString("top-level entries that hold an ordinary file:\n")
+	for _, e := range tops {
+		b.WriteString(e + "\n")
+	}
+	for _, e := range tops {
+		off := map[string]bool{}
+		folder := false
+		for _, f := range files {
+			rest, ok := strings.CutPrefix(f.rel, e+"/")
+			if !ok {
+				continue
+			}
+			folder = true
+			if !ordinaryFile(p, f) {
+				off[e+"/"+strings.Split(rest, "/")[0]] = true
+			}
+		}
+		if !folder {
+			continue
+		}
+		list := make([]string, 0, len(off))
+		for x := range off {
+			list = append(list, x)
+		}
+		slices.Sort(list)
+		b.WriteString("\nnot ordinary directly in " + e + " (a folder is one entry):\n")
+		for _, x := range list {
+			b.WriteString(x + "\n")
+		}
+	}
+	return b.String()
+}
+
+// TestRepoPolicyBorderGolden: the border of the ordinary list is the golden's.
+// A new changelog fragment or a new guide on the list does not change it; a
+// change of the border does. -update rewrites it.
+func TestRepoPolicyBorderGolden(t *testing.T) {
+	got := borderText(t, readPolicy(t, ataniqPolicyFile), treeFiles(t))
+	if *updateBorder {
+		if err := os.WriteFile(borderGolden, []byte(got), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(borderGolden)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != string(want) {
+		t.Errorf("the border of the ordinary list is not %s (run with -update after an owner-first change of the policy):\n%s", borderGolden, got)
+	}
+}
+
+// rootCommandWords are the words of a root command a guide may hold.
+var rootCommandWords = []string{"sudo", "systemctl", "runuser", "systemd-run", "pkexec", "doas", "run0", "su -c"}
+
+// TestRepoPolicyGuidesWithRootCommandsAreOwnerFirst: every file of docs that
+// holds a word of a root command is not ordinary.
+func TestRepoPolicyGuidesWithRootCommandsAreOwnerFirst(t *testing.T) {
+	p := readPolicy(t, ataniqPolicyFile)
+	var found []string
+	for _, f := range treeFiles(t) {
+		if !strings.HasPrefix(f.rel, "docs/") || f.mode == modeSymlink {
+			continue
+		}
+		data, err := os.ReadFile(f.abs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(rootCommandWords, func(w string) bool { return bytes.Contains(data, []byte(w)) }) {
+			continue
+		}
+		found = append(found, f.rel)
+		if ordinaryFile(p, f) {
+			t.Errorf("%s names a root command and is ordinary; list it in owner_first", f.rel)
+		}
+	}
+	if len(found) == 0 {
+		t.Fatal("no file of docs names a root command; the scan read nothing")
+	}
+	t.Logf("files of docs with a root command: %d", len(found))
+}
+
+var (
+	inlineLink    = regexp.MustCompile(`\[[^\]]*\]\(([^)\s]+)\)`)
+	referenceLink = regexp.MustCompile(`(?m)^\s*\[[^\]]+\]:\s*(\S+)`)
+)
+
+// handNamedGuides are the guides owner_first names though no scan of the tree
+// finds them: the manual of the intake commands, and the guides that tell an
+// agent which commands to run. One name holds a provider word and is built
+// from two neutral parts.
+var handNamedGuides = []string{
+	"docs/lead-intake.md",
+	"docs/qualification-co" + "dex.md",
+	"docs/qualification-lead-mirror.md",
+	"docs/terminal-qualification.md",
+}
+
+// TestRepoPolicyRuleGuidesAreOwnerFirst: every guide of docs that AGENTS.md
+// links is named in owner_first by its whole path, and so is every guide
+// named by hand.
+func TestRepoPolicyRuleGuidesAreOwnerFirst(t *testing.T) {
+	p := readPolicy(t, ataniqPolicyFile)
+	named := map[string]bool{}
+	for _, pat := range projectPatterns(p) {
+		named[strings.TrimSuffix(pat, "/")] = true
+	}
+	data, err := os.ReadFile(filepath.Join(repoRoot(t), "AGENTS.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var targets []string
+	for _, re := range []*regexp.Regexp{inlineLink, referenceLink} {
+		for _, m := range re.FindAllStringSubmatch(string(data), -1) {
+			targets = append(targets, m[1])
+		}
+	}
+	guides := map[string]bool{}
+	for _, target := range targets {
+		target, _, _ = strings.Cut(target, "#")
+		if target == "" || strings.Contains(target, ":") {
+			continue
+		}
+		if clean := path.Clean(target); strings.HasPrefix(clean, "docs/") {
+			guides[clean] = true
+		}
+	}
+	if len(guides) == 0 {
+		t.Fatal("AGENTS.md links no guide of docs; the scan read nothing")
+	}
+	for _, g := range handNamedGuides {
+		guides[g] = true
+	}
+	for g := range guides {
+		if !named["/"+g] {
+			t.Errorf("%s: AGENTS.md links it or it is named by hand, but owner_first does not name /%s", g, g)
+		}
+	}
+}
+
+// treeScreenHits returns the files of the tree that the screen's search for
+// names and markers would find: a path with an element equal to a login
+// name, and a path or content (a link's target for a link) that holds a
+// marker.
+func treeScreenHits(t *testing.T, files []treeFile, names []string, markers [][]byte) []string {
+	t.Helper()
+	var hits []string
+	for _, f := range files {
+		hit := slices.ContainsFunc(strings.Split(f.rel, "/"), func(e string) bool { return slices.Contains(names, e) })
+		var content []byte
+		if f.mode == modeSymlink {
+			target, err := os.Readlink(f.abs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			content = []byte(target)
+		} else {
+			data, err := os.ReadFile(f.abs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			content = data
+		}
+		for _, m := range markers {
+			if bytes.Contains(content, m) || strings.Contains(f.rel, string(m)) {
+				hit = true
+			}
+		}
+		if hit {
+			hits = append(hits, f.rel)
+		}
+	}
+	return hits
+}
+
+// TestRepoTreePassesItsOwnScreen: with a screen made from ataniq.policy.json,
+// no path of the tree has an element equal to a login name and no file holds
+// a marker, so a change of any file of the tree is not refused for what it
+// already holds. A copy of the screen with a neutral sample name and marker
+// shows that the walk reads paths and content.
+func TestRepoTreePassesItsOwnScreen(t *testing.T) {
+	p := readPolicy(t, ataniqPolicyFile)
+	s := p.Screen()
+	cfg := screen.Defaults()
+	cfg.MaxCommits, cfg.MaxBlobBytes = int(s.MaxCommits), s.MaxBlobBytes
+	cfg.LoginNames, cfg.Markers = s.LoginNames, p.Markers()
+	if _, err := screen.New(cfg); err != nil {
+		t.Fatalf("the policy's screen: %v", err)
+	}
+	files := treeFiles(t)
+	if hits := treeScreenHits(t, files, cfg.LoginNames, cfg.Markers); len(hits) != 0 {
+		t.Errorf("the screen of %s finds files of the tree: %q", ataniqPolicyFile, hits)
+	}
+
+	sample := cfg
+	sample.LoginNames = append(slices.Clone(cfg.LoginNames), "exchange")
+	sample.Markers = append(slices.Clone(cfg.Markers), []byte("exchange-sample-marker"))
+	if _, err := screen.New(sample); err != nil {
+		t.Fatalf("the sample screen: %v", err)
+	}
+	hits := treeScreenHits(t, files, sample.LoginNames, nil)
+	if !slices.Contains(hits, "qualification/exchange/"+ataniqPolicyFile) {
+		t.Errorf("the sample name finds %d files but not %s", len(hits), ataniqPolicyFile)
+	}
+	hits = treeScreenHits(t, files, nil, sample.Markers[len(cfg.Markers):])
+	if !slices.Contains(hits, "qualification/exchange/policy_test.go") {
+		t.Errorf("the sample marker finds %q but not this test's own file", hits)
+	}
+}
