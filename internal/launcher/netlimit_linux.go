@@ -22,8 +22,10 @@ import (
 // running unit after the start.
 
 // networkPolicy is the network policy of every workload the launcher starts.
-// Nothing in a request, a file or the configuration names another one.
-const networkPolicy = sandboxnet.PolicyDropLocal
+// Nothing in a request, a file or the configuration names another one. It
+// follows the managed policy: the switch of managed starts to another policy
+// changes sandboxnet.ManagedPolicy alone, and this line with it.
+const networkPolicy = sandboxnet.ManagedPolicy
 
 // maxHostAddrs is the most addresses of the host a workload's deny list gets
 // after the policy's own prefixes.

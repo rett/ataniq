@@ -137,11 +137,11 @@ func (rg *rig) mustBeSent(workload string) {
 }
 
 func provenLine(unit string, added int) string {
-	return fmt.Sprintf("ataniq-launcher: network limit proven: unit %s policy drop-local/1 host addresses added %d\n", unit, added)
+	return fmt.Sprintf("ataniq-launcher: network limit proven: unit %s policy %s host addresses added %d\n", unit, networkPolicy, added)
 }
 
 func notProvenLine(unit string, added int, reason string) string {
-	return fmt.Sprintf("ataniq-launcher: network limit not proven: unit %s policy drop-local/1 host addresses added %d: %s\n", unit, added, reason)
+	return fmt.Sprintf("ataniq-launcher: network limit not proven: unit %s policy %s host addresses added %d: %s\n", unit, networkPolicy, added, reason)
 }
 
 // The proof runs once, for the workload alone, with the lists that were sent,
