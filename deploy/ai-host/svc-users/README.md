@@ -149,7 +149,7 @@ with `#` are ignored):
 | `instkey KEY VALUE` | the `authority` and `incarnation` lines of the instance file |
 | `unit KIND PATH [-> TARGET]` | each `ataniq*` entry, each link to an `ataniq-m2-` name, a `socket.d` directly in a search path when it is a link, and each link directly in a search path whose name ends in `.socket` and whose target holds `ataniqd-desk.socket` or `ataniq-launcher.socket` (a second name of the unit, not resolved or opened), in the system unit search paths |
 | `globaldropin PATH` | each file under a `service.d` folder there, and each `*.conf` file or link, except a link to `/dev/null`, under a `socket.d` folder directly in a search path |
-| `sockunit KEY VALUE` | the `[Socket]` lines of `ataniqd-desk.socket`, read as systemd reads them: blanks at either end of a line are stripped (an indented `ListenStream` or a tab-indented `SocketMode` is listed, and judged), blank lines and lines starting with `#` or `;` are skipped, a key starts with a letter and holds letters, digits, dashes and underscores, and an empty value is `-`; a unit that is a link is not read, and only its `unit l` record shows it; a line of that section that is not `KEY=VALUE` or ends in a backslash, and a section header that is not closed, is a `badline sockunit N` (a stop) |
+| `sockunit KEY VALUE` | the `[Socket]` lines of `ataniqd-desk.socket` (none when `/etc/systemd` or `/etc/systemd/system` is a link), read as systemd reads them: blanks at either end of a line are stripped (an indented `ListenStream` or a tab-indented `SocketMode` is listed, and judged), blank lines and lines starting with `#` or `;` are skipped, a key starts with a letter and holds letters, digits, dashes and underscores, and an empty value is `-`; a unit that is a link is not read, and only its `unit l` record shows it; a line of that section that is not `KEY=VALUE` or ends in a backslash, and a section header that is not closed, is a `badline sockunit N` (a stop) |
 | `polkit SHA256 SYSTEMD1 ATANIQ PATH` | each polkit rule file, with whether it mentions `org.freedesktop.systemd1` and `ataniq` |
 | `yama N` | the Yama ptrace scope, or `yama missing` |
 | `badname PATH`, `badline WHAT N` | something the check could not list safely or parse |
@@ -341,7 +341,11 @@ note, since the home's socket exists only after enrollment; with
 manager, so `/etc/systemd/system/ataniqd-desk.socket` must exist (whether or not
 the socket does) and set `ListenStream` to the desk path, `SocketUser=root`,
 `SocketGroup=ataniq-desk`, `SocketMode=0660` and
-`FileDescriptorName=ataniq-desk`.
+`FileDescriptorName=ataniq-desk`. The unit is read through `/etc/systemd` and
+`/etc/systemd/system`; when either is a link, is not owned by root, or can be
+written by its group or by others, the check names that folder and judges no
+unit, since it reads no unit through a link and the folder's owner could
+replace the unit after the check.
 
 Each launch folder is checked when present. `holder/STEM` (STEM is `ataniq-m2-`
 and 32 hex digits) is `root:root` 0755. The regular files `launch.record`,
@@ -382,7 +386,9 @@ folder directly in a search path (`/run/systemd/transient` too), an
 `socket.d` that is a link, which the check reads nothing through. A link to
 `/dev/null` in a `socket.d` sets nothing and gives no record; the check does
 not work out whether the same name in another folder would replace it.
-A `socket.d` lower than the search path is no drop-in folder.
+A `socket.d` lower than the search path is no drop-in folder. This check goes
+into a `socket.d` on another filesystem and judges what is in it, while the
+desk kit refuses one.
 
 A link whose own name ends in `.socket`, directly in a search path, and whose
 target has `ataniqd-desk.socket` or `ataniq-launcher.socket` as one of its
@@ -602,7 +608,11 @@ not), a drop-in in a `socket.d` folder, which applies to every socket unit, a
 copy or a link of either socket unit in a path systemd reads before
 `/etc/systemd/system` (`system.control`, `transient`, `generator.early`): any of
 them can change what the unit sets, and the check reads only the unit in
-`/etc/systemd/system`. Fix the unit as root, and have the system
+`/etc/systemd/system`. The same finding names `/etc/systemd` or
+`/etc/systemd/system` when it is a link (the check reads no unit through a
+link), is not owned by root or can be written by its group or by others; the
+folder is set right as root, since a unit in a folder that another account
+controls is never clean. Fix the unit as root, and have the system
 manager make the socket again. A socket the daemon made itself is refused by the
 daemon too: it serves desk only on the descriptor the system manager passes.
 

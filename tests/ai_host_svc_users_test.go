@@ -80,7 +80,7 @@ var svcUsersCases = []svcUsersCase{
 	{"GateSocketMode", "GateSocketMode", false, []string{"gate-socket-mode"}},
 	{"BrokerSocketMode", "BrokerSocketMode", false, []string{"broker-socket-mode"}},
 	{"AdminSocketMode", "AdminSocketMode", false, []string{"admin-socket-mode"}},
-	{"DeskSocketNotFromManager", "DeskSocketNotFromManager", false, []string{"desk-socket-not-from-manager", "desk-socket-unit-missing", "desk-socket-unit-link", "desk-socket-unit-wrong-mode", "desk-socket-unit-indented-listen", "desk-socket-unit-tab-indented-mode", "desk-socket-unit-listen-elsewhere", "desk-socket-unit-no-descriptor-name", "desk-socket-dropin", "desk-socket-shadow-copy", "desk-socket-prefix-dropin", "launcher-socket-prefix-dropin", "socket-type-dropin", "desk-socket-alias", "launcher-socket-alias"}},
+	{"DeskSocketNotFromManager", "DeskSocketNotFromManager", false, []string{"desk-socket-not-from-manager", "desk-socket-unit-missing", "desk-socket-unit-link", "desk-socket-unit-wrong-mode", "desk-socket-unit-indented-listen", "desk-socket-unit-tab-indented-mode", "desk-socket-unit-listen-elsewhere", "desk-socket-unit-no-descriptor-name", "desk-socket-dropin", "desk-socket-shadow-copy", "desk-socket-prefix-dropin", "launcher-socket-prefix-dropin", "socket-type-dropin", "desk-socket-alias", "launcher-socket-alias", "desk-socket-unit-folder-link", "desk-socket-unit-folder-writable"}},
 	{"LaunchFolderNotRootOwned", "LaunchFolderNotRootOwned", false, []string{"launch-folder-not-root-owned", "launch-record-wrong-mode", "launch-definition-wrong-mode", "launch-record-not-holder-group", "launch-ctl-not-setgid", "launch-ctl-not-holder-owned", "launch-state-wrong-mode", "launch-hook-wrong-group"}},
 	{"UnexpectedLaunchEntry", "UnexpectedLaunchEntry", false, []string{"unexpected-launch-entry", "unexpected-hook-entry", "unexpected-launch-file"}},
 	{"SecondInstanceStops", "SecondInstanceStops", true, []string{"second-instance"}},
@@ -283,6 +283,7 @@ func TestAiHostSvcUsers(t *testing.T) {
 	t.Run("SocketUnitLinkIsNotRead", svcUsersSocketUnitLinkIsNotRead)
 	t.Run("SocketDropInFolders", svcUsersSocketDropInFolders)
 	t.Run("SocketAliases", svcUsersSocketAliases)
+	t.Run("SocketUnitFolderLinkIsNotRead", svcUsersSocketUnitFolderLinkIsNotRead)
 	t.Run("LinkedUnitPathIsSearched", svcUsersLinkedUnitPathIsSearched)
 	t.Run("TreeRefusesFilesystemRoot", svcUsersTreeRefusesFilesystemRoot)
 	t.Run("SelfTestWritesNothing", svcUsersSelfTestWritesNothing)
@@ -1461,6 +1462,24 @@ func svcUsersSocketDropInFolders(t *testing.T) {
 		}
 	})
 
+	// A socket.d on another filesystem is searched like the rest, and judged by
+	// what is in it: tf_find does not stay on one filesystem (no -xdev). A test
+	// cannot mount, so the script is read.
+	t.Run("tf_find has no -xdev", func(t *testing.T) {
+		data, err := os.ReadFile(filepath.Join(root(t), svcUsersScript))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, body, ok := strings.Cut(string(data), "\ntf_find() {\n")
+		if !ok {
+			t.Fatal("no function tf_find in the script")
+		}
+		body, _, _ = strings.Cut(body, "\n}\n")
+		if strings.Contains(body, "-xdev") || strings.Contains(body, "-mount") {
+			t.Errorf("tf_find stays on one filesystem: a socket.d that is a mount point would not be searched\n%s", body)
+		}
+	})
+
 	// A global drop-in for services stays a note.
 	t.Run("a service.d with a .conf is a note", func(t *testing.T) {
 		tr := newSvcUsersTree(t)
@@ -1565,6 +1584,80 @@ func svcUsersSocketAliases(t *testing.T) {
 			slices.Sort(wantF)
 			if code != wantCode || !slices.Equal(gotF, wantF) {
 				t.Errorf("exit %d, want %d, and the findings\n got  %q\n want %q", code, wantCode, gotF, wantF)
+			}
+		})
+	}
+}
+
+// The desk socket unit is not read through /etc/systemd or /etc/systemd/system
+// when that folder is a link: the listing holds no sockunit record and nothing
+// of the file. And a host whose unit folder is a link, or belongs to another
+// account, fails for the folder alone, with the unit's records left out.
+func svcUsersSocketUnitFolderLinkIsNotRead(t *testing.T) {
+	svcUsersUnprivileged(t)
+	const planted = "planted-value"
+	const text = "[Socket]\nListenStream=/run/" + planted + "\n" + planted + " and no equals sign\n"
+	host, err := os.ReadFile(filepath.Join(root(t), svcUsersDir, "self-test", "clean", "host.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, folder := range []string{"/etc/systemd", "/etc/systemd/system"} {
+		t.Run(strings.ReplaceAll(strings.TrimPrefix(folder, "/"), "/", "-"), func(t *testing.T) {
+			tr := newSvcUsersTree(t)
+			tr.fill()
+			tr.file("etc/systemd/system/ataniqd-desk.socket", text, 0o644)
+			// The folder is moved, and a link stands in its place.
+			rel := strings.TrimPrefix(folder, "/")
+			moved := "srv/moved-" + strings.ReplaceAll(rel, "/", "-")
+			tr.dir("srv", 0o755)
+			if err := os.Rename(tr.path(rel), tr.path(moved)); err != nil {
+				t.Fatal(err)
+			}
+			back, err := filepath.Rel(filepath.Dir(rel), moved)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tr.link(back, rel)
+			if data, err := os.ReadFile(tr.path("etc/systemd/system/ataniqd-desk.socket")); err != nil || string(data) != text {
+				t.Fatalf("the link does not lead to the planted file: %v", err)
+			}
+			out, lines := svcUsersListing(t, tr)
+			if got := svcUsersLines(out, "sockunit ", "badline sockunit"); len(got) != 0 {
+				t.Errorf("the unit was read through the link: %q", got)
+			}
+			if strings.Contains(out, planted) {
+				t.Errorf("the listing holds text of the file:\n%s", out)
+			}
+			var st string
+			for _, l := range lines {
+				if strings.HasPrefix(l, "stat ") && strings.HasSuffix(l, " "+folder) {
+					st = l
+				}
+			}
+			if !strings.HasPrefix(st, "stat l ") {
+				t.Fatalf("the listing has no link record of %s: %q", folder, st)
+			}
+
+			// The clean host, with the folder's record as a link, and as a folder of
+			// another account, and without the unit's own records.
+			for _, tc := range []struct{ name, stat, want string }{
+				{"a link", "stat l 0 0 777 " + folder, "finding: DeskSocketNotFromManager: " + folder + " is a link, and the check reads no unit through a link"},
+				{"a folder of another account", "stat d 1000 1000 755 " + folder, "finding: DeskSocketNotFromManager: " + folder + " is owned by uid 1000, not by root"},
+			} {
+				var judged []string
+				for _, l := range strings.Split(strings.TrimSuffix(string(host), "\n"), "\n") {
+					switch {
+					case strings.HasPrefix(l, "sockunit "):
+					case strings.HasPrefix(l, "stat ") && strings.HasSuffix(l, " "+folder):
+						judged = append(judged, tc.stat)
+					default:
+						judged = append(judged, l)
+					}
+				}
+				report, code := svcUsersRun(t, "--self-test", "--fixtures", svcUsersCaseFiles(t, map[string]string{"host.txt": strings.Join(judged, "\n") + "\n"}))
+				if got := svcUsersLines(report, "finding: ", "stop: "); code != 1 || !slices.Equal(got, []string{tc.want}) {
+					t.Errorf("%s: exit %d, want 1 and the finding\n got  %q\n want %q", tc.name, code, got, []string{tc.want})
+				}
 			}
 		})
 	}
