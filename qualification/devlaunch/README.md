@@ -2059,27 +2059,39 @@ the seed is not typed after `sign-in`.
    Without it nothing is copied. The kit cannot tell what a note says, so whoever
    chose the list has read every file.
 2. `memory-seed` (root, lead): on the scratch machine the lead types it, logged;
-   on every other host it is the owner's hand, as root. The first command holds
-   the list and the copies in `OUT` to the digest. The second makes the folder
-   `projects/-work-PROJECT/memory` in the config folder and fails when `projects`
-   exists. The third writes each file as the workload user with mode 0600, never
-   over a file that is there, and stops at the first one that fails with a line
-   that starts with `stop:`. Its exit status is 0 even then, so read what it
-   prints. The fourth holds the files in place to the same digest and prints
-   `the memory is seeded`. The fifth lists the names: those of the list and no
-   other.
+   on every other host it is the owner's hand, as root. The first command does all
+   of it, in this order. Root makes a private folder,
+   `/run/ataniq-devlaunch-memory-seed.XXXXXXXX`, mode 0700, and copies the list
+   into it. It holds that copy to the digest, which stands in the command. It
+   copies each file that the checked list names and holds the copies to the list.
+   Then it prints `the memory list and its copies are the ones shown`. Only now
+   does anything reach the workload user: it makes the folder
+   `projects/-work-PROJECT/memory` in the config folder, which fails when
+   `projects` exists, and writes each file with mode 0600 from root's copy, never
+   over a file that is there. The files in place are held to the same list, and
+   the command prints `the memory is seeded`. The second command lists the names:
+   those of the list and no other.
 
-Root reads the list and the copies from `OUT` again after the first command has
-checked them, so nothing may write to `OUT` between the first command and the
-fourth.
+`OUT` belongs to the account that ran the kit, which can change it at any time, also
+into links. So root hands on nothing that it reads there before it has compared its
+own copy, and the workload user gets those copies as its input and never a path of
+`OUT`. Root opens each file with `dd` and the flags `nofollow` and `nonblock`. A link
+in the place of a file is an error, and a FIFO is one too or reads as empty, so
+nothing waits for a writer. A link in the place of a whole folder is followed. That
+does no harm, because what lies there is not what the list says, and the step stops.
+At most 64 KiB and one byte are read of each file.
 
-If the second command says at the first try that `projects` exists, the folder is
-not new: remove nothing, stop and report. If the step stops half way, and only
-before the sign-in, remove what it made with the `rm` command that its text
-writes out, and type it again from the first command. After a good seed the step
-is not typed again. A second run overwrites no note. Its second command fails,
-and whoever types it stops there, because going on could bring back a note that
-the lead has removed.
+A failure prints a line that starts with `stop:`, and the exit status is 1. Root's
+private folder is removed at the end, on every stop and on a signal. Only a `kill -9`
+leaves it: then root removes it by hand. `/run` is in memory, so no copy outlives a
+reboot.
+
+If the line ends with `nothing was made`, the config folder is as it was: remove
+nothing, stop and report. If `mkdir` says before it at the first try that `projects`
+exists, the folder is not new. If the step stops half way, and only before the
+sign-in, remove what it made with the `rm` command that its text writes out, and type
+it again from the first command. After a good seed the step is not typed again. A
+second run stops at `projects` and changes nothing.
 
 `sign-in-check` then also shows the folder `projects`. A renewal leaves the notes
 alone, because it moves only the login file. So does the update mode, which takes

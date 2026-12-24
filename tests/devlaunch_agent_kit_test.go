@@ -2,6 +2,7 @@ package tests
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -18,7 +19,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"ataniq/internal/leadsandbox/profile"
 	"ataniq/internal/leadsandbox/sandboxnet"
@@ -41,7 +44,8 @@ import (
 // nothing on their PATH but sh and the tools that command names (grep, rm, ls,
 // rmdir, stat, mkdir, cp, chown, chmod and mv, or a stub of mv). The tests of
 // memory-seed run its whole commands in the same way, with the workspace of the
-// prefix a temporary folder and without its runuser and env.
+// prefix and root's private folder below temporary folders and without its
+// runuser and env.
 
 const (
 	dlakScript  = "qualification/devlaunch/agent-kit.sh"
@@ -6897,10 +6901,7 @@ func dlakSeedCommands(t *testing.T) {
 	for id, want := range map[string][]string{
 		"memory-list": {"cat -- OUT/memory.sha256", "sha256sum -- OUT/memory.sha256"},
 		"memory-seed": {
-			`test "$(sha256sum < OUT/memory.sha256)" = "` + hex + `  -" && (cd -- OUT/memory && sha256sum --check --strict --quiet -- ../memory.sha256) && echo the memory list and its copies are the ones shown`,
-			w + ` sh -c 'mkdir -- "$0" && mkdir -- "$0/$1" && mkdir -- "$0/$1/memory"' ` + projects + " -work-sample",
-			"while read -r h n; do " + w + ` sh -c 'set -C && cat > "$0"' ` + notes + `/$n < OUT/memory/$n || { echo "stop: $n was not written" >&2; break; }; done < OUT/memory.sha256`,
-			`test "$(sha256sum < OUT/memory.sha256)" = "` + hex + `  -" && ` + w + ` sh -c 'cd -- "$0" && sha256sum --check --strict --quiet && echo the memory is seeded' ` + notes + " < OUT/memory.sha256",
+			"sh -c '" + dlakSeedScript + "' OUT " + hex + " " + dlakSeedPrivate + " " + projects + " -work-sample " + w,
 			w + " ls -A " + notes,
 		},
 	} {
@@ -6913,10 +6914,13 @@ func dlakSeedCommands(t *testing.T) {
 			"whoever chose the list has read them: no credential, no setting, no conversation, and nothing real for a trial lead."},
 		"memory-seed": {"only on the owner's word for the digest " + hex + ", and only before the sign-in", "They are copied once, never again and never back.",
 			"That is not confirmed for this build: the first start shows it.", "Stop on any failed command.",
-			"The first must print the words the memory list and its copies are the ones shown.", "The second makes the three folders and must print nothing.",
-			"a line that starts with stop: is its failure, because the loop itself exits 0", "The fourth must print the words the memory is seeded.",
-			"The fifth must print the names of the list and no other, in any order.", "sign-in-check will then also show the folder projects.",
-			"If the second command says at the first try that projects exists, the folder is not new: remove nothing, stop and report.",
+			"into a new folder " + dlakSeedPrivate + ".XXXXXXXX that only root can enter. It follows no link in the place of a file and waits for no FIFO.",
+			"There it compares the list with the digest and the files with the list. Only then does it make the three folders and write the files as the workload user, from root's copies and never from OUT,",
+			"It removes root's folder at the end and on every stop.",
+			"It must print the words the memory list and its copies are the ones shown, and then the words the memory is seeded.", "A line that starts with stop: is its failure.",
+			"If that line ends with nothing was made, the config folder is as it was: remove nothing, stop and report.",
+			"If mkdir says before it at the first try that projects exists, the folder is not new.",
+			"The second command must print the names of the list and no other, in any order.", "sign-in-check will then also show the folder projects.",
 			"only before the sign-in, remove what this step made with " + w + " rm -r -- " + projects + " and type the step again from the first command."},
 	} {
 		text := dlakStepByID(steps, id).text
@@ -6940,17 +6944,46 @@ func dlakSeedCommands(t *testing.T) {
 	}
 }
 
-// dlakSeed is a sample write with the memory options and a temporary workspace
-// with the config folder as trust leaves it.
+// dlakSeedScript is the script of memory-seed's first command, word for word, and
+// dlakSeedPrivate the start of the name of root's private folder.
+const (
+	dlakSeedPrivate = "/run/ataniq-devlaunch-memory-seed"
+	dlakSeedScript  = `umask 077; o=$0; d=$1; q=$2; j=$3; k=$4; shift 4; p=; end() { test -z "$p" || rm -r -f -- "$p"; }; stop() { printf "stop: %s\n" "$1" >&2; exit 1; }; ` +
+		`take() { dd if="$o/$1" of="$p/$1" iflag=nofollow,nonblock,fullblock bs=65537 count=1 status=none || stop "$1 could not be copied, nothing was made"; }; ` +
+		`trap end 0; trap "exit 1" 1 2 3 13 15; p=$(mktemp -d -- "$q.XXXXXXXX") && mkdir -- "$p/memory" || stop "there is no private folder, nothing was made"; ` +
+		`take memory.sha256; test "$(sha256sum < "$p/memory.sha256")" = "$d  -" || stop "the list is not the one shown, nothing was made"; ` +
+		`while read -r h n; do take "memory/$n"; done < "$p/memory.sha256"; ` +
+		`(cd -- "$p/memory" && sha256sum --check --strict --quiet -- ../memory.sha256) || stop "a copy is not the one shown, nothing was made"; ` +
+		`echo the memory list and its copies are the ones shown; ` +
+		`"$@" mkdir -- "$j" || stop "the folder projects was not made, nothing was made"; "$@" mkdir -- "$j/$k" "$j/$k/memory" || stop "the folder of the notes was not made"; ` +
+		`while read -r h n; do "$@" sh -c "set -C && cat > \"\$0\"" "$j/$k/memory/$n" < "$p/memory/$n" || stop "$n was not written"; done < "$p/memory.sha256"; ` +
+		`"$@" sh -c "cd -- \"\$0\" && sha256sum --check --strict --quiet" "$j/$k/memory" < "$p/memory.sha256" || stop "a file in place is not the one shown"; echo the memory is seeded`
+)
+
+// dlakSeed is a sample write with the memory options, a temporary workspace with
+// the config folder as trust leaves it, and a temporary folder in the place of
+// /run. hook, when set, runs with one call of a program.
 type dlakSeed struct {
-	out, ws, cfg, notes string
-	names               []string
-	steps               []dlakStep
+	out, ws, cfg, notes, run string
+	names                    []string
+	steps                    []dlakStep
+	hook                     *dlakSeedHook
+}
+
+// dlakSeedHook is shell text that runs right after (or, with before, right
+// before) the call n of tool, counted from 1 over one printed command: a change
+// that another account makes while root's command runs.
+type dlakSeedHook struct {
+	tool   string
+	n      int
+	before bool
+	text   string
 }
 
 const (
 	dlakSeedShown = "the memory list and its copies are the ones shown\n"
 	dlakSeedDone  = "the memory is seeded\n"
+	dlakSeedNone  = ", nothing was made\n"
 )
 
 func dlakSeedRoom(t *testing.T) dlakSeed {
@@ -6969,23 +7002,24 @@ func dlakSeedRoom(t *testing.T) dlakSeed {
 	dlakWrite(t, trust, "the trust entry\n")
 	dlakWrite(t, filepath.Join(cfg, "CLAUDE.md"), "")
 	dlakMkdir(t, filepath.Join(cfg, "skills"))
-	return dlakSeed{out: out, ws: ws, cfg: cfg, notes: filepath.Join(cfg, "projects/-work-sample/memory"), names: dlakMemNames(t), steps: dlakSteps(string(steps))}
+	return dlakSeed{out: out, ws: ws, cfg: cfg, notes: filepath.Join(cfg, "projects/-work-sample/memory"), run: t.TempDir(), names: dlakMemNames(t), steps: dlakSteps(string(steps))}
 }
 
-// sh runs a printed command as root's shell would, under umask 022. Of the
-// prefix that makes it the workload user's it keeps the last part, the sh -c of
-// the umask and the cd, with the temporary workspace. The PATH holds only sh and
-// the tools.
-func (s dlakSeed) sh(t *testing.T, printed string, tools ...string) (string, string, int) {
+// command makes a printed command one that runs as root's shell would, under
+// umask 022, on the temporary folders. Of the prefix that makes it the workload
+// user's it keeps the last part, the sh -c of the umask and the cd, with the
+// temporary workspace. The PATH holds only sh and the tools. A command that waits,
+// on a FIFO say, is ended with its whole process group.
+func (s dlakSeed) command(t *testing.T, printed string, tools ...string) *exec.Cmd {
 	t.Helper()
 	prefix := dlakW(dlakSampleVals)
 	last, ok := strings.CutSuffix(prefix[strings.Index(prefix, " sh -c 'umask 077 ")+1:], dlakSampleVals.ws)
 	if !ok || !strings.HasPrefix(last, "sh -c 'umask 077 ") {
 		t.Fatalf("the prefix does not end with its sh -c and the workspace: %s", prefix)
 	}
-	command := strings.ReplaceAll(printed, prefix, last+s.ws)
-	if strings.Contains(command, "runuser") || strings.Contains(command, dlakSampleVals.ws) {
-		t.Fatalf("the command holds more of the workload user than the prefix: %s", printed)
+	command := strings.ReplaceAll(strings.ReplaceAll(printed, prefix, last+s.ws), " "+dlakSeedPrivate+" ", " "+s.run+"/seed ")
+	if strings.Contains(command, "runuser") || strings.Contains(command, dlakSampleVals.ws) || strings.Contains(command, "/run/ataniq") {
+		t.Fatalf("the command holds more of the workload user or of /run than the test replaces: %s", printed)
 	}
 	bin := testShDir(t)
 	for _, n := range tools {
@@ -6993,11 +7027,36 @@ func (s dlakSeed) sh(t *testing.T, printed string, tools ...string) (string, str
 		if err != nil {
 			t.Fatal(err)
 		}
-		dlakLink(t, p, filepath.Join(bin, n))
+		if s.hook == nil || s.hook.tool != n {
+			dlakLink(t, p, filepath.Join(bin, n))
+			continue
+		}
+		count, before, after := filepath.Join(t.TempDir(), "count"), "", s.hook.text
+		if s.hook.before {
+			before, after = after, ""
+		}
+		body := testShebang + "echo >> '" + count + "'\nc=0; while read -r _; do c=$((c + 1)); done < '" + count + "'\n" +
+			"if [ $c = " + strconv.Itoa(s.hook.n) + " ]; then\n:\n" + before + "\n'" + p + "' \"$@\"; r=$?\n" + after + "\nexit $r\nfi\nexec '" + p + "' \"$@\"\n"
+		if err := os.WriteFile(filepath.Join(bin, n), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
-	cmd := exec.Command(testShPath, "-c", "umask 022\n"+command)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	t.Cleanup(cancel)
+	cmd := exec.CommandContext(ctx, testShPath, "-c", "umask 022\n"+command)
 	cmd.Dir = t.TempDir()
 	cmd.Env = []string{"PATH=" + bin, "LC_ALL=C"}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		t.Error("the command did not end within a minute")
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+	return cmd
+}
+
+func (s dlakSeed) sh(t *testing.T, printed string, tools ...string) (string, string, int) {
+	t.Helper()
+	cmd := s.command(t, printed, tools...)
 	var out, errOut strings.Builder
 	cmd.Stdout, cmd.Stderr = &out, &errOut
 	err := cmd.Run()
@@ -7007,56 +7066,75 @@ func (s dlakSeed) sh(t *testing.T, printed string, tools ...string) (string, str
 	return out.String(), errOut.String(), cmd.ProcessState.ExitCode()
 }
 
-// run runs the command n, from 1, of memory-seed.
-func (s dlakSeed) run(t *testing.T, n int) (string, string, int) {
+// dlakSeedTools are the programs that memory-seed names.
+var dlakSeedTools = strings.Fields("mktemp mkdir dd sha256sum cat rm ls")
+
+// seed runs the first command of memory-seed. Whatever its end, nothing is left
+// of root's private folder.
+func (s dlakSeed) seed(t *testing.T) (string, string, int) {
 	t.Helper()
 	cmds := dlakStepByID(s.steps, "memory-seed").cmds
-	if len(cmds) != 5 {
-		t.Fatalf("memory-seed has %d commands, want 5", len(cmds))
+	if len(cmds) != 2 {
+		t.Fatalf("memory-seed has %d commands, want 2", len(cmds))
 	}
-	return s.sh(t, cmds[n-1], "sha256sum", "mkdir", "cat", "ls")
+	out, errOut, code := s.sh(t, cmds[0], dlakSeedTools...)
+	s.runEmpty(t)
+	return out, errOut, code
 }
 
-// good runs the commands given of memory-seed, each of which must exit 0 and
-// print its fixed words, or nothing.
-func (s dlakSeed) good(t *testing.T, commands ...int) {
+func (s dlakSeed) runEmpty(t *testing.T) {
 	t.Helper()
-	sorted := slices.Sorted(slices.Values(s.names))
-	want := []string{dlakSeedShown, "", "", dlakSeedDone, strings.Join(sorted, "\n") + "\n"}
-	for _, n := range commands {
-		out, errOut, code := s.run(t, n)
-		if n == 5 {
-			listed := strings.Fields(out)
-			slices.Sort(listed)
-			out = strings.Join(listed, "\n") + "\n"
-		}
-		if code != 0 || out != want[n-1] || errOut != "" {
-			t.Fatalf("command %d of memory-seed: exit %d, %q, %q, want exit 0 and %q", n, code, out, errOut, want[n-1])
-		}
+	if left := dlakSnapshot(t, s.run); len(left) != 1 {
+		t.Errorf("root's private folder is left: %v", left)
 	}
 }
 
-// bad runs one command of memory-seed, which must fail and not print words.
-func (s dlakSeed) bad(t *testing.T, what string, n int, words string) {
+// good seeds and lists the names: each command exits 0 and prints its fixed words.
+func (s dlakSeed) good(t *testing.T) {
 	t.Helper()
-	if out, _, code := s.run(t, n); code == 0 || strings.Contains(out, words) {
-		t.Errorf("%s: command %d of memory-seed exited %d with %q", what, n, code, out)
+	if out, errOut, code := s.seed(t); code != 0 || out != dlakSeedShown+dlakSeedDone || errOut != "" {
+		t.Fatalf("the seed: exit %d, %q, %q", code, out, errOut)
+	}
+	s.hook = nil
+	out, errOut, code := s.sh(t, dlakStepByID(s.steps, "memory-seed").cmds[1], "ls")
+	if listed := slices.Sorted(slices.Values(strings.Fields(out))); code != 0 || errOut != "" || !slices.Equal(listed, slices.Sorted(slices.Values(s.names))) {
+		t.Errorf("the names in place: exit %d, %q, %q, want %v", code, out, errOut, s.names)
 	}
 }
 
-// stops runs the loop of memory-seed, which must stop at the name. Its own exit
-// status is 0, so only what it prints tells of the failure.
-func (s dlakSeed) stops(t *testing.T, what, name string) {
+// stops runs the seed, which must fail, print printed and end with one stop line.
+func (s dlakSeed) stops(t *testing.T, what, printed, stop string) {
 	t.Helper()
-	if out, errOut, code := s.run(t, 3); code != 0 || out != "" || strings.Count(errOut, "stop: ") != 1 || !strings.HasSuffix(errOut, "stop: "+name+" was not written\n") {
-		t.Errorf("%s: the loop exited %d with %q and %q, want one stop at %s", what, code, out, errOut, name)
+	if out, errOut, code := s.seed(t); code != 1 || out != printed || strings.Count(errOut, "stop: ") != 1 || !strings.HasSuffix(errOut, "stop: "+stop) {
+		t.Errorf("%s: the seed exited %d with %q and %q, want exit 1, %q and at the end stop: %s", what, code, out, errOut, printed, stop)
+	}
+}
+
+// seeded is the config folder of before with the listed files in place.
+func (s dlakSeed) seeded(t *testing.T, before map[string]string) map[string]string {
+	t.Helper()
+	want := maps.Clone(before)
+	for _, d := range []string{"projects", "projects/-work-sample", "projects/-work-sample/memory"} {
+		want[d] = "drwx------"
+	}
+	for _, n := range s.names {
+		want["projects/-work-sample/memory/"+n] = "-rw------- " + dlakSha(dlakRead(t, dlakMemSample+"/memory/"+n))
+	}
+	return want
+}
+
+// holds compares the config folder with want.
+func (s dlakSeed) holds(t *testing.T, what string, want map[string]string) {
+	t.Helper()
+	if got := dlakSnapshot(t, s.cfg); !maps.Equal(got, want) {
+		t.Errorf("%s: the config folder holds %v, want %v", what, got, want)
 	}
 }
 
 // dlakSeedsOnce: the owner sees the digest of what is copied, the files in
 // place are the listed ones, the workload user's alone to read, and nothing
 // else in the config folder or in OUT changes. A second run changes no byte,
-// also of a note that the lead edited since.
+// also of a note that the lead edited or removed since.
 func dlakSeedsOnce(t *testing.T) {
 	s := dlakSeedRoom(t)
 	sums, err := os.ReadFile(filepath.Join(s.out, "memory.sha256"))
@@ -7072,109 +7150,58 @@ func dlakSeedsOnce(t *testing.T) {
 			t.Errorf("command %d of memory-list: exit %d, %q, %q, want %q", i+1, code, out, errOut, want)
 		}
 	}
-	want, kept := dlakSnapshot(t, s.cfg), dlakSnapshot(t, s.out)
-	s.good(t, 1, 2, 3, 4, 5)
-	for _, d := range []string{"projects", "projects/-work-sample", "projects/-work-sample/memory"} {
-		want[d] = "drwx------"
-	}
-	for _, n := range s.names {
-		want["projects/-work-sample/memory/"+n] = "-rw------- " + dlakSha(dlakRead(t, dlakMemSample+"/memory/"+n))
-	}
-	if got := dlakSnapshot(t, s.cfg); !maps.Equal(got, want) {
-		t.Errorf("the config folder holds %v, want %v", got, want)
-	}
+	want, kept := s.seeded(t, dlakSnapshot(t, s.cfg)), dlakSnapshot(t, s.out)
+	s.good(t)
+	s.holds(t, "the seed", want)
 
-	s.bad(t, "a second run", 2, "\n")
-	s.stops(t, "a second run", s.names[0])
-	s.good(t, 4, 5)
-	if got := dlakSnapshot(t, s.cfg); !maps.Equal(got, want) {
-		t.Errorf("a second run left %v, want %v", got, want)
-	}
+	const again = "the folder projects was not made" + dlakSeedNone
+	s.stops(t, "a second run", dlakSeedShown, again)
+	s.holds(t, "a second run", want)
 
-	// The lead has edited the last note and removed none.
+	// The lead has edited the last note and removed the first.
 	last := s.names[len(s.names)-1]
 	dlakWrite(t, filepath.Join(s.notes, last), "the lead's own words\n")
+	dlakRemove(t, filepath.Join(s.notes, s.names[0]))
 	want["projects/-work-sample/memory/"+last] = "-rw------- " + dlakSha([]byte("the lead's own words\n"))
-	s.good(t, 1)
-	s.bad(t, "a run after an edit", 2, "\n")
-	s.stops(t, "a run after an edit", s.names[0])
-	s.bad(t, "a run after an edit", 4, dlakSeedDone)
-	if got := dlakSnapshot(t, s.cfg); !maps.Equal(got, want) {
-		t.Errorf("a run after an edit left %v, want %v", got, want)
-	}
+	delete(want, "projects/-work-sample/memory/"+s.names[0])
+	s.stops(t, "a run after an edit", dlakSeedShown, again)
+	s.holds(t, "a run after an edit", want)
 	if got := dlakSnapshot(t, s.out); !maps.Equal(got, kept) {
 		t.Errorf("the steps changed OUT to %v, want %v", got, kept)
 	}
 }
 
-// dlakSeedOtherDigest: the owner's word is for one digest. A copy, a list or a
-// file in place that is not what they saw makes the first command or the check
-// of the files in place fail, and neither then prints its words.
+// dlakSeedOtherDigest: a file that changes in place, after it was written, fails
+// the last check. The changes before it are in
+// TestDevLaunchAgentKitMemorySeedPrivate.
 func dlakSeedOtherDigest(t *testing.T) {
-	add := func(t *testing.T, p string) {
-		t.Helper()
-		b, err := os.ReadFile(p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		dlakWrite(t, p, string(b)+"more\n")
-	}
-	list := func(s dlakSeed) string { return filepath.Join(s.out, "memory.sha256") }
-	for _, c := range []struct {
-		what   string
-		after  int // the command after which the change comes
-		change func(*testing.T, dlakSeed)
-	}{
-		{"a changed copy", 0, func(t *testing.T, s dlakSeed) { add(t, filepath.Join(s.out, "memory", s.names[1])) }},
-		{"a changed copy after the first command", 1, func(t *testing.T, s dlakSeed) { add(t, filepath.Join(s.out, "memory", s.names[1])) }},
-		// The hashes are right in both, so only the digest tells.
-		{"a list in another order", 0, func(t *testing.T, s dlakSeed) {
-			turned := slices.Clone(s.names)
-			slices.Reverse(turned)
-			dlakWrite(t, list(s), dlakMemSums(t, filepath.Join(s.out, "memory"), turned))
-		}},
-		{"a changed copy with its line in the list", 1, func(t *testing.T, s dlakSeed) {
-			add(t, filepath.Join(s.out, "memory", s.names[1]))
-			dlakWrite(t, list(s), dlakMemSums(t, filepath.Join(s.out, "memory"), s.names))
-		}},
-		{"a file changed in place", 3, func(t *testing.T, s dlakSeed) { add(t, filepath.Join(s.notes, s.names[1])) }},
-	} {
-		s := dlakSeedRoom(t)
-		for n := 1; n <= 3; n++ {
-			if c.after == n-1 {
-				c.change(t, s)
-			}
-			if n == 1 && c.after == 0 {
-				s.bad(t, c.what, 1, dlakSeedShown)
-			} else {
-				s.good(t, n)
-			}
-		}
-		if c.after == 3 {
-			c.change(t, s)
-		}
-		s.bad(t, c.what, 4, dlakSeedDone)
+	s := dlakSeedRoom(t)
+	// The third sha256sum is that of the files in place.
+	s.hook = &dlakSeedHook{tool: "sha256sum", n: 3, before: true, text: "echo more >> '" + filepath.Join(s.notes, s.names[1]) + "'"}
+	out, errOut, code := s.seed(t)
+	if code != 1 || out != dlakSeedShown+s.names[1]+": FAILED\n" || !strings.HasSuffix(errOut, "stop: a file in place is not the one shown\n") {
+		t.Errorf("a file changed in place: exit %d, %q, %q", code, out, errOut)
 	}
 }
 
-// dlakSeedHalfWay: a file that already lies in the memory folder stops the loop
+// dlakSeedHalfWay: a file that already lies in the memory folder stops the seed
 // at its name. The removal that the text writes out clears what the step made
 // and nothing else, and then the step runs again from its first command.
 func dlakSeedHalfWay(t *testing.T) {
 	s := dlakSeedRoom(t)
 	before := dlakSnapshot(t, s.cfg)
-	s.good(t, 1, 2)
-	dlakWrite(t, filepath.Join(s.notes, s.names[1]), "already there\n")
-	dlakChmod(t, filepath.Join(s.notes, s.names[1]), 0o600)
-	s.stops(t, "a file that is there", s.names[1])
+	there := filepath.Join(s.notes, s.names[1])
+	// The third mkdir makes the folder of the notes.
+	s.hook = &dlakSeedHook{tool: "mkdir", n: 3, text: "umask 077; echo already there > '" + there + "'"}
+	s.stops(t, "a file that is there", dlakSeedShown, s.names[1]+" was not written\n")
 	if got, want := dlakSnapshot(t, s.notes), map[string]string{
 		".":        "drwx------",
 		s.names[0]: "-rw------- " + dlakSha(dlakRead(t, dlakMemSample+"/memory/"+s.names[0])),
 		s.names[1]: "-rw------- " + dlakSha([]byte("already there\n")),
 	}; !maps.Equal(got, want) {
-		t.Errorf("the stopped loop left %v, want %v", got, want)
+		t.Errorf("the stopped seed left %v, want %v", got, want)
 	}
-	s.bad(t, "a stopped loop", 4, dlakSeedDone)
+	s.hook = nil
 
 	_, removal, _ := strings.Cut(dlakStepByID(s.steps, "memory-seed").text, "remove what this step made with ")
 	removal, _, ok := strings.Cut(removal, " and type the step again from the first command.")
@@ -7184,10 +7211,8 @@ func dlakSeedHalfWay(t *testing.T) {
 	if out, errOut, code := s.sh(t, removal, "rm"); code != 0 || out != "" || errOut != "" {
 		t.Errorf("the removal exited %d with %q and %q", code, out, errOut)
 	}
-	if got := dlakSnapshot(t, s.cfg); !maps.Equal(got, before) {
-		t.Errorf("the removal left %v, want %v", got, before)
-	}
-	s.good(t, 1, 2, 3, 4, 5)
+	s.holds(t, "the removal", before)
+	s.good(t)
 }
 
 // dlakSeedNoLogin: neither step names the stored login, and both print before
@@ -7231,7 +7256,9 @@ func dlakSeedGuide(t *testing.T) {
 	}
 	flat := func(s string) string { return strings.Join(strings.Fields(s), " ") }
 	for _, w := range []string{"A trial lead gets nothing real.", "The notes are copied once, before the sign-in, and never back", "right after `trust` and before `account`",
-		"gives their word for this digest", "`projects/-work-PROJECT/memory`", "Its exit status is 0 even then", "`" + strings.TrimSpace(dlakSeedDone) + "`",
+		"gives their word for this digest", "`projects/-work-PROJECT/memory`", "`" + strings.TrimSpace(dlakSeedShown) + "`", "`" + strings.TrimSpace(dlakSeedDone) + "`",
+		"`" + dlakSeedPrivate + ".XXXXXXXX`, mode 0700", "the workload user gets those copies as its input and never a path of `OUT`", "with `dd` and the flags `nofollow` and `nonblock`",
+		"A link in the place of a whole folder is followed. That does no harm", "Root's private folder is removed at the end, on every stop and on a signal.",
 		"remove nothing, stop and report", "only before the sign-in, remove what it made with the `rm` command that its text writes out", "A renewal leaves the notes alone",
 		"So does the update mode", "Remove `OUT/memory` after that start.", "Nobody has confirmed it for this build. The first start has to show"} {
 		if !strings.Contains(flat(part), w) {
@@ -7252,8 +7279,225 @@ func dlakSeedGuide(t *testing.T) {
 			}
 		}
 	}
+	if strings.Contains(flat(part), "nothing may write to `OUT` between") {
+		t.Error("the README's memory part still asks that nothing write to OUT while the step runs")
+	}
+	frag := strings.Join(strings.Fields(string(dlakRead(t, "changelog.d/security-agent-kit-memory-seed-private.md"))), " ")
+	for _, w := range []string{"`memory-seed`", "a private folder of root's", "`OUT`"} {
+		if !strings.Contains(frag, w) {
+			t.Errorf("the fragment on the private copies does not say: %s", w)
+		}
+	}
 	if strings.Contains(header, "prints no step for them yet") {
 		t.Error("the kit's header still says that the kit prints no step for the memory files")
+	}
+}
+
+// TestDevLaunchAgentKitMemorySeedPrivate: the commands of memory-seed on sample
+// folders, while OUT changes under them as its own account can make it change,
+// before the step and in the middle of it. A temporary folder stands in for root's
+// /run and the test's own user for root and for the workload user. What lies
+// outside OUT never arrives in the lead's folder or in the output, nothing is made
+// there before both compares passed, no command waits, and root's private folder
+// is gone at every end.
+func TestDevLaunchAgentKitMemorySeedPrivate(t *testing.T) {
+	const secret = "the content of a file of root's\n"
+	const list, folder, copyOf = "memory.sha256", "memory", "a copy is not the one shown" + dlakSeedNone
+	const otherList = "the list is not the one shown" + dlakSeedNone
+	bin := func(name string) string {
+		p, err := exec.LookPath(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return "'" + p + "'"
+	}
+	rm, mv, ln := bin("rm"), bin("mv"), bin("ln")
+	// The room has outside, a folder beside OUT that holds, below memory, a file of
+	// each listed name with the secret, and a list that fits them.
+	type room struct {
+		dlakSeed
+		outside string
+	}
+	fifo := func(t *testing.T, p string) {
+		t.Helper()
+		dlakRemove(t, p)
+		if err := syscall.Mkfifo(p, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// held keeps a FIFO open for writing, so that a reader finds a writer that says
+	// nothing.
+	held := func(t *testing.T, p string) {
+		t.Helper()
+		f, err := os.OpenFile(p, os.O_RDWR, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { f.Close() })
+	}
+	grow := func(t *testing.T, p, more string) {
+		t.Helper()
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dlakWrite(t, p, string(b)+more)
+	}
+	for _, c := range []struct {
+		what string
+		// change is made before the step, or returns the hook that makes it.
+		change func(t *testing.T, r room, note string) *dlakSeedHook
+		// stop is the stop line's text; empty when the seed must be good.
+		stop string
+	}{
+		{"nothing changed", func(*testing.T, room, string) *dlakSeedHook { return nil }, ""},
+		{"a file that is a link to a file outside", func(t *testing.T, r room, note string) *dlakSeedHook {
+			dlakRemove(t, note)
+			dlakLink(t, filepath.Join(r.outside, folder, r.names[1]), note)
+			return nil
+		}, "memory/NAME could not be copied" + dlakSeedNone},
+		{"a list that is a link to a file outside", func(t *testing.T, r room, _ string) *dlakSeedHook {
+			dlakRemove(t, filepath.Join(r.out, list))
+			dlakLink(t, filepath.Join(r.outside, list), filepath.Join(r.out, list))
+			return nil
+		}, "memory.sha256 could not be copied" + dlakSeedNone},
+		{"a folder that is a link to one outside", func(t *testing.T, r room, _ string) *dlakSeedHook {
+			if err := os.RemoveAll(filepath.Join(r.out, folder)); err != nil {
+				t.Fatal(err)
+			}
+			dlakLink(t, filepath.Join(r.outside, folder), filepath.Join(r.out, folder))
+			return nil
+		}, copyOf},
+		{"OUT that is a link to a folder outside", func(t *testing.T, r room, _ string) *dlakSeedHook {
+			if err := os.RemoveAll(r.out); err != nil {
+				t.Fatal(err)
+			}
+			dlakLink(t, r.outside, r.out)
+			return nil
+		}, otherList},
+		{"a changed file", func(t *testing.T, r room, note string) *dlakSeedHook { grow(t, note, "more\n"); return nil }, copyOf},
+		{"a file that grew over the bound", func(t *testing.T, r room, note string) *dlakSeedHook {
+			grow(t, note, strings.Repeat("a", 1<<20))
+			// Root's copy is no longer than the bound: a longer one leaves a name in
+			// the config folder, which the check below finds.
+			return &dlakSeedHook{tool: "sha256sum", n: 2, before: true, text: "for f in '" + r.run + "'/seed.*/memory/*; do test \"$(" + bin("wc") + " -c < \"$f\")\" -le 65537 || : > '" + r.cfg + "/over-the-bound'; done"}
+		}, copyOf},
+		{"a file that is gone", func(t *testing.T, r room, note string) *dlakSeedHook { dlakRemove(t, note); return nil }, "memory/NAME could not be copied" + dlakSeedNone},
+		// In the next three each hash is right, so only the digest tells.
+		{"a changed file with its line in the list", func(t *testing.T, r room, note string) *dlakSeedHook {
+			grow(t, note, "more\n")
+			dlakWrite(t, filepath.Join(r.out, list), dlakMemSums(t, filepath.Join(r.out, folder), r.names))
+			return nil
+		}, otherList},
+		{"a list in another order", func(t *testing.T, r room, _ string) *dlakSeedHook {
+			turned := slices.Clone(r.names)
+			slices.Reverse(turned)
+			dlakWrite(t, filepath.Join(r.out, list), dlakMemSums(t, filepath.Join(r.out, folder), turned))
+			return nil
+		}, otherList},
+		{"an extra name in the list", func(t *testing.T, r room, _ string) *dlakSeedHook {
+			dlakWrite(t, filepath.Join(r.out, folder, "extra.md"), "an extra note\n")
+			dlakWrite(t, filepath.Join(r.out, list), dlakMemSums(t, filepath.Join(r.out, folder), append(slices.Clone(r.names), "extra.md")))
+			return nil
+		}, otherList},
+		{"an extra file that the list does not name", func(t *testing.T, r room, _ string) *dlakSeedHook {
+			dlakWrite(t, filepath.Join(r.out, folder, "extra.md"), "an extra note\n")
+			return nil
+		}, ""},
+		{"a FIFO without a writer", func(t *testing.T, r room, note string) *dlakSeedHook { fifo(t, note); return nil }, copyOf},
+		{"a FIFO with a writer that says nothing", func(t *testing.T, r room, note string) *dlakSeedHook {
+			fifo(t, note)
+			held(t, note)
+			return nil
+		}, "memory/NAME could not be copied" + dlakSeedNone},
+		{"a list that is a FIFO", func(t *testing.T, r room, _ string) *dlakSeedHook {
+			fifo(t, filepath.Join(r.out, list))
+			return nil
+		}, otherList},
+		// The swaps in the middle: the first sha256sum is the compare of the list,
+		// the second that of the files.
+		{"links swapped in after the list was compared", func(t *testing.T, r room, _ string) *dlakSeedHook {
+			return &dlakSeedHook{tool: "sha256sum", n: 1, text: rm + " -r '" + r.out + "/memory'; " + ln + " -s '" + r.outside + "/memory' '" + r.out + "/memory'"}
+		}, copyOf},
+		{"a list swapped in after the list was compared", func(t *testing.T, r room, _ string) *dlakSeedHook {
+			return &dlakSeedHook{tool: "sha256sum", n: 1, text: mv + " -f '" + r.outside + "/memory.sha256' '" + r.out + "/memory.sha256'"}
+		}, ""},
+		{"links swapped in after the files were compared", func(t *testing.T, r room, _ string) *dlakSeedHook {
+			return &dlakSeedHook{tool: "sha256sum", n: 2, text: rm + " -r '" + r.out + "/memory' '" + r.out + "/memory.sha256'; " +
+				ln + " -s '" + r.outside + "/memory' '" + r.outside + "/memory.sha256' '" + r.out + "'"}
+		}, ""},
+	} {
+		t.Run(c.what, func(t *testing.T) {
+			r := room{dlakSeedRoom(t), t.TempDir()}
+			dlakMkdir(t, filepath.Join(r.outside, folder))
+			for _, n := range r.names {
+				dlakWrite(t, filepath.Join(r.outside, folder, n), secret)
+			}
+			dlakWrite(t, filepath.Join(r.outside, list), secret+dlakMemSums(t, filepath.Join(r.outside, folder), r.names))
+			before := dlakSnapshot(t, r.cfg)
+			r.hook = c.change(t, r, filepath.Join(r.out, folder, r.names[1]))
+			if c.stop == "" {
+				r.good(t)
+				r.holds(t, c.what, r.seeded(t, before))
+				return
+			}
+			out, errOut, code := r.seed(t)
+			if stop := "stop: " + strings.ReplaceAll(c.stop, "NAME", r.names[1]); code != 1 || strings.Contains(out, "the memory") || !strings.HasSuffix(errOut, stop) {
+				t.Errorf("exit %d, %q, %q, want exit 1, none of the good words and at the end %q", code, out, errOut, stop)
+			}
+			if strings.Contains(out+errOut, strings.TrimSpace(secret)) {
+				t.Errorf("the output holds the content of the file outside: %q %q", out, errOut)
+			}
+			// Nothing at all was made in the lead's folder.
+			r.holds(t, c.what, before)
+		})
+	}
+
+	// While the seed writes, root's folder is there, only root can enter it, and a
+	// signal removes it.
+	for _, sig := range []syscall.Signal{syscall.SIGHUP, syscall.SIGINT, syscall.SIGTERM} {
+		t.Run("a signal: "+sig.String(), func(t *testing.T) {
+			s := dlakSeedRoom(t)
+			reached := filepath.Join(t.TempDir(), "reached")
+			if err := syscall.Mkfifo(reached, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			s.hook = &dlakSeedHook{tool: "cat", n: 1, before: true, text: "echo > '" + reached + "'; exec " + bin("sleep") + " 50"}
+			cmd := s.command(t, dlakStepByID(s.steps, "memory-seed").cmds[0], dlakSeedTools...)
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.ReadFile(reached); err != nil { // waits for the hook
+				t.Fatal(err)
+			}
+			private := 0
+			for p, v := range dlakSnapshot(t, s.run) {
+				if p == "." {
+					continue
+				}
+				private++
+				if want := map[bool]string{true: "drwx------", false: "-rw-------"}[v[0] == 'd']; !strings.HasPrefix(v, want) {
+					t.Errorf("root's %s has the mode %s", p, v)
+				}
+			}
+			if private != 3+len(s.names) {
+				t.Errorf("root's private folder holds %d entries, want its own, the list, the folder and %d files", private, len(s.names))
+			}
+			if err := syscall.Kill(-cmd.Process.Pid, sig); err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.Wait(); err == nil {
+				t.Error("the ended seed exited 0")
+			}
+			// The shell of the chain ends after its parent.
+			for range 200 {
+				if len(dlakSnapshot(t, s.run)) == 1 {
+					break
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+			s.runEmpty(t)
+		})
 	}
 }
 

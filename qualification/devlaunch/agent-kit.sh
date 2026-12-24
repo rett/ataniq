@@ -324,6 +324,23 @@ K_MEMORY_FILE_BYTES=65536
 K_MEMORY_ALL_BYTES=1048576
 K_MEMORY_IDS='memory-list memory-seed' # the steps only the two memory options print
 K_MEMORY_INDEX=MEMORY.md # the index the client reads first: without it the other files are never found
+K_MEMORY_PRIVATE=/run/ataniq-devlaunch-memory-seed # root's private folder of memory-seed is this name, a dot and what mktemp picks: /run is root's and in memory, so no note outlives a reboot there
+# The seed, sh -c SCRIPT OUT DIGEST PRIVATE PROJECTS KEY W...: root copies the
+# list, compares it with DIGEST, copies each file that this list names and
+# compares it with the list, all in a new folder that only root can enter. Up to
+# there nothing is handed on. Then W, the words that run a command as the
+# workload user, gets these copies on its input and never a path of OUT. A name
+# comes only from the compared list. The trap removes the folder at the end, on
+# every stop and on a signal.
+# dd opens with O_NOFOLLOW, so a link in the place of a file is an error, and
+# with O_NONBLOCK, so a FIFO without a writer reads as empty and one with a
+# writer is an error or its bytes: neither waits. It reads one block of a byte
+# more than a file may have, so a file that grew fails its compare and cannot
+# fill /run. The type is that of the opened file, so there is no moment between a
+# test and the open. O_NOFOLLOW says nothing of a folder on the way: a link in
+# the place of OUT/memory is followed, and then the compare fails, or the bytes
+# are those that the owner was shown.
+K_MEMORY_SEED_SCRIPT='umask 077; o=$0; d=$1; q=$2; j=$3; k=$4; shift 4; p=; end() { test -z "$p" || rm -r -f -- "$p"; }; stop() { printf "stop: %s\n" "$1" >&2; exit 1; }; take() { dd if="$o/$1" of="$p/$1" iflag=nofollow,nonblock,fullblock bs='$((K_MEMORY_FILE_BYTES + 1))' count=1 status=none || stop "$1 could not be copied, nothing was made"; }; trap end 0; trap "exit 1" 1 2 3 13 15; p=$(mktemp -d -- "$q.XXXXXXXX") && mkdir -- "$p/memory" || stop "there is no private folder, nothing was made"; take memory.sha256; test "$(sha256sum < "$p/memory.sha256")" = "$d  -" || stop "the list is not the one shown, nothing was made"; while read -r h n; do take "memory/$n"; done < "$p/memory.sha256"; (cd -- "$p/memory" && sha256sum --check --strict --quiet -- ../memory.sha256) || stop "a copy is not the one shown, nothing was made"; echo the memory list and its copies are the ones shown; "$@" mkdir -- "$j" || stop "the folder projects was not made, nothing was made"; "$@" mkdir -- "$j/$k" "$j/$k/memory" || stop "the folder of the notes was not made"; while read -r h n; do "$@" sh -c "set -C && cat > \"\$0\"" "$j/$k/memory/$n" < "$p/memory/$n" || stop "$n was not written"; done < "$p/memory.sha256"; "$@" sh -c "cd -- \"\$0\" && sha256sum --check --strict --quiet" "$j/$k/memory" < "$p/memory.sha256" || stop "a file in place is not the one shown"; echo the memory is seeded'
 
 # The steps of the update mode, in the form of K_WHO. The agent step is printed
 # only when the installed lead.json names another client version.
@@ -1846,22 +1863,20 @@ steps() {
 # and the one copy of the files into the new lead's config folder, which only the
 # two memory options print. They come after off-check, which must find nothing in
 # that folder but the two mount points, and before the sign-in, after which no
-# agent touches it. Root opens the copies in OUT, the lead's folder, and the
-# workload user writes, so the files are that user's with mode 0600. A mkdir
-# without -p and set -C never write over what is there. The client should name
-# the folder of a tree's notes after the tree's path, with - for each / (not
-# confirmed for this build; the first start shows it).
+# agent touches it. OUT is the lead's folder and may change at any time, so root
+# reads it only through K_MEMORY_SEED_SCRIPT. The workload user writes, so the
+# files are that user's with mode 0600. A mkdir without -p and set -C never write
+# over what is there. The client should name the folder of a tree's notes after
+# the tree's path, with - for each / (not confirmed for this build; the first
+# start shows it).
 memory_steps() {
   _key=$(printf '%s' "$_trusted" | tr / -)
   _notes=$_cfg/projects/$_key/memory
   step memory-list "show the owner the list of the memory files and its digest, and go on to memory-seed only on the owner's word for this digest. The first command prints one line for each file, its SHA-256 and its name. The second must print the digest $S_MEM_SHA, which covers the names, their order and the bytes. On another digest stop and report. The kit cannot tell what the notes say, so whoever chose the list has read them: no credential, no setting, no conversation, and nothing real for a trial lead."
   cmd "cat -- $S_OUT/memory.sha256"
   cmd "sha256sum -- $S_OUT/memory.sha256"
-  step memory-seed "only on the owner's word for the digest $S_MEM_SHA, and only before the sign-in: copy the listed files as the workload user into the new lead's config folder, in $_notes. They are copied once, never again and never back. The client should keep its notes on the tree $_trusted there. That is not confirmed for this build: the first start shows it. Stop on any failed command. The first must print the words the memory list and its copies are the ones shown. On anything else nothing was made: stop and report. The second makes the three folders and must print nothing. The third writes the files and must print nothing: a line that starts with stop: is its failure, because the loop itself exits 0. The fourth must print the words the memory is seeded. The fifth must print the names of the list and no other, in any order. sign-in-check will then also show the folder projects. If the second command says at the first try that projects exists, the folder is not new: remove nothing, stop and report. If a later command fails, or the second stops half way, and only before the sign-in, remove what this step made with $S_W rm -r -- $_cfg/projects and type the step again from the first command. $S_OUT holds private notes, so remove $S_OUT/memory after the first start."
-  cmd "test \"\$(sha256sum < $S_OUT/memory.sha256)\" = \"$S_MEM_SHA  -\" && (cd -- $S_OUT/memory && sha256sum --check --strict --quiet -- ../memory.sha256) && echo the memory list and its copies are the ones shown"
-  cmd "$S_W sh -c 'mkdir -- \"\$0\" && mkdir -- \"\$0/\$1\" && mkdir -- \"\$0/\$1/memory\"' $_cfg/projects $_key"
-  cmd "while read -r h n; do $S_W sh -c 'set -C && cat > \"\$0\"' $_notes/\$n < $S_OUT/memory/\$n || { echo \"stop: \$n was not written\" >&2; break; }; done < $S_OUT/memory.sha256"
-  cmd "test \"\$(sha256sum < $S_OUT/memory.sha256)\" = \"$S_MEM_SHA  -\" && $S_W sh -c 'cd -- \"\$0\" && sha256sum --check --strict --quiet && echo the memory is seeded' $_notes < $S_OUT/memory.sha256"
+  step memory-seed "only on the owner's word for the digest $S_MEM_SHA, and only before the sign-in: copy the listed files as the workload user into the new lead's config folder, in $_notes. They are copied once, never again and never back. The client should keep its notes on the tree $_trusted there. That is not confirmed for this build: the first start shows it. Stop on any failed command. The first holds the digest and does all of it. Root copies the list, and then each file that the list names, from $S_OUT into a new folder $K_MEMORY_PRIVATE.XXXXXXXX that only root can enter. It follows no link in the place of a file and waits for no FIFO. There it compares the list with the digest and the files with the list. Only then does it make the three folders and write the files as the workload user, from root's copies and never from $S_OUT, and compare the files in place with the same list. It removes root's folder at the end and on every stop. It must print the words the memory list and its copies are the ones shown, and then the words the memory is seeded. A line that starts with stop: is its failure. If that line ends with nothing was made, the config folder is as it was: remove nothing, stop and report. If mkdir says before it at the first try that projects exists, the folder is not new. After any other failure, and only before the sign-in, remove what this step made with $S_W rm -r -- $_cfg/projects and type the step again from the first command. The second command must print the names of the list and no other, in any order. sign-in-check will then also show the folder projects. $S_OUT holds private notes, so remove $S_OUT/memory after the first start."
+  cmd "sh -c '$K_MEMORY_SEED_SCRIPT' $S_OUT $S_MEM_SHA $K_MEMORY_PRIVATE $_cfg/projects $_key $S_W"
   cmd "$S_W ls -A $_notes"
 }
 
