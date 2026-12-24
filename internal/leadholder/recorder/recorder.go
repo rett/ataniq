@@ -727,7 +727,7 @@ func (r *Recorder) read(c net.Conn, out chan<- stamped, quit <-chan struct{}) {
 // snapshot record is written, then recording; a connection that follows a
 // rotation (rotated) keeps recording instead. A connection that has written
 // no snapshot record within snapshotWait of its attach is ended with
-// no-snapshot.
+// no-snapshot, unless an Exit came first.
 func (r *Recorder) connection(rotated bool) (outcome, string) {
 	hub, mine := net.Pipe()
 	if err := r.cfg.Attach(hub); err != nil {
@@ -754,9 +754,9 @@ func (r *Recorder) connection(rotated bool) (outcome, string) {
 	defer end()
 	tick := r.clock.NewTimer(r.lim.Retry)
 	defer func() { tick.Stop() }()
-	// The bound on the first snapshot record. Once that record is written
-	// the bound's channel is nil, so a timer that fired by then never ends a
-	// connection that records.
+	// The bound on the first snapshot record. Once that record is written,
+	// or an Exit came, the bound's channel is nil, so a timer that fired by
+	// then never ends the connection.
 	bound := r.clock.NewTimer(snapshotWait)
 	defer bound.Stop()
 	boundC := bound.C()
@@ -777,7 +777,10 @@ func (r *Recorder) connection(rotated bool) (outcome, string) {
 				return outAgain, ""
 			}
 			code := c.frame(fr.at, fr.f)
-			if boundC != nil && c.recorded {
+			// After an Exit the session is over and no snapshot comes: the
+			// recorder waits for the connection's end, as the minute check
+			// does, and the bound no longer ends it.
+			if boundC != nil && (c.recorded || c.exit) {
 				bound.Stop()
 				boundC = nil
 			}

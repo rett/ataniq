@@ -4,6 +4,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -23,7 +24,9 @@ func (r *rig) awaitBound() {
 	r.eventually("the snapshot bound", func() bool { return r.clk.pending(snapshotWait) == 1 })
 }
 
-// readers counts the goroutines in the recorder's read of a connection.
+// readers counts the goroutines in the recorder's read of a connection: those
+// of every recorder in the test binary, not only the rig's, so a reader left
+// by an earlier test counts too.
 func readers() int {
 	buf := make([]byte, 1<<20)
 	for {
@@ -35,7 +38,8 @@ func readers() int {
 	}
 }
 
-// noReader waits until no goroutine of the recorder's read is left.
+// noReader waits until no goroutine of a recorder's read is left in the test
+// binary.
 func (r *rig) noReader() {
 	r.t.Helper()
 	r.eventually("no read goroutine", func() bool { return readers() == 0 })
@@ -46,6 +50,9 @@ func (r *rig) noReader() {
 // bound; at the bound the connection is closed, the state is no-snapshot,
 // which is no disk failure, and no file was made.
 func TestSnapshotBoundFires(t *testing.T) {
+	if snapshotWait != 30*time.Second {
+		t.Fatalf("the snapshot bound is %v, want 30 s", snapshotWait)
+	}
 	notice := pay(wire.EncodeNotice(wire.Notice{Reason: wire.ReasonSnapshotWaiting, Text: "waiting for a quiet point"}))
 	for name, frames := range map[string][]wire.Frame{
 		"welcome":        nil,
@@ -116,6 +123,26 @@ func TestSnapshotBoundRecordingState(t *testing.T) {
 			t.Fatalf("state lines %v", got)
 		}
 	})
+	// The disk fails on the second held record: recording comes right after
+	// the snapshot record, before the rest of what was held.
+	t.Run("second-record", func(t *testing.T) {
+		r := newRig(t, Limits{})
+		// The writes to a segment file: its header, the snapshot record and
+		// then the Modes record, which fails.
+		r.disk.set(func(d *fakeDisk) { d.segFailAt, d.segErr = 3, syscall.ENOSPC })
+		r.start()
+		c := r.conn()
+		c.welcome()
+		c.snapshot(0, size100x30)
+		r.waitState(StateDiskFull)
+		want := []string{StateSnapshotWait, StateRecording, StateDiskFull}
+		if got := r.lines(); !slices.Equal(got, want) {
+			t.Fatalf("state lines %v, want %v", got, want)
+		}
+		if st := r.rec.Status(); st.Records != 1 || st.Segments != 1 || st.Failures != 1 {
+			t.Fatalf("status %+v", st)
+		}
+	})
 	t.Run("ended", func(t *testing.T) {
 		r := newRig(t, Limits{})
 		r.start()
@@ -167,7 +194,7 @@ func TestSnapshotBoundLateSnapshot(t *testing.T) {
 
 // TestSnapshotBoundStop: Stop while a connection waits for its snapshot ends
 // the recorder within its budget and leaves neither the bound's timer nor the
-// connection's read behind; so does the bound when it fires.
+// connection's read behind; a bound that fires leaves no read behind either.
 func TestSnapshotBoundStop(t *testing.T) {
 	t.Run("stop", func(t *testing.T) {
 		r := newRig(t, Limits{})
@@ -200,10 +227,9 @@ func TestSnapshotBoundStop(t *testing.T) {
 		r.clk.advance(snapshotWait)
 		r.waitState(StateNoSnapshot)
 		r.eventually("the connection closed", c.closed)
+		// The fired bound has left the fake clock, and idle shows that no
+		// other bound waits; the check here is the reader's end.
 		r.idle()
-		if n := r.clk.pending(snapshotWait); n != 0 {
-			t.Fatalf("%d snapshot bounds pending", n)
-		}
 		r.noReader()
 	})
 }
@@ -239,6 +265,39 @@ func TestSnapshotBoundRetry(t *testing.T) {
 		t.Fatalf("state lines %v, want %v", got, want)
 	}
 	if st := r.rec.Status(); st.Failures != 0 {
+		t.Fatalf("status %+v", st)
+	}
+}
+
+// TestSnapshotBoundAfterExit: an Exit before any snapshot ends the session, so
+// the bound no longer ends the connection: the recorder waits for the
+// connection's end past the bound and then ends, with one attach.
+func TestSnapshotBoundAfterExit(t *testing.T) {
+	r := newRig(t, Limits{})
+	r.start()
+	c := r.conn()
+	c.welcome()
+	r.awaitBound()
+	c.must(wire.TypeExit, []byte(`{}`))
+	r.eventually("the Exit", func() bool { return r.rec.Status().Early == 2 })
+	r.eventually("the bound stopped", func() bool { return r.clk.pending(snapshotWait) == 0 })
+	r.clk.advance(snapshotWait + time.Second)
+	if c.closed() {
+		t.Fatal("the connection was closed after the Exit")
+	}
+	if got := r.state(); got != StateSnapshotWait {
+		t.Fatalf("state %q after the bound", got)
+	}
+	_ = c.c.Close()
+	select {
+	case <-r.rec.done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the recorder did not end")
+	}
+	if got := r.lines(); !slices.Equal(got, []string{StateSnapshotWait, StateEnded}) {
+		t.Fatalf("state lines %v", got)
+	}
+	if st := r.rec.Status(); st.Attaches != 1 || st.Failures != 0 || st.Segments != 0 {
 		t.Fatalf("status %+v", st)
 	}
 }

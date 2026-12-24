@@ -256,7 +256,7 @@ func TestRotationBySize(t *testing.T) {
 	c2.welcome()
 	c2.output(0, []byte("lost: before the snapshot"))
 	c2.snapshot(5000, size100x30)
-	r.eventually("the second segment", func() bool { return r.rec.Status().Segments == 2 })
+	r.eventually("the second segment's snapshot", func() bool { return r.rec.Status().Records == 7 })
 	segs := r.segments()
 	if len(segs) != 2 {
 		t.Fatalf("segments %v", segs)
@@ -638,7 +638,7 @@ func TestDiskFull(t *testing.T) {
 	c2 := r.conn()
 	c2.welcome()
 	c2.snapshot(0, size100x30)
-	r.eventually("the second segment", func() bool { return r.rec.Status().Segments == 2 })
+	r.eventually("the second segment's snapshot", func() bool { return r.rec.Status().Records == 6 })
 	if got := r.lines(); !slices.Equal(got, []string{StateSnapshotWait, StateRecording, StateDiskFull, StateSnapshotWait, StateRecording}) {
 		t.Fatalf("state lines %v", got)
 	}
@@ -718,7 +718,7 @@ func TestHungWrite(t *testing.T) {
 	c2 := r.nextConn()
 	c2.welcome()
 	c2.snapshot(0, size100x30)
-	r.eventually("the second segment", func() bool { return r.rec.Status().Segments == 2 })
+	r.eventually("the second segment's snapshot", func() bool { return r.rec.Status().Records == 6 })
 	if got := r.lines(); !slices.Equal(got, []string{StateSnapshotWait, StateRecording, StateDiskHung, StateSnapshotWait, StateRecording}) {
 		t.Fatalf("state lines %v", got)
 	}
