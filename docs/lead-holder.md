@@ -508,7 +508,9 @@ the holder past its stop budget. The holder waits at most 100 ms for each of
 the first three steps, for all parts together, and at most 250 ms for their
 ends. A step that fails, panics or is late is one event line, the state
 `part-<name>` with the reason `<step>-failed`, `<step>-panicked` or
-`<step>-late`. The lead runs on and that part takes no later step but its end.
+`<step>-late`. The lead runs on. A part whose prepare did not succeed takes
+no other step at all. A part whose serve or start did not succeed takes only
+its end after that.
 
 A drain on the authenticated control connection fences the named views and
 waits for their senders to finish. The holder reports command completion
@@ -556,14 +558,23 @@ holder makes it below the project's folder, mode 0700. In every case that
 folder must be a folder of the holder's own account, not writable by group or
 others. The holder then runs the screen recorder of canary mode into a new
 folder named by the launch intent:
-`<recordings folder>/<project key>/capture/<launch intent>/`. The recorder
-refuses a folder that exists. A wrong folder means no capture, with one line.
+`<recordings folder>/<project key>/capture/<launch intent>/`. The holder
+keeps the `capture` folder it checked open, and the recorder makes the
+launch's folder in that open folder. So a folder put at the same path after
+the check is never written in. The recorder refuses a folder that exists. A
+wrong folder means no capture, with one line. A start that ran past its wait
+and goes on after the part's end records nothing. The tracker's counts are
+copied into the session's counters every second. The session takes its
+counters for the final record and the exit event without a last copy, so the
+counts of up to the last second can be missing there.
 Each event line of the capture has the state `part-capture` and a code word as
 its reason:
 `capture-off`, `capture-on`, `capture-folder` (a wrong folder),
 `capture-recorder` (the launch's folder could not be made), `capture-stopped`
-(the recorder stopped early) or `capture-late` (it had not finished at the
-end's deadline). The capture holds everything the lead's screen showed, so it is
+(the recorder stopped early), `capture-screens-full` (the recorder wrote the
+most screens a recording keeps, and the titles and payloads go on) or
+`capture-late` (it had not finished at the end's deadline). The capture holds
+everything the lead's screen showed, so it is
 meant only for making test fixtures from a disposable project. No captured byte
 and no path below the recordings folder goes into a log line.
 
