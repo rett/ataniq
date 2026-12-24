@@ -79,8 +79,9 @@ func (id FileIdentity) String() string { return fmt.Sprintf("%d:%d", id.Device, 
 // for one vsock connection. The last two are for assertion 12, which sends one
 // empty datagram to each sentinel and asks for two vsock connections that must
 // be refused. It has no way to create a file, to start a process or to send a
-// byte on a connection. [HostSystem] is the real one (Linux); tests pass a
-// fake.
+// byte on a connection: the one way the checks send bytes is the Ask of
+// [EgressSystem], and only to the policy's egress proxy on loopback.
+// [HostSystem] is the real one (Linux); tests pass a fake.
 type System interface {
 	// Lstat reports on the path itself: a symbolic link is reported, not
 	// followed. Every check refuses a link where it expects a file or a
@@ -145,6 +146,24 @@ type System interface {
 	// plain refusal (a read-only mount or no permission); the error is for a
 	// question that could not be asked.
 	Writable(path string) (bool, error)
+}
+
+// EgressSystem is what assertion 12 asks beyond [System] under a network
+// policy with an egress proxy. It is a separate interface so that a System
+// that has no need of it stays as it is; the check finds it by a type
+// assertion, and a System without it fails that assertion.
+type EgressSystem interface {
+	// RawSocket opens a socket of the family, type and protocol and closes
+	// it at once. Nil means that it opened; an error wraps the errno of
+	// socket(2).
+	RawSocket(family, typ, proto int) error
+	// Ask connects to the address, writes request, reads the head of the
+	// answer (sandboxnet.ReadProxyHead, at most limit bytes) and closes the
+	// connection. It refuses, before it dials, an address whose IP is not
+	// loopback. One deadline, the time of the call plus timeout, bounds the
+	// dial and the whole exchange together. It is the one way a check sends
+	// bytes on a connection.
+	Ask(addr netip.AddrPort, request []byte, limit int, timeout time.Duration) ([]byte, error)
 }
 
 // Bounds on the mount table.

@@ -56,7 +56,7 @@ type devLaunchDeployNames struct {
 	lib, config, waiver, digests, pins, managed, instances string
 	exes                                                   []string
 	homeUnit, launcherUnit, daemonUnit                     string
-	renderUnit, renderWitnessUnit                          string
+	renderUnit, renderWitnessUnit, renderEgressUnit        string
 	startWords                                             string
 	fields                                                 map[string]string
 }
@@ -66,7 +66,7 @@ func devLaunchDeployLayout(t *testing.T) devLaunchDeployNames {
 	d := deskKitLayoutFields(t, "internal/hostlayout/layout_devlaunch.go", "dev")
 	for _, f := range []string{"LibDir", "ConfigDir", "RecordPath", "LauncherDigests", "ProductionPinsPath", "ManagedConfig", "LauncherInstances",
 		"DaemonExe", "HolderExe", "LauncherExe", "HomeExe", "ProbeExe", "HookExe", "DeskExe", "WitnessExe", "RenderExe", "RenderWitnessExe",
-		"DaemonUnit", "HomeUnit", "LauncherUnit", "RenderUnit", "RenderWitnessUnit"} {
+		"DaemonUnit", "HomeUnit", "LauncherUnit", "RenderUnit", "RenderWitnessUnit", "RenderEgressUnit"} {
 		if d[f] == "" {
 			t.Fatalf("hostlayout's dev column has no value for %s", f)
 		}
@@ -77,7 +77,7 @@ func devLaunchDeployLayout(t *testing.T) devLaunchDeployNames {
 		exes: []string{d["DaemonExe"], d["HolderExe"], d["LauncherExe"], d["HomeExe"], d["ProbeExe"], d["HookExe"], d["DeskExe"], d["WitnessExe"],
 			d["RenderExe"], d["RenderWitnessExe"], devLaunchDeploySeatExe},
 		homeUnit: d["HomeUnit"], launcherUnit: d["LauncherUnit"], daemonUnit: d["DaemonUnit"],
-		renderUnit: d["RenderUnit"], renderWitnessUnit: d["RenderWitnessUnit"],
+		renderUnit: d["RenderUnit"], renderWitnessUnit: d["RenderWitnessUnit"], renderEgressUnit: d["RenderEgressUnit"],
 		startWords: devLaunchDeployStartWords(t),
 		fields:     d,
 	}
@@ -103,7 +103,7 @@ func devLaunchDeployIsDev(n devLaunchDeployNames, name string) bool {
 
 // devLaunchDeployUnits are the kit's units in the order of the restarts.
 func devLaunchDeployUnits(n devLaunchDeployNames) []string {
-	return []string{n.homeUnit, n.launcherUnit, n.daemonUnit, devLaunchDeploySeatUnit, n.renderWitnessUnit, n.renderUnit}
+	return []string{n.homeUnit, n.launcherUnit, n.daemonUnit, devLaunchDeploySeatUnit, n.renderWitnessUnit, n.renderUnit, n.renderEgressUnit}
 }
 
 // devLaunchDeployStartWords is the first string literal of the dev StartLine,
@@ -460,6 +460,7 @@ func devLaunchDeployInstallReply(f *devLaunchDeployFix, waiverLine string) strin
 	b.WriteString("unit " + devLaunchDeploySeatUnit + " active active restarted\n")
 	b.WriteString("unit " + f.n.renderWitnessUnit + " active active restarted\n")
 	b.WriteString("unit " + f.n.renderUnit + " inactive inactive not-active\n")
+	b.WriteString("unit " + f.n.renderEgressUnit + " active active restarted\n")
 	b.WriteString("startline " + f.n.launcherUnit + " ok\ncontrols " + f.n.daemonUnit + " ready\ninstall: ok\n")
 	return b.String()
 }
@@ -776,6 +777,9 @@ func TestDevLaunchDeploy(t *testing.T) {
 		{"UnitStateAfterRenameFailed", devLaunchDeployUnitStateAfterRenameFailed},
 		{"UnitActionFollowsState", devLaunchDeployUnitActionFollowsState},
 		{"UnitStartedDuringInstallFails", devLaunchDeployUnitStartedDuringInstallFails},
+		{"EgressUnitInOrder", devLaunchDeployEgressUnitInOrder},
+		{"EgressUnitStoppedStaysStopped", devLaunchDeployEgressUnitStoppedStaysStopped},
+		{"EgressUnitNeedsLiveWaiver", devLaunchDeployEgressUnitNeedsLiveWaiver},
 		{"SeatRealExecutableAccepted", devLaunchDeploySeatRealExecutableAccepted},
 		{"SeatTextBuildLinesRefused", devLaunchDeploySeatTextBuildLinesRefused},
 		{"SeatOtherCommandRefused", devLaunchDeploySeatOtherCommandRefused},
@@ -1129,6 +1133,7 @@ func devLaunchDeployWantBlock(t *testing.T, n devLaunchDeployNames) []string {
 		row("L_LAUNCHER_UNIT", "LauncherUnit"),
 		row("L_RENDER_UNIT", "RenderUnit"),
 		row("L_RENDER_WITNESS_UNIT", "RenderWitnessUnit"),
+		row("L_RENDER_EGRESS_UNIT", "RenderEgressUnit"),
 		"L_START_WORDS='" + n.startWords + "' # hostlayout dev StartLine",
 		"K_DEV_TAG=" + devLaunchTag + " # kit",
 		"K_HELPER=" + devLaunchDeployHelp + " # kit",
@@ -2341,6 +2346,7 @@ func devLaunchDeployRestartsOnlyInstalledUnits(t *testing.T) {
 		"unit " + f.n.daemonUnit + " active active would-restart",
 		"unit " + f.n.renderWitnessUnit + " inactive inactive not-active",
 		"unit " + f.n.renderUnit + " inactive inactive not-installed",
+		"unit " + f.n.renderEgressUnit + " inactive inactive not-installed",
 		"startline " + f.n.launcherUnit + " not-restarted",
 	} {
 		if !devLaunchDeployHas(out, want) {
@@ -2351,7 +2357,7 @@ func devLaunchDeployRestartsOnlyInstalledUnits(t *testing.T) {
 		t.Errorf("%d would-restart, want 1", c)
 	}
 	// The order of the unit lines: home, launcher, daemon, seat, render
-	// witness, render broker.
+	// witness, render broker, egress proxy.
 	var order []string
 	for _, l := range strings.Split(out, "\n") {
 		if strings.HasPrefix(l, "unit ") {
@@ -2361,11 +2367,12 @@ func devLaunchDeployRestartsOnlyInstalledUnits(t *testing.T) {
 	if !slices.Equal(order, devLaunchDeployUnits(f.n)) {
 		t.Errorf("the unit lines are %q, want %q\n%s", order, devLaunchDeployUnits(f.n), out)
 	}
-	// The render socket units are never named.
+	// The socket units of the render services and the egress proxy are never
+	// named.
 	for _, s := range []string{devLaunchDeployHelper, devLaunchDeployKit} {
-		for _, sock := range []string{f.n.fields["RenderSocketUnit"], f.n.fields["RenderWitnessSocketUnit"]} {
+		for _, sock := range []string{f.n.fields["RenderSocketUnit"], f.n.fields["RenderWitnessSocketUnit"], f.n.fields["RenderEgressSocketUnit"]} {
 			if sock == "" || strings.Contains(string(devLaunchDeployRead(t, filepath.Join(root(t), s))), sock) {
-				t.Errorf("%s names the render socket unit %q", s, sock)
+				t.Errorf("%s names the socket unit %q", s, sock)
 			}
 		}
 	}
@@ -2381,14 +2388,15 @@ func devLaunchDeployRestartsOnlyInstalledUnits(t *testing.T) {
 	if !devLaunchDeployHas(out, "startline "+f.n.launcherUnit+" missing") {
 		t.Errorf("a running launcher without a start line\n%s", out)
 	}
-	// With a live waiver both running render services are restarted.
+	// With a live waiver the running render services and the running egress
+	// proxy service are restarted.
 	old := devLaunchDeployFixtureWaiver(t, "")
 	devLaunchDeployClock(f, "2026-01-08T00:00:00Z")
 	devLaunchDeployWrite(t, devLaunchDeployInRoot(f, f.n.waiver), old, 0o640)
 	devLaunchDeployCtlFile(f, "out", string(devLaunchDeployRewrite(f, old, 1)))
-	devLaunchDeployCtlFile(f, "units", f.n.renderWitnessUnit+" loaded active\n"+f.n.renderUnit+" loaded active\n")
+	devLaunchDeployCtlFile(f, "units", f.n.renderWitnessUnit+" loaded active\n"+f.n.renderUnit+" loaded active\n"+f.n.renderEgressUnit+" loaded active\n")
 	out, _ = devLaunchDeployHelperRun(f, "install")
-	for _, u := range []string{f.n.renderWitnessUnit, f.n.renderUnit} {
+	for _, u := range []string{f.n.renderWitnessUnit, f.n.renderUnit, f.n.renderEgressUnit} {
 		if !devLaunchDeployHas(out, "unit "+u+" active active would-restart") {
 			t.Errorf("a running %s is not restarted\n%s", u, out)
 		}
@@ -3045,7 +3053,7 @@ func devLaunchDeployWitnessInstalledNoUnit(t *testing.T) {
 		}
 	}
 	if units != len(devLaunchDeployUnits(f.n)) || slices.Contains(devLaunchDeployUnits(f.n), unit) {
-		t.Errorf("%d unit lines, want the six of the home, the launcher, the daemon, the seat, the render witness and the render broker\n%s", units, out)
+		t.Errorf("%d unit lines, want the seven of the home, the launcher, the daemon, the seat, the render witness, the render broker and the egress proxy\n%s", units, out)
 	}
 	// Neither script names the witness's unit.
 	for _, s := range []string{devLaunchDeployKit, devLaunchDeployHelper} {
@@ -3116,7 +3124,7 @@ func devLaunchDeploySeatNamesAreKits(t *testing.T) {
 	if !strings.HasPrefix(devLaunchDeploySeatUnit, prefix) || !strings.HasSuffix(devLaunchDeploySeatUnit, ".service") {
 		t.Errorf("%s is not %s...service", devLaunchDeploySeatUnit, prefix)
 	}
-	for _, u := range append(units, witness, n.renderUnit, n.renderWitnessUnit, "ataniq-seat.service") {
+	for _, u := range append(units, witness, n.renderUnit, n.renderWitnessUnit, n.renderEgressUnit, "ataniq-seat.service") {
 		if devLaunchDeploySeatUnit == u {
 			t.Errorf("the seat's unit is %s, which is another unit's", u)
 		}
@@ -3314,7 +3322,7 @@ func devLaunchDeploySeatUnitRestartOnlyIfActive(t *testing.T) {
 				}
 			}
 			if !slices.Equal(unitLines, devLaunchDeployUnits(f.n)) {
-				t.Errorf("the seat's unit %s: the unit lines are %q, want home, launcher, daemon, seat, render witness, render broker", c.name, unitLines)
+				t.Errorf("the seat's unit %s: the unit lines are %q, want home, launcher, daemon, seat, render witness, render broker, egress proxy", c.name, unitLines)
 			}
 			if !slices.Equal(startLines, []string{launcher.startline}) {
 				t.Errorf("the seat's unit %s: the start lines are %q, want only %q", c.name, startLines, launcher.startline)
@@ -3407,7 +3415,7 @@ func devLaunchDeployOlderStageRefused(t *testing.T) {
 		name   string
 		remove func(f *devLaunchDeployFix) []string
 	}{
-		{"ten installed lines and five unit lines", func(f *devLaunchDeployFix) []string {
+		{"ten installed lines and six unit lines", func(f *devLaunchDeployFix) []string {
 			return []string{"installed " + devLaunchDeploySeatExe + " " + devLaunchDeployHashes(f)[devLaunchDeploySeatAt] + "\n", "unit " + devLaunchDeploySeatUnit + " active active restarted\n"}
 		}},
 		{"ten installed lines", func(f *devLaunchDeployFix) []string {
@@ -3421,7 +3429,11 @@ func devLaunchDeployOlderStageRefused(t *testing.T) {
 			h := devLaunchDeployHashes(f)
 			return []string{"installed " + f.n.exes[devLaunchDeployRenderAt] + " " + h[devLaunchDeployRenderAt] + "\n",
 				"installed " + f.n.exes[devLaunchDeployRenderWitnessAt] + " " + h[devLaunchDeployRenderWitnessAt] + "\n",
-				"unit " + f.n.renderWitnessUnit + " active active restarted\n", "unit " + f.n.renderUnit + " inactive inactive not-active\n"}
+				"unit " + f.n.renderWitnessUnit + " active active restarted\n", "unit " + f.n.renderUnit + " inactive inactive not-active\n",
+				"unit " + f.n.renderEgressUnit + " active active restarted\n"}
+		}},
+		{"eleven installed lines and six unit lines, as before the egress service", func(f *devLaunchDeployFix) []string {
+			return []string{"unit " + f.n.renderEgressUnit + " active active restarted\n"}
 		}},
 		{"no unit line of the seat", func(f *devLaunchDeployFix) []string {
 			return []string{"unit " + devLaunchDeploySeatUnit + " active active restarted\n"}
@@ -3762,6 +3774,120 @@ func devLaunchDeployUnitStartedDuringInstallFails(t *testing.T) {
 	if rc != 0 || !strings.Contains(out, "ok: a unit that started during the install\n") {
 		t.Errorf("deploy.sh --self-test: exit %d, without the case of a unit that started during the install\n%s", rc, out)
 	}
+}
+
+// devLaunchDeployEgressUnitInOrder: the egress proxy's service is the last
+// unit of both scripts, its socket unit is in neither, and an install would
+// restart it when it runs.
+func devLaunchDeployEgressUnitInOrder(t *testing.T) {
+	devLaunchDeployUnprivileged(t)
+	f := devLaunchDeployNewFix(t)
+	d := f.n.fields
+	want := []string{d["HomeUnit"], d["LauncherUnit"], d["DaemonUnit"], devLaunchDeploySeatUnit, d["RenderWitnessUnit"], d["RenderUnit"], d["RenderEgressUnit"]}
+	socket := d["RenderEgressSocketUnit"]
+	if socket == "" {
+		t.Fatal("hostlayout's dev column has no RenderEgressSocketUnit")
+	}
+	order := regexp.MustCompile(`(?m)^UNITS_ORDER="([^"\n]*)"$`)
+	for _, s := range []string{devLaunchDeployKit, devLaunchDeployHelper} {
+		block, _, _ := devLaunchDeploySplit(t, s)
+		values := map[string]string{}
+		for _, l := range block {
+			if m := devLaunchDeployBlockLine.FindStringSubmatch(l); m != nil {
+				values[m[1]] = m[2]
+			}
+		}
+		src := string(devLaunchDeployRead(t, filepath.Join(root(t), s)))
+		m := order.FindAllStringSubmatch(src, -1)
+		if len(m) != 1 {
+			t.Fatalf("%s has %d UNITS_ORDER lines, want 1", s, len(m))
+		}
+		got := strings.Fields(os.Expand(m[0][1], func(v string) string { return values[v] }))
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: UNITS_ORDER is %q, want %q", s, got, want)
+		}
+		if strings.Contains(src, socket) {
+			t.Errorf("%s names the egress proxy's socket unit %s", s, socket)
+		}
+	}
+
+	// Only the egress proxy runs, under a live waiver.
+	devLaunchDeployMakeTree(f)
+	devLaunchDeployPin(f, true)
+	old := devLaunchDeployFixtureWaiver(t, "")
+	devLaunchDeployClock(f, "2026-01-08T00:00:00Z")
+	devLaunchDeployWrite(t, devLaunchDeployInRoot(f, f.n.waiver), old, 0o640)
+	devLaunchDeployCtlFile(f, "out", string(devLaunchDeployRewrite(f, old, 1)))
+	devLaunchDeployCtlFile(f, "units", f.n.renderEgressUnit+" loaded active\n")
+	out, rc := devLaunchDeployHelperRun(f, "install")
+	last := ""
+	for _, l := range strings.Split(out, "\n") {
+		if strings.HasPrefix(l, "unit ") {
+			last = l
+		}
+	}
+	if line := "unit " + f.n.renderEgressUnit + " active active would-restart"; rc != 0 || last != line {
+		t.Errorf("a running egress proxy: exit %d, the last unit line is %q, want %q\n%s", rc, last, line, out)
+	}
+}
+
+// devLaunchDeployEgressUnitStoppedStaysStopped: the helper restarts no stopped
+// egress proxy service, and deploy.sh judges its line like any other unit's.
+func devLaunchDeployEgressUnitStoppedStaysStopped(t *testing.T) {
+	devLaunchDeployUnprivileged(t)
+	h := devLaunchDeployNewFix(t)
+	devLaunchDeployMakeTree(h)
+	unit := "unit " + h.n.renderEgressUnit + " "
+	devLaunchDeployCtlFile(h, "units", h.n.daemonUnit+" loaded active\n"+h.n.renderEgressUnit+" loaded inactive\n")
+	out, rc := devLaunchDeployHelperRun(h, "install")
+	if rc != 0 || !devLaunchDeployHas(out, unit+"inactive inactive not-active") || !devLaunchDeployHas(out, "install: ok") {
+		t.Errorf("a stopped egress proxy: exit %d\n%s", rc, out)
+	}
+
+	good := unit + "active active restarted\n"
+	for _, c := range []struct {
+		line  string
+		rc    int
+		smoke string
+	}{
+		{"inactive inactive not-active", 0, ""},
+		{"failed failed not-active", 0, ""},
+		{"inactive active not-active", 1, "may run the old executable"},
+		// A rollback to a build that has no egress proxy, over a running one.
+		{"active failed restarted", 1, "was active and is failed"},
+	} {
+		f := devLaunchDeployNewFix(t)
+		devLaunchDeployPreflightOK(f)
+		reply := devLaunchDeployInstallReply(f, "pin waiver written")
+		if strings.Count(reply, good) != 1 {
+			t.Fatalf("the good reply has not one line %q", good)
+		}
+		devLaunchDeployCtlFile(f, "install.out", strings.Replace(reply, good, unit+c.line+"\n", 1))
+		out, rc := devLaunchDeployRunKit(f, "--run", "scratch")
+		if rc != c.rc || strings.Contains(out, "\nsmoke: ") != (c.rc == 1) || !strings.Contains(out, c.smoke) {
+			t.Errorf("%q: exit %d, want %d and %q\n%s", c.line, rc, c.rc, c.smoke, out)
+		}
+	}
+}
+
+// devLaunchDeployEgressUnitNeedsLiveWaiver: a running egress proxy service
+// needs a live waiver in check and in install, like a render service, and one
+// that has not settled refuses at check.
+func devLaunchDeployEgressUnitNeedsLiveWaiver(t *testing.T) {
+	devLaunchDeployUnprivileged(t)
+	f := devLaunchDeployNewFix(t)
+	devLaunchDeployMakeTree(f)
+	devLaunchDeployClock(f, "2026-01-09T03:04:05Z") // the fixture waiver's not_after
+	devLaunchDeployCtlFile(f, "units", f.n.renderEgressUnit+" loaded active\n")
+	for _, mode := range []string{"check", "install"} {
+		devLaunchDeployExpectRefusal(f, mode, "refused: waiver-stale waiver absent")
+	}
+	devLaunchDeployWrite(t, devLaunchDeployInRoot(f, f.n.waiver), devLaunchDeployFixtureWaiver(t, ""), 0o640)
+	for _, mode := range []string{"check", "install"} {
+		devLaunchDeployExpectRefusal(f, mode, "refused: waiver-stale not_after reached")
+	}
+	devLaunchDeployCtlFile(f, "units", f.n.renderEgressUnit+" loaded activating\n")
+	devLaunchDeployExpectRefusal(f, "check", "refused: unit-state "+f.n.renderEgressUnit+" is loaded activating; deploy again when it has settled")
 }
 
 func devLaunchDeployUnitActionFollowsState(t *testing.T) {

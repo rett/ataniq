@@ -55,6 +55,9 @@ type wordHit struct{ file, word string }
 // allow.txt freezes individual file/word pairs, so another file in a legacy
 // package or another pack's word in a legacy file still fails. The D36 entries
 // last until the authority-host release migrates the detector to release data.
+// A line gives one of two kinds of reason: a migration, which says when the
+// words go (wordMigrationReason), or provider data, which names the network
+// policy whose hosts the one file of them holds (providerDataReason).
 func boundaryAllow(t *testing.T) map[wordHit]bool {
 	t.Helper()
 	allow := map[wordHit]bool{}
@@ -65,8 +68,8 @@ func boundaryAllow(t *testing.T) map[wordHit]bool {
 			continue
 		}
 		if len(f) < 2 || !fs.ValidPath(f[0]) || !strings.HasSuffix(f[0], ".go") ||
-			!wordMigrationReason(reason) {
-			t.Fatalf("allow.txt:%d: want file, words and migration reason", i+1)
+			!wordMigrationReason(reason) && !providerDataReason(f[0], reason) {
+			t.Fatalf("allow.txt:%d: want file, words and a migration reason, or a provider data reason for %s", i+1, providerDataFile)
 		}
 		for _, word := range f[1:] {
 			hit := wordHit{f[0], word}
@@ -93,6 +96,52 @@ func TestBoundaryWordsD36Retirement(t *testing.T) {
 	for _, reason := range []string{" Migration: D36 checker examples", " Migration: D36 authority-host prefix-list release: "} {
 		if wordMigrationReason(reason) {
 			t.Errorf("accepted D36 without its release and file retirement condition: %q", reason)
+		}
+	}
+}
+
+// providerDataFile is the one file that may hold a provider's words as data:
+// the host list of the network policy provider-only/N.
+const providerDataFile = "internal/leadsandbox/sandboxnet/provider_hosts.go"
+
+// providerDataReason accepts exactly " Provider data: provider-only/N" for
+// providerDataFile, with N a decimal number from 1 without a leading zero.
+func providerDataReason(file, reason string) bool {
+	n, ok := strings.CutPrefix(reason, " Provider data: provider-only/")
+	return ok && file == providerDataFile &&
+		n != "" && n[0] != '0' && strings.Trim(n, "0123456789") == ""
+}
+
+func TestBoundaryWordsProviderData(t *testing.T) {
+	const file = "internal/leadsandbox/sandboxnet/provider_hosts.go"
+	for _, policy := range []string{"provider-only/1", "provider-only/2", "provider-only/12"} {
+		if reason := " Provider data: " + policy; !providerDataReason(file, reason) {
+			t.Errorf("refused %q", reason)
+		}
+	}
+	for _, other := range []string{
+		"internal/leadsandbox/sandboxnet/policy.go",
+		"internal/leadsandbox/sandboxnet/provider_hosts_test.go",
+		"internal/leadsandbox/sandboxnet/more/provider_hosts.go",
+	} {
+		if providerDataReason(other, " Provider data: provider-only/1") {
+			t.Errorf("accepted provider data in %s", other)
+		}
+	}
+	for _, reason := range []string{
+		" Provider data: ",
+		" Provider data: provider-only",
+		" Provider data: provider-only/",
+		" Provider data: provider-only/0",
+		" Provider data: provider-only/01",
+		" Provider data: provider-only/x",
+		" Provider data: provider-only/1 and more",
+		" Provider data: provider-only/1 ",
+		" Provider data: drop-local/1",
+		"Provider data: provider-only/1",
+	} {
+		if providerDataReason(file, reason) {
+			t.Errorf("accepted %q", reason)
 		}
 	}
 }

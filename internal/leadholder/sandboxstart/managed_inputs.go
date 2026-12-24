@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 
 	"ataniq/internal/leadsandbox/profile"
@@ -50,7 +51,8 @@ func managedErr(member, reason string) error {
 // sources.agent_install and agent.argv[0] is its image under the agent-install
 // bind (the file that is hashed is the file that runs); the agent's
 // environment passes the profile's name rule; the card's egress text and
-// egress revision are the network policy's. It fills the network policy of a
+// egress revision are the network policy's; under a policy with an egress
+// proxy, the provider host is one of the proxy's tunnel hosts. It fills the network policy of a
 // managed start (managedPolicy), which no member chooses, the agent's command
 // line and environment, the pinned digest (profile_digest) and the authority
 // tag, the first 16 hex digits of the tuple's authority. Every refusal wraps
@@ -74,8 +76,10 @@ func JudgeManaged(m managedprovision.Managed, raw []byte, t unitid.Tuple) (Manag
 	return mi, nil
 }
 
-// managedPolicy is the network policy of every managed start.
-const managedPolicy = sandboxnet.PolicyDropLocal
+// managedPolicy is the network policy of every managed start. It follows the
+// managed policy: the switch of managed starts to another policy changes
+// sandboxnet.ManagedPolicy alone, and this line with it.
+const managedPolicy = sandboxnet.ManagedPolicy
 
 // checkEgress holds what the start card says of the network to the policy: the
 // owner approves those words, so they must be true of the start. The other
@@ -94,6 +98,18 @@ func checkEgress(c *managedprovision.Card) error {
 		return managedErr("card.sandbox.egress_revision", "is not the revision of the network policy of a managed start")
 	}
 	return nil
+}
+
+// checkProviderHost holds the provider host of a managed start to the
+// policy p: under a policy with an egress proxy it must be exactly one of the
+// proxy's tunnel hosts, or the proxy would refuse every request of the lead,
+// and only after the owner's approval. A policy without a proxy takes any
+// host. The refusal never quotes the host.
+func checkProviderHost(p sandboxnet.Policy, host string) error {
+	if !p.HasProxy() || slices.Contains(p.TunnelHosts(), host) {
+		return nil
+	}
+	return managedErr("provider_host", "is not a host of the network policy of a managed start")
 }
 
 // judgeManaged is JudgeManaged for a role given as its key, <project>/lead: the
@@ -156,6 +172,11 @@ func judgeManaged(m managedprovision.Managed, raw []byte, role string) (ManagedI
 		}
 	}
 	if err := checkEgress(m.Card); err != nil {
+		return ManagedInputs{}, err
+	}
+	// checkEgress has refused a policy that is unknown.
+	policy, _ := sandboxnet.LookupPolicy(managedPolicy)
+	if err := checkProviderHost(policy, in.ProviderHost); err != nil {
 		return ManagedInputs{}, err
 	}
 	in.Network = managedPolicy

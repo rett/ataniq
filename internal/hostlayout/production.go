@@ -62,6 +62,7 @@ var production = Layout{
 	RenderUser:            "ataniq-render",
 	RenderWitnessUser:     "ataniq-render-witness",
 	RenderAnchorRelayUser: "ataniq-render-anchor-relay",
+	RenderEgressUser:      "ataniq-render-egress",
 
 	HolderUserPrefix:   "ataniq-h",
 	WorkloadUserPrefix: "ataniq-w",
@@ -87,5 +88,7 @@ var production = Layout{
 	RenderOperatorSocketUnit: "ataniq-render-operator.socket",
 	RenderWitnessUnit:        "ataniq-render-witness.service",
 	RenderAnchorRelayUnit:    "ataniq-render-anchor-relay.service",
+	RenderEgressUnit:         "ataniq-render-egress.service",
+	RenderEgressSocketUnit:   "ataniq-render-egress.socket",
 	RenderWitnessSocketUnit:  "ataniq-render-witness.socket",
 }

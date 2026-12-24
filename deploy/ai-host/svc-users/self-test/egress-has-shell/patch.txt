@@ -1,0 +1,2 @@
+- passwd ataniq-render-egress:977:977:/usr/bin/nologin
++ passwd ataniq-render-egress:977:977:/bin/sh

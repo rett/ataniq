@@ -18,9 +18,11 @@ const PastaProgram = "pasta"
 // forwarding in either direction, and the host's loopback not mapped, so a
 // host loopback service is not reachable.
 //
-// Scratch, canary and qualification starts use this list. The list of managed
-// starts, [PolicyDropLocal], is built from it: it adds the words that turn IPv6
-// off and forward DNS.
+// Scratch, canary and qualification starts use this list. The lists of the
+// other policies are built from it. [PolicyDropLocal], the previous policy of
+// managed starts, adds the words that turn IPv6 off and forward DNS.
+// [PolicyProviderOnly], the policy of managed starts, turns IPv6 off and
+// forwards one port of the namespace's loopback to the host's egress proxy.
 //
 // Stated limits of open, which this function does not change:
 //
