@@ -19,7 +19,10 @@ package tests
 //     exact files of devLaunchTaggedFiles (or a dev test beside them), the
 //     conflict file, or a counterpart of a tagged file, and each holds its
 //     rule over the tags linux, the dev tag, the canary tag and the owner
-//     channel tag;
+//     channel tag; the injection code the dev build shares with canary mode is
+//     the exact files of devLaunchSharedFiles with their tests, each with the
+//     one constraint devLaunchSharedExpr, and the control server's release
+//     handler has its exact negation;
 //  2. never paired: the conflict file makes the folder of internal/hostlayout
 //     hold two packages when the dev tag is set with the canary tag, the owner
 //     channel tag or both, which go list reports as a load error, and the dev
@@ -117,6 +120,7 @@ var devLaunchTaggedFiles = []string{
 	"internal/launcher/devlaunch_linux.go",
 	"internal/leadholder/sandboxstart/devlaunch_linux.go",
 	"internal/leadholder/session/devlaunch_linux.go",
+	"internal/inject/sendtable/send_devlaunch.go",
 	"internal/leaddaemon/devlaunch_expiry_linux.go",
 	"internal/leaddaemon/devlaunch_define_linux.go",
 	"internal/leaddaemon/devlaunch_pk4_linux.go",
@@ -125,12 +129,50 @@ var devLaunchTaggedFiles = []string{
 	"cmd/ataniqd/devlaunch_waiver_linux.go",
 	"cmd/ataniq-holder/devlaunch_linux.go",
 	"cmd/ataniq-holder/devlaunch_refusal_linux.go",
+	"cmd/ataniq-holder/managed_capture_linux.go",
+	"cmd/ataniq-holder/managed_inject_linux.go",
+	"cmd/ataniq-holder/managed_record_linux.go",
 	"cmd/ataniq-home/devlaunch_linux.go",
 	"cmd/ataniq-launcher/devlaunch_linux.go",
 	"cmd/ataniq-witness/devlaunch_linux.go",
 	"cmd/ataniq-render/devlaunch_linux.go",
 	"cmd/ataniq-render-witness/devlaunch_linux.go",
 }
+
+// devLaunchSharedFiles are the exact non-test files of the injection and
+// recording code that the dev build shares with canary mode: the bridge, the
+// screen recorder, the control server's inject handler, and the holder's
+// status-report counters, recording hook and recorder start. Each is in the
+// tree and has exactly the constraint devLaunchSharedExpr. A new one needs a
+// reviewed edit of this list.
+var devLaunchSharedFiles = []string{
+	"cmd/ataniq-holder/record_shared_linux.go",
+	"internal/leadholder/injectbridge/bridge.go",
+	"internal/leadholder/injectbridge/deliverer.go",
+	"internal/leadholder/injectbridge/doc.go",
+	"internal/leadholder/injectbridge/hook.go",
+	"internal/leadholder/injectbridge/result.go",
+	"internal/leadholder/screenrec/doc.go",
+	"internal/leadholder/screenrec/recorder.go",
+	"internal/leadholder/screenrec/watch.go",
+	"internal/leadholder/serve/inject_canary_linux.go",
+}
+
+// devLaunchSharedOffFiles are the handler of a build with neither tag, which
+// has no deliverer, and its test. Each has exactly the constraint
+// devLaunchSharedOffExpr.
+var devLaunchSharedOffFiles = []string{
+	"internal/leadholder/serve/inject_off_linux.go",
+	"internal/leadholder/serve/inject_off_linux_test.go",
+}
+
+// The constraints of the shared files, as constraint.Expr prints them. The
+// second negates the tags of the first, so that every linux build has exactly
+// one of the two handlers.
+const (
+	devLaunchSharedExpr    = "linux && (ataniq_canary || ataniq_devlaunch)"
+	devLaunchSharedOffExpr = "linux && !(ataniq_canary || ataniq_devlaunch)"
+)
 
 // devLaunchTags are the tags the rules of check 1 evaluate a constraint over,
 // every assignment of them. Any other tag is false.
@@ -177,16 +219,24 @@ func devLaunchFolders() []string {
 
 // The kinds of a file that names the tag.
 const (
-	devLaunchOutside  = iota // not one of the allowed files
-	devLaunchTagged          // a file that needs the tag
-	devLaunchConflict        // the conflict file
-	devLaunchOff             // the counterpart that is built without the tag
+	devLaunchOutside   = iota // not one of the allowed files
+	devLaunchTagged           // a file that needs the tag
+	devLaunchConflict         // the conflict file
+	devLaunchOff              // the counterpart that is built without the tag
+	devLaunchShared           // injection code that needs the tag or the canary tag
+	devLaunchSharedOff        // its counterpart that is built with neither
 )
 
 // devLaunchKind returns the kind of the file at path p, by its place and name.
 func devLaunchKind(p string) int {
 	if p == devLaunchConflictFile {
 		return devLaunchConflict
+	}
+	if slices.Contains(devLaunchSharedFiles, p) || devLaunchSharedTest(p) {
+		return devLaunchShared
+	}
+	if slices.Contains(devLaunchSharedOffFiles, p) {
+		return devLaunchSharedOff
 	}
 	if !slices.Contains(devLaunchFolders(), path.Dir(p)) {
 		return devLaunchOutside
@@ -199,6 +249,17 @@ func devLaunchKind(p string) int {
 		return devLaunchTagged
 	}
 	return devLaunchOutside
+}
+
+// devLaunchSharedTest reports whether p is a test of the shared files: any test
+// in the folder of a package of canarySharedPaths, or one of the inject
+// handler, by its name.
+func devLaunchSharedTest(p string) bool {
+	if !strings.HasSuffix(p, "_test.go") {
+		return false
+	}
+	dir, base := path.Split(p)
+	return slices.Contains(canarySharedPaths, dir) || dir == "internal/leadholder/serve/" && strings.HasPrefix(base, "inject_canary_")
 }
 
 // devLaunchWalkGo calls visit for every Go file of the tree, but those under
@@ -293,6 +354,16 @@ func devLaunchOffRule(applied []constraint.Expr) string {
 	return ""
 }
 
+// devLaunchExactRule is the rule of a shared file: its one go:build line is
+// want to the letter, so that no other tag or term lets it into another build.
+// It returns what is wrong, or "".
+func devLaunchExactRule(applied []constraint.Expr, hasGoBuild bool, want string) string {
+	if !hasGoBuild || len(applied) != 1 || applied[0].String() != want {
+		return "does not have the one constraint " + want
+	}
+	return ""
+}
+
 func devLaunchNames(e constraint.Expr) bool { return exprNames(e, devLaunchTag) }
 
 // devLaunchFileNames reports whether any header constraint of the file names
@@ -304,13 +375,15 @@ func devLaunchFileNames(data []byte) bool {
 
 // devLaunchCheckPlacement is check (1): a Go file whose constraint names the
 // tag lies in no folder that ./... skips, names it in the one go:build line the
-// go command applies, and is accepted only as one of three kinds, each with its
+// go command applies, and is accepted only as one of these kinds, each with its
 // rule over the assignments of linux, the dev tag, the canary tag and the owner
 // channel tag (see devLaunchKind): a file of devLaunchTaggedFiles, or a test
 // beside them whose name holds devlaunch, that is built only with linux and the
 // tag; the conflict file, built exactly when the tag is paired with another;
-// and a counterpart in an allowed folder, named devlaunch_off_* or holding
-// _release, that is never built with the tag.
+// a counterpart in an allowed folder, named devlaunch_off_* or holding
+// _release, that is never built with the tag; and a file of
+// devLaunchSharedFiles, a test of them, or a file of devLaunchSharedOffFiles,
+// whose constraint is held to the letter even when it does not name the tag.
 func devLaunchCheckPlacement(fsys fs.FS) []string {
 	var problems []string
 	err := devLaunchWalkGo(fsys, func(p string, data []byte) {
@@ -320,11 +393,12 @@ func devLaunchCheckPlacement(fsys fs.FS) []string {
 				problems = append(problems, fmt.Sprintf("%s: unreadable build constraint %q", p, line))
 			}
 		}
-		if !slices.ContainsFunc(all, devLaunchNames) {
+		kind := devLaunchKind(p)
+		shared := kind == devLaunchShared || kind == devLaunchSharedOff
+		if !shared && !slices.ContainsFunc(all, devLaunchNames) {
 			return
 		}
 		inApplied := slices.ContainsFunc(applied, devLaunchNames)
-		kind := devLaunchKind(p)
 		rule := ""
 		switch kind {
 		case devLaunchTagged:
@@ -333,8 +407,16 @@ func devLaunchCheckPlacement(fsys fs.FS) []string {
 			rule = devLaunchConflictRule(applied)
 		case devLaunchOff:
 			rule = devLaunchOffRule(applied)
+		case devLaunchShared:
+			rule = devLaunchExactRule(applied, hasGoBuild, devLaunchSharedExpr)
+		case devLaunchSharedOff:
+			rule = devLaunchExactRule(applied, hasGoBuild, devLaunchSharedOffExpr)
 		}
 		switch {
+		case shared:
+			if rule != "" {
+				problems = append(problems, fmt.Sprintf("%s: a file of the injection code %s", p, rule))
+			}
 		case inGoSkippedDir(p):
 			problems = append(problems, fmt.Sprintf("%s: the build constraint names %s in a folder that ./... and make test-devlaunch skip", p, devLaunchTag))
 		case hasGoBuild && len(applied) > 1 && inApplied:
@@ -354,15 +436,15 @@ func devLaunchCheckPlacement(fsys fs.FS) []string {
 }
 
 // devLaunchPackages returns the folders, below the module, of the non-test
-// files that are accepted as files that need the tag, and whether any Go file
-// names the tag at all.
+// files that are accepted as files that need the tag, or that need it or the
+// canary tag, and whether any Go file names the tag at all.
 func devLaunchPackages(fsys fs.FS) (folders []string, named bool, err error) {
 	err = devLaunchWalkGo(fsys, func(p string, data []byte) {
 		if !devLaunchFileNames(data) {
 			return
 		}
 		named = true
-		if devLaunchKind(p) == devLaunchTagged && !strings.HasSuffix(p, "_test.go") {
+		if kind := devLaunchKind(p); (kind == devLaunchTagged || kind == devLaunchShared) && !strings.HasSuffix(p, "_test.go") {
 			if dir := path.Dir(p); !slices.Contains(folders, dir) {
 				folders = append(folders, dir)
 			}
@@ -1348,6 +1430,13 @@ func TestDevLaunchTag(t *testing.T) {
 
 	t.Run("1_placement", func(t *testing.T) {
 		reportCanaryProblems(t, devLaunchCheckPlacement(repo))
+		// Every shared file is there, so that a rename or a removal cannot leave
+		// the lists behind.
+		for _, p := range slices.Concat(devLaunchSharedFiles, devLaunchSharedOffFiles) {
+			if _, err := fs.Stat(repo, p); err != nil {
+				t.Errorf("%s is a listed shared file and is not in the tree: %v", p, err)
+			}
+		}
 	})
 
 	t.Run("2_never_paired", func(t *testing.T) {
@@ -1460,6 +1549,18 @@ func TestDevLaunchTagPlacementCheck(t *testing.T) {
 	for _, p := range devLaunchTaggedFiles {
 		listed[p] = devLaunchSource(devLaunchOn)
 	}
+	for _, p := range append([]string{"internal/leadholder/injectbridge/x_test.go", "internal/leadholder/serve/inject_canary_x_linux_test.go"}, devLaunchSharedFiles...) {
+		listed[p] = devLaunchSource(devLaunchSharedExpr)
+	}
+	for _, p := range devLaunchSharedOffFiles {
+		listed[p] = devLaunchSource(devLaunchSharedOffExpr)
+	}
+	const (
+		bridge  = "internal/leadholder/injectbridge/bridge.go"
+		handler = "internal/leadholder/serve/inject_canary_linux.go"
+		off     = "internal/leadholder/serve/inject_off_linux.go"
+		exact   = "a file of the injection code does not have the one constraint "
+	)
 
 	for _, tc := range []struct {
 		name  string
@@ -1480,6 +1581,20 @@ func TestDevLaunchTagPlacementCheck(t *testing.T) {
 			"is built with the tag"},
 		{"tagged_test_outside_allowed_folders", fstest.MapFS{"internal/other/devlaunch_test.go": devLaunchSource(devLaunchOn)},
 			"outside the listed files"},
+		{"shared_file_without_a_constraint", fstest.MapFS{handler: devLaunchSource("")}, exact + devLaunchSharedExpr},
+		{"shared_file_weakened_to_linux", fstest.MapFS{handler: devLaunchSource("linux")}, exact + devLaunchSharedExpr},
+		{"shared_file_with_the_dev_tag_alone", fstest.MapFS{handler: devLaunchSource(devLaunchOn)}, exact + devLaunchSharedExpr},
+		{"shared_file_with_one_more_way_in", fstest.MapFS{bridge: devLaunchSource(devLaunchSharedExpr + " || darwin")}, exact + devLaunchSharedExpr},
+		{"shared_file_with_a_plus_build_line_only", fstest.MapFS{bridge: goSource("// +build linux\n// +build ataniq_canary ataniq_devlaunch")}, exact + devLaunchSharedExpr},
+		{"shared_test_weakened_to_linux", fstest.MapFS{"internal/leadholder/screenrec/x_test.go": devLaunchSource("linux")}, exact + devLaunchSharedExpr},
+		{"release_handler_that_forbids_one_tag", fstest.MapFS{off: devLaunchSource("linux && !ataniq_canary")}, exact + devLaunchSharedOffExpr},
+		{"release_handler_without_a_constraint", fstest.MapFS{off: devLaunchSource("")}, exact + devLaunchSharedOffExpr},
+		{"unlisted_file_in_a_shared_package", fstest.MapFS{"internal/leadholder/injectbridge/extra.go": devLaunchSource(devLaunchSharedExpr)},
+			"outside the listed files"},
+		{"unlisted_file_beside_the_handler", fstest.MapFS{"internal/leadholder/serve/deliver_linux.go": devLaunchSource(devLaunchSharedExpr)},
+			"outside the listed files"},
+		{"shared_constraint_elsewhere", fstest.MapFS{"cmd/ataniqd/devlaunch_linux.go": devLaunchSource(devLaunchSharedExpr)},
+			"is built without linux and the tag together"},
 		{"conflict_file_wrong_constraint", fstest.MapFS{devLaunchConflictFile: devLaunchSource(devLaunchOn)},
 			"is built when the dev tag is not paired with the canary or the owner channel tag"},
 	} {
@@ -1549,6 +1664,12 @@ func TestDevLaunchTagNeverPairedCheck(t *testing.T) {
 		{"dev_package_without_hostlayout", map[string]string{
 			"cmd/ataniqd/devlaunch_linux.go": devLaunchHeader(devLaunchOn) + "\n\npackage main\n\nvar mode = \"x\"\n",
 		}, "holds a dev-tagged file and does not import internal/hostlayout"},
+		{"shared_package_with_hostlayout", map[string]string{
+			"internal/leadholder/screenrec/watch.go": devLaunchHeader(devLaunchSharedExpr) + "\n\npackage screenrec\n\nimport _ \"example.test/m/internal/hostlayout\"\n",
+		}, ""},
+		{"shared_package_without_hostlayout", map[string]string{
+			"internal/leadholder/screenrec/watch.go": devLaunchHeader(devLaunchSharedExpr) + "\n\npackage screenrec\n",
+		}, "internal/leadholder/screenrec holds a dev-tagged file and does not import internal/hostlayout"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			files := devLaunchSampleModule()

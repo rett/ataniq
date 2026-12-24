@@ -8,6 +8,7 @@ import (
 	"path"
 	"strings"
 
+	"ataniq/internal/leadsandbox/assert"
 	"ataniq/internal/leadsandbox/mountpoints"
 	"ataniq/internal/leadsandbox/plan"
 	"ataniq/internal/leadsandbox/profile"
@@ -94,9 +95,57 @@ func planRef(p *plan.Plan) startwire.PlanRef {
 
 // managedHolderPaths are the paths of a managed start that must not be visible
 // inside: the launch folder and the hook folder (N7 3, row 1), then the
-// layout's holder folder, as a scratch start lists it.
-func managedHolderPaths(launchFolder, hookFolder string, pin profile.Inputs) []string {
-	return []string{launchFolder, hookFolder, pin.Layout().Holder()}
+// layout's holder folder, as a scratch start lists it, and last the host's
+// recordings folder when the half's command gave one (recordingsDir, checked
+// by checkRecordingsDir). With none the list is the three paths alone, so the
+// spec is the same as before the folder existed. Both halves build the list so,
+// and the holder refuses a spec whose list is not its own (checkReady): a half
+// that names a folder and a half that names none, or another one, never start
+// a lead together.
+func managedHolderPaths(launchFolder, hookFolder, recordingsDir string, pin profile.Inputs) []string {
+	out := []string{launchFolder, hookFolder, pin.Layout().Holder()}
+	if recordingsDir != "" {
+		out = append(out, recordingsDir)
+	}
+	return out
+}
+
+// errRecordingsDir refuses a recordings folder that is given and is not an
+// absolute, clean path below the root: such an entry would protect nothing,
+// or, as the root, refuse every bind.
+var errRecordingsDir = errors.New("sandboxstart: the recordings folder is not an absolute, clean path below the root")
+
+// checkRecordingsDir refuses a recordings folder that is set and is not an
+// absolute, clean path (profile.CheckPath) other than "/". Empty is no folder.
+func checkRecordingsDir(dir string) error {
+	if dir == "" {
+		return nil
+	}
+	if profile.CheckPath("recordings folder", dir) != nil || dir == "/" {
+		return errRecordingsDir
+	}
+	return nil
+}
+
+// checkHolderPaths refuses a plan that reaches a holder path, in both halves:
+// a row of the bind table whose source is a holder path, or lies below or
+// above one (assert.CheckHolderBinds, on the names of the table), and a row of
+// the host that the plan binds by its real path (no descriptor) when that path
+// is, or lies below or above, a holder path. The second is the case of a link:
+// a row of the host may resolve through a link of the host
+// (mountpoints.ResolveSources), and the plan binds what it resolved to, which
+// the names of the table do not show. A row Ataniq supplies cannot be reached
+// through a link: ResolveSources refuses such a row (rule G1).
+func checkHolderPaths(binds []profile.Bind, p *plan.Plan, holderPaths []string) error {
+	if p == nil || assert.CheckHolderBinds(binds, holderPaths).Status != assert.StatusOK {
+		return errors.New("the plan binds a holder path")
+	}
+	for _, m := range p.Mounts {
+		if m.Source != "" && m.FD == 0 && profile.CheckNeverMounted(m.Source, holderPaths) != nil {
+			return errors.New("the plan binds a row of the host whose real path reaches a holder path")
+		}
+	}
+	return nil
 }
 
 // LaunchFolderOf is the launch folder of a hook folder: <r>/holder/<stem> for

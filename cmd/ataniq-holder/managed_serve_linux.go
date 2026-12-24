@@ -28,6 +28,7 @@ import (
 	"net"
 	"os"
 	"path"
+	"path/filepath"
 	"reflect"
 	"strconv"
 	"sync"
@@ -80,11 +81,13 @@ type releaseContext struct {
 	Load func() activation.State
 }
 
-// managedServer is what the holder uses of the attach and control service.
+// managedServer is what the holder uses of the attach and control service;
+// Record is for the optional parts of the session (partServer).
 type managedServer interface {
 	Serve() error
 	Close() error
 	SetStart(holderwire.StartStatus) error
+	Record(net.Conn) error
 }
 
 // The terminal's first size, the role lock's name in state/, and the longest
@@ -257,6 +260,12 @@ func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) (code int)
 	if nilRelease(rel) {
 		return notReady(rec).say(out)
 	}
+	// The optional parts of the session (managed_seam_linux.go): none in the
+	// untagged and canary builds. Their end runs on every path from here on,
+	// after the session is closed and before the event log is.
+	parts := prepareParts(managedParts, &scfg, partLaunch{Record: rec, Activation: l.act, Inputs: l.in.mi, Root: l.root, Layout: l.lay},
+		partNote(log, rec.Role, epoch), partJournal(out))
+	defer parts.end()
 
 	if d.tweakSession != nil {
 		d.tweakSession(&scfg)
@@ -280,12 +289,15 @@ func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) (code int)
 	if newServer == nil {
 		newServer = func(c serve.Config) (managedServer, error) { return serve.New(c) }
 	}
+	var inject serve.InjectConfig
+	parts.serveConfig(&inject)
 	srv, err := newServer(serve.Config{
 		Session: sess, Enrolled: &serve.Enrolled{LaunchDir: launchDir}, Lead: rec.Role, Epoch: rec.RoleEpoch,
 		Runtime: in.Runtime, RuntimeVersion: in.RuntimeVersion, Log: log, Now: d.now, PackIdentities: registeredIdentities,
 		LaunchAuth: &serve.LaunchAuth{Binding: binding, Secret: h.secret[:]},
 		Launch:     intent.Want, LaunchPending: link.launch.BeginACK, LaunchAgreed: link.launch.Agreed,
 		DaemonProven: link.proven, StatusServed: status.served, FlushWait: managedFlushWait, NoticeWait: managedNoticeWait,
+		InjectConfig: inject,
 	})
 	clear(h.secret[:])
 	if err != nil {
@@ -379,16 +391,33 @@ func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) (code int)
 	if runHolder == nil {
 		runHolder = sandboxstart.RunHolder
 	}
-	started, err := runHolder(ctx, sandboxstart.HolderConfig{
-		Binding: binding, InputsSHA256: l.in.mi.SHA256, Intent: intent, Evidence: link.launch.Evidence(),
-		Tuple: rec.Tuple(), InputsRaw: l.in.mi.Raw, Workspace: l.proj.workspace,
-		LaunchFolder: launchDir, HookFolder: l.hookPath, Host: host, Link: link, Status: status,
-		Unit:    assert.ManagedUnit{OwnCgroup: l.unit.cgroup, HolderUnit: rec.HolderUnit, Slice: l.unit.slice},
-		Release: rel,
-		// The render broker's gate folder of this build's layout: an inputs
-		// file that names sources.render_gate_dir must name exactly it.
-		RenderGateDir: l.lay.RenderSocketDir,
-	})
+	// The recordings folder of this build's layout, below the root as the
+	// launcher names it on the starter's command line: a holder path that
+	// both halves hide by path. A folder that is a link or lies below one,
+	// existing or missing, would let a bind reach it under another path, and
+	// one that cannot be checked proves nothing, so the start is refused
+	// here as RunHolder refuses one at validation, before the workload runs;
+	// a missing folder below plain folders hides nothing yet and goes on.
+	recordings := hostJoin(l.root, l.lay.RecordingsDir)
+	var started sandboxstart.HolderStarted
+	recordingsBad := checkRecordingsFolder(recordings) != nil
+	if recordingsBad {
+		_ = status.Set(holderwire.StartStatus{Phase: holderwire.StartRefused, Reason: holderwire.StartNotQualified})
+		link.Close()
+		err = &sandboxstart.ManagedError{Reason: holderwire.StartNotQualified, Step: recordingsStep, Err: errRecordingsFolder}
+	} else {
+		started, err = runHolder(ctx, sandboxstart.HolderConfig{
+			Binding: binding, InputsSHA256: l.in.mi.SHA256, Intent: intent, Evidence: link.launch.Evidence(),
+			Tuple: rec.Tuple(), InputsRaw: l.in.mi.Raw, Workspace: l.proj.workspace,
+			LaunchFolder: launchDir, HookFolder: l.hookPath, Host: host, Link: link, Status: status,
+			Unit:    assert.ManagedUnit{OwnCgroup: l.unit.cgroup, HolderUnit: rec.HolderUnit, Slice: l.unit.slice},
+			Release: rel,
+			// The render broker's gate folder of this build's layout: an inputs
+			// file that names sources.render_gate_dir must name exactly it.
+			RenderGateDir: l.lay.RenderSocketDir,
+			RecordingsDir: recordings,
+		})
+	}
 	if err != nil {
 		reason := holderwire.StartNoRelease
 		var me *sandboxstart.ManagedError
@@ -409,13 +438,18 @@ func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) (code int)
 		case <-serveEnded:
 		case <-sess.Done():
 		}
-		status := fault(codeStartRefused, "%s: the managed start was refused; nothing was released", reason).say(out)
+		text := "the managed start was refused; nothing was released"
+		if recordingsBad {
+			text = recordingsFolderText
+		}
+		status := fault(codeStartRefused, "%s: %s", reason, text).say(out)
 		// The optional dev line follows the ordinary one, so a journal with room for
 		// one line still gets the ordinary refusal.
 		devRefusedAt(out, err)
 		return status
 	}
 	refusal = ""
+	parts.start(sess, srv)
 	var startEnd chan struct{} // closed once the start-end line is logged or cannot be; nil without a starter
 	if started.Starter != nil {
 		waitEnd := d.managed.waitEnd
@@ -518,6 +552,53 @@ func closeManagedSession(sess managedSession, out holderOut, code int) int {
 	sess.Close()
 	_, err := sess.Final()
 	return evidenceOutcome(out, code, err, nil)
+}
+
+// recordingsStep is the step of the holder's own refusal of the recordings
+// folder, before RunHolder; recordingsFolderText is its fault text, after the
+// reason not-qualified, which names no path.
+const (
+	recordingsStep       = "recordings-folder"
+	recordingsFolderText = "the host's recordings folder is a symbolic link, lies below one or cannot be checked; nothing was released"
+)
+
+// errRecordingsFolder is the cause of that refusal.
+var errRecordingsFolder = errors.New("the recordings folder is not its own real path")
+
+// checkRecordingsFolder refuses a recordings folder whose path as written is
+// not its real path. It looks up the folder, or, when the folder is missing,
+// the deepest of its ancestors that exists, and refuses when that path is a
+// symbolic link, is reached through a link of an ancestor, or cannot be looked
+// up for any reason but its absence (a regular file on the way, a denied
+// search). The sandbox start compares the holder paths as written and never
+// resolves them, while a bind's source is judged by its real path: a missing
+// folder below a linked ancestor would let a lead definition bind the link's
+// target, in which the folder appears once root makes it during the run. A
+// missing folder below ancestors that are their own real paths hides nothing
+// yet and is not refused. Nothing here makes a folder, and nothing is opened.
+func checkRecordingsFolder(dir string) error {
+	if !path.IsAbs(dir) || path.Clean(dir) != dir {
+		return errRecordingsFolder
+	}
+	p := dir
+	for {
+		var st unix.Stat_t
+		err := unix.Lstat(p, &st)
+		if err == nil {
+			if st.Mode&unix.S_IFMT == unix.S_IFLNK {
+				return errRecordingsFolder
+			}
+			break
+		}
+		if !errors.Is(err, unix.ENOENT) || p == "/" {
+			return errRecordingsFolder
+		}
+		p = path.Dir(p)
+	}
+	if resolved, err := filepath.EvalSymlinks(p); err != nil || resolved != p {
+		return errRecordingsFolder
+	}
+	return nil
 }
 
 // knownStartReason reports a reason of the closed list.

@@ -62,7 +62,11 @@ in a release build.
   the control socket answers an `inject` request with `disabled`. The holder
   does not call the library of [the lead injection guide](lead-injection.md).
   In canary mode with `--inject` and a deliverer, the holder delivers one
-  message at a time through that library's fence and answers with a result;
+  message at a time through that library's fence and answers with a result.
+  The managed holder of a dev launch build does too, but only for a start
+  whose runtime, version, permission mode and settings file the send table
+  takes (see [In a dev launch build](#in-a-dev-launch-build)). The table has
+  no row yet;
 - idle classification: the holder always reports `unknown`, and does not use
   that library's classifier. This holds in canary mode too: the fence reads the
   screen itself, inside a delivery, and the reported fact stays `unknown`;
@@ -458,6 +462,12 @@ with the terminal counts as a terminal end. If the attach and control service
 ends by itself, the holder reports `serve-ended` and exits 2. In either case
 the holder closes the service, then the starter's connection, then the link,
 then the session. This version lacks the release descriptor and the go.
+The host's recordings folder of the layout is a holder path that the start
+hides from the workload, named by the holder and by the starter's command
+line, and a folder that is a symbolic link or lies below one, whether it
+exists or not, or that cannot be looked up for any reason but its absence, is
+refused as `start-refused` with the reason `not-qualified` before the workload
+runs.
 
 When the terminal has ended, the holder first waits up to 750 ms, in all, for
 the session to write its final record and then for the service to return by
@@ -491,6 +501,37 @@ holder closes the terminal. So a lead that is still ending loses its terminal
 before the 2 seconds that its starter gives it are over, and the record does not
 show what it writes in that time.
 
+A build can add optional parts to the managed session, each in a
+build-tagged file of its own (`managed_seam_linux.go` is the seam). The
+release and canary builds add none. A part takes four steps for a launch.
+It prepares before the session starts, where it may add terminal hooks. It
+may fill the service's injection seam before the service is made. It starts
+once the start was released. It ends on every path after the session is
+closed. No part can refuse or delay a start, change the exit status or keep
+the holder past its stop budget. The holder waits at most 100 ms for each of
+the first three steps, for all parts together, and at most 250 ms for their
+ends. A step that fails, panics or is late is one event line, the state
+`part-<name>` with the reason `<step>-failed`, `<step>-panicked` or
+`<step>-late`. The lead runs on. A part whose prepare did not succeed takes
+no other step at all. A part whose serve or start did not succeed takes only
+its end after that. A start step that is late goes on running, so the holder
+tells the part when it judged that start not successful. A stop signal that comes during the start
+steps is taken once they have returned or their 100 ms are over. So the
+longest end of a released start, with a live terminal, is 1.45 s of the 2 s.
+A part writes its own lines in one of two ways. A note is an event line of
+the state `part-<name>` with a code word of the part as its reason. A journal
+line goes to the holder's journal, which outlives the launch folder and its
+event log: `ataniq-holder: part-<name>: <code> <key>=<value> ...`, with the
+counts in key order. The code and each key are code words (lower-case
+letters, digits and hyphens) and each value is decimal, so a journal line
+never carries a path or a value that was read. A line whose code or key is
+not a code word, or that would be longer than 1024 bytes after the holder's
+prefix, is written as `bad-line`, without its counts. The line is one send on
+standard error that does not wait. It is dropped when standard error is not a
+socket, as the journal's stream is, or has no room, so it never delays the
+holder. A line that short is sent whole or not at all, so the journal never
+gets a cut line.
+
 A drain on the authenticated control connection fences the named views and
 waits for their senders to finish. The holder reports command completion
 after writing the full drain receipt. An interrupted receipt leaves the fence
@@ -519,6 +560,181 @@ or other pins refuse). It then writes the event line `dev-local-release`
 it was written. A refusal names the check and never a value. The daemon's
 proof alone opens `start.sock` only while the waiver lists `pk4-client`; the
 agreement opens it in every build. The release build has none of this.
+
+The dev launch build adds three optional parts to the managed session, in a
+fixed order: first the capture (`managed_capture_linux.go`), then the inject
+part (`managed_inject_linux.go`), which needs the capture's tracker, and last
+the record part (`managed_record_linux.go`), which needs neither. The
+capture always attaches the OSC 7501
+status-report hook and its tracker to the session. So the holder answers the
+client's query and knows from its reports whether the client is idle, working
+or showing a dialog, and the session's counters count the queries and reports.
+It records only when root's capture switch for the project is on. The switch
+is a regular file named by the project key in the folder `capture` of the
+layout's recording switch folder. It must be owned by root, not a link and not
+writable by group or others, in folders that follow the same rule. Its content
+is not read. Once the start is released, the holder opens the recordings folder
+and the project's folder below it without following a link. The recordings
+folder must be root's and the project's folder the holder's own, and neither
+may be writable by group or others. If the `capture` folder is absent, the
+holder makes it below the project's folder, mode 0700. In every case that
+folder must be a folder of the holder's own account, not writable by group or
+others. The holder then runs the screen recorder of canary mode into a new
+folder named by the launch intent:
+`<recordings folder>/<project key>/capture/<launch intent>/`. The holder
+keeps the `capture` folder it checked open, and the recorder makes the
+launch's folder in that open folder. So a folder put at the same path after
+the check is never written in. The recorder refuses a folder that exists. A
+wrong folder means no capture, with one line. A start that ran past its wait
+records only if it began to open the recorder before the part's end, which
+then waits for that open and the recorder until its deadline. The start looks
+again right before the recorder makes the launch's folder, so one that had not
+begun by the end records nothing. The tracker's counts are
+copied into the session's counters every second. The session takes its
+counters for the final record and the exit event without a last copy, so the
+counts of up to the last second can be missing there.
+Each event line of the capture has the state `part-capture` and a code word as
+its reason:
+`capture-off`, `capture-on`, `capture-folder` (a wrong folder),
+`capture-recorder` (the launch's folder could not be made), `capture-stopped`
+(the recorder stopped early), `capture-screens-full` (the recorder wrote the
+most screens a recording keeps, and the titles and payloads go on) or
+`capture-late` (it had not finished at the end's deadline). The capture holds
+everything the lead's screen showed, the text of every desk message the lead
+was sent while it ran included, so it is
+meant only for making test fixtures from a disposable project. No captured byte
+and no path below the recordings folder goes into a log line.
+
+The record part records the lead's raw screen stream into segment files
+(`internal/leadholder/recorder`, in the format of `internal/leadrecord`) in
+the project's folder of the recordings folder, `<recordings folder>/<project
+key>/`. It records only while root's switch for the project, the file named
+by the project key in the layout's recording switch folder, grants a length,
+counted from the first segment of the project's recording period. So
+recording is off unless root switches it on. The raw recording holds the text
+of every desk message the lead was sent while it recorded, until its files are
+deleted. The recorder's rules for the
+switch, the folders, the size and space limits and the period are in that
+package's documentation. The part starts the recorder once the start is
+released, as one more client of the holder's own hub (`serve.Server.Record`):
+it takes no ticket and no viewer slot, so the owner can view the lead at the
+same time. Everything the recorder is given comes from what the start
+verified: the two folders of the layout, the record's project key, role,
+epoch and launch intent, the holder's own uid, root's uid and the desk
+group's gid, which the part looks up before the session starts. The lookup
+reads the group database. If it is late, the part is dropped with the event
+line `prepare-late` only, and no journal line of the part follows. A refused
+start records nothing, makes no file and writes no line of the part.
+
+The part writes the recorder's state to the holder's journal, not to the
+event log, because an ordinary close removes the launch folder: state lines
+and one last line after the end, as `ataniq-holder: part-record: ended
+attaches=1 bytes=1784 bytes-per-hour=1784 ... final=1 ...`. A state line is
+written for the newest state code when it differs from the last one written.
+A code that is replaced before the part's writer runs is not written. The
+last line alone carries `final=1`, and no state line follows it. A part
+without a recorder writes no last line: `desk-group` or `config` is then its
+only line, and when the holder judged the start late before it started the
+recorder, the recorder never starts and the part writes no line. When the writer of the state lines has not returned by the
+end's deadline, the last line is left out, so that no state line can follow
+it. The code is the recorder's state (`snapshot-wait`,
+`recording`, `no-snapshot`, `switch-off`, `period-over`, `folder`,
+`start-file`, `low-space`, `disk-full`, `disk-hung`, `disk-failed`,
+`not-attached` or `ended`) or one
+of the part's own: `desk-group` (the desk group cannot be looked up) and
+`config` (the recorder refused its configuration), each without a recorder,
+and `no-state` for a recorder that has no state yet. The counts
+are `attaches`, `segments`, `records`, `bytes`, `bytes-per-hour` (the bytes
+written in the last 60 minutes), `early` (frames dropped before a
+connection's first snapshot), `refused`, `failures` and `removed`. No line
+holds a path, a recorded byte or a text of the screen. The recorder is
+`snapshot-wait` from its attach until the connection's first snapshot record
+is written, and `recording` from then on. The hub gives a snapshot only at a
+quiet point of the lead's output, so a connection that has written no
+snapshot record 30 seconds after its attach is ended with `no-snapshot`,
+which is no failure, and the recorder tries again a minute later, unless the
+session ended first. A session
+that ends before the hub's first snapshot leaves no segment and is no
+failure: its lines are `snapshot-wait` and `ended`. Nothing the recorder meets refuses or
+delays a start or changes the exit status. At the end the part stops the
+recorder within 200 ms, inside the parts' 250 ms, and a hung disk costs the
+segment's tail, never the stop. A recorder that has not stopped in time adds
+`stop-late=1` to the last line. After such a late stop the last line's code
+is the recorder's state at the end, which may never have been written as a
+state line. A panic in the writing of the state lines is recovered and ends
+them; the last line is still attempted once, under its own recover. The
+recorder's own goroutines recover no panic, so a panic there would end the
+holder. That is a known rest.
+
+Exactly one recorder may use a project's folder at a time: the recorder
+requires it, and so does the desk's rule that a newer header of another
+launch means "not recorded". The holder runs one recorder for its launch,
+but nothing stops two launches of one project from recording into the same
+folder at once, and no lock is taken. The capture writes only below
+`capture/` in the project's folder, where the recorder never writes, so the
+two may run for one project.
+
+The inject part gives the holder's `inject` handler a deliverer, so that the
+daemon's send reaches the lead, only when the send table
+(`internal/inject/sendtable`) takes the start's runtime, version, permission
+mode and managed settings SHA-256. Each comes from what the start itself
+verified, never from a field a lead could write: the runtime and the version
+of root's inputs, the settings digest the start checked against the file it
+hashed, and the permission mode of the start card. The mode counts only when
+the agent's arguments are exactly the agent kit's form: after the agent's
+path, `--model=`, `--effort=` and `--permission-mode=` with a value that is
+not empty and the flags `--strict-mcp-config` and `--continue`, in any order
+and each at most once, then a prompt last that is not empty and does not
+start with `-`, with `--permission-mode=` there exactly once and naming the
+card's mode. A launch without a card or a mode, with arguments not in that
+form or naming another mode, or whose capture part was not taken (so the
+session has no status-report hook and the part no tracker) is not sendable.
+Then the handler answers `disabled` as before. Once the start is released,
+the holder writes one journal line for the part: `sendable`, or
+`not-sendable-` and the first check that refused it, in this order: `card`,
+`argv`, `tracker`, `hooks`, `table`. The word `sendable` says that every
+check of the launch passed, not that sending is on: a start that the holder
+judged late writes it too, and only the holder's event log, with the line
+`start-late` of the state `part-inject`, shows that sending did not stay on
+(it never turned on, or it stopped at that judgement). The line says nothing
+else, and a
+refused start writes none, so it appears for a started lead only. The send
+table has no row yet, so no holder takes messages yet.
+
+With a match, the part turns sending on once the start was released. The
+status says `takes_messages` exactly while sending is on, the start has not
+been judged unsuccessful, and the session lives. This includes the time while
+the service is closing or finishing, when it refuses a send as `busy`. At any
+other time the deliverer writes nothing and answers `not-now`, `not-ready`,
+written `nothing`. A start that turns sending on just before the holder's wait
+ends, and returns just after, is judged late. Sending stops once the holder
+has judged the start not successful. A delivery that began before that
+judgement may still be written, through the whole fence. The holder counts
+the mode only in the agent kit's own form, so no word of another option can
+count as the mode. The fence's comparison with the mode on the screen still
+checks the mode the lead runs in. Before the fence the holder checks, in this
+order:
+
+1. The message ID was not used before in this launch. A repeated ID writes
+   nothing and is answered `refused`, `text`, written `nothing`, with the
+   detail `the message id was used before`. Otherwise the ID is recorded as
+   used before anything is written. The holder keeps the newest 1024 IDs of
+   the launch in memory. A restarted holder is a new launch with a new session,
+   and the daemon never sends again by itself.
+2. The first line is exactly the daemon's header of a desk send for that ID,
+   `[ataniq-msg id=<id> from=ataniq kind=desk]`.
+3. The rest of the text passes the injection library's body rule, so no other
+   line carries a header's marker.
+4. The rest of the text has no character that draws nothing, the Unicode
+   properties `Other_Default_Ignorable_Code_Point` and `Variation_Selector`.
+   The desk refuses those too.
+
+Each refusal is `refused`, `text`, written `nothing`, with a fixed detail that
+repeats none of the text. Only then does the fence run: the header line first,
+one bracketed paste, a second check and one Enter. The fence compares the
+card's permission mode with the mode the lead's screen shows, in the screen's
+own short names, so a mode that the screen recognizer does not know writes
+nothing.
 
 ## Input rules
 
@@ -589,7 +805,7 @@ keeps. A cap that is hit is counted, not silent.
 | One PTY read | 64 KiB; a longer burst is several chunks | none |
 | Terminal replies waiting for the input lock | 64 KiB | `reply_dropped_chunks`, `reply_dropped_bytes` |
 | Output the reader holds while a fence has the input lock | 4 MiB; the reader waits for room and drops nothing | `held_output_full` |
-| Connections | one writer and one viewer; at most 4 connections waiting for their Hello; at most 4 tickets waiting for their Hello, and in practice 2, because the holder keeps one ticket for each place; 8 control requests at once | `attach_refused_busy` (the place is taken), `attach_refused_handshake_full`, `control_refused_other` (a control request that is refused, a ticket refused with `busy` and the 8-request cap included, and a request that cannot be read; a wrong epoch and a peer that is not the daemon have counters of their own, and a refused `inject` is logged but not counted, except in a build with the `ataniq_canary` tag whose holder has a deliverer: there the `busy` and `bad-request` refusals of `inject` are counted here) |
+| Connections | one writer and one viewer; at most 4 connections waiting for their Hello; at most 4 tickets waiting for their Hello, and in practice 2, because the holder keeps one ticket for each place; 8 control requests at once | `attach_refused_busy` (the place is taken), `attach_refused_handshake_full`, `control_refused_other` (a control request that is refused, a ticket refused with `busy` and the 8-request cap included, and a request that cannot be read; a wrong epoch and a peer that is not the daemon have counters of their own, and a refused `inject` is logged but not counted, except in a build with the `ataniq_canary` or the `ataniq_devlaunch` tag whose holder has a deliverer (canary mode with `--inject`, and a dev launch managed holder whose start the send table takes): there the `busy` and `bad-request` refusals of `inject` are counted here) |
 | Send buffer | 1 MiB of output for each client, plus one queued snapshot outside it | `resyncs`, `too_slow_disconnects`, `stalled_disconnects` |
 | Frame payload | 64 KiB from a client, 1 MiB from the holder, 64 KiB on the control socket | `bad_frames`; the connection is closed |
 | Snapshot frame | 19 MiB | the snapshot is not taken (`snapshot_errors`) |
@@ -665,8 +881,10 @@ that could take them. Its sequence number starts at 1 in each holder process, so
 a restart shows as the number going back to 1. An event is one write and
 survives a crash of the holder, but is not synced to disk each time.
 
-In a build with the `ataniq_canary` tag, whose holder was given a deliverer
-(canary mode with `--inject`), an accepted `inject` request logs up to three
+In a build with the `ataniq_canary` or the `ataniq_devlaunch` tag, whose
+holder was given a deliverer (canary mode with `--inject` gives one, and so
+does a dev launch managed holder whose start the send table takes; a build
+without a tag has none), an accepted `inject` request logs up to three
 `inject` events, each with the message ID, the command ID and the SHA-256 of
 the text in hex, never the text: one with the outcome `started`; one with the
 answer, its outcome and reason and the state `written-` and the amount written;
@@ -814,8 +1032,9 @@ The table and final JSON line give raw counts and wakes per second for each
 holder and the group. A temporary Go build overlay counts the timekeeper's
 timer and kick, the sender's wake channel and the canary counter pump's ticker.
 The timer column covers the hour timer with no client and the poll or check
-deadline with a client. The holder polls lifetime facts at 100 ms while
-attached. A facts poll occurs inside a timekeeper wake and is counted separately
+deadline with a client. The holder polls lifetime facts at 100 ms while a
+console is attached, and only at its recorder's slower wakes while the recorder
+is its only client. A facts poll occurs inside a timekeeper wake and is counted separately
 from the wake total. Rates cover those holder goroutines only.
 
 ## What needs a check before anyone relies on it

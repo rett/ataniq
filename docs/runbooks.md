@@ -7,7 +7,8 @@ do, and each step names the one that holds the detail.
 
 It describes only what exists today: scratch leads, the console's leads view,
 `ataniqd run --scratch`, `ataniq-canary scratch-init` and `scratch-clean`, the
-canary run kit's owner-only scripts, and the install kit of the managed layout (section 7). Everything here is provisional and
+canary run kit's owner-only scripts, the install kit of the managed layout (section 7),
+and the dev agent kit's renewal of a managed Claude lead's login (section 3.4). Everything here is provisional and
 unqualified, and it all runs on throwaway repositories (see [the scratch leads
 guide](scratch-leads.md)). **A step that depends on something that is not built
 is labelled "Not built yet".** Read those as a plan, not as something to type.
@@ -407,11 +408,15 @@ are the canary's, applied here and not confirmed on a scratch lead.
 
 ### 3.2 The before and after check on the provider's account page
 
-Revocation is unverified so far. In pass B run 1 the account page listed Claude
-Code logins as rows named Unknown and none could be matched to the login made in
-the pass. The owner believes that login had already been revoked, which is why
-nothing matched. That belief is not verified, and whether the page can revoke a
-single login is not known. So every login is checked before and after.
+One Claude Code login can be ended alone. The owner has done it on the provider's
+account page for the login of a managed lead, and their other sessions stayed. A
+lead's login is one of the Claude Code entries there. It is not a web, desktop or
+phone session, and ending such a session leaves the lead's login working. How
+soon the provider refuses an ended login is not known. In pass B run 1 the page
+listed Claude Code logins as rows named Unknown and none could be matched to the
+login made in the pass. The owner believes that login had already been revoked,
+which is why nothing matched. That belief is not verified. So every login is
+checked before and after.
 
 1. **Before you log in:** on the provider's account page, write down the rows
    the page lists now. (The kit's step 5 asks for the word `confirmed` for
@@ -422,17 +427,23 @@ single login is not known. So every login is checked before and after.
 3. **After the login:** reload the account page. Note the new row and its
    last-active time. It should fall in the time you logged in. (The kit's step
    15.)
-4. **To revoke:** revoke only that row. If you cannot tell which row it is, say
-   so plainly (the kit accepts `cannot-identify: <what you see>`, and counts it
-   as a finding). A separate throwaway account for the login makes this easy: on
-   it, "log out of all devices" revokes the login completely.
+4. **To revoke:** revoke only that row, the Claude Code entry with the time you
+   noted. Do not end a web, desktop or phone session in its place. If you cannot
+   tell which row it is, say so plainly (the kit accepts
+   `cannot-identify: <what you see>`, and counts it as a finding). A separate
+   throwaway account for the login makes this easy: on it, "log out of all
+   devices" revokes the login completely.
 5. **Confirm after the revoke:** the row is gone from the page. While the lead
    is still running, also press `v` and look (send nothing): the session in the
    sandbox should no longer work. The run kit's step 23 comes after the sandbox
    was stopped, so there only the row can be confirmed.
-6. **If the row is still there, or the session still works:** the revoke did not
-   take. Do it again in the provider's console, and check again. If it still
-   does not work, stop the lead (step 1.7) and go to section 6. Use "log out
+6. **If the row is still there, or the session still works:** how soon the
+   provider refuses an ended login has not been observed, so a session that
+   still works may only be a delay. If the row is gone, wait a few minutes and
+   look again (send nothing) before you conclude anything. If the row is still
+   there, or the session still works after that wait, the revoke did not take.
+   Do it again in the provider's console, and check again. If it still does not
+   work, stop the lead (step 1.7) and go to section 6. Use "log out
    of all devices" only on a separate throwaway account that is used for this
    login alone, never on an account that holds your own sessions.
 
@@ -445,6 +456,57 @@ single login is not known. So every login is checked before and after.
 - It proves: the new row on the account page, and a screen that works.
 - If it does not work: stop the lead (step 1.7). A lead with no working login
   cannot be used. Go to section 6.
+
+### 3.4 Renew a managed Claude lead's login
+
+A managed Claude lead of the dev agent kit uses one login of your own account,
+and that login lasts about four weeks. Renew it before it ends, best when the
+lead stops for another reason anyway. The kit prints the steps in the `STEPS`
+file of the lead's first `--write`, after `start`: `renew-sign-in`,
+`renew-swap`, `renew-end-old`, and `renew-call-off` for when you stop halfway.
+They are yours alone. No agent types one. Type them in your own terminal on the
+host, not recorded, with no agent session attached. The detail is in
+[the agent kit's guide](../qualification/devlaunch/README.md#the-owners-sign-in).
+
+1. **Stop the lead** at the desk. You see it stopped and both of its units gone.
+2. **`renew-sign-in`.** The first command must print only the line
+   `leads: listed`. If it lists a unit, or does not print that line, stop: a
+   lead may still run on this host. The second makes the fresh folder
+   `sign-in` in the workspace. If it says the folder exists, an earlier
+   renewal left it: do `renew-call-off` first. Before the third, write down the
+   Claude Code entries on your account's page and note the time. The third is
+   the sign-in: paste the code, and copy neither the address nor the code
+   anywhere. The fourth must print the workload user's ids and
+   `600 regular file`. The fifth shows the new login's state: write down its end
+   date for the next renewal. The sixth lists the names in the fresh folder: it
+   must show only `.credentials.json` and `.claude.json`, and may show
+   `backups`. On any other name go on to neither `renew-swap` nor
+   `renew-call-off`: end the new entry on the account's page, remove nothing by
+   hand and tell the lead the name, never what is in it. The folder then stays,
+   and a later renewal waits until the kit knows that name. Reload the
+   account's page: the new entry with your noted time must be there.
+3. **`renew-swap`.** The first command again prints only `leads: listed`. The
+   second must print `the new login is in place`. The third must print
+   `the sign-in folder is gone`. If the third names anything else, stop, remove
+   nothing by hand and tell the lead the name, never what is in it. The folder
+   then stays, and a later renewal waits until the kit knows that name.
+4. **Start the lead** with its usual start card and the seat decision. Press `v`
+   and look (send nothing): the agent must work. Nobody has seen yet whether
+   the client takes a moved login, so look closely the first time.
+5. **`renew-end-old`.** End the old Claude Code entry on the account's page, the
+   one with the time of the earlier sign-in, never the new one. Reload: the old
+   entry is gone, the new one and your other sessions are still there.
+
+- It proves: the page shows the new entry and no old one, and the lead works
+  with the new login. It does not prove that the old stored login stopped
+  working.
+- If it does not work before the swap: do `renew-call-off`. End the new entry
+  on the account's page, then its command must print
+  `the sign-in folder is gone`. The lead's folder was not touched, and the lead
+  keeps its old login.
+- If the lead does not take the new login after the swap: stop the lead, end
+  both entries, the old and the new, do `remove-login` of the same `STEPS`, and
+  tell the lead.
 
 ## 4. Stop everything safely
 

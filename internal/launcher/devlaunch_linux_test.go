@@ -103,13 +103,14 @@ func acceptsOwnTag(word string) bool { return word == "ataniq_devlaunch" || word
 type goldenNames struct {
 	holderUser, workloadUser, slicePrefix        string
 	libDir, holderExe, instRun, launcherRun, cfg string
+	recordings                                   string
 }
 
 func profileNames() goldenNames {
 	l := hostlayout.Current()
 	rel := func(p string) string { return strings.TrimPrefix(p, "/") }
 	return goldenNames{l.HolderUserPrefix + "01", l.WorkloadUserPrefix + "01", l.SlicePrefix,
-		rel(l.LibDir), l.HolderExe, rel(l.InstanceRun), rel(l.LauncherRun), rel(l.ConfigDir)}
+		rel(l.LibDir), l.HolderExe, rel(l.InstanceRun), rel(l.LauncherRun), rel(l.ConfigDir), rel(l.RecordingsDir)}
 }
 
 // The waiver-uses record's tests. The store is opened by New in a dev build, so

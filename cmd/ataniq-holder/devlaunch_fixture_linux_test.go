@@ -4,12 +4,14 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
 
 	"ataniq/internal/activation"
+	"ataniq/internal/assignment/launchrec"
 	"ataniq/internal/managedprovision"
 )
 
@@ -50,11 +52,12 @@ func verifyRecord(file []byte, _ string, _ []byte) (activation.Verified, error) 
 }
 
 // unverifiable makes the spec's record one the reader refuses: the encoded
-// waiver's one phase member set to 2, which the dev profile refuses. A flipped
-// byte is not used: a JSON file with one byte changed can still decode.
+// waiver's one phase member set to 3, which the dev profile refuses (it takes 1
+// or 2). A flipped byte is not used: a JSON file with one byte changed can
+// still decode.
 func unverifiable(s *actSpec) {
 	s.editFile = func(b []byte) []byte {
-		return bytes.Replace(b, []byte(`"phase":1`), []byte(`"phase":2`), 1)
+		return bytes.Replace(b, []byte(`"phase":1`), []byte(`"phase":3`), 1)
 	}
 }
 
@@ -102,4 +105,39 @@ func TestDevManagedFixture(t *testing.T) {
 		}
 		f.expect(codeActivationInvalid, "invalid")
 	})
+}
+
+// TestDevManagedWaiverPhase holds the dev holder's reading of the waiver's
+// phase: a waiver of phase 1 or 2 goes on to the end of the checks, and one of
+// any other phase is refused as invalid before them.
+func TestDevManagedWaiverPhase(t *testing.T) {
+	for _, phase := range []int{1, 2} {
+		t.Run(fmt.Sprintf("phase %d reaches not-ready", phase), func(t *testing.T) {
+			f := newMFix(t)
+			digest := f.installActivation(actSpec{mutate: func(r *activation.Record) { r.Phase = phase }})
+			if f.act.Status != activation.Valid || f.act.Verified.Record.Phase != phase {
+				t.Fatalf("the fixture's state is %+v, want a valid waiver of phase %d", f.act, phase)
+			}
+			f.line = f.seal(func(r *launchrec.Record) { r.ActivationDigest = digest }, testHomeKey())
+			f.writeRecord(f.line)
+			if out := f.refusedWith(codeNotReady, f.lineArgs()...); out != f.notReady() {
+				t.Errorf("stderr %q, want %q", out, f.notReady())
+			}
+		})
+	}
+	for _, phase := range []string{"0", "3", "4"} {
+		t.Run("phase "+phase+" is invalid", func(t *testing.T) {
+			f := newMFix(t)
+			f.installActivation(actSpec{editFile: func(b []byte) []byte {
+				if n := bytes.Count(b, []byte(`"phase":1`)); n != 1 {
+					t.Fatalf("the encoded waiver has %d phase members, want 1", n)
+				}
+				return bytes.Replace(b, []byte(`"phase":1`), []byte(`"phase":`+phase), 1)
+			}})
+			if f.act.Status != activation.Invalid || f.act.Verified != nil {
+				t.Fatalf("the state of a waiver of phase %s is %+v, want invalid", phase, f.act)
+			}
+			f.expect(codeActivationInvalid, "invalid")
+		})
+	}
 }

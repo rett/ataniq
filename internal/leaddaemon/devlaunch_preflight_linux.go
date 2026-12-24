@@ -106,7 +106,7 @@ func (p *devPreflight) check(ctx context.Context, role leadrole.Role, e leadregi
 	if r.CheckInstance(p.authority, p.incarnation) != nil {
 		return preflightInstance
 	}
-	if r.Phase != 1 || r.CheckPhase(activation.OpStart) != nil {
+	if (r.Phase != 1 && r.Phase != 2) || r.CheckPhase(activation.OpStart) != nil {
 		return preflightPhase
 	}
 	if r.CheckScope(key.Home, project) != nil {
@@ -121,6 +121,31 @@ func (p *devPreflight) check(ctx context.Context, role leadrole.Role, e leadregi
 		return preflightRecheck
 	}
 	return ""
+}
+
+// sendPermit is the dev launch build's check that the installed, verified
+// waiver permits send: valid for this instance and of phase 2
+// (activation.Record.CheckPhase of activation.OpSend). The composition reads
+// it once, and puts send among the desk's operations only when it passes; the
+// handler calls it again before it admits each send. Without a drive there is
+// no waiver to read and no send.
+func (m *managedDaemon) sendPermit() func() error {
+	d := m.drive
+	if d == nil || d.readActivation == nil {
+		return nil
+	}
+	read, authority, incarnation := d.readActivation, m.cfg.Instance.Authority, m.cfg.Instance.Incarnation
+	return func() error {
+		state := read()
+		if state.Status != activation.Valid || state.Verified == nil {
+			return errSendNotPermitted
+		}
+		r := state.Verified.Record
+		if r.CheckInstance(authority, incarnation) != nil || r.CheckPhase(activation.OpSend) != nil {
+			return errSendNotPermitted
+		}
+		return nil
+	}
 }
 
 func (p *devPreflight) checkAccounts() preflightCode {

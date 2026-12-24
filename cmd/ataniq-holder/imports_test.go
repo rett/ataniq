@@ -19,8 +19,10 @@ import (
 const module = "ataniq"
 
 // scratchRepoDeps are the pack-neutral packages of this repository the command depends on
-// in a build without the ataniq_canary tag, directly or indirectly.
-// A build with the tag adds the written-out list in imports_canary_test.go.
+// in the release build, with neither the ataniq_canary tag nor the ataniq_devlaunch
+// tag, directly or indirectly (imports_release_test.go). A build with the canary
+// tag adds the written-out list in imports_canary_test.go, and a build with the
+// dev launch tag the one in imports_devlaunch_test.go.
 var scratchRepoDeps = []string{
 	"ataniq/internal/activation",            // the managed command line reads the installed managed activation record through its one reader and its checks (managed_linux.go).
 	"ataniq/internal/assignment",            // the launch record's members (key, launch ID) and the activation record's digest rules come through it (internal/assignment/launchrec, internal/activation).

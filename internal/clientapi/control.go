@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -13,6 +14,7 @@ const (
 	OpLeadStart     = "lead.start"
 	OpLeadStop      = "lead.stop"
 	OpBrakeStop     = "lead.brake-stop"
+	OpLeadSend      = "lead.send"
 	OpReceiptLookup = "lead.receipt"
 )
 
@@ -25,6 +27,10 @@ type LeadCommand struct {
 	CommandID   string `json:"command_id"`
 	Launch      string `json:"launch"`
 	WindowEpoch uint64 `json:"window_epoch,omitempty"`
+
+	// Only the record of a send has these. See [LeadSend.Command].
+	TextSHA256  string `json:"text_sha256,omitempty"`
+	UncertainID string `json:"uncertain_id,omitempty"`
 }
 
 // ReceiptLookup is sent to the original target under OpReceiptLookup only.
@@ -39,7 +45,7 @@ type ReceiptLookup struct {
 func DecodeReceiptLookup(raw json.RawMessage) (ReceiptLookup, error) {
 	fields, ok := strictObject(raw, "op", "command")
 	op, valid := strictString(fields["op"])
-	if !ok || !valid || (op != OpLeadStart && op != OpLeadStop && op != OpBrakeStop) {
+	if !ok || !valid || (op != OpLeadStart && op != OpLeadStop && op != OpBrakeStop && op != OpLeadSend) {
 		return ReceiptLookup{}, errors.New("invalid receipt lookup")
 	}
 	cmd, err := DecodeLeadCommand(op, fields["command"])
@@ -49,7 +55,11 @@ func DecodeReceiptLookup(raw json.RawMessage) (ReceiptLookup, error) {
 	return ReceiptLookup{Op: op, Command: cmd}, nil
 }
 
-// DecodeLeadCommand requires the exact field set for this operation.
+// DecodeLeadCommand requires the exact field set for this operation. For
+// [OpLeadSend] that is the record of a send, which has the digest of the text.
+// The request to send has the text itself. [DecodeLeadSend] reads it. The
+// command ID of a send, and its uncertain ID, are message IDs (see
+// [SendHeader]), so that every accepted send has a header line.
 func DecodeLeadCommand(op string, raw json.RawMessage) (LeadCommand, error) {
 	names := []string{"v", "command_id", "launch"}
 	switch op {
@@ -59,6 +69,11 @@ func DecodeLeadCommand(op string, raw json.RawMessage) (LeadCommand, error) {
 		names = append(names, "window_epoch", "card_id")
 	case OpStartRequest:
 		names = []string{"v", "window_epoch", "launch", "nonce"}
+	case OpLeadSend:
+		names = append(names, "window_epoch", "text_sha256")
+		if rawField(raw, "uncertain_id") != nil {
+			names = append(names, "uncertain_id")
+		}
 	case OpBrakeStop:
 	default:
 		return LeadCommand{}, errors.New("unknown lead command")
@@ -69,6 +84,8 @@ func DecodeLeadCommand(op string, raw json.RawMessage) (LeadCommand, error) {
 		(op != OpBrakeStop && cmd.WindowEpoch == 0) ||
 		(op != OpStartRequest && !validCommandName(cmd.CommandID)) ||
 		(op == OpStartRequest && !controlHex(cmd.Nonce, 16, 64)) ||
+		(op == OpLeadSend && (!controlHex(cmd.TextSHA256, 64, 64) || !validMessageID(cmd.CommandID) || cmd.UncertainID == cmd.CommandID ||
+			(fields["uncertain_id"] != nil && !validMessageID(cmd.UncertainID)))) ||
 		(op == OpLeadStart && (!strings.HasPrefix(cmd.Card, "cc-") || !controlHex(cmd.Card[3:], 32, 32))) {
 		return LeadCommand{}, errors.New("invalid lead command")
 	}
@@ -111,6 +128,22 @@ type LeadReceipt struct {
 // is still offered. Recovery must never dispatch an effect.
 type ReceiptReader interface {
 	RecoverReceipt(ctx context.Context, target, op string, params json.RawMessage) *Admitted
+}
+
+// SendRefuser is a [ReceiptReader] that also answers an [OpLeadSend] that is
+// not offered now and that RecoverReceipt found no admission for: the send
+// was never admitted, so its answer is [CodeSendRefused] with a reason of
+// [SendRefusalReason]'s list, not a refusal whose outcome the desk cannot
+// tell. A nil body keeps the answer forbidden, as for a request that does not
+// decode. The server takes no other code from it.
+type SendRefuser interface {
+	RefuseSend(ctx context.Context, target string, params json.RawMessage) *ErrorBody
+}
+
+// sendRefused reports whether fail is the answer of a send refused before its
+// admission: [CodeSendRefused] with a reason of the list, for [OpLeadSend].
+func sendRefused(op string, fail *ErrorBody) bool {
+	return fail != nil && op == OpLeadSend && fail.Code == CodeSendRefused && slices.Contains(sendRefusals, fail.Message)
 }
 
 func controlHex(s string, min, max int) bool {

@@ -121,10 +121,13 @@ func (d *dec) waiver(top object) Waiver {
 	return w
 }
 
-// validatePhase holds the rule of phase: a waiver allows phase 1 only.
+// validatePhase holds the rule of phase: 1 or 2, as in the release profile.
+// Phase 2 is what CheckPhase needs for send and interrupt; it offers no
+// operation by itself, since a desk window allows only what the daemon's desk
+// lists.
 func (r Record) validatePhase() *Error {
-	if r.Phase != 1 {
-		return invalid("phase: expected 1")
+	if r.Phase != 1 && r.Phase != 2 {
+		return invalid("phase: expected 1 or 2")
 	}
 	return nil
 }

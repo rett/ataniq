@@ -94,8 +94,8 @@ are refused at exit 2.
   admin    root's commands of a managed daemon's admin socket, run as root
            on a managed host (refused in a tagged build): break-glass list
            shows the live desk control connections; break-glass open opens
-           a window of 1 to 30 minutes on one of them that allows the ops
-           given, never start; pair shows a one-time pairing code only as a
+           a window of 1 to 30 minutes on one of them that allows stop
+           only, never start, send or interrupt; pair shows a one-time pairing code only as a
            QR drawing and confirms the first seat credential on a typed yes.
            With --add, yes raises a card and waits for the seat's decision.
            desk unlock and desk brake-off act on the desk with that account.

@@ -19,10 +19,15 @@ composer. When it cannot tell, it writes nothing, or it leaves the pasted text
 where it is and does not press Enter.
 
 It is a library only. No daemon, no holder and no command uses it yet, except in
-a build with the `ataniq_canary` tag, under `--canary`: there the holder
-delivers one message through the fence and the daemon sends one message per
-epoch, with no queue (see [the canary slice guide](canary-slice.md)). Release
-builds do not contain that. The scratch-only holder of
+two builds. In a build with the `ataniq_canary` tag, under `--canary`, the
+holder delivers one message through the fence and the daemon sends one message
+per epoch, with no queue (see [the canary slice guide](canary-slice.md)). In a
+build with the `ataniq_devlaunch` tag, the managed holder attaches the
+status-report hook to every session, and delivers the daemon's desk sends
+through the fence only for a start that its send table takes. That table has
+no row yet (see
+[the lead holder guide](lead-holder.md#in-a-dev-launch-build)). Release builds
+contain neither. The scratch-only holder of
 [the lead holder guide](lead-holder.md) answers an `inject` request with
 `disabled`, and the daemon skeleton of
 [the lead daemon guide](lead-daemon.md) has no queue and delivers nothing.
@@ -126,8 +131,10 @@ The attended runs, and every recorded screen, came from an earlier prototype
 holder and fence, not from this library, and used single-line messages only.
 That prototype is not the `ataniq-holder` of
 [the lead holder guide](lead-holder.md), whose injection is a disabled stub
-except in a build with the `ataniq_canary` tag, under `--canary`, whose bridge
-is new code that has not run against a real agent either.
+except in a build with the `ataniq_canary` tag, under `--canary`, and in the
+managed holder of a build with the `ataniq_devlaunch` tag for a start its send
+table takes. Its bridge is new code that has not run against a real agent
+either.
 This library has never been run against a real agent. See
 [Limits](#limits-and-what-is-not-established).
 
@@ -141,7 +148,12 @@ is not an edit of the packages that read the agent.
    says `"record_screens": true` writes them, raw, into the `record` folder of
    its runtime folder, one pair in the fixture format for each distinct screen,
    and a sample every 3 seconds of a working screen that never stands still
-   (see [Recording screens](scratch-leads.md#recording-screens)). Scrub them by
+   (see [Recording screens](scratch-leads.md#recording-screens)). A managed
+   lead of the dev launch build records in the same form when root's capture
+   switch for its disposable project is on, into a new folder for each launch
+   below the project's folder of the recordings folder (see
+   [In a dev launch build](lead-holder.md#in-a-dev-launch-build)). Its holder
+   answers the status query, so the reports are recorded too. Scrub them by
    hand as [The fixtures](#the-fixtures) says, and delete the folder once the
    fixtures are made: a recording of the login screen holds a login URL and
    code. Put the screens in
@@ -1044,9 +1056,12 @@ bluntly as we can state them.
   with no queue, no journal and no retry.
 - A holder that implements `Session`, `Locked` and `View`. The scratch-only
   holder of [the lead holder guide](lead-holder.md) has the PTY, the emulator
-  and the input lock, and does not implement them. A build with the
-  `ataniq_canary` tag has the bridge `internal/leadholder/injectbridge`, which
-  does, for canary mode only.
+  and the input lock, and does not implement them. The bridge
+  `internal/leadholder/injectbridge` does. It builds with the `ataniq_canary`
+  or the `ataniq_devlaunch` tag, never in a build without a tag. Canary mode
+  uses it, and so does the managed holder of a dev launch build: its capture
+  part attaches the bridge's status-report hook to every session, and its
+  inject part delivers through the bridge for a start the send table takes.
 - Delivery confirmation from the agent's conversation file, and the rules for
   the daemon that go with it (see [Durable commands](#durable-commands)). None
   of it is built.
@@ -1062,10 +1077,18 @@ bluntly as we can state them.
   much was written (`nothing`, `partial`, `whole` or `unknown`), of which only
   the combinations of the package documentation are valid, and a detail of at
   most 512 printable ASCII bytes. The holder neither reads the fields nor
-  answers with a result, except in a build with the `ataniq_canary` tag, in
-  canary mode with `--inject`: there it checks the header against the message
-  ID, delivers one message at a time and answers ok with the result (see
-  [the canary slice guide](canary-slice.md#the-result-and-its-evidence)).
+  answers with a result, except in two builds. In a build with the
+  `ataniq_canary` tag, in canary mode with `--inject`, it checks the header
+  against the message ID, delivers one message at a time and answers ok with
+  the result (see
+  [the canary slice guide](canary-slice.md#the-result-and-its-evidence)). In a
+  build with the `ataniq_devlaunch` tag, the managed holder does the same for
+  a start its send table takes, after its own checks of the message ID, the
+  header, the body and the characters (see
+  [the lead holder guide](lead-holder.md#in-a-dev-launch-build)); the table
+  has no row yet. The handler that does this builds with the `ataniq_canary`
+  or the `ataniq_devlaunch` tag, never in a build without a tag, and only
+  those two holders give it a deliverer.
 - The notices to the owner, including "this lead is waiting for an approval".
 - The sandbox. [The lead sandbox guide](lead-sandbox.md) describes a proposal,
   unqualified, that nothing here runs in, except in canary mode.
@@ -1077,7 +1100,15 @@ version, before any lead is injected:
 
 - **I-1.** Inject at an idle composer, three times for each agent. Each
   message is delivered once, byte for byte, and confirmed in the conversation
-  file.
+  file. A managed lead's conversation file lies in the lead's private state,
+  which nobody opens, so for a managed lead the delivery is confirmed on the
+  screen instead. The lead writes the text it received into a file of its work
+  tree and commits it. The blob ID that `git show --raw --abbrev=40` shows on
+  its screen for that file must equal `git hash-object` of the sent text,
+  computed outside the lead. A hash that the lead reports is no proof: whatever
+  program or arithmetic made it, the value comes from the lead itself. This
+  proof depends on the lead copying the text faithfully, so it is weaker
+  evidence than the conversation file.
 - **I-2.** Inject while the agent works, and while only a background task runs.
   Nothing is written until idle, and the running turn is unharmed.
 - **I-3.** Inject while an approval prompt is open. Nothing is written, the
@@ -1085,5 +1116,26 @@ version, before any lead is injected:
 - **I-4b.** Paste texts into an open approval prompt with no Enter: digits,
   `y`, `p` and a full message. The dialog is unchanged and nothing is approved.
   A version that fails is not in the tested table.
+
+A managed lead of the dev launch build may be sent messages from the desk in
+two states. On trial, on the scratch machine only, for a disposable project,
+under a dev waiver of phase 2 and with a row of the send table for that
+version, messages are sent only in an attended sitting with the owner present.
+That sitting runs I-2, the cases in which nothing may be written, before the
+first delivery of I-1. Outside an attended sitting, a send may be offered only
+after such a sitting passed every case but I-3 and I-4b for that version.
+
+I-3 and I-4b stay owed. The managed profile denies a tool call that would ask
+instead of opening a prompt, so such a call opens no approval prompt to test
+against (see
+[the dev profile's README](../packs/claude/sandbox/dev/2.1.351/README.md#what-the-lead-may-do-without-asking)).
+A notice that the client opens by itself, such as an update or usage-limit
+notice, a trust screen or a login screen, is not covered by that setting
+([what can still prompt](../packs/claude/sandbox/dev/2.1.351/README.md#what-can-still-prompt)).
+For such a screen the fence relies on reading it, which is untested for this
+version. Both cases must pass before a profile that prompts may receive
+messages, and before any release build offers send.
+
+Every other lead, a canary lead included, needs all four cases first.
 
 Until then the table says only that the recognisers match the recorded screens.
