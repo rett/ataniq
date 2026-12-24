@@ -14,15 +14,23 @@ package main
 //   - the managed settings file's SHA-256 is the one of those inputs, which the
 //     start checked against the file it hashed before the session began;
 //   - the permission mode is the one of the managed file's start card, and
-//     counts only when an argument of the agent after the first is that word
-//     or ends in "=" and that word (the rule of the daemon's dev define).
+//     counts only when the agent's arguments are exactly in the agent kit's
+//     form and carry that mode in their one --permission-mode= option
+//     (modeInArgv). This rule is stricter than the daemon's dev define,
+//     which only judges whether a definition's card and arguments agree and
+//     sends nothing: the holder decides what may be sent, and a word that
+//     merely equals the mode may be the value of another option.
 //
-// None of them is a field a lead could write. A missing card, an empty mode or
-// a mode missing from the arguments is not sendable, and so is a launch whose
-// capture part was not taken: the bridge needs the tracker of the one OSC 7501
-// status-report hook, which only the capture attaches. Without a match the
-// handler keeps no deliverer and answers disabled as before, and the status
-// never says takes_messages.
+// None of them is a field a lead could write. A missing card, an empty mode,
+// arguments that are not in the kit's form or do not carry the card's mode
+// are not sendable, and so is a launch whose capture part was not taken: the
+// bridge needs the tracker of the one OSC 7501 status-report hook, which only
+// the capture attaches. Without a match the handler keeps no deliverer and
+// answers disabled as before, and the status never says takes_messages. Once
+// the start was released, the part's start step writes one journal line:
+// sendable, or the code word of the first check that refused the launch
+// (prepareInject). A refused start writes no line of the part, so the line
+// appears for a started lead only.
 //
 // With a match the deliverer is set before the service is made, and sending
 // is turned on only by the part's start, once the start was released: it
@@ -69,6 +77,7 @@ package main
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"sync"
 	"unicode"
@@ -140,13 +149,45 @@ type injectPart struct {
 	ids     injectIDs
 }
 
+// The code words of the part's one journal line of a started launch: the
+// launch is sendable, or the first check that refused it, in the order
+// prepareInject runs them.
+const (
+	injectSendable   = "sendable"
+	injectNoCard     = "not-sendable-card"    // the managed file does not decode, or has no card
+	injectBadArgv    = "not-sendable-argv"    // the arguments are not the kit's form with the card's mode
+	injectNoTracker  = "not-sendable-tracker" // no tracker was handed over: the capture was not taken
+	injectBadHooks   = "not-sendable-hooks"   // not exactly one status-report hook
+	injectNotInTable = "not-sendable-table"   // the send table refuses the key
+)
+
 // prepareInject works out from the launch whether a message may be sent, and
-// gives the part's serve and start steps only when it may.
+// gives the part's serve step only when it may. It writes nothing itself: it
+// keeps the word of the first check that refused the launch, or the word
+// sendable, and its start step writes that word as the part's one journal
+// line, once the start was released. A refused start runs no start step, so
+// it writes no line of the part, and the line can never take the room on a
+// full journal stream that the holder's refusal line needs. The line carries
+// no value of the key, no error text, no path and no argument. Sending turns
+// on only at the part's start.
 func prepareInject(cfg *session.Config, l partLaunch) (partSteps, error) {
+	// The tracker is taken first, so that no later launch finds it.
 	tracker := captureTracker.Swap(nil)
-	key, ok := injectKey(l.Inputs)
-	if !ok || tracker == nil || statusHooks(cfg.OSC) != 1 || sendableFn(key) != nil {
-		return partSteps{}, nil
+	key, code := injectKey(l.Inputs)
+	switch {
+	case code != "":
+	case tracker == nil:
+		code = injectNoTracker
+	case statusHooks(cfg.OSC) != 1:
+		code = injectBadHooks
+	case sendableFn(key) != nil:
+		code = injectNotInTable
+	}
+	if code != "" {
+		return partSteps{start: func(st partStart) error {
+			st.Launch.Journal(code, nil)
+			return nil
+		}}, nil
 	}
 	p := &injectPart{key: key, tracker: tracker, ids: newInjectIDs(injectIDsKept)}
 	return partSteps{serve: p.serve, start: p.start}, nil
@@ -165,45 +206,83 @@ func statusHooks(hooks []session.OSCHook) int {
 
 // injectKey is the send key of the start, from what the start verified: the
 // inputs' runtime, version and managed settings SHA-256, and the permission
-// mode of the managed file's card when the agent's arguments carry it.
-func injectKey(mi sandboxstart.ManagedInputs) (sendtable.SendKey, bool) {
+// mode of the managed file's card when the agent's arguments carry it. It
+// returns the key and "", or the code word of the check that refused it:
+// injectNoCard or injectBadArgv.
+func injectKey(mi sandboxstart.ManagedInputs) (sendtable.SendKey, string) {
 	m, err := managedprovision.Decode(mi.Raw)
 	if err != nil || m.Card == nil {
-		return sendtable.SendKey{}, false
+		return sendtable.SendKey{}, injectNoCard
 	}
 	// The mode is never empty here: Decode refuses a card whose mode does
 	// not follow the card's grammar (one to 32 bytes), and Sendable refuses
 	// a key with an empty part in any case.
 	mode := m.Card.Provider.PermissionMode
 	if !modeInArgv(mode, mi.Inputs.AgentArgv) {
-		return sendtable.SendKey{}, false
+		return sendtable.SendKey{}, injectBadArgv
 	}
 	in := mi.Inputs
 	return sendtable.SendKey{
 		Runtime: in.Runtime, Version: in.RuntimeVersion, PermissionMode: mode,
 		SettingsSHA256: in.Sources.ManagedSettingsSHA256,
-	}, true
+	}, ""
 }
 
-// modeInArgv reports whether an argument of the agent after the first is the
-// mode or ends in "=" and the mode: the rule of devModeInArgv in the daemon
-// (internal/leaddaemon/devlaunch_define_linux.go), which this command may not
-// import. It knows no grammar of the provider's arguments, so it does not know
-// which option a word belongs to: a word equal to the mode may be the value of
-// another option, and the agent may run in another mode than the card names.
-// What binds the real mode is the fence's comparison with the mode the lead's
-// screen shows. A grammar of the provider's arguments is needed before a row
-// with a mode is added to the send table.
+// The provider's argument grammar, as far as the holder accepts it: the
+// options and flags the agent kit writes after the agent's path in a
+// provider lead's argv (qualification/devlaunch/agent-kit.sh, its render
+// function for the provider lead), which are their one source. A new option
+// of the kit needs a change here.
+const injectModeOption = "--permission-mode"
+
+var (
+	// injectArgOptions are the options of the form --NAME=VALUE.
+	injectArgOptions = []string{"--model", "--effort", injectModeOption}
+	// injectArgFlags are the bare flags.
+	injectArgFlags = []string{"--strict-mcp-config", "--continue"}
+)
+
+// modeInArgv reports whether argv is exactly in the agent kit's form and
+// carries mode. argv[0], the agent's path, is not judged here (the start
+// checks it). There are at least two arguments. Every argument after the
+// first, but the last, is one of injectArgOptions with "=" and a value that
+// is not empty, or one of injectArgFlags, in any order, each at most once.
+// The mode option is there exactly once, and its value is mode, byte for
+// byte. The last argument is the prompt: not empty, and not starting with
+// "-". Anything else is refused: a bare mode word, the two-word form of an
+// option (whose second word could be the value of another option), another
+// option or flag, and a second positional argument. The daemon's dev define
+// (devModeInArgv) keeps a looser rule, since it sends nothing; the holder
+// decides what may be sent, so it counts the mode only in this form. What
+// then binds the mode the lead really runs in is the fence's comparison with
+// the mode its screen shows.
 func modeInArgv(mode string, argv []string) bool {
 	if len(argv) < 2 {
 		return false
 	}
-	for _, w := range argv[1:] {
-		if w == mode || strings.HasSuffix(w, "="+mode) {
-			return true
+	prompt := argv[len(argv)-1]
+	if prompt == "" || strings.HasPrefix(prompt, "-") {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, w := range argv[1 : len(argv)-1] {
+		name, value, isOption := strings.Cut(w, "=")
+		if isOption {
+			if !slices.Contains(injectArgOptions, name) || value == "" {
+				return false
+			}
+		} else if !slices.Contains(injectArgFlags, name) {
+			return false
+		}
+		if seen[name] {
+			return false
+		}
+		seen[name] = true
+		if name == injectModeOption && value != mode {
+			return false
 		}
 	}
-	return false
+	return seen[injectModeOption]
 }
 
 // serve gives the handler the part as its deliverer, and the status its
@@ -214,10 +293,12 @@ func (p *injectPart) serve(ic *serve.InjectConfig) error {
 	return nil
 }
 
-// start turns sending on over the released session.
+// start turns sending on over the released session, and writes the part's
+// journal line sendable.
 func (p *injectPart) start(st partStart) error {
 	inner := newInner(st.Session, injectbridge.Config{Runtime: p.key.Runtime, Version: p.key.Version, Tracker: p.tracker}, p.key.PermissionMode)
 	p.on(inner, st.Session.Done(), st.Stopped)
+	st.Launch.Journal(injectSendable, nil)
 	return nil
 }
 

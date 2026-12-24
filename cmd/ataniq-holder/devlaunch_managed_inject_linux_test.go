@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -85,19 +86,47 @@ func injWithSendable(t *testing.T, key sendtable.SendKey) {
 	t.Cleanup(func() { sendableFn = old })
 }
 
-// injMode is the card's mode the tests put on the agent's command line.
+// injModeOption is the option of the agent kit's form that carries the mode.
 const injModeOption = "--permission-mode="
+
+// injPrompt is the prompt of the tests' kit form: plain ASCII that the
+// managed file takes, not starting with "-".
+const injPrompt = "Do the task in your instructions now."
+
+// injKitArgv is the agent's command line in the agent kit's form: the agent's
+// path, the model, the effort, the mode, the flag, and the prompt last.
+func injKitArgv(path, mode string) []string {
+	return []string{path, "--model=m", "--effort=e", injModeOption + mode, "--strict-mcp-config", injPrompt}
+}
 
 // injTested is the first runtime and version of the tested table.
 func injTested() versions.Entry { return versions.Tested()[0] }
 
 // injManaged is a managed file of the golden with a start card, its agent's
-// command line carrying the card's mode.
+// command line in the kit's form with the card's mode.
 func injManaged(t *testing.T) managedprovision.Managed {
 	t.Helper()
 	m := goldenInputs(t)
-	m.Agent.Argv = append(slices.Clone(m.Agent.Argv), injModeOption+m.Card.Provider.PermissionMode)
+	m.Agent.Argv = injKitArgv(m.Agent.Argv[0], m.Card.Provider.PermissionMode)
 	return m
+}
+
+// injCodes records the code words of the inject part's journal lines.
+type injCodes struct {
+	mu    sync.Mutex
+	codes []string
+}
+
+func (c *injCodes) journal(code string, _ map[string]uint64) {
+	c.mu.Lock()
+	c.codes = append(c.codes, code)
+	c.mu.Unlock()
+}
+
+func (c *injCodes) got() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.codes)
 }
 
 // injLaunch is the launch facts of m, with the tested runtime and version and
@@ -108,10 +137,13 @@ func injLaunch(t *testing.T, m managedprovision.Managed) (partLaunch, sendtable.
 	if err != nil {
 		t.Fatal(err)
 	}
-	return injLaunchRaw(m, raw)
+	l, key, _ := injLaunchRaw(m, raw)
+	return l, key
 }
 
-func injLaunchRaw(m managedprovision.Managed, raw []byte) (partLaunch, sendtable.SendKey) {
+// injLaunchRaw is injLaunch of the managed file raw, whose agent and card are
+// m's, with a journal that records the part's code words.
+func injLaunchRaw(m managedprovision.Managed, raw []byte) (partLaunch, sendtable.SendKey, *injCodes) {
 	tested := injTested()
 	in := sandboxstart.Inputs{Runtime: tested.Runtime, RuntimeVersion: tested.Version, AgentArgv: slices.Clone(m.Agent.Argv)}
 	in.Sources.ManagedSettingsSHA256 = sha256Hex(testSettingsBytes)
@@ -120,7 +152,8 @@ func injLaunchRaw(m managedprovision.Managed, raw []byte) (partLaunch, sendtable
 		mode = m.Card.Provider.PermissionMode
 	}
 	key := sendtable.SendKey{Runtime: tested.Runtime, Version: tested.Version, PermissionMode: mode, SettingsSHA256: in.Sources.ManagedSettingsSHA256}
-	return partLaunch{Inputs: sandboxstart.ManagedInputs{Inputs: in, Raw: raw}, Note: func(string) {}}, key
+	codes := &injCodes{}
+	return partLaunch{Inputs: sandboxstart.ManagedInputs{Inputs: in, Raw: raw}, Note: func(string) {}, Journal: codes.journal}, key, codes
 }
 
 // injPrepared runs the inject part's prepare and serve steps on l, with a
@@ -143,10 +176,38 @@ func injPrepared(t *testing.T, l partLaunch, tracker *osc7501.Tracker, hooks []s
 			t.Fatalf("serve: %v", err)
 		}
 	}
-	if (steps.serve == nil) != (steps.start == nil) || steps.end != nil {
-		t.Error("the inject part's steps are not a serve and a start together")
+	if steps.start == nil || steps.end != nil {
+		t.Error("the inject part has no start step, which writes its journal line, or has an end step")
 	}
 	return ic, steps.start
+}
+
+// injStarted runs the start step of a launch whose prepare gave start, as
+// the seam runs it once the start was released: with l's journal and, when
+// the launch is sendable, a session of its own (the fence's deliverer is the
+// test's, injWithInner).
+func injStarted(t *testing.T, l partLaunch, start func(partStart) error, sendable bool) {
+	t.Helper()
+	st := partStart{Launch: l, Stopped: make(chan struct{})}
+	if sendable {
+		sess, slave := partSession(t)
+		defer endSession(t, sess, slave)
+		st.Session = sess
+	}
+	if err := start(st); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+}
+
+// injJournalLines are the inject part's lines in a journal's text.
+func injJournalLines(text string) []string {
+	var out []string
+	for line := range strings.Lines(text) {
+		if strings.HasPrefix(line, "ataniq-holder: "+partStatePrefix+"inject: ") {
+			out = append(out, strings.TrimSuffix(line, "\n"))
+		}
+	}
+	return out
 }
 
 // injOn is the inject part of a sendable launch, sending on through fake with
@@ -189,8 +250,8 @@ func injNotNow(r wire.InjectResult) bool {
 }
 
 // injRig is the capture rig of a launch whose send key the table takes in the
-// test: the tested runtime and version in the inputs, and the card's mode on
-// the agent's command line. fake is the fence's deliverer.
+// test: the tested runtime and version in the inputs, and the agent's command
+// line in the kit's form with the card's mode. fake is the fence's deliverer.
 func injRig(t *testing.T, fake *injFake) *srig {
 	t.Helper()
 	r := captureRig(t, nil)
@@ -198,7 +259,7 @@ func injRig(t *testing.T, fake *injFake) *srig {
 	var key sendtable.SendKey
 	r.writeInputs(func(inner map[string]any, m *managedprovision.Managed) {
 		inner["runtime"], inner["runtime_version"] = tested.Runtime, tested.Version
-		m.Agent.Argv = append(slices.Clone(m.Agent.Argv), injModeOption+m.Card.Provider.PermissionMode)
+		m.Agent.Argv = injKitArgv(m.Agent.Argv[0], m.Card.Provider.PermissionMode)
 		key = sendtable.SendKey{Runtime: tested.Runtime, Version: tested.Version, PermissionMode: m.Card.Provider.PermissionMode, SettingsSHA256: sha256Hex(testSettingsBytes)}
 	})
 	r.approveInputs()
@@ -268,14 +329,17 @@ func TestManagedInjectPartOrder(t *testing.T) {
 // TestManagedInjectNotSendable: with a table that takes one key, each of the
 // four parts of the key changed alone in what the start verified (the
 // inputs' runtime, version and settings digest, the card's mode) is not
-// sendable; and so is a launch without a card, with an empty mode, with the
-// mode missing from the agent's arguments or only in its first, without the
-// one status-report hook (none or two), without a handed-over tracker, and
-// one under the real send table, which has no row. The part then gives no
-// deliverer, no status answer and no start step, so the handler answers
-// disabled and the status says no. A launch that matches is the control, with
-// the mode in an argument of the form OPTION=MODE and as an argument of its
-// own. A full run with the real table gives its service no deliverer either.
+// sendable; and so is a launch without a card, with an empty mode, with
+// arguments that are not in the agent kit's form or name another mode than
+// the card (the mode missing, in another word, only in the first argument,
+// the two-word form), without the one status-report hook (none or two),
+// without a handed-over tracker, and one under the real send table, which has
+// no row. The part then gives no deliverer and no status answer, so the
+// handler answers disabled and the status says no. A launch that matches, its
+// arguments in the kit's form, is the control. The prepare writes no journal
+// line; the start step of each case writes exactly one, the word of the
+// first check that refused it, or sendable. A full run with the real table
+// gives its service no deliverer either.
 func TestManagedInjectNotSendable(t *testing.T) {
 	tracker := &osc7501.Tracker{}
 	hook := injectbridge.Hook(tracker, nil)
@@ -300,40 +364,47 @@ func TestManagedInjectNotSendable(t *testing.T) {
 		noTrack  bool
 		realOnly bool
 		sendable bool
+		reason   string
 	}{
-		{name: "matching", hooks: []session.OSCHook{other, hook}, sendable: true},
-		{name: "matching, the mode its own argument after an option word", edit: func(m *managedprovision.Managed) {
+		{name: "matching", hooks: []session.OSCHook{other, hook}, sendable: true, reason: injectSendable},
+		// The old rule counted a word equal to the mode after an option
+		// word; that word may be the value of another option.
+		{name: "the two-word form", edit: func(m *managedprovision.Managed) {
 			m.Agent.Argv = []string{m.Agent.Argv[0], "--permission-mode", m.Card.Provider.PermissionMode}
-		}, sendable: true},
+		}, reason: injectBadArgv},
 		// Each of the four parts of the key changed alone, in what the start
 		// verified, while the table takes the unchanged key.
-		{name: "another runtime", inputs: func(in *sandboxstart.Inputs) { in.Runtime = otherRuntime }},
-		{name: "another version", inputs: func(in *sandboxstart.Inputs) { in.RuntimeVersion = tested.Version + ".1" }},
-		{name: "another settings digest", inputs: func(in *sandboxstart.Inputs) { in.Sources.ManagedSettingsSHA256 = hexOf('e', 64) }},
+		{name: "another runtime", inputs: func(in *sandboxstart.Inputs) { in.Runtime = otherRuntime }, reason: injectNotInTable},
+		{name: "another version", inputs: func(in *sandboxstart.Inputs) { in.RuntimeVersion = tested.Version + ".1" }, reason: injectNotInTable},
+		{name: "another settings digest", inputs: func(in *sandboxstart.Inputs) { in.Sources.ManagedSettingsSHA256 = hexOf('e', 64) }, reason: injectNotInTable},
 		{name: "another mode on the card, also in the arguments", edit: func(m *managedprovision.Managed) {
-			// The arguments still carry the unchanged mode first, so a key
-			// whose mode came from the arguments would be the table's.
+			// The card and the kit's form agree on plan, so the grammar
+			// takes the arguments, and it is the table, which takes the
+			// key of the unchanged mode, that refuses the key.
 			m.Card.Provider.PermissionMode = "plan"
-			m.Agent.Argv = append(m.Agent.Argv, injModeOption+"plan")
-		}},
-		{name: "no card", edit: func(m *managedprovision.Managed) { m.Card = nil }},
+			m.Agent.Argv = injKitArgv(m.Agent.Argv[0], "plan")
+		}, reason: injectNotInTable},
+		{name: "the arguments name another mode than the card", edit: func(m *managedprovision.Managed) {
+			m.Agent.Argv = injKitArgv(m.Agent.Argv[0], "plan")
+		}, reason: injectBadArgv},
+		{name: "no card", edit: func(m *managedprovision.Managed) { m.Card = nil }, reason: injectNoCard},
 		// The decode of the managed file refuses an empty mode (the card's
 		// mode grammar), so the file of this case is not sendable before
 		// its mode is looked at.
 		{name: "an empty mode, which the managed file's decode refuses", raw: func(raw []byte) []byte {
 			return bytes.Replace(raw, []byte(`"permission_mode":"default"`), []byte(`"permission_mode":""`), 1)
-		}},
-		{name: "a mode missing from the arguments", edit: func(m *managedprovision.Managed) { m.Agent.Argv = m.Agent.Argv[:1] }},
+		}, reason: injectNoCard},
+		{name: "a mode missing from the arguments", edit: func(m *managedprovision.Managed) { m.Agent.Argv = m.Agent.Argv[:1] }, reason: injectBadArgv},
 		{name: "a mode in another word", edit: func(m *managedprovision.Managed) {
 			m.Agent.Argv = []string{m.Agent.Argv[0], "--mode=" + m.Card.Provider.PermissionMode + "x"}
-		}},
+		}, reason: injectBadArgv},
 		{name: "a mode only as the first argument", edit: func(m *managedprovision.Managed) {
 			m.Agent.Argv = []string{"/agent=" + m.Card.Provider.PermissionMode}
-		}},
-		{name: "no status-report hook", hooks: []session.OSCHook{other}},
-		{name: "two status-report hooks", hooks: []session.OSCHook{hook, hook}},
-		{name: "no tracker", noTrack: true},
-		{name: "the real send table", realOnly: true},
+		}, reason: injectBadArgv},
+		{name: "no status-report hook", hooks: []session.OSCHook{other}, reason: injectBadHooks},
+		{name: "two status-report hooks", hooks: []session.OSCHook{hook, hook}, reason: injectBadHooks},
+		{name: "no tracker", noTrack: true, reason: injectNoTracker},
+		{name: "the real send table", realOnly: true, reason: injectNotInTable},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			m := injManaged(t)
@@ -347,7 +418,7 @@ func TestManagedInjectNotSendable(t *testing.T) {
 			if c.raw != nil {
 				raw = c.raw(raw)
 			}
-			l, key := injLaunchRaw(m, raw)
+			l, key, codes := injLaunchRaw(m, raw)
 			if c.inputs != nil {
 				c.inputs(&l.Inputs.Inputs)
 			}
@@ -374,11 +445,23 @@ func TestManagedInjectNotSendable(t *testing.T) {
 			if got := ic.TakesMessages != nil; got != c.sendable {
 				t.Errorf("a status answer is given %v, want %v", got, c.sendable)
 			}
-			if got := start != nil; got != c.sendable {
-				t.Errorf("a start step is given %v, want %v", got, c.sendable)
-			}
 			if captureTracker.Load() != nil {
 				t.Error("the handed-over tracker is still there for a later launch")
+			}
+			// The prepare writes no line; the start step, which the seam
+			// runs once the start was released, writes the one line.
+			if got := codes.got(); len(got) != 0 {
+				t.Errorf("the prepare wrote the journal lines %q", got)
+			}
+			if start == nil {
+				return
+			}
+			if c.sendable {
+				injWithInner(t, &injFake{})
+			}
+			injStarted(t, l, start, c.sendable)
+			if got := codes.got(); !slices.Equal(got, []string{c.reason}) {
+				t.Errorf("the part's journal lines are %q, want the one line %q", got, c.reason)
 			}
 		})
 	}
@@ -387,7 +470,7 @@ func TestManagedInjectNotSendable(t *testing.T) {
 		tested := injTested()
 		r.writeInputs(func(inner map[string]any, m *managedprovision.Managed) {
 			inner["runtime"], inner["runtime_version"] = tested.Runtime, tested.Version
-			m.Agent.Argv = append(slices.Clone(m.Agent.Argv), injModeOption+m.Card.Provider.PermissionMode)
+			m.Agent.Argv = injKitArgv(m.Agent.Argv[0], m.Card.Provider.PermissionMode)
 		})
 		r.approveInputs()
 		releasedRun(t, r)
@@ -396,6 +479,166 @@ func TestManagedInjectNotSendable(t *testing.T) {
 		}
 		if got := injPartLines(r); len(got) != 0 {
 			t.Errorf("the inject part's lines are %v", got)
+		}
+	})
+}
+
+// TestManagedInjectJournalLine: in a full run whose holder's standard error is
+// a journal socket, a refused start writes no line of the inject part, so the
+// line never takes the room of the refusal line, and a started one writes
+// exactly one, after the release and not before it: not-sendable-argv for the
+// fixture's arguments, which are the agent's path only, and sendable for a
+// matching launch.
+func TestManagedInjectJournalLine(t *testing.T) {
+	t.Run("a refused start", func(t *testing.T) {
+		r := captureRig(t, nil)
+		journal := rigJournal(t, r)
+		r.start = nil // the rig's RunHolder refuses gate-silent
+		r.serving()
+		r.open(serve.ProvenAgreement)
+		if code := r.ended(); code != exitRefuse {
+			t.Errorf("exit %d, want %d", code, exitRefuse)
+		}
+		out := journal.text(t)
+		if got := injJournalLines(out); len(got) != 0 {
+			t.Errorf("a refused start wrote the inject part's lines %q; the journal holds %q", got, out)
+		}
+		if !strings.Contains(out, "ataniq-holder: refused: ") {
+			t.Errorf("the journal holds %q, without the refusal", out)
+		}
+	})
+	for _, c := range []struct {
+		name string
+		rig  func(t *testing.T) *srig
+		want string
+	}{
+		{"a started launch that is not sendable", func(t *testing.T) *srig { return captureRig(t, nil) }, "ataniq-holder: part-inject: " + injectBadArgv},
+		{"a started launch that is sendable", func(t *testing.T) *srig { return injRig(t, &injFake{}) }, "ataniq-holder: part-inject: " + injectSendable},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := c.rig(t)
+			journal := rigJournal(t, r)
+			r.serving()
+			if got := injJournalLines(journal.text(t)); len(got) != 0 {
+				t.Errorf("before the release the inject part wrote %q", got)
+			}
+			r.open(serve.ProvenAgreement)
+			starterOf(t, r)
+			injAwait(t, "the inject part's line", func() bool { return len(injJournalLines(journal.text(t))) > 0 })
+			r.stillServing()
+			r.slave.Close()
+			if code := r.ended(); code != exitOK {
+				t.Errorf("exit %d, want %d", code, exitOK)
+			}
+			if got := injJournalLines(journal.text(t)); !slices.Equal(got, []string{c.want}) {
+				t.Errorf("the inject part's lines are %q, want the one line %q", got, c.want)
+			}
+		})
+	}
+}
+
+// TestManagedInjectModeGrammar: the holder counts the card's mode only in the
+// agent kit's own form. The argv of the kit's two goldens of a provider lead,
+// the first start and the continue form, is accepted with their card's mode,
+// and gives a send key with that mode; the options in another order are
+// accepted too. Each change of one thing of the kit's form that the grammar
+// does not allow is refused, and a launch with such arguments gives no
+// deliverer, and its start writes not-sendable-argv.
+func TestManagedInjectModeGrammar(t *testing.T) {
+	kitGolden := func(t *testing.T, dir string) {
+		t.Helper()
+		raw, err := os.ReadFile(filepath.Join("..", "..", "qualification", "devlaunch", "agent-kit-self-test", dir, "lead.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := managedprovision.Decode(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m.Card == nil {
+			t.Fatal("the golden has no card")
+		}
+		mode := m.Card.Provider.PermissionMode
+		if !modeInArgv(mode, m.Agent.Argv) {
+			t.Errorf("the kit's argv %q with the mode %q is refused", m.Agent.Argv, mode)
+		}
+		l, _, _ := injLaunchRaw(m, raw)
+		key, code := injectKey(l.Inputs)
+		if code != "" || key.PermissionMode != mode {
+			t.Errorf("the kit's launch gives the key %+v and the word %q, want the mode %q", key, code, mode)
+		}
+	}
+	t.Run("kit first form", func(t *testing.T) { kitGolden(t, "golden-"+injTested().Runtime) })
+	t.Run("kit continue form", func(t *testing.T) { kitGolden(t, "golden-update-continue") })
+
+	const mode = "default"
+	kit := injKitArgv("/ataniq/agent/bin/agent", mode)
+	if !modeInArgv(mode, kit) {
+		t.Fatalf("the tests' kit form %q is refused", kit)
+	}
+	t.Run("the options in another order", func(t *testing.T) {
+		argv := []string{kit[0], "--strict-mcp-config", "--continue", injModeOption + mode, "--effort=e", "--model=m", injPrompt}
+		if !modeInArgv(mode, argv) {
+			t.Errorf("%q is refused", argv)
+		}
+	})
+	// replace is the kit's form with the argument at i replaced by with.
+	replace := func(i int, with ...string) []string {
+		return slices.Concat(kit[:i], with, kit[i+1:])
+	}
+	const modeAt, flagAt, promptAt = 3, 4, 5
+	if kit[modeAt] != injModeOption+mode || kit[flagAt] != "--strict-mcp-config" || kit[promptAt] != injPrompt {
+		t.Fatalf("the tests' kit form %q has moved", kit)
+	}
+	for _, c := range []struct {
+		name string
+		argv []string
+	}{
+		{"a bare mode word", replace(modeAt, mode)},
+		{"the two-word form", replace(modeAt, "--permission-mode", mode)},
+		{"the mode option twice", replace(modeAt, injModeOption+mode, injModeOption+mode)},
+		{"a flag twice", replace(flagAt, "--strict-mcp-config", "--strict-mcp-config")},
+		{"no mode option", replace(modeAt)},
+		{"another mode in the arguments", replace(modeAt, injModeOption+"plan")},
+		{"an empty mode value", replace(modeAt, injModeOption)},
+		{"an empty model value", replace(1, "--model=")},
+		{"an unknown option", replace(flagAt, "--strict-mcp-config", "--other=x")},
+		{"an unknown flag", replace(flagAt, "--strict-mcp-config", "--other")},
+		{"a second positional", replace(promptAt, "more", injPrompt)},
+		{"no prompt", replace(promptAt)},
+		{"only the agent path", kit[:1]},
+		{"a prompt that starts with a dash", replace(promptAt, "-"+injPrompt)},
+		// The managed file refuses an empty argument, so the rule is
+		// called on the arguments directly.
+		{"an empty prompt", replace(promptAt, "")},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if modeInArgv(mode, c.argv) {
+				t.Errorf("%q is accepted", c.argv)
+			}
+		})
+	}
+	t.Run("the start writes not-sendable-argv", func(t *testing.T) {
+		m := injManaged(t)
+		m.Agent.Argv = []string{m.Agent.Argv[0], "--permission-mode", m.Card.Provider.PermissionMode, injPrompt}
+		raw, err := managedprovision.Encode(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		l, _, codes := injLaunchRaw(m, raw)
+		_, want := injLaunch(t, injManaged(t))
+		injWithSendable(t, want)
+		tracker := &osc7501.Tracker{}
+		ic, start := injPrepared(t, l, tracker, []session.OSCHook{injectbridge.Hook(tracker, nil)})
+		if ic.Deliverer != nil || ic.TakesMessages != nil {
+			t.Error("arguments not in the kit's form gave a deliverer or a status answer")
+		}
+		if start == nil {
+			t.Fatal("no start step")
+		}
+		injStarted(t, l, start, false)
+		if got := codes.got(); !slices.Equal(got, []string{injectBadArgv}) {
+			t.Errorf("the part's journal lines are %q, want the one line %q", got, injectBadArgv)
 		}
 	})
 }
