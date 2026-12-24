@@ -105,6 +105,10 @@ var playTexts = []string{
 // ended, as one that hangs in a file read.
 var errPlayBusy = errors.New("another recording is still closing")
 
+// errPlayOff is returned when desk.conf does not let the desk play recordings.
+// The desk offers no p then, so this is the second line of defence.
+var errPlayOff = errors.New("playback is off")
+
 // playSink is the renderer of a recording as the player uses it.
 type playSink interface {
 	stepSink
@@ -228,12 +232,15 @@ type playback struct {
 
 // openPlayback opens the recording of row's lead and starts its goroutine. The
 // renderer, which open starts at rows and cols, comes with the first segment.
-// The only error is errPlayBusy.
+// The only errors are errPlayOff, before anything else is done, and errPlayBusy.
 func (r *recordings) openPlayback(open func(rows, cols int) (playSink, error), row clientapi.DirectoryRow, rows, cols int) (*playback, error) {
 	return r.openPlaybackIn(playEnv{clock: realPlayClock(), entries: maxPlayEntries, segment: maxPlaySegment}, open, row, rows, cols)
 }
 
 func (r *recordings) openPlaybackIn(env playEnv, open func(rows, cols int) (playSink, error), row clientapi.DirectoryRow, rows, cols int) (*playback, error) {
+	if !r.mayPlay() {
+		return nil, errPlayOff
+	}
 	r.mu.Lock()
 	busy := r.playing
 	r.playing = true

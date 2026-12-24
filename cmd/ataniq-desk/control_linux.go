@@ -73,8 +73,8 @@ type deskState struct {
 	// the last listing for them (see recordingWatch). The selection row shows
 	// it only while that lead and launch are selected.
 	recording recordingState
-	// hasRecordings is whether desk.conf names a recordings folder.
-	hasRecordings bool
+	// playback is whether desk.conf lets this desk play recordings.
+	playback bool
 }
 
 // Screens derived from the same prompt share this cancellation flag. A new
@@ -116,7 +116,7 @@ func (s *deskScreen) unchanged(shown *deskScreen) bool {
 		s.confirm == shown.confirm && s.send == shown.send &&
 		s.draft == shown.draft && s.draftRow == shown.draftRow &&
 		s.note == shown.note && s.pending == shown.pending && s.recording == shown.recording &&
-		s.hasRecordings == shown.hasRecordings
+		s.playback == shown.playback
 }
 
 func sameStatus(a, b statusRead) bool {
@@ -239,7 +239,7 @@ func (s deskState) viewInput(now time.Time) viewInput {
 		StartID:        s.startCard,
 		StartEpoch:     s.startEpoch,
 		Card:           s.card,
-		Recordings:     s.hasRecordings,
+		Playback:       s.playback,
 		Playable: row.Target != "" && row.Target == row.DirectoryTarget.ID() && row.LeadRole != "" &&
 			validRecordingProject(row.ProjectID),
 		Unresolved: s.pending.count != 0,

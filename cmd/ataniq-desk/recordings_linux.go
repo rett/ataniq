@@ -82,6 +82,9 @@ type recordings struct {
 	path string
 	// owner must own the recordings folder: root in a real run.
 	owner uint32
+	// playback is whether desk.conf lets the desk play these recordings. It
+	// never changes once the session runs, and the listing does not ask it.
+	playback bool
 	// projectOK judges the owner and group of a project's folder.
 	projectOK func(uid, gid uint32) bool
 	// read is the listing; a test can replace it.
@@ -99,6 +102,10 @@ func newRecordings(path string, owner uint32) *recordings {
 	r.read = r.list
 	return r
 }
+
+// mayPlay reports whether the desk may play recordings: never without a
+// folder, and else as desk.conf says. The offer of p and openPlayback ask it.
+func (r *recordings) mayPlay() bool { return r != nil && r.playback }
 
 // start runs a listing of project's folder for launch in a goroutine and
 // returns the channel that gets its one result, tagged with tag, and the time

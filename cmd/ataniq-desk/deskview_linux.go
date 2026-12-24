@@ -47,7 +47,7 @@ type viewInput struct {
 	Now                            time.Time
 
 	// The rest only decides Play.
-	Recordings bool // desk.conf names a recordings folder
+	Playback   bool // desk.conf lets this desk play recordings
 	Playable   bool // a row is selected and names a lead whose recording can be looked for
 	Unresolved bool // a command waits for its receipt
 	Prompt     bool // a confirmation is on the screen
@@ -158,7 +158,7 @@ func deriveView(in viewInput) deskView {
 		Select:               in.Rows >= 2 && settled,
 		// A recording hides the whole screen, so it is offered only while the
 		// screen asks for nothing and the desk is known not to be locked.
-		Play: in.Recordings && in.Playable && readable && !locked && settled && !in.Unresolved &&
+		Play: in.Playback && in.Playable && readable && !locked && settled && !in.Unresolved &&
 			!in.Prompt && !in.Compose && !in.Waiting && !in.Submitting,
 		Ops: deskOps{
 			View:  launch && offered(viewwire.OpViewOpen),

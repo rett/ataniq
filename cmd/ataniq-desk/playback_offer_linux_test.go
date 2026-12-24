@@ -21,8 +21,8 @@ func TestPlaybackOffer(t *testing.T) {
 	a := clientapi.WindowTarget{Target: "a", Launch: "one"}
 	plain := viewInput{
 		Selected: a, Rows: 1, Now: now, RowOps: []string{clientapi.OpWindowStatus},
-		Read:       statusRead{clientapi.DeskWindowStatus{Target: a.Target, Launch: a.Launch}, readOK},
-		Recordings: true, Playable: true,
+		Read:     statusRead{clientapi.DeskWindowStatus{Target: a.Target, Launch: a.Launch}, readOK},
+		Playback: true, Playable: true,
 	}
 	offers := func(name string, want bool, change func(*viewInput)) {
 		t.Helper()
@@ -41,7 +41,7 @@ func TestPlaybackOffer(t *testing.T) {
 	offers("an open window", true, opened)
 	offers("a lead without a launch", true, func(in *viewInput) { in.Selected.Launch, in.Read.Launch = "", "" })
 
-	offers("Recordings", false, func(in *viewInput) { in.Recordings = false })
+	offers("Playback", false, func(in *viewInput) { in.Playback = false })
 	offers("Playable", false, func(in *viewInput) { in.Playable = false })
 	offers("Unresolved", false, func(in *viewInput) { in.Unresolved = true })
 	offers("Prompt", false, func(in *viewInput) { in.Prompt = true })
@@ -75,7 +75,7 @@ func TestPlaybackOffer(t *testing.T) {
 		s := viewScreen(t, nil)
 		s.view = nil
 		row := s.row()
-		s.hasRecordings = true
+		s.playback = true
 		s.caps = clientapi.TargetCapabilities{row.Target: {clientapi.OpWindowStatus}}
 		s.status = statusRead{clientapi.DeskWindowStatus{Target: row.Target, Launch: row.Launch.ID()}, readOK}
 		return s
@@ -95,7 +95,7 @@ func TestPlaybackOffer(t *testing.T) {
 			t.Errorf("%s: the screen offers a recording", name)
 		}
 	}
-	fills("no recordings line", func(s *deskScreen) { s.hasRecordings = false }, func(in viewInput) bool { return in.Recordings })
+	fills("playback off", func(s *deskScreen) { s.playback = false }, func(in viewInput) bool { return in.Playback })
 	playable := func(in viewInput) bool { return in.Playable }
 	fills("no row", func(s *deskScreen) { s.index = -1 }, playable)
 	fills("a target that is not the row's own ID", func(s *deskScreen) {
@@ -145,7 +145,7 @@ func TestPlaybackOffer(t *testing.T) {
 	if !s.wants(missedKey{key: 'p'}, now) {
 		t.Error("an offered p is not wanted")
 	}
-	if s.hasRecordings = false; s.wants(missedKey{key: 'p'}, now) {
+	if s.playback = false; s.wants(missedKey{key: 'p'}, now) {
 		t.Error("a p that is not offered is wanted")
 	}
 }

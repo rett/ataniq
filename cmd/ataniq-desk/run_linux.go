@@ -98,12 +98,13 @@ func run(args []string, d *deps) int {
 
 // viewsFor is the session's renderers manager. With the key recordings the desk
 // also reads the recording state of the selected lead from that folder, which
-// owner (root, as for desk.conf) must own, and plays that lead's recording when
-// the user asks for it; without it nothing is read and nothing is played.
+// owner (root, as for desk.conf) must own; without it nothing is read. Only with
+// the key playback too does it play that lead's recording when the user asks.
 func viewsFor(c conf, owner uint32) *Views {
 	views := NewViews()
 	if c.recordings != "" {
 		views.recordings = newRecordings(c.recordings, owner)
+		views.recordings.playback = c.playback
 	}
 	return views
 }

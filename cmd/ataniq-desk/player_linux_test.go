@@ -404,6 +404,7 @@ func newPlayerRig(t *testing.T) *playerRig {
 		files: map[playFile]int{}, gates: map[playFile]*playerGate{},
 	}
 	r.clock.at = r.now
+	r.src.playback = true
 	for what := playFileFolder; what <= playFileClose; what++ {
 		r.gates[what] = &playerGate{}
 	}
