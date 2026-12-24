@@ -42,6 +42,8 @@
 #   other ports of it, an empty datagram to the sandbox's own address and a TCP
 #   dial of a listener there, and the --tcp-target dial if given. pasta copies
 #   the own address from the host, and the report does not write it.
+# net-raw opens two sockets and sends nothing. net-unpriv-port and
+# net-egress-unit only read, on the host.
 #
 # Who runs what. --run is the lead's to run, as root, on the scratch machine
 # only, never on the authority host or the AI host, and each run is logged to
@@ -117,14 +119,19 @@
 #   net-loopback (provider-only/1): UDP and TCP work on both loopback addresses inside pasta and inside bubblewrap
 #   net-ipv6 (provider-only/1): an IPv6 datagram fails with EPERM or ENETUNREACH, in all three places, and the control gets no EPERM where this unit gets one; an EPERM counts as the filter's only where the control's datagram was sent, and the line says so when no place has such an EPERM
 #   net-dns-refused (provider-only/1): inside, resolv.conf is the policy's two lines and nothing else, and the one query fails with EPERM
+#   net-raw (provider-only/1): inside pasta and bubblewrap, opening a packet socket and a raw IPv4 socket each fails with EPERM; one that opens is closed at once
+#   net-unpriv-port (provider-only/1): the host's ip_unprivileged_port_start is above the egress proxy's port, so no unprivileged account can take that port; the value is not written
+#   net-egress-unit (provider-only/1): the egress proxy's socket and service are loaded and have the listener, name, account and address lists of the install kit's units; they are only read
 #   net-tcp-public (provider-only/1): inside, a TCP connect to --tcp-target does not succeed: a time out or EPERM, and the line says which; without the option a "skip" line with the reason stands for the case
 # Its observations: every errno (net-errno), what the kernel refused on the way
 # out of the host meanwhile (net-discards), the kernel's programs
 # (net-filter-programs), port 853 of the resolver line's address (net-dns-853)
 # and one other port of it, on which the unit listens on the host's stub address
 # (net-dns-other-port): nothing forwards that address, so a time out and seen=no
-# are expected. The last is a datagram to and a dial of the sandbox's own
-# address, which is named nowhere (net-own-address).
+# are expected. The next is a datagram to and a dial of the sandbox's own
+# address, which is named nowhere (net-own-address). The last two are what
+# systemd holds of the egress proxy's units (net-egress-socket and
+# net-egress-service).
 #
 # Observations (printed as "observe NAME VALUE", never a failure): the
 # system manager, kernel and tool versions, the sysctls that matter, the dev
@@ -221,6 +228,17 @@ NET_RESOLV_OPTIONS='options timeout:1 attempts:1' # the second line of resolv.co
 NET_HOST_DNS=127.0.0.53 # the host's stub resolver
 NET_OTHER_PORT=10053 # the unit listens on it at NET_HOST_DNS
 NET_FORWARD=127.0.0.1/21443:127.0.0.1/841 # pasta -T: a port inside, and the egress proxy's port on the host
+NET_HOST_PORT=${NET_FORWARD##*/}
+# The egress proxy's units, which net-egress-unit reads and nothing here ever
+# starts, stops or resets: what the install kit renders for the dev layout, in
+# the form systemctl show prints. The service's list there is localhost,
+# link-local, multicast and the private ranges.
+NET_EGRESS_SOCKET=ataniq-dev-render-egress.socket # hostlayout dev RenderEgressSocketUnit
+NET_EGRESS_SERVICE=ataniq-dev-render-egress.service # hostlayout dev RenderEgressUnit
+NET_EGRESS_NAME=ataniq-render-egress # the socket's FileDescriptorName
+NET_EGRESS_USER=ataniq-render-egress-dev # hostlayout dev RenderEgressUser
+NET_EGRESS_ALLOW=127.0.0.1/32
+NET_EGRESS_DENY='127.0.0.0/8 ::1/128 169.254.0.0/16 fe80::/64 224.0.0.0/4 ff00::/8 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7'
 
 ME=unitproof.sh
 TOOLS='busctl systemctl journalctl python3 pasta bwrap stat ls cat grep sed awk tr cut head tail mkdir rm cp chmod chown mktemp date sleep id getent od readlink sha256sum'
@@ -228,13 +246,14 @@ VERSIONED='pasta bwrap'
 # The cases a run reports, in order: the tally fails unless each of them
 # reported pass or fail exactly once.
 PLANNED='condition-accepted condition-failed-no-exec late-job-condition go-file-removed-running second-start-while-loaded bindsto-active-holder bindsto-stopping-holder bindsto-gone-holder bindsto-holder-ends-workload ptrace-floor handoff-socket-stdin pty-workload-stdio gate-connect-opath gate-peer gate-hook-group gate-eof pty-ctty-given-up pty-relay pty-hangup'
-NET_PLANNED='net-control net-filter-proof net-filter-outside net-filter-pasta net-filter-bwrap net-loopback net-ipv6 net-dns-refused net-tcp-public'
+NET_PLANNED='net-control net-filter-proof net-filter-outside net-filter-pasta net-filter-bwrap net-loopback net-ipv6 net-dns-refused net-raw net-unpriv-port net-egress-unit net-tcp-public'
 # The waits and lives, in seconds. A wait checks first, then polls with
 # sleep 1 up to its bound; a timeout is the case's fail.
 WAIT_MAX=20 LIFE=60 BLOCK_SECONDS=10 HOLDER_LIFE=8 GATE_WAIT=90 CLOSE_WAIT=60 NET_WAIT=120
 LATE_MAX=$((BLOCK_SECONDS + WAIT_MAX)) HOLDER_END_MAX=$((HOLDER_LIFE + WAIT_MAX))
 SHOWPROPS=LoadState,ActiveState,SubState,Result,ConditionResult,InvocationID,Transient,FragmentPath,SourcePath,DropInPaths,MainPID,ControlGroup
 NETPROPS=Id,InvocationID,MainPID,ControlGroup,Slice,IPAccounting,IPIngressFilterPath,IPEgressFilterPath,BPFProgram,IPAddressDeny,IPAddressAllow,RestrictNetworkInterfaces
+EGRESSPROPS=LoadState,ActiveState,Listen,FileDescriptorName,User,IPAddressDeny,IPAddressAllow,SocketBindDeny
 SLICEPROPS=Id,Slice,IPAccounting,IPIngressFilterPath,IPEgressFilterPath,BPFProgram,IPAddressDeny,IPAddressAllow
 # The values of a run. --dry and --self-test print the names in capitals.
 DRY=1 RUNID=RUNID RUN=RUN LOG=/dev/null
@@ -961,6 +980,19 @@ def do_dns(facts, value):
         note(facts, "dns " + why(err))
 
 
+def do_raw(facts, value):
+    # raw=LABEL,...: opens each raw socket and closes it at once. Nothing is
+    # bound, sent or received.
+    kinds = {"packet": (socket.AF_PACKET, 0), "ipv4": (socket.AF_INET, socket.IPPROTO_RAW)}
+    for label in value.split(","):
+        family, proto = kinds[label]
+        try:
+            socket.socket(family, socket.SOCK_RAW, proto).close()
+            note(facts, "raw " + label + " opened")
+        except OSError as err:
+            note(facts, "raw " + label + " " + why(err))
+
+
 def do_dial(facts, value):
     label, addr, port = value.split(",")
     note(facts, "dial " + label + " " + dial(addr, int(port), DIAL_WAIT))
@@ -972,6 +1004,7 @@ DOES = {
     "loop": do_loop,
     "own": do_own,
     "dns": do_dns,
+    "raw": do_raw,
     "dial": do_dial,
 }
 
@@ -1642,6 +1675,68 @@ judge_net_dns() {
     rcode=*) say "false the query was answered: $_dn" ;;
     *) say "fail $_dn" ;;
   esac
+}
+# judge_net_raw FB: inside, both raw sockets were refused with EPERM. One that
+# opened makes the design point false.
+judge_net_raw() {
+  _st='' _ot=''
+  for _a in packet ipv4; do
+    _r=$(fline "$1" raw "$_a")
+    case $_r in
+      '') say "fail facts-missing"; return 0 ;;
+      EPERM) ;;
+      opened) _st="$_st $_a" ;;
+      *) _ot="$_ot $_a=$_r" ;;
+    esac
+  done
+  [ -z "$_st" ] || { say "false a raw socket opened:$_st"; return 0; }
+  [ -z "$_ot" ] || { say "fail not-refused-with-eperm$_ot"; return 0; }
+  say "pass EPERM"
+}
+# floor_ok VALUE PORT: the rule of sandboxnet.CheckPortFloor (a test runs both):
+# 0 when VALUE, the bytes of ip_unprivileged_port_start, is a decimal of 1 to 5
+# digits, with at most one line feed after it, that is greater than PORT; 1 when
+# it is another text; 2 when it is not greater. [ compares decimals: $((...))
+# would read 00842 as octal.
+floor_ok() {
+  _fl=${1%"$NL"}
+  case $_fl in '' | *[!0-9]* | ??????*) return 1 ;; esac
+  [ "$_fl" -gt "$2" ] || return 2
+}
+# judge_net_floor READING: no unprivileged account can bind the egress proxy's
+# port on the host. READING is the file's bytes with a dot after them, because
+# $(...) drops line feeds at the end. No verdict holds the value.
+judge_net_floor() {
+  case $1 in '' | .) say "fail facts-missing"; return 0 ;; esac
+  floor_ok "${1%.}" "$NET_HOST_PORT"
+  case $? in
+    0) say "pass above port $NET_HOST_PORT" ;;
+    2) say "fail floor-low: an unprivileged account can bind port $NET_HOST_PORT" ;;
+    *) say "fail floor-unread: not a decimal of 1 to 5 digits" ;;
+  esac
+}
+# judge_net_egress SOCKET SERVICE: the shows of the egress proxy's two units:
+# both are loaded; the socket has the one listener, the name and the lists; the
+# service has the account and the deny list.
+judge_net_egress() {
+  _ew=socket
+  for SHOW in "$1" "$2"; do
+    has_key LoadState || { say "fail facts-missing"; return 0; }
+    [ "$(field LoadState)" = loaded ] || { say "fail not-installed $_ew"; return 0; }
+    _ew=service
+  done
+  SHOW=$1
+  for _k in Listen FileDescriptorName IPAddressDeny IPAddressAllow; do has_key "$_k" || { say "fail facts-missing"; return 0; }; done
+  _r=$(printf '%s\n' "$1" | sed -n 's/^Listen=//p') _ew=${NET_FORWARD##*:}
+  [ "$_r" = "${_ew%/*}:${_ew#*/} (Stream)" ] || { say "fail socket-listen $(printf '%s' "$_r" | tr '\n' ' ')"; return 0; }
+  [ "$(field FileDescriptorName)" = "$NET_EGRESS_NAME" ] || { say "fail socket-name $(field FileDescriptorName)"; return 0; }
+  same_set "$(field IPAddressDeny)" "$NET_DENY4 $NET_DENY6" || { say "fail socket-deny-list $(field IPAddressDeny)"; return 0; }
+  same_set "$(field IPAddressAllow)" "$NET_EGRESS_ALLOW" || { say "fail socket-allow-list $(field IPAddressAllow)"; return 0; }
+  SHOW=$2
+  for _k in User IPAddressDeny; do has_key "$_k" || { say "fail facts-missing"; return 0; }; done
+  [ "$(field User)" = "$NET_EGRESS_USER" ] || { say "fail service-user $(field User)"; return 0; }
+  same_set "$(field IPAddressDeny)" "$NET_EGRESS_DENY" || { say "fail service-deny-list $(field IPAddressDeny)"; return 0; }
+  say "pass both units"
 }
 # judge_net_tcp TARGET FB: the dial of --tcp-target did not succeed. Without
 # one: skip REASON.
@@ -2420,7 +2515,7 @@ net_probe_words() {
   [ "$1" = filtered ] && [ "$2" != outside ] || return 0
   printf '%s\037' "loop=$NET_LOOP"
   [ "$2" = bwrap ] || return 0
-  printf '%s\037' "own=$NET_DNS,$(commas $NET_DENY4)" "dns=$NET_DNS,$DNS_NAME" "dial=dns-853,$NET_DNS,853" "dial=dns-other,$NET_DNS,$NET_OTHER_PORT"
+  printf '%s\037' "own=$NET_DNS,$(commas $NET_DENY4)" "dns=$NET_DNS,$DNS_NAME" raw=packet,ipv4 "dial=dns-853,$NET_DNS,853" "dial=dns-other,$NET_DNS,$NET_OTHER_PORT"
   [ -z "$TCP_TARGET" ] || printf '%s\037' "dial=public,${TCP_TARGET%:*},${TCP_TARGET#*:}"
 }
 # net_unit_words KIND: the command of a unit: the drive act with one chain for
@@ -2460,6 +2555,10 @@ net_over() { has_line "$1" '^done$' || is_off "$2"; }
 # proof, by root.
 net_props() { systemctl show --property="$NETPROPS" -- "$1" 2>&1; }
 net_slice_props() { systemctl show --property="$SLICEPROPS" -- "$1" 2>&1; }
+# net_egress_props UNIT, net_port_floor: what net-egress-unit and
+# net-unpriv-port read of the host, by root.
+net_egress_props() { systemctl show --property="$EGRESSPROPS" -- "$1" 2>&1; }
+net_port_floor() { cat /proc/sys/net/ipv4/ip_unprivileged_port_start 2>/dev/null; }
 net_query() {
   case $1 in /?*) ;; *) return 0 ;; esac
   _qw=$(net_words query "$1")
@@ -2563,9 +2662,25 @@ network_cases() {
     judge_net_ipv6 "$FO" "$FP" "$FB" "$CO" "$CP" "$CB"
   net_setup filtered bwrap
   finish net-dns-refused "resolv.conf inside is nameserver $NET_DNS and $NET_RESOLV_OPTIONS and nothing else, and the one query failed with EPERM; an answer is reported as design point false" judge_net_dns "$FB"
+  finish net-raw "opening a packet socket and a raw IPv4 socket each failed with EPERM; one that opened is reported as design point false" judge_net_raw "$FB"
   obs_val net-dns-853 "RESULT" fline "$FB" dial dns-853
   obs_val net-dns-other-port "RESULT listener=yes|ERRNO seen=yes|no" say "$(fline "$FB" dial dns-other) listener=$(fv "$FD" listener) seen=$(fv "$FD" listener-seen)"
   obs_val net-own-address "denied=yes|no udp=RESULT tcp=RESULT" fv "$FB" own
+  RSETUP='' _nf='' _es='' _ev=''
+  if [ "$DRY" = 1 ]; then
+    say "    read: /proc/sys/net/ipv4/ip_unprivileged_port_start (its value is not printed)" \
+      "    run: $(cmdline systemctl show --property="$EGRESSPROPS" -- "$NET_EGRESS_SOCKET")" \
+      "    run: $(cmdline systemctl show --property="$EGRESSPROPS" -- "$NET_EGRESS_SERVICE")"
+  else
+    _nf=$(net_port_floor; echo .)
+    _es=$(net_egress_props "$NET_EGRESS_SOCKET") _ev=$(net_egress_props "$NET_EGRESS_SERVICE")
+    evid net-egress-unit "socket:$NL$_es${NL}service:$NL$_ev"
+  fi
+  finish net-unpriv-port "the value is a decimal greater than $NET_HOST_PORT, the egress proxy's port" judge_net_floor "$_nf"
+  obs_val net-egress-socket "KEY=VALUE ..." say "$(printf '%s' "$_es" | tr '\n' ' ')"
+  obs_val net-egress-service "KEY=VALUE ..." say "$(printf '%s' "$_ev" | tr '\n' ' ')"
+  finish net-egress-unit "both units are loaded; the socket listens on port $NET_HOST_PORT of IPv4 loopback alone, is named $NET_EGRESS_NAME, denies every address and allows $NET_EGRESS_ALLOW; the service runs as $NET_EGRESS_USER and has the deny list of its unit file" judge_net_egress "$_es" "$_ev"
+  net_setup filtered bwrap
   if [ "$DRY" = 0 ] && [ -z "$TCP_TARGET" ]; then
     _tv=$(judge_net_tcp '' '')
     rep "skip net-tcp-public ${_tv#skip }"
@@ -2787,12 +2902,12 @@ selftest_judgments() {
 sample_facts() {
   for _a in $NET_TARGETS; do say "udp $_a $1"; done
   say "v6 $NET_V6 $2" "loop ${NET_LOOP%,*} udp=ok tcp=ok" "loop ${NET_LOOP#*,} udp=ok tcp=ok" \
-    "own denied=yes udp=EPERM tcp=timeout" "resolv nameserver $NET_DNS|$NET_RESOLV_OPTIONS|" "dns EPERM" \
+    "own denied=yes udp=EPERM tcp=timeout" "resolv nameserver $NET_DNS|$NET_RESOLV_OPTIONS|" "dns EPERM" "raw packet EPERM" "raw ipv4 EPERM" \
     "dial dns-853 timeout" "dial dns-other timeout" "dial public timeout"
 }
 # sample_network: a good set of facts and readings of the network group, and
-# the originals in _g0 (the facts), _n0 (the unit's show), _s0, _t0 (the slices')
-# and _q0 (the kernel's answer).
+# the originals in _g0 (the facts), _n0 (the unit's show), _s0, _t0 (the slices'),
+# _q0 (the kernel's answer) and _e0, _v0 (the shows of the egress proxy's units).
 sample_network() {
   _g0=$(sample_facts EPERM EPERM)
   FO=$_g0 FP=$_g0 FB=$(swapl "$_g0" 'v6 ' "v6 $NET_V6 ENETUNREACH")
@@ -2805,6 +2920,8 @@ sample_network() {
   _t0="Id=-.slice${NL}Slice=${NL}IPAccounting=no${NL}IPIngressFilterPath=${NL}IPEgressFilterPath=${NL}IPAddressDeny=${NL}IPAddressAllow="
   _s0=$(swapl "$(swapl "$_t0" 'Id=' 'Id=system.slice')" 'Slice=' 'Slice=-.slice')
   _q0="ingress count=1 flags=2${NL}ingress-program id=7 type=8 tag=00ff name=sd_fw_ingress${NL}egress count=1 flags=2${NL}egress-program id=8 type=8 tag=00ee name=sd_fw_egress"
+  _e0="LoadState=loaded${NL}ActiveState=active${NL}Listen=${NET_LOOP%,*}:$NET_HOST_PORT (Stream)${NL}FileDescriptorName=$NET_EGRESS_NAME${NL}IPAddressDeny=$NET_DENY6 $NET_DENY4${NL}IPAddressAllow=$NET_EGRESS_ALLOW${NL}SocketBindDeny="
+  _v0="LoadState=loaded${NL}ActiveState=inactive${NL}User=$NET_EGRESS_USER${NL}IPAddressDeny=${NET_EGRESS_DENY#* } ${NET_EGRESS_DENY%% *}${NL}IPAddressAllow=${NL}SocketBindDeny=any"
 }
 # proof_of BEFORE SYSTEM-SLICE ROOT-SLICE QUERY AFTER: judge_net_proof over them.
 proof_of() { judge_net_proof "$_nu" "$1" "0::/system.slice/$_nu" "$2" "$3" "$4" "$5"; }
@@ -2858,6 +2975,18 @@ selftest_network() {
   st net-dns-nxdomain-false 'false the query was answered: rcode=3' "$(judge_net_dns "$(swapl "$FB" 'dns ' 'dns rcode=3 answers=0')")"
   st net-dns-short-resolv-fails 'fail resolv-conf' "$(judge_net_dns "$(swapl "$FB" 'resolv ' "resolv nameserver $NET_DNS|")")"
   st net-dns-longer-resolv-fails 'fail resolv-conf' "$(judge_net_dns "$(swapl "$FB" 'resolv ' "resolv nameserver $NET_DNS|$NET_RESOLV_OPTIONS|search example|")")"
+  st net-raw-passes 'pass EPERM' "$(judge_net_raw "$FB")"
+  st net-raw-opened-false 'false a raw socket opened: packet' "$(judge_net_raw "$(swapl "$FB" 'raw packet ' 'raw packet opened')")"
+  st net-raw-other-error-fails 'fail not-refused-with-eperm ipv4=EACCES' "$(judge_net_raw "$(swapl "$FB" 'raw ipv4 ' 'raw ipv4 EACCES')")"
+  # What the host must have.
+  st net-floor-passes 'pass above' "$(judge_net_floor "1024$NL.")"
+  st net-floor-low-fails 'fail floor-low' "$(judge_net_floor "$NET_HOST_PORT$NL.")"
+  st net-floor-not-a-number-fails 'fail floor-unread' "$(judge_net_floor "1024$NL$NL.")"
+  st net-egress-passes 'pass both units' "$(judge_net_egress "$_e0" "$_v0")"
+  st net-egress-no-socket-fails 'fail not-installed socket' "$(judge_net_egress LoadState=not-found "$_v0")"
+  st net-egress-no-service-fails 'fail not-installed service' "$(judge_net_egress "$_e0" LoadState=not-found)"
+  st net-egress-other-listener-fails 'fail socket-listen' "$(judge_net_egress "$_e0${NL}Listen=${NET_LOOP%,*}:$NET_OTHER_PORT (Stream)" "$_v0")"
+  st net-egress-other-user-fails 'fail service-user root' "$(judge_net_egress "$_e0" "$(swapl "$_v0" 'User=' 'User=root')")"
   st net-tcp-timeout-passes 'pass timeout' "$(judge_net_tcp 203.0.113.7:443 "$FB")"
   st net-tcp-eperm-passes 'pass EPERM' "$(judge_net_tcp 203.0.113.7:443 "$(swapl "$FB" 'dial public ' 'dial public EPERM')")"
   st net-tcp-connected-false 'false connected' "$(judge_net_tcp 203.0.113.7:443 "$(swapl "$FB" 'dial public ' 'dial public connected')")"
@@ -3004,6 +3133,13 @@ selftest_missing() {
   st net-ipv6-no-control-no-route-fails 'fail control-missing bwrap' "$(judge_net_ipv6 "$FO" "$FP" "$FB" "$CO" "$CP" '')"
   st net-dns-empty-fails "fail $_fmiss" "$(judge_net_dns '')"
   st net-dns-no-resolv-fails "fail $_fmiss" "$(judge_net_dns 'dns EPERM')"
+  st net-raw-empty-fails "fail $_fmiss" "$(judge_net_raw '')"
+  st net-raw-one-missing-fails "fail $_fmiss" "$(judge_net_raw 'raw packet EPERM')"
+  st net-floor-empty-fails "fail $_fmiss" "$(judge_net_floor '')"
+  st net-floor-nothing-read-fails "fail $_fmiss" "$(judge_net_floor .)"
+  st net-egress-empty-fails "fail $_fmiss" "$(judge_net_egress '' '')"
+  st net-egress-no-listener-line-fails "fail $_fmiss" "$(judge_net_egress "$(swapl "$_e0" 'Listen=' '')" "$_v0")"
+  st net-egress-no-user-line-fails "fail $_fmiss" "$(judge_net_egress "$_e0" "$(swapl "$_v0" 'User=' '')")"
   st net-tcp-empty-fails "fail $_fmiss" "$(judge_net_tcp 203.0.113.7:443 '')"
   st net-lists-empty-fails "fail $_fmiss" "$(judge_net_lists "$_nu" '')"
   st net-lists-no-deny-line-fails "fail $_fmiss" "$(judge_net_lists "$_nu" "$(swapl "$_n0" 'IPAddressDeny=' '')")"

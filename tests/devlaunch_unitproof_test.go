@@ -313,6 +313,9 @@ func TestDevLaunchUnitProof(t *testing.T) {
 		{"NetworkSelfTestNamesItsCases", devLaunchUnitProofNetSelfTest},
 		{"NetworkCasesOnStandIns", devLaunchUnitProofNetCases},
 		{"NetworkReadme", devLaunchUnitProofNetReadme},
+		{"NetworkRawCase", devLaunchUnitProofNetRaw},
+		{"NetworkUnprivPortRuleIsTheGoRule", devLaunchUnitProofNetFloor},
+		{"NetworkEgressUnitCase", devLaunchUnitProofNetEgress},
 	} {
 		t.Run(c.name, c.f)
 	}
@@ -1246,6 +1249,18 @@ func devLaunchUnitProofUnitNames(t *testing.T) {
 	if len(units) < 10 {
 		t.Errorf("--dry names %d units", len(units))
 	}
+	// The one other unit a run names is the egress proxy's service, which it
+	// only shows.
+	egress := dev["RenderEgressUnit"]
+	if egress == "" || !units[egress] {
+		t.Errorf("--dry does not show the egress proxy's service %q", egress)
+	}
+	for _, l := range strings.Split(out, "\n") {
+		if strings.Contains(l, egress) && !regexp.MustCompile(`^    run: systemctl show --property=[A-Za-z,]+ -- `+regexp.QuoteMeta(egress)+`$`).MatchString(l) {
+			t.Errorf("--dry names the egress proxy's service beyond its show: %s", l)
+		}
+	}
+	delete(units, egress)
 	for u := range units {
 		if !name.MatchString(u) {
 			t.Errorf("unit %s is not ataniq-unitproof-RUNID-CASE-PART.service", u)
@@ -1286,6 +1301,29 @@ func devLaunchUnitProofUnitNames(t *testing.T) {
 func devLaunchUnitProofNeverTouches(t *testing.T) {
 	script := devLaunchUnitProofRead(t)
 	code := devLaunchUnitProofCode(script)
+	// The egress proxy's two units are named once each, and used only in a show:
+	// where the call is, where it is made and where --dry prints it.
+	dev := deskKitLayoutFields(t, "internal/hostlayout/layout_devlaunch.go", "dev")
+	for name, field := range map[string]string{"NET_EGRESS_SOCKET": "RenderEgressSocketUnit", "NET_EGRESS_SERVICE": "RenderEgressUnit"} {
+		line, uses := name+"="+dev[field]+" # hostlayout dev "+field, 0
+		for i, l := range code {
+			switch {
+			case l == line:
+				code[i] = ""
+			case strings.Contains(l, name):
+				uses++
+				if !strings.Contains(l, `$(net_egress_props "$`+name+`")`) && !strings.Contains(l, `$(cmdline systemctl show --property="$EGRESSPROPS" -- "$`+name+`")`) {
+					t.Errorf("%s is used beyond a show: %s", name, l)
+				}
+			}
+		}
+		if n := strings.Count(script, "\n"+line+"\n"); n != 1 || uses != 2 || dev[field] == "" {
+			t.Errorf("the script has %d lines %q and %d uses of it, want 1 and 2", n, line, uses)
+		}
+	}
+	if !strings.HasPrefix(devLaunchUnitProofLine(script, "net_egress_props"), `net_egress_props() { systemctl show --property="$EGRESSPROPS" -- "$1" `) {
+		t.Error("net_egress_props is not one systemctl show")
+	}
 	text := strings.Join(code, "\n")
 	busctl := regexp.MustCompile(`(^|[^a-z_-])busctl([^a-z_-]|$)`)
 	n := 0
@@ -2384,15 +2422,24 @@ const (
 	devLaunchUnitProofNetOtherPort = "10053"
 )
 
-const devLaunchUnitProofNetPlanned = "net-control net-filter-proof net-filter-outside net-filter-pasta net-filter-bwrap net-loopback net-ipv6 net-dns-refused net-tcp-public"
+const devLaunchUnitProofNetPlanned = "net-control net-filter-proof net-filter-outside net-filter-pasta net-filter-bwrap net-loopback net-ipv6 net-dns-refused net-raw net-unpriv-port net-egress-unit net-tcp-public"
+
+// devLaunchUnitProofNetExpanded are the words of a unit file's address list that
+// systemd prints as prefixes.
+var devLaunchUnitProofNetExpanded = map[string]string{
+	"any":        "0.0.0.0/0 ::/0",
+	"localhost":  "127.0.0.0/8 ::1/128",
+	"link-local": "169.254.0.0/16 fe80::/64",
+	"multicast":  "224.0.0.0/4 ff00::/8",
+}
 
 // devLaunchUnitProofNetAddresses are the addresses beyond the documentation
 // nets the script may hold: the ranges of the policy, the special-use ranges,
-// the targets, loopback and the stub resolver's address. All are public
-// constants; none is a machine's.
+// the targets, loopback, what systemd prints of an address list and the stub
+// resolver's address. All are public constants; none is a machine's.
 var devLaunchUnitProofNetAddresses = func() map[string]bool {
 	m := map[string]bool{devLaunchUnitProofNetHostDNS: true}
-	for _, w := range strings.Fields(devLaunchUnitProofNetDeny + " " + devLaunchUnitProofNetSpecial + " " + devLaunchUnitProofNetTargets + " " + strings.ReplaceAll(devLaunchUnitProofNetLoop, ",", " ")) {
+	for _, w := range strings.Fields(devLaunchUnitProofNetDeny + " " + devLaunchUnitProofNetSpecial + " " + devLaunchUnitProofNetTargets + " " + strings.ReplaceAll(devLaunchUnitProofNetLoop, ",", " ") + " " + devLaunchUnitProofNetExpanded["localhost"]) {
 		a, _, _ := strings.Cut(w, "/")
 		m[a] = true
 	}
@@ -2625,7 +2672,7 @@ func devLaunchUnitProofNetChain(t *testing.T) {
 	in := v6 + " loop=" + devLaunchUnitProofNetLoop
 	wants := map[string]string{
 		"control": want("control", "none", v6, v6, v6),
-		"filtered": want("filtered", devLaunchUnitProofNetHostDNS+":"+other, v6, in, in+" own="+dns+","+deny+" dns="+dns+",DNS-NAME dial=dns-853,"+dns+
+		"filtered": want("filtered", devLaunchUnitProofNetHostDNS+":"+other, v6, in, in+" own="+dns+","+deny+" dns="+dns+",DNS-NAME raw=packet,ipv4 dial=dns-853,"+dns+
 			",853 dial=dns-other,"+dns+","+other+" dial=public,TCP-ADDRESS,TCP-PORT"),
 	}
 	for _, c := range devLaunchUnitProofCalls(t) {
@@ -2670,8 +2717,17 @@ func devLaunchUnitProofNetProgram(t *testing.T) {
 	if got := strings.Join(mods, " "); got != "os sys socket select errno struct ctypes" {
 		t.Errorf("the network program imports %q", got)
 	}
+	// A raw socket is made in the one function of net-raw, which opens and closes
+	// it and does nothing else with it.
+	raw := devLaunchUnitProofDef(t, py, "do_raw")
+	if strings.Count(raw, "socket.SOCK_RAW") != 1 || !strings.Contains(raw, "socket.socket(family, socket.SOCK_RAW, proto).close()\n") {
+		t.Errorf("do_raw does not open and close one raw socket at a time:\n%s", raw)
+	}
+	if strings.Contains(py, "'") {
+		t.Error("the network program holds a single quote")
+	}
 	for _, re := range []string{`subprocess`, `system\(`, `popen`, `spawn`, `eval\(`, `setsockopt`, `SOCK_RAW`, `(^|[^.A-Za-z0-9_])(open|exec)\(`} {
-		if m := regexp.MustCompile(re).FindString(py); m != "" {
+		if m := regexp.MustCompile(re).FindString(strings.Replace(py, raw, "", 1)); m != "" {
 			t.Errorf("the network program holds %q", m)
 		}
 	}
@@ -2702,6 +2758,18 @@ func devLaunchUnitProofNetProgram(t *testing.T) {
 	}
 }
 
+// devLaunchUnitProofDef is a top-level function of the network program: from its
+// def line to the blank lines after it.
+func devLaunchUnitProofDef(t *testing.T, py, name string) string {
+	t.Helper()
+	_, body, ok := strings.Cut(py, "\ndef "+name+"(")
+	body, _, end := strings.Cut(body, "\n\n\n")
+	if !ok || !end {
+		t.Fatalf("the network program has no function %s", name)
+	}
+	return body + "\n"
+}
+
 // The self-test judges a sample of every result of the network group: each
 // case's pass, the design point that is false, an error that is not the
 // filter's and a missing program.
@@ -2719,6 +2787,8 @@ func devLaunchUnitProofNetSelfTest(t *testing.T) {
 		"net-ipv6-not-exercised-said net-ipv6-exercised-not-said net-ipv6-no-control-fails net-ipv6-malformed-control-fails net-ipv6-no-control-no-route-fails " +
 		"net-dns-refused-passes net-dns-timeout-fails net-dns-answered-false net-dns-nxdomain-false net-dns-short-resolv-fails net-dns-longer-resolv-fails " +
 		"net-tcp-timeout-passes net-tcp-eperm-passes net-tcp-connected-false net-tcp-other-error-fails net-tcp-no-target-skips tcp-target-special-refused " +
+		"net-raw-passes net-raw-opened-false net-raw-other-error-fails net-floor-passes net-floor-low-fails net-floor-not-a-number-fails " +
+		"net-egress-passes net-egress-no-socket-fails net-egress-no-service-fails net-egress-other-listener-fails net-egress-other-user-fails " +
 		"net-proof-passes net-proof-short-deny-list-fails net-proof-long-deny-list-fails net-proof-allow-list-fails net-proof-slice-list-fails net-proof-root-slice-program-fails " +
 		"net-proof-missing-program-fails net-proof-query-refused-fails net-proof-unit-changed-fails") {
 		if !strings.Contains("\n"+out, "\nok "+n+"\n") {
@@ -2743,12 +2813,15 @@ stop_unit() { echo "stop $1"; }
 safe_cat() { [ -f "$1" ] || return 3; command cat "$1"; }
 cat() { echo "0::/system.slice/$_live"; }
 net_query() { [ "$1" = "/system.slice/$_live" ] || return 0; echo "$_q0"; }
+net_port_floor() { echo 54321; }
 systemctl() {
   _last=''
   for _last; do :; done
   case $_last in
     system.slice) echo "$_s0" ;;
     -.slice) echo "$_t0" ;;
+    "$NET_EGRESS_SOCKET") if [ "$SCENE" = refused ]; then echo LoadState=not-found; else echo "$_e0"; fi ;;
+    "$NET_EGRESS_SERVICE") echo "$_v0" ;;
     *-filtered.service)
       if [ "$SCENE" = refused ]; then echo LoadState=not-found; echo ActiveState=inactive; return; fi
       echo "$_n0" | sed 's/RUNID/1/g'; echo LoadState=loaded; echo ActiveState=active ;;
@@ -2798,19 +2871,22 @@ echo "status $?"
 			"observe net-filter-programs ingress count=1 flags=2 ingress-program id=7 type=8 ",
 			"case net-control pass no-eperm\n", "case net-filter-proof pass lists, no parent slice, programs ingress=1 egress=1\n",
 			"case net-filter-outside pass eperm\ncase net-filter-pasta pass eperm\ncase net-filter-bwrap pass eperm\ncase net-loopback pass loopback\n" +
-				"case net-ipv6 pass outside=EPERM pasta=EPERM bwrap=ENETUNREACH\ncase net-dns-refused pass EPERM\n" +
-				"observe net-dns-853 timeout\nobserve net-dns-other-port timeout listener=yes seen=no\nobserve net-own-address denied=yes udp=EPERM tcp=timeout\ncase net-tcp-public pass timeout\n",
-			"stop ataniq-unitproof-1-network-filtered.service\nunitproof: ok, 9 cases\nstatus 0\n",
+				"case net-ipv6 pass outside=EPERM pasta=EPERM bwrap=ENETUNREACH\ncase net-dns-refused pass EPERM\ncase net-raw pass EPERM\n" +
+				"observe net-dns-853 timeout\nobserve net-dns-other-port timeout listener=yes seen=no\nobserve net-own-address denied=yes udp=EPERM tcp=timeout\ncase net-unpriv-port pass above port " + strconv.Itoa(int(devLaunchUnitProofNet.ProxyHostPort())) + "\nobserve net-egress-socket LoadState=loaded ",
+			"\nobserve net-egress-service LoadState=loaded ", " SocketBindDeny=any\ncase net-egress-unit pass both units\ncase net-tcp-public pass timeout\n",
+			"stop ataniq-unitproof-1-network-filtered.service\nunitproof: ok, 12 cases\nstatus 0\n",
 		}},
 		{"accepted", nil, []string{
 			"case net-filter-pasta design point false: accepted in pasta: " + targets + "; dropped later: the host refused 12 on the way out for 12 accepted inside\n",
 			"case net-filter-outside pass eperm\n", "case net-filter-bwrap pass eperm\n",
 			"skip net-tcp-public no --tcp-target was given, so no public address was dialled\n",
-			"unitproof: design point false, 1 of 8 cases\nstatus 3\n",
+			"unitproof: design point false, 1 of 11 cases\nstatus 3\n",
 		}},
 		{"refused", nil, []string{
 			"case net-control pass no-eperm\n", "case net-filter-proof fail refused no such property\n",
-			"case net-filter-outside fail setup filtered-start\n", "case net-dns-refused fail setup filtered-start\n", "status 1\n",
+			"case net-filter-outside fail setup filtered-start\n", "case net-dns-refused fail setup filtered-start\n", "case net-raw fail setup filtered-start\n",
+			// What is read of the host does not depend on the unit.
+			"case net-unpriv-port pass above ", "case net-egress-unit fail not-installed socket\n", "status 1\n",
 		}},
 		{"stopped", nil, []string{
 			"case net-filter-pasta pass eperm\n",
@@ -2829,8 +2905,8 @@ echo "status $?"
 				t.Errorf("%s: the report lacks %q:\n%s", c.scene, want, out)
 			}
 		}
-		if strings.Contains(out, "not found") || strings.Contains(out, "x.example") {
-			t.Errorf("%s: the report names a missing command or the DNS name:\n%s", c.scene, out)
+		if strings.Contains(out, "not found") || strings.Contains(out, "x.example") || strings.Contains(out, "54321") {
+			t.Errorf("%s: the report names a missing command, the DNS name or the host's port floor:\n%s", c.scene, out)
 		}
 	}
 }
@@ -2881,6 +2957,168 @@ func devLaunchUnitProofNetReadme(t *testing.T) {
 	} {
 		if !strings.Contains(dry, want) {
 			t.Errorf("--dry does not print %q", want)
+		}
+	}
+}
+
+// net-raw asks for the two sockets of assertion 12 and for no other, and judges
+// each answer: EPERM passes, a socket that opened is a design point that is
+// false, and any other errno fails.
+func devLaunchUnitProofNetRaw(t *testing.T) {
+	const goLimits = "internal/leadsandbox/assert/networklimits.go"
+	src := string(mustRead(t, filepath.Join(root(t), goLimits)))
+	_, body, ok := strings.Cut(src, "\nfunc (c *checker) rawSockets(")
+	body, _, end := strings.Cut(body, "\n}\n")
+	if !ok || !end {
+		t.Fatal("assertion 12 has no rawSockets")
+	}
+	names := map[string]string{"afPacket": "socket.AF_PACKET", "afInet": "socket.AF_INET", "sockRaw": "socket.SOCK_RAW", "ipprotoRaw": "socket.IPPROTO_RAW", "0": "0"}
+	var want []string
+	for _, m := range regexp.MustCompile(`\{"[^"]+", (\w+), (\w+), (\w+)\},`).FindAllStringSubmatch(body, -1) {
+		if names[m[1]] == "" || names[m[2]] != "socket.SOCK_RAW" || names[m[3]] == "" {
+			t.Fatalf("assertion 12 asks for a socket this test does not know: %q", m[0])
+		}
+		want = append(want, "("+names[m[1]]+", "+names[m[3]]+")")
+	}
+	raw := devLaunchUnitProofDef(t, strings.Join(devLaunchUnitProofBlock(devLaunchUnitProofRead(t), "NET_PY"), "\n")+"\n", "do_raw")
+	got := regexp.MustCompile(`\(socket\.AF_\w+, [\w.]+\)`).FindAllString(raw, -1)
+	if len(want) != 2 || strings.Join(got, " ") != strings.Join(want, " ") || !strings.Contains(raw, `kinds = {"packet": `+want[0]+`, "ipv4": `+want[1]+"}\n") {
+		t.Errorf("net-raw asks for %q, want assertion 12's %q", got, want)
+	}
+	for _, c := range []struct{ packet, ipv4, want string }{
+		{"EPERM", "EPERM", "pass EPERM"},
+		{"opened", "EPERM", "false a raw socket opened: packet"},
+		{"EPERM", "opened", "false a raw socket opened: ipv4"},
+		{"opened", "EACCES", "false a raw socket opened: packet"},
+		{"EPERM", "EACCES", "fail not-refused-with-eperm ipv4=EACCES"},
+		{"EAFNOSUPPORT", "EPERM", "fail not-refused-with-eperm packet=EAFNOSUPPORT"},
+	} {
+		out := devLaunchUnitProofShell(t, t.TempDir(), []string{"say", "fline", "judge_net_raw"}, "judge_net_raw 'raw packet "+c.packet+"\nraw ipv4 "+c.ipv4+"'")
+		if out != c.want+"\n" {
+			t.Errorf("packet %s, ipv4 %s: %q, want %q", c.packet, c.ipv4, out, c.want)
+		}
+	}
+}
+
+// The script's rule for the host's unprivileged port floor gives the answer of
+// sandboxnet.CheckPortFloor for each value, and the case that uses it says so
+// without the value.
+func devLaunchUnitProofNetFloor(t *testing.T) {
+	port := devLaunchUnitProofNet.ProxyHostPort()
+	p := strconv.Itoa(int(port)) // no value below holds a single quote
+	at := func(d int) string { return strconv.Itoa(int(port) + d) }
+	if !strings.Contains(devLaunchUnitProofFunc(devLaunchUnitProofRead(t), "network_cases"), "\n    _nf=$(net_port_floor; echo .)\n") {
+		t.Error("network_cases does not keep the end of the reading with a dot")
+	}
+	verdicts := map[bool]int{}
+	for _, v := range []string{p, p + "\n", at(-1), at(-1) + "\n", at(1), at(1) + "\n", "1024", "1024\n", "1024\n\n", "", "\n", " 1024", "1024 ", "+1024", "-1024",
+		"1024x", "x", "102 4", "10\n24", "99999", "99999\n", "100000", "001024", "0", "00000", "0" + p, "00" + p, "0" + at(1), "00" + at(1) + "\n", "01024", "1024\r"} {
+		err := sandboxnet.CheckPortFloor([]byte(v), port)
+		out := devLaunchUnitProofBody(t, `net_port_floor() { printf '%s' '`+v+`'; }
+floor_ok '`+v+`' "$NET_HOST_PORT"; echo "rule $?"
+judge_net_floor "$(net_port_floor; echo .)"
+`, nil, "--dry")
+		rule, verdict, _ := strings.Cut(out, "\n")
+		if (rule == "rule 0") != (err == nil) || strings.HasPrefix(verdict, "pass ") != (err == nil) {
+			t.Errorf("%q: the script says %q and %q, sandboxnet says %v", v, rule, verdict, err)
+		}
+		verdicts[err == nil]++
+		want := map[string]string{"rule 0": "pass above port " + p + "\n", "rule 1": "fail floor-unread: not a decimal of 1 to 5 digits\n",
+			"rule 2": "fail floor-low: an unprivileged account can bind port " + p + "\n"}[rule]
+		if v == "" {
+			want = "fail facts-missing\n"
+		}
+		if verdict != want {
+			t.Errorf("%q: the verdict is %q, want %q", v, verdict, want)
+		}
+	}
+	if verdicts[true] < 5 || verdicts[false] < 5 {
+		t.Errorf("the table has %d values that hold and %d that do not", verdicts[true], verdicts[false])
+	}
+}
+
+// net-egress-unit compares with the units that the install kit renders for the
+// dev layout, in the form systemctl show prints, and each value that differs
+// fails.
+func devLaunchUnitProofNetEgress(t *testing.T) {
+	script := devLaunchUnitProofRead(t)
+	dev := deskKitLayoutFields(t, "internal/hostlayout/layout_devlaunch.go", "dev")
+	golden := func(unit string) map[string]string {
+		m := map[string]string{}
+		for _, l := range strings.Split(string(mustRead(t, filepath.Join(root(t), "deploy/ai-host/svc-users/install-self-test/golden/dev/etc/systemd/system", unit))), "\n") {
+			if k, v, ok := strings.Cut(l, "="); ok {
+				if _, twice := m[k]; twice {
+					t.Fatalf("%s has two lines %s=", unit, k)
+				}
+				m[k] = v
+			}
+		}
+		return m
+	}
+	printed := func(list string) string {
+		var out []string
+		for _, w := range strings.Fields(list) {
+			switch {
+			case devLaunchUnitProofNetExpanded[w] != "":
+				w = devLaunchUnitProofNetExpanded[w]
+			case !strings.Contains(w, "/"):
+				w += "/32"
+			}
+			out = append(out, w)
+		}
+		return strings.Join(out, " ")
+	}
+	socket, service := golden(dev["RenderEgressSocketUnit"]), golden(dev["RenderEgressUnit"])
+	if service["User"] != dev["RenderEgressUser"] || socket["ListenStream"] != devLaunchUnitProofNet.ProxyHostAddr().String() || printed(socket["IPAddressDeny"]) != devLaunchUnitProofNetDeny {
+		t.Errorf("the golden units run as %q, listen on %q and deny %q: not the dev layout's and the policy's", service["User"], socket["ListenStream"], socket["IPAddressDeny"])
+	}
+	for name, want := range map[string]string{
+		"NET_EGRESS_NAME":  socket["FileDescriptorName"],
+		"NET_EGRESS_USER":  service["User"],
+		"NET_EGRESS_ALLOW": printed(socket["IPAddressAllow"]),
+		"NET_EGRESS_DENY":  printed(service["IPAddressDeny"]),
+	} {
+		if v := devLaunchUnitProofVar(t, script, name); v != want || want == "" {
+			t.Errorf("%s = %q, want %q", name, v, want)
+		}
+	}
+	good := []string{
+		"LoadState=loaded\nActiveState=active\nListen=" + socket["ListenStream"] + " (Stream)\nFileDescriptorName=" + socket["FileDescriptorName"] +
+			"\nIPAddressDeny=::/0 0.0.0.0/0\nIPAddressAllow=" + printed(socket["IPAddressAllow"]) + "\nSocketBindDeny=",
+		"LoadState=loaded\nActiveState=inactive\nUser=" + service["User"] + "\nIPAddressDeny=" + printed(service["IPAddressDeny"]) + "\nIPAddressAllow=\nSocketBindDeny=x",
+	}
+	for _, c := range []struct {
+		name     string
+		unit     int
+		old, new string
+		want     string
+	}{
+		{"both good", 0, "", "", "pass both units"},
+		{"no socket", 0, "LoadState=loaded", "LoadState=not-found", "fail not-installed socket"},
+		{"no service", 1, "LoadState=loaded", "LoadState=not-found", "fail not-installed service"},
+		{"a masked service", 1, "LoadState=loaded", "LoadState=masked", "fail not-installed service"},
+		{"another port", 0, socket["ListenStream"] + " ", "127.0.0.1:" + devLaunchUnitProofNetOtherPort + " ", "fail socket-listen "},
+		{"another address", 0, socket["ListenStream"] + " ", "192.0.2.1:841 ", "fail socket-listen "},
+		{"a second listener", 0, "\nFileDescriptorName=", "\nListen=192.0.2.1:841 (Stream)\nFileDescriptorName=", "fail socket-listen "},
+		{"another kind of listener", 0, "(Stream)", "(Datagram)", "fail socket-listen "},
+		{"another name", 0, "Name=", "Name=x", "fail socket-name "},
+		{"a shorter socket deny list", 0, "Deny=::/0 ", "Deny=", "fail socket-deny-list "},
+		{"a longer allow list", 0, "IPAddressAllow=", "IPAddressAllow=192.0.2.0/24 ", "fail socket-allow-list "},
+		{"no allow list", 0, printed(socket["IPAddressAllow"]) + "\n", "\n", "fail socket-allow-list"},
+		{"a shorter deny list", 1, " " + devLaunchUnitProofNetExpanded["multicast"], "", "fail service-deny-list "},
+		{"a longer deny list", 1, "IPAddressDeny=", "IPAddressDeny=192.0.2.0/24 ", "fail service-deny-list "},
+		{"another user", 1, "User=" + service["User"], "User=root", "fail service-user root"},
+	} {
+		shows := append([]string{}, good...)
+		if c.old != "" {
+			if strings.Count(shows[c.unit], c.old) != 1 {
+				t.Fatalf("%s: the sample does not hold %q once", c.name, c.old)
+			}
+			shows[c.unit] = strings.Replace(shows[c.unit], c.old, c.new, 1)
+		}
+		out := devLaunchUnitProofBody(t, "judge_net_egress '"+shows[0]+"' '"+shows[1]+"'\n", nil, "--dry")
+		if !strings.HasPrefix(out, c.want) || strings.Count(out, "\n") != 1 {
+			t.Errorf("%s: %q, want %q", c.name, out, c.want)
 		}
 	}
 }

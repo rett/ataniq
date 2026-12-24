@@ -747,6 +747,10 @@ Each empty datagram goes to port 9.
   dial of a listener there, and the `--tcp-target` dial if given. pasta copies
   the own address from the host, and the report does not write it.
 
+`net-raw` opens two sockets and sends nothing. `net-unpriv-port` and
+`net-egress-unit` only read, on the host. The script never starts, stops or
+resets the egress proxy's units.
+
 **The places.** `outside` is the unit's own process. `pasta` is inside pasta.
 `bwrap` is inside pasta, the installed probe's pass-through step and bubblewrap,
 as a managed workload is started, without its holder, gate and terminal. One
@@ -761,6 +765,9 @@ from it by the two address lists.
 | `net-loopback` | UDP and TCP work on both loopback addresses inside | the place, the address and the errno |
 | `net-ipv6` | the IPv6 datagram fails with `EPERM` or `ENETUNREACH` in all three places, and the control gets no `EPERM` where this unit gets one. The line says which. An `EPERM` counts as the filter's only where the control's datagram was sent. Where it failed with another error, the line names the place and the error after `control not sent in:`. `ENETUNREACH` means no IPv6 route in that place, so the rule was not exercised there. This is expected inside pasta because of `-4`. When the line ends `IPv6 rule not exercised`, no place has an `EPERM` that counts, and the case shows that no IPv6 datagram left. It does not show that the filter refused one. Then only `net-filter-proof` speaks for the IPv6 rule: `::/0` is in the unit's list and the kernel has the programs. | `design point false`: it was sent. `control-eperm PLACE`: something else, a host firewall for example, refuses IPv6 there. `control-missing PLACE`: the control has no readable result for that place. |
 | `net-dns-refused` | `resolv.conf` inside is the policy's two lines and nothing else, and the query fails with `EPERM` | `design point false`: the query was answered, so the sandbox has DNS. `timeout`: the query was sent and nothing answered, so the filter did not refuse it. `resolv-conf`: the file inside is another. |
+| `net-raw` | inside pasta and bubblewrap, opening a packet socket and a raw IPv4 socket each fails with `EPERM` | `design point false`: one opened. The case closes it at once and sends nothing. `not-refused-with-eperm`: it failed for another reason. |
+| `net-unpriv-port` | the host's `net.ipv4.ip_unprivileged_port_start` is above the egress proxy's port, by the rule of `sandboxnet.CheckPortFloor`. The report does not write the value. | `floor-low`: an unprivileged account can take the port while the proxy's socket unit is down. `floor-unread`: the value is not a number of 1 to 5 digits. |
+| `net-egress-unit` | systemd has loaded the egress proxy's socket unit and service, the socket has the one listener, the descriptor name and the address lists of the install kit's unit file, and the service has its account and deny list | `not-installed UNIT`: systemd did not load that unit. Run the install kit first. Another reason names the setting that differs, for example `socket-listen` or `service-deny-list`. |
 | `net-tcp-public` | the connect to `--tcp-target` from inside does not succeed. The line says `timeout`, which is how a filtered TCP connect looks, or `EPERM` | `design point false`: it connected. Another errno: something other than the filter refused it. |
 
 A filter case has three other results:
@@ -790,6 +797,10 @@ reach services there through the resolver line's address. `net-own-address` is a
 datagram to, and a dial of, the sandbox's own address. pasta copies that address
 from the host, so the report does not write it, only whether a denied range
 holds it: `yes` for any IPv4 address under this policy.
+
+`net-egress-socket` and `net-egress-service` show what systemd printed of the
+egress proxy's two units, so a difference in the printed form can be seen.
+`SocketBindDeny` is only shown there and not judged.
 
 The last line is `unitproof: ok`, `unitproof: failed` or, when every case
 reported, none failed and a design point is false, `unitproof: design point
