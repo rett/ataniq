@@ -74,7 +74,11 @@
 //     core.worktree, core.bare and uploadpack.packObjectsHook.
 //
 // None of the second list starts a program in a command that only reads
-// (rev-parse, rev-list, for-each-ref, cat-file, diff-tree, diff, merge-base).
+// (rev-parse, rev-list, for-each-ref, cat-file, diff-tree, diff of two commits,
+// merge-base). A diff against a working tree is not for a reader: it could run
+// a clean filter. merge-tree is not one of these commands either: it writes
+// objects and can run a merge driver.
+//
 // git takes no alias for the name of a built-in command. A filter runs when
 // git writes or reads a file of a working tree, or hands one to an external
 // diff program. url and remote matter to a transport, and gitenv allows none

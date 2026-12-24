@@ -364,8 +364,9 @@ func populate(ctx context.Context, git gitenv.Git, path, project string, o optio
 // [UseLimits].
 //
 // With [OwnedBy] the folder must belong to the account that the option names,
-// and not to the calling user, must not be writable by its group and must give
-// others nothing. The mirror returned is for reading only.
+// in place of the calling user (the two may be the same), must not be writable
+// by its group and must give others nothing. The mirror returned is for
+// reading only.
 func Open(ctx context.Context, git gitenv.Git, path string, opts ...Option) (*Mirror, error) {
 	project, err := projectOf(path)
 	if err != nil {
