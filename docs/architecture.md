@@ -111,8 +111,19 @@ skillset. The owner approves a signed envelope once per profile. Launches inside
 it need no further tap; anything outside it asks on the seat. Qargi picks the
 skills from sealed skills, and Ataniq accepts only hashes in the envelope.
 
-Still undecided: the audience, the scope line, where the new agents' memory
-and scheduling live, and whether Qargi freezes its guard.
+The owner has ruled on the audience, the scope line, and where the new agents'
+memory and scheduling live:
+
+- The audience is the owner first, then invited users, each on an instance of
+  their own with credentials of their own.
+- The scope: Ataniq assembles and governs agent environments from reviewed
+  parts. Qargi makes and stores the parts.
+- Memory lives in Qargi's tiers. An agent gets it as a sealed read-only
+  snapshot with a folder for proposals. This is not built.
+- Scheduling: Ataniq owns the clock and the launches, and Qargi defines the
+  task. This is not built.
+
+Still undecided: whether Qargi freezes its guard.
 See [the maturity table](maturity.md).
 
 ## Authentication and authority
