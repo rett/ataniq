@@ -170,9 +170,11 @@
 // review at intake is the boundary: what the owner signs is what enters
 // the history. A verification pass is evidence, not proof (see package
 // verify). Any passing record of the review's mode for the project and the tip
-// (for a merge, on the review's base) counts, whatever gates it ran: this
-// package does not compare the record's plan (gates) with the project's
-// current gates or the record's lead ref with the review's. The
+// (for a merge, on the review's base) counts, whatever gates it ran, unless
+// the caller names the plan the newest pass must have
+// ([IntegrateRequest.PlanDigest], which an intake under a policy must): this
+// package does not know the project's current gates, and it does not compare
+// the record's lead ref with the review's. The
 // gates that were run are in the [IntakeRecord] that [Integrate] returns, in
 // its Verification field. The command that calls [Integrate] must show them
 // to the owner before the sign-off (with the review output) and after it (with
@@ -229,10 +231,12 @@
 // entry by itself, and every listing that judges entries one by one calls it.
 // Both Strict and OrdinaryID are in the digest, so a sign-off made in one
 // mode, or under one list, cannot integrate a review made in another. The
-// command names the form of an intake and the policy's digest in
-// [IntegrateRequest.Form] and PolicyDigest, and [Integrate] writes both into
-// the [IntakeRecord]; a record without them, as every older one is, reads as
-// before. The policy itself, and the verdict whether a change is ordinary, are
+// command names the form of an intake ([FormOrdinary] or [FormOwner]) and the
+// policy's digest in [IntegrateRequest.Form] and PolicyDigest, which must be
+// the review's OrdinaryID, and the plan digest of the policy's gates in
+// PlanDigest; [Integrate] holds the newest pass to that plan and writes form
+// and digest into the [IntakeRecord]. A record without them, as every older
+// one is, reads as before. The policy itself, and the verdict whether a change is ordinary, are
 // package policy's; this package does not import it.
 //
 // # The summary

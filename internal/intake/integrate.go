@@ -89,13 +89,21 @@ type IntegrateRequest struct {
 	Store *Store
 	// Now gives the time of the record. Nil means time.Now.
 	Now func() time.Time
-	// Form and PolicyDigest are written into the intake record as they are
-	// given: the form of the intake, a name ([sandboxplan.ValidName]), and
-	// the digest of the project's policy it was made under, a lower-case hex
-	// SHA-256. Both may be empty, and are for an intake without a policy.
-	// This package does not read them; a value that is not well formed is
-	// refused before anything is done.
+	// Form and PolicyDigest are written into the intake record: the form of
+	// the intake ([FormOrdinary] or [FormOwner]) and the digest of the
+	// project's policy it was made under, a lower-case hex SHA-256. Both are
+	// empty for an intake without a policy, or both are set; PolicyDigest
+	// must then equal Review.OrdinaryID, the name of the list the review was
+	// judged by, and PlanDigest must be set. A value that is not well formed
+	// is refused before anything is done.
 	Form, PolicyDigest string
+	// PlanDigest, when set, is the [verify.PlanDigest] that the newest
+	// verification record must have (the policy's gates): a newest record
+	// with another plan is [ErrNotVerified], even when it passed. Empty keeps
+	// the rule that any clean pass counts, whatever gates it ran. Integrate
+	// checks it on the record it reads itself, so the gates are held by the
+	// call that moves the target.
+	PlanDigest string
 
 	// afterChecks, when set, is called after every check and before the
 	// target is moved. Tests use it to move a ref at that moment.
@@ -116,9 +124,10 @@ type IntegrateRequest struct {
 //     [ErrMoved]; the error names the old and the new commit ids.
 //  3. [Review.CheckSignOff] must pass.
 //  4. The newest verification record of the store for this project and tip
-//     must be a clean pass, else [ErrNotVerified]. Any passing record for
-//     the project and the tip counts, whatever gates it ran: the plan of
-//     the record is not compared with the project's gates. In merge mode
+//     must be a clean pass, else [ErrNotVerified]. Without req.PlanDigest any
+//     passing record for the project and the tip counts, whatever gates it
+//     ran; with it, the newest record must have that plan, else
+//     [ErrNotVerified]. In merge mode
 //     only a merge-mode record counts, one whose merge is the tip and whose
 //     base is the review's base, the tip the target is at; a lead-mode
 //     record of the same commit id, and a merge record made against
@@ -168,6 +177,15 @@ func Integrate(ctx context.Context, src Source, req IntegrateRequest) (IntakeRec
 	if err := checkPolicyFields(req.Form, req.PolicyDigest); err != nil {
 		return IntakeRecord{}, fmt.Errorf("intake: %w", err)
 	}
+	if req.PolicyDigest != req.Review.OrdinaryID {
+		return IntakeRecord{}, errors.New("intake: the policy digest is not the name of the ordinary list the review is judged by")
+	}
+	if req.PlanDigest != "" && !isHex64(req.PlanDigest) {
+		return IntakeRecord{}, errors.New("intake: the plan digest is not a lower-case hex SHA-256")
+	}
+	if req.PolicyDigest != "" && req.PlanDigest == "" {
+		return IntakeRecord{}, errors.New("intake: an intake under a policy needs the plan digest of its gates")
+	}
 	now := req.Now
 	if now == nil {
 		now = time.Now
@@ -200,9 +218,13 @@ func Integrate(ctx context.Context, src Source, req IntegrateRequest) (IntakeRec
 	if err := rev.CheckSignOff(req.SignOff); err != nil {
 		return IntakeRecord{}, err
 	}
-	ver, err := newestVerification(req.Store, req.Project, rev)
+	ver, err := NewestVerification(req.Store, req.Project, rev)
 	if err != nil {
 		return IntakeRecord{}, err
+	}
+	if req.PlanDigest != "" && ver.PlanDigest != req.PlanDigest {
+		return IntakeRecord{}, fmt.Errorf("%w: the newest pass for tip %s ran the plan %s, not %s",
+			ErrNotVerified, rev.Tip, ver.PlanDigest, req.PlanDigest)
 	}
 	if req.afterChecks != nil {
 		req.afterChecks()
@@ -247,13 +269,15 @@ func Integrate(ctx context.Context, src Source, req IntegrateRequest) (IntakeRec
 	return rec, recovered
 }
 
-// newestVerification returns the newest verification record of the project
-// for the review's tip, which must be a clean pass. Only records of the
-// review's mode count: in lead mode the records that are not merge records;
-// in merge mode the merge records whose base is the review's base. The other
-// records are not evidence for this review, so they neither stand for it nor
-// withdraw a pass.
-func newestVerification(st *Store, project string, rev *Review) (VerificationRecord, error) {
+// NewestVerification returns the newest verification record of the project
+// for the review's tip, which must be a clean pass, else [ErrNotVerified].
+// Only records of the review's mode count: in lead mode the records that are
+// not merge records; in merge mode the merge records whose base is the
+// review's base. The other records are not evidence for this review, so they
+// neither stand for it nor withdraw a pass. It is the lookup of [Integrate]
+// step 4, for a command that shows the pass before the sign-off; Integrate
+// reads it again itself.
+func NewestVerification(st *Store, project string, rev *Review) (VerificationRecord, error) {
 	tip := rev.Tip
 	all, err := st.Verifications(tip)
 	if err != nil {

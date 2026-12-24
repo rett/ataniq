@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"ataniq/internal/intake/verify"
 )
 
 // TestIntakeRecordPolicyFields: the form and the policy digest are written
@@ -32,24 +34,43 @@ func TestIntakeRecordPolicyFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	plan := verify.PlanDigest(testGates)
 	req := g.req(rev)
 	req.Review = review
 	for name, mod := range map[string]func(*IntegrateRequest){
-		"a form that is not a name":      func(r *IntegrateRequest) { r.Form = "Ordinary" },
+		"a form outside the two":         func(r *IntegrateRequest) { r.Form = "Ordinary" },
+		"another form":                   func(r *IntegrateRequest) { r.Form = "lead" },
+		"a form without a digest":        func(r *IntegrateRequest) { r.PolicyDigest = "" },
+		"a digest without a form":        func(r *IntegrateRequest) { r.Form = "" },
 		"a digest that is not a SHA-256": func(r *IntegrateRequest) { r.PolicyDigest = strings.Repeat("E", 64) },
 		"a short digest":                 func(r *IntegrateRequest) { r.PolicyDigest = "abc" },
+		"a digest of another policy":     func(r *IntegrateRequest) { r.PolicyDigest = strings.Repeat("f", 64) },
+		"no plan digest":                 func(r *IntegrateRequest) { r.PlanDigest = "" },
+		"a plan digest that is no hash":  func(r *IntegrateRequest) { r.PlanDigest = "plan" },
+		"the newest pass ran another plan": func(r *IntegrateRequest) {
+			r.PlanDigest = verify.PlanDigest([]verify.Gate{{Name: "other", Argv: []string{"/bin/sh", "-c", "true"}}})
+		},
 	} {
 		bad := req
-		bad.Form, bad.PolicyDigest = "ordinary", policyDigest
+		bad.Form, bad.PolicyDigest, bad.PlanDigest = FormOrdinary, policyDigest, plan
 		mod(&bad)
-		if _, err := Integrate(context.Background(), s.source(), bad); err == nil {
+		_, err := Integrate(context.Background(), s.source(), bad)
+		if err == nil {
 			t.Errorf("%s: integrated", name)
+		}
+		if name == "the newest pass ran another plan" && !errors.Is(err, ErrNotVerified) {
+			t.Errorf("%s: %v, want ErrNotVerified", name, err)
 		}
 		if got := g.id(upstreamRef); got != s.base {
 			t.Fatalf("%s: the target moved to %s", name, got)
 		}
 	}
-	req.Form, req.PolicyDigest = "ordinary", policyDigest
+	// The lookup a command uses to show the pass is Integrate's own.
+	newest, err := NewestVerification(g.store, testProject, rev)
+	if err != nil || newest.PlanDigest != plan || newest.Tip != s.tip {
+		t.Fatalf("NewestVerification: %v, %+v", err, newest)
+	}
+	req.Form, req.PolicyDigest, req.PlanDigest = FormOrdinary, policyDigest, plan
 	rec, err := Integrate(context.Background(), s.source(), req)
 	if err != nil {
 		t.Fatalf("Integrate: %v", err)
@@ -115,9 +136,11 @@ func TestIntakeRecordPolicyFields(t *testing.T) {
 	// The strict reader still refuses an unknown field, and a value of
 	// either field that is not well formed.
 	for name, text := range map[string]string{
-		"unknown field":     strings.Replace(string(data), `"form":"owner"`, `"form":"owner","forms":"x"`, 1),
-		"form not a name":   strings.Replace(string(data), `"form":"owner"`, `"form":"Owner"`, 1),
-		"digest not a hash": strings.Replace(string(data), policyDigest, "xyz", 1),
+		"unknown field":       strings.Replace(string(data), `"form":"owner"`, `"form":"owner","forms":"x"`, 1),
+		"form not one of two": strings.Replace(string(data), `"form":"owner"`, `"form":"Owner"`, 1),
+		"digest not a hash":   strings.Replace(string(data), policyDigest, "xyz", 1),
+		"form alone":          strings.Replace(string(data), `,"policy_digest":"`+policyDigest+`"`, "", 1),
+		"digest alone":        strings.Replace(string(data), `,"form":"owner"`, "", 1),
 	} {
 		if text == string(data) {
 			t.Fatalf("%s: the edit did not apply", name)
@@ -128,8 +151,13 @@ func TestIntakeRecordPolicyFields(t *testing.T) {
 	}
 	// And a record with such a value is not written.
 	bad := full
-	bad.Form = "a b"
+	bad.Form = "lead"
 	if err := g.store.putIntake(bad); !errors.Is(err, ErrStore) {
 		t.Errorf("a record with a bad form: %v", err)
+	}
+	bad = full
+	bad.PolicyDigest = ""
+	if err := g.store.putIntake(bad); !errors.Is(err, ErrStore) {
+		t.Errorf("a record with a form and no digest: %v", err)
 	}
 }

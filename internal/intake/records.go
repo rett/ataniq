@@ -11,7 +11,6 @@ import (
 	"unicode/utf8"
 
 	"ataniq/internal/exchange/gitenv"
-	"ataniq/internal/exchange/sandboxplan"
 	"ataniq/internal/intake/verify"
 )
 
@@ -332,15 +331,28 @@ func (r IntakeRecord) check() error {
 	return r.Verification.check()
 }
 
+// The forms of an intake made under a policy. See [IntegrateRequest.Form].
+const (
+	// FormOrdinary is an intake that the policy's verdict found ordinary.
+	FormOrdinary = "ordinary"
+	// FormOwner is an intake that came to the owner first.
+	FormOwner = "owner"
+)
+
 // checkPolicyFields reports why the form and the policy digest of an intake
-// are not well formed: each is empty, or the form is a name
-// ([sandboxplan.ValidName]) and the digest a lower-case hex SHA-256.
+// are not well formed: both are empty, or the form is [FormOrdinary] or
+// [FormOwner] and the digest a lower-case hex SHA-256.
 func checkPolicyFields(form, policyDigest string) error {
-	if form != "" && !sandboxplan.ValidName(form) {
-		return errors.New("the form is not [a-z0-9][a-z0-9-]{0,62}")
+	switch form {
+	case "", FormOrdinary, FormOwner:
+	default:
+		return errors.New("the form is not \"" + FormOrdinary + "\" or \"" + FormOwner + "\"")
 	}
 	if policyDigest != "" && !isHex64(policyDigest) {
 		return errors.New("the policy digest is not a lower-case hex SHA-256")
+	}
+	if (form == "") != (policyDigest == "") {
+		return errors.New("the form and the policy digest come together")
 	}
 	return nil
 }
