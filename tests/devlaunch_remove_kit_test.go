@@ -410,7 +410,8 @@ func TestDevLaunchRemoveKit(t *testing.T) {
 			"case fresh-no-upstream: the plan is the golden", "case after-5: the plan is the golden",
 			"case after-12: the plan is the golden", "case last-project: the plan is the golden",
 			"case recordings-keep: the plan is the golden", "case recordings-none: the plan is the golden",
-			"case old-mark: the plan is the golden"} {
+			"case old-mark: the plan is the golden",
+			"case after-mark-recordings: the plan is the golden"} {
 			if !strings.Contains(out, "self-test: ok "+s) {
 				t.Errorf("--self-test does not report %q", s)
 			}
