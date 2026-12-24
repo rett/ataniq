@@ -12,11 +12,13 @@ package main
 // turns into a signal (ptyhost.Termios.HeldBack), Ctrl+C among them. So Ctrl+C
 // is held exactly while it would signal the lead's processes, and where it is
 // not held, in a client in raw mode, it is a key whose repetition can end the
-// client. Escape is never one of the held keys. Both recognised clients name
-// it on their own screens as the key that interrupts a running turn, and a
-// dialog names it as the key that cancels, so it approves nothing. What an
-// installed client build does with it is not known here: that is shown at a
-// sitting. The byte and the gap after it are one constant each, so that a
+// client. Escape is none of the default signal characters. The part does not
+// look at the terminal's settings, so a lead whose own settings name Escape as
+// a signal character would get that signal from the key. Both recognised
+// clients name Escape on their own screens as the key that interrupts a running
+// turn, and a dialog names it as the key that cancels, so it approves nothing.
+// What an installed client build does with it is not known here: that is shown
+// at a sitting. The byte and the gap after it are one constant each, so that a
 // sitting's answer changes one line.
 //
 // The part is on when the tested table (versions.Tested) has the start's
