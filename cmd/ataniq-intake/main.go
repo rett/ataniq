@@ -58,9 +58,28 @@ func exitWords(err error) (exit int, words []byte, ok bool) {
 	return ee.Exit, ee.Stderr, true
 }
 
+// commandContext returns the context of the command whose arguments are args:
+// the stop context, except for connect and serve. Those two take no context,
+// so a caught signal would be lost and the command would wait on. They have no
+// child to stop and no folder to remove, and no handler is installed for them:
+// a stop signal keeps its default action and ends the process.
+func commandContext(args []string) (context.Context, context.CancelFunc) {
+	if len(args) > 0 && (args[0] == "connect" || args[0] == "serve") {
+		return context.WithCancel(context.Background())
+	}
+	return stopContext()
+}
+
+// runCommand runs the command on the process's own streams, under the context
+// for its arguments, and returns the exit status.
+func runCommand(args []string, d deps) int {
+	ctx, stop := commandContext(args)
+	defer stop()
+	return run(ctx, args, os.Stdin, os.Stdout, os.Stderr, d)
+}
+
 // main wires the real dependencies and exits. The work is in run.
 func main() {
-	ctx, stop := stopContext()
 	d := deps{
 		LoadPlanner: loadTemplate,
 		Runner:      verify.ExecRunner{},
@@ -70,7 +89,5 @@ func main() {
 	if g, err := gitenv.Find(); err == nil {
 		d.Git = g
 	}
-	code := run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr, d)
-	stop()
-	os.Exit(code)
+	os.Exit(runCommand(os.Args[1:], d))
 }

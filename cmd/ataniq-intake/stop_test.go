@@ -108,6 +108,41 @@ func TestStopContextAllIgnored(t *testing.T) {
 	}
 }
 
+// TestCommandContextLeavesSignalsToConnectAndServe: the context of connect and
+// serve does not take a stop signal, so that its default action ends the
+// process; the context of every other command ends on it. The backstop keeps
+// the signal from ending the test binary.
+func TestCommandContextLeavesSignalsToConnectAndServe(t *testing.T) {
+	backstop := make(chan os.Signal, 1)
+	signal.Notify(backstop, syscall.SIGTERM)
+	defer signal.Stop(backstop)
+	for _, args := range [][]string{{"connect", "--measure"}, {"serve"}, {"fetch"}, {"verify"}, {}} {
+		ctx, stop := commandContext(args)
+		if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-backstop:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the terminate did not arrive")
+		}
+		if len(args) > 0 && (args[0] == "connect" || args[0] == "serve") {
+			select {
+			case <-ctx.Done():
+				t.Errorf("%q: the context took the terminate", args)
+			case <-time.After(300 * time.Millisecond):
+			}
+		} else {
+			select {
+			case <-ctx.Done():
+			case <-time.After(10 * time.Second):
+				t.Errorf("%q: the context did not end on a terminate", args)
+			}
+		}
+		stop()
+	}
+}
+
 // ignoreHangUp ignores hang-up for the test and restores the default after.
 func ignoreHangUp(t *testing.T) {
 	t.Helper()

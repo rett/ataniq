@@ -3,7 +3,6 @@
 package main
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -14,7 +13,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
+	"time"
 
 	"ataniq/internal/exchange/exchangeserve"
 	"ataniq/internal/intake/policy"
@@ -26,14 +27,86 @@ import (
 // and not by the environment: gitenv gives the upload-pack program an
 // environment of its own, and the measure gets the template's environment
 // alone.
+//
+// It runs through runCommand, as main does, so that it meets signals as the
+// command does.
 const connectWord = "intake-test-connect"
 
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == connectWord {
-		os.Exit(run(context.Background(), append([]string{"connect"}, os.Args[2:]...), os.Stdin, os.Stdout, os.Stderr,
-			deps{ConnectTestFields: asTestUser}))
+		os.Exit(runCommand(append([]string{"connect"}, os.Args[2:]...), deps{ConnectTestFields: asTestUser}))
 	}
 	os.Exit(m.Run())
+}
+
+// TestTerminateEndsAWaitingConnect: a terminate ends a connect that has sent
+// its request and waits on a serving side that stays silent, for a measure
+// and for git's stream. The process ends by the signal itself, well before
+// the launcher's own limit for the answer.
+func TestTerminateEndsAWaitingConnect(t *testing.T) {
+	for name, extra := range map[string][]string{"measure": {"--measure"}, "git's stream": nil} {
+		t.Run(name, func(t *testing.T) {
+			dir, err := os.MkdirTemp("", "x")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer os.RemoveAll(dir)
+			sock := filepath.Join(dir, "s")
+			l, err := net.ListenUnix("unix", &net.UnixAddr{Name: sock, Net: "unix"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer l.Close()
+
+			cmd := exec.Command(self(t), append([]string{connectWord, "--socket", sock, "--project", testProject, "--role", testRole}, extra...)...)
+			// Git's side of the stream stays open.
+			in, err := cmd.StdinPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer in.Close()
+			var out, errb lockedBuffer
+			cmd.Stdout, cmd.Stderr = &out, &errb
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			ended := make(chan error, 1)
+			go func() { ended <- cmd.Wait() }()
+			defer cmd.Process.Kill()
+
+			// The request has arrived: connect is past its checks and waits.
+			if err := l.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			c, err := l.AcceptUnix()
+			if err != nil {
+				t.Fatalf("no connection: %v\n%s", err, errb.String())
+			}
+			defer c.Close()
+			if err := c.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := c.Read(make([]byte, 1)); err != nil {
+				t.Fatalf("no request: %v\n%s", err, errb.String())
+			}
+
+			if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-ended:
+			case <-time.After(10 * time.Second):
+				t.Fatal("connect still waits after a terminate")
+			}
+			ws, ok := cmd.ProcessState.Sys().(syscall.WaitStatus)
+			if !ok || !ws.Signaled() || ws.Signal() != syscall.SIGTERM {
+				t.Errorf("connect ended with %v, want an end by the terminate\n%s", cmd.ProcessState, errb.String())
+			}
+			if out.String() != "" {
+				t.Errorf("connect wrote %q", out.String())
+			}
+		})
+	}
 }
 
 // lockedBuffer is a buffer for writers of several goroutines.
