@@ -856,14 +856,15 @@ pairing), before anything is asked. A decision's challenge is asked only
 when the room of decisions holds it and its `seat.decide` as well: the room
 of the decision is kept for that one challenge, under a token the link gives
 before the challenge is asked, until the decision is sent, the seat app
-drops the challenge (a new tap of the same session takes its place, or the
-tap is burnt before its decision is sent), or the challenge's life ends (5
-minutes at most). Each challenge has its own room, so several sessions of
-one credential (a synced passkey in two browsers), and challenges asked at
-the same moment, each keep theirs. So a decision the phone signed is never
-refused for the gate's rate: strangers' logins and pairings, reads and other
-sessions' challenges cannot take its room, and a tap past it is told the desk
-is busy before any challenge is drawn or the passkey asked.
+drops the challenge (a new tap of the same session takes its place, the tap
+is burnt before its decision is sent, or the session ends with the decision
+pending), or the challenge's life ends (5 minutes at most). Each challenge has
+its own room, so several sessions of one credential (a synced passkey in two
+browsers), and challenges asked at the same moment, each keep theirs. So a
+decision the phone signed is never refused for the gate's rate: strangers'
+logins and pairings, reads and other sessions' challenges cannot take its
+room, and a tap past it is told the desk is busy before any challenge is drawn
+or the passkey asked.
 A login challenge is asked in the same way: only when anyone's room holds it
 and its `seat.login` as well, the room of the login kept for that one
 challenge until the login is sent or the challenge's life ends (5 minutes at
@@ -1345,9 +1346,8 @@ offers until the next hello replaces them. Before the first hello, the seat
 shows the Desk link alone beside Cards. Login also follows the control offer.
 It checks again after 200 milliseconds if the offer is unknown and opens
 Desk if the first hello is still pending. Desk and its banner require a live
-offer. A gate offering control can omit `read`, so a failed authenticated
-card-list read keeps the navigation. The Leads pages also keep these links
-when the phone reaches its read limit for Leads.
+offer. A gate offering control can omit `read`, so the card list may fail
+while Desk works: the problem page's navigation then leads there.
 
 On other ports "Projects" follows the card list's "New projects" part.
 The card list shows it when its `list` call says the interview is offered; a
@@ -1355,9 +1355,20 @@ project page is made only when it is, so it always shows it; a Card page and a
 path page ask the daemon nothing of the interview and show it by the card
 list's last answer, which the seat keeps in memory (a restart forgets it, and
 ends every session with it). So no page makes a call of the gate for the
-navigation. A public page (the status page, pairing, login) and other problem pages
-have no navigation, no skip link and no `aria-current`: they are made without
-a session, or without knowing of one, and every problem page links back to the cards. A retryable GET
+navigation.
+
+A problem page keeps the navigation while the session of its request is live.
+The links come from what the seat already learned (the last hello, or the
+ports' offers and the card list's last answer), without a call of the gate and
+without the banner of an open control window, whose state may need a read. The
+session is looked at and not marked used, so the page does not extend it. The
+section is that of the address. A section that is not offered has no link, so
+its problem page has no `aria-current`. That holds where the gate's hello is
+known (`GateOffers`); on a port without it the Projects link follows the last
+card list's answer and can stay until the next card list. A public page (the
+status page, pairing, login), and a problem page without a live session (one
+that ended while the page was made, or that the answer itself ended), have no
+navigation, no skip link and no `aria-current`. Every problem page links back to the cards. A retryable GET
 (busy, unreachable, a card or a conversation changed during the read, or
 rate-limited) also offers
 "Try this page again", a fresh read of the same address. The page inventory and `nav_test.go` hold every page to
@@ -4007,10 +4018,16 @@ The owner carries every fingerprint by hand, both ways, at the first exchange.
   login challenges hold for up to 5 minutes. While they keep it up the owner
   cannot pair a phone, or log in on one; a login the phone already answered
   is never refused for room, and the desk is never touched.
-- An ended session keeps its decision's room. A session that ends (logout,
-  idle time, eviction) with a decision challenge pending does not drop it:
-  the room of its decision is kept until the challenge's life ends (5
-  minutes), not let go at once.
+- A session that ran out can keep its decision's room for a while. A session
+  that ends with a decision challenge pending drops it, so its room is free at
+  once (a decision that was sent is never dropped by this). But the seat
+  notices an end by age (12 hours) only when it next looks at the session (a
+  request that names it, or its hint stream) or at the next login. Until then
+  the room is held, at most to the end of the challenge's life (5 minutes). An
+  end by idle time cannot leave it held: every tap marks the session used and a
+  challenge lives 5 minutes at most, less than the 30 minutes of idle time. A
+  restart of the seat forgets its sessions and that room together; the
+  daemon's own challenge then ends with its life.
 - The owner's abandoned logins cost room too. An unanswered login challenge,
   the owner's own included, keeps one call of the public room for up to 5
   minutes, so the owner's repeated cancelled logins can make a later login

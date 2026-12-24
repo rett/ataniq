@@ -325,7 +325,13 @@ func (t transport) exchangeOn(ctx context.Context, conn *tls.Conn, kind frame.Ki
 		return answer{}, errors.Join(ErrNotSent, ctx.Err())
 	}
 	if writeErr != nil || readErr != nil {
-		return answer{}, errors.Join(result, ctx.Err())
+		err := errors.Join(result, ctx.Err())
+		// The queue may offer this read to the next poll. A frame that does
+		// not decode is an answer, and the dialed owner path has no queue.
+		if !mutation && !dialed && !errors.Is(readErr, frame.ErrProtocol) {
+			err = unanswered{err}
+		}
+		return answer{}, err
 	}
 	if reply.Kind == frame.Failure {
 		if !cp.VerifyDisposition(t.WitnessPin, t.Epoch, sha256.Sum256(data), string(reply.Fields[0]), reply.Fields[1]) {

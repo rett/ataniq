@@ -1016,12 +1016,31 @@ cannot read them, when there is none, or when it would add more than 64.
 can reach its host or the hypervisor. The host's setting
 `net.vsock.child_ns_mode = local` does. With it, every network namespace that is
 made afterwards from the host's, the one that pasta makes included, has a vsock
-of its own that reaches neither. Root sets the value. The launcher and the probe
-only read and set nothing. The launcher reads it before the start of the holder
-and again before the start of the workload. Another value, a missing file or an
-error refuses the start with `unavailable`. The daemon keeps only that code, so
-the desk shows general words. The reason is in the launcher's journal, in the
-line that begins with `ataniq-launcher: start refused: unit`.
+of its own that reaches neither. Root sets the value. The daemon, the launcher
+and the probe only read and set nothing. The daemon reads it before it asks for a
+start card and again before the bind. Another value, a missing file or an error
+refuses the start. Before the card, the daemon's log has the line
+`start plan of ROLE: refused vsock-mode`, and the desk gets a
+general refusal.
+
+If a check of the daemon after the card finds the value wrong, the daemon binds
+nothing. What it says depends on the check:
+
+- When the desk sends the approved start, and in a desk start's last recheck
+  before the bind, the daemon reads the plan again. The log gets the same line.
+  The desk gets a general refusal in the first
+  case, and `not-done` with the reason `launch-changed` in the second.
+- The check at the beginning of the drive ends the start as `not-done` with the
+  reason `vsock-mode`. The reason is in the log for each start, in the line that
+  begins with `managed start of PROJECT/lead, card` and holds
+  `not-done, vsock-mode`, and for a desk start also in the receipt and the
+  control journal.
+
+The launcher's check is the trusted one. It reads the value before the start of
+the holder and again before the start of the workload, and refuses with
+`unavailable` if it changed after the daemon's last check. The daemon keeps only
+that code, so the desk shows general words. The reason is then in the launcher's
+journal, in the line that begins with `ataniq-launcher: start refused: unit`.
 
 **The checks at each start.** Three parties check the limit:
 
@@ -1077,10 +1096,10 @@ reply to that start, up to the ten seconds.
   shows, not on the kernel's answer. The kernel says only that they are attached.
 - The vsock setting closes vsock for the sandbox only. The holder and the unit's
   own programs outside the sandbox stay in the host's network namespace.
-- The launcher reads the vsock value of its own network namespace. That is the
-  right one only while the launcher's unit shares the network namespace of PID 1.
-  The value shows what a new namespace would get, not that the agent runs in one.
-  Assertion 12 reads the mode of the sandbox's namespace itself.
+- The daemon and the launcher each read the vsock value of their own network
+  namespace. That is the right one only while the unit of each shares the network
+  namespace of PID 1. The value shows what a new namespace would get, not that the
+  agent runs in one. Assertion 12 reads the mode of the sandbox's namespace itself.
 - The checks are made at the start. Nothing checks the limit again while the lead
   runs.
 - Inside the sandbox the host's own address is the sandbox's own, because pasta
@@ -1258,8 +1277,10 @@ The holder's start sequence lives in `internal/leadholder/sandboxstart`.
 Its untagged importer, `cmd/ataniq-probe`, runs the workload half and the
 managed prepare step. Only `canary_linux.go` and the canary-mode tests need
 the canary tag. That file handles the canary root check, layout-role rule
-and exception to assertion 10. Its counterpart `canary_off_linux.go`
-rejects canary inputs before any step and excuses no assertion.
+and exception to assertion 10. The exception holds only while the start is
+given no record store: a store whose lookup fails refuses the start. The
+counterpart `canary_off_linux.go` rejects canary inputs before any step and
+excuses no assertion.
 
 The table in `assert` has twelve assertions. The first eleven are those of the
 design (revision 4, section 3.8). The design lists the eleventh between 7 and 8;
@@ -1303,6 +1324,11 @@ What the checks do and do not show, from the package:
   not mounted at `/` (a separate `/home`, a btrfs subvolume) has a mount root the
   text check cannot relate, and its identity is not listed, so neither comparison
   finds it. That is a limit of the assertion and a qualification item.
+  The list also leaves out the host's `/` itself, so when the recordings lie on
+  the file system mounted there, a second mount of it, bound at its root, would
+  show the recordings folder as an ordinary folder that these checks do not see;
+  only root can make such a mount, and the mode of each project's folder in the
+  recordings folder still keeps the workload out.
 - **Assertion 3** is made on both sides. The probe dials the canary's addresses
   and classifies the failure. The canary is a loopback TCP listener (a second on
   `::1` when the host has IPv6 loopback) and an abstract socket, which the holder
@@ -1446,14 +1472,18 @@ before the agent starts; they say nothing about what the agent does after.
 **Where the reason of a refused managed start is.** The dev launch build writes
 the step and its detail to the journal of the holder's unit, in the line that
 begins with `ataniq-holder: dev: refused at`. It sends that line once and does not
-wait for the journal. While no qualification record exists, a start that an
-assertion refuses is answered `not-qualified`, whatever assertion caused it. So
-the journal line is the place to look. A starter that refuses early, for example
-for a missing stamp or a held lock, can end the workload's unit before the
-launcher's proof: the desk then shows the start as `uncertain`, and the
-launcher's journal says `network limit not proven` with the reason `the unit
-ended before the proof`. The starter's own reason, a code and a step, is in the
-journal of the holder's unit, in the line that begins with
+wait for the journal. That build excuses a missing qualification record, so when
+the judgement of the whole report refuses a start, the answer is that of the
+check that refused it: `inside-failed` when a check inside the sandbox failed,
+otherwise `outside-failed`, also for an inside check that could not be made.
+Every other build answers `not-qualified` there while no qualification record
+exists, whatever else failed. No answer names the assertion, so the journal line
+is still the place to look. A starter that refuses early, for example for a
+missing stamp or a held lock, can end the workload's unit before the launcher's
+proof: the desk then shows the start as `uncertain`, and the launcher's journal
+says `network limit not proven` with the reason `the unit ended before the
+proof`. The starter's own reason, a code and a step, is in the journal of the
+holder's unit, in the line that begins with
 `ataniq-holder: dev: the workload said:`.
 
 ## Reading lead-writable folders without following links

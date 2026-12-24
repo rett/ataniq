@@ -89,6 +89,9 @@ type fakeLauncher struct {
 	failWith map[string]error
 	// unbound makes an op refuse a name as unbound ("op/name").
 	unbound map[string]bool
+	// dropIns is a drop-in file per unit name: while the unit is loaded its
+	// state shows the path in DropInPaths, so the launcher's match refuses it.
+	dropIns map[string]string
 	// afterSignal runs after every Signal that reached the manager.
 	afterSignal func(name string, sig syscall.Signal)
 	// beforeSignal runs before every Signal, after it is logged.
@@ -144,6 +147,28 @@ func (f *fakeLauncher) refuseUnbound(op, name string) {
 	f.mu.Lock()
 	f.unbound[op+"/"+name] = true
 	f.mu.Unlock()
+}
+
+// addDropIn makes the unit of that name show a drop-in file at path for as
+// long as it is loaded. Unlike refuseUnbound, the refusal ends with the unit.
+func (f *fakeLauncher) addDropIn(name, path string) {
+	f.mu.Lock()
+	if f.dropIns == nil {
+		f.dropIns = map[string]string{}
+	}
+	f.dropIns[name] = path
+	f.mu.Unlock()
+}
+
+// withDropIn is the state of a unit as the manager shows it: a loaded unit
+// with a drop-in added by addDropIn has its path in DropInPaths.
+func (f *fakeLauncher) withDropIn(st leadunit.State) leadunit.State {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if p, ok := f.dropIns[st.Unit]; ok && st.Loaded {
+		st.DropInPaths = append(append([]string(nil), st.DropInPaths...), p)
+	}
+	return st
 }
 
 func (f *fakeLauncher) isUnbound(op, name string) bool {
@@ -311,7 +336,7 @@ func (h *fakeHandle) Inspect(ctx context.Context, unit string) (leadunit.State, 
 		return leadunit.State{}, err
 	}
 	st, err := h.f.fake.Inspect(ctx, unit)
-	return h.shown(st), err
+	return h.shown(h.f.withDropIn(st)), err
 }
 
 func (h *fakeHandle) match(unit string) (*lname, leadunit.State, error) {
@@ -337,6 +362,7 @@ func (h *fakeHandle) Observe(ctx context.Context, unit string) (leadunit.State, 
 	if err != nil {
 		return leadunit.State{}, err
 	}
+	st = h.f.withDropIn(st)
 	if err := leadunit.MatchBound(n.spec, st, nil); err != nil {
 		return leadunit.State{}, err
 	}
@@ -377,6 +403,7 @@ func (h *fakeHandle) Fence(ctx context.Context, unit string) (leadunit.State, er
 		h.f.close(unit, "fenced")
 		return h.shown(st), nil
 	}
+	st = h.f.withDropIn(st)
 	if err := leadunit.MatchBound(n.spec, st, nil); err != nil {
 		return leadunit.State{}, err
 	}
@@ -426,6 +453,7 @@ func (h *fakeHandle) Signal(ctx context.Context, st leadunit.State, sig syscall.
 	if err != nil {
 		return err
 	}
+	cur = h.f.withDropIn(cur)
 	if err := leadunit.MatchBound(n.spec, cur, nil); err != nil {
 		return err
 	}
@@ -620,7 +648,7 @@ func (d *dRig) define(role leadrole.Role) {
 	}
 	req := profile()
 	if role.Kind() == leadrole.KindCoordinator {
-		req = leadregistry.Requested{}
+		req = coordProfile()
 	}
 	_, err := d.reg.DefineBound(role, leadregistry.ManagerAtaniq, req, a)
 	noErr(d.t, err)
@@ -673,7 +701,7 @@ func (d *dRig) seal(role leadrole.Role, edit func(*launchrec.Record)) *dLaunch {
 	if role.Kind() == leadrole.KindCoordinator {
 		lead := d.get(role.Parent())
 		rec.Parent = &launchrec.Parent{RoleEpoch: lead.Intent.Epoch, LaunchIntent: lead.Intent.ID}
-		rec.ProfileDigest = leadregistry.Requested{}.Digest()
+		rec.ProfileDigest = coordProfile().Digest()
 	}
 	if edit != nil {
 		edit(&rec)

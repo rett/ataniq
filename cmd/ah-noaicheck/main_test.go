@@ -101,6 +101,37 @@ func TestClean(t *testing.T) {
 	}
 }
 
+// A --release that is a link (current) is refused, for the check and for
+// ports, whatever way it is spelled: the check would read the units as the
+// files of another release. A link above the last component is not one.
+func TestReleaseThroughALinkIsRefused(t *testing.T) {
+	rel := release(t, nil)
+	base := t.TempDir()
+	symlink(t, base, "current", rel)
+	cur := filepath.Join(base, "current")
+	root := host(t)
+	for _, mode := range [][]string{{}, {"ports"}} {
+		for _, spelling := range []string{cur, cur + "/", cur + "/.", cur + "//"} {
+			args := append(append([]string{}, mode...), "--root", root, "--release", spelling)
+			code, out, errOut := runCmd(t, "", args...)
+			if code != exitError || out != "" || !strings.Contains(errOut, "is a link") || strings.Count(errOut, "\n") != 1 {
+				t.Errorf("%v %q: exit %d\nstdout %q\nstderr %q", mode, spelling, code, out, errOut)
+			}
+		}
+	}
+	// A link above the last component does not change the ID.
+	symlink(t, base, "up", filepath.Dir(rel))
+	code, out, errOut := runCmd(t, "", "--root", root, "--release", filepath.Join(base, "up", filepath.Base(rel)))
+	if code != exitClean || out != "NOTE packages not enforced\nNOTE nft not pinned\nRUN incomplete\nok\n" || errOut != "" {
+		t.Errorf("below a linked parent: exit %d\nstdout %q\nstderr %q", code, out, errOut)
+	}
+	// An error other than a link goes on to the lists.
+	code, out, errOut = runCmd(t, "", "--root", root, "--release", filepath.Join(base, "missing"))
+	if code != exitError || out != "" || !strings.Contains(errOut, "the release's lists") {
+		t.Errorf("missing: exit %d\nstdout %q\nstderr %q", code, out, errOut)
+	}
+}
+
 func TestEachCheckFails(t *testing.T) {
 	cases := []struct {
 		name  string

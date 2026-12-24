@@ -43,9 +43,20 @@ func moduleRoot(t *testing.T) string {
 // importersOf lists the non-test Go files under root that import path, with
 // the number of files it read. Only imports are parsed; build tags are not
 // evaluated, so a file for another platform counts too. skip is a directory
-// (relative to root, slash separated) that is not walked.
+// (relative to root, slash separated) that is not walked. Neither is any
+// folder below root whose name starts with a dot, nor testdata.
 func importersOf(root, path, skip string) (importers []string, files int, err error) {
 	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		// A folder whose name starts with a dot is not the repository's code
+		// and may vanish while it is walked (the settlement tests make and
+		// remove folders of that kind). The walk calls the function with a
+		// folder and no error before it reads the folder, so a folder skipped
+		// here is never read. The root is compared by path, not by name: a
+		// checkout may itself lie in a folder with a dot name. The entry is nil
+		// only for a root that cannot be read.
+		if d != nil && d.IsDir() && p != root && strings.HasPrefix(d.Name(), ".") {
+			return filepath.SkipDir
+		}
 		if err != nil {
 			return err
 		}
@@ -55,7 +66,7 @@ func importersOf(root, path, skip string) (importers []string, files int, err er
 		}
 		rel = filepath.ToSlash(rel)
 		if d.IsDir() {
-			if rel == skip || d.Name() == ".git" || d.Name() == "testdata" {
+			if rel == skip || d.Name() == "testdata" {
 				return filepath.SkipDir
 			}
 			return nil
@@ -131,5 +142,31 @@ func TestImportGuardFindsAnImporter(t *testing.T) {
 	}
 	if files != 3 {
 		t.Errorf("read %d files, want 3", files)
+	}
+}
+
+// A folder whose name starts with a dot is skipped and never read, and the
+// root is not skipped for having such a name itself.
+func TestImportGuardSkipsDotFolders(t *testing.T) {
+	root := filepath.Join(t.TempDir(), ".checkout")
+	imp := "package x\n\nimport _ \"" + fakeagentPath + "\"\n"
+	for _, rel := range []string{"plain/a.go", ".dot/b.go", ".dot/.deeper/c.go"} {
+		p := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(imp), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, files, err := importersOf(root, fakeagentPath, "internal/leadholder/fakeagent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(got, ",") != "plain/a.go" {
+		t.Errorf("importers %v, want only plain/a.go", got)
+	}
+	if files != 1 {
+		t.Errorf("read %d files, want 1", files)
 	}
 }

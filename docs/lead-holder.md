@@ -634,26 +634,32 @@ written for the newest state code when it differs from the last one written.
 A code that is replaced before the part's writer runs is not written. The
 last line alone carries `final=1`, and no state line follows it. A part
 without a recorder writes no last line: `desk-group` or `config` is then its
-only line, and when the holder judged the start late before it started the
-recorder, the recorder never starts and the part writes no line. When the writer of the state lines has not returned by the
-end's deadline, the last line is left out, so that no state line can follow
-it. The code is the recorder's state (`snapshot-wait`,
-`recording`, `no-snapshot`, `switch-off`, `period-over`, `folder`,
-`start-file`, `low-space`, `disk-full`, `disk-hung`, `disk-failed`,
-`not-attached` or `ended`) or one
-of the part's own: `desk-group` (the desk group cannot be looked up) and
-`config` (the recorder refused its configuration), each without a recorder,
-and `no-state` for a recorder that has no state yet. The counts
-are `attaches`, `segments`, `records`, `bytes`, `bytes-per-hour` (the bytes
-written in the last 60 minutes), `early` (frames dropped before a
+only line, and when the holder judged the start late before the recorder was
+started, the recorder never starts and `not-started` is the only line. When
+the writer of the state lines has not returned by the end's deadline, the
+last line is left out, so that no state line can follow it. The code is the
+recorder's state (`snapshot-wait`, `recording`, `no-snapshot`, `switch-off`,
+`period-over`, `folder`, `start-file`, `low-space`, `disk-full`, `disk-hung`,
+`disk-failed`, `not-attached` or `ended`) or one of the part's own:
+`desk-group` (the desk group cannot be looked up),
+`config` (the recorder refused its configuration) and `not-started` (the
+start was judged late, or the end came, before the recorder was started),
+each without a recorder and without counts, and `no-state` for a recorder
+that has no state yet. The counts are `attaches`, `segments`, `records`,
+`bytes`, `bytes-per-hour` (the bytes written in the last 60 minutes),
+`early` (frames dropped before a
 connection's first snapshot), `refused`, `failures` and `removed`. No line
 holds a path, a recorded byte or a text of the screen. The recorder is
 `snapshot-wait` from its attach until the connection's first snapshot record
-is written, and `recording` from then on. The hub gives a snapshot only at a
-quiet point of the lead's output, so a connection that has written no
-snapshot record 30 seconds after its attach is ended with `no-snapshot`,
+is written, and `recording` from then on. The hub gives the recorder a
+snapshot only at a quiet point of the lead's output, so a connection that has
+written no snapshot record 30 seconds after its attach is ended with `no-snapshot`,
 which is no failure, and the recorder tries again a minute later, unless the
-session ended first. A session
+session ended first. When the recorder fell behind and the hub dropped output,
+the recorder stays `recording` and waits for the hub's fresh snapshot under the
+same 30 seconds; at the bound the connection is ended with `no-snapshot`, the
+segment written so far stays, and the recorder tries again a minute later. A
+session
 that ends before the hub's first snapshot leaves no segment and is no
 failure: its lines are `snapshot-wait` and `ended`. Nothing the recorder meets refuses or
 delays a start or changes the exit status. At the end the part stops the
@@ -992,7 +998,12 @@ The flow:
    between sequences. With synchronized output on, it waits up to 150 ms for the
    frame to end and else takes the last complete one. After 1 second without a
    point the client gets a `snapshot-waiting` notice. A client gets the visible
-   screen only; there is no scrollback.
+   screen only; there is no scrollback. After 5 seconds without a point, as when
+   the lead hangs in the middle of a sequence, a viewer gets a still picture: a
+   Snapshot of what the screen shows now, with its Modes, Size, State and Role
+   and no Check. No output follows it. At the next point the viewer gets a
+   `resync` notice and a fresh Snapshot. A writer and the holder's recorder get
+   no still picture. The holder counts the pictures as `still_pictures`.
 3. Output frames follow, each carrying the position (the count of PTY bytes
    before it), so the client can tell that none is missing. Modes decides what
    the console asks of the outer terminal (mouse, paste, focus); the console's

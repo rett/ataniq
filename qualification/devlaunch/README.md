@@ -162,8 +162,11 @@ The helper checks the seat's help only for a marked seat. The lead keeps
 the markers and deploys a revision that understands the journals.
 
 A start card whose permission mode has a capital letter, for example
-`acceptEdits`, sets no marker, so the helper does not see it. Once the owner
-approved or denied such a card, deploy only a seat that knows these modes. See
+`acceptEdits`, sets no marker, so the helper does not see it. The check of
+an installed seat that has the refusal, `ataniq-seat check-journal-rollback`,
+finds such a card in the journal and exits 1, and the helper never runs it.
+Once the owner approved or denied such a card, deploy only a seat that knows
+these modes. See
 [Before rolling back the daemon or seat](../../docs/seat-gate.md#before-rolling-back-the-daemon-or-seat).
 
 ### Managed control checks
