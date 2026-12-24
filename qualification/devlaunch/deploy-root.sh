@@ -55,7 +55,7 @@
 # (never as root), and its output is checked here, byte for byte, before it is
 # used. The seat is not a party of the waiver: its hash is never an argument of
 # set-builds and never in the waiver. Then it renames everything into place,
-# restarts the dev service units that were already running, the dev seat's
+# restarts the dev service units that were already running, the dev seat's,
 # the render witness's, the render broker's and the egress proxy's among them
 # (a stopped unit stays stopped, and a socket unit is never touched; the dev
 # witness is installed like the others but has no unit, so none is queried,
