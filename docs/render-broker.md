@@ -567,8 +567,8 @@ the TLS bytes.
   server name, equal to the CONNECT host, and without the
   `encrypted_client_hello` extension. Any other first record closes both sides.
   The record goes upstream unchanged. Then the bytes are copied both ways, with
-  half-close, until a side closes or no byte moves for 15 minutes. A tunnel has
-  no total time limit.
+  half-close, until both directions end or no byte moves for 15 minutes. A
+  tunnel has no total time limit.
 - It takes exactly one inherited listening IPv4 socket, named
   `ataniq-render-egress` in `LISTEN_FDNAMES`, on the configured address and
   port, and refuses any other. It refuses to run as root or as the broker's,
@@ -587,10 +587,11 @@ refused-held count=K
 ```
 
 `up` and `down` count the bytes sent to the upstream and to the lead. `end` is
-`client-closed` or `upstream-closed` (the side that closed first), `idle`,
-`no-hello` (no whole first record arrived within 10 seconds, as when a probe
-closes after the `200`), `sni-mismatch`, `ech`, `not-tls` or `shutdown`.
-`reason` is `method`, `not-listed`, `port`, `literal`, `malformed`,
+`client-closed` or `upstream-closed` (the side that closed first, when both
+directions ended), `idle` or `shutdown` (the proxy ended the tunnel, also after
+one side had half-closed), `no-hello` (no whole first record arrived within 10
+seconds, as when a probe closes after the `200`), `sni-mismatch`, `ech` or
+`not-tls`. `reason` is `method`, `not-listed`, `port`, `literal`, `malformed`,
 `oversized`, `header-time`, `dial` or `busy`. A refusal line names only the
 host of a CONNECT request, escaped to printable ASCII and cut to 64 bytes. A
 request with any other method names no host, since its target can carry a path

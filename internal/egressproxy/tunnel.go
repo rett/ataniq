@@ -122,7 +122,9 @@ func (t *tunnel) watch(done <-chan struct{}) {
 // pump copies src to dst. At the end of src it half-closes dst and lets
 // the other direction run on (until its own end or Idle); at any other
 // failure it closes both sides. It answers srcEnd when src ended and dstEnd
-// when writing dst failed. The first side to close names the tunnel's end.
+// when writing dst failed. The first side to close names the tunnel's end
+// when the tunnel ended without force; an idle or shutdown force that ends
+// it, also after a half-close, names the end itself (session.force).
 func (t *tunnel) pump(dst net.Conn, src io.Reader, count *atomic.Int64, srcEnd, dstEnd string) string {
 	buf := make([]byte, 32<<10)
 	for {

@@ -389,7 +389,11 @@ func TestNoTotalCap(t *testing.T) {
 			t.Fatalf("the tunnel ended while bytes moved: %q", l)
 		}
 	}
+	// The client closes first; once the upstream saw that, it closes too,
+	// so both directions end without force.
 	c.Close()
+	expectClosed(t, up)
+	up.Close()
 	if line := h.log.wait(t, "tunnel "); !strings.HasSuffix(line, " end=client-closed") {
 		t.Fatalf("journal %q", line)
 	}
@@ -553,24 +557,56 @@ func TestRefusalLinesLimited(t *testing.T) {
 }
 
 func TestShutdownEndsTunnels(t *testing.T) {
-	h := start(t, nil)
-	_, r, answer := h.connect(listed, helloFor(listed))
-	if answer != ok200() {
-		t.Fatalf("answer %q", answer)
+	t.Run("open tunnel", func(t *testing.T) {
+		h := start(t, nil)
+		_, r, answer := h.connect(listed, helloFor(listed))
+		if answer != ok200() {
+			t.Fatalf("answer %q", answer)
+		}
+		up := h.takeUpstream()
+		readN(t, up, len(helloFor(listed)))
+		waiting := h.dial()
+		io.WriteString(waiting, "CONNECT "+listed)
+		waitOpen(t, h.s, 2)
+		h.stop()
+		expectClosed(t, r)
+		expectClosed(t, up)
+		expectClosed(t, waiting)
+		lines := h.log.all()
+		if len(lines) != 1 || !strings.HasSuffix(lines[0], " end=shutdown") {
+			t.Fatalf("journal %q", lines)
+		}
+	})
+	// A force that ends a tunnel names the end, also after one side
+	// half-closed first.
+	halfClosed := func(t *testing.T, change func(*Config), end func(*harness)) string {
+		h := start(t, change)
+		c, r, answer := h.connect(listed, helloFor(listed))
+		if answer != ok200() {
+			t.Fatalf("answer %q", answer)
+		}
+		up := h.takeUpstream()
+		readN(t, up, len(helloFor(listed)))
+		if err := c.CloseWrite(); err != nil {
+			t.Fatal(err)
+		}
+		expectClosed(t, up)
+		end(h)
+		expectClosed(t, r)
+		return h.log.wait(t, "tunnel ")
 	}
-	up := h.takeUpstream()
-	readN(t, up, len(helloFor(listed)))
-	waiting := h.dial()
-	io.WriteString(waiting, "CONNECT "+listed)
-	waitOpen(t, h.s, 2)
-	h.stop()
-	expectClosed(t, r)
-	expectClosed(t, up)
-	expectClosed(t, waiting)
-	lines := h.log.all()
-	if len(lines) != 1 || !strings.HasSuffix(lines[0], " end=shutdown") {
-		t.Fatalf("journal %q", lines)
-	}
+	t.Run("shutdown after a client half-close", func(t *testing.T) {
+		line := halfClosed(t, nil, func(h *harness) { h.stop() })
+		if !strings.HasSuffix(line, " end=shutdown") {
+			t.Fatalf("journal %q", line)
+		}
+	})
+	t.Run("idle after a client half-close", func(t *testing.T) {
+		line := halfClosed(t, func(c *Config) { c.Idle = 300 * time.Millisecond }, func(*harness) {})
+		if !strings.HasSuffix(line, " end=idle") {
+			t.Fatalf("journal %q", line)
+		}
+	})
 }
 
 func TestNewRefusesBadConfig(t *testing.T) {

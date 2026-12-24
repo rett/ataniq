@@ -17,7 +17,10 @@
 // server_name equals the CONNECT host, without the encrypted_client_hello
 // extension; any other first record closes both sides. The record goes
 // upstream unchanged, and the bytes are copied both ways, with half-close,
-// until a side closes or no byte moves for Idle.
+// until both directions end or no byte moves for Idle. A tunnel that both
+// directions ended is logged with the side that closed first
+// (client-closed, upstream-closed); one that the idle watch or a shutdown
+// ended is logged as idle or shutdown, also after one side half-closed.
 //
 // The proxy holds no credential and no key: it sees only the TLS bytes and
 // never logs headers, content or ClientHello bytes. It writes one journal
@@ -329,14 +332,16 @@ type session struct {
 	mu       sync.Mutex
 	upstream net.Conn
 	forced   string // idle or shutdown, when the server ended it
-	closed   bool   // a side of the tunnel closed, or the session ended
+	halves   int    // the directions of the tunnel that ended at their source
+	ended    bool   // the session ended without force
 }
 
-// force closes both sides. It names reason as the session's end unless a
-// side of the tunnel closed first.
+// force closes both sides. Unless the session already ended without it, it
+// names reason as the end, also after a half-close: a tunnel ends by its
+// sides only when both directions ended.
 func (ss *session) force(reason string) {
 	ss.mu.Lock()
-	if !ss.closed && ss.forced == "" {
+	if !ss.ended && ss.forced == "" {
 		ss.forced = reason
 	}
 	up := ss.upstream
@@ -363,17 +368,22 @@ func (ss *session) forcedReason() string {
 	return ss.forced
 }
 
-// sideClosed records that a side of the tunnel closed, so a later force
-// does not rename the end.
+// sideClosed records that one direction of the tunnel ended at its source
+// and was half-closed. When both have, the tunnel ended by its sides and a
+// later force no longer names the end.
 func (ss *session) sideClosed() {
 	ss.mu.Lock()
 	defer ss.mu.Unlock()
-	ss.closed = true
+	ss.halves++
+	if ss.halves == 2 {
+		ss.ended = true
+	}
 }
 
+// closeAll ends the session without force and closes both sides.
 func (ss *session) closeAll() {
 	ss.mu.Lock()
-	ss.closed = true
+	ss.ended = true
 	up := ss.upstream
 	ss.mu.Unlock()
 	ss.client.Close()
