@@ -222,7 +222,7 @@ with `#` are ignored):
 | `yama N` or `yama missing` | `/proc/sys/kernel/yama/ptrace_scope` |
 | `sysctl ORDER PATH VALUE` | each assignment of `kernel.yama.ptrace_scope` in `/etc/sysctl.d`, `/run/sysctl.d`, `/usr/local/lib/sysctl.d` and `/usr/lib/sysctl.d` (by file name across them, an earlier folder hiding a file of the same name) and then in `/etc/sysctl.conf` |
 | `sockunit KEY VALUE` | the `[Socket]` lines of the socket unit, read as systemd reads them (leading blanks stripped; blank and comment lines skipped; an empty value as `-`); a line of that section the check cannot read as `KEY=VALUE`, or that ends in a backslash, is a `badline sockunit N`, a stop |
-| `unit KIND PATH` or `unit l PATH -> TARGET` | each entry named like the socket unit, like its drop-in folder or like the prefix folder `ataniqd-.socket.d`, in the system unit search paths, two levels down; and, of a folder `socket.d` that lies directly in a search path, each `*.conf` file or link, or `socket.d` itself when it is a link (never followed) or on another filesystem than its search path (kind `d`, not entered); and each link directly in a search path whose name ends in `.socket` (not the unit's own) and whose target has `ataniqd-desk.socket` as one of its parts, which is not resolved or opened. A `socket.d` with no `*.conf` gives no record |
+| `unit KIND PATH` or `unit l PATH -> TARGET` | each entry named like the socket unit, like its drop-in folder or like the prefix folder `ataniqd-.socket.d`, in the system unit search paths, two levels down; and, of a folder `socket.d` that lies directly in a search path, each `*.conf` file or link, or `socket.d` itself when it is a link (never followed) or on another filesystem than its search path (kind `d`, not entered); and each link directly in a search path whose name ends in `.socket` (not the unit's own) and whose target contains `ataniqd-desk.socket` (it is a finding only when that is one of the target's parts; the target is not resolved or opened). Any other `socket.d` with no `*.conf` gives no record |
 | `badname PATH`, `badline WHAT N` | something the collector could not list safely or parse: a stop |
 
 ## What the kit refuses
@@ -456,14 +456,16 @@ when empty, and the one of all socket units (`socket.d`), refused for each
 `.conf` in it that is not a link to the null device, when it is itself a link,
 and when it is on another filesystem than its unit path (the check does not go
 into a mount, so its files cannot be judged; an empty one is refused too, and a
-bind mount of the same filesystem is searched like a folder): the owner removes the mount or puts the folder on the filesystem of its unit path).
-A link in a unit path whose name ends in `.socket` and whose target has
+bind mount of the same filesystem is searched like a folder). The owner removes
+the mount or puts the folder on the filesystem of its unit path. A link in a
+unit path whose name ends in `.socket` and whose target has
 `ataniqd-desk.socket` as one of its parts (a second name, or alias, of the
 unit, which gets the drop-ins of that name too) is refused with or without a
 folder for them: the layout has no second name, and the kit does not work out
-which link wins or follow the target. A link in a wants folder is no alias.
-Remove the link. Fix the unit as root, and have the system manager make the socket
-again. An absent socket is only a note: it appears when the unit first listens.
+which link wins or follow the target. Remove the link that gives the second
+name. A link in a wants folder, such as `sockets.target.wants/ataniqd-desk.socket`,
+is no alias and stays. Fix the unit as root, and have the system manager make
+the socket again. An absent socket is only a note: it appears when the unit first listens.
 
 **22. DesksMapWorldReadable.** The desk map can be read by others. N4's older
 rule (`root:root`, mode 0644) is refused: the layout is group of the daemon, mode
@@ -689,6 +691,9 @@ configuration, and run the check again.
   covers them. It refuses such a link whether or not another unit path masks it
   or its target lies outside the unit paths (systemd then takes it as a unit of
   its own): it does not work out which link wins.
+- Two search paths with the same device and inode are read once, under the
+  first. If one is a bind mount of the other and a `socket.d` is mounted below
+  the second alone, the kit does not see it. That layout needs root.
 - The sudo rules of a desk account are AP14's check (`deploy/ai-host/ap14-level1.sh`),
   not this kit's. The trust root and the digest of the desk binary are the
   service-user kit's (`deploy/ai-host/svc-users`). Whether sshd needs the desk
