@@ -1948,7 +1948,11 @@ It prints one line per hit and the exit status:
     - an assigning expansion that sets the variable another one names
       (`${!n:=v}`, zsh's `${(P)n::=v}`): `env-syntax`;
     - a `'` in a `${...}` inside double quotes that shells read differently
-      (`"${X:-it's}"`): `env-syntax`; put the text in a variable of its own.
+      (`"${X:-it's}"`): `env-syntax`; put the text in a variable of its own;
+    - a here-document inside `<(...)` or `>(...)`: `env-syntax`. One inside
+      `$(...)` or an array makes a clean file `env-syntax` when it holds an odd
+      number of apostrophes (`it's`): take the apostrophe out, or move the text
+      to a file of its own.
 
     A file that sets `ZDOTDIR`, an assigning expansion such as
     `${ZDOTDIR:=...}` included, is `env-syntax` too: take the setting out and
@@ -2259,7 +2263,8 @@ link above the last component does not change the ID and is not refused.
   `command -v` and `command -V` only look one up and set nothing. A
   redirection before or between the words of a command (`2>/dev/null export
   NAME=value`, `{fd}>file`) is passed over with its descriptor and its target,
-  and a process substitution (`<(cmd)`) is one word. A function
+  and a process substitution (`<(cmd)`) is one word, whose commands are not
+  read. A function
   body (`NAME() { ... }`, `function NAME { ... }`) is followed by its braces:
   a plain `local`, `declare` or `typeset` in it is the function's own
   variable and is passed over, but one with a global or export flag
@@ -2280,8 +2285,9 @@ link above the last component does not change the ID and is not refused.
   Still not found: what `read` and `printf -v` set, a name reference
   (`declare -n`), the variable of a `for`, an option of `local` built from an
   expansion, a built name in an argument of another command
-  (`nohup env "$n=v" cmd`), and what a command named by an expansion does with
-  words other than `NAME=value`.
+  (`nohup env "$n=v" cmd`), what a command named by an expansion does with
+  words other than `NAME=value`, and what stands between an apostrophe in a
+  here-document inside `$(...)` or an array and the next `'` of the file.
 
   The startup files are read as one scan: the system's
   (`/etc/environment`, `/etc/profile`, `/etc/bash.bashrc`, the zsh system

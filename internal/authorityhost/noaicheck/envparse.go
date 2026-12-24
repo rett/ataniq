@@ -1105,6 +1105,11 @@ func subscript(s string) int {
 // means something to one of them only, the file is bad and the reading goes
 // on right after the first '. Any other such text ("${v//$'\n'/ }") is
 // skipped, as both do. A $(...) in it starts afresh.
+//
+// Between parentheses a comment is passed over (see commentAt), so a ' in it
+// opens nothing. A here-document is not known there: its body is read as
+// words, and a lone ' in it opens a quoted text. In a process substitution
+// one makes the file bad.
 func (l *shLexer) group(i int, open, close byte) int {
 	l.depth++
 	defer func(dq bool) { l.depth, l.dq = l.depth-1, dq }(l.dq)
@@ -1112,11 +1117,27 @@ func (l *shLexer) group(i int, open, close byte) int {
 	if !l.m.nest(l.depth) {
 		return len(l.s)
 	}
+	proc := open == '(' && i > 0 && (l.s[i-1] == '<' || l.s[i-1] == '>')
+	// Arithmetic has no comments.
+	comments := open == '(' && !strings.HasPrefix(l.s[max(i-1, 0):], "$((")
+	word := -1 // where a word may start
 	depth := 0
 	for i < len(l.s) {
 		c := l.s[i]
 		switch {
 		case c == '\\':
+			i += 2
+			continue
+		case c == '#' && comments && i == word && l.commentAt(i):
+			for i < len(l.s) && l.s[i] != '\n' {
+				i++
+			}
+			continue
+		case proc && strings.HasPrefix(l.s[i:], "<<<"):
+			i += 3
+			continue
+		case proc && strings.HasPrefix(l.s[i:], "<<"):
+			l.bad = true
 			i += 2
 			continue
 		case c == '\'':
@@ -1150,9 +1171,23 @@ func (l *shLexer) group(i int, open, close byte) int {
 			}
 		}
 		i++
+		if strings.IndexByte(" \t\n(;&|", c) >= 0 {
+			word = i
+		}
 	}
 	l.bad = true
 	return len(l.s)
+}
+
+// commentAt reports whether the # at i, where a word may start, starts a
+// comment. One right after a "(" does not when it is a flag of a zsh pattern,
+// as in *(#qN): a ")" follows before any blank, quote or other "(".
+func (l *shLexer) commentAt(i int) bool {
+	if l.s[i-1] != '(' {
+		return true
+	}
+	j := strings.IndexAny(l.s[i:], " \t\n'\"()")
+	return j < 0 || l.s[i+j] != ')'
 }
 
 // shReserved are the words after which a command starts again.

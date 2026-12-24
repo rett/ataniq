@@ -58,6 +58,37 @@ func checkShellForms(t *testing.T, file string, forms []shellForm) {
 	}
 }
 
+// A comment between parentheses opens no quoted text, so what follows the
+// parentheses is read; a here-document in a process substitution, whose body
+// the check does not know, makes the file incomplete.
+func TestShellCommentBetweenParentheses(t *testing.T) {
+	var forms []shellForm
+	for _, b := range []struct{ name, open, close string }{
+		{"a process substitution", "while read -r a; do :; done < <(\n", ")\n"},
+		{"a command substitution", "x=$(\n", ")\n"},
+		{"a quoted command substitution", "x=\"$(\n", ")\"\n"},
+		{"an array", "x=(\n", ")\n"},
+	} {
+		block := b.open + "  # don't sort\n  cat ~/.a\n" + b.close
+		forms = append(forms,
+			shellForm{"between two of " + b.name, block + "export SEAT_API_KEY=v\n" + block, "SEAT_API_KEY"},
+			shellForm{"one of " + b.name, block, ""})
+	}
+	checkShellForms(t, bashFile, append(forms, []shellForm{
+		{"right after the parenthesis", "x=$(# it's\ncmd)\nexport SEAT_API_KEY=v\nx=$(# it's\ncmd)\n", "SEAT_API_KEY"},
+		{"after an operator", "x=$(a;# it's\nb|# it's\nc)\nexport SEAT_API_KEY=v\n", "SEAT_API_KEY"},
+		{"with a parenthesis in it", "x=$(a # b)\n)\nexport SEAT_API_KEY=v\n", "SEAT_API_KEY"},
+		{"none after an escaped blank", "x=$(echo \\ #x)\nexport SEAT_API_KEY=v\n", "SEAT_API_KEY"},
+		{"after an escaped backslash", "x=$(echo \\\\ # it's\n)\nexport SEAT_API_KEY=v\n", "SEAT_API_KEY"},
+		{"none in a word", "x=$(echo a#b $# ${#a})\nexport SEAT_API_KEY=v\n", "SEAT_API_KEY"},
+		{"none in arithmetic", "x=$(( #a + 16#ff ))\nexport SEAT_API_KEY=v\n", "SEAT_API_KEY"},
+		{"none in zsh's pattern flags", "x=(~/d/*(#qN) (#i)a*)\nexport SEAT_API_KEY=v\n", "SEAT_API_KEY"},
+		{"a here-document in a process substitution", "cat <(cat <<E\nit's\nE\n)\n", "bad"},
+		{"a here-string in a process substitution", "cat <(cat <<<a)\n", ""},
+		{"a here-document in a comment", "cat <(cat # <<E\n)\n", ""},
+	}...))
+}
+
 // The descriptor and the target of a redirection are no words of a command,
 // so the command behind them is read as if they were not there, and a process
 // substitution is one word.
