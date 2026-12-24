@@ -1138,8 +1138,9 @@ uncertain. It does so after a new login too, and when the desk's own latest
 unresolved send is another one. The message may be from another desk. The ID at
 the end of that result line is the refused message's own, and it is not in the
 lead's view. The uncertain message's ID is on the next confirmation, which
-hides the view. Note that ID and cancel with any key but `y`: the draft is
-kept. Look in the lead's view for the header line with that ID. Then open the
+hides the view. Note that ID and cancel, for example with `n`: the draft is
+kept. Do not use `q`, Ctrl-C or Ctrl-D, which leave the desk and drop the
+draft. Look in the lead's view for the header line with that ID. Then open the
 draft again with `m`, press Ctrl-S and confirm with `y`. The ID alone does not
 say whether the message arrived. The desk keeps one such ID: a refusal for
 another lead takes its place, and the next refusal for the first lead names its
