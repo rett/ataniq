@@ -322,6 +322,7 @@ type playerOpener struct {
 	mu    sync.Mutex
 	err   error
 	asked int
+	sizes [][2]int // rows and columns of each time a sink was asked for
 	sinks []*playerSink
 }
 
@@ -337,9 +338,10 @@ func (f *playerFlag) Store(on bool) {
 	f.on = on
 }
 
-func (o *playerOpener) open(int, int) (playSink, error) {
+func (o *playerOpener) open(rows, cols int) (playSink, error) {
 	o.mu.Lock()
 	o.asked++
+	o.sizes = append(o.sizes, [2]int{rows, cols})
 	o.mu.Unlock()
 	o.start.pass()
 	o.mu.Lock()
@@ -445,9 +447,13 @@ func (r *playerRig) waitIdle() {
 	waitFor(r.t, "the player's goroutine to end", func() bool { return !r.alive() })
 }
 
+// playerRows and playerCols are the size of the rig's pane, which is not that
+// of its segments.
+const playerRows, playerCols = 31, 97
+
 func (r *playerRig) open() *playback {
 	r.t.Helper()
-	p, err := r.src.openPlaybackIn(r.env, r.opener.open, r.row, 24, 80)
+	p, err := r.src.openPlaybackIn(r.env, r.opener.open, r.row, playerRows, playerCols)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -1456,6 +1462,13 @@ func TestPlaybackSinkFailure(t *testing.T) {
 		}
 		if n := r.opener.opens(); n != 2 || r.opener.last(t) == sink {
 			t.Errorf("%d sinks were asked for", n)
+		}
+		// The first start and the one after the failure have the pane's size.
+		size := [2]int{playerRows, playerCols}
+		r.opener.mu.Lock()
+		defer r.opener.mu.Unlock()
+		if want := [][2]int{size, size}; !slices.Equal(r.opener.sizes, want) {
+			t.Errorf("sinks of the sizes %v were asked for, want %v", r.opener.sizes, want)
 		}
 	})
 	t.Run("an end by itself", func(t *testing.T) {
