@@ -116,6 +116,22 @@ func ReadVsockMode() ([]byte, error) {
 	return readKernelValue(vsockModePath, "the vsock namespace mode", maxVsockMode)
 }
 
+// unprivPortStartPath is the lowest port of the launcher's own network
+// namespace that an unprivileged account cannot bind. It is a kernel
+// interface, not a layout path, so it is read directly, as the ptrace floor is.
+const unprivPortStartPath = "/proc/sys/net/ipv4/ip_unprivileged_port_start"
+
+// maxUnprivPortStart is the most bytes ReadUnprivPortStart reads.
+const maxUnprivPortStart = 16
+
+// ReadUnprivPortStart reads the bytes of net.ipv4.ip_unprivileged_port_start
+// in the launcher's own network namespace, as ReadPtraceScope reads the ptrace
+// floor: read-only, without following a link, at most 16 bytes. It makes no
+// socket and writes nothing. It is the production [Config.UnprivPortStart].
+func ReadUnprivPortStart() ([]byte, error) {
+	return readKernelValue(unprivPortStartPath, "the unprivileged port start", maxUnprivPortStart)
+}
+
 // readKernelValue reads at most limit bytes of the kernel file at path, opened
 // read-only without following a link. what names the value in an error.
 func readKernelValue(path, what string, limit int) ([]byte, error) {

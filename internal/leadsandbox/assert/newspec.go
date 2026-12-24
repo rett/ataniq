@@ -131,14 +131,18 @@ func NewSpec(in profile.Inputs, env []profile.EnvVar, h HostFacts) (Spec, error)
 // NetworkSentinels are the sentinels of a network policy as a spec writes them
 // ([Spec].NetworkDenied and NetworkAllowed): the denied IPv4 addresses in the
 // policy's order, then the denied IPv6 address, and the allowed address. Both
-// are empty for a policy that limits nothing. The holder makes its own value
-// with it, from its own pin, to compare a starter's spec with.
+// are empty for a policy that limits nothing. Allowed is empty for a policy
+// with an egress proxy, whose one way out is the proxy. The holder makes its
+// own value with it, from its own pin, to compare a starter's spec with.
 func NetworkSentinels(p sandboxnet.Policy) (denied []string, allowed string) {
 	for _, a := range p.DeniedSentinels() {
 		denied = append(denied, a.String())
 	}
 	if a := p.DeniedIPv6Sentinel(); a.IsValid() {
 		denied = append(denied, a.String())
+	}
+	if p.HasProxy() {
+		return denied, ""
 	}
 	if a := p.AllowedSentinel(); a.IsValid() {
 		allowed = a.String()

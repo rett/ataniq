@@ -5,6 +5,7 @@ package sandboxstart
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"slices"
@@ -15,6 +16,7 @@ import (
 
 	"ataniq/internal/leadholder/wire"
 	"ataniq/internal/leadsandbox/assert"
+	"ataniq/internal/leadsandbox/profile"
 	"ataniq/internal/leadsandbox/sandboxnet"
 	"ataniq/internal/leadsandbox/startwire"
 	"ataniq/internal/managedprovision"
@@ -92,6 +94,22 @@ func editSpec(t *testing.T, edit func(*assert.Spec)) func(*startwire.Ready) {
 	}
 }
 
+// editSpecUnchecked is editSpec for a change that the managed policy may give a
+// spec no valid form for: a starter can write any bytes, so they are encoded
+// without the spec's own checks.
+func editSpecUnchecked(t *testing.T, edit func(*assert.Spec)) func(*startwire.Ready) {
+	return func(rdy *startwire.Ready) {
+		s, err := assert.DecodeSpecBytes(rdy.Spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		edit(&s)
+		if rdy.Spec, err = json.Marshal(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // lineWith is the honest report line with another status for assertion n.
 func (r *hRig) lineWith(n int, st assert.Status) func(digest string) []byte {
 	return func(digest string) []byte {
@@ -155,6 +173,84 @@ func TestCheckReadyRefusesAnOpenPin(t *testing.T) {
 	}
 }
 
+// A pin with drop-local/1, the previous policy of managed starts, is refused by
+// the check of the name, although that policy could be checked and the
+// starter's spec agrees with it.
+func TestCheckReadyRefusesADropLocalPin(t *testing.T) {
+	r := newHRig(t)
+	pin, err := r.pin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy, err := sandboxnet.LookupPolicy(sandboxnet.PolicyDropLocal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := networkLock(policy); err != nil {
+		t.Fatalf("the lock by content refuses the policy, so this test proves nothing of the name: %v", err)
+	}
+	canary := &assert.Canary{TCP: "127.0.0.1:40123", Abstract: "sample"}
+	h := &holder{cfg: r.hcfg, pin: pin, pl: r.expected(), canary: canary, holderPaths: managedHolderPaths(r.hcfg.LaunchFolder, r.hook, "", pin)}
+	h.ready = r.honestReady(startwire.Start{HolderFacts: startwire.HolderFacts{Canary: startwire.Canary{TCP: canary.TCP, Abstract: canary.Abstract}}})
+	if err := h.checkReady(); err != nil {
+		t.Fatalf("the honest pair: %v", err)
+	}
+	editSpec(t, func(s *assert.Spec) {
+		s.NetworkPolicy = policy.Name()
+		s.NetworkDenied, s.NetworkAllowed = assert.NetworkSentinels(policy)
+	})(&h.ready)
+	h.pin.Network = policy.Name()
+	var re *refusal
+	if err := h.checkReady(); !errors.As(err, &re) || re.reason != wire.StartSpecRefused ||
+		!strings.Contains(err.Error(), "the holder's own network policy is not the one of managed starts") {
+		t.Errorf("a pin and a spec for %s: %v", policy.Name(), err)
+	}
+}
+
+// checkNetwork compares the allowed address itself, for a spec value that no
+// decoder has checked: the managed policy's own sentinels pass, and the same
+// ones with another allowed address are refused.
+func TestCheckNetworkComparesTheAllowedAddress(t *testing.T) {
+	policy := managedPolicyOf(t)
+	h := &holder{pin: profile.Inputs{Network: policy.Name()}}
+	spec := assert.Spec{NetworkPolicy: policy.Name()}
+	spec.NetworkDenied, spec.NetworkAllowed = assert.NetworkSentinels(policy)
+	if err := h.checkNetwork(spec); err != nil {
+		t.Fatalf("the policy's own sentinels: %v", err)
+	}
+	spec.NetworkAllowed = "192.0.2.2"
+	var re *refusal
+	if err := h.checkNetwork(spec); !errors.As(err, &re) || re.reason != wire.StartSpecRefused ||
+		!strings.Contains(err.Error(), "does not hold the network policy's sentinels") {
+		t.Errorf("another allowed address: %v", err)
+	}
+}
+
+// networkLock passes a policy that a check from inside can prove, whatever its
+// name, and refuses one that gives such a check nothing.
+func TestNetworkLockRefusesWhatCannotBeChecked(t *testing.T) {
+	for _, name := range []sandboxnet.PolicyName{sandboxnet.PolicyDropLocal, sandboxnet.ManagedPolicy} {
+		p, err := sandboxnet.LookupPolicy(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := networkLock(p); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	open, err := sandboxnet.LookupPolicy(sandboxnet.PolicyOpen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, p := range map[string]sandboxnet.Policy{"open": open, "the zero Policy": {}} {
+		var re *refusal
+		if err := networkLock(p); !errors.As(err, &re) || re.reason != wire.StartSpecRefused ||
+			!strings.Contains(err.Error(), "the holder's own network policy has nothing to check") {
+			t.Errorf("%s: %v, want the refusal of a policy with nothing to check", name, err)
+		}
+	}
+}
+
 func TestManagedHolderStart(t *testing.T) {
 	for _, c := range []struct {
 		name   string
@@ -192,8 +288,11 @@ func TestManagedHolderStart(t *testing.T) {
 		{"SpecWithTheOpenPolicyRefused", wire.StartSpecRefused, func(t *testing.T, r *hRig) {
 			r.editReady = editSpec(t, openNetwork)
 		}},
+		// Under a policy with an egress proxy a spec may name no allowed address,
+		// so the decoder refuses this one before checkNetwork compares it:
+		// TestCheckNetworkComparesTheAllowedAddress holds that comparison.
 		{"SpecWithAnotherAllowedAddressRefused", wire.StartSpecRefused, func(t *testing.T, r *hRig) {
-			r.editReady = editSpec(t, func(s *assert.Spec) { s.NetworkAllowed = "192.0.2.2" })
+			r.editReady = editSpecUnchecked(t, func(s *assert.Spec) { s.NetworkAllowed = "192.0.2.2" })
 		}},
 		{"SpecWithAnOptionalAssertionRefused", wire.StartSpecRefused, func(t *testing.T, r *hRig) {
 			r.editReady = editSpec(t, func(s *assert.Spec) { s.Optional = []int{assert.OptionalAssertion} })

@@ -915,10 +915,12 @@ flow verbs inside, records the variables each tool needs and settles the list.
 
 ## Network and DNS
 
-There are two network policies (`sandboxnet.LookupPolicy`). Scratch, canary and
-qualification starts use `open`. Managed starts use `drop-local/1`. No file and
-no option chooses the policy. The parts on pasta and on the `resolv.conf` below
-describe `open`.
+There are three network policies (`sandboxnet.LookupPolicy`). Scratch, canary
+and qualification starts use `open`. Managed starts use `drop-local/1`.
+`provider-only/1` is ready, and nothing uses it yet (see
+[The provider-only policy](#the-provider-only-policy)). No file and no option
+chooses the policy. The parts on pasta and on the `resolv.conf` below describe
+`open`.
 [The network limit of a managed lead](#the-network-limit-of-a-managed-lead)
 describes `drop-local/1`.
 
@@ -1070,8 +1072,9 @@ reply to that start, up to the ten seconds.
 
 - The internet stays open. Every IPv4 address that the lists do not deny is
   reachable, on every port. That is nearly the whole public internet. A lead can
-  send the project's code and its own provider login to any host there. A list of
-  allowed hosts is later work.
+  send the project's code and its own provider login to any host there. The
+  policy with a list of allowed hosts,
+  [`provider-only/1`](#the-provider-only-policy), is not in use yet.
 - It holds only for managed leads. Scratch leads, canary leads and the
   qualification harness use `open`, and no filter is set for them. A scratch or
   canary start refuses another policy. The harness has no unit at all.
@@ -1107,6 +1110,52 @@ reply to that start, up to the ten seconds.
 The unit proof of the dev launch kit exercises the filter, pasta's options and
 the DNS forward on a unit of its own: see
 [the network cases](../qualification/devlaunch/README.md#the-network-cases).
+
+### The provider-only policy
+
+No managed start uses `provider-only/1` yet. Under it a lead has no DNS and no
+IPv6, every address but loopback is denied, and the one way out is HTTPS through
+[the host's egress proxy](render-broker.md#the-egress-proxy) to a fixed list of
+hosts at port 443. The list is in
+`internal/leadsandbox/sandboxnet/provider_hosts.go`. It holds two hosts that the
+provider itself operates and documents. The API host takes the model requests
+and the client's account reads. The login host renews the lead's login. No third
+party's host is on it, and no host whose purpose is telemetry, error reports,
+updates or downloads. The policy's values are frozen: another list is another
+policy with another name.
+
+The proxy sees host names and decrypts nothing. It cannot separate the other
+uses that the provider puts on a listed name, such as feature flags, event
+logging and file storage on the API host and the developer console on the login
+host. The client has switches that ask it not to use them. They are not a
+control against a misled lead, which can write requests of its own.
+
+What the policy does not stop:
+
+- provider-only stops the login from reaching any host that the provider does
+  not operate, by IP and by DNS. It does not stop a misled lead that runs its
+  own program from passing the login to another customer of the provider through
+  the listed API host, under an API key that the injected text itself supplies,
+  with the login as content. That needs no entitlement of the owner's login.
+  Where the provider's API offers server-side fetch, search or remote-connector
+  features, the provider's servers can carry it on from there to any host. Only
+  keeping the login outside the sandbox closes this: a broker on the host that
+  adds the credential, and no such broker exists. The same way is open for the
+  owner's files.
+- A misled lead can use whatever the login's scopes allow in the owner's own
+  account beyond the model, such as uploads, and sessions that run on the
+  provider's side with a network of their own. Only a narrower login closes
+  this.
+- A login that leaves by one of these ways works for the thief until it ends,
+  and the first refresh by either side ends the other's. A lead whose login
+  suddenly reads as expired can mean a theft, not only a fault.
+- A misled lead can use up or revoke its own login. The owner then signs in
+  again.
+- The proxy cannot see which host a request names inside a tunnel. That a tunnel
+  to a listed host reaches no other host of the provider rests on the provider's
+  servers.
+- The client's switches are worth what the installed client is. Nothing here
+  shows that it is the provider's own build.
 
 ## The probe
 

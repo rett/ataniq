@@ -1,4 +1,4 @@
-# Current file and words, followed by the reason and removal point.
+# Current file and words, followed by the reason and removal point. A provider data line names its policy and stays.
 cmd/ah-noaicheck/main_test.go anthropic claude codex openai # Migration: D36 authority-host prefix-list release: convert the command output fixtures and expected hits to names from the shipped list.
 cmd/ataniq-canary/show_test.go claude # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
 cmd/ataniq-console/pairing_test.go fable # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
@@ -158,6 +158,7 @@ internal/leadsandbox/profile/inside.go claude codex # Migration: Replace the san
 internal/leadsandbox/profile/layout.go claude codex # Migration: Replace the sandbox enum, paths and fixtures with declared pack inputs at cutover.
 internal/leadsandbox/profile/nevermounted_test.go claude codex # Migration: Replace the sandbox enum, paths and fixtures with declared pack inputs at cutover.
 internal/leadsandbox/profile/runtime.go claude codex # Migration: Replace the sandbox enum, paths and fixtures with declared pack inputs at cutover.
+internal/leadsandbox/sandboxnet/provider_hosts.go anthropic claude # Provider data: provider-only/1
 internal/managedprovision/agentkit_golden_linux_test.go claude # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
 internal/terminalconsole/live_test.go claude # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
 qualification/codex/catalog_test.go codex # Migration: Move this runtime qualification case into the pack at cutover.
@@ -184,7 +185,6 @@ qualification/leadsandbox/internal/harness/run_test.go claude # Migration: Repla
 qualification/leadsandbox/internal/harness/s21_test.go claude # Migration: Replace legacy runtime-specific provisioning and qualification inputs at cutover.
 qualification/leadsandbox/internal/harness/walkseam_test.go claude # Migration: Replace legacy runtime-specific provisioning and qualification inputs at cutover.
 qualification/leadsandbox/internal/harnesstest/fixture_linux_amd64.go claude codex # Migration: Replace legacy runtime-specific provisioning and qualification inputs at cutover.
-tests/ai_host_ap14_agents_test.go claude # Migration: Remove the literal repository instruction filename from this tooling check at cutover.
 tests/canary_runkit_passb_fixes2_test.go claude # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
 tests/canary_runkit_passb_fixes_test.go claude # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
 tests/canary_runkit_passb_prepare_test.go anthropic claude codex # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
@@ -193,12 +193,7 @@ tests/canary_runkit_real_test.go claude # Migration: Replace existing runtime-sp
 tests/canary_runkit_test.go anthropic claude codex # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
 tests/canary_runkit_version_test.go claude codex # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
 tests/console_first_boundary_test.go anthropic claude codex fable gpt haiku openai opus sonnet # Migration: Move the guard's vendor vocabulary into pack-owned test data at cutover.
-tests/desk_binary_test.go claude # Migration: Remove the literal repository instruction filename from this tooling check at cutover.
 tests/devlaunch_agent_kit_test.go claude # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
-tests/devlaunch_tag_test.go claude # Migration: Remove the literal repository instruction filename from this tooling check at cutover.
-tests/ownerchannel_tag_test.go claude # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
 tests/patched_ansi_input_test.go claude # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
-tests/pull_qualification_test.go claude # Migration: Remove the literal repository instruction filename from this tooling check at cutover.
 tests/scratch_seat_netcheck_test.go claude # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
 tests/scratch_seat_prepare_test.go claude codex # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
-tests/tooling_test.go claude # Migration: Remove the literal repository instruction filename from this tooling check at cutover.

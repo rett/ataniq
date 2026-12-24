@@ -1371,7 +1371,8 @@ func dlakClaudeInputs(t *testing.T) {
 		"Do the task in your user instructions now. Commit the result on this branch, show the commit and the check result, then stop."}; !slices.Equal(lead.Agent.Argv, want) {
 		t.Errorf("the arguments are %q, want %q", lead.Agent.Argv, want)
 	}
-	if want := []string{"DISABLE_UPDATES=1", "DISABLE_INSTALLATION_CHECKS=1", "DISABLE_TELEMETRY=1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "CLAUDE_CODE_NO_FLICKER=1"}; !slices.Equal(lead.Agent.Env, want) {
+	if want := []string{"DISABLE_UPDATES=1", "DISABLE_INSTALLATION_CHECKS=1", "DISABLE_TELEMETRY=1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
+		"CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1", "DISABLE_ERROR_REPORTING=1", "BUN_ENABLE_CRASH_REPORTING=0", "CLAUDE_CODE_NO_FLICKER=1"}; !slices.Equal(lead.Agent.Env, want) {
 		t.Errorf("the environment is %q, want %q", lead.Agent.Env, want)
 	}
 	if want := map[string]string{"term": "xterm-256color", "colorterm": "truecolor", "lang": "C.UTF-8"}; !maps.Equal(lead.Inputs.Terminal, want) {
@@ -2196,12 +2197,12 @@ func dlakGoldenReservedHost(t *testing.T) {
 	}
 }
 
-// The managed inputs file the kit renders names the render gate folder: its
-// sources.render_gate_dir is dev.names' RENDER_RUN, the dev column's
-// RenderSocketDir, the folder the holder of a managed start pins it to, and
-// the kit reads that name from dev.names, never from a constant of its own.
-// The profile digest the kit pins is the one with that row, which
-// internal/leadholder/sandboxstart holds to ProfileDigest.
+// While the managed policy has an egress proxy, the profile refuses the render
+// gate, so no managed inputs file of the kit names a render gate folder and the
+// kit has no way to render one. Under a policy without a proxy the stand-in's
+// file names it: its sources.render_gate_dir is dev.names' RENDER_RUN, the dev
+// column's RenderSocketDir, the folder the holder of a managed start pins it to,
+// and the kit reads that name from dev.names, never from a constant of its own.
 func dlakRenderGateDir(t *testing.T) {
 	dlakUnprivileged(t)
 	var lead struct {
@@ -2214,19 +2215,34 @@ func dlakRenderGateDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	dev := deskKitLayoutFields(t, "internal/hostlayout/layout_devlaunch.go", "dev")
-	got, ok := lead.Inputs.Sources["render_gate_dir"]
-	if !ok || got == "" || got != dlakNameMap(t)["RENDER_RUN"] || got != dev["RenderSocketDir"] {
-		t.Errorf("the golden's render_gate_dir is %q (present %v), want dev.names RENDER_RUN %q, the dev RenderSocketDir %q", got, ok, dlakNameMap(t)["RENDER_RUN"], dev["RenderSocketDir"])
+	script := string(dlakRead(t, dlakScript))
+	if strings.Contains(script, dev["RenderSocketDir"]) {
+		t.Errorf("the kit holds the gate folder %s as a constant of its own", dev["RenderSocketDir"])
 	}
 	if lead.Inputs.Canary {
 		t.Errorf("the golden is a canary's file, which may not name the render gate")
 	}
-	script := string(dlakRead(t, dlakScript))
+	policy, err := sandboxnet.LookupPolicy(sandboxnet.ManagedPolicy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if policy.HasProxy() {
+		if len(lead.Inputs.Sources) == 0 {
+			t.Error("the golden has no sources")
+		}
+		for what, text := range map[string]string{"golden": dlakGolden(t, "lead.json"), "golden-claude": dlakClaude.golden(t, "lead.json"), "the kit's rendering": dlakFunc(script, "render_standin") + dlakFunc(script, "render_claude") + dlakFunc(script, "render")} {
+			if text == "" || strings.Contains(text, "render_gate_dir") {
+				t.Errorf("%s is empty or names render_gate_dir, which the profile refuses under %s", what, policy.Name())
+			}
+		}
+		return
+	}
+	got, ok := lead.Inputs.Sources["render_gate_dir"]
+	if !ok || got == "" || got != dlakNameMap(t)["RENDER_RUN"] || got != dev["RenderSocketDir"] {
+		t.Errorf("the golden's render_gate_dir is %q (present %v), want dev.names RENDER_RUN %q, the dev RenderSocketDir %q", got, ok, dlakNameMap(t)["RENDER_RUN"], dev["RenderSocketDir"])
+	}
 	if !slices.Contains(strings.Fields(dlakQuoted(t, script, "NAMES_WANT")), "RENDER_RUN") {
 		t.Errorf("the kit's NAMES_WANT lacks RENDER_RUN")
-	}
-	if strings.Contains(script, dev["RenderSocketDir"]) {
-		t.Errorf("the kit holds the gate folder %s as a constant of its own", dev["RenderSocketDir"])
 	}
 	if !strings.Contains(script, `"render_gate_dir":"%s"`) || !strings.Contains(script, `"$N_RENDER_RUN")`) {
 		t.Errorf("the kit does not render render_gate_dir from N_RENDER_RUN")
@@ -3056,7 +3072,7 @@ func dlakFixedValues(t *testing.T) {
 	}
 	// The card's words for the network are those of the policy of a managed
 	// start, and the README quotes them.
-	policy, err := sandboxnet.LookupPolicy(sandboxnet.PolicyDropLocal)
+	policy, err := sandboxnet.LookupPolicy(sandboxnet.ManagedPolicy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3065,6 +3081,21 @@ func dlakFixedValues(t *testing.T) {
 	}
 	if flat := strings.Join(strings.Fields(string(dlakRead(t, dlakReadme))), " "); !strings.Contains(flat, "`"+policy.CardText()+"` at the egress revision "+policy.CardEgressRevision()) {
 		t.Error("the README does not quote the card's egress text and revision")
+	} else if policy.HasProxy() {
+		// Under an egress proxy only the listed hosts are taken, and what the
+		// README said of the policy before it is false.
+		for _, want := range []string{"In a live write it must be one of the hosts in `internal/leadsandbox/sandboxnet/provider_hosts.go`, because the prepare step refuses any other.",
+			"The update mode prints no prepare step, so there only the holder refuses an unlisted host, after the card was approved: compare the name with that file before the `inputs` step.",
+			"a misled lead can still pass it to either listed host, under any account or key, and nothing on the host can tell the difference (docs/lead-sandbox.md, What the limit does not do)."} {
+			if !strings.Contains(flat, want) {
+				t.Errorf("the README does not say: %s", want)
+			}
+		}
+		for _, old := range []string{"the internet stays open", "which this kit adds to every stand-in inputs file"} {
+			if strings.Contains(strings.ToLower(flat), old) {
+				t.Errorf("the README still says %q, which is false under %s", old, policy.Name())
+			}
+		}
 	}
 	g := regexp.MustCompile(`(?m)^RUNTIME_VERSION=(\S+)$`).FindStringSubmatch(string(dlakRead(t, "qualification/canary/run/canary-prepare.sh")))
 	if g == nil || golden.Inputs.RuntimeVersion != g[1] {
@@ -4596,7 +4627,10 @@ func dlakRenewWords(t *testing.T) {
 			"note its end date, and renew again before it", "On anything else do renew-call-off.", "No agent types this step.",
 			"The sixth lists the names in the fresh folder, never what they hold. It must show only .credentials.json and .claude.json, and may show the folder backups.",
 			"On any other name do not go on to renew-swap or renew-call-off: end the new entry on the account's page, remove nothing by hand, and tell the lead the name, never the content.",
-			"The fresh folder then stays, and a later renewal waits until the kit knows that name: until then the second command fails."},
+			"The fresh folder then stays, and a later renewal waits until the kit knows that name: until then the second command fails.",
+			// A folder that an earlier renewal left: after its swap the new login
+			// is the lead's, and renew-call-off would end it.
+			"If that renewal had printed the new login is in place, the lead's folder already holds that login: type only the third command of renew-swap again, and end no entry on the account's page for that folder. Otherwise do renew-call-off first."},
 		"renew-swap": {"while the lead is still stopped", "The first command must again print only the line leads: listed.",
 			"this mv knows --no-copy, so that it only renames and never copies",
 			"a regular file of the workload user with mode 0600 and one link, not a link", "is a folder, not a link",
@@ -4604,6 +4638,11 @@ func dlakRenewWords(t *testing.T) {
 			"must print exactly the words the new login is in place.", "On anything else nothing was moved: stop and do renew-call-off.",
 			"Below the state folder this step makes only the one stat of the config folder and the one move.",
 			".claude.json and the folder backups", "must print exactly the words the sign-in folder is gone.",
+			// After the second command the new login is in place: a stop of the
+			// third neither calls the renewal off nor starts the lead.
+			"whatever the third prints: do not do renew-call-off then, because it ends the new login.",
+			"keep this lead stopped until you have decided whether it may start.",
+			"After the third command's words, or after your yes, start the lead with its usual start card",
 			"every start needs the seat decision", "The first start shows whether the client takes the moved login. Nobody has seen that yet.",
 			"The fresh folder then stays, and a later renewal waits until the kit knows that name: until then the mkdir of renew-sign-in fails."},
 		"renew-end-old": {"after the lead has started once with the new login", "ends the OLD login", "never the new one",
@@ -4621,8 +4660,20 @@ func dlakRenewWords(t *testing.T) {
 			}
 		}
 	}
+	if text := dlakStepByID(steps, "renew-swap").text; strings.Contains(text, "fails. Then start the lead") {
+		t.Errorf("renew-swap still says to start the lead right after a stop of its third command: %s", text)
+	}
 	readme := string(dlakRead(t, dlakReadme))
 	kit := string(dlakRead(t, dlakScript))
+	// The header names both places of a login that no agent touches.
+	header, _, _ := strings.Cut(kit, "\n\n")
+	flatHeader := strings.Join(strings.Fields(strings.ReplaceAll(header, "\n# ", "\n")), " ")
+	for _, want := range []string{"or anything in WORKSPACE/sign-in, the fresh folder of a renewal",
+		"In that fresh folder only the owner's steps renew-sign-in, renew-swap and renew-call-off act."} {
+		if !strings.Contains(flatHeader, want) {
+			t.Errorf("the kit's header does not say: %s", want)
+		}
+	}
 	golden := dlakClaude.golden(t, "STEPS")
 	for what, text := range map[string]string{"the kit": kit, "golden-claude/STEPS": golden, "the README": readme,
 		"the update fragment": string(dlakRead(t, "changelog.d/added-agent-kit-update.md"))} {
@@ -4657,6 +4708,7 @@ func dlakRenewWords(t *testing.T) {
 		"On any other name the owner goes on to neither `renew-swap` nor `renew-call-off`",
 		"The fresh folder then stays, nothing in it is removed by hand", "A later renewal waits until the kit knows that name.",
 		"the fresh folder then stays, nothing in it is removed by hand", "then the fresh folder stays until the kit knows that name",
+		"the lead stays stopped until the owner has decided whether it may start",
 		// Every owner's step that acts below the state folder after the sign-in.
 		"Root could, and only these steps of the owner, typed as root through the workload user, do:",
 		"- `sign-in-check`: a `stat` of the login file, an `ls -A` of the config folder, a `grep` of its first-run entry and the client's `auth status`;",
@@ -4674,10 +4726,16 @@ func dlakRenewWords(t *testing.T) {
 	sec, _, _ = strings.Cut(sec, "\n## ")
 	flatSec := strings.Join(strings.Fields(sec), " ")
 	for _, want := range append(slices.Clone(dlakRenewIDs), "### 3.4 Renew a managed Claude lead's login", "(../qualification/devlaunch/README.md#the-owners-sign-in)", "the new login is in place", "the sign-in folder is gone", "leads: listed",
-		"The sixth lists the names in the fresh folder", "a later renewal waits until the kit knows that name") {
+		"The sixth lists the names in the fresh folder", "a later renewal waits until the kit knows that name",
+		"the lead stays stopped until you have decided whether it may start",
+		"If that renewal had printed `the new login is in place`, type only the third command of `renew-swap` again, and end no entry on the account's page for that folder",
+		"Otherwise do `renew-call-off` first.") {
 		if !strings.Contains(flatSec, want) {
 			t.Errorf("section 3 of docs/runbooks.md does not say: %s", want)
 		}
+	}
+	if strings.Contains(flatSec, "renewal left it: do `renew-call-off` first") {
+		t.Error("section 3 of docs/runbooks.md still calls every earlier renewal off")
 	}
 	intro, _, _ := strings.Cut(runbooks, "\n## ")
 	if !strings.Contains(strings.Join(strings.Fields(intro), " "), "the dev agent kit's renewal of a managed Claude lead's login (section 3.4)") {
@@ -5174,7 +5232,8 @@ func dlakRecWords(t *testing.T) {
 				"The desk shows a recording word for this project only once the configuration kit's desk.conf with the recordings line is installed."},
 			"recordings-age": {"the age rule also removes capture files 30 days after their last write", "so a quiet month does not start a new week",
 				"on the day of the step the dry run lists nothing, because no file is 30 days old", "names a line it cannot parse",
-				"the first command fails at test ! -e: that is expected", "A host whose systemd-tmpfiles knows no age-by prefix must not keep this file",
+				"the first command fails at test ! -e: that is expected", "The dry run needs systemd 256 or later",
+				"A host where the dry run fails, on the option or on a line of the file, must not keep this file",
 				"The second must print 0:0 644 regular file.", "The fourth must print static and the fifth active", "Nothing here starts or reloads a unit"},
 			"recordings-on":     {"The file holds a length, never an end date", "the week starts with the project's first segment, not with this step", "Removing the file stops a recording within a minute.", "must print 0:0 644 regular file."},
 			"recordings-off":    {"The recorder stops within a minute."},
@@ -5227,10 +5286,14 @@ func dlakRecGuide(t *testing.T) {
 		t.Errorf("the agent kit's section holds the fixed words %d times, want once", strings.Count(flat, dlakRecordingWords))
 	}
 	for _, want := range []string{"### Recordings and the capture", "Both profiles print the sixteen steps of this table.",
-		"\n  e " + dlakConstsOf(t).recordings + "/* - - - m:30d\n", dlakTmpfiles, "the lead types them right after `prepare`, before `off-check` and the owner's sign-in"} {
+		"\n  e " + dlakConstsOf(t).recordings + "/* - - - m:30d\n", dlakTmpfiles, "the lead types them right after `prepare`, before `off-check` and the owner's sign-in",
+		"The dry run needs systemd 256 or later."} {
 		if !strings.Contains(flat, want) && !strings.Contains(readme, want) {
 			t.Errorf("the README's agent kit section does not say: %s", want)
 		}
+	}
+	if strings.Contains(flat, "knows no age") {
+		t.Error("the README's agent kit section still blames a missing age prefix for a failed dry run")
 	}
 	if frag := strings.Join(strings.Fields(string(dlakRead(t, "changelog.d/security-recordings-folder-hidden.md"))), " "); strings.Contains(frag, "nothing records yet") {
 		t.Error("the security fragment still says that nothing records yet")

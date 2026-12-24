@@ -18,6 +18,7 @@ import (
 	"ataniq/internal/leadholder/sandboxstart"
 	"ataniq/internal/leadholder/session"
 	"ataniq/internal/leadholder/wire"
+	"ataniq/internal/leadsandbox/sandboxnet"
 	"ataniq/internal/managedprovision"
 	"ataniq/internal/unitid"
 )
@@ -47,6 +48,18 @@ func TestLaunchAgreementToSandbox(t *testing.T) {
 	m, err := managedprovision.Decode(inputs)
 	if err != nil {
 		t.Fatal(err)
+	}
+	// The golden names a provider host under .invalid. A managed policy with an
+	// egress proxy takes only a host of its list.
+	policy, err := sandboxnet.LookupPolicy(sandboxnet.ManagedPolicy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if policy.HasProxy() {
+		m.Inputs = bytes.Replace(m.Inputs, []byte(`"provider_host":"provider.example.invalid"`), []byte(`"provider_host":"`+policy.TunnelHosts()[0]+`"`), 1)
+		if inputs, err = managedprovision.Encode(m); err != nil {
+			t.Fatal(err)
+		}
 	}
 	cfg, raw := preStartConfig(t)
 	spec, err := wire.DecodeLaunchSpec(raw, cfg.Launch.SpecDigest)

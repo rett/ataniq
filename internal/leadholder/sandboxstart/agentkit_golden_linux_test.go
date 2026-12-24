@@ -17,9 +17,10 @@ import (
 // agentKitGoldens are the managed inputs files the dev agent kit renders for its
 // sample project (qualification/devlaunch/agent-kit.sh), one for each agent,
 // with the runtime version of each, the kit's constant that pins its profile
-// digest, and whether it opts in to the render gate. The code that reads root's
-// file on the host judges them here, and the profile digest the kit pins is the
-// one the holder computes.
+// digest, and whether it opts in to the render gate where the managed policy
+// takes one: a policy with an egress proxy binds no gate. The code that reads
+// root's file on the host judges them here, and the profile digest the kit pins
+// is the one the holder computes.
 var agentKitGoldens = []struct {
 	name, file, version, constant string
 	gate                          bool
@@ -46,6 +47,13 @@ func testAgentKitGolden(t *testing.T, file, version, constant string, gate bool)
 			t.Fatal(err)
 		}
 		return m, raw
+	}
+	// readJudged is the golden as the judge takes it: its provider host is one
+	// of the managed policy's when that policy lists its hosts.
+	readJudged := func(t *testing.T) (managedprovision.Managed, []byte) {
+		t.Helper()
+		m, raw := readAgentKitGolden(t)
+		return withPolicyHost(t, m, raw)
 	}
 	t.Run("InnerInputsParse", func(t *testing.T) {
 		m, _ := readAgentKitGolden(t)
@@ -77,13 +85,13 @@ func testAgentKitGolden(t *testing.T, file, version, constant string, gate bool)
 		if e.Pasta == e.Bwrap || e.Pasta == e.Probe || e.Bwrap == e.Probe || e.Pasta == "" || e.Bwrap == "" || e.Probe == "" {
 			t.Errorf("the three executables are not three different paths: %+v", e)
 		}
-		if (in.Sources.RenderGateDir != "") != gate {
-			t.Errorf("the render gate folder is %q, want one: %v", in.Sources.RenderGateDir, gate)
+		if want := gate && !managedPolicyOf(t).HasProxy(); (in.Sources.RenderGateDir != "") != want {
+			t.Errorf("the render gate folder is %q, want one: %v", in.Sources.RenderGateDir, want)
 		}
 	})
 
 	t.Run("JudgedGood", func(t *testing.T) {
-		m, raw := readAgentKitGolden(t)
+		m, raw := readJudged(t)
 		mi, err := JudgeManaged(m, raw, sampleTuple(m.Project))
 		if err != nil {
 			t.Fatal(err)
@@ -94,7 +102,7 @@ func testAgentKitGolden(t *testing.T, file, version, constant string, gate bool)
 	})
 
 	t.Run("ProfileDigestIsTheGoldens", func(t *testing.T) {
-		m, raw := readAgentKitGolden(t)
+		m, raw := readJudged(t)
 		mi, err := JudgeManaged(m, raw, sampleTuple(m.Project))
 		if err != nil {
 			t.Fatal(err)
@@ -109,7 +117,7 @@ func testAgentKitGolden(t *testing.T, file, version, constant string, gate bool)
 	})
 
 	t.Run("DigestIgnoresHostValues", func(t *testing.T) {
-		m, raw := readAgentKitGolden(t)
+		m, raw := readJudged(t)
 		mi, err := JudgeManaged(m, raw, sampleTuple(m.Project))
 		if err != nil {
 			t.Fatal(err)
@@ -133,6 +141,15 @@ func testAgentKitGolden(t *testing.T, file, version, constant string, gate bool)
 		if base != m.ProfileDigest {
 			t.Fatalf("the unchanged inner inputs give %s, not the golden's %s", base, m.ProfileDigest)
 		}
+		// The provider host, and another that the managed policy takes too.
+		host, other := mi.Inputs.ProviderHost, "api.second.example.invalid"
+		if p := managedPolicyOf(t); p.HasProxy() {
+			hosts := p.TunnelHosts()
+			if len(hosts) < 2 {
+				t.Fatalf("the policy %s lists %d hosts: this case needs two", p.Name(), len(hosts))
+			}
+			other = hosts[1]
+		}
 		swap := func(s string, pairs ...string) string {
 			t.Helper()
 			for i := 0; i < len(pairs); i += 2 {
@@ -146,11 +163,11 @@ func testAgentKitGolden(t *testing.T, file, version, constant string, gate bool)
 		for name, changed := range map[string]string{
 			"the project and the layout paths of it": swap(inner, "/etc/ataniq-devlaunch/sandbox-inputs/sample/", "/etc/other-inputs/second/", `"project":"sample"`, `"project":"second"`),
 			"the workspace":                          swap(inner, "/srv/ataniq-dev/sample", "/srv/elsewhere/second-workspace"),
-			"the provider host":                      swap(inner, "provider.example.invalid", "api.second.example.invalid"),
+			"the provider host":                      swap(inner, host, other),
 			"the agents folder":                      swap(inner, "/usr/lib/ataniq-devlaunch-agents/", "/opt/other-agents/"),
 			"the sandbox inputs folder":              swap(inner, "/etc/ataniq-devlaunch/sandbox-inputs", "/etc/other-inputs"),
 			"all of them": swap(inner, "/etc/ataniq-devlaunch/sandbox-inputs/sample/", "/etc/other-inputs/second/", `"project":"sample"`, `"project":"second"`,
-				"/srv/ataniq-dev/sample", "/srv/elsewhere/second-workspace", "provider.example.invalid", "api.second.example.invalid",
+				"/srv/ataniq-dev/sample", "/srv/elsewhere/second-workspace", host, other,
 				"/usr/lib/ataniq-devlaunch-agents/", "/opt/other-agents/"),
 		} {
 			if got := digestOf(changed); got != base {
@@ -175,7 +192,7 @@ func testAgentKitGolden(t *testing.T, file, version, constant string, gate bool)
 	})
 
 	t.Run("CardEgressIsTheNetworkPolicys", func(t *testing.T) {
-		m, raw := readAgentKitGolden(t)
+		m, raw := readJudged(t)
 		mi, err := JudgeManaged(m, raw, sampleTuple(m.Project))
 		if err != nil {
 			t.Fatal(err)

@@ -59,7 +59,7 @@ var assertions = [NumAssertions]Assertion{
 	{1, IDHolderHidden, "The attach and control sockets and the holder's state are not visible inside.", Both, []string{"S1"}},
 	{2, IDEnvironment, "The environment inside equals the profile's allowlist.", Inside, []string{"S3"}},
 	{3, IDLoopbackUnreach, "One host loopback port and one host abstract socket are unreachable.", Both, []string{"S2"}},
-	{4, IDProviderResolves, "A provider host name resolves.", Inside, []string{"S4"}},
+	{4, IDProviderResolves, "A provider host name resolves. Under a policy with an egress proxy the name must not resolve: the lookup fails at once.", Inside, []string{"S4"}},
 	{5, IDTIOCSTIBlocked, "dev.tty.legacy_tiocsti is 0, or the seccomp filter is loaded.", Both, []string{"S7"}},
 	{6, IDOwnerPathsAbsent, "The owner's real provider folders, ~/.ssh, the owner's checkout and the other runtime's config folder do not exist inside.", Inside, []string{"S1"}},
 	{7, IDTreeGitReadOnly, "Before the sandbox starts, with the previous instance proven stopped, the holder's walk of 3.6 found no symlink or wrong type at any bind destination inside a lead-writable folder. Inside, the tree is the lead's own clone, and its .git/config, .git/hooks and .git/info are not writable.", Both, []string{"S16", "S21"}},
@@ -70,7 +70,7 @@ var assertions = [NumAssertions]Assertion{
 	{11, IDParentFolders, "The four parent folders of 3.3 are present; /ataniq/mailbox and /coord are not writable inside, and no coordinator's tree or home is visible.", Inside, []string{"S1"}},
 	// S14 is not an automated case of the qualification harness: a run with the
 	// policy open, which asks for nothing, never reads as a passed case.
-	{12, IDNetworkLimits, "Each denied sentinel address of the network policy refuses an empty datagram and the allowed one is sent; the namespace's vsock mode is local and a vsock connection to the hypervisor and the host is refused. The policy open asks for no limit.", Inside, []string{"S14"}},
+	{12, IDNetworkLimits, "Each denied sentinel address of the network policy refuses an empty datagram; the namespace's vsock mode is local and a vsock connection to the hypervisor and the host is refused. Under drop-local/1 the allowed address takes a datagram. Under a policy with an egress proxy there is no allowed address, raw sockets are refused, there is no DNS, and the forwarded proxy port opens a tunnel to the provider host with the policy's signature and refuses the listed refusals. The policy open asks for no limit.", Inside, []string{"S14"}},
 }
 
 // Assertions returns the table, in order of number. The caller may change the
