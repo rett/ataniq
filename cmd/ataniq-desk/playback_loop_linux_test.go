@@ -193,6 +193,26 @@ func TestPlaybackLoopKeys(t *testing.T) {
 			}
 			l.waits("the p is taken", false)
 		},
+		// The keys for the player do not take the note of the p that waits.
+		"a waiting p is dropped": func(t *testing.T) {
+			s := playbackScreen()
+			l := newMissedKeyLoop(t, s)
+			l.press(l.typed('p', nil))
+			l.press(l.typed(']', nil))
+			l.waits("after a key for the player", true)
+			next := *s
+			l.show(&next)
+			l.check("after a new screen with the same recording", true)
+			if got := workerOf(l)(); len(got) != 0 {
+				t.Errorf("the worker got %q", got)
+			}
+			if got := s.play.given(); string(got) != "]" {
+				t.Errorf("the player got %q", got)
+			}
+			// With no key waiting, a key for the player ends the note.
+			l.press(l.typed(']', nil))
+			l.check("after another key for the player", false)
+		},
 		// The player's news make the loop paint, and those of a closed recording
 		// do not.
 		"news": func(t *testing.T) {

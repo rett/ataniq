@@ -1161,10 +1161,13 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 				if s.play != nil && key != 'p' {
 					// While a recording is shown the worker gets p and nothing else,
 					// not even a key 0. The player acts on no lead, so its keys also
-					// go past a p that waits.
+					// go past a p that waits. That p can still be dropped by a new
+					// screen, so it keeps its note.
 					if key != 0 {
 						s.play.key(key)
-						missed = missedKey{}
+						if deliver == nil {
+							missed = missedKey{}
+						}
 					}
 					continue
 				}
