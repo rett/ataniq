@@ -59,11 +59,14 @@
 // one line of the UTC time to the millisecond, as 2026-01-02T03:04:05.678Z,
 // owned by the holder, mode 0640, never changed. The file is made before the
 // first segment of the period, from the time of its first snapshot, so it is
-// never later than that segment's header time. It is earlier in two cases: a
-// first try that fails or hangs after the file was made, when a later try
-// makes the segment (by up to one failed try), and a name collision that moves
-// the header time on (by some milliseconds). The period is therefore never
-// longer than the switch grants. The size cap never removes the file, so deleting old
+// never later than that segment's header time. It is earlier in two cases.
+// The period stays once the file is made, while the size cap, the creation of
+// the segment or the write of its header or snapshot fails or hangs; the
+// recorder tries again a minute later and reads the same period-start, so the
+// file is earlier than the segment by the failed or hung tries before the one
+// that makes it. A name collision that moves the header time on makes it
+// earlier by some milliseconds. The period is therefore never longer than the
+// switch grants. The size cap never removes the file, so deleting old
 // segments never moves the start. When it is missing, the next segment starts
 // a new period; when it is malformed, wrongly owned or a link, nothing is
 // recorded.
@@ -78,8 +81,8 @@
 // never a period-start, a segment or a failure. A folder there cannot be
 // unlinked: the recording stops with start-file until the folder is removed.
 // Any other failure of that unlink is a disk failure, as for every other file
-// operation. An age rule that removes old files in the folder must leave period-start
-// and period-start.tmp alone, or it starts a new period.
+// operation. An age rule that removes old files in the folder must leave
+// period-start and period-start.tmp alone, or it starts a new period.
 //
 // The recorder reads the switch before each segment and once a minute while it
 // records, so a removed switch or a used-up length ends the recording within a
@@ -107,11 +110,13 @@
 // turns the recording off with one state line, and the recorder tries again
 // once a minute. A segment file whose header or snapshot record could not be
 // written is removed, but only as far as the worker gets to it: the removal
-// is tried through the worker after any hung operation, its error is not
+// is tried through the worker after any hung operation, but in a goroutine of
+// its own, at once, when the worker's close queue is full; its error is not
 // reported, and a holder that ends first leaves the file. Such a file is
 // harmless because of the reader's rule that a segment's first record is a
 // snapshot (package leadrecord): a segment without one plays nothing. While a
-// hung operation has not returned, no other one starts.
+// hung operation has not returned, no other one starts, except the close and
+// the removal of such a goroutine.
 // [Recorder.Stop] closes the connection at once and waits at most the budget
 // the caller passes.
 //
