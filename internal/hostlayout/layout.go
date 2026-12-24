@@ -98,6 +98,13 @@ type Layout struct {
 	RenderAnchorRelayUser string
 	// RenderAnchorRelayUnit is the relay's service unit.
 	RenderAnchorRelayUnit string
+	// RenderEgressUser is the account of the managed leads' egress proxy.
+	RenderEgressUser string
+	// RenderEgressUnit is the egress proxy's service unit.
+	RenderEgressUnit string
+	// RenderEgressSocketUnit is the egress proxy's socket unit, which listens
+	// on the host's loopback.
+	RenderEgressSocketUnit string
 	// RenderSignersPath is the signers file for owner-signed render budgets.
 	RenderSignersPath string
 	// RenderPacksDir is the root-owned folder of the render broker's

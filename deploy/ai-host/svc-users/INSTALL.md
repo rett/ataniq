@@ -9,13 +9,15 @@ it would write. It changes the host only when you run it again as root with
 the digest of the plan you read.
 
 What it makes: the access groups (the render gate group included) and the
-service accounts (the render broker's and its witness's included), the
-persistent folders (each render account's state folder too, and the render
+service accounts (the render broker's, its witness's, its anchor relay's and the
+egress proxy's included), the persistent folders (the render broker's and its
+witness's state folders too, and the render
 broker's packs folder, empty and root's), a `tmpfiles.d`
 file for the run folders (the three render socket folders too) and a `sysctl.d`
 file for Yama, the unit files of the home, the daemon and the launcher (with the
 launcher's broker socket, the desk socket and the root admin socket), the six
 units of the render broker, witness and anchor relay (see "The render broker's units"),
+the egress proxy's socket and service units (see "The egress proxy"),
 the two slices, the launcher's instance and projects files, and, with the release
 names only, the trust root's seven executables and their digest file, from a
 release manifest.
@@ -126,8 +128,8 @@ Do each as root, from your installed copy, with the names file of the host.
    a folder on the way to a marker that others cannot search. It makes the four
    groups (the gate, launch, desk and render gate groups; the render gate
    group with no member), the home and daemon accounts (locked system accounts with a nologin
-   shell, the daemon in the gate and launch groups only), the render broker, witness and
-   anchor relay accounts (locked system accounts of their own, each
+   shell, the daemon in the gate and launch groups only), the render broker, witness,
+   anchor relay and egress proxy accounts (locked system accounts of their own, each
    with its own group only, the home `/`, no home folder and a nologin shell),
    the folders (the broker and witness state folders, under `/var/lib`, owned
    by their respective accounts and groups with mode 0700; the render packs folder
@@ -136,7 +138,8 @@ Do each as root, from your installed copy, with the names file of the host.
    socket folders and the render witness's socket folder among them), the Yama
    file (`sysctl -p`), the top slice, the units of the home and the launcher,
    and the render broker's two socket units and service unit and the render
-   witness's socket and service units, and the relay service. An account or group that
+   witness's socket and service units, the relay service, and the egress
+   proxy's socket and service units. An account or group that
    is already there counts as `already` only when its numbers are its own: its
    user number is not 0, is outside systemd's dynamic range (61184 to 65519) and
    is no other account's, its group number is not 0 and is no other group's, no
@@ -194,7 +197,8 @@ Do each as root, from your installed copy, with the names file of the host.
    disabled until the daemon's managed run exists: today `run --managed` ends in
    `managed-not-ready`, and a connection to either socket starts the daemon.
    Leave the six render units disabled and stopped too: no release installs
-   their executables yet (see "The render broker's units").
+   their executables yet (see "The render broker's units"). Leave the egress
+   proxy's two units disabled and stopped too (see "The egress proxy").
 9. **Check.** With the release names, run the read-only checks
    `svc-users.sh --check` and `desk-kit.sh --check` as their READMEs say. The
    kit does not check the password field of an account, the `/etc/subuid` and
@@ -397,7 +401,42 @@ the runtime directory's group and mode 2750. New sockets inherit the broker
 group. A socket already bound during startup receives the same group.
 The relay uses mode 0660 and checks the connecting UID.
 
+### The egress proxy
+
+The managed leads' [egress proxy](../../../docs/render-broker.md#the-egress-proxy)
+runs as an account of its own (`RENDER_EGRESS_USER`, `ataniq-render-egress` with
+the release names), a locked system account like the other render accounts. It
+refuses to run as root or as any other account. Phase base makes the account
+and writes two units:
+
+- the socket (`RENDER_EGRESS_SOCKET_UNIT`, `ataniq-render-egress.socket`): one
+  TCP port on 127.0.0.1, fixed in the kit. It is no socket file, so it has no
+  owner, group or mode;
+- the service (`RENDER_EGRESS_UNIT`, `ataniq-render-egress.service`):
+  `ataniq-render egress`, started by its socket, with no capability, no state
+  folder and no run folder, and binding no port itself.
+
+**The IP lists are split between the two.** systemd applies the socket unit's
+list to the socket it passes in, and the service's list only to the sockets the
+service opens itself (`systemd.resource-control(5)`). So the socket unit admits
+127.0.0.1 alone, and the service, which dials outward, denies the local,
+link-local, multicast and private addresses, as the render broker's unit does.
+
+The kit installs the two units and never starts or enables them. On the AI host
+the owner starts the socket at a sitting, by hand as root, and only with a
+release whose managed network policy has an egress proxy; the service starts on
+use. Until then leave both disabled and stopped.
+
+If the service refuses at its start (for example, because the release's managed
+policy has no proxy), systemd starts it again for the waiting connection until
+the start limit, and then the socket unit fails and frees the port. After the
+cause is repaired, start the socket again by hand.
+
 ## Upgrades are not this kit's
+
+Before either upgrade below, make sure that the host's own copy of the names
+file holds every key of the current `release.names`, the three `RENDER_EGRESS_`
+lines included. The kit refuses a copy without them, with `--dry` too.
 
 If phase base ran before the anchor relay existed, `svc-users.sh --check`
 reports `ServiceAccountMissing` for `ataniq-render-anchor-relay`. The new
@@ -421,8 +460,15 @@ the account. As owner, upgrade by hand as root on the AI host.
    by `base.unit.render`. Both files must be root:root, mode 0644.
    Run `systemctl daemon-reload`.
 3. Verify the host with `sh install.sh --run --names FILE --phase base`
-   without `--confirm`. Every step must read `already`. Then repeat
+   without `--confirm`. Every step must read `already`, except the egress
+   proxy's three, which read `do` until the upgrade below. Then repeat
    `svc-users.sh --check`.
+
+If phase base ran before the egress proxy existed, `svc-users.sh --check`
+reports `ServiceAccountMissing` for `ataniq-render-egress`. As owner, on the AI
+host, once the names file is complete as said above, run phase base again as
+root. No existing file changes, so it makes only the account and the
+two unit files. Then run `systemctl daemon-reload`.
 
 The kit installs a layout once. A step whose target is already there in another
 form (an account with other groups, a folder with another mode, a unit file

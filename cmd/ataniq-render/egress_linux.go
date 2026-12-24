@@ -83,9 +83,9 @@ func egressSetupOf(p egressPolicy, dial func([]string) (egressproxy.Dialer, erro
 
 // managedEgress is the real configuration: the setup of the managed network
 // policy, sandboxnet.ManagedPolicy, dialing through the render broker's
-// pinned dialer, so the proxy always serves the managed policy's list. The
-// check that the proxy runs as an account of its own follows with that
-// account's name (task egress-names-install).
+// pinned dialer, so the proxy always serves the managed policy's list.
+// serveEgress reads it only after checkEgressAccount has found the process
+// running as the proxy's own account.
 func managedEgress() (egressSetup, error) { return managedEgressWith(pinnedDial) }
 
 // managedEgressWith is managedEgress with another dial function.
@@ -144,9 +144,9 @@ func (realEgressEnv) Listener(fd int) (net.Listener, error) {
 }
 
 // serveEgress serves the egress proxy until ctx ends. In this order it
-// verifies its running image, refuses root and the render accounts, takes
-// its configuration (the real one refuses a managed policy without a ready
-// egress proxy, before any descriptor is touched), takes its one inherited
+// verifies its running image, refuses every account but the proxy's own,
+// takes its configuration (the real one refuses a managed policy without a
+// ready egress proxy, before any descriptor is touched), takes its one inherited
 // socket, which must listen on the configured IPv4 address and port, unsets
 // the activation variables, as serve does, and serves. Every refusal's text
 // starts with "refused:". Journal lines go to stderr unless the
@@ -195,9 +195,9 @@ func serveEgress(ctx context.Context, stderr io.Writer, h host, l hostlayout.Lay
 	return srv.Serve(ctx, ln)
 }
 
-// checkEgressAccount refuses root and the accounts of the broker, its
-// witness and the anchor relay; an account that cannot be looked up
-// refuses too.
+// checkEgressAccount refuses root, the accounts of the broker, its witness
+// and the anchor relay, each by its name, and then every account but the
+// egress proxy's own; an account that cannot be looked up refuses too.
 func checkEgressAccount(h host, l hostlayout.Layout) error {
 	self := h.Geteuid()
 	if self == 0 {
@@ -211,6 +211,13 @@ func checkEgressAccount(h host, l hostlayout.Layout) error {
 		if int(uid) == self {
 			return fmt.Errorf("refused: the egress proxy does not run as %s", name)
 		}
+	}
+	uid, _, err := h.LookupUser(l.RenderEgressUser)
+	if err != nil {
+		return fmt.Errorf("refused: the account %q: %v", l.RenderEgressUser, err)
+	}
+	if int(uid) != self {
+		return fmt.Errorf("refused: the egress proxy runs only as %s", l.RenderEgressUser)
 	}
 	return nil
 }

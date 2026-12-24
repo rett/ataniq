@@ -48,8 +48,8 @@ var svcUsersCases = []svcUsersCase{
 	{"UIDInDynamicRange", "UIDInDynamicRange", false, []string{"uid-in-dynamic-range"}},
 	{"UIDOutsideSystemRange", "UIDOutsideSystemRange", false, []string{"uid-outside-system-range"}},
 	{"SubuidOverlap", "SubuidOverlap", false, []string{"subuid-overlap", "subgid-overlap"}},
-	{"ServiceAccountHasShell", "ServiceAccountHasShell", false, []string{"service-account-has-shell", "render-witness-has-shell", "relay-has-shell"}},
-	{"ServiceAccountHasPassword", "ServiceAccountHasPassword", false, []string{"service-account-has-password", "service-account-has-password-missing", "render-has-password", "relay-has-password"}},
+	{"ServiceAccountHasShell", "ServiceAccountHasShell", false, []string{"service-account-has-shell", "render-witness-has-shell", "relay-has-shell", "egress-has-shell"}},
+	{"ServiceAccountHasPassword", "ServiceAccountHasPassword", false, []string{"service-account-has-password", "service-account-has-password-missing", "render-has-password", "relay-has-password", "egress-has-password"}},
 	{"LingerOn", "LingerOn", false, []string{"linger-on"}},
 	{"ServiceAccountMissing", "ServiceAccountMissing", false, []string{"service-account-missing", "render-accounts-missing"}},
 	{"HolderWithoutWorkload", "HolderWithoutWorkload", false, []string{"holder-without-workload"}},
@@ -830,6 +830,7 @@ func (tr *svcUsersTree) fill() {
 		"ataniq-home:x:990:990:the home:/var/lib/ataniq-home:/usr/bin/nologin\n"+
 		"ataniqd:x:989:989::/var/lib/ataniqd:/usr/bin/nologin\n"+
 		"ataniq-render-anchor-relay:x:978:978::/:/usr/bin/nologin\n"+
+		"ataniq-render-egress:x:977:977::/:/usr/bin/nologin\n"+
 		"ataniq-render:x:982:982::/:/usr/bin/nologin\n"+
 		"ataniq-render-witness:x:981:981::/home/someone:/usr/bin/nologin\n"+
 		"ataniq-h01:x:988:988::/nonexistent:/usr/bin/nologin\n"+
@@ -984,6 +985,7 @@ func svcUsersTreeListing(t *testing.T) {
 		"passwd ataniq-render:982:982:/usr/bin/nologin",
 		"passwd ataniq-render-witness:981:981:/usr/bin/nologin",
 		"passwd ataniq-render-anchor-relay:978:978:/usr/bin/nologin", "pwhome ataniq-render-anchor-relay root",
+		"passwd ataniq-render-egress:977:977:/usr/bin/nologin", "pwhome ataniq-render-egress root",
 		"pwhome ataniq-render root", "pwhome ataniq-render-witness other",
 		"pwclass ataniq-home hash", "pwclass ataniqd star", "pwclass ataniq-h01 hash", "pwclass ataniq-w01 bang",
 		"group ataniq-launch:984:ataniqd,ataniq-h01",

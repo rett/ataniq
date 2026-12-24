@@ -6,7 +6,8 @@ package tests
 // --self-test, --dry, or a --run that is refused before it reads the host. No
 // test opens a socket, runs systemd, sudo or root, or reads the host's
 // accounts. The tests read internal/hostlayout and the Go constants with
-// go/parser and never import them.
+// go/parser and never import them, but for one: the egress proxy's port,
+// sandboxnet.EgressHostPort, which is no string constant.
 
 import (
 	"bytes"
@@ -30,6 +31,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"ataniq/internal/leadsandbox/sandboxnet"
 )
 
 const (
@@ -110,6 +113,9 @@ var svcInstallKeys = []svcInstallKey{
 	{"RENDER_ANCHOR_RELAY_UNIT", "RenderAnchorRelayUnit", "service"},
 	{"AUTHORITY_IP", "", "ip"},
 	{"ANCHOR_LISTEN_PORT", "", "port"},
+	{"RENDER_EGRESS_USER", "RenderEgressUser", "account"},
+	{"RENDER_EGRESS_UNIT", "RenderEgressUnit", "service"},
+	{"RENDER_EGRESS_SOCKET_UNIT", "RenderEgressSocketUnit", "socket"},
 }
 
 // svcInstallEntry is one entry of a names file as the test reads it.
@@ -274,6 +280,7 @@ func TestAiHostSvcInstall(t *testing.T) {
 	t.Run("NamesFromHostLayout", svcInstallNamesFromHostLayout)
 	t.Run("DevNamesDisjointFromRelease", svcInstallDevNamesDisjoint)
 	t.Run("SocketNamesAgreeWithCode", svcInstallSocketNames)
+	t.Run("EgressPortIsThePolicys", svcInstallEgressPort)
 	t.Run("HostRulesFromHostLayout", svcInstallHostRules)
 	t.Run("NamesFileRefusals", svcInstallNamesFileRefusals)
 	t.Run("RenderNamesBad", svcInstallRenderNamesBad)
@@ -288,6 +295,7 @@ func TestAiHostSvcInstall(t *testing.T) {
 	t.Run("ChainCasesPass", svcInstallChainCases)
 	t.Run("WritingPhasesCheckChains", svcInstallWritingPhasesCheckChains)
 	t.Run("UnitGoldens", svcInstallUnitGoldens)
+	t.Run("EgressUnitsSplitTheLists", svcInstallEgressLists)
 	t.Run("DevGoldensAreReleaseWithDevNames", svcInstallDevGoldens)
 	t.Run("TmpfilesGolden", svcInstallTmpfilesGolden)
 	t.Run("GateFolderSetgidInTmpfiles", svcInstallGateSetgid)
@@ -635,6 +643,7 @@ func svcInstallSocketNames(t *testing.T) {
 		{"FD_RENDER_OPERATOR", "internal/renderbroker/ipc/socket_linux.go", "OperatorFDName"},
 		{"RENDER_SOCK", "cmd/ataniq-render/main_linux.go", "gateSocketName"},
 		{"RENDER_OPERATOR_SOCK", "cmd/ataniq-render/main_linux.go", "operatorSocketName"},
+		{"FD_EGRESS", "cmd/ataniq-render/egress_linux.go", "egressFDName"},
 	} {
 		want := c.variable + "=" + svcInstallGoConst(t, c.file, c.constant)
 		if !slices.Contains(code, want) {
@@ -653,6 +662,33 @@ func svcInstallSocketNames(t *testing.T) {
 	}
 	if unit != "ataniqd-desk.socket" {
 		t.Errorf("the release desk socket unit is %s", unit)
+	}
+}
+
+// svcInstallAssigned returns the values the script's code lines assign to a
+// variable at the start of a line.
+func svcInstallAssigned(t *testing.T, variable string) []string {
+	t.Helper()
+	var out []string
+	for _, l := range svcInstallCodeLines(t) {
+		if v, ok := strings.CutPrefix(l, variable+"="); ok {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// svcInstallEgressListen is the address and port the egress proxy's socket
+// unit listens on.
+func svcInstallEgressListen() string {
+	return "127.0.0.1:" + strconv.FormatUint(uint64(sandboxnet.EgressHostPort), 10)
+}
+
+// The script's port of the egress proxy is the network policy's constant.
+func svcInstallEgressPort(t *testing.T) {
+	want := []string{strconv.FormatUint(uint64(sandboxnet.EgressHostPort), 10)}
+	if have := svcInstallAssigned(t, "EGRESS_HOST_PORT"); !slices.Equal(have, want) {
+		t.Errorf("the script sets EGRESS_HOST_PORT to %q, sandboxnet.EgressHostPort is %q", have, want)
 	}
 }
 
@@ -947,6 +983,7 @@ var svcInstallGoldenFiles = map[string][]string{
 		"etc/systemd/system/ataniq-render.socket", "etc/systemd/system/ataniq-render-operator.socket", "etc/systemd/system/ataniq-render.service",
 		"etc/systemd/system/ataniq-render-witness.socket", "etc/systemd/system/ataniq-render-witness.service",
 		"etc/systemd/system/ataniq-render-anchor-relay.service",
+		"etc/systemd/system/ataniq-render-egress.socket", "etc/systemd/system/ataniq-render-egress.service",
 		"etc/tmpfiles.d/ataniq.conf", "etc/tmpfiles.d/ataniq-0123456789abcdef.conf",
 		"etc/sysctl.d/60-ataniq-yama.conf",
 	},
@@ -958,6 +995,7 @@ var svcInstallGoldenFiles = map[string][]string{
 		"etc/systemd/system/ataniq-dev-render.socket", "etc/systemd/system/ataniq-dev-render-operator.socket", "etc/systemd/system/ataniq-dev-render.service",
 		"etc/systemd/system/ataniq-dev-render-witness.socket", "etc/systemd/system/ataniq-dev-render-witness.service",
 		"etc/systemd/system/ataniq-dev-render-anchor-relay.service",
+		"etc/systemd/system/ataniq-dev-render-egress.socket", "etc/systemd/system/ataniq-dev-render-egress.service",
 		"etc/tmpfiles.d/ataniq-dev.conf", "etc/tmpfiles.d/ataniq-dev-0123456789abcdef.conf",
 		"etc/sysctl.d/60-ataniq-dev-yama.conf",
 	},
@@ -1824,6 +1862,16 @@ func svcInstallUnitGoldens(t *testing.T) {
 				"RuntimeDirectory=" + filepath.Base(v["RENDER_ANCHOR_RELAY_RUN"]), "RuntimeDirectoryMode=2750",
 				"StateDirectory=" + filepath.Base(v["RENDER_ANCHOR_RELAY_RUN"]), "StateDirectoryMode=0700",
 				"SocketBindAllow=ipv4:tcp:" + v["ANCHOR_LISTEN_PORT"], "SocketBindAllow=ipv6:tcp:" + v["ANCHOR_LISTEN_PORT"], "SocketBindDeny=any"},
+			v["RENDER_EGRESS_SOCKET_UNIT"]: {"Description=Ataniq egress proxy socket", "ListenStream=" + svcInstallEgressListen(),
+				"FileDescriptorName=ataniq-render-egress", "Accept=no", "Service=" + v["RENDER_EGRESS_UNIT"],
+				"IPAddressDeny=any", "IPAddressAllow=127.0.0.1", "[Install]", "WantedBy=sockets.target"},
+			v["RENDER_EGRESS_UNIT"]: {"Description=Ataniq egress proxy", "Requires=" + v["RENDER_EGRESS_SOCKET_UNIT"], "After=" + v["RENDER_EGRESS_SOCKET_UNIT"],
+				"Type=exec", "User=" + v["RENDER_EGRESS_USER"], "Group=" + v["RENDER_EGRESS_USER"], "Sockets=" + v["RENDER_EGRESS_SOCKET_UNIT"],
+				"ExecStart=" + v["LIB_DIR"] + "/" + v["RENDER_EXE"] + " egress",
+				"NoNewPrivileges=yes", "Restart=no", "ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=yes", "PrivateDevices=yes",
+				"CapabilityBoundingSet=", "AmbientCapabilities=",
+				"RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK",
+				"IPAddressDeny=localhost link-local multicast 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7", "SocketBindDeny=any"},
 			v["RENDER_WITNESS_UNIT"]: {"Type=exec", "User=" + v["RENDER_WITNESS_USER"], "Group=" + v["RENDER_WITNESS_USER"],
 				"ExecStart=" + v["LIB_DIR"] + "/" + v["RENDER_WITNESS_EXE"] + " serve",
 				"Requires=" + v["RENDER_WITNESS_SOCKET_UNIT"], "After=" + v["RENDER_WITNESS_SOCKET_UNIT"],
@@ -1876,13 +1924,22 @@ func svcInstallUnitGoldens(t *testing.T) {
 				if counts["Restart"] != 1 || !slices.Contains(lines, "Restart=no") {
 					t.Errorf("%s/%s does not have Restart=no once", m.golden, p)
 				}
-				if (base == v["LAUNCHER_UNIT"] || base == v["RENDER_UNIT"] || base == v["RENDER_WITNESS_UNIT"] || base == v["RENDER_ANCHOR_RELAY_UNIT"]) && slices.Contains(lines, "[Install]") {
+				if (base == v["LAUNCHER_UNIT"] || base == v["RENDER_UNIT"] || base == v["RENDER_WITNESS_UNIT"] || base == v["RENDER_ANCHOR_RELAY_UNIT"] || base == v["RENDER_EGRESS_UNIT"]) && slices.Contains(lines, "[Install]") {
 					t.Errorf("%s/%s has an [Install] section: the socket starts it", m.golden, p)
 				}
 			case strings.HasSuffix(base, ".socket"):
-				for _, k := range []string{"ListenStream", "SocketUser", "SocketGroup", "SocketMode", "FileDescriptorName", "Service"} {
-					if counts[k] != 1 {
-						t.Errorf("%s/%s has %d lines %s, want 1", m.golden, p, counts[k], k)
+				// The egress proxy's is a TCP socket: an owner, a group and a
+				// mode are for socket files.
+				file := 1
+				if base == v["RENDER_EGRESS_SOCKET_UNIT"] {
+					file = 0
+				}
+				for _, c := range []struct {
+					key  string
+					want int
+				}{{"ListenStream", 1}, {"SocketUser", file}, {"SocketGroup", file}, {"SocketMode", file}, {"FileDescriptorName", 1}, {"Service", 1}} {
+					if counts[c.key] != c.want {
+						t.Errorf("%s/%s has %d lines %s, want %d", m.golden, p, counts[c.key], c.key, c.want)
 					}
 				}
 				// The base or instance tmpfiles.d file makes every socket's
@@ -1891,6 +1948,56 @@ func svcInstallUnitGoldens(t *testing.T) {
 					t.Errorf("%s/%s sets DirectoryMode: its folder is a tmpfiles line", m.golden, p)
 				}
 			}
+		}
+	}
+}
+
+// The egress proxy's IP lists are split between its two units: a socket
+// passed in by socket activation has the socket unit's list, never the
+// service's, and the service's own dials have the service's. So the socket
+// admits 127.0.0.1 alone, and the service denies the local and private
+// addresses, allows none back and binds nothing. The next steps of phase base
+// leave both units disabled and stopped.
+func svcInstallEgressLists(t *testing.T) {
+	deny := svcInstallAssigned(t, "RENDER_DENY")
+	if len(deny) != 1 || len(strings.Trim(deny[0], "'")) == 0 {
+		t.Fatalf("the script sets RENDER_DENY to %q", deny)
+	}
+	for _, m := range svcInstallModes {
+		v := svcInstallValues(t, m.names)
+		golden := svcInstallGolden(t, m.golden)
+		socket, service := v["RENDER_EGRESS_SOCKET_UNIT"], v["RENDER_EGRESS_UNIT"]
+		for _, c := range []struct {
+			unit, key string
+			want      []string
+		}{
+			{socket, "IPAddressDeny", []string{"any"}},
+			{socket, "IPAddressAllow", []string{"127.0.0.1"}},
+			{service, "IPAddressDeny", []string{strings.Trim(deny[0], "'")}},
+			{service, "IPAddressAllow", nil},
+			{service, "SocketBindDeny", []string{"any"}},
+			{service, "SocketBindAllow", nil},
+		} {
+			var have []string
+			for _, l := range svcInstallUnitLines(golden["etc/systemd/system/"+c.unit]) {
+				if k, val, ok := strings.Cut(l, "="); ok && k == c.key {
+					have = append(have, val)
+				}
+			}
+			if !slices.Equal(have, c.want) {
+				t.Errorf("%s/%s has %s %q, want %q", m.golden, c.unit, c.key, have, c.want)
+			}
+		}
+		left := 0
+		for _, l := range svcInstallParse(t, svcInstallDry(t, svcInstallNames(t, m.names), "--phase", "base")).after {
+			if strings.Contains(l, "Leave the egress proxy's units disabled and stopped ("+socket+", "+service+")") {
+				left++
+			} else if strings.Contains(l, socket) || strings.Contains(l, service) {
+				t.Errorf("%s: another next step names an egress unit: %q", m.names, l)
+			}
+		}
+		if left != 1 {
+			t.Errorf("%s: %d next steps leave the egress proxy's units disabled and stopped, want 1", m.names, left)
 		}
 	}
 }
@@ -2174,7 +2281,8 @@ func svcInstallRenderPacksFolder(t *testing.T) {
 	}
 }
 
-// The render broker's unit allows exactly the address families its transport
+// The render broker's unit and the egress proxy's, which dials through the same
+// transport, allow exactly the address families that transport
 // opens (AddressFamilies in internal/renderbroker/transport, read with
 // go/parser): the resolver's socket, the provider connections and the
 // netlink read of the host's own addresses, without which the dial-time
@@ -2201,9 +2309,10 @@ func svcInstallRenderFamilies(t *testing.T) {
 	for _, m := range svcInstallModes {
 		v := svcInstallValues(t, m.names)
 		golden := svcInstallGolden(t, m.golden)
-		unit := v["RENDER_UNIT"]
-		if have := families(golden["etc/systemd/system/"+unit]); len(have) != 1 || !slices.Equal(have[0], want) {
-			t.Errorf("%s/%s restricts address families to %q, the transport opens %q", m.golden, unit, have, want)
+		for _, unit := range []string{v["RENDER_UNIT"], v["RENDER_EGRESS_UNIT"]} {
+			if have := families(golden["etc/systemd/system/"+unit]); len(have) != 1 || !slices.Equal(have[0], want) {
+				t.Errorf("%s/%s restricts address families to %q, the transport opens %q", m.golden, unit, have, want)
+			}
 		}
 		witness := v["RENDER_WITNESS_UNIT"]
 		if have := families(golden["etc/systemd/system/"+witness]); len(have) != 1 || !slices.Equal(have[0], []string{"AF_UNIX"}) {
@@ -2536,6 +2645,7 @@ func svcInstallWantSteps(v map[string]string, phase string) [][3]string {
 			{"base.account.render", render, useradd + render},
 			{"base.account.render-witness", witness, useradd + witness},
 			{"base.account.render-anchor-relay", v["RENDER_ANCHOR_RELAY_USER"], useradd + v["RENDER_ANCHOR_RELAY_USER"]},
+			{"base.account.render-egress", v["RENDER_EGRESS_USER"], useradd + v["RENDER_EGRESS_USER"]},
 			{"base.folder.lib", v["LIB_DIR"], dir(v["LIB_DIR"], "root", "root", "0755")},
 			{"base.folder.config", v["CONFIG_DIR"], dir(v["CONFIG_DIR"], "root", "root", "0755")},
 			{"base.folder.launcher-config", filepath.Dir(v["LAUNCHER_DIGESTS"]), dir(filepath.Dir(v["LAUNCHER_DIGESTS"]), "root", "root", "0755")},
@@ -2563,6 +2673,8 @@ func svcInstallWantSteps(v map[string]string, phase string) [][3]string {
 			{"base.unit.render-witness-socket", unit(v["RENDER_WITNESS_SOCKET_UNIT"]), ""},
 			{"base.unit.render-witness", unit(v["RENDER_WITNESS_UNIT"]), ""},
 			{"base.unit.render-anchor-relay", unit(v["RENDER_ANCHOR_RELAY_UNIT"]), ""},
+			{"base.unit.render-egress-socket", unit(v["RENDER_EGRESS_SOCKET_UNIT"]), ""},
+			{"base.unit.render-egress", unit(v["RENDER_EGRESS_UNIT"]), ""},
 		}
 	case "project":
 		return [][3]string{
