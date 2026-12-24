@@ -93,6 +93,15 @@
 // socket: its owner and mode decide who may connect. The launcher of the
 // collecting side checks the listener's account the other way.
 //
+// Beyond the names that clonecheck looks at, only the entries of .git/objects
+// must be plain. HEAD, config, packed-refs and the refs may be links or FIFOs.
+// Git runs as the clone's own account in the view, and the clone's config can
+// name any file of the view by an include, so a link there reaches nothing
+// more. A FIFO there makes git wait: that costs the lead's own connection, and
+// the launcher's idle limit and the unit's limits end it. A check of a few
+// names beside a config that the lead writes would look like a wall and be
+// none.
+//
 // # The fields for tests
 //
 // Every outside fact that Run uses is taken through an exported field of
