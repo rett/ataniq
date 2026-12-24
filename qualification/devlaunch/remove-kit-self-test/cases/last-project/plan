@@ -10,6 +10,7 @@ word: commits collected
 word: recordings delete
 word: upstream /srv/devlaunch-sample/upstream/alpha.git
 word time: 1699999940
+upstream: /srv/devlaunch-sample/upstream/alpha.git, a bare repository
 search pruned: /srv/devlaunch-sample/alpha
 search pruned: /srv/devlaunch-sample/upstream/alpha.git
 search pruned: /etc/ataniq-devlaunch/sandbox-inputs/alpha
@@ -72,4 +73,4 @@ step 14 mark: do
   file: /etc/ataniq-devlaunch/sandbox-inputs/alpha/lead.removed root root 0644
   run: rm -f -- /etc/ataniq-devlaunch/sandbox-inputs/alpha/lead.remove
   run: rm -f -- /etc/ataniq-devlaunch/sandbox-inputs/alpha/lead.removing
-plan sha256 79ea58720325f90ef9e299b105faffe5e8d6d61898ffa66699459d69d2d5b4e0
+plan sha256 82b35808cc54709d6d7fda39dbe078bf3c9f4d07fe342f53c407b07fa7423234

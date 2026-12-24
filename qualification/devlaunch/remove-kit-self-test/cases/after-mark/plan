@@ -5,6 +5,7 @@ holder: ataniq-dev-h01 911 911
 workload: ataniq-dev-w01 921 921
 workspace: /srv/devlaunch-sample/alpha
 word: none needed: the mark is there, only the cleanup is left
+upstream: /srv/devlaunch-sample/upstream/alpha.git, gone
 search pruned: /srv/devlaunch-sample/beta
 search pruned: /etc/ataniq-devlaunch/sandbox-inputs/alpha
 skipped nfs4 /mnt/share
@@ -56,4 +57,4 @@ step 13 numbers: already
   check: the search by 911 911 921 921 finds nothing; files without an owner or a group are noted
 step 14 mark: do
   run: rm -f -- /etc/ataniq-devlaunch/sandbox-inputs/alpha/lead.removing
-plan sha256 6556cd4921b7a0b445ad456ff7cf27e35db5510e25e6f3e575be00607d343227
+plan sha256 ab65ac87de7f7d8b06b368a50c60edb942a2049ce0f07b06f0e0732743dc184b

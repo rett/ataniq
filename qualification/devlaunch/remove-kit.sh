@@ -5,7 +5,9 @@
 # the owner's word names it, and the project's two accounts (the holder and the
 # workload). Searches then prove that no file of the two accounts is left. The
 # kit prints a plan with its SHA-256 and applies it only when root confirms that
-# digest.
+# digest. The upstream is bound to the project: it has at least three
+# components, its last one is NAME or NAME.git, and while it exists it has the
+# form of a repository; any other upstream is removed by hand.
 #
 #   remove-kit.sh --dry --project NAME
 #   remove-kit.sh --self-test
@@ -1721,6 +1723,102 @@ judge_relations() {
   fi
 }
 
+K_UP_HAND='an upstream of another form is removed by hand, and the word names none'
+
+# judge_upstream_name: the upstream is bound to the project: it has at least
+# three components and its last one is NAME or NAME.git.
+judge_upstream_name() {
+  [ -n "$W_UPSTREAM" ] || return 0
+  _jn=${W_UPSTREAM#/}
+  _jn_n=1
+  while :; do
+    case $_jn in
+      */*)
+        _jn=${_jn#*/}
+        _jn_n=$((_jn_n + 1))
+        ;;
+      *) break ;;
+    esac
+  done
+  if [ "$_jn_n" -lt 3 ]; then
+    fail upstream-form "the upstream $W_UPSTREAM has fewer than three components: $K_UP_HAND"
+    return 1
+  fi
+  case $_jn in
+    "$A_PROJECT" | "$A_PROJECT.git") ;;
+    *)
+      fail upstream-form "the last component of the upstream $W_UPSTREAM is not $A_PROJECT or $A_PROJECT.git: $K_UP_HAND"
+      return 1
+      ;;
+  esac
+}
+
+# gather_upstream_repo: F_UPREPO, "gone" for an upstream that no longer
+# exists, else "REL TYPE" of HEAD, objects and refs in it, of .git, and of the
+# three in .git when .git is a real folder. Links are not followed.
+gather_upstream_repo() {
+  F_UPREPO=''
+  [ -n "$W_UPSTREAM" ] || return 0
+  if [ -n "$CASE" ]; then
+    cfv upstream-repo ''
+    F_UPREPO=$CFV
+    return 0
+  fi
+  fact_numbers stat "$W_UPSTREAM" || return 1
+  if [ "$FACT" = absent ]; then
+    F_UPREPO=gone
+    return 0
+  fi
+  for _gu in HEAD objects refs .git .git/HEAD .git/objects .git/refs; do
+    case $_gu in
+      .git/*)
+        case "$NL$F_UPREPO" in
+          *"${NL}.git directory$NL"*) ;;
+          *) continue ;;
+        esac
+        ;;
+    esac
+    fact_numbers stat "$W_UPSTREAM/$_gu" || return 1
+    if [ "$FACT" = absent ]; then
+      _gut=absent
+    else
+      set -- $FACT
+      shift 6
+      _gut=$*
+    fi
+    F_UPREPO="$F_UPREPO$_gu $_gut$NL"
+  done
+}
+
+# judge_upstream_repo: an upstream that exists has the form of a repository: a
+# regular file HEAD and real folders objects and refs directly in it (a bare
+# repository), or a real folder .git that holds those three. W_UPFORM says
+# which, for the plan.
+judge_upstream_repo() {
+  W_UPFORM=''
+  [ -n "$W_UPSTREAM" ] || return 0
+  if [ "$F_UPREPO" = gone ]; then
+    W_UPFORM='gone'
+    return 0
+  fi
+  _ju=$(printf '%s\n' "$F_UPREPO" | awk '
+    function file(x) { return x == "regular file" || x == "regular empty file" }
+    NF >= 2 { v[$1] = substr($0, length($1) + 2) }
+    END {
+      if (file(v["HEAD"]) && v["objects"] == "directory" && v["refs"] == "directory") print "bare"
+      else if (v[".git"] == "directory" && file(v[".git/HEAD"]) && v[".git/objects"] == "directory" && v[".git/refs"] == "directory") print "dotgit"
+      else print "no"
+    }')
+  case $_ju in
+    bare) W_UPFORM='a bare repository' ;;
+    dotgit) W_UPFORM='a repository with a .git folder' ;;
+    *)
+      fail upstream-form "the upstream $W_UPSTREAM has not the form of a repository (a regular file HEAD and real folders objects and refs, in it or in a real folder .git): $K_UP_HAND"
+      return 1
+      ;;
+  esac
+}
+
 # AWK_ACCOUNTS reads the gathered account facts and prints "MISMATCH REASON"
 # when the database does not hold the line's numbers, and "EXISTS NAME" and
 # "GROUP NAME MEMBERS" for the plan.
@@ -1963,6 +2061,7 @@ ${F_word%"$NL"}
 EOF
     p "word time: $W_TIME"
   fi
+  if [ -n "$W_UPSTREAM" ]; then p "upstream: $W_UPSTREAM, $W_UPFORM"; fi
   while IFS= read -r _bp; do
     [ -z "$_bp" ] || p "search pruned: $_bp"
   done <<EOF
@@ -2043,6 +2142,7 @@ plan_all() {
   judge_projects || return 1
   judge_word || return 1
   judge_relations || return 1
+  judge_upstream_name || return 1
   gather_accounts || return 1
   judge_accounts || return 1
   gather_chain ws "$S_WS" || {
@@ -2057,6 +2157,11 @@ plan_all() {
     }
     judge_chain up upstream-parent || return 1
   fi
+  gather_upstream_repo || {
+    fail upstream-form "the folder $W_UPSTREAM cannot be read"
+    return 1
+  }
+  judge_upstream_repo || return 1
   gather_state || return 1
   gather_procs || return 1
   gather_units || return 1
@@ -2647,8 +2752,11 @@ tree_main() {
   mkd 0700 /srv/devlaunch-sample/beta
   put 0644 /srv/devlaunch-sample/beta/o922_922_own "beta's$NL"
   put 0644 /srv/devlaunch-sample/beta/o921_921_stray "a number of alpha's in beta's workspace$NL"
-  mkd 0755 /srv/devlaunch-sample/upstream /srv/devlaunch-sample/upstream/alpha.git
-  put 0644 /srv/devlaunch-sample/upstream/alpha.git/o921_921_HEAD "ref$NL"
+  # The upstream is a bare repository: HEAD, objects and refs in it, and one
+  # file of the accounts below it.
+  mkd 0755 /srv/devlaunch-sample/upstream /srv/devlaunch-sample/upstream/alpha.git /srv/devlaunch-sample/upstream/alpha.git/objects /srv/devlaunch-sample/upstream/alpha.git/refs
+  put 0644 /srv/devlaunch-sample/upstream/alpha.git/HEAD "ref: refs/heads/main$NL"
+  put 0644 /srv/devlaunch-sample/upstream/alpha.git/objects/o921_921_pack "a pack$NL"
   mkd 0755 /tmp /tmp/o911_911_dir /var /var/tmp /var/lib /dev /dev/shm /dev/pts
   put 0644 /tmp/o921_921_note "a note$NL"
   put 0644 /tmp/o911_911_dir/o911_911_inner "inner$NL"

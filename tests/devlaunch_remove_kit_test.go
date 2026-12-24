@@ -662,6 +662,21 @@ func TestDevLaunchRemoveKitRefusals(t *testing.T) {
 		{name: "upstream-parent - the inputs folder", want: "refused: upstream-parent ", change: func(t *testing.T, r string) {
 			drkSetWord(t, r, strings.Replace(drkWordText, drkUp, drkInputs, 1))
 		}},
+		{name: "upstream-form - usr", want: "refused: upstream-form the upstream /usr has fewer than three components", change: func(t *testing.T, r string) {
+			drkSetWord(t, r, strings.Replace(drkWordText, drkUp, "/usr", 1))
+		}},
+		{name: "upstream-form - a shared folder", want: "refused: upstream-form the last component of the upstream /srv/devlaunch-sample/upstream is not alpha", change: func(t *testing.T, r string) {
+			drkSetWord(t, r, strings.Replace(drkWordText, drkUp, "/srv/devlaunch-sample/upstream", 1))
+		}},
+		{name: "upstream-form - no repository", want: "refused: upstream-form the upstream " + drkUp + " has not the form of a repository", change: func(t *testing.T, r string) {
+			_ = os.Remove(r + drkUp + "/HEAD")
+		}},
+		{name: "upstream-form - HEAD a link", want: "refused: upstream-form the upstream " + drkUp + " has not the form of a repository", change: func(t *testing.T, r string) {
+			_ = os.Remove(r + drkUp + "/HEAD")
+			if err := os.Symlink(r+"/tmp/root-file", r+drkUp+"/HEAD"); err != nil {
+				t.Fatal(err)
+			}
+		}},
 		{name: "tools", want: "refused: tools sha256sum ", opts: drkOpts{omit: []string{"sha256sum"}}},
 		{name: "plan-changed", want: "refused: plan-changed the plan changed since you read it", args: []string{"--confirm", strings.Repeat("0", 64)}},
 		{name: "sample - a stand-in missing", want: "refused: sample ", change: func(t *testing.T, r string) { _ = os.Remove(r + "/tools/getent") }},
