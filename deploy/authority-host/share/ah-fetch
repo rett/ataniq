@@ -70,11 +70,11 @@
 #     the signature against SIGNERS for release-signer.
 #  6. It shows `ah-switch --dry --from STAGE [--counter-jump N] ID`, asks for
 #     a yes, and runs `ah-switch --from STAGE [--counter-jump N] ID` with
-#     hangup, interrupt and terminate ignored, then prints `ah-switch status`:
-#     the switch applies the stage's counter rule again, so the owner's jump
-#     is passed to both. The owner types the ack himself; the
-#     helper never prints, types or logs it, and never echoes or logs what was
-#     typed. After a healthy switch it prints one notice line when the
+#     hangup, interrupt and terminate ignored, removes the stage, then prints
+#     `ah-switch status`: the switch applies the stage's counter rule again,
+#     so the owner's jump is passed to both. The owner types the ack himself;
+#     the helper never prints, types or logs it, and never echoes or logs what
+#     was typed. After a healthy switch it prints one notice line when the
 #     installed helper differs from the live release's share/ah-fetch, or the
 #     release has none; it never copies, replaces or runs that copy (DEPLOY.md
 #     step 2 installs it by hand).
@@ -416,7 +416,12 @@ trap '' HUP INT TERM
 RESULT=switch-failed
 say "switching: ah-switch $* $ID (hangup, interrupt and terminate are ignored until it ends)"
 run_vis "$SWITCH" "$@" "$ID"; _r=$?
-rm -f -- "$STATE/$ID.tar" "$KEPT"
+# The switch copied the stage into releases/ and nothing needs it now, so it
+# goes before the status, which would otherwise name a stage that is about to
+# go. STAGE is cleared only when the removal worked: when it did not, the
+# status names a stage that is there, the exit trap tries once more, and the
+# removal never changes the result, which _r alone decides.
+rm -f -- "$STATE/$ID.tar" "$KEPT"; rm -rf -- "$STAGE" && STAGE=''
 say "ah-switch status:"
 run_vis "$SWITCH" status
 [ "$_r" = 0 ] || stop "the switch failed (ah-switch exit $_r): read its output and the status above" switch-failed

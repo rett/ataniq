@@ -182,6 +182,14 @@ flood() {
   i=0; while [ "$i" -lt 400 ]; do printf '%0512d\n' 0 || { : >"$CTL/flood-broken"; exit 3; }; i=$((i + 1)); done
   : >"$CTL/flood-done"
 }
+# stages WORD: records WORD and the folders below the stage folder, in the
+# order of the shell's glob, so that a case sees which stages are there when
+# the switch starts and when the status is asked for.
+stages() {
+  set -- "$1"
+  for d in '@STAGES@'/*; do [ ! -d "$d" ] || set -- "$@" "${d##*/}"; done
+  rec "$@"
+}
 case $1 in
   netproof)
     if [ -f "$CTL/netproof-fail" ]; then printf 'netproof: REFUSED: no program attached\033[2J\nresult: no proof\n'; exit 1; fi
@@ -198,7 +206,7 @@ case $1 in
     printf '%s\necho RAN >>%s\n' '@SHEBANG@' "'@CALLS@'" >"$d/bin/run-me"; chmod 755 "$d/bin/run-me"
     printf 'stage: summary of %s\033[31m red\n' "$2"
     exit 0 ;;
-  status) echo "status: nothing owed"; flood status; exit 0 ;;
+  status) stages status-stages; echo "status: nothing owed"; flood status; exit 0 ;;
   --dry)
     printf 'dry-sig %s\n' "$([ -f "$3/SHA256SUMS.sig" ] && echo yes || echo no)" >>'@CALLS@'
     # dry-die: the step dies before it writes its status, as when the
@@ -207,6 +215,7 @@ case $1 in
     if [ -f "$CTL/dry-fail" ]; then printf 'dry: FAILED\033[2J\n'; exit 1; fi
     printf 'dry run ok\033[2J\n'; exit 0 ;;
   --from)
+    stages switch-stages
     if [ -f "$CTL/switch-wait" ]; then
       : >"$CTL/switch-ready"; i=0
       while [ -f "$CTL/switch-wait" ] && [ "$i" -lt 600 ]; do sleep 0.1; i=$((i + 1)); done
@@ -1670,6 +1679,104 @@ exec '@REAL@' "$@"
 			t.Errorf("exit %d\n%s", code, out2)
 		}
 		g.clean()
+	})
+
+	// The stage that was switched to is removed after the switch, passed or
+	// failed, and before the status is asked for, so that the status does not
+	// name a stage that is about to go. The stub of the switch records the
+	// folders below the stage folder when the switch starts and when the status
+	// is asked for. A stage of another release stays and is seen by both.
+	t.Run("StageIsGoneBeforeTheStatus", func(t *testing.T) {
+		const other = "0018-bbbbbbb.0000000000000009"
+		for _, mode := range []string{"pull", "local", "resume"} {
+			for _, rc := range []string{"0", "1"} {
+				name := mode + " switch-rc " + rc
+				f := newAhf(t)
+				if err := os.MkdirAll(filepath.Join(f.stages, other), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				args, first := []string{ahfID}, ahfID+".0000000000000001"
+				switch mode {
+				case "local":
+					args = []string{"--local", f.local, ahfID}
+				case "resume":
+					// The answer no keeps the stage; the resume stages it again.
+					if out, code := f.run("no\n", ahfID); code != 1 || !f.kept() {
+						t.Fatalf("%s: the first run: exit %d\n%s", name, code, out)
+					}
+					args, first = []string{"--resume", ahfID}, ahfID+".0000000000000002"
+				}
+				f.ctlSet("switch-rc", rc)
+				out, code := f.run("yes\n", args...)
+				if want := map[string]int{"0": 0, "1": 1}[rc]; code != want {
+					t.Errorf("%s: exit %d, want %d\n%s", name, code, want, out)
+				}
+				if got, want := f.called("switch-stages"), "switch-stages ["+first+"] ["+other+"]"; len(got) != 1 || got[0] != want {
+					t.Errorf("%s: the stages when the switch starts: %v, want %v", name, got, want)
+				}
+				if got, want := f.called("status-stages"), "status-stages ["+other+"]"; len(got) != 1 || got[0] != want {
+					t.Errorf("%s: the stages when the status is asked for: %v, want %v", name, got, want)
+				}
+				if sw, st := f.index("ah-switch [--from]"), f.index("status-stages"); sw < 0 || st < sw {
+					t.Errorf("%s: the switch is call %d and the status call %d", name, sw, st)
+				}
+				if dirs := f.stageDirs(); len(dirs) != 1 || dirs[0] != filepath.Join(f.stages, other) {
+					t.Errorf("%s: stages left: %v", name, dirs)
+				}
+				entries, _ := os.ReadDir(f.state)
+				for _, e := range entries {
+					if e.Name() != "log" {
+						t.Errorf("%s: left in the state folder: %s", name, e.Name())
+					}
+				}
+				end := map[string]string{"0": " switched\n", "1": " switch-failed\n"}[rc]
+				if !strings.HasSuffix(f.log(), end) {
+					t.Errorf("%s: log %q does not end with %q", name, f.log(), end)
+				}
+			}
+		}
+	})
+
+	// A stage that could not be removed after the switch is still there for
+	// the status, which names it, and is tried again as the helper ends. The
+	// fixture's rm is a stub that fails once on a stage and else runs the real
+	// rm. The removal never changes the result of the switch.
+	t.Run("StageThatStaysIsNamedAndTriedAgain", func(t *testing.T) {
+		realRm := ahfTool(t, "rm")
+		const rmStub = `#!/bin/sh
+CTL='@CTL@'
+if [ $# = 3 ] && [ "$1" = -rf ] && [ "$2" = -- ] && [ -f "$CTL/rm-fail" ]; then
+  case $3 in
+    '@STAGES@'/*) '@REAL@' -f "$CTL/rm-fail"; echo "rm: cannot remove $3: stub" >&2; exit 1 ;;
+  esac
+fi
+exec '@REAL@' "$@"
+`
+		for _, rc := range []string{"0", "1"} {
+			f := newAhf(t)
+			rm := filepath.Join(f.root, "usr/bin/rm")
+			if err := os.Remove(rm); err != nil {
+				t.Fatal(err)
+			}
+			ahfWrite(t, rm, strings.ReplaceAll(ahfStubText(rmStub, "rm", testShebang, f.ctl, f.calls, f.stages), "@REAL@", realRm), 0o755)
+			f.ctlSet("rm-fail", "")
+			f.ctlSet("switch-rc", rc)
+			out, code := f.run("yes\n", "--local", f.local, ahfID)
+			if want := map[string]int{"0": 0, "1": 1}[rc]; code != want {
+				t.Errorf("switch-rc %s: exit %d, want %d\n%s", rc, code, want, out)
+			}
+			if f.exists(filepath.Join(f.ctl, "rm-fail")) {
+				t.Errorf("switch-rc %s: the removal of the stage never failed", rc)
+			}
+			if got, want := f.called("status-stages"), "status-stages ["+ahfID+".0000000000000001]"; len(got) != 1 || got[0] != want {
+				t.Errorf("switch-rc %s: the stages when the status is asked for: %v, want %v", rc, got, want)
+			}
+			end := map[string]string{"0": " switched\n", "1": " switch-failed\n"}[rc]
+			if !strings.HasSuffix(f.log(), end) {
+				t.Errorf("switch-rc %s: log %q does not end with %q", rc, f.log(), end)
+			}
+			f.clean()
+		}
 	})
 
 	t.Run("HelperNoticeAfterSwitch", func(t *testing.T) {
