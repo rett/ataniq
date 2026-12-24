@@ -277,9 +277,19 @@ const scrollWindow = deskgrid.MaxKept + 1
 // write gives the emulator output in slices and takes the rows that scrolled off
 // out of it after each. A line feed scrolls one row, so the window holds all the
 // rows of a slice; if sequences that scroll many rows at once overflow it, the
-// newest MaxKept are still there. A slice also ends after a digit and a b, which
-// may be the end of a repeat that closed the window (see start), so that the
-// output after it finds the window open again.
+// newest MaxKept are still there. Rows that scroll in the same slice before a
+// CSI 3 J are not kept: it empties the window before they are taken out.
+//
+// A slice also ends after a digit and a b, which may be the end of a repeat that
+// closed the window (see start), so that the output after it finds the window
+// open again. After another form of such a repeat (CSI 500 ; b, or a control byte
+// before the b) the window opens at the next slice, at most MaxKept bytes later,
+// and the rows that scroll off until then are not kept.
+//
+// The end of a slice draws the character before it. When it falls between a
+// character and its combining mark, a later repeat repeats that character, and
+// not the one that it would repeat after one uncut write. The live rows can
+// differ there.
 func (p *picture) write(b []byte) {
 	for len(b) > 0 {
 		n := min(len(b), deskgrid.MaxKept)

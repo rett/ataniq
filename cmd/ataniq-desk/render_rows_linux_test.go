@@ -328,8 +328,10 @@ func TestRendererDropsRows(t *testing.T) {
 	}
 }
 
-// The screen is what an emulator that has no scrollback and gets the output
-// whole shows. A long repeat is what the scrollback would change.
+// For these streams the screen is what an emulator that has no scrollback and
+// gets the output whole shows. A long repeat is what the scrollback would change.
+// The streams leave out the one known exception: a slice that ends between a
+// character and its combining mark, with a repeat after it (see write).
 func TestRendererLiveRowsWithoutScrollback(t *testing.T) {
 	pieces := []string{
 		"plain text ", "0b1b", "漢字", "e\u0301", "\U0001F469\u200d\U0001F680", "\r\n", "\n\n\n", "\t", "x\x1b[7b",
