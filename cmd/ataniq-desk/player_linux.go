@@ -105,6 +105,10 @@ var playTexts = []string{
 // ended, as one that hangs in a file read.
 var errPlayBusy = errors.New("another recording is still closing")
 
+// errPlayOff is returned when desk.conf does not let the desk play recordings.
+// The desk offers no p then, so this is the second line of defence.
+var errPlayOff = errors.New("playback is off")
+
 // playSink is the renderer of a recording as the player uses it.
 type playSink interface {
 	stepSink
@@ -228,12 +232,15 @@ type playback struct {
 
 // openPlayback opens the recording of row's lead and starts its goroutine. The
 // renderer, which open starts at rows and cols, comes with the first segment.
-// The only error is errPlayBusy.
+// The only errors are errPlayOff, before anything else is done, and errPlayBusy.
 func (r *recordings) openPlayback(open func(rows, cols int) (playSink, error), row clientapi.DirectoryRow, rows, cols int) (*playback, error) {
 	return r.openPlaybackIn(playEnv{clock: realPlayClock(), entries: maxPlayEntries, segment: maxPlaySegment}, open, row, rows, cols)
 }
 
 func (r *recordings) openPlaybackIn(env playEnv, open func(rows, cols int) (playSink, error), row clientapi.DirectoryRow, rows, cols int) (*playback, error) {
+	if !r.mayPlay() {
+		return nil, errPlayOff
+	}
 	r.mu.Lock()
 	busy := r.playing
 	r.playing = true
@@ -403,12 +410,13 @@ type playRun struct {
 	last  time.Duration // the time of that record
 	shot  bool          // a snapshot of this pass was given to the sink
 	// over is that the entry has ended, with its line, and final that nothing
-	// comes after it.
+	// comes after it. The recording then shows as paused until a key goes
+	// elsewhere, which starts another pass.
 	over, final bool
 
 	// What the player does with it.
 	failed  string // the state of a failed renderer
-	paused  bool
+	paused  bool   // by the owner's key, never by the end of the recording
 	speed   int
 	blank   bool          // no grid may be shown
 	settles bool          // the pane is shown once the sink has answered
@@ -572,7 +580,7 @@ func (r *playRun) file(what playFile, f func()) {
 func (r *playRun) show() {
 	e := r.cat.entries[r.entry]
 	d := playDisplay{
-		state: r.state(), at: e.start.Add(r.last), paused: r.paused, speed: r.speed,
+		state: r.state(), at: e.start.Add(r.last), paused: r.paused || r.final, speed: r.speed,
 		entry: r.entry + 1, entries: len(r.cat.entries),
 		launch: r.launches[r.entry], launches: r.launchN,
 		line: r.line, lineAt: r.lineAt,
@@ -599,7 +607,7 @@ func (r *playRun) state() string {
 		return r.failed
 	case r.moving:
 		return playMoving
-	case r.paused:
+	case r.paused || r.final:
 		return playPaused
 	case r.quiet > 0:
 		return playQuiet + playTime(r.quiet) + playQuietEnd
@@ -785,7 +793,7 @@ func (r *playRun) goOn() {
 		r.goTo(r.entry+1, false)
 		return
 	}
-	r.final, r.paused = true, true
+	r.final = true
 	r.endEntry(playLineEnd+r.cat.listed.UTC().Format(recordedLayout), r.last)
 }
 
@@ -1029,7 +1037,7 @@ func (r *playRun) move(by time.Duration) {
 	r.stopTimer()
 	r.newWait()
 	r.target, r.back = max(0, from+by), by < 0
-	r.moving, r.settles, r.blank = true, false, true
+	r.moving, r.settles, r.blank, r.final = true, false, true, false
 	r.show()
 	if !r.back || runs && r.last <= r.target {
 		return

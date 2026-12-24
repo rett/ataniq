@@ -404,6 +404,7 @@ func newPlayerRig(t *testing.T) *playerRig {
 		files: map[playFile]int{}, gates: map[playFile]*playerGate{},
 	}
 	r.clock.at = r.now
+	r.src.playback = true
 	for what := playFileFolder; what <= playFileClose; what++ {
 		r.gates[what] = &playerGate{}
 	}
@@ -883,6 +884,57 @@ func TestPlaybackKeys(t *testing.T) {
 		p.key(' ')
 		r.pass(600 * time.Millisecond)
 		r.see("the next record", func(d playDisplay) bool { return d.at.Equal(start.Add(30*time.Second)) && !d.paused })
+	})
+	// The end of the recording pauses it too, until a key goes elsewhere. A pause
+	// of the owner's own stays.
+	t.Run("a key from the end", func(t *testing.T) {
+		for _, own := range []bool{false, true} {
+			for _, k := range "[{(" {
+				t.Run(fmt.Sprintf("%c, paused %v", k, own), func(t *testing.T) {
+					r := newPlayerRig(t)
+					r.short(playerLaunch(1), r.now.Add(-2*time.Hour), "s1")
+					r.short(r.wireLaunch(), r.now.Add(-time.Hour), "s2")
+					p := r.open()
+					r.waitsFor(time.Second)
+					if own {
+						p.key(' ')
+						r.seeState(playPaused)
+						p.key(']') // the segment has no minute more
+					} else {
+						r.clock.advance(time.Second)
+					}
+					end := r.seeLine(playLineEnd + r.now.Format(recordedLayout))
+					if !end.paused || end.state != playPaused {
+						t.Errorf("at the end: %+v", end)
+					}
+					// A space there changes nothing, now or later.
+					p.key(' ')
+					entry := 2
+					p.key(byte(k))
+					if k != '[' {
+						entry = 1
+						r.pass(playKeyWait)
+					}
+					want := playPlaying
+					if own {
+						want = playPaused
+					}
+					d := r.see("the screen", func(d playDisplay) bool {
+						return d.entry == entry && d.grid != nil && !strings.HasPrefix(d.line, playLineEnd)
+					})
+					if d.state != want || d.paused != own {
+						t.Errorf("after the key: %+v, want the state %q", d, want)
+					}
+					if own {
+						if w := r.clock.waits(); len(w) != 0 {
+							t.Errorf("the paused play waits for %v", w)
+						}
+						return
+					}
+					r.waitsFor(time.Second) // for the next record
+				})
+			}
+		}
 	})
 	t.Run("a paused play shows the entry a key goes to", func(t *testing.T) {
 		r := newPlayerRig(t)

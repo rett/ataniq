@@ -124,7 +124,7 @@ const (
 
 func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (net.Conn, error), views *Views, updates chan<- *deskScreen, keys <-chan deskKey, outcome *deskOutcome) error {
 	s := deskScreen{deskState: outcome.viewer()}
-	s.hasRecordings = views.recordings != nil
+	s.playback = views.recordings.mayPlay()
 	defer func() { outcome.pending = s.pending }()
 	var closeView func()
 	endView := func() {

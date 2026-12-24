@@ -76,6 +76,21 @@ func (r *playerReal) open() (*playback, error) {
 	return p, err
 }
 
+// openPaused opens the recording with a pause of the owner's, whose key comes
+// before the first screen.
+func (r *playerReal) openPaused() *playback {
+	r.t.Helper()
+	folder := r.gates[playFileFolder]
+	folder.close()
+	defer folder.open()
+	p, err := r.open()
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	p.key(' ')
+	return p
+}
+
 // view waits for the renderer number n of the recording, from 1.
 func (r *playerReal) view(n int) *View {
 	r.t.Helper()
@@ -176,11 +191,12 @@ func TestPlaybackRendererHostileBytes(t *testing.T) {
 	os.Stdout, os.Stderr = slave, slave
 	defer func() { os.Stdout, os.Stderr = stdout, stderr }()
 
-	p, err := r.open()
-	if err != nil {
-		t.Fatal(err)
-	}
+	p := r.openPaused()
 	playerConfined(t, r.view(1))
+	r.seeEntry(3)
+	for range 3 {
+		p.key(']') // past the last record, two minutes on
+	}
 	r.atEnd()
 	check := func(entry int) {
 		t.Helper()
@@ -254,11 +270,7 @@ func TestPlaybackRendererOwnKey(t *testing.T) {
 	feed(t, live, "LIVE")
 	waitGrid(t, live, "LIVE")
 
-	p, err := r.open()
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.atEnd()
+	p := r.openPaused()
 	for n := 1; n <= maxRestarts+1; n++ {
 		v := r.view(n)
 		if v == live || v.cmd.Process.Pid == live.cmd.Process.Pid {
@@ -416,12 +428,9 @@ func TestPlaybackRendererDescriptors(t *testing.T) {
 		r.segment(r.now.Add(time.Duration(i-segments)*time.Hour), fmt.Sprintf("s%d.", i+1), "x")
 	}
 	before := len(playerFDs(t))
-	p, err := r.open()
-	if err != nil {
-		t.Fatal(err)
-	}
+	p := r.openPaused()
 	playerConfined(t, r.view(1))
-	r.atEnd()
+	r.seeEntry(segments)
 	p.key('(')
 	r.seeEntry(1)
 	opened := r.done(playFileOpen)

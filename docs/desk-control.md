@@ -109,13 +109,17 @@ output too, and has a renderer of its own.
    optional line `recordings=ABSOLUTE_PATH`, at most once, names the folder
    of the holders' recordings, so that the selection row can say whether the
    selected lead is being recorded (see
-   [using the managed view](#using-the-managed-view)) and `p` can play its
-   recording (see [playing a recording](#playing-a-recording)). The path must be
+   [using the managed view](#using-the-managed-view)). The path must be
    absolute and clean (no empty, `.` or `..` element and no trailing slash).
+   A second optional line `playback=on`, at most once, lets `p` play that
+   recording (see [playing a recording](#playing-a-recording)). `on` is its
+   only value, and it needs the `recordings` line, before or after it. Without
+   it playback is off, and the selection row shows the recording state all the
+   same.
    Any other key, or a key given twice, stops the desk before it connects.
-   Without the line the desk reads no recording and every screen is as
-   before. The AI-host desk kit's check judges the `recordings` line by the
-   same rule as the desk: at most once, absolute and clean.
+   Without the `recordings` line the desk reads no recording and every screen
+   is as before. The AI-host desk kit's check judges both lines by the
+   same rules as the desk.
 5. Connects to the socket and reads the socket's own credentials from the kernel
    through `internal/peercred`. The socket must be root's: the system manager
    makes it and the daemon only inherits it, so the kernel names root, not the
@@ -374,7 +378,13 @@ again, select another lead, or the lead starts a new launch.
 
 ### Playing a recording
 
-With the `recordings` line of `desk.conf`, press `p` to play the recording of the
+Playback is off until `desk.conf` holds `playback=on` beside its `recordings`
+line. The `recordings` line alone gives only the recording state on the selection
+row. The desk reads the file once, when it starts. Opening a recording needs no
+phone card and leaves no trace in any journal, so with playback on anyone at the
+desk can play what the folder still holds of a lead's screens.
+
+With playback on, press `p` to play the recording of the
 selected lead. The footer shows `p recording` as its last hint. On a narrow
 terminal the end of the footer is cut, and `p` works all the same. An open view
 is closed first and does not open again by itself. The recording starts at the
@@ -382,6 +392,8 @@ newest segment that the desk can read, whatever launch the row shows.
 
 The desk offers `p` only when all of this holds:
 
+- playback is on. While it is off there is no hint, and `p` does nothing and
+  leaves no note;
 - the row names a lead and a valid project key;
 - the desk has read the row's window status, and the desk is not locked. A
   locked desk never offers `p`, and neither does a row whose status is missing or
@@ -445,7 +457,7 @@ The second row starts with the state:
 | --- | --- |
 | `reading the recordings folder (N files)` | The desk reads the header of every segment in the project's folder, and has dealt with N. |
 | `playing` | The recording plays. |
-| `paused` | You paused it, or it is at its end. |
+| `paused` | You paused it, or it is at its end. A key that goes from the end to another place plays on there, unless you had paused it. |
 | `moving` | The desk goes to the place that `[` or `]` asked for. The pane is empty until it is there. |
 | `quiet for H:MM:SS (shortened)` | Nothing was recorded for that time, and the desk waits a second for it. |
 | `disk slow: nothing read for Ns` | One operation on the folder or on a file has run for N seconds, at least two. |
@@ -506,8 +518,10 @@ or `Enlarge for launch`. It never shows a part of an epoch or an intent.
 The list of segments is read once, when the recording is opened. To see newer
 segments, press `p` twice: once to close the recording and once to open it again.
 If the desk still waits for the disk then, it shows
-`The last recording is still closing. Try again later.` For any other reason it
-shows `Recording unavailable.`
+`The last recording is still closing. Try again later.` The only other note
+that `p` can leave is `Recording unavailable.`: the desk refuses to open a recording while playback is
+off, even if a fault made it offer `p`. Every other failure is shown as a state
+inside the recording's frame.
 
 The desk closes a recording by itself when a refresh shows that the row is gone or
 that `p` would no longer be offered. The note is then

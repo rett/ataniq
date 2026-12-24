@@ -1,11 +1,12 @@
 package main
 
 import (
-	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -309,42 +310,98 @@ func (w *controlWorker) twoReads() {
 	}
 }
 
-func TestPlaybackWithoutRecordingsLine(t *testing.T) {
+// Without playback in desk.conf p is no key of the desk, whether or not the file
+// names a recordings folder. The recording state does not depend on it.
+func TestPlaybackOff(t *testing.T) {
+	for name, folder := range map[string]bool{"no recordings line": false, "recordings alone": true} {
+		t.Run(name, func(t *testing.T) {
+			d := newPlaybackDesk(t)
+			d.rig.src.playback = false
+			var folders atomic.Int64 // how often a project's folder was opened
+			projectOK := d.rig.src.projectOK
+			d.rig.src.projectOK = func(uid, gid uint32) bool { folders.Add(1); return projectOK(uid, gid) }
+			tune := d.tuneViews
+			d.tuneViews = func(v *Views) {
+				if folder {
+					tune(v)
+				}
+				v.refreshEvery = time.Hour // so every request and listing after the first is the key's
+			}
+			w := d.worker()
+			if (d.views.recordings != nil) != folder || w.screen.playback {
+				t.Fatalf("recordings folder %v, playback %v", d.views.recordings != nil, w.screen.playback)
+			}
+			state := ""
+			if folder {
+				state = recordedAt(d.rig.now.Add(-time.Hour + time.Second))
+			}
+			const help = "q quit   v view   w request window   b brake-stop   L lock desk"
+			now := time.Now()
+			check := func(when string) {
+				t.Helper()
+				if got := w.screen.recordingText(); got != state {
+					t.Errorf("%s the recording state is %q, want %q", when, got, state)
+				}
+				for _, size := range [][2]int{{8, 24}, {testRows, 80}, {testRows, testCols}} {
+					got := string(w.screen.paint(size[0], size[1], now))
+					if strings.Contains(got, playHint) || strings.Contains(got, "RECORDING") || !folder && strings.Contains(got, "recording") {
+						t.Errorf("%s, at %v the screen has a word on playing: %q", when, size, got)
+					}
+					// The switch adds the hint at the end, and nothing else.
+					with := *w.screen
+					with.playback = true
+					lines, more := w.screen.paintedAt(size[0], testCols, now), with.paintedAt(size[0], testCols, now)
+					if lines[size[0]-1] != help || more[size[0]-1] != help+"   "+playHint {
+						t.Errorf("%s: help %q, with playback %q", when, lines[size[0]-1], more[size[0]-1])
+					}
+					if strings.Join(lines[:size[0]-1], "\n") != strings.Join(more[:size[0]-1], "\n") {
+						t.Errorf("%s: playback changes more than the help", when)
+					}
+				}
+			}
+			check("at first")
+			if w.screen.wants(missedKey{key: 'p'}, now) {
+				t.Error("a missed p is kept")
+			}
+			requests, opened := d.requestIndex(), folders.Load()
+			w.press('p')
+			if w.screen.play != nil || w.screen.note != "" || d.rig.alive() {
+				t.Errorf("p did something: recording %v, note %q", w.screen.play, w.screen.note)
+			}
+			if n := d.requestIndex() - requests; n != 0 {
+				t.Errorf("p made %d requests", n)
+			}
+			if n := folders.Load() - opened; n != 0 {
+				t.Errorf("p opened the project's folder %d times", n)
+			}
+			check("after p")
+		})
+	}
+}
+
+// Behind the offer, openPlayback refuses by itself, and the desk says so.
+func TestPlaybackOffRefusesOpen(t *testing.T) {
 	d := newPlaybackDesk(t)
-	d.tuneViews = nil
 	w := d.worker()
-	if d.views.recordings != nil || w.screen.hasRecordings {
-		t.Fatal("the desk has a recordings folder")
-	}
-	const help = "q quit   v view   w request window   b brake-stop   L lock desk"
-	now := time.Now()
-	check := func(when string) {
-		t.Helper()
-		for _, size := range [][2]int{{8, 24}, {testRows, 80}, {testRows, testCols}} {
-			got := w.screen.paint(size[0], size[1], now)
-			if bytes.Contains(got, []byte("recording")) || bytes.Contains(got, []byte("RECORDING")) {
-				t.Errorf("%s, at %v the screen has a word on recordings: %q", when, size, got)
-			}
-			// The line of desk.conf adds the hint at the end, and nothing else.
-			with := *w.screen
-			with.hasRecordings = true
-			lines, more := w.screen.paintedAt(size[0], testCols, now), with.paintedAt(size[0], testCols, now)
-			if lines[size[0]-1] != help || more[size[0]-1] != help+"   "+playHint {
-				t.Errorf("%s: help %q, with a recordings line %q", when, lines[size[0]-1], more[size[0]-1])
-			}
-			if strings.Join(lines[:size[0]-1], "\n") != strings.Join(more[:size[0]-1], "\n") {
-				t.Errorf("%s: a recordings line changes more than the help", when)
-			}
-		}
-	}
-	check("at first")
-	before := d.requestIndex()
+	d.rig.src.playback = false // the screen offers p still
 	w.press('p')
-	if w.screen.play != nil || w.screen.note != "" || d.rig.alive() {
-		t.Errorf("p did something: recording %v, note %q", w.screen.play, w.screen.note)
+	if w.screen.play != nil || d.rig.alive() || w.screen.note != playUnavailableNote {
+		t.Errorf("recording %v, note %q", w.screen.play, w.screen.note)
 	}
-	check("after p")
-	d.checkOperations(before)
+
+	opened := 0
+	sink := func(int, int) (playSink, error) { opened++; return nil, errors.New("opened") }
+	d.rig.src.playing = true // also while another recording closes
+	if p, err := d.rig.src.openPlayback(sink, d.rig.row, testRows, testCols); p != nil || err != errPlayOff {
+		t.Errorf("opened %v, %v", p, err)
+	}
+	d.rig.src.playing = false
+	if p, err := (*recordings)(nil).openPlayback(sink, d.rig.row, testRows, testCols); p != nil || err != errPlayOff {
+		t.Errorf("without a folder: opened %v, %v", p, err)
+	}
+	if opened != 0 || d.rig.alive() {
+		t.Errorf("%d renderers were started, alive %v", opened, d.rig.alive())
+	}
 }
 
 // This is the second of the two layers that keep keys from a lead while a
