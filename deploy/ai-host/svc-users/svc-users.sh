@@ -232,12 +232,17 @@ kind_steps() {
 #   pinned HEX NAME, pinbad N     each line of etc/ataniq/launcher/digests
 #   instkey KEY VALUE             the lines authority and incarnation of the
 #                                 instance file
-#   unit KIND PATH [-> TARGET]    ataniq* entries, links to ataniq-m2- names and
-#                                 a socket.d that is a link, in the system unit
-#                                 search paths
+#   unit KIND PATH [-> TARGET]    ataniq* entries, links to ataniq-m2- names, a
+#                                 socket.d directly in a search path when it is
+#                                 a link, and a link directly in a search path
+#                                 named *.socket with ataniqd-desk.socket or
+#                                 ataniq-launcher.socket in its target (a second
+#                                 name of the unit), in the system unit search
+#                                 paths
 #   globaldropin PATH             a file under a service.d folder there, and a
 #                                 *.conf file or link (not one to /dev/null)
-#                                 under a socket.d folder
+#                                 under a socket.d folder directly in a search
+#                                 path
 #   sockunit KEY VALUE            the [Socket] lines of ataniqd-desk.socket
 #   polkit SHA256 SYSTEMD1 ATANIQ PATH
 #                                 each polkit rule file
@@ -630,11 +635,19 @@ rec_units() {
 # that is not KEY=VALUE or ends in a backslash, and a section header that is not
 # closed, is a badline. A unit that is a link is not read: rec_units lists the
 # link. Nor is a unit below /etc/systemd or /etc/systemd/system when either is a
-# link: the judge reports the folder.
+# link: the judge reports the folder. Nor is it when one of the two folders or the
+# unit itself is not root's or can be written by its group or by others: the judge
+# reports that and leaves the unit unjudged. Under --tree the files belong to the
+# user of the test, so the owner is tested on a real host alone, the write bits in both.
 rec_sockunit() {
   su_f=$RT/etc/systemd/system/ataniqd-desk.socket
   [ -f "$su_f" ] && ! [ -L "$su_f" ] || return 0
   ! [ -L "$RT/etc/systemd" ] && ! [ -L "$RT/etc/systemd/system" ] || return 0
+  for su_p in "$RT/etc/systemd" "$RT/etc/systemd/system" "$su_f"; do
+    su_s=$(stat -c '%u %a' -- "$su_p" 2>/dev/null) || return 0
+    [ -n "$RT" ] || [ "${su_s%% *}" = 0 ] || return 0
+    [ $((0${su_s#* } & 022)) -eq 0 ] || return 0
+  done
   if ! [ -r "$su_f" ]; then
     say "badline sockunit -"
     return 0
@@ -1207,6 +1220,8 @@ judge_paths() {
       if (nfind + nstop == fbad) {
         if (gone(u)) finding("DeskSocketNotFromManager", u " is missing")
         else if (here(u) && sk[u] == "l") finding("DeskSocketNotFromManager", u " is a link, and the check reads no unit through a link")
+        else if (here(u) && sk[u] != "f") finding("DeskSocketNotFromManager", u " is " kindname(sk[u]) ", not a regular file")
+        else if (here(u) && (su[u] != 0 || gw(sm[u]) || ow(sm[u]))) finding("DeskSocketNotFromManager", u " is not root-owned, or can be written by its group or by others (uid " su[u] ", mode " sm[u] ")")
         else if (here(u)) {
           if (instok) unitkey("ListenStream", "/run/ataniq/" inst "/desk/desk.sock")
           unitkey("SocketUser", "root")

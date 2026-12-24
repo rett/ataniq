@@ -597,7 +597,8 @@ mode 0600. Check its unit, and have the system manager make the socket again.
 **38. DeskSocketNotFromManager.** The desk socket is not made by the system
 manager as this layout says. Either the socket is not owned by root with group
 `ataniq-desk` and mode 0660, or the unit `/etc/systemd/system/ataniqd-desk.socket`
-is missing, is a link or does not set `ListenStream` to the desk path,
+is missing, is a link, is not a regular file of root that its group and others
+cannot write, or does not set `ListenStream` to the desk path,
 `SocketUser` to `root`, `SocketGroup` to `ataniq-desk`, `SocketMode` to `0660`
 and `FileDescriptorName` to `ataniq-desk`. The check reads no unit through a
 link, so root makes a unit that is a link a regular file. The same finding names
@@ -733,6 +734,10 @@ boot; set a wrong one right in place, as the install says.
 - The allow-list of global drop-ins that the launcher accepts is the launcher's
   own check; here a global drop-in for services is only a note, and one for
   sockets is a finding.
+- Search paths that are one folder (a link) are read once, under the first name
+  of the list, so a copy reached through a linked transient or `generator.early`
+  folder is recorded under the harmless name. The owner and mode of the other
+  search paths, and of a folder that a linked one leads to, are not judged.
 - The rules of the desk account itself (its shell, keys, sshd settings, session
   end, `cron` and `at` deny, the persistent Yama setting) are the desk kit's.
 - The home, the daemon and the launcher need no unprivileged ptrace, so Yama

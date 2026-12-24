@@ -80,7 +80,7 @@ var svcUsersCases = []svcUsersCase{
 	{"GateSocketMode", "GateSocketMode", false, []string{"gate-socket-mode"}},
 	{"BrokerSocketMode", "BrokerSocketMode", false, []string{"broker-socket-mode"}},
 	{"AdminSocketMode", "AdminSocketMode", false, []string{"admin-socket-mode"}},
-	{"DeskSocketNotFromManager", "DeskSocketNotFromManager", false, []string{"desk-socket-not-from-manager", "desk-socket-unit-missing", "desk-socket-unit-link", "desk-socket-unit-wrong-mode", "desk-socket-unit-indented-listen", "desk-socket-unit-tab-indented-mode", "desk-socket-unit-listen-elsewhere", "desk-socket-unit-no-descriptor-name", "desk-socket-dropin", "desk-socket-shadow-copy", "desk-socket-prefix-dropin", "launcher-socket-prefix-dropin", "socket-type-dropin", "desk-socket-alias", "launcher-socket-alias", "desk-socket-unit-folder-link", "desk-socket-unit-folder-writable"}},
+	{"DeskSocketNotFromManager", "DeskSocketNotFromManager", false, []string{"desk-socket-not-from-manager", "desk-socket-unit-missing", "desk-socket-unit-link", "desk-socket-unit-wrong-mode", "desk-socket-unit-indented-listen", "desk-socket-unit-tab-indented-mode", "desk-socket-unit-listen-elsewhere", "desk-socket-unit-no-descriptor-name", "desk-socket-dropin", "desk-socket-shadow-copy", "desk-socket-prefix-dropin", "launcher-socket-prefix-dropin", "socket-type-dropin", "desk-socket-alias", "launcher-socket-alias", "desk-socket-unit-folder-link", "desk-socket-unit-folder-writable", "desk-socket-unit-writable", "desk-socket-unit-not-root"}},
 	{"LaunchFolderNotRootOwned", "LaunchFolderNotRootOwned", false, []string{"launch-folder-not-root-owned", "launch-record-wrong-mode", "launch-definition-wrong-mode", "launch-record-not-holder-group", "launch-ctl-not-setgid", "launch-ctl-not-holder-owned", "launch-state-wrong-mode", "launch-hook-wrong-group"}},
 	{"UnexpectedLaunchEntry", "UnexpectedLaunchEntry", false, []string{"unexpected-launch-entry", "unexpected-hook-entry", "unexpected-launch-file"}},
 	{"SecondInstanceStops", "SecondInstanceStops", true, []string{"second-instance"}},
@@ -1550,6 +1550,12 @@ func svcUsersSocketAliases(t *testing.T) {
 		{"the launcher socket as a link to the desk socket", [][2]string{{desk, "usr/lib/systemd/system/" + launcher}},
 			[]string{"unit l /usr/lib/systemd/system/" + launcher + " -> " + desk},
 			[]string{finding + "/usr/lib/systemd/system/" + launcher + " is a second name (an alias) of " + desk + tail}},
+		{"an alias named like a managed unit has both findings", [][2]string{{"/etc/systemd/system/" + desk, "etc/systemd/system/ataniq-m2-x.socket"}},
+			[]string{"unit l /etc/systemd/system/ataniq-m2-x.socket -> /etc/systemd/system/" + desk},
+			[]string{
+				finding + "/etc/systemd/system/ataniq-m2-x.socket is a second name (an alias) of " + desk + tail,
+				"finding: M2Alias: /etc/systemd/system/ataniq-m2-x.socket is a link named like a managed unit (to /etc/systemd/system/" + desk + ")",
+			}},
 		{"links that are no alias", [][2]string{
 			{"../" + desk, "etc/systemd/system/sub.wants/other.socket"},
 			{"../" + desk, "etc/systemd/system/sub.wants/ataniq-x.socket"},
@@ -1643,6 +1649,8 @@ func svcUsersSocketUnitFolderLinkIsNotRead(t *testing.T) {
 			for _, tc := range []struct{ name, stat, want string }{
 				{"a link", "stat l 0 0 777 " + folder, "finding: DeskSocketNotFromManager: " + folder + " is a link, and the check reads no unit through a link"},
 				{"a folder of another account", "stat d 1000 1000 755 " + folder, "finding: DeskSocketNotFromManager: " + folder + " is owned by uid 1000, not by root"},
+				{"a regular file", "stat f 0 0 644 " + folder, "finding: DeskSocketNotFromManager: " + folder + " is a regular file, not a folder"},
+				{"a folder others can write", "stat d 0 0 757 " + folder, "finding: DeskSocketNotFromManager: " + folder + " is writable by its group or by others (mode 757)"},
 			} {
 				var judged []string
 				for _, l := range strings.Split(strings.TrimSuffix(string(host), "\n"), "\n") {
@@ -1658,6 +1666,38 @@ func svcUsersSocketUnitFolderLinkIsNotRead(t *testing.T) {
 				if got := svcUsersLines(report, "finding: ", "stop: "); code != 1 || !slices.Equal(got, []string{tc.want}) {
 					t.Errorf("%s: exit %d, want 1 and the finding\n got  %q\n want %q", tc.name, code, got, []string{tc.want})
 				}
+			}
+		})
+	}
+
+	// The unit is not read either when a folder above it or the unit can be
+	// written by its group or by others (the owner is tested on a real host alone,
+	// the files of a tree belong to the test user).
+	for _, tc := range []struct {
+		name, path string
+		mode       os.FileMode
+	}{
+		{"nothing changed", "", 0},
+		{"/etc/systemd writable by its group", "etc/systemd", 0o775},
+		{"/etc/systemd/system writable by others", "etc/systemd/system", 0o757},
+		{"the unit writable by others", "etc/systemd/system/ataniqd-desk.socket", 0o666},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := newSvcUsersTree(t)
+			tr.fill()
+			tr.file("etc/systemd/system/ataniqd-desk.socket", text, 0o644)
+			if tc.path != "" {
+				if err := os.Chmod(tr.path(tc.path), tc.mode); err != nil {
+					t.Fatal(err)
+				}
+			}
+			out, _ := svcUsersListing(t, tr)
+			got := svcUsersLines(out, "sockunit ", "badline sockunit")
+			if (tc.path == "") != (len(got) > 0) || strings.Contains(strings.Join(got, "\n"), "badline") != (tc.path == "") {
+				t.Errorf("sockunit records %q", got)
+			}
+			if tc.path != "" && strings.Contains(out, planted) {
+				t.Errorf("the listing holds text of the file:\n%s", out)
 			}
 		})
 	}
