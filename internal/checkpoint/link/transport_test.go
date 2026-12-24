@@ -555,11 +555,26 @@ func waiting(t *testing.T, done <-chan error) {
 	}
 }
 
+// returned gives the error of a call that has returned by now. To receive from
+// done would let the bubble's clock run on to the deadline of a call that was
+// offered again.
+func returned(t *testing.T, done <-chan error) error {
+	t.Helper()
+	synctest.Wait()
+	select {
+	case err := <-done:
+		return err
+	default:
+		t.Fatal("the call still waits for a poll")
+		return nil
+	}
+}
+
 // finalRead checks a read that ended with no view: its error is the plain
 // ErrUnavailable, and the home offers it to no further poll.
 func (p *handPolled) finalRead(t *testing.T, done <-chan error) {
 	t.Helper()
-	err := <-done
+	err := returned(t, done)
 	if !errors.Is(err, cp.ErrUnavailable) {
 		t.Fatalf("want ErrUnavailable, got %v", err)
 	}
@@ -640,7 +655,7 @@ func TestMutationIsNotOfferedAgain(t *testing.T) {
 				if p.poll(t, nil) == nil {
 					t.Fatal("the stale poll got no request")
 				}
-				if err := <-done; !errors.Is(err, cp.ErrUnknownOutcome) {
+				if err := returned(t, done); !errors.Is(err, cp.ErrUnknownOutcome) {
 					t.Fatalf("mutation given to a stale poll: %v", err)
 				}
 				if p.poll(t, nil) != nil {
