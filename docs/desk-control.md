@@ -917,9 +917,12 @@ draft and the session, and gives the next try a new command ID. A desk of this
 version against an older daemon gets `forbidden` for these sends, and ends the
 session with the outcome unknown, as before.
 
-The text exists only for the length of the request. The control journal, the
-receipt, the log and every error hold the command ID, the launch, the SHA-256
-of the text and the outcome, never the text.
+The daemon keeps the text only for the length of the request. The control
+journal, the receipt, the log and every error hold the command ID, the launch,
+the SHA-256 of the text and the outcome, never the text. The lead's screen
+shows the text, so a capture or a recording of that lead holds it for as long
+as its files are kept (see
+[the lead holder guide](lead-holder.md#in-a-dev-launch-build)).
 
 ### Results
 
@@ -1071,8 +1074,9 @@ for the dev launch build on the scratch machine only. Do not read it as the
 whole design:
 
 1. No queue and no held sends. A lead that is not idle gives `not-done` and
-   the desk keeps the draft. Nothing is held, no text is kept on disk, and
-   there is no show, release, drop or expiry.
+   the desk keeps the draft. Nothing is held, the daemon keeps no text on
+   disk, and there is no show, release, drop or expiry. A capture or a
+   recording of the lead's screen can hold the text.
 2. No turn rule. The expected turn is recorded as zero.
 3. Permission prompts are not routed to the seat. Send is offered only for a
    lead whose client denies instead of prompting and whose settings deny the

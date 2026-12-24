@@ -83,9 +83,11 @@ type WorkloadConfig struct {
 	// the spec's holder paths with its own (HolderConfig.RecordingsDir), so
 	// the two halves must name the same folder or both none. Empty, the holder
 	// paths are the ones without it. The path is compared as written, never
-	// resolved: the caller must give a folder whose real path is itself, and
-	// the change that wires the field refuses a start when the folder exists
-	// and is a symbolic link or resolves elsewhere.
+	// resolved: the caller must give a folder whose real path is itself. The
+	// managed holder refuses the start before the workload runs when the
+	// folder, or the deepest of its ancestors that exists, is a symbolic link
+	// or is not its own real path, or cannot be looked up for any reason but
+	// its absence; a missing folder below plain folders is not refused.
 	RecordingsDir string
 
 	build managedPlanFunc // nil is buildManagedPlan

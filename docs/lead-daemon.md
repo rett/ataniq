@@ -279,7 +279,7 @@ build only (see [the owner channel](#the-owner-channel-tagged-build-only) and
 | `status --json` | off | Print the status result as JSON. |
 | `activation draft --config CONFIG` | the build's fixed path of the managed configuration (`/etc/ataniq/managed.json` in a release build) | The managed configuration the draft reads. |
 | `activation draft --project P` | none, required | A project of the scope, under the home's ledger authority. Give it once per project; the same project twice is refused. |
-| `activation draft --phase 1\|2` | none, required | The phase: 1 (view, start, stop, brake) or 2 (adds send and interrupt). |
+| `activation draft --phase 1\|2` | none, required | The phase: 1 (view, start, stop, brake) or 2 (also permits send and interrupt; no build serves an interrupt yet). |
 | `activation draft --epoch N` | none, required | The activation epoch, a decimal of at least 1 without sign or leading zero; one higher than the installed record's. |
 | `activation draft --release NAME` | none, required | The release name of the executables. |
 | `activation draft --profile-digest HEX` | none, required | A qualified managed sandbox profile digest; once per digest. |

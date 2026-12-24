@@ -76,8 +76,9 @@ const (
 const limitReserve = 512
 
 // Readme is the text of README.txt.
-const Readme = `Screen recording of one start of a scratch lead, written by ataniq-holder
-(--record-dir, the lead's "record_screens": true).
+const Readme = `Screen recording of one start of a lead, written by ataniq-holder, either for a
+scratch lead (--record-dir, the lead's "record_screens": true) or as the capture
+of a managed lead of the dev launch build (root's capture switch for its project).
 
 raw, scrub before use; do not commit.
 
