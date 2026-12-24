@@ -225,7 +225,8 @@ type Result struct {
 //     on, the classification must be idle again, the composer must be on
 //     screen with the cursor in it and must hold the header, or show the
 //     pasted-text marker where it did not before the paste (an idle that rests
-//     on the report alone is accepted only with that new marker), the deadline
+//     on the report alone is accepted only with that new marker, or with the
+//     header in a composer that the first check read as empty), the deadline
 //     must not have passed and, read last, View.Pending must be false. If all
 //     hold, a carriage return is written as its
 //     own write inside this same call. Otherwise nothing is written and the
@@ -664,8 +665,12 @@ func (r *run) secondCheck(v View, write func([]byte) error) error {
 	if !cl.Screen.CursorInComposer {
 		rd.fail("cursor outside the composer")
 	}
-	if cl.ReportOnly && !newMarker {
-		rd.fail("idle rests on the report alone without a new marker")
+	// A screen that hides the state leaves the report to say idle. That is
+	// enough only for the text this fence pasted: a marker that was not there
+	// before, or the header in a composer that was empty before.
+	newHeader := rd.Screen.HeaderHeld && r.res.Before != nil && r.res.Before.Screen.ComposerEmpty
+	if cl.ReportOnly && !newMarker && !newHeader {
+		rd.fail("idle rests on the report alone without a new marker or header")
 	}
 	// The clock and the PTY are read last, directly before the write.
 	if why := r.stopped(); why != "" {

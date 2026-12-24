@@ -86,7 +86,7 @@ type Classification struct {
 	// does not rule out a background task that no report with a task id
 	// showed. Only the fence's check after its own paste may accept it, as a
 	// caller that saw idle with no background task and an empty composer
-	// before the paste. Every other consumer (the status, the
+	// before the paste and finds its own text in the composer now. Every other consumer (the status, the
 	// notices, the check before a paste) must treat a classification with
 	// ReportOnly as not idle.
 	ReportOnly bool

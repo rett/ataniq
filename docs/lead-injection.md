@@ -267,8 +267,9 @@ report: with no open task it is `idle` only with an `idle` or `done` report, and
 otherwise `unknown`. That `idle` sets `Classification.ReportOnly`: it rests on
 the report alone and does not rule out a background task that no report showed.
 claude 2.1.325 was recorded with no report of a task. Only the fence's check after
-its own paste may accept it, and then only with a pasted-text marker that was
-not there before the paste. Every other consumer (a status, a notice, the
+its own paste may accept it, and then only for the text it pasted: with a
+pasted-text marker that was not there before the paste, or with the message's
+header in a composer that was empty before it. Every other consumer (a status, a notice, the
 check before a paste) must treat `ReportOnly` as not idle.
 
 ### claude 2.1.351
@@ -310,7 +311,9 @@ proves little. Its reading is therefore stricter:
   row, a paste, or blanks with the visible cursor in the composer but not at its
   first input column. An `idle` there has `ReportOnly` true and needs a usable
   `idle` or `done` report. The mode is still shown, except under the paste footer,
-  and must be the expected one.
+  and must be the expected one. The first check of the fence refuses such an
+  idle. The second check meets it after every paste, and accepts it with the
+  message's header or a new marker (see [The fence](#the-fence)).
 - **Menus.** Settings, help and the model picker have no rule line directly above
   the last row, so their screens are unknown. The two start questions (the folder,
   a key in the environment) are not on the alternate screen and are unknown too.
@@ -607,7 +610,8 @@ The steps, in order:
    classification is `idle` again; the composer is on screen with the cursor
    in it; the composer holds the header, or shows the pasted-text marker where
    there was none before the paste; an idle that rests on the report alone is
-   accepted only with that new marker; and the deadline has not passed and,
+   accepted only with that new marker, or with the header in a composer that the
+   first check read as empty; and the deadline has not passed and,
    read last, `View.Pending` is false. If all hold, a carriage return is
    written, as its own write, inside this same call. Otherwise nothing is
    written, the outcome is `not submitted`, and the paste stays where it is.
@@ -1169,15 +1173,36 @@ bluntly as we can state them.
 - **Header-only check.** The check after the paste looks for the header, or
   the runtime's pasted-text marker where there was none before. It proves that
   the header is in the composer, not that the body arrived whole: a truncated or
-  partly echoed paste with the header intact passes.
+  partly echoed paste with the header intact passes. The header of an older
+  message does not pass, because each has an id of its own, and the first check
+  wants an empty composer.
 - **The marker path ties nothing to this message.** When the check passes on
   the pasted-text marker, nothing ties the marker to this message: the marker's
   count of lines or characters is not compared with the text.
-- **A claude idle that rests on the report.** Under the collapsed-paste footer
-  the screen shows neither the working hint nor the shell count, so the check
-  after a paste accepts `idle` from the report alone, and only with a marker
-  that was not there before the paste. It cannot rule out a background task that
-  no report showed.
+- **A claude idle that rests on the report.** Under the collapsed-paste footer,
+  and for 2.1.351 over every composer that holds something, the screen shows
+  neither the working hint nor the shell count. So the check after a paste
+  accepts `idle` from the report alone, and only with a marker that was not there
+  before the paste or with the header in a composer that was empty before it. The
+  first check saw a footer without a working hint or a shell count and a report
+  that said `idle` or `done`. What starts between the two checks is seen like
+  this:
+  - A turn that starts: only by its `working` report, and by `Pending` while that
+    report is not applied. If the report came later than the second check, the
+    Enter would reach a working client. The client was recorded to queue a message
+    that is entered while it works.
+  - A background task: by its report with an `id`. One that no report shows cannot
+    be ruled out. No Enter answers a task itself.
+  - A dialog: by the composer that is gone, by its marks or by a `blocked` report.
+    For 2.1.351 no permission dialog is recorded.
+- **A menu that a paste opens.** The rows above the composer are not read as a
+  menu. The command menu of claude 2.1.351 opens there when a `/` is typed. A
+  message starts with its header, so it does not open that one. The help panel
+  also names `@` for file paths. Whether a paste whose last word starts with `@`
+  opens a menu is not recorded. If it does, the check after the paste does not see
+  it, and the Enter goes to the menu and not to the message. Then no user turn
+  appears in the conversation file, the command ends as
+  `submitted-not-confirmed`, and an operator has to look.
 - **An open task that never closes.** Four things keep a lead `working`, so
   that nothing is sent to it, until it is started again: a close that was lost, a
   task that reported `error` and never closes, more open tasks than the tracker

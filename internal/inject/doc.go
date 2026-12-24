@@ -31,7 +31,8 @@
 //     cursor in it, and the header (or the runtime's pasted-text marker, where
 //     there was none before) in it. Both checks refuse an idle that rests on the
 //     OSC 7501 report alone (idle.Classification.ReportOnly); the second accepts
-//     it only with the new marker.
+//     it only with the new marker, or with the header in a composer that the
+//     first check read as empty.
 //   - When the guard cannot tell, the answer is "not idle". A screen the
 //     recogniser does not know, a stale or foreign report, a parser in the
 //     middle of a sequence, an open synchronized-output frame, bracketed paste
