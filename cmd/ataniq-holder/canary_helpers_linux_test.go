@@ -328,8 +328,9 @@ func (c *canaryRig) noAgentNoClaim() {
 	}
 }
 
-// zombieReapBound is how long a process that has ended but is not yet reaped
-// is polled before it counts as still there.
+// zombieReapBound is how long a process that is leaving, a zombie (state Z)
+// not yet reaped or a dead process (state X) not yet removed from /proc, is
+// polled before it counts as still there.
 const zombieReapBound = 2 * time.Second
 
 // waitProcessGone reports whether the process is gone. A process that is
