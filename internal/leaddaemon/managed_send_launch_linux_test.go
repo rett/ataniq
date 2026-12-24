@@ -82,7 +82,7 @@ func TestSendPerLaunchOtherLeadDuringQuestion(t *testing.T) {
 	a.setAtStatus(func(target string) {
 		if target == a.target {
 			close(asked)
-			sendWaitIn(t, out, "the end of the question to alpha")
+			sendWaitIn(a.ended, out)
 		}
 	})
 	first := a.call("a1", "")
@@ -137,7 +137,7 @@ func TestSendPerLaunchSameIDOtherLead(t *testing.T) {
 			return
 		}
 		close(asked)
-		sendWaitIn(t, out, "the end of the question to alpha")
+		sendWaitIn(a.ended, out)
 	})
 	first := a.call("c1", "")
 	sendWait(t, asked, "the question to alpha")
@@ -178,7 +178,7 @@ func TestSendPerLaunchRateAcrossLeads(t *testing.T) {
 			if asked.Add(1) == 2 {
 				close(both)
 			}
-			sendWaitIn(t, both, "the second question")
+			sendWaitIn(a.ended, both)
 		})
 		toAlpha, toBeta := a.call(fmt.Sprintf("a%d", round), ""), a.callTo(beta, fmt.Sprintf("b%d", round), "")
 		r1, r2 := sendWait(t, toAlpha, "the reply of the send to alpha").receipt, sendWait(t, toBeta, "the reply of the send to beta").receipt

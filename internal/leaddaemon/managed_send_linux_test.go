@@ -330,6 +330,7 @@ func TestManagedSend(t *testing.T) {
 	t.Run("RestartReadsTheLocks", testSendRestart)
 	t.Run("LockAfterALostOutcome", testSendLockLostOutcome)
 	t.Run("TwoSendsAtOnce", testSendAtOnce)
+	t.Run("EndLetsGo", testSendEndLetsGo)
 	t.Run("NotOfferedSpendsNothing", testSendNotOffered)
 	t.Run("WaiverCheckedAtEachSend", testSendPermit)
 	t.Run("SixAMinute", testSendRate)
@@ -689,26 +690,31 @@ type sendReply struct {
 	admission string
 }
 
-// sendWait reads ch, or fails the test after ten seconds of real time.
+// sendWaitLimit is the real time that a wait of a test's own goroutine may
+// take: ten seconds, as the messages say.
+const sendWaitLimit = 10 * time.Second
+
+// sendWait reads ch, or fails the test after sendWaitLimit.
 func sendWait[T any](t *testing.T, ch <-chan T, what string) T {
 	t.Helper()
 	select {
 	case v := <-ch:
 		return v
-	case <-time.After(10 * time.Second):
+	case <-time.After(sendWaitLimit):
 		t.Fatalf("no %s within ten seconds", what)
 		panic("unreachable")
 	}
 }
 
-// sendWaitIn reads ch in a goroutine that is not the test's, or reports an error
-// after ten seconds of real time and returns false.
-func sendWaitIn[T any](t *testing.T, ch <-chan T, what string) (T, bool) {
+// sendWaitIn reads ch in a goroutine that is not the test's, or returns false
+// once ended is closed (atOnce.ended). It has no testing.T, which such a
+// goroutine could use after the test, and no time limit of its own: every wait
+// of the test's own goroutine has one, and when that fails, ended closes.
+func sendWaitIn[T any](ended <-chan struct{}, ch <-chan T) (T, bool) {
 	select {
 	case v := <-ch:
 		return v, true
-	case <-time.After(10 * time.Second):
-		t.Errorf("no %s within ten seconds", what)
+	case <-ended:
 		var zero T
 		return zero, false
 	}
@@ -736,6 +742,19 @@ type atOnce struct {
 	// release its answer.
 	entered chan string
 	release chan func(string, string) (wire.Response, error)
+	// ended is closed when the test ends, by a failure too: whatever holds a
+	// send for the test then lets it go. A cleanup closes it and not a defer,
+	// since a constructor cannot defer for its caller.
+	ended chan struct{}
+	// sent holds the sends that callTo started. Only the test's own goroutine
+	// calls callTo, and the cleanup runs after it, so sent needs no lock.
+	sent []sentCall
+}
+
+// sentCall is a send that callTo started: done is closed once it has answered.
+type sentCall struct {
+	id   string
+	done chan struct{}
 }
 
 func newAtOnce(t *testing.T, more ...string) *atOnce {
@@ -749,19 +768,34 @@ func newAtOnce(t *testing.T, more ...string) *atOnce {
 	if ctx == nil || !ok {
 		t.Fatal("no request context or no handler")
 	}
-	a := &atOnce{sendFixture: f, ctx: ctx, ops: ops, entered: make(chan string, 4), release: make(chan func(string, string) (wire.Response, error))}
+	a := &atOnce{sendFixture: f, ctx: ctx, ops: ops, entered: make(chan string, 4),
+		release: make(chan func(string, string) (wire.Response, error)), ended: make(chan struct{})}
+	// Registered after the fixture's cleanups, so it runs before them: every
+	// send has its outcome in a journal that is still open.
+	t.Cleanup(func() {
+		close(a.ended)
+		limit := time.After(sendWaitLimit)
+		for _, c := range a.sent {
+			select {
+			case <-c.done:
+			case <-limit:
+				t.Errorf("the send %s did not end within ten seconds after its test", c.id)
+				return
+			}
+		}
+	})
 	return a
 }
 
-// blockInject makes the inject request for id wait for release; every other
-// is submitted.
+// blockInject makes the inject request for id wait for release, or for the end
+// of the test; every other is submitted.
 func (a *atOnce) blockInject(id string) {
 	a.holder.set(true, func(got, text string) (wire.Response, error) {
 		if got != id {
 			return injectSubmitted(got, text)
 		}
 		a.entered <- got
-		answer, ok := sendWaitIn(a.t, a.release, "release of "+got)
+		answer, ok := sendWaitIn(a.ended, a.release)
 		if !ok {
 			return wire.Response{}, errors.New("never released")
 		}
@@ -781,7 +815,10 @@ func (a *atOnce) callTo(lead sendLead, id, uncertain string) <-chan sendReply {
 	a.t.Helper()
 	out := make(chan sendReply, 1)
 	raw := json.RawMessage(a.paramsTo(lead.launch, id, uncertain, "hello"))
+	done := make(chan struct{})
+	a.sent = append(a.sent, sentCall{id, done})
 	go func() {
+		defer close(done)
 		v, fail := a.ops.send(a.ctx, lead.target, raw)
 		if fail != nil {
 			out <- sendReply{receipt: clientapi.LeadReceipt{Result: "refused " + string(fail.Code), Reason: fail.Message}}
@@ -817,7 +854,7 @@ func testSendAtOnce(t *testing.T) {
 			a.holder.inStatus = nil
 			a.holder.mu.Unlock()
 			close(inStatus)
-			sendWaitIn(t, out, "the end of the status call")
+			sendWaitIn(a.ended, out)
 		}
 		a.holder.mu.Unlock()
 		first := a.call("c1", "")
@@ -893,6 +930,71 @@ func testSendAtOnce(t *testing.T) {
 			}
 		})
 	}
+}
+
+// testSendEndLetsGo holds that a test which ends with sends still held leaves
+// none behind: each is let go and has answered before the stores close. The
+// inner test returns in the middle, which stands for a failure there: a return
+// and a Fatal run the same cleanups.
+func testSendEndLetsGo(t *testing.T) {
+	// left is the reply of a send whose test has ended. It is there at once or
+	// the send still runs.
+	left := func(t *testing.T, ch <-chan sendReply, id string) clientapi.LeadReceipt {
+		t.Helper()
+		select {
+		case r := <-ch:
+			return r.receipt
+		default:
+			t.Fatalf("a send outlived its test: %s", id)
+			panic("unreachable")
+		}
+	}
+
+	// One send waits in the holder, another for the launch's lock.
+	t.Run("InHolder", func(t *testing.T) {
+		var launch string
+		var first, second <-chan sendReply
+		if !t.Run("Middle", func(t *testing.T) {
+			a := newAtOnce(t)
+			launch = a.launch
+			a.blockInject("c1")
+			first = a.call("c1", "")
+			sendWait(t, a.entered, "the inject request")
+			second = a.call("c2", "")
+			sendQuiet(t, second, "the second send")
+		}) {
+			return
+		}
+		// The reason journal-unavailable would say that the journal was closed
+		// before the send had its outcome.
+		if got, want := left(t, first, "c1"), (clientapi.LeadReceipt{Result: resultUncertain, Reason: sendUnproven, Launch: launch}); got != want {
+			t.Errorf("the send in the holder: %+v, want %+v", got, want)
+		}
+		if got, want := left(t, second, "c2"), (clientapi.LeadReceipt{Result: resultNotDone, Reason: clientapi.SendUnsettled, Launch: launch}); got != want {
+			t.Errorf("the send that waited for it: %+v, want %+v", got, want)
+		}
+	})
+
+	// The send waits in the question, and takes a while to end once it is let
+	// go: an end that does not wait for it is seen.
+	t.Run("InQuestion", func(t *testing.T) {
+		var reply <-chan sendReply
+		if !t.Run("Middle", func(t *testing.T) {
+			a := newAtOnce(t)
+			asked, never := make(chan struct{}), make(chan struct{})
+			a.setAtStatus(func(string) {
+				close(asked)
+				sendWaitIn(a.ended, never)
+				time.Sleep(500 * time.Millisecond)
+			})
+			reply = a.call("c1", "")
+			sendWait(t, asked, "the question")
+		}) {
+			return
+		}
+		// Its result is not judged: the question ran past its bound.
+		left(t, reply, "c1")
+	})
 }
 
 func testSendNotOffered(t *testing.T) {
