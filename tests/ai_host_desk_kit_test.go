@@ -287,6 +287,7 @@ func TestDeskKit(t *testing.T) {
 	t.Run("SocketUnitServiceAndAccept", deskKitSocketUnitServiceAndAccept)
 	t.Run("DeskHomeWithAtOrPlusIsRefused", deskKitDeskHomeWithAtOrPlusIsRefused)
 	t.Run("LogindSemantics", deskKitLogindSemantics)
+	t.Run("LogindMainFile", deskKitLogindMainFile)
 	t.Run("YamaPersistence", deskKitYamaPersistence)
 	t.Run("TreeSessionIsJudged", deskKitTreeSessionIsJudged)
 	t.Run("TreeListing", deskKitTreeListing)
@@ -1456,6 +1457,68 @@ func deskKitLogindSemantics(t *testing.T) {
 	}
 	if out, _ := deskKitJudged(t, []string{"logind"}, []string{"logind 1 " + f + " KillUserProcesses yes", "logind 2 " + f + " RemoveIPC no", "logind 3 " + g + " RemoveIPC yes"}); slices.Contains(deskKitKinds(out), "RemoveIPCOff") {
 		t.Errorf("RemoveIPC set back to yes is still refused\n%s", out)
+	}
+}
+
+// The login manager's main file is the first logind.conf of /etc/systemd,
+// /run/systemd, /usr/local/lib/systemd and /usr/lib/systemd, and no other is
+// read: an entry of any type counts, so an empty file or a link to the null
+// device in /etc hides the vendor's. The drop-ins come after it, whatever its
+// folder.
+func deskKitLogindMainFile(t *testing.T) {
+	deskKitUnprivileged(t)
+	const etc, run, local, lib = "/etc/systemd", "/run/systemd", "/usr/local/lib/systemd", "/usr/lib/systemd"
+	file := func(dirs ...string) func(tr *deskKitTree) {
+		return func(tr *deskKitTree) {
+			for _, dir := range dirs {
+				deskKitFileAt(tr, dir[1:]+"/logind.conf", "[Login]\nKillUserProcesses=yes\n", 0o644)
+			}
+		}
+	}
+	record := func(dir string) []string { return []string{"logind 1 " + dir + "/logind.conf KillUserProcesses yes"} }
+	for _, tc := range []struct {
+		name string
+		fill func(tr *deskKitTree)
+		want []string // the logind records; none is KillNotCovering
+	}{
+		{"no main file", func(*deskKitTree) {}, nil},
+		{"only the vendor file", file(lib), record(lib)},
+		{"/etc and the vendor file", file(etc, lib), record(etc)},
+		{"all four", file(etc, run, local, lib), record(etc)},
+		{"/run, /usr/local/lib and /usr/lib", file(run, local, lib), record(run)},
+		{"/usr/local/lib and /usr/lib", file(local, lib), record(local)},
+		{"an empty file in /etc", func(tr *deskKitTree) {
+			file(lib)(tr)
+			deskKitFileAt(tr, "etc/systemd/logind.conf", "", 0o644)
+		}, nil},
+		{"a null link in /etc", func(tr *deskKitTree) {
+			file(run, lib)(tr)
+			deskKitLinkAt(tr, "/dev/null", "etc/systemd/logind.conf")
+		}, nil},
+		{"a link in /etc whose target is missing", func(tr *deskKitTree) {
+			file(lib)(tr)
+			deskKitLinkAt(tr, "/nowhere/logind.conf", "etc/systemd/logind.conf")
+		}, nil},
+		{"a drop-in after the vendor file", func(tr *deskKitTree) {
+			file(lib)(tr)
+			deskKitFileAt(tr, "etc/systemd/logind.conf.d/10-x.conf", "[Login]\nRemoveIPC=yes\n", 0o644)
+		}, append(record(lib), "logind 2 /etc/systemd/logind.conf.d/10-x.conf RemoveIPC yes")},
+	} {
+		tr := deskKitNewTree(t)
+		tc.fill(tr)
+		out, _ := deskKitListing(t, tr)
+		got := deskKitLines(out, "logind ", "badline logind ")
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: the logind records are %q, want %q", tc.name, got, tc.want)
+		}
+		report, _ := deskKitJudged(t, []string{"logind"}, got)
+		var kinds []string
+		if tc.want == nil {
+			kinds = []string{"KillNotCovering"}
+		}
+		if k := deskKitKinds(report); !slices.Equal(k, kinds) {
+			t.Errorf("%s: the kinds are %v, want %v\n%s", tc.name, k, kinds, report)
+		}
 	}
 }
 

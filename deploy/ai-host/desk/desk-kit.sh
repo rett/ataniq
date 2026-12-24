@@ -755,14 +755,21 @@ keep_names() {
 
 # rec_logind prints, in the order systemd applies them, the assignments of
 # KillUserProcesses, KillOnlyUsers, KillExcludeUsers and RemoveIPC in the
-# [Login] section of /etc/systemd/logind.conf and of the drop-ins of
-# logind.conf.d (the folders of /etc/systemd, /run/systemd,
-# /usr/local/lib/systemd and /usr/lib/systemd). A user name in a list that is
+# [Login] section of the main file and of the drop-ins of logind.conf.d (the
+# folders of /etc/systemd, /run/systemd, /usr/local/lib/systemd and
+# /usr/lib/systemd). The main file is the first logind.conf of those four
+# places, and the others are not read: an entry of any type counts, so an empty
+# file or a link to the null device hides them. A user name in a list that is
 # not a desk or service account is printed as -, an empty list as (empty).
 rec_logind() {
   rl_keep=$(keep_names)
   {
-    say /etc/systemd/logind.conf
+    for rl_d in /etc/systemd /run/systemd /usr/local/lib/systemd /usr/lib/systemd; do
+      if [ -e "$RT$rl_d/logind.conf" ] || [ -L "$RT$rl_d/logind.conf" ]; then
+        printf '%s\n' "$rl_d/logind.conf"
+        break
+      fi
+    done
     ordered_dropins /etc/systemd/logind.conf.d /run/systemd/logind.conf.d /usr/local/lib/systemd/logind.conf.d /usr/lib/systemd/logind.conf.d
   } | while IFS= read -r rl_p; do
     case $rl_p in

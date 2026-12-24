@@ -174,8 +174,9 @@ options, the type, no `no-touch-required`, and no key on two accounts.
   keys may not have arrived. Run the check again after the hardware-key sitting,
   when no such note may remain.
 - **The end of the session (N4 section 5.1 step 6 and section 5.4).** From the
-  settings of the login manager (`logind.conf` and its drop-ins, in the order
-  systemd applies them) each desk account's processes are killed at the end of
+  settings of the login manager (the main file `logind.conf`, which is the first
+  that exists in `/etc/systemd`, `/run/systemd`, `/usr/local/lib/systemd` and
+  `/usr/lib/systemd`, and its drop-ins, in the order systemd applies them) each desk account's processes are killed at the end of
   its session: the account is not in `KillExcludeUsers`, and either
   `KillOnlyUsers` lists it, or it is empty and `KillUserProcesses` is `yes`;
   and `RemoveIPC` is `yes` (it is by default). No desk account lingers. The
@@ -209,7 +210,7 @@ with `#` are ignored):
 | `sshdmatch PATH N TEXT` | line N of `/etc/ssh/sshd_config` or of a `sshd_config.d/*.conf` file whose first word is `Match` (in any case), with its blanks folded |
 | `sshd ACCOUNT KEY VALUE` | (no record holds an at sign: in these values, and in a key line's options and type, it is written as a plus sign) each key of sshd's effective settings for the account that the check keeps (all others are dropped: host keys, ciphers, listen addresses): `forcecommand`, `authenticationmethods`, `pubkeyauthoptions`, `pubkeyacceptedalgorithms`, `authorizedkeyscommand`, `authorizedkeyscommanduser`, `authorizedprincipalsfile`, `authorizedprincipalscommand`, `trustedusercakeys`, `acceptenv`, `permituserenvironment`, `strictmodes`, `maxsessions`, `disableforwarding`, `clientaliveinterval`, `clientalivecountmax`, `usepam`, `authorizedkeysfile`, `permittunnel`, `permituserrc`; `sshd ACCOUNT unavailable` when sshd failed or printed nothing |
 | `keyline ACCOUNT N OPTIONS TYPE BLOBSHA` | each key line of the account's key file: the options as written (`-` for none, a blank inside a quoted value shown as `?`), the key type, and the SHA-256 of the key's text; never the key and never its comment. `keybad ACCOUNT N` for a line that cannot be split |
-| `logind ORDER PATH KEY VALUE` | each assignment of `KillUserProcesses`, `KillOnlyUsers`, `KillExcludeUsers` and `RemoveIPC` in the `[Login]` section of `/etc/systemd/logind.conf` and of the `logind.conf.d/*.conf` drop-ins of `/etc/systemd`, `/run/systemd`, `/usr/local/lib/systemd` and `/usr/lib/systemd`, numbered in the order systemd applies them (the main file first; drop-ins by file name across the folders, a name in an earlier folder hiding the same name in a later one). In a list, every user name that is not a desk or service account is `-`, and an empty value is `(empty)` |
+| `logind ORDER PATH KEY VALUE` | each assignment of `KillUserProcesses`, `KillOnlyUsers`, `KillExcludeUsers` and `RemoveIPC` in the `[Login]` section of the main file and of the `logind.conf.d/*.conf` drop-ins of `/etc/systemd`, `/run/systemd`, `/usr/local/lib/systemd` and `/usr/lib/systemd` (the main file is the first `logind.conf` of those four places; an entry of any type counts, so an empty file, or a link to the null device, hides the later ones), numbered in the order systemd applies them (the main file first; drop-ins by file name across the folders, a name in an earlier folder hiding the same name in a later one). In a list, every user name that is not a desk or service account is `-`, and an empty value is `(empty)` |
 | `linger ACCOUNT` | each desk account that has a file in `/var/lib/systemd/linger` |
 | `crondeny`, `cronallow`, `atdeny`, `atallow ACCOUNT yes`, `no`, `nofile` or `unreadable` | whether the desk account is a whole line of that file (`nofile`: an allow file that is not there); no other name of those files is printed |
 | `yama N` or `yama missing` | `/proc/sys/kernel/yama/ptrace_scope` |
@@ -649,8 +650,12 @@ configuration, and run the check again.
 
 - The kit's rule for the login manager is to verify against the installed
   systemd (`systemd-analyze cat-config systemd/logind.conf`, and logind's source
-  for that version). It reads `/etc/systemd/logind.conf` as the main file, and
-  the four `logind.conf.d` folders, only.
+  for that version). As the main file the kit reads the first `logind.conf` of
+  `/etc/systemd`, `/run/systemd`, `/usr/local/lib/systemd` and
+  `/usr/lib/systemd`; the installed systemd may read only the one of
+  `/etc/systemd`, so make that comparison whenever the listing's `logind` records
+  name a main file of another folder. Beside it the kit reads the four
+  `logind.conf.d` folders, only.
 - The kit does not work out that a link to the null device in the `socket.d` of
   one unit path hides the file of the same name in the `socket.d` of a later
   one: it reports that file, which can only make it refuse more.
