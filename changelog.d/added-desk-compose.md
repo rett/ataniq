@@ -12,5 +12,6 @@
   directory shows a newer launch of the lead, the unresolved sends of the ended
   launch free their places, with one note that names the newest ID and says that
   it is unknown whether they arrived. While a paste is open, the footer says
-  that every key goes into it. The text stays out of receipts, notes, errors and
+  that every key goes into it, and the confirmation marks spaces at the end of a
+  line. The text stays out of receipts, notes, errors and
   the exit diagnostic.

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"ataniq/internal/clientapi"
+	"ataniq/internal/terminalconsole/deskgrid"
 	"ataniq/internal/terminalconsole/leadctl/desk"
 )
 
@@ -766,6 +767,64 @@ func TestDeskComposePastingFooter(t *testing.T) {
 		})
 		c.input([]byte("\x1b[201~"))
 		check("after", usual)
+	})
+}
+
+// The confirmation marks the spaces at the end of a line, which nobody could see
+// otherwise. The editor does not, and the rows and the text sent stay the same.
+func TestDeskComposeTrailingSpaces(t *testing.T) {
+	// marks draws rows with # for each reversed cell and _ for each other space.
+	marks := func(rows [][]deskgrid.Cell) string {
+		var lines []string
+		for _, row := range rows {
+			var b strings.Builder
+			for _, c := range row {
+				switch {
+				case c.Attrs&deskgrid.Reverse != 0:
+					b.WriteRune('#')
+				case c.Rune == ' ':
+					b.WriteRune('_')
+				default:
+					b.WriteRune(c.Rune)
+				}
+			}
+			lines = append(lines, b.String())
+		}
+		return strings.Join(lines, "\n")
+	}
+	// Eight cells of text fit on a row of ten.
+	text := "a b\nend  \n   \n\n  in\nabcdefg   \n12345678 9"
+	plain := "#_a_b\n#_end__\n#____\n#_\n#___in\n#_abcdefg_\n____\n#_12345678\n___9"
+	want := "#_a_b\n#_end##\n#_###\n#_\n#___in\n#_abcdefg#\n__##\n#_12345678\n___9"
+	if got := marks(sendPrompt{text: text}.grid(10).Rows); got != want {
+		t.Errorf("the confirmation draws\n%s\nwant\n%s", got, want)
+	}
+	draft, _ := desk.Draft{}.Apply(desk.Paste(text))
+	// The editor's cursor is the one other reversed cell, after the last 9.
+	if got := marks(newComposeSession(draft).grid(20, 10).Rows); !strings.HasSuffix(got, "\n"+plain+"#") {
+		t.Errorf("the editor draws\n%s\nwant at its end\n%s#", got, plain)
+	}
+	// A marked space moves neither a cell nor the cursor's row.
+	lines := strings.Split(text, "\n")
+	for line := range lines {
+		for off := range len(lines[line]) + 1 {
+			rows, at := textRows(lines, 10, line, off, false)
+			marked, markedAt := textRows(lines, 10, line, off, true)
+			if len(marked) != len(rows) || markedAt != at || at < 0 {
+				t.Fatalf("cursor %d,%d: %d rows, at %d, marked %d rows, at %d", line, off, len(rows), at, len(marked), markedAt)
+			}
+		}
+	}
+	synctest.Test(t, func(t *testing.T) {
+		f, w := composeStart(t)
+		w.compose("x  \r  ")
+		if page := string(w.screen.paint(30, testCols, time.Now())); !strings.Contains(page, " x\x1b[0;7m  \x1b[0m") {
+			t.Fatal("the spaces are not marked on the confirmation:", page)
+		}
+		w.press('y')
+		if sent := f.sends(); len(sent) != 1 || sent[0].Text != "x  \n  " {
+			t.Fatalf("sent %q", sent[0].Text)
+		}
 	})
 }
 

@@ -623,8 +623,9 @@ func (p *pendingCommands) blocksSend() bool {
 // cells: a reversed cell starts each line, a plain one continues it, so a line
 // that wraps is not taken for two. A rune is never split. With cursorLine at
 // zero or more, the cell at byte cursorOff of that line, or a cell after its
-// end, is reversed, and at is the index of its row.
-func textRows(lines []string, cols, cursorLine, cursorOff int) (rows [][]deskgrid.Cell, at int) {
+// end, is reversed, and at is the index of its row. With markEnds the spaces at
+// the end of each line are reversed too, which moves neither a cell nor at.
+func textRows(lines []string, cols, cursorLine, cursorOff int, markEnds bool) (rows [][]deskgrid.Cell, at int) {
 	width := max(cols-2, 1)
 	at = -1
 	for i, line := range lines {
@@ -639,13 +640,18 @@ func textRows(lines []string, cols, cursorLine, cursorOff int) (rows [][]deskgri
 			row = append(row, c)
 			used += w
 		}
+		end := len(line)
+		if markEnds {
+			end = len(strings.TrimRight(line, " "))
+		}
 		for off, r := range line {
 			c := deskgrid.Cell{Rune: r}
-			if i == cursorLine && off == cursorOff {
+			cursor := i == cursorLine && off == cursorOff
+			if cursor || off >= end {
 				c.Attrs = deskgrid.Reverse
 			}
 			put(c)
-			if c.Attrs != 0 {
+			if cursor {
 				at = len(rows)
 			}
 		}
@@ -711,7 +717,7 @@ func (c *composeSession) grid(paneRows, cols int) *deskgrid.Grid {
 		g.Rows = append(g.Rows, plainRow(l))
 	}
 	line, off := draft.Cursor()
-	rows, at := textRows(draft.Lines(), cols, line, off)
+	rows, at := textRows(draft.Lines(), cols, line, off, false)
 	room := paneRows - len(g.Rows)
 	if room <= 0 {
 		return g
@@ -738,7 +744,7 @@ func (c *composeSession) status() string {
 
 // sendGrid is the pane of a send's confirmation: the uncertain send it names,
 // a word on marks the screen does not draw, and the whole text the lead
-// receives, header first.
+// receives, header first, with the spaces that end a line marked.
 func (p sendPrompt) grid(cols int) *deskgrid.Grid {
 	g := &deskgrid.Grid{}
 	if p.uncertain != "" {
@@ -757,7 +763,7 @@ func (p sendPrompt) grid(cols int) *deskgrid.Grid {
 			g.Rows = append(g.Rows, plainRow(l))
 		}
 	}
-	rows, _ := textRows(strings.Split(p.text, "\n"), cols, -1, 0)
+	rows, _ := textRows(strings.Split(p.text, "\n"), cols, -1, 0, true)
 	g.Rows = append(g.Rows, rows...)
 	return g
 }

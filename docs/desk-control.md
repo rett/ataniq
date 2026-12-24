@@ -1038,7 +1038,10 @@ its last row shown is cut at the edge.
 Ctrl-S shows the confirmation: the lead and the launch on the last line but
 one, and above it the whole text as the lead receives it, the header line with
 the send's new command ID first. A reversed cell starts each line of the text;
-a row without one continues the line above. If the text holds combining marks,
+a row without one continues the line above. Spaces at the end of a line are
+reversed cells too, so you see what the line ends with. The editor does not mark
+them. East Asian characters of ambiguous width count as one cell, so a terminal
+that draws them wider can cut a long row at the edge. If the text holds combining marks,
 which this screen does not draw, a line says how many. The whole text must
 fit on the screen. Otherwise the footer says `Enlarge terminal to confirm`.
 A resize lays the text out again, and a key read across a resize cancels the
