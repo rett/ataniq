@@ -9,6 +9,7 @@ package tests
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -1217,7 +1218,9 @@ func workflowLines(lines []string) []workflowLine {
 // canaryJobKeys are the only keys the test-canary job, its steps and their
 // with blocks may hold, and canaryWorkflowKeys the only top-level keys of
 // test.yml, which apply to that job too. Only the workflow may set env, and
-// only for the test timeout. Any other key (defaults, shell,
+// only for the test timeout, and it may set run-name, once and only to
+// releaseRunNameLine, the name the release tool reads from the run of a release
+// pull request (a sample workflow may omit it). Any other key (defaults, shell,
 // working-directory, container, services, strategy and the like) could change
 // what make test-canary does or whether it runs: make reads MAKEFLAGS from the
 // environment, a custom shell need not run the script, and another working
@@ -1226,18 +1229,30 @@ func workflowLines(lines []string) []workflowLine {
 var (
 	canaryJobKeys = []string{"test-canary", "runs-on", "timeout-minutes", "permissions", "contents", "steps", "name",
 		"uses", "with", "run", "persist-credentials", "fetch-depth", "fetch-tags", "go-version-file"}
-	canaryWorkflowKeys = []string{"name", "on", "permissions", "concurrency", "env", "jobs"}
+	canaryWorkflowKeys = []string{"name", "run-name", "on", "permissions", "concurrency", "env", "jobs"}
 )
 
+// releaseRunNameLine is the one top-level run-name line of test.yml. It records
+// the event, the pull request's base branch and its head commit in the name of
+// a run that a pull request starts, and the branch name for any other event.
+const releaseRunNameLine = `run-name: ${{ github.event_name == 'pull_request' && format('qargi release PR {0} into {1} at {2}', github.event.number, github.base_ref, github.event.pull_request.head.sha) || github.ref_name }}`
+
 // checkWorkflowKeys checks the top-level keys shared by all jobs. A sample
-// workflow may omit env. TestWorkflowTestTimeout requires it in test.yml.
+// workflow may omit env and run-name. TestWorkflowTestTimeout requires env in
+// test.yml and TestWorkflowDeclaresReleaseChecks requires run-name.
 func checkWorkflowKeys(text string) (timeout string, problems []string) {
 	lines := workflowLines(strings.Split(text, "\n"))
+	runNames := 0
 	for i, line := range lines {
 		switch {
 		case line.indent != 0:
 		case line.key == "":
 			problems = append(problems, fmt.Sprintf("test.yml: the workflow has the top-level line %q, which does not start with a key this check reads", line.text))
+		case line.key == "run-name":
+			runNames++
+			if runNames > 1 || line.text != releaseRunNameLine {
+				problems = append(problems, "test.yml: the top-level key run-name may only be the one line "+releaseRunNameLine+" once")
+			}
 		case line.key == "env":
 			if timeout != "" || line.text != "env:" || i+1 == len(lines) ||
 				lines[i+1].indent != 2 || lines[i+1].text != "TEST_TIMEOUT: 25m" ||
@@ -1284,6 +1299,144 @@ func TestWorkflowTestTimeout(t *testing.T) {
 		if err != nil || timeout >= time.Duration(minutes)*time.Minute {
 			t.Errorf("test.yml: TEST_TIMEOUT %s must be below %s timeout-minutes %q", value, name, limits[0])
 		}
+	}
+}
+
+// releaseChecksPrefix starts the one comment line of test.yml that lists the
+// jobs a release pull request needs, as a JSON list of strings in the order of
+// the jobs. releaseTypesLine is what the pull_request trigger sets: the three
+// types a bare pull_request means, and edited, so that a change of the base
+// branch gives a new run with the new name.
+const (
+	releaseChecksPrefix = "# qargi-release-checks:"
+	releaseTypesLine    = "types: [opened, synchronize, reopened, edited]"
+)
+
+// releaseCheckProblems reads a workflow the way the release tool does: the raw
+// lines, so that a quoted key, a comment after a value and white space before
+// a colon (which stripYAMLComment writes plain) are seen. It reports what keeps
+// the checks of a release pull request from being accepted: the run name, the
+// declaration of the required jobs and their keys, which are the names of their
+// checks, and the types of the pull_request trigger.
+func releaseCheckProblems(text string) []string {
+	var problems []string
+	raw := strings.Split(text, "\n")
+	runNames := 0
+	var decls []string
+	for _, line := range raw {
+		if m := yamlKey.FindStringSubmatch(line); m != nil && m[2] == "run-name" {
+			runNames++
+			if line != releaseRunNameLine {
+				problems = append(problems, fmt.Sprintf("the run-name line %q is not exactly %q", line, releaseRunNameLine))
+			}
+		}
+		if strings.HasPrefix(line, releaseChecksPrefix) {
+			decls = append(decls, strings.TrimPrefix(line, releaseChecksPrefix))
+		}
+	}
+	if runNames != 1 {
+		problems = append(problems, fmt.Sprintf("the workflow has %d run-name lines, and exactly one is required", runNames))
+	}
+
+	var listed []string
+	listOK := false
+	if len(decls) != 1 {
+		problems = append(problems, fmt.Sprintf("the workflow has %d lines that start with %q, and exactly one is required", len(decls), releaseChecksPrefix))
+	} else {
+		var items []any
+		err := json.Unmarshal([]byte(decls[0]), &items)
+		listOK = err == nil && items != nil
+		for _, item := range items {
+			s, ok := item.(string)
+			listOK = listOK && ok
+			listed = append(listed, s)
+		}
+		if !listOK {
+			problems = append(problems, fmt.Sprintf("what follows %q is no JSON list of strings: %q", releaseChecksPrefix, decls[0]))
+		}
+	}
+
+	var jobs []string
+	inJobs, inOn, inPullRequest, hasPullRequest := false, false, false, false
+	var types []string
+	for _, line := range workflowLines(raw) {
+		switch {
+		case line.indent == 0:
+			inJobs, inOn, inPullRequest = line.key == "jobs", line.key == "on", false
+		case inJobs && line.indent == 2 && line.key != "":
+			jobs = append(jobs, line.key)
+		case inJobs && line.indent == 4 && (line.key == "name" || line.key == "strategy") && len(jobs) > 0:
+			problems = append(problems, fmt.Sprintf("the job %s has the key %s, which would give its check another name than its key", jobs[len(jobs)-1], line.key))
+		case inOn && line.indent == 2:
+			inPullRequest = line.key == "pull_request"
+			hasPullRequest = hasPullRequest || inPullRequest
+		case inOn && inPullRequest && line.indent == 4 && line.key == "types":
+			types = append(types, line.text)
+		}
+	}
+	if listOK && !slices.Equal(listed, jobs) {
+		problems = append(problems, fmt.Sprintf("the declared checks %q are not the job keys %q, in order", listed, jobs))
+	}
+	switch {
+	case !hasPullRequest:
+		problems = append(problems, "the workflow has no pull_request trigger written as a mapping")
+	case len(types) != 1 || types[0] != releaseTypesLine:
+		problems = append(problems, fmt.Sprintf("the pull_request trigger must have exactly one line %q, and has %q", releaseTypesLine, types))
+	}
+	return problems
+}
+
+// TestWorkflowDeclaresReleaseChecks holds the two lines the release tool needs
+// from test.yml (the run name and the declaration of the jobs), the job keys
+// that give the check names, and the types of the pull_request trigger.
+func TestWorkflowDeclaresReleaseChecks(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(root(t), ".github/workflows/test.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+	reportCanaryProblems(t, releaseCheckProblems(text))
+
+	const decl = `# qargi-release-checks: ["test", "test-canary", "test-ownerchannel", "test-devlaunch"]`
+	const types = "    types: [opened, synchronize, reopened, edited]"
+	for _, line := range []string{decl, releaseRunNameLine, types} {
+		if strings.Count("\n"+text, "\n"+line+"\n") != 1 {
+			t.Errorf("test.yml does not hold the line %q exactly once", line)
+		}
+	}
+	for _, tc := range []struct{ name, old, new string }{
+		{"no run-name", releaseRunNameLine + "\n", ""},
+		{"another run-name", "qargi release PR", "release PR"},
+		{"another run-name by its event", "github.event_name == 'pull_request'", "github.event_name == 'push'"},
+		{"a second run-name", releaseRunNameLine + "\n", releaseRunNameLine + "\n" + releaseRunNameLine + "\n"},
+		{"a quoted run-name key", "\nrun-name:", "\n\"run-name\":"},
+		{"a single quoted run-name key", "\nrun-name:", "\n'run-name':"},
+		{"white space before the colon of run-name", "\nrun-name:", "\nrun-name :"},
+		{"a trailing comment after the run-name", releaseRunNameLine + "\n", releaseRunNameLine + " # x\n"},
+		{"no declaration", decl + "\n", ""},
+		{"two declarations", decl + "\n", decl + "\n" + decl + "\n"},
+		{"a declaration that is no JSON list", `["test", "test-canary", "test-ownerchannel", "test-devlaunch"]`, "test, test-canary, test-ownerchannel, test-devlaunch"},
+		{"a declaration with single quotes", `["test", "test-canary", "test-ownerchannel", "test-devlaunch"]`, `['test', 'test-canary', 'test-ownerchannel', 'test-devlaunch']`},
+		{"a declaration with text after the list", `"test-devlaunch"]`, `"test-devlaunch"] more`},
+		{"a declaration whose item is no string", `"test-devlaunch"]`, `7]`},
+		{"a job missing from the list", `, "test-devlaunch"]`, "]"},
+		{"a job in the list that the workflow lacks", `"test-devlaunch"]`, `"test-devlaunch", "test-other"]`},
+		{"the right names in another order", `["test", "test-canary", "test-ownerchannel", "test-devlaunch"]`, `["test-canary", "test", "test-ownerchannel", "test-devlaunch"]`},
+		{"a job with a name", "  test-canary:\n    runs-on", "  test-canary:\n    name: other\n    runs-on"},
+		{"a job with a strategy", "  test-devlaunch:\n    runs-on", "  test-devlaunch:\n    strategy:\n      matrix:\n        x: [1]\n    runs-on"},
+		{"pull_request with no types", "\n" + types, ""},
+		{"pull_request with a type missing", ", edited]", "]"},
+		{"pull_request with a type added", ", edited]", ", edited, labeled]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !strings.Contains(text, tc.old) {
+				t.Fatalf("test.yml lacks %q", tc.old)
+			}
+			got := releaseCheckProblems(strings.Replace(text, tc.old, tc.new, 1))
+			if len(got) != 1 {
+				t.Fatalf("problems %q, want exactly one", got)
+			}
+		})
 	}
 }
 
@@ -1410,8 +1563,10 @@ var canaryJobGuardKey = regexp.MustCompile(`^["']?(if|continue-on-error)["']?\s*
 // where a check above names it (runs-on, timeout-minutes, name and the values
 // under with are not read, and neither is the version of a listed action nor
 // what that action does); the values of the top-level keys of test.yml other
-// than permissions and env are not read (on and concurrency decide when the job
-// starts and whether a newer run cancels it); a permissions value written as
+// than permissions, env and run-name are not read (on and concurrency decide
+// when the job starts and whether a newer run cancels it; only the types of the
+// pull_request trigger of on are read, by TestWorkflowDeclaresReleaseChecks);
+// a permissions value written as
 // a flow mapping over several lines; and whatever acts on the job from
 // outside test.yml, such as settings of the repository or the organisation,
 // the runner's image and environment, and the Makefile, which check (2) reads
@@ -2510,6 +2665,9 @@ func TestCanaryTagWorkflowCheck(t *testing.T) {
 		{"the sample", map[string]string{"test.yml": goodWorkflow}, false},
 		{"the workflow test timeout", edit("\njobs:", "\nenv:\n  TEST_TIMEOUT: 25m\njobs:"), false},
 		{"make flags beside the timeout", edit("\njobs:", "\nenv:\n  TEST_TIMEOUT: 25m\n  MAKEFLAGS: n\njobs:"), true},
+		{"the run name of a release pull request", edit("name: test\n", "name: test\n"+releaseRunNameLine+"\n"), false},
+		{"another run name", edit("name: test\n", "name: test\nrun-name: test\n"), true},
+		{"the run name twice", edit("name: test\n", "name: test\n"+releaseRunNameLine+"\n"+releaseRunNameLine+"\n"), true},
 		{"a disabled timeout", edit("\njobs:", "\nenv:\n  TEST_TIMEOUT: 0\njobs:"), true},
 		{"another workflow without the tag", map[string]string{"test.yml": goodWorkflow, "other.yml": "name: other\n"}, false},
 		{"a comment that names the tag in the sample is caught by the tag check", edit("# Runs the tests.", "# ataniq_canary"), true},

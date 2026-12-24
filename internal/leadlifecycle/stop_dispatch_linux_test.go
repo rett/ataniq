@@ -581,3 +581,108 @@ func TestStopDispatch(t *testing.T) {
 		}
 	})
 }
+
+// TestStopAfterUnboundUnitEnded holds what the owner's runbook for a unit that
+// does not match its launch relies on (see "Ending a unit that does not match
+// its launch" in docs/lead-daemon.md). Each stop is a StopLaunch with the
+// launch's full ID, as the desk makes it. A drop-in makes the loaded unit
+// unbound: the launcher sends it no signal and fences nothing, and the role
+// stays unknown. When the unit has ended, which is what the owner's stop of
+// the unit does, one more stop of the same launch proves it and ends stopped,
+// again without a signal.
+func TestStopAfterUnboundUnitEnded(t *testing.T) {
+	const dropIn = "/etc/systemd/system/service.d/10-example.conf"
+
+	t.Run("observed", func(t *testing.T) {
+		m := newMRig(t)
+		role := dRole(t, "alpha", "")
+		m.define(role)
+		withWorkload(m)
+		l, _ := m.mustLaunch(role)
+		_, err := m.workloadStart(role, l.id)
+		noErr(t, err)
+		holder, workload := l.name(unitid.Holder), l.name(unitid.Workload)
+		m.wantStage(l, unitid.Holder, leadregistry.StageObserved)
+		m.wantStage(l, unitid.Workload, leadregistry.StageObserved)
+		// A drop-in comes only now: with one from the start, the first
+		// observation fails.
+		m.fl.addDropIn(holder, dropIn)
+		m.fl.addDropIn(workload, dropIn)
+
+		for i := 1; i <= 2; i++ {
+			e, err := m.stopLaunch(role, l.id)
+			isErr(t, err, ErrStopUnproven)
+			isErr(t, err, leadunit.ErrUnbound)
+			wantUnknown(t, e, "unbound-unit")
+			for _, n := range []string{holder, workload} {
+				if !strings.Contains(e.Shown.Reason.Detail, n) {
+					t.Fatalf("stop %d: the detail does not name %s: %s", i, n, e.Shown.Reason.Detail)
+				}
+				if !m.fake.Loaded(n) {
+					t.Fatalf("stop %d: %s is not loaded", i, n)
+				}
+			}
+			m.wantStage(l, unitid.Holder, leadregistry.StageObserved)
+			m.wantStage(l, unitid.Workload, leadregistry.StageObserved)
+		}
+
+		// The owner's systemctl stop of each unit: the workload, then the
+		// holder. Neither gets a signal from the launcher.
+		if !m.fake.Crash(workload) || !m.fake.Crash(holder) {
+			t.Fatal("a unit was not loaded when the owner stopped it")
+		}
+		before := len(m.fl.callsOf("signal"))
+		e, err := m.stopLaunch(role, l.id)
+		noErr(t, err)
+		wantStopped(t, e, holder, workload)
+		m.wantStage(l, unitid.Holder, leadregistry.StageGone)
+		m.wantStage(l, unitid.Workload, leadregistry.StageGone)
+		if got := len(m.fl.callsOf("signal")); got != before {
+			t.Fatalf("the stop after the units ended made %d signal calls to the launcher", got-before)
+		}
+		if c := m.fake.CallsOf(leadunit.MethodSignal); len(c) != 0 {
+			t.Fatalf("%d signals reached the manager, want none: %+v", len(c), c)
+		}
+	})
+
+	t.Run("requested", func(t *testing.T) {
+		d := newDRig(t)
+		role := dRole(t, "alpha", "")
+		d.define(role)
+		l := d.bind(role)
+		d.run(l, sendLostReply)
+		holder := l.name(unitid.Holder)
+		d.fl.addDropIn(holder, dropIn)
+		stop := func() (leadregistry.Entry, error) {
+			d.t.Helper()
+			var e leadregistry.Entry
+			var err error
+			d.drive(func() { e, err = d.ctl.StopLaunch(context.Background(), role, l.id) })
+			return e, err
+		}
+
+		for i := 1; i <= 2; i++ {
+			e, err := stop()
+			isErr(t, err, ErrStopUnproven)
+			isErr(t, err, leadunit.ErrUnbound)
+			wantUnknown(t, e, "unbound-unit")
+			if !strings.Contains(e.Shown.Reason.Detail, holder) {
+				t.Fatalf("stop %d: the detail does not name %s: %s", i, holder, e.Shown.Reason.Detail)
+			}
+			d.wantStage(l, unitid.Holder, leadregistry.StageRequested)
+			if !d.fake.Loaded(holder) {
+				t.Fatalf("stop %d: %s is not loaded", i, holder)
+			}
+		}
+
+		if !d.fake.Crash(holder) {
+			t.Fatal("the holder was not loaded when the owner stopped it")
+		}
+		e, err := stop()
+		noErr(t, err)
+		wantStopped(t, e, holder)
+		d.wantStage(l, unitid.Holder, leadregistry.StageFenced)
+		d.wantOutcome(role, leadregistry.OutcomeAbandoned, "")
+		d.wantNoSignal()
+	})
+}

@@ -70,10 +70,12 @@ func (s *Switcher) readCountersLog() (uint64, error) {
 }
 
 // logCounter appends the attempt of id to counters.log and syncs it and
-// the state folder. The log is opened without following a link and must
-// be trusted as every state file is. A line a crash cut short (the end of
-// the log after its last newline) was never a whole record: it is cut off
-// first, so that it does not become a line that does not parse.
+// the state folder. The log is opened without waiting, and what was opened
+// must be trusted as every state file is. A link that stays in the state
+// folder would be followed, and only an owner that the switch accepts can put
+// one there. A line a crash cut short (the end of the log after its last
+// newline) was never a whole record: it is cut off first, so that it does not
+// become a line that does not parse.
 func (s *Switcher) logCounter(id ReleaseID) error {
 	f, err := s.stateRoot.OpenFile(CountersLog, os.O_RDWR|os.O_APPEND|os.O_CREATE|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o644)
 	if err != nil {

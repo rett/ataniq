@@ -76,5 +76,5 @@ build tag, if any. Library means shipped code exercised through tests as a
 foundation, not an owner capability. Proposed means planned or ruled but not
 yet available as the capability named. A row moves only when its source changes.
 
-Open questions: the audience, the scope line, where the new agents' memory and
-scheduling live, and whether Qargi freezes its guard.
+The open question is whether Qargi freezes its guard. The answered ones are in
+[Qargi and Ataniq](architecture.md#qargi-and-ataniq).

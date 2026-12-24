@@ -325,7 +325,7 @@ func preflightDevDrive(x *mrRun, valid bool) {
 		w.AbsentChecks = slices.DeleteFunc(w.AbsentChecks, func(s string) bool { return s == "s6-qualification" })
 	}
 	x.cfg.driveSeams = func(d *managedDrive) {
-		d.ptrace = floor
+		d.ptrace, d.vsock = floor, vsockLocal
 		d.readActivation = func() activation.State { return state }
 	}
 	x.cfg.DeskRecheck = func(context.Context, StartGrant) error { return nil }

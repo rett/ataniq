@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -1353,7 +1355,7 @@ func TestSeatReadingsKeepTheSentMark(t *testing.T) {
 	}
 
 	read("x")
-	if !ss.markSent(k, "x") {
+	if marked, live := ss.markSent(k, "x"); !marked || !live {
 		t.Fatal("the decision of x was not marked sent")
 	}
 	// The other cards are read in another tab of the session, while x's
@@ -1392,7 +1394,8 @@ func TestSeatReadingsKeepTheSentMark(t *testing.T) {
 	ss2.add(k, Session{})
 	for i := 0; i < maxReadings+3; i++ {
 		id := fmt.Sprintf("m-%d", i)
-		if !ss2.opened(k, card(id), now, ss2.begin(), pageForm{}) || !ss2.markSent(k, id) {
+		read := ss2.opened(k, card(id), now, ss2.begin(), pageForm{})
+		if marked, _ := ss2.markSent(k, id); !read || !marked {
 			t.Fatalf("card %s was not read and marked", id)
 		}
 	}
@@ -1529,5 +1532,341 @@ func TestSeatDecideRevokedEndsEveryLoginOfTheKey(t *testing.T) {
 	}
 	if _, ok := r.sessionOf(other.Value); !ok {
 		t.Error("another credential's session ended with the revoked key")
+	}
+}
+
+// TestSeatEndedSessionDropsItsChallenge: each way a session ends tells the
+// port of the challenge its decision was waiting for, once, and of no other
+// challenge: a logout, a new login of the same browser, the idle time and the
+// age as each look at the session finds them, the table's bound, and a
+// revoked key, which ends every session it logged in.
+func TestSeatEndedSessionDropsItsChallenge(t *testing.T) {
+	// The ways an end by time is noticed.
+	notices := map[string]func(*testing.T, *rig, *http.Cookie){
+		"get":  func(_ *testing.T, r *rig, s *http.Cookie) { r.sessionOf(s.Value) },
+		"look": func(_ *testing.T, r *rig, s *http.Cookie) { r.app.sess.look(s.Value) },
+		"liveUntil": func(t *testing.T, r *rig, s *http.Cookie) {
+			k, ok := keyOf(s.Value)
+			if !ok {
+				t.Fatal("the cookie has no key")
+			}
+			r.app.sess.liveUntil(k)
+		},
+		"a later login": func(t *testing.T, r *rig, _ *http.Cookie) { r.login(t) },
+	}
+	// before runs between the login and the tap, end after the tap.
+	type way struct {
+		before, end func(*testing.T, *rig, *http.Cookie)
+	}
+	ways := map[string]way{
+		"logout": {end: func(t *testing.T, r *rig, s *http.Cookie) {
+			if w := r.postWith("/api/logout", "{}", s); w.Code != 200 {
+				t.Fatalf("logout: %d %s", w.Code, w.Body)
+			}
+		}},
+		"a new login of the browser": {end: func(t *testing.T, r *rig, s *http.Cookie) { r.login(t, s) }},
+		"eviction": {end: func(t *testing.T, r *rig, _ *http.Cookie) {
+			// Ten seconds apart, as in TestSeatSessionsAreBounded.
+			for i := range maxSessions {
+				if got := r.daemon.droppedIDs(); len(got) != 0 {
+					t.Fatalf("dropped %v with %d other sessions", got, i)
+				}
+				r.clock.Advance(10 * time.Second)
+				r.login(t)
+			}
+		}},
+	}
+	for name, notice := range notices {
+		ways["idle time, seen by "+name] = way{end: func(t *testing.T, r *rig, s *http.Cookie) {
+			r.clock.Advance(SessionIdle)
+			notice(t, r, s)
+		}}
+		// The session is kept in use to a minute before its age, so the
+		// challenge is still good when the session ends.
+		ways["age, seen by "+name] = way{
+			before: func(t *testing.T, r *rig, s *http.Cookie) {
+				for left := SessionMax - time.Minute; left > 0; {
+					step := min(left, SessionIdle-time.Minute)
+					r.clock.Advance(step)
+					left -= step
+					if _, ok := r.sessionOf(s.Value); !ok {
+						t.Fatalf("the session ended %v before its age", left+time.Minute)
+					}
+				}
+			},
+			end: func(t *testing.T, r *rig, s *http.Cookie) {
+				r.clock.Advance(time.Minute)
+				notice(t, r, s)
+			},
+		}
+	}
+	for name, w := range ways {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			r.daemon.card.Expires = r.clock.Now().Add(2 * SessionMax)
+			s := r.login(t)
+			if w.before != nil {
+				w.before(t, r, s)
+			}
+			r.openCard(t, s)
+			id := r.challengeOf(t, s, approveBody)
+			if got := r.daemon.droppedIDs(); len(got) != 0 {
+				t.Fatalf("dropped %v while the session was live", got)
+			}
+			w.end(t, r, s)
+			if got := r.daemon.droppedIDs(); !reflect.DeepEqual(got, []string{id}) {
+				t.Fatalf("dropped %v, want %s alone", got, id)
+			}
+			// The session is gone, and whatever looks for it again drops
+			// nothing more.
+			if _, ok := r.sessionOf(s.Value); ok {
+				t.Error("the session goes on")
+			}
+			r.postWith("/api/logout", "{}", s)
+			wantFailure(t, "the answer after the end", r.postWith("/api/decide", decideBodyOf(id, testCredentialID), s), 401, "session_ended", sayNoSession)
+			r.clock.Advance(loginAllWindow)
+			r.login(t)
+			if got := r.daemon.droppedIDs(); !reflect.DeepEqual(got, []string{id}) {
+				t.Errorf("dropped %v, want %s once", got, id)
+			}
+		})
+	}
+
+	t.Run("a revoked key", func(t *testing.T) {
+		r := newRig(t)
+		a, b := r.login(t), r.login(t)
+		r.daemon.mu.Lock()
+		r.daemon.loginRes.Credential = otherDisplayID
+		r.daemon.loginRes.CredentialID = bytes.Repeat([]byte{0x22}, 32)
+		r.daemon.mu.Unlock()
+		other := r.login(t)
+		var ids []string
+		for _, s := range []*http.Cookie{a, b, other} {
+			r.openCard(t, s)
+			ids = append(ids, r.challengeOf(t, s, approveBody))
+		}
+		r.daemon.decideChErr = ErrKeyRevoked
+		wantFailure(t, "revoked", r.tap(approveBody, a), 403, "key_revoked", sayRevoked)
+		// The two of the key, in no set order; the other key's stays.
+		got := r.daemon.droppedIDs()
+		sort.Strings(got)
+		if !reflect.DeepEqual(got, ids[:2]) {
+			t.Errorf("dropped %v, want %v", got, ids[:2])
+		}
+		if _, ok := r.sessionOf(other.Value); !ok {
+			t.Error("the other key's session ended")
+		}
+	})
+}
+
+// readHook is a body that runs hook before its first byte is read.
+type readHook struct {
+	io.Reader
+	hook func()
+}
+
+func (b *readHook) Read(p []byte) (int, error) {
+	if b.hook != nil {
+		b.hook()
+		b.hook = nil
+	}
+	return b.Reader.Read(p)
+}
+
+// TestSeatEndedSessionKeepsASentDecision: a session that ends while its
+// decision is with the daemon changes neither the answer nor the decision's
+// room: the challenge is not dropped, whatever the answer. A decision that
+// was taken and not yet sent when the session ends is the request's to drop,
+// and it does so once; it is answered session_ended, as nothing was sent. A
+// decision whose card another one of a live session sent is answered
+// sent_unknown, and drops its challenge once as well.
+func TestSeatEndedSessionKeepsASentDecision(t *testing.T) {
+	// setup returns a rig with a pending decision, its challenge, and a
+	// function that logs its session out.
+	setup := func(t *testing.T) (r *rig, s *http.Cookie, id string, logout func()) {
+		r = newRig(t)
+		s = r.login(t)
+		r.openCard(t, s)
+		id = r.challengeOf(t, s, approveBody)
+		return r, s, id, func() {
+			if w := r.postWith("/api/logout", "{}", s); w.Code != 200 {
+				t.Errorf("logout: %d %s", w.Code, w.Body)
+			}
+			if _, ok := r.sessionOf(s.Value); ok {
+				t.Error("the session goes on after the logout")
+			}
+		}
+	}
+	t.Run("sent", func(t *testing.T) {
+		r, s, id, logout := setup(t)
+		r.daemon.decideHook = logout
+		w := r.postWith("/api/decide", decideBodyOf(id, testCredentialID), s)
+		if m := answer(t, w); w.Code != 200 || m["state"] != "approved" || m["line"] != "approved on the phone" || m["say"] != sayDone {
+			t.Errorf("the decision: %d %v", w.Code, m)
+		}
+		if got := r.daemon.droppedIDs(); len(got) != 0 {
+			t.Errorf("dropped %v of a decision that was sent", got)
+		}
+	})
+	t.Run("sent, its answer lost", func(t *testing.T) {
+		r, s, id, logout := setup(t)
+		r.daemon.decideHook = logout
+		r.daemon.decideErr = ErrOutcomeUnknown
+		wantFailure(t, "a lost answer", r.postWith("/api/decide", decideBodyOf(id, testCredentialID), s), 502, "outcome_unknown", sayUnknown)
+		if got := r.daemon.droppedIDs(); len(got) != 0 {
+			t.Errorf("dropped %v of a decision that was sent", got)
+		}
+	})
+	t.Run("taken, not sent", func(t *testing.T) {
+		r, s, id, logout := setup(t)
+		// The decision is taken before the body is read.
+		body := &readHook{Reader: stringReader(decideBodyOf(id, testCredentialID)), hook: func() {
+			logout()
+			if got := r.daemon.droppedIDs(); len(got) != 0 {
+				t.Errorf("the session's end dropped %v of a decision that was taken", got)
+			}
+		}}
+		w := r.do("POST", "/api/decide", body, map[string]string{
+			"Origin": testOrigin, "Content-Type": "application/json", "Cookie": SessionCookie + "=" + s.Value,
+		})
+		wantFailure(t, "a decision whose session ended", w, 401, "session_ended", sayNoSession)
+		if _, decides := r.daemon.decideCounts(); decides != 0 {
+			t.Errorf("%d decisions were sent", decides)
+		}
+		if got := r.daemon.droppedIDs(); !reflect.DeepEqual(got, []string{id}) {
+			t.Errorf("dropped %v, want %s once", got, id)
+		}
+	})
+	t.Run("taken, another one sent", func(t *testing.T) {
+		r, s, id, _ := setup(t)
+		// While the body is read, the live session asks for a second challenge
+		// and sends that decision, its answer lost. The first request then
+		// finds the card marked sent in a session that is live.
+		body := &readHook{Reader: stringReader(decideBodyOf(id, testCredentialID)), hook: func() {
+			second := r.challengeOf(t, s, approveBody)
+			r.daemon.decideErr = ErrOutcomeUnknown
+			wantFailure(t, "the second decision", r.postWith("/api/decide", decideBodyOf(second, testCredentialID), s), 502, "outcome_unknown", sayUnknown)
+		}}
+		w := r.do("POST", "/api/decide", body, map[string]string{
+			"Origin": testOrigin, "Content-Type": "application/json", "Cookie": SessionCookie + "=" + s.Value,
+		})
+		wantFailure(t, "a decision whose card another one sent", w, 409, "sent_unknown", saySentUnknown)
+		if _, decides := r.daemon.decideCounts(); decides != 1 {
+			t.Errorf("%d decisions were sent, want the second one only", decides)
+		}
+		if got := r.daemon.droppedIDs(); !reflect.DeepEqual(got, []string{id}) {
+			t.Errorf("dropped %v, want %s once", got, id)
+		}
+	})
+}
+
+// drawnDaemon is the fake daemon with a hook that runs once a decision's
+// challenge is drawn, before the app has it.
+type drawnDaemon struct {
+	*fakeDaemon
+	drawn func()
+}
+
+func (d *drawnDaemon) DecideChallenge(ctx context.Context, r DecideChallengeRequest) (DecideChallenge, error) {
+	ch, err := d.fakeDaemon.DecideChallenge(ctx, r)
+	if d.drawn != nil {
+		d.drawn()
+	}
+	return ch, err
+}
+
+// TestSeatChallengeForAGoneSessionIsDropped: a session that ends while a
+// decision's challenge is drawn keeps no decision, so the new challenge is
+// dropped, once, and the tap is answered as one without a session. An earlier
+// challenge of the session is dropped by its end, once as well.
+func TestSeatChallengeForAGoneSessionIsDropped(t *testing.T) {
+	for name, earlier := range map[string]bool{"its first challenge": false, "a challenge that replaces one": true} {
+		t.Run(name, func(t *testing.T) {
+			d := &drawnDaemon{}
+			r := newRig(t, func(c *Config) {
+				d.fakeDaemon = c.Daemon.(*fakeDaemon)
+				c.Daemon = d
+			})
+			s := r.login(t)
+			r.openCard(t, s)
+			var want []string
+			if earlier {
+				want = append(want, r.challengeOf(t, s, denyBody("")))
+			}
+			d.drawn = func() {
+				if w := r.postWith("/api/logout", "{}", s); w.Code != 200 {
+					t.Errorf("logout: %d %s", w.Code, w.Body)
+				}
+			}
+			wantFailure(t, "a tap whose session ended", r.tap(approveBody, s), 401, "session_ended", sayNoSession)
+			want = append(want, fmt.Sprintf("%016x", 1<<40+r.daemon.challengeNo))
+			if got := r.daemon.droppedIDs(); !reflect.DeepEqual(got, want) {
+				t.Errorf("dropped %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// TestSeatReleaseRunsWithoutTheLock: every method that can remove a session
+// releases its challenge after it let the lock go, so a release function that
+// calls the sessions again returns.
+func TestSeatReleaseRunsWithoutTheLock(t *testing.T) {
+	const id = "0123456789abcdef"
+	raw := bytes.Repeat([]byte{0x11}, 32)
+	// Each call ends the one session, of the value v and the key k. late
+	// says that the session's idle time has passed.
+	for name, c := range map[string]struct {
+		late bool
+		call func(ss *sessions, v string, k tokenKey)
+	}{
+		"get":       {true, func(ss *sessions, v string, _ tokenKey) { ss.get(v) }},
+		"look":      {true, func(ss *sessions, v string, _ tokenKey) { ss.look(v) }},
+		"lookUntil": {true, func(ss *sessions, v string, _ tokenKey) { ss.lookUntil(v) }},
+		"liveUntil": {true, func(ss *sessions, _ string, k tokenKey) { ss.liveUntil(k) }},
+		"add with a session past its time": {true, func(ss *sessions, _ string, _ tokenKey) {
+			ss.add(tokenKey{1}, Session{})
+		}},
+		"add to a full table": {false, func(ss *sessions, _ string, _ tokenKey) {
+			for i := range maxSessions {
+				ss.add(tokenKey{byte(i + 1)}, Session{})
+			}
+		}},
+		"end":           {false, func(ss *sessions, v string, _ tokenKey) { ss.end(v) }},
+		"endCredential": {false, func(ss *sessions, _ string, _ tokenKey) { ss.endCredential(raw) }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			clk := &clock{t: time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)}
+			ss := newSessions(clk.Now)
+			var released []string
+			ss.release = func(id string) {
+				ss.count()
+				released = append(released, id)
+			}
+			v, k, err := newToken(&counterReader{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ss.add(k, Session{CredentialID: raw})
+			if _, replaced, live := ss.keepDecision(k, pendingDecision{challengeID: id}); replaced || !live {
+				t.Fatalf("keepDecision: replaced %v, live %v", replaced, live)
+			}
+			clk.Advance(time.Second)
+			if c.late {
+				clk.Advance(SessionIdle)
+			}
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				c.call(ss, v, k)
+			}()
+			select {
+			case <-done:
+			case <-time.After(waitBound):
+				t.Fatal("the call did not return: the release ran with the lock held")
+			}
+			if !reflect.DeepEqual(released, []string{id}) {
+				t.Errorf("released %v, want %s once", released, id)
+			}
+		})
 	}
 }

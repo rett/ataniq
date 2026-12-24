@@ -24,6 +24,12 @@ const (
 	bothQueries = "\x1b]7501;?\x1b\\\x1b[c"
 )
 
+// answerSupport sends the reply to the support query, alone, to a run.
+func answerSupport(t testing.TB, run *standinRun) {
+	t.Helper()
+	run.pty.send(t, osc7501.QueryReply)
+}
+
 // replayDir is the replay folder of a home.
 func replayDir(r testRepo) string { return filepath.Join(r.Home, ReplayDir) }
 
@@ -163,7 +169,11 @@ func TestReplayTypedKeysAndAPasteWithoutATokenCommitNothing(t *testing.T) {
 	run.pty.waitFor(t, 0, bothQueries)
 	run.pty.send(t, "typed\r"+pasteOf("no token here")+"\r"+pasteOf(message(""))+"x")
 	run.pty.send(t, "ZZ")
-	time.Sleep(200 * time.Millisecond)
+	// The stand-in handles its input in order, and answers the first reply to
+	// the support query with the idle report: when the report is there, every
+	// input before the reply has been handled.
+	answerSupport(t, run)
+	run.pty.waitFor(t, 0, "\x1b]7501;"+sampleReport+"\x1b\\")
 	if err := run.finish(t); err != nil {
 		t.Fatal(err)
 	}
@@ -254,7 +264,7 @@ func TestReplayLateReplyGetsTheReportAndRewritesTheOrder(t *testing.T) {
 	if got := readOrder(t, r); got != "no-7501-reply\n" {
 		t.Fatalf("order.txt %q before the reply", got)
 	}
-	run.pty.send(t, osc7501.QueryReply)
+	answerSupport(t, run)
 	run.pty.waitFor(t, 0, "\x1b]7501;"+sampleReport+"\x1b\\")
 	if got := readOrder(t, r); got != "7501-first\n" {
 		t.Fatalf("order.txt %q", got)
@@ -273,7 +283,7 @@ func TestReplayReportWithoutAFileNamesNoApp(t *testing.T) {
 	}
 	run := startRun(t, r, 0)
 	run.pty.waitFor(t, 0, bothQueries)
-	run.pty.send(t, osc7501.QueryReply)
+	answerSupport(t, run)
 	run.pty.waitFor(t, 0, "\x1b]7501;state=idle\x1b\\")
 	if err := run.finish(t); err != nil {
 		t.Fatal(err)
