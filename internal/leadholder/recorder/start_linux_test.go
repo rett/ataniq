@@ -81,10 +81,13 @@ func TestExistingStartFileIsNeverReplaced(t *testing.T) {
 	}
 }
 
-// A temporary name that is a link, a file of another owner or a link to
-// period-start's own name does not redirect the write: it is unlinked, and
-// period-start is a new regular file with the new line. A folder there stops
-// the write with start-file.
+// A temporary name that is a link or a link to period-start's own name does
+// not redirect the write: it is unlinked, and period-start is a new regular
+// file with the new line. A folder there stops the write with start-file. A
+// file of another owner is not a case: the owner is read only by Lstat and
+// ReadSmall, which writeStart never calls on the temporary name, and a real
+// one needs a second user, which a test of this package cannot make; unlink
+// takes the folder's permission, not the file's owner.
 func TestPlantedTemporaryName(t *testing.T) {
 	cases := map[string]func(r *rig, tmp string){
 		"link-outside": func(r *rig, tmp string) {
@@ -93,10 +96,6 @@ func TestPlantedTemporaryName(t *testing.T) {
 		},
 		"link-to-period-start": func(r *rig, tmp string) {
 			must(r.t, os.Symlink(filepath.Join(r.project, StartFileName), tmp))
-		},
-		"other-owner": func(r *rig, tmp string) {
-			must(r.t, os.WriteFile(tmp, []byte(formatStart(time.Unix(1, 0))), 0o640))
-			r.disk.uid[tmp] = r.cfg.HolderUID + 1
 		},
 	}
 	for name, plant := range cases {
