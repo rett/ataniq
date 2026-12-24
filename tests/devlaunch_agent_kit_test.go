@@ -7271,7 +7271,8 @@ const (
 	dlakXUnits     = "/etc/systemd/system/"
 	dlakXSock      = "/run/ataniq-devlaunch-exchange/sample/lead.sock"
 	dlakXKeep      = "The socket stays on between collections, as long as the workspace exists."
-	dlakXExists    = " When the workspace exists already, type only the exchange steps."
+	dlakXStamped   = " A stand-in that has its stamp gets no exchange steps from the kit (refusal provisioned): use a new project for it."
+	dlakXAlone     = " The exchange steps are the exception: while the lead runs they may be typed on their own, only these, because they change no file of the lead, stop none of its units and need nothing that comes with its end."
 	dlakXDiffers   = ": if a value differs, remove both installed copies and stop."
 	dlakXClosed    = "The copies get mode 0600 first and 0644 only when their values match, because install follows a link that was swapped in after the kit's check, and a copy with mode 0644 would show a file of root's to every account."
 	dlakXCompare   = ": compare with the files at develop."
@@ -7691,13 +7692,17 @@ func dlakXPlaces(t *testing.T) {
 		if !slices.Equal(got, dlakXWho) {
 			t.Errorf("%s: the exchange steps are %v, want %v", x.name, got, dlakXWho)
 		}
-		// Without them STEPS is the one without the option, but for the stand-in's
-		// sentence on a workspace that exists.
+		// Without them STEPS is the one without the option, but for one sentence on a
+		// lead that has its stamp: the stand-in's, or the update's.
 		before, _, _ := strings.Cut(steps, "step exchange-units ")
-		if n := strings.Count(steps, dlakXExists); (n == 1) != (x.name == "exchange") || n > 1 {
-			t.Errorf("%s: STEPS says %d times to type only the exchange steps", x.name, n)
+		for sentence, said := range map[string]bool{dlakXStamped: x.agent == dlakStandin, dlakXAlone: x.update} {
+			n := strings.Count(dlakStepByID(dlakSteps(before), "after").text, sentence)
+			if n > 1 || (n == 1) != said || strings.Count(steps, sentence) != n {
+				t.Errorf("%s: the after step says %d times %q", x.name, n, sentence)
+			}
+			before = strings.Replace(before, sentence, "", 1)
 		}
-		if strings.Replace(before, dlakXExists, "", 1) != x.base(t, "STEPS") {
+		if before != x.base(t, "STEPS") {
 			t.Errorf("%s: the other steps are not those without the option", x.name)
 		}
 	}
@@ -7903,7 +7908,8 @@ func dlakXGuide(t *testing.T) {
 		"it gets no part of the managed leads' network limit, `provider-only/1`", "`exchange-check` shows the view only for a stand-in workspace.",
 		"`ataniq-intake connect: refused: connect`", dlakXKeep, "the removal: stops and disables the socket unit, stops every service instance of the project, removes the two files",
 		"It ends every collection that still runs", "The policy and the template stay installed.",
-		"`--write` still refuses a lead that has its stamp"} {
+		"a stand-in that has its stamp gets no exchange steps from the kit: use a new project for it.",
+		"They may be typed on their own while the lead runs, and then only these", "The other steps of an update wait until the lead has ended."} {
 		if !strings.Contains(flat, want) {
 			t.Errorf("the README's exchange part does not say: %s", want)
 		}

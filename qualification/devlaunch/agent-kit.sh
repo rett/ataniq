@@ -1720,7 +1720,12 @@ update_steps() {
   if [ "$U_NEWVERSION" = 1 ]; then
     _new=" The installed lead.json names another client version: the agent step installs Claude Code $K_CLAUDE_VERSION and its guard hook first, and after the check root runs define, as the line after these steps says."
   fi
-  step after "the update mode, for a lead that has its stamp. Run the steps only after the lead has ended and its units are gone. These are for $_form No step writes into the workspace or below the lead's state folder, the lock and the stamp stay, and this mode prints no sign-in: a new login comes only through renew-sign-in and renew-swap of the first STEPS, then renew-end-old, and end-login and remove-login of the first STEPS still come after the lead's last run; $V_AFTER$_new Each step below names who types it: root, lead is a root step that the lead types on the scratch machine, each logged to the drafts, and that is the owner's hand, as root, on every other host."
+  # The exchange steps need nothing of the lead's end: a collection is for a lead
+  # that runs, they install files of their own only, and the units hold nothing of
+  # the client version or of the form of the start, which an update changes.
+  _alone=''
+  [ -z "$A_COLLECTOR" ] || _alone=' The exchange steps are the exception: while the lead runs they may be typed on their own, only these, because they change no file of the lead, stop none of its units and need nothing that comes with its end.'
+  step after "the update mode, for a lead that has its stamp. Run the steps only after the lead has ended and its units are gone. These are for $_form No step writes into the workspace or below the lead's state folder, the lock and the stamp stay, and this mode prints no sign-in: a new login comes only through renew-sign-in and renew-swap of the first STEPS, then renew-end-old, and end-login and remove-login of the first STEPS still come after the lead's last run; $V_AFTER$_new$_alone Each step below names who types it: root, lead is a root step that the lead types on the scratch machine, each logged to the drafts, and that is the owner's hand, as root, on every other host."
   [ "$U_NEWVERSION" = 0 ] || agent_step
   inputs_step
   check_step
@@ -1756,10 +1761,10 @@ steps() {
     update_steps
     return
   fi
-  # A stand-in's workspace may exist when its exchange is wanted. A Claude lead
-  # that has its stamp gets these steps from the update mode.
+  # A stand-in that has its stamp gets no exchange steps. A Claude lead that has
+  # its stamp gets them from the update mode.
   _exists=''
-  if [ -n "$A_COLLECTOR" ] && [ "$AGENT" = standin ]; then _exists=' When the workspace exists already, type only the exchange steps.'; fi
+  if [ -n "$A_COLLECTOR" ] && [ "$AGENT" = standin ]; then _exists=' A stand-in that has its stamp gets no exchange steps from the kit (refusal provisioned): use a new project for it.'; fi
   step after "run after the configuration kit's project and files steps (the workload account and the projects file $N_LAUNCHER_PROJECTS exist) and after a deploy that installed $D_PROBE; $V_AFTER$_exists Each step below names who types it: root, lead is a root step that the lead types on the scratch machine, each logged to the drafts, and that is the owner's hand, as root, on every other host.$V_LEGEND"
   step workspace "make the workspace folder of the workload user, mode 0700, and in it state, run, the mirror folder, the lead's folder and mailbox, and the project's published folder."
   cmd "mkdir -m 0700 -- $S_WS"

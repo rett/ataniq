@@ -2321,7 +2321,8 @@ workspace:
 `OUT` gets the same files as with `--write`. The steps are these, in order:
 
 - `after` (rule): the form, and that the steps come only after the lead has
-  ended and its units are gone.
+  ended and its units are gone. With `--collector` it names the one exception, the
+  exchange steps.
 - `agent` (root, lead): only when the installed `lead.json` names another client
   version than the kit's one build, 2.1.351. It is the step of `--write`.
 - `inputs` (root, lead): the step of `--write` without the lock. The lock and
@@ -2386,11 +2387,13 @@ sandbox that systemd makes around bubblewrap. It hides the workspace but for the
 gives the instance no network, and bounds its memory, its processes and its time.
 `RuntimeMaxSec=660` is needed and not a detail: a `git-upload-pack` that waits on a
 FIFO that the lead put into its tree does not see that its connection was closed, and
-while the socket is on only this limit ends it. Nobody loosens a line of the second layer by hand on the
-host. systemd does not refuse a line that it does not know or that stands in the
-wrong section: it ignores the line and starts the unit without it. The
-`systemd-analyze verify` of `exchange-units` shows such a line. Then do
-`exchange-off`, and correct it by a reviewed change of the kit.
+while the socket is on only this limit ends it.
+
+Nobody loosens a line of the second layer by hand on the host. systemd does not
+refuse a line that it does not know or that stands in the wrong section: it ignores
+the line and starts the unit without it. The `systemd-analyze verify` of
+`exchange-units` shows such a line. Then do `exchange-off`, and correct it by a
+reviewed change of the kit.
 
 The instance needs no network at all (`PrivateNetwork=yes`), so it gets no part of
 the managed leads' network limit, `provider-only/1`.
@@ -2402,13 +2405,13 @@ check, and a copy with mode 0644 would show a file of root's to every account.
 The steps, in the order they print, after all others:
 
 1. `exchange-units` (root, lead): installs the two files into `/etc/systemd/system`,
-   as root's, and prints the `sha256sum` of the installed copies. The text of
-   the step holds the two values that the kit computed of the files it rendered. If a
-   value differs, both installed copies are removed and the step stops. Then they get
-   mode 0644 and `systemd-analyze verify` reads the two installed files. It must print nothing: its
-   exit status is 0 even for a key that systemd ignores, so the output counts. On any
-   line the step stops and `exchange-off` comes next. Only then comes the reload of
-   the unit manager. The step starts nothing.
+   as root's, and prints the `sha256sum` of the installed copies. The text of the step
+   holds the two values that the kit computed of the files it rendered. If a value
+   differs, both installed copies are removed and the step stops. Otherwise they get
+   mode 0644, and `systemd-analyze verify` reads them. It must print nothing: its exit
+   status is 0 even for a key that systemd ignores, so the output counts. On any line
+   the step stops and `exchange-off` comes next. Only then comes the reload of the unit
+   manager. The step starts nothing.
 2. `exchange-policy` (root, owner): the owner installs the project's policy and
    template as `/etc/ataniq-devlaunch/exchange/PROJECT.policy.json` and
    `PROJECT.intake.json`, as root's. They come from the lead's checkout, so the
@@ -2435,10 +2438,12 @@ The steps, in the order they print, after all others:
 login, and a workspace that holds a login is looked at by no one. The kit then prints
 no listing, with `--write` or `--update`, and the step says why.
 
-When a stand-in's workspace exists already, only the exchange steps of a new `--write`
-are typed, as its `after` step says. `--write` still refuses a lead that has its stamp
-(`provisioned`), with these options too. For a Claude lead that has its stamp,
-`--update` prints the exchange steps after its own.
+`--write` refuses a lead that has its stamp (`provisioned`), with these options too. So
+a stand-in that has its stamp gets no exchange steps from the kit: use a new project
+for it. For a Claude lead that has its stamp, `--update` prints the exchange steps
+after its own. They may be typed on their own while the lead runs, and then only these:
+they change no file of the lead, stop none of its units and need nothing that comes
+with its end. The other steps of an update wait until the lead has ended.
 
 Nobody has tried the two units on a host yet.
 
