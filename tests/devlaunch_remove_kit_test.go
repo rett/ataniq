@@ -28,6 +28,11 @@ const (
 	drkInputs  = "/etc/ataniq-devlaunch/sandbox-inputs"
 	drkProj    = "/etc/ataniq-devlaunch/launcher/projects"
 	drkRunDir  = "/run/ataniq-devlaunch-instance"
+	drkRec     = "/var/lib/ataniq-devlaunch-recordings"
+	drkSwitch  = "/etc/ataniq-devlaunch/recording"
+	drkAgeRule = "/etc/tmpfiles.d/ataniq-devlaunch-recordings.conf"
+	drkKept    = "Kept recordings stay readable by the desk until the age rule deletes them."
+	drkAgeOff  = "The age rule of the recordings is for every project and stays: when no project's folder is left below " + drkRec + ", the agent kit's step recordings-age-off removes it."
 	drkUnseen  = "Work that was never committed in the workspace is destroyed unseen."
 	drkStays   = "The project's registration in the home ledger and its history in the journals stay; see what stays behind."
 	drkGate    = "the render broker reads this file once at its start: after removing the entry, restart the dev render broker by hand"
@@ -35,12 +40,12 @@ const (
 
 // drkForbidden are the programs of the kit's NEVER list and others it has no
 // use for: each is a failing stub on every PATH of these tests.
-var drkForbidden = strings.Fields("git ssh scp sudo su runuser setpriv vi vim nano ed emacs python python3 perl ruby node sh bash dash chown chgrp install systemd-run busctl loginctl kill pkill usermod useradd groupadd curl wget make go ataniqd-devlaunch ataniq-render-devlaunch")
+var drkForbidden = strings.Fields("git ssh scp sudo su runuser setpriv vi vim nano ed emacs python python3 perl ruby node sh bash dash chgrp install systemd-run busctl loginctl kill pkill usermod useradd groupadd curl wget make go ataniqd-devlaunch ataniq-render-devlaunch")
 
-// drkHostTools are the host's account and unit programs: under a self-test
+// drkHostTools are the host's account and unit programs and chown: under a self-test
 // form the kit takes them from ROOT/tools only, so on PATH they are failing
 // stubs.
-var drkHostTools = strings.Fields("getent userdel groupdel systemctl")
+var drkHostTools = strings.Fields("getent userdel groupdel systemctl chown")
 
 // drkExtras are plain programs the kit does not use: a wrapper records a call
 // of each, so that a call outside TOOLS shows.
@@ -373,7 +378,8 @@ func TestDevLaunchRemoveKit(t *testing.T) {
 			"step plan (root): remove-kit.sh --run --project alpha\n",
 			"step apply (root): the same with --confirm DIGEST\n",
 			"    project alpha\n    login ended\n    commits collected\n    recordings delete\n",
-			"  recordings: not built here\n"} {
+			"\n  9 recordings: remove the switches " + drkSwitch + "/capture/alpha and " + drkSwitch + "/alpha, then " + drkRec + "/alpha whole; ",
+			"\n" + drkAgeOff + "\n"} {
 			if !strings.Contains(out, s) {
 				t.Errorf("--dry does not print %q:\n%s", s, out)
 			}
@@ -402,7 +408,10 @@ func TestDevLaunchRemoveKit(t *testing.T) {
 		}
 		for _, s := range []string{"filter: ", "cap: ", "case fresh: the plan is the golden", "case fresh: the find words are the golden",
 			"case fresh-no-upstream: the plan is the golden", "case after-5: the plan is the golden",
-			"case after-12: the plan is the golden", "case last-project: the plan is the golden"} {
+			"case after-12: the plan is the golden", "case last-project: the plan is the golden",
+			"case recordings-keep: the plan is the golden", "case recordings-none: the plan is the golden",
+			"case old-mark: the plan is the golden",
+			"case after-mark-recordings: the plan is the golden"} {
 			if !strings.Contains(out, "self-test: ok "+s) {
 				t.Errorf("--self-test does not report %q", s)
 			}
@@ -442,7 +451,8 @@ func TestDevLaunchRemoveKitLayout(t *testing.T) {
 	fields := deskKitLayoutFields(t, "internal/hostlayout/layout_devlaunch.go", "dev")
 	got := dlakLLines(t, s)
 	for _, n := range []string{"L_CONFIG", "L_LAUNCHER_PROJECTS", "L_SANDBOX_INPUTS", "L_INSTANCE_RUN", "L_RENDER_GATE_PEERS",
-		"L_HOLDER_PREFIX", "L_WORKLOAD_PREFIX", "L_UNIT_PREFIX", "L_DAEMON_EXE"} {
+		"L_HOLDER_PREFIX", "L_WORKLOAD_PREFIX", "L_UNIT_PREFIX", "L_DAEMON_EXE",
+		"L_RECORDINGS", "L_RECORDING_SWITCH", "L_DESK_GROUP"} {
 		if _, ok := got[n]; !ok {
 			t.Errorf("the kit has no line %s=VALUE # hostlayout dev FIELD", n)
 		}
@@ -469,6 +479,19 @@ func TestDevLaunchRemoveKitLayout(t *testing.T) {
 	}
 	if want := svcInstallCheckHostMarkers(t); !slices.Equal(lines, want) {
 		t.Errorf("the markers are\n%q\nCheckHost's are\n%q", lines, want)
+	}
+	// The two capture names are the holder's, and the step the kit names for
+	// the age rule is one of the agent kit's.
+	holder := drkRead(t, filepath.Join(root(t), "cmd/ataniq-holder/managed_capture_linux.go"))
+	for mine, theirs := range map[string]string{"K_CAPTURE_SWITCH": "captureSwitchFolder", "K_CAPTURE_FOLDER": "captureFolderName"} {
+		k := regexp.MustCompile(`(?m)^` + mine + `=(\S+) # `).FindStringSubmatch(s)
+		h := regexp.MustCompile(`(?m)^\s+` + theirs + `\s*= "([^"]+)"$`).FindStringSubmatch(holder)
+		if k == nil || h == nil || k[1] != h[1] {
+			t.Errorf("%s is %q, the holder's %s is %q", mine, k, theirs, h)
+		}
+	}
+	if agent := drkRead(t, filepath.Join(root(t), "qualification/devlaunch/agent-kit.sh")); !strings.Contains(agent, "\n  step recordings-age-off ") {
+		t.Errorf("the agent kit has no step recordings-age-off")
 	}
 }
 
@@ -748,7 +771,7 @@ func TestDevLaunchRemoveKitRefusals(t *testing.T) {
 		{name: "inputs-parent - writable by group", want: "refused: inputs-parent " + drkInputs + " is not root's", change: func(t *testing.T, r string) {
 			drkWrite(t, r+"/facts/files", drkInputs+"/alpha/lead.remove 0 0 600 1 1699999940\n"+drkInputs+" 0 0 775 - -\n", 0o644)
 		}},
-		{name: "sample - a link on the way", want: "refused: sample a link lies on the way from ROOT to /var/tmp", change: func(t *testing.T, r string) {
+		{name: "sample - a link on the way", want: "refused: sample a link lies on the way from ROOT to /var/lib", change: func(t *testing.T, r string) {
 			out := t.TempDir()
 			drkWrite(t, out+"/var/tmp/o921_921_outside", "outside\n", 0o644)
 			if err := os.Chmod(r+"/var/tmp", 0o755); err != nil {
@@ -838,7 +861,9 @@ func TestDevLaunchRemoveKitPlanDigest(t *testing.T) {
 	}
 	for _, s := range []string{"line: " + drkRead(t, filepath.Join(root(t), drkSamples, "sample/projects"))[:strings.Index(drkRead(t, filepath.Join(root(t), drkSamples, "sample/projects")), "\n")],
 		"  run: rm -rf --one-file-system -- " + drkWS + "\n", "  run: rm -rf --one-file-system -- " + drkUp + "\n",
-		"word: upstream " + drkUp + "\n", "word time: 1699999940\n", "recordings: not built here\n", "  note: " + drkUnseen + "\n",
+		"word: upstream " + drkUp + "\n", "word time: 1699999940\n", "step 9 recordings: do\n",
+		"  run: rm -f -- " + drkSwitch + "/capture/alpha " + drkSwitch + "/alpha\n", "  run: rm -rf --one-file-system -- " + drkRec + "/alpha\n",
+		"search pruned: " + drkRec + "/alpha\n", "  note: " + drkUnseen + "\n",
 		"skipped nfs4 /mnt/share\n"} {
 		if !strings.Contains(a, s) {
 			t.Errorf("the plan does not print %q:\n%s", s, a)
@@ -900,6 +925,8 @@ func TestDevLaunchRemoveKitApply(t *testing.T) {
 			"mv -f -T -- " + r + "/etc/ataniq-devlaunch/launcher/.projects.remove-kit-new " + r + drkProj,
 			"rm -rf --one-file-system -- " + r + drkWS,
 			"rm -rf --one-file-system -- " + r + drkUp,
+			"rm -f -- " + r + drkSwitch + "/capture/alpha " + r + drkSwitch + "/alpha",
+			"rm -rf --one-file-system -- " + r + drkRec + "/alpha",
 			"find " + r + "/tmp -xdev -depth ( -name o911_* -o -name o921_* -o -name o*_911_* -o -name o*_921_* ) ! -type d -execdir rm -f -- {} ;",
 			"find " + r + "/tmp -xdev -depth ( -name o911_* -o -name o921_* -o -name o*_911_* -o -name o*_921_* ) -type d -execdir rmdir -- {} ;",
 			"userdel ataniq-dev-h01",
@@ -944,8 +971,8 @@ func TestDevLaunchRemoveKitApply(t *testing.T) {
 				t.Errorf("%s after the apply:\n%s", f, s)
 			}
 		}
-		if !strings.Contains(out, "removed: alpha\n"+drkStays+"\n") {
-			t.Errorf("the apply does not end with the removal and the sentence:\n%s", out)
+		if !strings.Contains(out, "removed: alpha\n"+drkStays+"\n"+drkAgeOff+"\n") {
+			t.Errorf("the apply does not end with the removal and the two sentences:\n%s", out)
 		}
 		if strings.Contains(out, drkWS+"/") || strings.Contains(out, drkUp+"/") || strings.Contains(out, drkBetaWS+"/") {
 			t.Errorf("the apply printed a name below a workspace or the upstream:\n%s", out)
@@ -1070,7 +1097,7 @@ func TestDevLaunchRemoveKitResume(t *testing.T) {
 			plan, _ := drkPlan(t, p, r)
 			st := drkStates(plan)
 			for n := 1; n <= stop; n++ {
-				if n != 9 && st[n] != "already" {
+				if st[n] != "already" {
 					t.Errorf("step %d is %q after a stop after step %d:\n%s", n, st[n], stop, plan)
 				}
 			}
@@ -1178,7 +1205,7 @@ func TestDevLaunchRemoveKitSearchPrunes(t *testing.T) {
 }
 
 // drkStartPoints fails when a find started at or below the workspace, the
-// upstream or another project's workspace.
+// upstream, another project's workspace or the recordings folder.
 func drkStartPoints(t *testing.T, p drkPlain, r string) {
 	t.Helper()
 	for _, l := range drkLines(p.argv) {
@@ -1186,7 +1213,7 @@ func drkStartPoints(t *testing.T, p drkPlain, r string) {
 		if len(f) < 3 || f[0] != "find" || f[1] != "-P" {
 			continue
 		}
-		for _, bad := range []string{drkWS, drkUp, drkBetaWS} {
+		for _, bad := range []string{drkWS, drkUp, drkBetaWS, drkRec} {
 			if f[2] == r+bad || strings.HasPrefix(f[2], r+bad+"/") {
 				t.Errorf("a find started at %s", f[2])
 			}
@@ -1278,9 +1305,10 @@ func TestDevLaunchRemoveKitAccounts(t *testing.T) {
 		for _, l := range drkLines(r + "/tools/calls") {
 			seen = append(seen, strings.Fields(l + " x")[0])
 		}
+		// The word says recordings delete: chown is the other choice's alone.
 		for _, n := range drkHostTools {
-			if !slices.Contains(seen, n) {
-				t.Errorf("the stand-in %s was never called", n)
+			if got, want := slices.Contains(seen, n), n != "chown"; got != want {
+				t.Errorf("the stand-in %s was called: %v, want %v", n, got, want)
 			}
 		}
 	})
@@ -1388,4 +1416,589 @@ func TestDevLaunchRemoveKitNeverRuns(t *testing.T) {
 			}
 		}
 	})
+}
+
+// drkRecordingNames are parts of the names and bytes of the sample's
+// recordings: none of them may reach an output or, but for the stand-in of
+// chown, a program.
+var drkRecordingNames = []string{"20000101T", ".seg", "period-start", "0123456789abcdef0123456789abcdef", "_0001.txt", "sample bytes", "sample screen", drkRec + "/alpha/", drkRec + "/beta/"}
+
+// drkLinks is the kit's sentence on a recording with a second link.
+const drkLinks = drkRec + "/alpha holds a file with more than one link, and recordings keep would change the owner of that file under its other name too"
+
+// drkNoGroup is the kit's refusal of recordings keep without the desk group.
+const drkNoGroup = "desk-group the group ataniq-desk-dev does not exist: recordings keep gives " + drkRec + "/alpha to it"
+
+// drkNoRecording fails when an output names a recording, or holds a line about
+// the project's recordings folder that is not one of the kit's fixed lines.
+func drkNoRecording(t *testing.T, what, out string) {
+	t.Helper()
+	for _, n := range drkRecordingNames {
+		if strings.Contains(out, n) {
+			t.Errorf("%s prints %q:\n%s", what, n, out)
+		}
+	}
+	fixed := []string{
+		"search pruned: " + drkRec + "/alpha",
+		"  run: rm -rf --one-file-system -- " + drkRec + "/alpha",
+		"  run: chown -R -h -P root:ataniq-desk-dev " + drkRec + "/alpha",
+		"  recordings folder " + drkRec + "/alpha",
+		"refused: recordings-parent " + drkRec + "/alpha is not a folder (a link is refused)",
+		"refused: recordings-links " + drkLinks,
+		"refused: " + drkNoGroup,
+		drkLinks,
+	}
+	for _, l := range strings.Split(out, "\n") {
+		if strings.Contains(l, drkRec+"/alpha") && !strings.HasPrefix(l, "  9 recordings: ") && !strings.HasPrefix(l, "self-test: ok ") && !slices.Contains(fixed, l) {
+			t.Errorf("%s prints another line about the recordings folder: %q", what, l)
+		}
+	}
+}
+
+// drkBelow are the entries of a snapshot at or below the host path DIR.
+func drkBelow(snap map[string]string, dir string) map[string]string {
+	dir = strings.TrimPrefix(dir, "/")
+	m := map[string]string{}
+	for k, v := range snap {
+		if k == dir || strings.HasPrefix(k, dir+"/") {
+			m[k] = v
+		}
+	}
+	return m
+}
+
+// drkGone fails when a path of the sample is there.
+func drkGone(t *testing.T, r string, paths ...string) {
+	t.Helper()
+	for _, p := range paths {
+		if _, err := os.Lstat(r + p); err == nil {
+			t.Errorf("%s is left", p)
+		}
+	}
+}
+
+func TestDevLaunchRemoveKitRecordingsDelete(t *testing.T) {
+	dlakUnprivileged(t)
+	t.Run("Whole", func(t *testing.T) {
+		p, r := drkSample(t, drkOpts{})
+		drkSetWord(t, r, drkWordText)
+		before := drkSnap(t, r)
+		p.reset(t)
+		out := drkApply(t, p, r)
+		drkGone(t, r, drkRec+"/alpha", drkSwitch+"/alpha", drkSwitch+"/capture/alpha")
+		after := drkSnap(t, r)
+		for _, stays := range []string{drkRec + "/beta", drkSwitch + "/beta", drkSwitch + "/capture/beta", drkAgeRule} {
+			if b := drkBelow(before, stays); len(b) == 0 || !mapsEqual(b, drkBelow(after, stays)) {
+				t.Errorf("%s changed:\n%v\nwas\n%v", stays, drkBelow(after, stays), b)
+			}
+		}
+		folder := r + drkRec + "/alpha"
+		whole := 0
+		for _, l := range append(drkLines(p.argv), drkLines(r+"/tools/calls")...) {
+			if strings.Contains(l, folder+"/") {
+				t.Errorf("a program got a path below the recordings folder: %q", l)
+			}
+			if n, _, _ := strings.Cut(l, " "); strings.Contains(l, folder) && n != "find" && n != "stat" {
+				if l != "rm -rf --one-file-system -- "+folder {
+					t.Errorf("a program got the recordings folder: %q", l)
+				}
+				whole++
+			}
+		}
+		if whole == 0 {
+			t.Errorf("no rm got the recordings folder")
+		}
+		drkNoRecording(t, "the removal", out)
+		p.check(t, "the removal", true)
+	})
+	t.Run("AFolderThatStays", func(t *testing.T) {
+		r := drkRoot(t)
+		hook := "for a; do if [ \"$a\" = '" + r + drkRec + "/alpha' ]; then echo \"rm: cannot remove '$a/20000101T000000.000Z.seg': Permission denied\" >&2; exit 1; fi; done\n"
+		p := drkPath(t, drkOpts{hook: map[string]string{"rm": hook}})
+		if out, code := drkRun(t, p, "--self-test", "tree", r); code != 0 {
+			t.Fatalf("tree: %d %s", code, out)
+		}
+		_, d := drkPlan(t, p, r)
+		out, code := drkRun(t, p, "--self-test", "run", r, "--project", "alpha", "--confirm", d)
+		if code != 1 || !strings.Contains(out, "\nthe recordings folder could not be removed whole (rm exit 1)\nfailed step 9: ") {
+			t.Fatalf("the apply exited %d:\n%s", code, out)
+		}
+		drkNoRecording(t, "a removal that failed", out)
+	})
+}
+
+func TestDevLaunchRemoveKitRecordingsKeep(t *testing.T) {
+	dlakUnprivileged(t)
+	word := strings.Replace(drkWordText, "recordings delete", "recordings keep", 1)
+	owner := regexp.MustCompile(`/o[0-9]+_[0-9]+_`)
+	// bare is a snapshot with the owners taken out of the names: in a sample
+	// the name is the owner, which the stand-in of chown changes.
+	bare := func(m map[string]string) map[string]string {
+		b := map[string]string{}
+		for k, v := range m {
+			b[owner.ReplaceAllString(k, "/")] = v
+		}
+		return b
+	}
+	for _, stop := range []bool{false, true} {
+		t.Run(map[bool]string{false: "InOneRun", true: "StoppedAfterTheStep"}[stop], func(t *testing.T) {
+			p, r := drkSample(t, drkOpts{})
+			drkSetWord(t, r, word)
+			drkWrite(t, r+"/facts/files", drkInputs+"/alpha/lead.remove 0 0 600 1 1699999940\n", 0o644)
+			folder := r + drkRec + "/alpha"
+			links := map[string]string{"file-link": r + "/mnt/share/o921_921_remote", "folder-link": r + "/mnt/share"}
+			for name, target := range links {
+				if err := os.Symlink(target, folder+"/o911_911_"+name); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := drkSnap(t, r)
+			plan, d := drkPlan(t, p, r)
+			if !strings.Contains(plan, "\n  run: chown -R -h -P root:ataniq-desk-dev "+drkRec+"/alpha\n  note: "+drkKept+"\n") {
+				t.Errorf("the plan does not print the chown and the sentence:\n%s", plan)
+			}
+			want := []string{"chown -R -h -P root:ataniq-desk-dev " + folder}
+			if stop {
+				out, code := drkRun(t, p, "--self-test", "run", r, "--project", "alpha", "--confirm", d, "--stop-after", "9")
+				if code != 1 {
+					t.Fatalf("the stopped apply exited %d:\n%s", code, out)
+				}
+				want = append(want, want[0])
+			}
+			out := drkApply(t, p, r)
+			after := drkSnap(t, r)
+			if b, a := bare(drkBelow(before, drkRec+"/alpha")), bare(drkBelow(after, drkRec+"/alpha")); len(b) < 8 || !mapsEqual(b, a) {
+				t.Errorf("the kept folder is\n%v\nwant\n%v", a, b)
+			}
+			for k := range drkBelow(after, drkRec+"/alpha") {
+				if strings.Contains(k, "/o911_") || strings.Contains(k, "/o921_") {
+					t.Errorf("%s still belongs to an account", k)
+				}
+			}
+			for name, target := range links {
+				if got, err := os.Readlink(folder + "/o0_931_" + name); err != nil || got != target {
+					t.Errorf("the link %s leads to %q, want %q: %v", name, got, target, err)
+				}
+			}
+			if !mapsEqual(drkBelow(before, "/mnt/share"), drkBelow(after, "/mnt/share")) {
+				t.Errorf("the target of a link changed its owner: %v", drkBelow(after, "/mnt/share"))
+			}
+			for _, stays := range []string{drkRec + "/beta", drkSwitch + "/beta", drkSwitch + "/capture/beta", drkAgeRule} {
+				if !mapsEqual(drkBelow(before, stays), drkBelow(after, stays)) {
+					t.Errorf("%s changed", stays)
+				}
+			}
+			drkGone(t, r, drkSwitch+"/alpha", drkSwitch+"/capture/alpha")
+			var chowns []string
+			for _, l := range drkLines(r + "/tools/calls") {
+				if strings.HasPrefix(l, "chown ") {
+					chowns = append(chowns, l)
+				}
+				if strings.HasPrefix(l, "rm ") && strings.Contains(l, folder) {
+					t.Errorf("rm got the kept folder: %q", l)
+				}
+			}
+			if !slices.Equal(chowns, want) {
+				t.Errorf("the chown calls are %q, want %q", chowns, want)
+			}
+			drkNoRecording(t, "the plan and the apply", plan+out)
+			p.check(t, "the apply", true)
+		})
+	}
+	for _, name := range []string{"/o911_931_20000101T000000.000Z.seg", "/capture/0123456789abcdef0123456789abcdef/o911_911_0001.txt"} {
+		t.Run("ASecondLink "+filepath.Base(filepath.Dir(name)), func(t *testing.T) {
+			p, r := drkSample(t, drkOpts{})
+			drkSetWord(t, r, word)
+			if err := os.Link(r+drkRec+"/alpha"+name, r+"/mnt/share/elsewhere"); err != nil {
+				t.Fatal(err)
+			}
+			before := drkSnap(t, r)
+			out, code := drkRun(t, p, "--self-test", "run", r, "--project", "alpha")
+			if code != 2 || out != "refused: recordings-links "+drkLinks+"\n" {
+				t.Errorf("exit %d:\n%s", code, out)
+			}
+			if !mapsEqual(before, drkSnap(t, r)) {
+				t.Errorf("the refusal changed the sample")
+			}
+			drkNoRecording(t, "the refusal", out)
+			// To delete the folder takes one name away and changes no owner.
+			drkSetWord(t, r, drkWordText)
+			drkApply(t, p, r)
+			drkGone(t, r, drkRec+"/alpha")
+			if _, err := os.Lstat(r + "/mnt/share/elsewhere"); err != nil {
+				t.Errorf("the other name is gone: %v", err)
+			}
+		})
+	}
+	t.Run("ASecondLinkAfterThePlan", func(t *testing.T) {
+		// The link appears while step 9 removes the switches, after the plan
+		// and its confirmation: the check right before the chown finds it.
+		r := drkRoot(t)
+		ln := drkReal(drkFixed(t), "ln")
+		hook := "for a; do if [ \"$a\" = '" + r + drkSwitch + "/alpha' ]; then '" + ln + "' '" + r + drkRec + "/alpha/o911_931_period-start' '" + r + "/mnt/share/elsewhere'; fi; done\n"
+		p := drkPath(t, drkOpts{hook: map[string]string{"rm": hook}})
+		if out, code := drkRun(t, p, "--self-test", "tree", r); code != 0 {
+			t.Fatalf("tree: %d %s", code, out)
+		}
+		drkSetWord(t, r, word)
+		_, d := drkPlan(t, p, r)
+		out, code := drkRun(t, p, "--self-test", "run", r, "--project", "alpha", "--confirm", d)
+		if code != 1 || !strings.Contains(out, "\n"+drkLinks+"\nfailed step 9: ") {
+			t.Errorf("exit %d:\n%s", code, out)
+		}
+		if strings.Contains(drkRead(t, r+"/tools/calls"), "chown ") {
+			t.Errorf("chown ran although a file has a second link")
+		}
+		drkNoRecording(t, "the failed apply", out)
+	})
+	t.Run("NoDeskGroup", func(t *testing.T) {
+		p, r := drkSample(t, drkOpts{})
+		drkSetWord(t, r, word)
+		drkReplace(t, r+"/etc/group", "ataniq-desk-dev:x:931:\n", "")
+		before := drkSnap(t, r)
+		out, code := drkRun(t, p, "--self-test", "run", r, "--project", "alpha")
+		if code != 2 || out != "refused: "+drkNoGroup+"\n" {
+			t.Errorf("exit %d:\n%s", code, out)
+		}
+		if !mapsEqual(before, drkSnap(t, r)) {
+			t.Errorf("the refusal changed the sample")
+		}
+		// Without a folder there is nothing to give away, and the other choice
+		// needs no group.
+		if err := os.RemoveAll(r + drkRec + "/alpha"); err != nil {
+			t.Fatal(err)
+		}
+		drkPlan(t, p, r)
+		q, r2 := drkSample(t, drkOpts{})
+		drkReplace(t, r2+"/etc/group", "ataniq-desk-dev:x:931:\n", "")
+		drkApply(t, q, r2)
+	})
+	t.Run("OneCommand", func(t *testing.T) {
+		// The host's chown is written once, in the function of the two bodies.
+		if n := len(regexp.MustCompile(`(?m)^[^#\n]*\$\(chown `).FindAllString(drkText(t), -1)); n != 1 {
+			t.Errorf("the kit runs chown in %d places, want one", n)
+		}
+		host := `    _fc=$(chown -R -h -P "$1" "$P" 2>&1)`
+		if n := strings.Count(drkText(t), "\n"+host+"\n"); n != 1 {
+			t.Errorf("the kit has the line %q %d times, want once", host, n)
+		}
+	})
+}
+
+func TestDevLaunchRemoveKitRecordingsRefusals(t *testing.T) {
+	dlakUnprivileged(t)
+	table := func(line string) func(t *testing.T, r string) {
+		return func(t *testing.T, r string) {
+			drkWrite(t, r+"/facts/files", drkInputs+"/alpha/lead.remove 0 0 600 1 1699999940\n"+line+"\n", 0o644)
+		}
+	}
+	// asLink moves a path of the sample away and puts a link to it there;
+	// asFolder puts a folder with a file in place of a switch.
+	asLink := func(path string) func(t *testing.T, r string) {
+		return func(t *testing.T, r string) {
+			if err := os.Rename(r+path, r+"/srv/moved"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(r+"/srv/moved", r+path); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	asFolder := func(path string) func(t *testing.T, r string) {
+		return func(t *testing.T, r string) {
+			if err := os.Remove(r + path); err != nil {
+				t.Fatal(err)
+			}
+			drkWrite(t, r+path+"/inside", "", 0o644)
+		}
+	}
+	words := map[string]string{"delete": drkWordText, "keep": strings.Replace(drkWordText, "recordings delete", "recordings keep", 1)}
+	for _, c := range []struct {
+		name, want string
+		change     func(t *testing.T, r string)
+	}{
+		{"the folder a link", "refused: recordings-parent " + drkRec + "/alpha is not a folder (a link is refused)\n", asLink(drkRec + "/alpha")},
+		{"the parent of another owner", "refused: recordings-parent " + drkRec + " is not root's, or its group or others may write it\n", table(drkRec + " 911 911 - - -")},
+		{"the parent writable by its group", "refused: recordings-parent " + drkRec + " is not root's, or its group or others may write it\n", table(drkRec + " - - 775 - -")},
+		{"the switch a folder", "refused: recordings-switch " + drkSwitch + "/alpha is not a regular file", asFolder(drkSwitch + "/alpha")},
+		{"the switch a link", "refused: recordings-switch " + drkSwitch + "/alpha is not a regular file", asLink(drkSwitch + "/alpha")},
+		{"the capture switch a folder", "refused: recordings-switch " + drkSwitch + "/capture/alpha is not a regular file", asFolder(drkSwitch + "/capture/alpha")},
+		{"the capture switch a link", "refused: recordings-switch " + drkSwitch + "/capture/alpha is not a regular file", asLink(drkSwitch + "/capture/alpha")},
+	} {
+		for choice, word := range words {
+			t.Run(c.name+" - "+choice, func(t *testing.T) {
+				p, r := drkSample(t, drkOpts{})
+				drkSetWord(t, r, word)
+				c.change(t, r)
+				before := drkSnap(t, r)
+				out, code := drkRun(t, p, "--self-test", "run", r, "--project", "alpha")
+				if code != 2 || !strings.HasPrefix(out, c.want) {
+					t.Errorf("exit %d, want 2 and %q:\n%s", code, c.want, out)
+				}
+				if !mapsEqual(before, drkSnap(t, r)) {
+					t.Errorf("the refusal changed the sample")
+				}
+				p.check(t, "a refusal", true)
+			})
+		}
+	}
+	t.Run("the project capture", func(t *testing.T) {
+		p, r := drkSample(t, drkOpts{})
+		empty := drkRoot(t)
+		before := drkSnap(t, r)
+		const name, usage = "refused: project-name --project is capture, the name of the capture switch folder\n", "refused: usage "
+		for _, c := range []struct {
+			want string
+			args []string
+		}{
+			{name, []string{"--dry", "--project", "capture"}},
+			{name, []string{"--self-test", "run", r, "--project", "capture"}},
+			{name, []string{"--self-test", "run", r, "--project", "capture", "--confirm", strings.Repeat("a", 64), "--stop-after", "9"}},
+			// These forms take no project at all.
+			{usage, []string{"--self-test", "--project", "capture"}},
+			{usage, []string{"--self-test", "tree", empty, "--project", "capture"}},
+			{usage, []string{"--self-test", "apply", empty, "--project", "capture"}},
+		} {
+			p.reset(t)
+			out, code := drkRun(t, p, c.args...)
+			if code != 2 || !strings.HasPrefix(out, c.want) {
+				t.Errorf("%q: exit %d, want 2 and %q:\n%s", c.args, code, c.want, out)
+			}
+			for _, l := range drkLines(p.argv) {
+				if l != "id -u" {
+					t.Errorf("%q ran %q", c.args, l)
+				}
+			}
+		}
+		if !mapsEqual(before, drkSnap(t, r)) {
+			t.Errorf("a refusal changed the sample")
+		}
+		if e, err := os.ReadDir(empty); err != nil || len(e) != 0 {
+			t.Errorf("a refusal wrote into an empty root: %v %v", e, err)
+		}
+	})
+}
+
+func TestDevLaunchRemoveKitRecordingsPlanWords(t *testing.T) {
+	dlakUnprivileged(t)
+	keep := strings.Replace(drkWordText, "recordings delete", "recordings keep", 1)
+	t.Run("TheCaptureFolder", func(t *testing.T) {
+		p, r := drkSample(t, drkOpts{})
+		plan, _ := drkPlan(t, p, r)
+		if !strings.Contains(plan, "\n  note: the project's recordings folder holds a folder capture\n") {
+			t.Errorf("the plan does not name the capture folder:\n%s", plan)
+		}
+		if err := os.RemoveAll(r + drkRec + "/alpha/capture"); err != nil {
+			t.Fatal(err)
+		}
+		none, _ := drkPlan(t, p, r)
+		if !strings.Contains(none, "\n  note: the project's recordings folder holds no folder capture\n") {
+			t.Errorf("the plan does not say that there is no capture folder:\n%s", none)
+		}
+		drkNoRecording(t, "a plan", plan+none)
+	})
+	t.Run("NoRecordings", func(t *testing.T) {
+		p, r := drkSample(t, drkOpts{})
+		if err := os.RemoveAll(r + drkRec + "/alpha"); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Remove(r + drkSwitch + "/alpha")
+		_ = os.Remove(r + drkSwitch + "/capture/alpha")
+		plan, _ := drkPlan(t, p, r)
+		if drkStates(plan)[9] != "already" || !strings.Contains(plan, "\n  note: the project has no recordings folder\n") || strings.Contains(plan, "search pruned: "+drkRec) {
+			t.Errorf("step 9 without recordings:\n%s", plan)
+		}
+		drkApply(t, p, r)
+	})
+	t.Run("EveryMode", func(t *testing.T) {
+		p, r := drkSample(t, drkOpts{})
+		for _, args := range [][]string{
+			{"--dry", "--project", "alpha"},
+			{"--self-test"},
+			{"--self-test", "tree", drkRoot(t)},
+			{"--self-test", "apply", drkRoot(t)},
+			{"--self-test", "run", r, "--project", "alpha"},
+			{"--self-test", "run", r, "--project", "alpha", "--confirm", strings.Repeat("b", 64)},
+		} {
+			out, _ := drkRun(t, p, args...)
+			drkNoRecording(t, strings.Join(args[:min(2, len(args))], " "), out)
+		}
+		for _, word := range []string{drkWordText, keep} {
+			p, r := drkSample(t, drkOpts{})
+			drkSetWord(t, r, word)
+			plan, _ := drkPlan(t, p, r)
+			drkNoRecording(t, "a plan and its apply", plan+drkApply(t, p, r))
+		}
+	})
+	t.Run("AFileLeftInAKeptFolder", func(t *testing.T) {
+		// A chown that reaches no file and says nothing: the search after it
+		// finds the files and names the folder alone, once.
+		p, r := drkSample(t, drkOpts{})
+		drkSetWord(t, r, keep)
+		real := drkRead(t, r+"/tools/chown")
+		standIn := func(body string) {
+			t.Helper()
+			if err := os.WriteFile(r+"/tools/chown", []byte(testShebang+body), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		standIn("exit 0\n")
+		_, d := drkPlan(t, p, r)
+		out, code := drkRun(t, p, "--self-test", "run", r, "--project", "alpha", "--confirm", d)
+		if want := "\nstopped at step 11: the search still finds 1 files of the two accounts:\n  recordings folder " + drkRec + "/alpha\napplied before it: 1 2 3 4 5 6 7 8 9 10\n"; code != 1 || !strings.Contains(out, want) {
+			t.Errorf("exit %d, want 1 and %q:\n%s", code, want, out)
+		}
+		drkNoRecording(t, "the stopped apply", out)
+		// A chown that fails names files in its messages: none is printed.
+		standIn("echo \"chown: changing ownership of '$5/20000101T000000.000Z.seg': Operation not permitted\" >&2\nexit 1\n")
+		_, d = drkPlan(t, p, r)
+		out, code = drkRun(t, p, "--self-test", "run", r, "--project", "alpha", "--confirm", d)
+		if want := "\nthe recordings folder could not be given to root whole (chown exit 1)\nfailed step 9: "; code != 1 || !strings.Contains(out, want) {
+			t.Errorf("exit %d, want 1 and %q:\n%s", code, want, out)
+		}
+		drkNoRecording(t, "the failed apply", out)
+		// The same command goes on from there.
+		if err := os.WriteFile(r+"/tools/chown", []byte(real), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		drkApply(t, p, r)
+		if _, err := os.Stat(r + drkRec + "/alpha"); err != nil {
+			t.Errorf("the kept folder is gone: %v", err)
+		}
+	})
+	t.Run("AFileInAnotherProjectsRecordings", func(t *testing.T) {
+		p, r := drkSample(t, drkOpts{})
+		drkWrite(t, r+drkRec+"/beta/capture/o921_921_20000101T000001.000Z.seg", "", 0o644)
+		out, code := drkRun(t, p, "--self-test", "run", r, "--project", "alpha")
+		if code != 2 || !strings.HasPrefix(out, "refused: foreign-files 1 files ") || !strings.HasSuffix(out, ":\n  recordings folder "+drkRec+"/beta\n") {
+			t.Errorf("exit %d:\n%s", code, out)
+		}
+		drkNoRecording(t, "the refusal", out)
+	})
+}
+
+// TestDevLaunchRemoveKitOldMark: a project that was removed, provisioned again
+// and is removed a second time still has the mark of the first removal. That
+// mark must never pass for the one of this removal, wherever it stops.
+func TestDevLaunchRemoveKitOldMark(t *testing.T) {
+	dlakUnprivileged(t)
+	mark := drkInputs + "/alpha/lead.removed"
+	record := drkInputs + "/alpha/lead.removing"
+	old := func(t *testing.T, r string) { drkWrite(t, r+mark, "", 0o644) }
+	first := "\nstep 1 record: do\n  run: rm -f -- " + mark + "\n  note: this mark is of an earlier removal of alpha: it goes before the record is written\n  file: " + record + " root root 0600\n"
+	last := "\nstep 14 mark: do\n  file: " + mark + " root root 0644\n"
+	// ends checks the end of a whole removal: the switches gone, the folder as
+	// the word says, a new mark, and no record or word.
+	ends := func(t *testing.T, r, choice string) {
+		t.Helper()
+		drkGone(t, r, drkSwitch+"/alpha", drkSwitch+"/capture/alpha", record, drkInputs+"/alpha/lead.remove", drkWS)
+		if info, err := os.Lstat(r + mark); err != nil || !info.Mode().IsRegular() || info.Size() != 0 {
+			t.Errorf("the new mark is not an empty file: %v", err)
+		}
+		if n := strings.Count(drkRead(t, r+"/tools/calls"), "mv -f -T -- "+r+drkInputs+"/alpha/.lead.removed.remove-kit-new "+r+mark+"\n"); n != 1 {
+			t.Errorf("the mark was written %d times, want once", n)
+		}
+		below := drkBelow(drkSnap(t, r), drkRec+"/alpha")
+		if choice == "delete" && len(below) != 0 {
+			t.Errorf("the recordings folder is left: %v", below)
+		}
+		if choice == "keep" && len(below) < 6 {
+			t.Errorf("the kept recordings are %v", below)
+		}
+		for k := range below {
+			if strings.Contains(k, "/o911_") {
+				t.Errorf("%s still belongs to an account", k)
+			}
+		}
+	}
+	for _, choice := range []string{"delete", "keep"} {
+		word := strings.Replace(drkWordText, "recordings delete", "recordings "+choice, 1)
+		for _, stop := range []int{5, 7, 8} {
+			t.Run(choice+" after "+strconv.Itoa(stop), func(t *testing.T) {
+				p, r := drkSample(t, drkOpts{})
+				drkSetWord(t, r, word)
+				_, without := drkPlan(t, p, r)
+				old(t, r)
+				plan, d := drkPlan(t, p, r)
+				if d == without || !strings.Contains(plan, first) || !strings.Contains(plan, last) {
+					t.Errorf("the plan with an old mark does not hold %q and %q, or has the digest of the plan without:\n%s", first, last, plan)
+				}
+				out, code := drkRun(t, p, "--self-test", "run", r, "--project", "alpha", "--confirm", d, "--stop-after", strconv.Itoa(stop))
+				if code != 1 || !strings.Contains(out, "stopped after step "+strconv.Itoa(stop)+" (--stop-after)") {
+					t.Fatalf("the stopped apply exited %d:\n%s", code, out)
+				}
+				drkGone(t, r, mark)
+				rest, _ := drkPlan(t, p, r)
+				if st := drkStates(rest); st[1] != "already" || st[9] != "do" || st[14] != "do" || !strings.Contains(rest, last) {
+					t.Errorf("the plan of the rest is not to do steps 9 and 14:\n%s", rest)
+				}
+				drkApply(t, p, r)
+				ends(t, r, choice)
+				p.check(t, "the removal", true)
+			})
+		}
+	}
+	t.Run("StoppedBeforeTheRecord", func(t *testing.T) {
+		// The old mark is gone and the record could not be written: the plan
+		// starts from the start, as for a project without an old mark.
+		p, r := drkSample(t, drkOpts{})
+		clean, _ := drkPlan(t, p, r)
+		old(t, r)
+		_, d := drkPlan(t, p, r)
+		q := drkPath(t, drkOpts{calls: r + "/tools/calls", hook: map[string]string{"mv": "for a; do case $a in */lead.removing) exit 1 ;; esac; done\n"}})
+		out, code := drkRun(t, q, "--self-test", "run", r, "--project", "alpha", "--confirm", d)
+		if code != 1 || !strings.Contains(out, "\nfailed step 1: nothing after it was applied; applied before it: nothing\n") {
+			t.Fatalf("the apply exited %d:\n%s", code, out)
+		}
+		drkGone(t, r, mark, record)
+		if again, _ := drkPlan(t, p, r); again != clean {
+			t.Errorf("the plan after the stop is\n%s\nwant the plan without an old mark\n%s", again, clean)
+		}
+		drkApply(t, p, r)
+		ends(t, r, "delete")
+	})
+	t.Run("ARecordBesideIt", func(t *testing.T) {
+		// The first removal stopped inside step 14, its record is left, and the
+		// line is back: mark and record are both of that removal.
+		p, r := drkSample(t, drkOpts{})
+		_, d := drkPlan(t, p, r)
+		if out, code := drkRun(t, p, "--self-test", "run", r, "--project", "alpha", "--confirm", d, "--stop-after", "1"); code != 1 {
+			t.Fatalf("the stopped apply exited %d:\n%s", code, out)
+		}
+		old(t, r)
+		plan, d := drkPlan(t, p, r)
+		if !strings.Contains(plan, first) || !strings.Contains(plan, last) {
+			t.Errorf("the plan keeps the mark beside the record:\n%s", plan)
+		}
+		if out, code := drkRun(t, p, "--self-test", "run", r, "--project", "alpha", "--confirm", d, "--stop-after", "5"); code != 1 {
+			t.Fatalf("the stopped apply exited %d:\n%s", code, out)
+		}
+		drkApply(t, p, r)
+		ends(t, r, "delete")
+	})
+	for name, change := range map[string]func(t *testing.T, r string){
+		"a link": func(t *testing.T, r string) {
+			if err := os.Symlink(r+"/tmp/root-file", r+mark); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"a folder": func(t *testing.T, r string) { drkWrite(t, r+mark+"/inside", "", 0o644) },
+		"another owner": func(t *testing.T, r string) {
+			old(t, r)
+			drkWrite(t, r+"/facts/files", drkInputs+"/alpha/lead.remove 0 0 600 1 1699999940\n"+mark+" 911 911 - - -\n", 0o644)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, r := drkSample(t, drkOpts{})
+			change(t, r)
+			before := drkSnap(t, r)
+			out, code := drkRun(t, p, "--self-test", "run", r, "--project", "alpha")
+			if want := "refused: mark " + mark + " is not a regular file of root's\n"; code != 2 || out != want {
+				t.Errorf("exit %d, want 2 and %q:\n%s", code, want, out)
+			}
+			if !mapsEqual(before, drkSnap(t, r)) {
+				t.Errorf("the refusal changed the sample")
+			}
+		})
+	}
 }

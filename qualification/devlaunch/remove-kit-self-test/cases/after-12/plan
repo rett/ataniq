@@ -44,7 +44,9 @@ step 7 workspace: already
   note: Work that was never committed in the workspace is destroyed unseen.
 step 8 upstream: already
   run: rm -rf --one-file-system -- /srv/devlaunch-sample/upstream/alpha.git
-recordings: not built here
+step 9 recordings: already
+  run: rm -f -- /etc/ataniq-devlaunch/recording/capture/alpha /etc/ataniq-devlaunch/recording/alpha
+  note: the project has no recordings folder
 step 10 temp: already
   check: the search lists in the temporary folders exactly the hits above
   run: find /tmp -xdev -depth ( -uid 911 -o -uid 921 -o -gid 911 -o -gid 921 ) ! -type d -execdir rm -f -- {} ;
@@ -65,4 +67,4 @@ step 14 mark: do
   file: /etc/ataniq-devlaunch/sandbox-inputs/alpha/lead.removed root root 0644
   run: rm -f -- /etc/ataniq-devlaunch/sandbox-inputs/alpha/lead.remove
   run: rm -f -- /etc/ataniq-devlaunch/sandbox-inputs/alpha/lead.removing
-plan sha256 13ac77a8d8e736745fb1d1d7b8d1a2366f8edfcfed9dae3768ec76cac9c5f9eb
+plan sha256 e83e17647b36c52c68709aa8ebad22cad56f1fc9bc32458fbc4f316a835359bf

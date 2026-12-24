@@ -39,7 +39,9 @@ step 7 workspace: already
   note: Work that was never committed in the workspace is destroyed unseen.
 step 8 upstream: already
   run: rm -rf --one-file-system -- /srv/devlaunch-sample/upstream/alpha.git
-recordings: not built here
+step 9 recordings: already
+  run: rm -f -- /etc/ataniq-devlaunch/recording/capture/alpha /etc/ataniq-devlaunch/recording/alpha
+  note: the project has no recordings folder
 step 10 temp: already
   check: the search lists in the temporary folders exactly the hits above
   run: find /tmp -xdev -depth ( -uid 911 -o -uid 921 -o -gid 911 -o -gid 921 ) ! -type d -execdir rm -f -- {} ;
@@ -58,4 +60,4 @@ step 13 numbers: already
   note: the number search never enters the other projects' workspaces (/srv/devlaunch-sample/beta) or the inputs folder /etc/ataniq-devlaunch/sandbox-inputs/alpha: a file of the freed numbers there is not found
 step 14 mark: do
   run: rm -f -- /etc/ataniq-devlaunch/sandbox-inputs/alpha/lead.removing
-plan sha256 63faaf3d18d76a4c7577dac17dd99770a918bd60f22cbc78a1e23a8f43e3a5ed
+plan sha256 2a44a05a3059cfe584b76d540c3d9535478e0f747d39640dc4934a4d0da2aaa5

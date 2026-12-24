@@ -9,6 +9,9 @@
 /srv/devlaunch-sample/upstream/alpha.git
 -o
 -path
+/var/lib/ataniq-devlaunch-recordings/alpha
+-o
+-path
 /srv/devlaunch-sample/beta
 -o
 -path
@@ -109,6 +112,9 @@ d
 /srv/devlaunch-sample/upstream/alpha.git
 -o
 -path
+/var/lib/ataniq-devlaunch-recordings/alpha
+-o
+-path
 /srv/devlaunch-sample/beta
 -o
 -path
@@ -171,6 +177,9 @@ d
 -o
 -path
 /srv/devlaunch-sample/upstream/alpha.git
+-o
+-path
+/var/lib/ataniq-devlaunch-recordings/alpha
 -o
 -path
 /srv/devlaunch-sample/beta
@@ -237,6 +246,9 @@ d
 /srv/devlaunch-sample/upstream/alpha.git
 -o
 -path
+/var/lib/ataniq-devlaunch-recordings/alpha
+-o
+-path
 /srv/devlaunch-sample/beta
 -o
 -path
@@ -299,6 +311,9 @@ d
 -o
 -path
 /srv/devlaunch-sample/upstream/alpha.git
+-o
+-path
+/var/lib/ataniq-devlaunch-recordings/alpha
 -o
 -path
 /srv/devlaunch-sample/beta
