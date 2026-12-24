@@ -894,8 +894,9 @@ The result shows as a receipt of `lead.interrupt` with its command ID:
 - `not sent: the lead's launch changed`: the lead has another launch now.
 - `not sent`: nothing was written, for another reason.
 - `uncertain: look at the view`: the key may have reached the lead. When the
-  daemon says that this will never be known, the command is settled. Otherwise
-  its ID stays, and `r` reads its receipt again.
+  daemon says that this will never be known, the command is settled. So it is
+  when the daemon restarted before the interrupt had an outcome
+  (`daemon-restart`). Otherwise its ID stays, and `r` reads its receipt again.
 
 An interrupt that the daemon refused before its admission shows one line without
 a command ID. Nothing was admitted or written, nothing stays unresolved, and the

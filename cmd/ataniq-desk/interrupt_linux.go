@@ -33,6 +33,19 @@ func (m interruptMark) soon(target string, now time.Time) bool {
 // launch than the command named.
 const launchChanged = "launch-changed"
 
+// daemonRestart is the reason of an uncertain receipt whose command was
+// admitted and had no outcome when the daemon's run ended. Only the handler of
+// that run could have written one, so no later lookup says more.
+const daemonRestart = "daemon-restart"
+
+// interruptSettled reports whether an uncertain receipt of an interrupt is
+// final. The desk then shows it and frees its place, since an interrupt locks
+// nothing. After any other reason, also an unknown one, a later lookup may say
+// more.
+func interruptSettled(reason string) bool {
+	return reason == clientapi.InterruptUnproven || reason == daemonRestart
+}
+
 // interruptResultWords are the words of an interrupt's receipt. Only reasons the
 // desk knows are shown.
 func interruptResultWords(r clientapi.LeadReceipt) string {

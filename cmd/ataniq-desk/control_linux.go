@@ -721,10 +721,7 @@ func (s *deskState) readReceipt(raw json.RawMessage, outcome *string) (clientapi
 	}
 	item.result = deskReceiptResult(item.Op, receipt)
 	s.note, *outcome = "", ""
-	// An interrupt whose key is unproven is settled like any result: no later
-	// lookup says more, and it locks nothing.
-	final := item.Op == clientapi.OpLeadInterrupt && receipt.Reason == clientapi.InterruptUnproven
-	if receipt.Result == "uncertain" && !final {
+	if receipt.Result == "uncertain" && !(item.Op == clientapi.OpLeadInterrupt && interruptSettled(receipt.Reason)) {
 		return receipt, nil
 	}
 	s.note = item.message()

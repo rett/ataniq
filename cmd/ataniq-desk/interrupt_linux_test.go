@@ -269,6 +269,7 @@ func TestDeskInterruptWords(t *testing.T) {
 		{"not-done", "", "not sent", true},
 		{"not-done", "a-newer-word", "not sent", true},
 		{"uncertain", clientapi.InterruptUnproven, "uncertain: look at the view", true},
+		{"uncertain", "daemon-restart", "uncertain: look at the view", true},
 		{"uncertain", "in-progress", "uncertain: look at the view", false},
 		{"uncertain", "journal-unavailable", "uncertain: look at the view", false},
 		{"uncertain", "a-newer-word", "uncertain: look at the view", false},
@@ -388,7 +389,7 @@ func TestDeskInterruptSpacing(t *testing.T) {
 
 // An unresolved interrupt never withholds a stop, a start or a brake, keeps its
 // command ID over a lost connection, and is read only by r. The desk never sends
-// it again. One whose key is unproven is final.
+// it again. One whose key is unproven, or that a restart cut off, is final.
 func TestDeskInterruptUnresolved(t *testing.T) {
 	offersAll := func(t *testing.T, w *controlWorker) {
 		t.Helper()
@@ -459,20 +460,49 @@ func TestDeskInterruptUnresolved(t *testing.T) {
 		})
 	})
 
-	// The reason is final for an interrupt only.
+	// The daemon restarts before the interrupt has an outcome. With the table
+	// full of sends and interrupts, its receipt frees a place for i and m.
+	t.Run("lost over a restart", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			f, w := interruptStart(t)
+			for range maxSends {
+				f.set(func() { f.interruptReceipts = []clientapi.LeadReceipt{{Result: "uncertain", Reason: "in-progress"}} })
+				w.confirmInterrupt(f)
+				w.afterSpacing()
+			}
+			cmd := w.screen.pending.current().Command
+			if w.screen.pending.count != maxSends || w.screen.can(clientapi.OpLeadInterrupt) || w.screen.can(clientapi.OpLeadSend) {
+				t.Fatalf("%d unresolved: %s", w.screen.pending.count, w.painted())
+			}
+			answer(f, cmd.CommandID, clientapi.LeadReceipt{Result: "uncertain", Reason: "daemon-restart"})
+			w.press('r')
+			if w.screen.pending.count != maxSends-1 || !strings.Contains(w.painted(), "lead.interrupt: uncertain: look at the view ("+cmd.CommandID+")") {
+				t.Fatal("the receipt of a restart is not shown and settled:", w.painted())
+			}
+			if !w.screen.can(clientapi.OpLeadInterrupt) || !w.screen.can(clientapi.OpLeadSend) {
+				t.Fatal("the place is not free again:", w.painted())
+			}
+		})
+	})
+
+	// These reasons are final for an interrupt only.
 	t.Run("another command", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			_, w := interruptStart(t)
-			s := w.screen.deskState
-			id := freshID()
-			s.pending.add(pendingCommand{"target", clientapi.ReceiptLookup{Op: clientapi.OpLeadStop, Command: clientapi.LeadCommand{CommandID: id}}, "unknown"})
-			raw, err := json.Marshal(clientapi.Admitted{CommandID: id, Admission: "adm", Receipt: clientapi.LeadReceipt{Result: "uncertain", Reason: clientapi.InterruptUnproven}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			var outcome string
-			if _, err := s.readReceipt(raw, &outcome); err != nil || s.pending.count != 1 {
-				t.Fatalf("a stop was settled: %d unresolved, %v", s.pending.count, err)
+			for _, op := range []string{clientapi.OpLeadStop, clientapi.OpLeadSend} {
+				for _, reason := range []string{clientapi.InterruptUnproven, "daemon-restart"} {
+					s := w.screen.deskState
+					id := freshID()
+					s.pending.add(pendingCommand{"target", clientapi.ReceiptLookup{Op: op, Command: clientapi.LeadCommand{CommandID: id}}, "unknown"})
+					raw, err := json.Marshal(clientapi.Admitted{CommandID: id, Admission: "adm", Receipt: clientapi.LeadReceipt{Result: "uncertain", Reason: reason}})
+					if err != nil {
+						t.Fatal(err)
+					}
+					var outcome string
+					if _, err := s.readReceipt(raw, &outcome); err != nil || s.pending.count != 1 {
+						t.Fatalf("%s was settled by %s: %d unresolved, %v", op, reason, s.pending.count, err)
+					}
+				}
 			}
 		})
 	})
