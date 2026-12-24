@@ -399,7 +399,7 @@ func devLaunchKitWaiverReader(t *testing.T) {
 
 // devLaunchKitPhaseTwoText is the line the kit prints after it wrote a draft of
 // phase 2.
-const devLaunchKitPhaseTwoText = "waiver phase 2: with this waiver the desk may send messages to a running lead when a control window lists send. A message approves nothing.\n"
+const devLaunchKitPhaseTwoText = "waiver phase 2: with this waiver the desk may send messages to a running lead when a control window lists send, and may interrupt one when a window lists interrupt. A message or an interrupt approves nothing.\n"
 
 // devLaunchKitPhaseRefusal is the kit's refusal of a value of --waiver-phase.
 const devLaunchKitPhaseRefusal = "refused: usage --waiver-phase is given at most once, as 1 or 2\n"
@@ -448,7 +448,7 @@ func TestDevLaunchKitWaiverPhase(t *testing.T) {
 		if !strings.Contains(text, wrote+devLaunchKitPhaseTwoText) || strings.Count(text, "phase 2") != 1 {
 			t.Errorf("the write does not say once, after %q, %q:\n%s", wrote, devLaunchKitPhaseTwoText, text)
 		}
-		for _, words := range []string{"send messages to a running lead", "a control window lists send", "approves nothing"} {
+		for _, words := range []string{"send messages to a running lead", "a control window lists send", "approves nothing", "a window lists interrupt"} {
 			if !strings.Contains(devLaunchKitPhaseTwoText, words) {
 				t.Errorf("the phase 2 line does not say %q", words)
 			}
