@@ -621,10 +621,14 @@ ends the run.
   refused before anything starts: `refused: check-failed-final:`, the commit
   and the start time of the failed run, and status 1. The command makes no
   scratch folder, runs nothing and writes no record. A change to the files has
-  another tree and is checked on its own. A failed run ends its output with one
-  more line of the command's own, `Final: this failure is final for this tree
-  under this policy; it is not repeated`, which it takes from the record it
-  stored. Without `--policy` nothing of this applies: the record holds no tree,
+  another tree and is checked on its own. Before it looks, the command reads
+  every verification record of the records folder, also those of other tips:
+  one that cannot be read stops it with exit status 3 before anything runs. A
+  failed run prints one more line of the command's own, `Final: this failure is
+  final for this tree under this policy; it is not repeated`, which it takes
+  from the record it stored. The line comes right after `Outcome: fail` and
+  before the exit status, the duration, the stored line and the output tail; it
+  does not end the output. Without `--policy` nothing of this applies: the record holds no tree,
   and a failure may be run again as before. What gives no verdict is not final
   and may be repeated: a run that was stopped (the time limit, the output limit
   or an error), a run that ended before its first gate (no line
@@ -646,7 +650,8 @@ ends the run.
   any, is written beside it with the suffix `.out`. Nothing ever overwrites or deletes a record. The
   command prints the outcome and the last 40 lines of the output, escaped. A
   failed run is recorded too: the newest record decides, so a later failure
-  withdraws an earlier pass.
+  withdraws an earlier pass. Under a policy the newest record decides only when
+  no check failed on these files (see above).
 
 The exit status is 0 only for a pass. A pass whose record was stored but could
 not be synced to disk is still a pass: the command exits 0 and warns on
@@ -1093,6 +1098,12 @@ record hold it.
   [review](#review) shows it and gives the verdict no pass, and both forms of
   `integrate` refuse it. Its limits:
   - A gate that hangs or floods gives no verdict, and the run can be repeated.
+  - A gate that fails because of the machine, such as a full disk or a kill
+    for memory, is final like any other failure. The ways on are a change to
+    the files or a new policy file.
+  - A gate that reads the pipe of its own output back before the host does can
+    take away the line that says it began. Its failure then counts as a run
+    that ended before its first gate, and can be repeated.
   - A failure whose record could not be written is not remembered.
   - A new policy file, also one with the same gates, has another digest and
     starts anew.

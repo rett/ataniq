@@ -1,7 +1,7 @@
 - `ataniq-intake` treats a failed check of a policy as final for the files it
   ran on. A run of `verify --policy FILE` that ends by itself with a status
   other than 0 after a gate has begun is stored with the tree of the tip and
-  ends its output with a `Final:` line. Another `verify --policy` of that
+  prints a `Final:` line right after `Outcome: fail`. Another `verify --policy` of that
   commit, or of any commit with the same tree, is refused before anything
   starts with `refused: check-failed-final:`, the commit and the time of the
   failed run, and exit status 1. `review --policy --records` prints a
