@@ -63,8 +63,10 @@ const (
 	playOtherVersion
 )
 
-// playEntry is one segment's name in a catalog. Whose recording an entry is
-// that is no playSegment cannot be known.
+// playEntry is one segment's name in a catalog. An entry that is no
+// playSegment does not say whose recording it is. Of those, readCatalog knows
+// only a segment whose start is not its name's to be the lead's, and that entry
+// is a playUnreadable like the ones of unknown leads.
 type playEntry struct {
 	name  string    // as listed; never shown and never logged
 	start time.Time // from the name

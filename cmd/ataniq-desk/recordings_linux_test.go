@@ -433,8 +433,9 @@ func TestDeskRecordingsListing(t *testing.T) {
 
 // The parts of the listing tell apart what the listing itself does not: which
 // fault the names gave, and a name that is gone or of another format version
-// from one that is no segment. The listing passes over all three alike, and
-// each counts as one of its headers.
+// from one that is no segment. For list this test holds only that it passes
+// over a segment of another format version and counts it as one of its headers.
+// A name that is gone takes the same branch in list; no test holds that.
 func TestDeskRecordingsOutcomes(t *testing.T) {
 	f := newRecordingsFixture(t)
 	start := f.now.Add(-time.Minute)
