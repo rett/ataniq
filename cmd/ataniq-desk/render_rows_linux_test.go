@@ -459,6 +459,93 @@ func TestRendererTakesHistory(t *testing.T) {
 	if text := gridText(top); strings.Count(text, note) != 1 || strings.Contains(text, "row 50") {
 		t.Errorf("want %q once in\n%s", note, text)
 	}
+
+	t.Run("replaces the rows before it", historyReplacesRows)
+}
+
+// numberedHistory is a history of n numbered rows from first.
+func numberedHistory(t *testing.T, first, n int) []byte {
+	t.Helper()
+	p := sessionpane.New(40, 5, sessionpane.Options{RecentRows: n})
+	defer p.Close()
+	// The screen keeps the last four rows and the empty one of the cursor.
+	p.Write([]byte(numberedLines(first, n+4)))
+	return recentHistory(t, p)
+}
+
+// historyReplacesRows is the part of TestRendererTakesHistory that asks that a
+// history takes the place of every row that was kept before it.
+func historyReplacesRows(t *testing.T) {
+	const rows, cols, pane = 5, 40, 5
+	// The rows that scrolled off before the history are not among its rows, nor
+	// are they shown: above the screen comes the history's newest row.
+	in := &frames{t: t}
+	in.resize(rows, cols)
+	in.output(numberedLines(0, 54)) // rows 0 to 49 scroll off
+	in.history(numberedHistory(t, 1000, 20))
+	for range 10 {
+		in.scroll(deskgrid.ScrollOlder, pane)
+	}
+	grids := renderAll(t, in, 13)
+	if before, after := grids[1], grids[2]; before.Kept != 50 || after.Kept != 20 || after.Above != 0 || !reflect.DeepEqual(before.Rows, after.Rows) {
+		t.Errorf("%d rows kept, then %d, %d above:\n%s", before.Kept, after.Kept, after.Above, gridText(after))
+	}
+	if first, last := rowsSpan(t, grids[12]); !grids[12].Oldest || first != 1000 || last != 1000+pane-1 {
+		t.Errorf("at the top: rows %d to %d, oldest %v", first, last, grids[12].Oldest)
+	}
+	for _, g := range grids[3:] {
+		// Of the screen only its rows 50 to 53 may be seen under the history.
+		for _, line := range strings.Split(gridText(g), "\n") {
+			var n int
+			if fmt.Sscanf(line, "row %d", &n); line != "" && n < 50 {
+				t.Errorf("%d above, a row from before the history: %q", g.Above, line)
+			}
+		}
+	}
+
+	// Of more than 2,000 rows the newest are kept.
+	const more = 500
+	p := newPicture(rows, cols)
+	defer p.close()
+	if err := p.history(numberedHistory(t, 0, deskgrid.MaxKept+more)); err != nil {
+		t.Fatal(err)
+	}
+	for range deskgrid.MaxKept / (pane - 1) * 2 {
+		p.kept.scroll(deskgrid.ScrollOlder, pane, rows)
+	}
+	g := p.grid()
+	if first, last := rowsSpan(t, g); g.Kept != deskgrid.MaxKept || !g.Oldest || first != more || last != more+pane-1 {
+		t.Errorf("a long history: %d kept, at the top rows %d to %d, oldest %v", g.Kept, first, last, g.Oldest)
+	}
+
+	// At the top of a long history a shorter one comes: the place is cut to the
+	// rows there are now, so its oldest rows are shown.
+	if err := p.history(numberedHistory(t, 7000, 30)); err != nil {
+		t.Fatal(err)
+	}
+	g = p.grid()
+	if first, last := rowsSpan(t, g); g.Kept != 30 || g.Above != 30+rows-pane || !g.Oldest || first != 7000 || last != 7000+pane-1 {
+		t.Errorf("a shorter history: %d kept, %d above, rows %d to %d, oldest %v", g.Kept, g.Above, first, last, g.Oldest)
+	}
+}
+
+// Erasing the scrollback does not empty the kept rows, as in the holder.
+func TestRendererKeepsRowsAfterErase(t *testing.T) {
+	const rows, cols, pane = 5, 40, 5
+	in := &frames{t: t}
+	in.resize(rows, cols)
+	in.output(numberedLines(0, 30))
+	in.output("\x1b[3J")
+	for range 10 {
+		in.scroll(deskgrid.ScrollOlder, pane)
+	}
+	grids := renderAll(t, in, 13)
+	if before, after := grids[1].Kept, grids[2].Kept; before != 26 || after != before {
+		t.Errorf("%d rows kept, %d after the erase", before, after)
+	}
+	if first, last := rowsSpan(t, grids[12]); !grids[12].Oldest || first != 0 || last != pane-1 {
+		t.Errorf("at the top: rows %d to %d, oldest %v", first, last, grids[12].Oldest)
+	}
 }
 
 func TestRendererKeepsRowsThatScroll(t *testing.T) {
