@@ -117,6 +117,13 @@
 // true and refused when present with another value): a status without it, as
 // every earlier build wrote, takes none.
 //
+// An [OpInterrupt] request asks the holder to write its one interrupt key to
+// the lead. It carries the epoch and, optionally, a command id, and any other
+// member is refused. The answer is a bare ok [Response] when the key was
+// written whole, or a refusal. [CodeInterruptUnproven] says that the holder
+// cannot tell whether the key was written; every other refusal means that
+// nothing was written.
+//
 // # Versions
 //
 // Both sides send [ProtocolVersion] in Hello and Welcome. Any change to an

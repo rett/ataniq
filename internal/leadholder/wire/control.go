@@ -36,11 +36,19 @@ const (
 	// every viewer it took out has returned. A scratch holder answers
 	// [CodeBadRequest]; one for another launch answers [CodeWrongLaunch].
 	OpDrain Operation = "drain"
+	// OpInterrupt asks the holder to write its one interrupt key to the lead.
+	// The request carries the epoch and, optionally, a command id, and nothing
+	// else. The answer is a bare ok when the key was written whole, or a
+	// refusal; every refusal but [CodeInterruptUnproven] means that nothing
+	// was written. It is an operation of its own and not a form of [OpInject]:
+	// a message waits for an idle screen and an interrupt must not. A holder
+	// that writes no interrupt key answers [CodeDisabled].
+	OpInterrupt Operation = "interrupt"
 )
 
 func (o Operation) check() error {
 	switch o {
-	case OpTicket, OpStatus, OpStop, OpReleaseWriter, OpInject, OpDrain:
+	case OpTicket, OpStatus, OpStop, OpReleaseWriter, OpInject, OpDrain, OpInterrupt:
 		return nil
 	}
 	return invalidf("op is %q", string(o))
@@ -55,7 +63,8 @@ const (
 	// CodeBusy answers a ticket request for a role that is taken. A writer
 	// ticket is accepted only while there is no writer, and a viewer ticket
 	// only while there is no viewer. It also answers an inject request while
-	// another delivery runs.
+	// another delivery runs, and an interrupt request when nothing was written
+	// and a later try may succeed.
 	CodeBusy = "busy"
 	// CodeBadRequest answers a request that does not make sense.
 	CodeBadRequest = "bad-request"
@@ -68,6 +77,9 @@ const (
 	// CodeFenced answers a ticket request whose binding names a desk
 	// connection that the holder has drained.
 	CodeFenced = "fenced"
+	// CodeInterruptUnproven answers an interrupt request when the holder
+	// cannot say whether the key was written.
+	CodeInterruptUnproven = "interrupt-unproven"
 )
 
 // Request is the payload of a control request. Every request carries the
