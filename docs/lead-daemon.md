@@ -145,8 +145,32 @@ control exchange. A send refused before its admission is answered
 [refused before admission](desk-control.md#refused-before-admission). The log
 line `send: on` says that the desk was composed
 with send. If the control journal's sends cannot be read, the line is
-`send: off` with the reason, and no window can allow send. No build serves an
-interrupt. Every other build, and a phase 1 waiver, composes no send.
+`send: off` with the reason, and no window can allow send. Every other build,
+and a phase 1 waiver, composes no send.
+
+### Managed interrupt checks
+
+In the same build and under the same waiver of phase 2 at startup, the managed
+desk also serves `lead.interrupt`, which asks a running lead's holder once to
+write its interrupt key. A desk can use it only while a control window that the
+owner approved lists `interrupt`, and a window may list it only while the
+holder's status says that the lead takes one (`takes_interrupt`). The daemon
+reads the waiver and asks the holder again at each interrupt. A view plays no
+part, since it can show the last picture of a lead whose output hangs. An
+interrupt refused before its admission is answered `interrupt-refused` with a
+reason word (`waiver`, `rate`, `not-offered`, `no-session`, `window` or
+`admission`) and admits and writes nothing; `rate` means that the lead's last
+interrupt was less than five seconds ago. Without a window that lists it, the
+answer is `forbidden`. An admitted interrupt has one receipt: `done` when the
+holder wrote the key, which says nothing about what the lead did with it,
+`not-done` when nothing was written, and `uncertain` otherwise. The daemon never
+tries again, and an uncertain interrupt locks nothing. The question whether the
+holder takes an interrupt has the bound and the single connect of the send's
+question, and a status read or a window request that asks both shares one bound
+of 300 ms. The log line `interrupt: on` says that the desk was composed with
+interrupt, which does not depend on the control journal's sends.
+Every other build, and a phase 1 waiver, composes none and answers
+`lead.interrupt` as an unknown operation.
 
 ### Managed start checks
 
@@ -279,7 +303,7 @@ build only (see [the owner channel](#the-owner-channel-tagged-build-only) and
 | `status --json` | off | Print the status result as JSON. |
 | `activation draft --config CONFIG` | the build's fixed path of the managed configuration (`/etc/ataniq/managed.json` in a release build) | The managed configuration the draft reads. |
 | `activation draft --project P` | none, required | A project of the scope, under the home's ledger authority. Give it once per project; the same project twice is refused. |
-| `activation draft --phase 1\|2` | none, required | The phase: 1 (view, start, stop, brake) or 2 (also permits send and interrupt; no build serves an interrupt yet). |
+| `activation draft --phase 1\|2` | none, required | The phase: 1 (view, start, stop, brake) or 2 (also permits send and interrupt, which only the dev launch build serves). |
 | `activation draft --epoch N` | none, required | The activation epoch, a decimal of at least 1 without sign or leading zero; one higher than the installed record's. |
 | `activation draft --release NAME` | none, required | The release name of the executables. |
 | `activation draft --profile-digest HEX` | none, required | A qualified managed sandbox profile digest; once per digest. |
