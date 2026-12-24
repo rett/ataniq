@@ -11,11 +11,14 @@
 // upstream branch to the reviewed tip, fast-forward only. The sign-off is made
 // of arguments. The command never asks a question and never reads a terminal.
 //
-// It has eight subcommands. Besides those six, connect and serve are the two
+// It has nine subcommands. Besides those six, connect and serve are the two
 // halves of a remote fetch, which the owner does not type: git starts connect
 // as the launcher that a sandbox template names, and a unit starts serve on
-// the lead's side, inside its view, for each connection. Those two alone read
-// standard input, which carries git's stream; the other six never read it.
+// the lead's side, inside its view, for each connection. classify lists the
+// changed paths of a merge that come to the owner under a policy, for a look
+// before the merge. Those three alone read standard input: for connect and
+// serve it carries git's stream, for classify the raw records of git diff-tree.
+// The other six never read it.
 //
 // Everything a lead wrote is hostile. Every line of output that holds lead
 // text is escaped with the leadtext package, sits on an indented line, and is
@@ -67,7 +70,9 @@
 // the form git writes, a template path that exists on the host, busy, no
 // usable sandbox, a policy or a template that is refused); 2 usage; 3 any other failure, among them an update whose
 // outcome is unknown: the owner looks at the upstream branch with branches
-// before trying again.
+// before trying again. classify has statuses of its own meaning: 0 nothing is
+// listed, 1 read the listing, 2 usage, and 3 everything else, with nothing on
+// standard output.
 //
 // The command is provisional.
 package main

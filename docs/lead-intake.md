@@ -17,15 +17,17 @@ is untrusted. The owner's design decision R18 says how it comes out:
   fast-forward only. The owner signs off the execution-config paths one by
   one, and the gates run in a sandbox.
 
-`ataniq-intake` is the owner's command for this. It has eight subcommands.
-You type six of them: `init`, `fetch`, `branches`, `review`, `verify` and
-`integrate`. The other two, `connect` and `serve`, are the two halves of a
+`ataniq-intake` is the owner's command for this. It has nine subcommands.
+Six of them make the intake: `init`, `fetch`, `branches`, `review`, `verify` and
+`integrate`. Two, `connect` and `serve`, are the two halves of a
 fetch from a lead whose clone you cannot see, and you do not type them: git
 starts `connect` as the launcher that a sandbox template names, and a unit
-starts `serve` on the lead's side for each connection. Only those two read
-standard input, which carries git's stream. The command never asks a
-question and never reads a terminal. The sign-off is made of arguments you
-type.
+starts `serve` on the lead's side for each connection. The ninth, `classify`,
+lists the changed paths of a merge that come to the owner under a policy (see
+[the merge listing](#the-merge-listing)). Only those last three read standard
+input: for `connect` and `serve` it carries git's stream, and `classify` reads
+from it the changes that git listed. The command never asks a question. The
+sign-off is made of arguments you type.
 
 **Status: provisional.** Read these limits before you rely on it.
 
@@ -465,8 +467,9 @@ lead's, and ends with the kind limit, with no other word.
 
 The steps are `review`, `verify` and `integrate`. `ataniq-intake help` and
 `ataniq-intake help SUBCOMMAND` print the exact flags and exit statuses of
-each; this guide does not repeat them. Every subcommand that you type takes
-`--state` and `--project`.
+each; this guide does not repeat them. The six subcommands of the intake take
+`--state` and `--project`. `classify` takes neither: it reads no state root and
+no mirror.
 
 ### review
 
@@ -536,7 +539,7 @@ commits with `git rev-list`, checks the size of each object with
 
 **Under a policy.** `review --policy FILE` reviews the change under the
 project's intake policy, the file that root owns (see
-[policy mode](#policy-mode)). A policy that cannot be read, or is for
+[policy mode](#policy-mode-and-the-merge-listing)). A policy that cannot be read, or is for
 another project or role, is refused ("refused: policy"). The execution-config
 rules are then the policy's, the built-in ones and its `owner_first` patterns,
 so `--path-rule` does not go with it. A changed path that is not on the
@@ -1003,13 +1006,13 @@ own checkout then gets the commit with its own fetch from the mirror.
 The records folder now holds a verification record, its `.out` file and an
 intake record.
 
-## Policy mode
+## Policy mode and the merge listing
 
 A policy is one file for each project and lead role. It says which changes are
 ordinary and which come to the owner first. `fetch --remote`, `review`,
 `verify` and `integrate` take it with `--policy FILE`. Root owns the file and
-its folder, and neither may be writable by their group or others; the command
-refuses any other file. Its format is in the package comment of
+its folder, and neither may be writable by their group or others; these four
+refuse any other file. Its format is in the package comment of
 `internal/intake/policy`. A policy is named by its digest, the SHA-256 of its
 bytes. The review digest covers it, and the verification record and the intake
 record hold it.
@@ -1039,8 +1042,54 @@ and the records belong to the account that runs it. That account can name the
 owner's form, move a branch without the command, or write a record. The
 ordinary form keeps an agent from integrating an owner-first change by a slip
 or by being misled. It is not a fence against an agent that means to pass it.
-The fence is the owner's own merge into `develop`, with a look at what the
-merge changes.
+The fence is the merge listing below, read before a merge into `develop`, and
+the owner's own merge.
+
+### The merge listing
+
+`classify --policy FILE` lists the changed paths of a merge that come to the
+owner, whatever the intakes before it said. It reads the change from standard
+input, as the raw records that git writes and the review itself reads. `BASE` is
+the branch the merge goes to and `TIP` is what is merged:
+
+```sh
+M=$(git merge-base BASE TIP) &&
+git diff-tree -r -z --raw --no-renames --no-ext-diff --no-textconv \
+  --full-index --end-of-options "$M" TIP > FILE.raw &&
+ataniq-intake classify --policy FILE < FILE.raw
+```
+
+Never use the porcelain `git diff --raw` for it: that follows the setting
+`diff.renames` and shortens the ids, and `classify` refuses its records. Write
+to a file, and use no pipe: `sh` keeps only the last status of a pipe, so a
+listing that git cut short could pass for a whole one. With `&&`, `classify`
+runs only when git ended with status 0.
+
+- **The policy.** A merge gate gives `classify` the tracked policy file as it is
+  at `develop`, never the feature's own copy, which the feature may have
+  changed. `classify` does not check that root owns it.
+- **The rule** is the review's: each entry is judged as `review` judges it under
+  the same policy, one at a time.
+- **The output.** The first line is the policy's digest. Then comes one line
+  for each path that is not ordinary by itself: its flags, each with its
+  reason, a colon and the escaped path, which is the last thing on the line.
+  The last line counts what was listed, for example "Listed: 2 of 5 changed
+  paths".
+- **With `--records DIR`** it also reads the intake records of the policy's
+  project. Below a listed path it names each intake that signed that very path,
+  with its time, tip and form. A second section lists each intake that was made
+  under another policy, or under none.
+- **The status.** 0: nothing is listed. 1: something is, so read the listing.
+  2: an error in the arguments. 3: everything else, with nothing on standard
+  output, such as a policy or a record that cannot be read, an input in another
+  form or over 16 MiB or 100 000 records, or an input of no bytes. For a merge
+  that changes no path, give `--allow-empty`.
+
+What `classify` does not see: it judges the net change, entry by entry. A path
+that was added and removed again inside the range, the folder that a symbolic
+link stands for, sizes and binary files are judged by the review of each
+intake, and not by the listing. A records folder also holds the records of
+earlier work, so a record made under an older policy is listed again each time.
 
 ## Limits, and what is not built
 

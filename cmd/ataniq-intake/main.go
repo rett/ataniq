@@ -59,13 +59,17 @@ func exitWords(err error) (exit int, words []byte, ok bool) {
 }
 
 // commandContext returns the context of the command whose arguments are args:
-// the stop context, except for connect and serve. Those two take no context,
-// so a caught signal would be lost and the command would wait on. They have no
+// the stop context, except for connect, serve and classify, which read their
+// standard input. While they wait on it a context is not looked at, so a caught
+// signal would be lost and the command would wait on. They have no
 // child to stop and no folder to remove, and no handler is installed for them:
 // a stop signal keeps its default action and ends the process.
 func commandContext(args []string) (context.Context, context.CancelFunc) {
-	if len(args) > 0 && (args[0] == "connect" || args[0] == "serve") {
-		return context.WithCancel(context.Background())
+	if len(args) > 0 {
+		switch args[0] {
+		case "connect", "serve", "classify":
+			return context.WithCancel(context.Background())
+		}
 	}
 	return stopContext()
 }

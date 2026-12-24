@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -213,5 +214,53 @@ func TestVerificationRecordPolicyDigest(t *testing.T) {
 		if err := json.Unmarshal([]byte(text), &VerificationRecord{}); err == nil || !strings.Contains(err.Error(), "policy digest") {
 			t.Errorf("%s: read: %v", name, err)
 		}
+	}
+}
+
+// TestRawEntriesReadsTheReviewsForm: the four statuses of the review's own
+// listing are read, sorted by path, and every other form is refused.
+func TestRawEntriesReadsTheReviewsForm(t *testing.T) {
+	zero, one, two := strings.Repeat("0", 40), strings.Repeat("1", 40), strings.Repeat("2", 40)
+	rec := func(oldMode, newMode, oldID, newID, status string, paths ...string) string {
+		return ":" + oldMode + " " + newMode + " " + oldID + " " + newID + " " + status + "\x00" + strings.Join(paths, "\x00") + "\x00"
+	}
+	added := rec("000000", "100755", zero, one, "A", "z/added")
+	good := added + rec("100644", "100644", one, two, "M", "m\nodd") +
+		rec("100644", "000000", one, zero, "D", "b/deleted") + rec("100644", "120000", one, two, "T", "a/type")
+	got, err := RawEntries([]byte(good))
+	want := []Entry{
+		{Path: "a/type", OldMode: 0o100644, NewMode: 0o120000, Status: 'T'},
+		{Path: "b/deleted", OldMode: 0o100644, Status: 'D'},
+		{Path: "m\nodd", OldMode: 0o100644, NewMode: 0o100644, Status: 'M'},
+		{Path: "z/added", NewMode: 0o100755, Status: 'A'},
+	}
+	if err != nil || !slices.Equal(got, want) {
+		t.Errorf("got %+v, %v\nwant %+v", got, err, want)
+	}
+	for _, none := range [][]byte{nil, {}} {
+		if got, err := RawEntries(none); err != nil || len(got) != 0 {
+			t.Errorf("no bytes: %+v, %v", got, err)
+		}
+	}
+
+	for name, raw := range map[string]string{
+		"a rename with two paths":    rec("100644", "100644", one, one, "R100", "old", "new"),
+		"a copy with two paths":      rec("100644", "100644", one, one, "C075", "old", "new"),
+		"a rename with one path":     rec("100644", "100644", one, one, "R", "new"),
+		"a short id":                 rec("100644", "100644", one[:7], two[:7], "M", "a"),
+		"an added path with a mode":  rec("100644", "100644", one, two, "A", "a"),
+		"a deleted path with a mode": rec("100644", "100644", one, two, "D", "a"),
+		"a changed path without one": rec("100644", "000000", one, zero, "M", "a"),
+		"a path twice":               added + rec("100644", "000000", one, zero, "D", "z/added"),
+		"no NUL at the end":          strings.TrimSuffix(added, "\x00"),
+		"a record cut short":         added + ":100644 100644 " + one + "\x00",
+		"a header of a commit":       one + "\x00" + added,
+	} {
+		if got, err := RawEntries([]byte(raw)); err == nil {
+			t.Errorf("%s: read as %+v", name, got)
+		}
+	}
+	if _, err := RawEntries([]byte(rec("000000", "100644", zero, one, "A", strings.Repeat("p", 5000)))); !errors.Is(err, ErrLimit) {
+		t.Errorf("a path of 5000 bytes: %v, want ErrLimit", err)
 	}
 }

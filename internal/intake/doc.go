@@ -239,6 +239,8 @@
 // branch. An odd path gets [FlagOddPath] on a lead branch too. The built-in
 // rules and [Request.Rules] still apply. [JudgeEntry] is the judgement of one
 // entry by itself, and every listing that judges entries one by one calls it.
+// [RawEntries] reads the entries of such a listing with the review's own parser
+// and checks, from the output of the git command that the review runs.
 // Both Strict and OrdinaryID are in the digest, so a sign-off made in one
 // mode, or under one list, cannot integrate a review made in another. The
 // command names the form of an intake ([FormOrdinary] or [FormOwner]) and the

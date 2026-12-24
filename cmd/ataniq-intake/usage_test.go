@@ -155,6 +155,15 @@ func TestUsageErrors(t *testing.T) {
 		"integrate bad path":     {"integrate", "--state", s, "--project", p, "--role", testRole, "--branch", "main", "--target", "main", "--tip", strings.Repeat("a", 40), "--digest", strings.Repeat("a", 64), "--accept-change", "--accept-path", `a\q`, "--records", w.records},
 		"integrate empty policy": {"integrate", "--state", s, "--project", p, "--role", testRole, "--branch", "main", "--target", "main", "--policy", "", "--tip", strings.Repeat("a", 40), "--digest", strings.Repeat("a", 64), "--accept-change", "--records", w.records},
 		"ordinary, no policy":    {"integrate", "--state", s, "--project", p, "--role", testRole, "--branch", "main", "--target", "main", "--ordinary", "--tip", strings.Repeat("a", 40), "--digest", strings.Repeat("a", 64), "--accept-change", "--records", w.records},
+		"classify, no policy":    {"classify"},
+		"classify empty policy":  {"classify", "--policy", ""},
+		"classify policy twice":  {"classify", "--policy", "x", "--policy", "x"},
+		"classify records twice": {"classify", "--policy", "x", "--records", w.records, "--records", w.records},
+		"classify with state":    {"classify", "--policy", "x", "--state", s},
+		"classify with project":  {"classify", "--policy", "x", "--project", p},
+		"classify a word":        {"classify", "--policy", "x", "extra"},
+		"classify empty records": {"classify", "--policy", "x", "--records", ""},
+		"classify rel. records":  {"classify", "--policy", "x", "--records", "records"},
 		"branches bad role":      {"branches", "--state", s, "--project", p, "--role", "Bad"},
 	}
 	names := make([]string, 0, len(cases))

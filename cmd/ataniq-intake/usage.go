@@ -20,6 +20,9 @@ The two halves of a remote fetch, which you do not type:
   connect   the collecting side's launcher; git starts it from the template
   serve     serve one exchange connection on the lead's side; a unit starts it
 
+Before a merge, under a policy:
+  classify  list the changed paths of the merge that come to the owner
+
 Flags of init, fetch, branches, review, verify and integrate:
   --state DIR      the Ataniq state root, an absolute path (required)
   --project NAME   the project name (required)
@@ -71,7 +74,7 @@ integrate, a limit, a hostile tree, a commit that names an encoding other than
 UTF-8 or is not in the form git writes, a template path that exists on the
 host, busy, no usable sandbox, a policy, template or target that is refused);
 2 usage; 3 any other failure, among them an update whose
-outcome is unknown.
+outcome is unknown. classify gives them another meaning: see its usage.
 
 Run 'ataniq-intake <subcommand> -h' for the flags of a subcommand.
 `
@@ -152,6 +155,44 @@ it refuses. It needs no state root and no template.
   --max-source BYTES  most bytes of the clone's .git/objects (required)
 
 A refusal writes "refused CODE" to standard error and exit status 1.
+`,
+	"classify": `Usage: ataniq-intake classify --policy FILE [--records DIR] [--allow-empty] < FILE.raw
+
+List the changed paths of a merge that come to the owner: every path that is
+not ordinary by itself under the policy, with its flags and their reasons. It
+reads the changes from standard input, as raw records in the form that review
+itself reads. It needs no state root and no git, and it starts nothing. Make
+the input with these commands, where TIP is what is merged into BASE:
+
+  M=$(git merge-base BASE TIP) &&
+  git diff-tree -r -z --raw --no-renames --no-ext-diff --no-textconv \
+    --full-index --end-of-options "$M" TIP > FILE.raw &&
+  ataniq-intake classify --policy FILE < FILE.raw
+
+Never use the porcelain 'git diff --raw' for it: that follows the setting
+diff.renames and shortens the ids. Use a file and no pipe: a shell keeps only
+the last status of a pipe, and an input that git cut short would pass for a
+whole one.
+
+  --policy FILE    the policy (required). Its owner is not checked: give the
+                   tracked file as it is at BASE, never as it is at TIP.
+  --records DIR    a records folder: under each listed path, also name the
+                   intakes that signed it, and list the intakes of the policy's
+                   project that were made under another policy or under none
+  --allow-empty    take an input of no bytes as a merge that changes no path
+
+Each flag may be given once. The input is at most 16 MiB and 100000 records.
+The last line counts what was listed: "Listed: 2 of 5 changed paths; 1 intake
+records of another policy", or without --records only the paths.
+
+The listing judges the net change, one entry at a time. It does not see a path
+that was added and removed again, the folder that a symbolic link stands for,
+a size or a binary file: the review of each intake judges those.
+
+Exit status: 0 nothing is listed; 1 something is: read the listing; 2 usage;
+3 everything else, with nothing on standard output: a policy, a records folder
+or a record that cannot be read, an input over its bounds or in another form,
+or an empty one without --allow-empty.
 `,
 	"branches": `Usage: ataniq-intake branches --state DIR --project NAME [--role ROLE]
 

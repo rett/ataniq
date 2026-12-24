@@ -50,6 +50,14 @@ func (r *runner) changes(ctx context.Context, base, tip string, lim Limits) ([]C
 	if len(recs) > lim.MaxPaths {
 		return nil, fmt.Errorf("%w: %d paths, the limit is %d", ErrLimit, len(recs), lim.MaxPaths)
 	}
+	return netChange(recs)
+}
+
+// netChange makes the changes of the records of one listing, sorted by path
+// bytes, and refuses a record or a listing that git diff-tree does not write
+// with renames off: a status other than A, M, D or T, a mode that is 0 on a
+// side that has an entry or not 0 on one that has none, and a path twice.
+func netChange(recs []rawRecord) ([]Change, error) {
 	changes := make([]Change, 0, len(recs))
 	for _, rec := range recs {
 		switch rec.status {
@@ -73,6 +81,34 @@ func (r *runner) changes(ctx context.Context, base, tip string, lim Limits) ([]C
 		}
 	}
 	return changes, nil
+}
+
+// RawEntries reads a listing of changed entries in the form that the review
+// itself reads, and returns its entries for [JudgeEntry], sorted by path
+// bytes. The form is the output of
+//
+//	git diff-tree -r -z --raw --no-renames --full-index BASE TIP
+//
+// and anything else is an error: a record of a rename or a copy, an
+// abbreviated object id, a mode that does not fit the status, a path twice, a
+// listing that does not end with a NUL byte. A path over the package's bound
+// is [ErrLimit]. It is the parser and the checks of [Inspect], so that a
+// listing outside a review cannot read a record differently. No bytes give no
+// entries: whether an empty listing is one is the caller's to know.
+func RawEntries(out []byte) ([]Entry, error) {
+	recs, err := parseRaw(out, false)
+	if err != nil {
+		return nil, err
+	}
+	changes, err := netChange(recs)
+	if err != nil {
+		return nil, err
+	}
+	entries := make([]Entry, 0, len(changes))
+	for _, ch := range changes {
+		entries = append(entries, ch.entry())
+	}
+	return entries, nil
 }
 
 // parseRaw parses the NUL-separated raw output of diff-tree: for each entry
