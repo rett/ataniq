@@ -1760,8 +1760,9 @@ feature. Its record carries:
 
 - the **parent**: the lead of its project, and the parent's epoch at launch;
 - the **feature**;
-- the **launch profile**: runtime and model, `claude` and `fable` when left
-  empty; the other profile fields are optional;
+- the **launch profile**: runtime and model, both required with no default:
+  a coordinator defined without one of them is refused and the message names
+  the field. The other profile fields are optional;
 - the **instance number** `n`, which is the coordinator's epoch: it grows by
   one for every launch and is never reused;
 - the **identity** `<project>-lead@e<parent epoch>:coord:<feature>:<n>`, for

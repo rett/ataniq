@@ -7,6 +7,7 @@ cmd/ataniq-intake/hostile_test.go claude # Migration: Replace existing runtime-s
 cmd/ataniq-intake/paths_test.go claude # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
 cmd/ataniq-probe/helpers_linux_test.go claude # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
 cmd/ataniq-probe/plan_linux_test.go claude codex # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
+cmd/ataniqd/canary_linux_test.go claude # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
 cmd/ataniqd/scratch_seat_proof_linux_test.go claude codex # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
 internal/authorityhost/noaicheck/binaries_test.go claude codex # Migration: D36 authority-host prefix-list release: use synthetic binary names in the executable search and symlink cases.
 internal/authorityhost/noaicheck/bounds_test.go openai # Migration: D36 authority-host prefix-list release: derive the environment name in the nesting-limit case from the shipped prefix list.
@@ -96,21 +97,20 @@ internal/leaddaemon/devlaunch_define_linux.go claude codex # Migration: Remove t
 internal/leaddaemon/devlaunch_define_linux_test.go claude codex # Migration: Remove the legacy registry provider defaults and use synthetic names in their tests at cutover.
 internal/leaddaemon/helpers_linux_test.go claude # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
 internal/leaddaemon/managed_rig_linux_test.go claude # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
-internal/leaddaemon/status_linux_test.go claude fable # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
+internal/leaddaemon/status_linux_test.go claude # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
 internal/leadholder/sandboxstart/agentkit_golden_linux_test.go claude # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
 internal/leadholder/screenrec/recorder_test.go claude # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
 internal/leadholder/wire/codec_test.go claude codex # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
 internal/leadholder/wire/version_test.go claude # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
 internal/leadlifecycle/controller_linux.go codex # Migration: Make the preflight comment provider-neutral at cutover.
 internal/leadlifecycle/helpers_linux_test.go claude # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
-internal/leadregistry/coordinator_linux_test.go claude codex fable gpt # Migration: Remove the legacy registry provider defaults and use synthetic names in their tests at cutover.
-internal/leadregistry/doc.go claude fable # Migration: Remove the legacy registry provider defaults and use synthetic names in their tests at cutover.
-internal/leadregistry/fixture_linux_test.go claude codex # Migration: Remove the legacy registry provider defaults and use synthetic names in their tests at cutover.
+internal/leadregistry/coordinator_linux_test.go claude codex gpt # Migration: Remove the legacy registry provider defaults and use synthetic names in their tests at cutover.
+internal/leadregistry/fixture_linux_test.go claude codex fable # Migration: Remove the legacy registry provider defaults and use synthetic names in their tests at cutover.
 internal/leadregistry/helpers_linux_test.go claude # Migration: Remove the legacy registry provider defaults and use synthetic names in their tests at cutover.
 internal/leadregistry/newer_linux_test.go claude codex fable # Migration: Remove the legacy registry provider defaults and use synthetic names in their tests at cutover.
 internal/leadregistry/pack_linux_test.go claude # Migration: Remove the legacy registry provider defaults and use synthetic names in their tests at cutover.
 internal/leadregistry/registry_linux_test.go codex gpt # Migration: Remove the legacy registry provider defaults and use synthetic names in their tests at cutover.
-internal/leadregistry/types.go claude codex fable # Migration: Remove the legacy registry provider defaults and use synthetic names in their tests at cutover.
+internal/leadregistry/types.go claude codex # Migration: Remove the legacy registry provider defaults and use synthetic names in their tests at cutover.
 internal/leadsandbox/assert/canary_linux_test.go claude # Migration: Replace the sandbox enum, paths and fixtures with declared pack inputs at cutover.
 internal/leadsandbox/assert/helpers_test.go claude codex # Migration: Replace the sandbox enum, paths and fixtures with declared pack inputs at cutover.
 internal/leadsandbox/assert/identity_test.go claude codex # Migration: Replace the sandbox enum, paths and fixtures with declared pack inputs at cutover.

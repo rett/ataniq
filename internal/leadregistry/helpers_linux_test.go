@@ -73,6 +73,12 @@ func goodProfile() Requested {
 	}
 }
 
+// coordProfile is the profile a coordinator of the tests is defined with:
+// the runtime and the model, which a coordinator needs, and nothing else.
+func coordProfile() Requested {
+	return Requested{Provider: ProviderClaude, Model: "model-c"}
+}
+
 // regDir returns a folder path under t.TempDir that does not exist yet.
 func regDir(t testing.TB) string {
 	t.Helper()
