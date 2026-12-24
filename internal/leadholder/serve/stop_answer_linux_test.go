@@ -245,6 +245,8 @@ func TestCommandRefusedWhileFinishing(t *testing.T) {
 	w.waitSnapshots(1)
 	ask := func(req wire.Request, wantOwed int64) wire.Response {
 		t.Helper()
+		// A caller can read its answer before the service has settled it.
+		poll(t, func() string { return "the last answer to be settled" }, func() bool { return owedAnswers(e.srv) == 0 })
 		c := pipeControl(t, e.srv)
 		sendRequest(t, c, req)
 		r := readResponse(t, c)
