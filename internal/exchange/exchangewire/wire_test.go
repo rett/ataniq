@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"ataniq/internal/exchange/sandboxplan"
 )
 
 // TestWireLines holds that every form round-trips and that the limits of the
@@ -40,7 +42,7 @@ func TestWireLines(t *testing.T) {
 		{Answer{Kind: KindSize, Size: 0}, "ataniq-exchange 1 size 0\n"},
 		{Answer{Kind: KindSize, Size: 1}, "ataniq-exchange 1 size 1\n"},
 		{Answer{Kind: KindSize, Size: 1234567}, "ataniq-exchange 1 size 1234567\n"},
-		{Answer{Kind: KindSize, Size: math.MaxInt64}, "ataniq-exchange 1 size 9223372036854775807\n"},
+		{Answer{Kind: KindSize, Size: 999999999999999999}, "ataniq-exchange 1 size 999999999999999999\n"},
 	}
 	for _, c := range ServeCodes() {
 		answers = append(answers, struct {
@@ -60,8 +62,21 @@ func TestWireLines(t *testing.T) {
 	}
 
 	t.Run("the number", func(t *testing.T) {
-		if len(strconv.FormatInt(math.MaxInt64, 10)) != MaxSizeDigits {
-			t.Fatalf("MaxSizeDigits is %d, the digits of the largest int64 %d", MaxSizeDigits, len(strconv.FormatInt(math.MaxInt64, 10)))
+		if MaxSizeDigits != sandboxplan.MaxMeasureDigits || MaxSizeDigits >= len(strconv.FormatInt(math.MaxInt64, 10)) {
+			t.Fatalf("MaxSizeDigits is %d, the measure parser reads %d", MaxSizeDigits, sandboxplan.MaxMeasureDigits)
+		}
+		// The largest size of the line is one the measure parser reads.
+		line, err := FormatAnswer(Answer{Kind: KindSize, Size: 999999999999999999})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, err := sandboxplan.ParseMeasure([]byte(strings.Fields(string(line))[3] + "\n")); err != nil || n != 999999999999999999 {
+			t.Errorf("the measure parser reads %d, %v", n, err)
+		}
+		for _, n := range []int64{1000000000000000000, math.MaxInt64} {
+			if _, err := FormatAnswer(Answer{Kind: KindSize, Size: n}); !errors.Is(err, ErrLine) {
+				t.Errorf("FormatAnswer of the size %d: %v", n, err)
+			}
 		}
 		for _, n := range []string{
 			"",                     // no number
@@ -69,6 +84,8 @@ func TestWireLines(t *testing.T) {
 			"+1",                   // a sign
 			"01",                   // a leading zero
 			"00",                   // a leading zero
+			"1000000000000000000",  // 19 digits
+			"9223372036854775807",  // 19 digits, the largest int64
 			"9223372036854775808",  // 19 digits past int64
 			"9999999999999999999",  // 19 digits past int64
 			"10000000000000000000", // 20 digits
@@ -88,28 +105,35 @@ func TestWireLines(t *testing.T) {
 	})
 
 	t.Run("the line", func(t *testing.T) {
-		// The longest names that fit: the line is exactly MaxLine bytes.
-		fixed := len("ataniq-exchange 1 measure  \n")
+		// The longest names that the name rule allows fit, in both modes.
 		p := strings.Repeat("p", 63)
-		r := strings.Repeat("r", MaxLine-fixed-63)
-		line, err := FormatHello(Hello{Measure, p, r})
-		if err != nil || len(line) != MaxLine {
-			t.Fatalf("FormatHello at the limit = %d bytes, %v", len(line), err)
+		r := strings.Repeat("r", 63)
+		for _, m := range []Mode{Measure, Pack} {
+			line, err := FormatHello(Hello{m, p, r})
+			if err != nil || len(line) > MaxLine {
+				t.Fatalf("FormatHello with the longest names = %d bytes, %v", len(line), err)
+			}
+			if h, err := ParseHello(line); err != nil || h != (Hello{m, p, r}) {
+				t.Errorf("ParseHello with the longest names: %+v, %v", h, err)
+			}
 		}
-		if _, err := ParseHello(line); err != nil {
-			t.Errorf("ParseHello at the limit: %v", err)
+		// A line of MaxLine bytes is read, one more byte is refused.
+		full := "ataniq-exchange 2 " + strings.Repeat("x", MaxLine-len("ataniq-exchange 2 \n")) + "\n"
+		if len(full) != MaxLine {
+			t.Fatalf("the line is %d bytes", len(full))
 		}
-		// One byte more is refused both ways.
-		long := Hello{Measure, p, r + "r"}
-		if _, err := FormatHello(long); !errors.Is(err, ErrLine) {
-			t.Errorf("FormatHello past the limit: %v", err)
+		if _, err := ParseHello([]byte(full)); !errors.Is(err, ErrVersion) {
+			t.Errorf("ParseHello of %d bytes: %v, want ErrVersion", len(full), err)
 		}
-		over := []byte("ataniq-exchange 1 measure " + p + " " + r + "r\n")
+		over := "ataniq-exchange 2 x" + full[len("ataniq-exchange 2 "):]
 		if len(over) != MaxLine+1 {
 			t.Fatalf("the long line is %d bytes", len(over))
 		}
-		if _, err := ParseHello(over); !errors.Is(err, ErrLine) {
+		if _, err := ParseHello([]byte(over)); !errors.Is(err, ErrLine) {
 			t.Errorf("ParseHello past the limit: %v", err)
+		}
+		if _, err := ParseAnswer([]byte(over)); !errors.Is(err, ErrLine) {
+			t.Errorf("ParseAnswer past the limit: %v", err)
 		}
 		// A name that the name rule refuses is refused both ways.
 		for _, h := range []Hello{
@@ -263,8 +287,8 @@ func FuzzParse(f *testing.F) {
 		"ataniq-exchange 1 pack p r\n",
 		"ataniq-exchange 1 ok\n",
 		"ataniq-exchange 1 size 0\n",
+		"ataniq-exchange 1 size 999999999999999999\n",
 		"ataniq-exchange 1 size 9223372036854775807\n",
-		"ataniq-exchange 1 size 9223372036854775808\n",
 		"ataniq-exchange 1 refused hostile-tree\n",
 		"ataniq-exchange 1 refused idle\n",
 		"ataniq-exchange 2 ok\n",

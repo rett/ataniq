@@ -11,11 +11,13 @@ import (
 	"ataniq/internal/exchange/sandboxplan"
 )
 
-// MaxLine is the most bytes of one line, its newline included.
-const MaxLine = 128
+// MaxLine is the most bytes of one line, its newline included. A hello with
+// two names of the longest length the name rule allows fits.
+const MaxLine = 160
 
-// MaxSizeDigits is the most digits of the number of a size line.
-const MaxSizeDigits = 19
+// MaxSizeDigits is the most digits of the number of a size line: the most
+// that the collecting side's measure parser reads.
+const MaxSizeDigits = sandboxplan.MaxMeasureDigits
 
 // magic is the first word of every line, and version the second.
 const (
@@ -145,13 +147,13 @@ func ParseHello(line []byte) (Hello, error) {
 }
 
 // FormatAnswer returns the line of a. It refuses a kind outside the list, a
-// field set that the kind does not carry, a negative size, and a code that is
-// not a serving code.
+// field set that the kind does not carry, a negative size or one of more than
+// [MaxSizeDigits] digits, and a code that is not a serving code.
 func FormatAnswer(a Answer) ([]byte, error) {
 	switch {
 	case a.Kind == KindOK && a.Size == 0 && a.Code == "":
 		return finish("ok")
-	case a.Kind == KindSize && a.Size >= 0 && a.Code == "":
+	case a.Kind == KindSize && a.Size >= 0 && a.Code == "" && len(strconv.FormatInt(a.Size, 10)) <= MaxSizeDigits:
 		return finish("size", strconv.FormatInt(a.Size, 10))
 	case a.Kind == KindRefused && a.Size == 0 && IsServeCode(a.Code):
 		return finish("refused", string(a.Code))

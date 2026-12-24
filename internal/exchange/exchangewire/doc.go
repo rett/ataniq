@@ -16,10 +16,11 @@
 //	ataniq-exchange 1 size N
 //	ataniq-exchange 1 refused CODE
 //
-// N is a decimal count of at most [MaxSizeDigits] digits, with no sign and no
-// leading zero except for "0" itself, that fits an int64. CODE is one of the
-// serving codes ([ServeCodes]). After an ok line git's stream follows on the
-// same connection; after the others the serving side closes it.
+// N is a decimal count of at most [MaxSizeDigits] digits (the most that the
+// collecting side's measure parser reads), with no sign and no leading zero
+// except for "0" itself. CODE is one of the serving codes ([ServeCodes]).
+// After an ok line git's stream follows on the same connection; after the
+// others the serving side closes it.
 //
 // Every line ends with one newline, its only one, and is at most [MaxLine]
 // bytes with it. Words are separated by one space. A line that is not
