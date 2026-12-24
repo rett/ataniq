@@ -882,10 +882,11 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 	var painted *deskScreen
 	var paintedPrompt inputPrompt
 	var changed <-chan struct{}
-	var held deskKey           // a key the worker was not yet waiting for
-	var heldAt uint64          // the paint that held was typed at
-	var heldDraft desk.Draft   // the compose screen's draft that held was typed at
-	var deliver chan<- deskKey // actions while held waits, otherwise nil
+	var held deskKey                       // a key the worker was not yet waiting for
+	var heldAt uint64                      // the paint that held was typed at
+	var heldDraft desk.Draft               // the compose screen's draft that held was typed at
+	var heldPrompt *confirmationGeneration // the prompt that held was typed at, if any
+	var deliver chan<- deskKey             // actions while held waits, otherwise nil
 	ticks := t.ticks
 	if ticks == nil {
 		tick := time.NewTicker(time.Second)
@@ -991,12 +992,26 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 		if prompt.generation != nil && prompt.resize != t.resize.Load() {
 			continue // the flush observed another resize during this paint
 		}
-		// This is the loop's own rule and is not complete by itself. Without a live
-		// prompt prompt.resize is 0, so the y of a dismissed prompt can still reach
-		// the worker, and so can one with a resize notice pending. The worker refuses
-		// it: by its current screen, promptLive and the resize of the verified paint.
-		if deliver != nil && (held.screen != s || held.resize != prompt.resize) {
-			deliver = nil // a new screen, or a resize at a prompt, retires the key that waits
+		// A new screen retires the key that waits. A key typed at a prompt also goes
+		// with that prompt and with a resize, seen or still pending. A cancel (key 0)
+		// stays: it wakes the worker, which then clears the dismissed prompt. A
+		// signal or a cancellation can still come after this look, so the worker
+		// refuses such a key too: by its current screen, promptLive and the resize of
+		// the verified paint.
+		if deliver != nil && held.screen != s {
+			deliver = nil
+		}
+		if deliver != nil && heldPrompt != nil && held.key != 0 {
+			if heldPrompt.cancelled.Load() || held.resize != prompt.resize {
+				deliver = nil
+			} else if sig, pending := pendingSignal(); pending {
+				if sig != syscall.SIGWINCH {
+					return nil
+				}
+				t.resize.Add(1)
+				deliver = nil
+				continue
+			}
 		}
 		if deliver != nil && s.compose != nil {
 			// The reader puts text in the draft before its message comes here.
@@ -1089,7 +1104,7 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 					}
 				default:
 					// The worker is reading, acts on an earlier key, or does not wait yet.
-					held, heldAt, deliver = action, k.generation, actions
+					held, heldAt, heldPrompt, deliver = action, k.generation, prompt.generation, actions
 					if s.compose != nil {
 						heldDraft, _, _ = s.compose.state()
 					}
