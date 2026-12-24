@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"ataniq/internal/clientapi"
+	"ataniq/internal/terminalconsole/deskgrid"
 	"ataniq/internal/terminalconsole/leadctl/desk"
 )
 
@@ -573,8 +575,25 @@ func TestDeskComposeAtTerminal(t *testing.T) {
 	// read at the prompt, within its first 600 ms, which the fake clock holds.
 	var prompt *confirmationGeneration
 	waitFor(t, "the published prompt", func() bool { prompt = f.terminal.publishedPrompt(); return prompt != nil })
+	// An empty queue does not prove that the y was read: it may not have come.
+	early := make(chan struct{})
+	f.terminal.mu.Lock()
+	read := f.terminal.read
+	f.terminal.read = func(buf []byte) (int, error) { // called under mu
+		n, err := read(buf)
+		if bytes.IndexByte(buf[:max(n, 0)], 'y') >= 0 {
+			f.terminal.read = read
+			close(early)
+		}
+		return n, err
+	}
+	f.terminal.mu.Unlock()
 	f.key("y")
-	waitFor(t, "the early y read", func() bool { n, err := f.terminal.queued(); return err == nil && n == 0 })
+	select {
+	case <-early:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the terminal did not read the early y")
+	}
 	for range 50 {
 		if len(f.sends()) != 0 {
 			t.Fatal("a y within the prompt's wait sent the message")
@@ -680,6 +699,27 @@ func TestDeskComposeTableRoom(t *testing.T) {
 	})
 }
 
+// A full table and a table without room for a send each withhold m alone.
+// Every full table also blocks a send, so no table shows the first guard.
+func TestDeskComposeOfferGuards(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		_, w := composeStart(t)
+		for name, tc := range map[string]struct {
+			full, blocked, send, stop bool
+		}{
+			"room":        {send: true, stop: true},
+			"TableFull":   {full: true},
+			"SendBlocked": {blocked: true, stop: true},
+		} {
+			in := w.screen.viewInput(time.Now())
+			in.TableFull, in.SendBlocked = tc.full, tc.blocked
+			if ops := deriveView(in).Ops; ops.Send != tc.send || ops.Stop != tc.stop {
+				t.Errorf("%s: send %v, stop %v", name, ops.Send, ops.Stop)
+			}
+		}
+	})
+}
+
 // The compose screen keeps its line on what a message is whole, and the way
 // to leave, down to the narrowest frame.
 func TestDeskComposeNarrow(t *testing.T) {
@@ -725,6 +765,125 @@ func TestDeskComposeNarrow(t *testing.T) {
 		s.missed = true
 		if page := string(s.paint(12, 60, time.Now())); !strings.Contains(page, missedNote+"   "+composeHelpShort) {
 			t.Errorf("60 columns: no missed note: %q", page)
+		}
+	})
+}
+
+// While a paste is open every key goes into it, Ctrl-C too, so the footer names
+// no key and shows no missed one. After the paste the usual footer is back.
+func TestDeskComposePastingFooter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		_, w := composeStart(t)
+		w.press('m')
+		c := w.screen.compose
+		check := func(when string, want func(cols int, missed bool) string) {
+			t.Helper()
+			for _, cols := range []int{24, 37, 38, 40, 80} {
+				for _, missed := range []bool{false, true} {
+					s := *w.screen
+					s.missed = missed
+					if got := s.painted(12, cols)[11]; got != want(cols, missed) {
+						t.Errorf("%s, %d columns, missed %v: footer %q, want %q", when, cols, missed, got, want(cols, missed))
+					}
+				}
+			}
+		}
+		usual := func(cols int, missed bool) string {
+			if missed {
+				return composeMissedFor(cols)
+			}
+			return composeHelpFor(cols)
+		}
+		check("before", usual)
+		if key := c.input([]byte("\x1b[200~ab\x03")); key != 0 {
+			t.Fatalf("the open paste gave the key %#x", key)
+		}
+		check("open", func(cols int, _ bool) string {
+			if cols < 38 {
+				return "Pasting"
+			}
+			return "Pasting: every key goes into the paste"
+		})
+		c.input([]byte("\x1b[201~"))
+		check("after", usual)
+	})
+}
+
+// The confirmation marks the blank cells at the end of a line, which nobody could
+// see otherwise. The editor does not, and the rows and the text sent stay the same.
+func TestDeskComposeTrailingSpaces(t *testing.T) {
+	// marks draws rows with # for each reversed cell and _ for each other space,
+	// without the runes that have no cell, which the screen does not draw.
+	marks := func(rows [][]deskgrid.Cell) string {
+		var lines []string
+		for _, row := range rows {
+			var b strings.Builder
+			for _, c := range row {
+				switch {
+				case deskgrid.RuneWidth(c.Rune) == 0:
+				case c.Attrs&deskgrid.Reverse != 0:
+					b.WriteRune('#')
+				case c.Rune == ' ':
+					b.WriteRune('_')
+				default:
+					b.WriteRune(c.Rune)
+				}
+			}
+			lines = append(lines, b.String())
+		}
+		return strings.Join(lines, "\n")
+	}
+	// Eight cells of text fit on a row of ten.
+	text := "a b\nend  \n   \n\n  in\nabcdefg   \n12345678 9"
+	plain := "#_a_b\n#_end__\n#____\n#_\n#___in\n#_abcdefg_\n____\n#_12345678\n___9"
+	want := "#_a_b\n#_end##\n#_###\n#_\n#___in\n#_abcdefg#\n__##\n#_12345678\n___9"
+	if got := marks(sendPrompt{text: text}.grid(10).Rows); got != want {
+		t.Errorf("the confirmation draws\n%s\nwant\n%s", got, want)
+	}
+	draft, _ := desk.Draft{}.Apply(desk.Paste(text))
+	// The editor's cursor is the one other reversed cell, after the last 9.
+	if got := marks(newComposeSession(draft).grid(20, 10).Rows); !strings.HasSuffix(got, "\n"+plain+"#") {
+		t.Errorf("the editor draws\n%s\nwant at its end\n%s#", got, plain)
+	}
+	// Spaces before a mark that is not drawn, and the other blank cells.
+	for text, want := range map[string]string{
+		"abc   \u0301":      "#_abc###",
+		"abc\u2800":         "#_abc#",
+		"abc\U00013441":     "#_abc#",
+		"abc\U00013442":     "#_abc#",
+		"abc\U0001d159":     "#_abc#",
+		"abc \u2800\u0301 ": "#_abc###",
+		"a \u2800b":         "#_a_\u2800b",
+		"abc\u0301":         "#_abc",
+	} {
+		if draft, refusal := (desk.Draft{}).Apply(desk.Paste(text)); refusal != "" || draft.Body() != text {
+			t.Errorf("the draft does not take %q: %q", text, refusal)
+		}
+		// A line above the text can say how many marks are not drawn.
+		if got := marks(sendPrompt{text: text}.grid(10).Rows); !strings.HasSuffix("\n"+got, "\n"+want) {
+			t.Errorf("the confirmation draws %q as %q, want %q", text, got, want)
+		}
+	}
+	// A marked cell moves neither a cell nor the cursor's row.
+	lines := strings.Split(text, "\n")
+	for line := range lines {
+		for off := range len(lines[line]) + 1 {
+			rows, at := textRows(lines, 10, line, off, false)
+			marked, markedAt := textRows(lines, 10, line, off, true)
+			if len(marked) != len(rows) || markedAt != at || at < 0 {
+				t.Fatalf("cursor %d,%d: %d rows, at %d, marked %d rows, at %d", line, off, len(rows), at, len(marked), markedAt)
+			}
+		}
+	}
+	synctest.Test(t, func(t *testing.T) {
+		f, w := composeStart(t)
+		w.compose("x  \r  ")
+		if page := string(w.screen.paint(30, testCols, time.Now())); !strings.Contains(page, " x\x1b[0;7m  \x1b[0m") {
+			t.Fatal("the spaces are not marked on the confirmation:", page)
+		}
+		w.press('y')
+		if sent := f.sends(); len(sent) != 1 || sent[0].Text != "x  \n  " {
+			t.Fatalf("sent %q", sent[0].Text)
 		}
 	})
 }
@@ -785,4 +944,370 @@ func TestDeskComposeEnter(t *testing.T) {
 	if d, r, _ := c.state(); d.Body() != "xcdA" || r != desk.Accepted {
 		t.Fatalf("draft %q, %q", d.Body(), r)
 	}
+}
+
+// unresolved is a command whose outcome the desk does not know.
+func unresolved(op, target, launch string) pendingCommand {
+	return pendingCommand{target, clientapi.ReceiptLookup{Op: op,
+		Command: clientapi.LeadCommand{CommandID: freshID(), Launch: launch}}, "unknown"}
+}
+
+// workerHolding is a worker whose earlier connection left items unresolved,
+// with the cursor on one of them. Its first screen is from before any tick.
+func (f *controlFixture) workerHolding(cursor int, items ...pendingCommand) *controlWorker {
+	f.t.Helper()
+	w := &controlWorker{t: f.t, updates: make(chan *deskScreen), keys: make(chan deskKey)}
+	for _, it := range items {
+		w.outcome.pending.add(it)
+	}
+	w.outcome.pending.cursor = cursor
+	conn, _ := f.dial()
+	f.client = conn
+	ctx, cancel := context.WithCancel(f.t.Context())
+	done := make(chan error, 1)
+	w.cancel, w.done, f.views = cancel, done, testViews()
+	go func() { done <- w.outcome.manageDesk(ctx, conn, f.dial, f.views, w.updates, w.keys) }()
+	f.t.Cleanup(w.end)
+	w.next()
+	return w
+}
+
+// end stops the worker, which then has handed back its outcome.
+func (w *controlWorker) end() {
+	w.cancel()
+	if w.stopped {
+		return
+	}
+	w.stopped = true
+	if err := <-w.done; err != nil {
+		w.t.Error(err)
+	}
+}
+
+func launchOf(epoch uint64, intent string) *clientapi.DirectoryLaunch {
+	return &clientapi.DirectoryLaunch{Epoch: epoch, Intent: strings.Repeat(intent, 32)}
+}
+
+// Six messages of a launch withhold m. Once the lead has a newer launch they
+// are dropped with a note, and m is offered in a new window.
+func TestDeskComposeEndedLaunchFreesRoom(t *testing.T) {
+	t.Run("m is offered again", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			f := newControlPeer(t)
+			f.steady = time.Now()
+			f.sendOffered, f.sendGranted = true, true
+			var items []pendingCommand
+			for range maxSends {
+				items = append(items, unresolved(clientapi.OpLeadSend, f.row.Target, f.row.Launch.ID()))
+			}
+			w := f.workerHolding(0, items...)
+			w.press('w')
+			f.approveWorkerWindow(w)
+			if w.screen.can(clientapi.OpLeadSend) || !w.screen.can(clientapi.OpLeadStop) {
+				t.Fatal("six messages do not withhold m alone:", w.painted())
+			}
+			f.set(func() { f.row.Launch, f.epoch = launchOf(13, "b"), 0 })
+			w.next()
+			if page := w.painted(); w.screen.pending.count != 0 || !strings.Contains(page, "arrival of 6 unknown") {
+				t.Fatalf("%d unresolved: %s", w.screen.pending.count, page)
+			}
+			w.press('w')
+			f.approveWorkerWindow(w)
+			if !w.screen.can(clientapi.OpLeadSend) || !strings.Contains(w.painted(), "m message") {
+				t.Fatal("m is not offered for the new launch:", w.painted())
+			}
+			f.checkOperations(0, clientapi.OpWindowRequest, clientapi.OpWindowRequest)
+		})
+	})
+	// Another read showed the newer launch. The tick then only drops.
+	t.Run("the drop alone publishes", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			f := newControlPeer(t)
+			f.steady = time.Now()
+			other := addOtherLead(f)
+			w := f.workerHolding(0, unresolved(clientapi.OpLeadSend, other.Target, other.Launch.ID()))
+			w.next() // the first tick still publishes
+			f.set(func() { f.others[0].Launch = launchOf(15, "d") })
+			w.press('w')
+			shown := w.screen
+			if shown.pending.count != 1 || shown.rows[1].Launch.Epoch != 15 {
+				t.Fatalf("%d unresolved, rows %+v", shown.pending.count, shown.rows)
+			}
+			start := time.Now()
+			w.next()
+			if after := time.Since(start); after > f.views.refreshEvery {
+				t.Errorf("published after %v, not by the tick that dropped", after)
+			}
+			rest := *w.screen
+			rest.note, rest.pending = shown.note, shown.pending
+			if w.screen.pending.count != 0 || !strings.Contains(w.painted(), "launch ended") || !rest.unchanged(shown) {
+				t.Fatalf("%d unresolved, nothing else changed: %v", w.screen.pending.count, rest.unchanged(shown))
+			}
+		})
+	})
+}
+
+// A drop waits while the screen has another note, which can be the only word on
+// a settled command. It goes on once a key has cleared that note.
+func TestDeskComposeEndedLaunchKeepsNote(t *testing.T) {
+	stays := func(w *controlWorker, words string) {
+		w.t.Helper()
+		for range 3 {
+			w.next()
+			if w.screen.pending.count != 1 || !strings.Contains(w.painted(), words) {
+				w.t.Fatalf("%d unresolved, want %q: %s", w.screen.pending.count, words, w.painted())
+			}
+		}
+	}
+	follows := func(w *controlWorker, id string) {
+		w.t.Helper()
+		w.next()
+		if w.screen.pending.count != 0 || !strings.Contains(w.painted(), "launch ended ("+id+")") {
+			w.t.Fatalf("%d unresolved after the note was cleared: %s", w.screen.pending.count, w.painted())
+		}
+	}
+	// The refused start itself made the higher epoch.
+	t.Run("refused start", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			f := newControlPeer(t)
+			send := unresolved(clientapi.OpLeadSend, f.row.Target, f.row.Launch.ID())
+			w := f.workerHolding(0, send)
+			w.press('w')
+			f.approveWorkerWindow(w)
+			w.press('s')
+			f.set(func() { f.pending, f.approved, f.leadResult = "", true, "uncertain" })
+			w.next()
+			w.press('s')
+			w.press('y')
+			start := w.screen.pending.current()
+			f.set(func() {
+				f.lookupReply = clientapi.Admitted{CommandID: start.Command.CommandID, Admission: "adm",
+					Receipt: clientapi.LeadReceipt{Result: "not-done", Reason: "holder-preflight-refused-launch-dir"}}
+			})
+			w.press('r')
+			refusal := "lead.start: refused: launch-dir (" + start.Command.CommandID + ")"
+			f.set(func() { f.row.Launch, f.epoch, f.approved = launchOf(13, "b"), 0, false })
+			stays(w, refusal)
+			f.set(func() { f.parent.Close() })
+			for w.next(); w.screen.waiting == ""; w.next() {
+			}
+			stays(w, refusal) // the outcome kept it too
+			w.press('n')
+			follows(w, send.Command.CommandID)
+		})
+	})
+	// n has no other command to show here, and r gets no answer. m clears the note.
+	t.Run("no receipt", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			f := newControlPeer(t)
+			f.sendOffered, f.sendGranted = true, true
+			send := unresolved(clientapi.OpLeadSend, f.row.Target, f.row.Launch.ID())
+			w := f.workerHolding(0, send)
+			f.set(func() { f.refuseOp = clientapi.OpReceiptLookup })
+			w.press('r')
+			f.set(func() { f.row.Launch = launchOf(13, "b") })
+			w.press('n')
+			stays(w, "Receipt unavailable.")
+			w.press('w')
+			f.approveWorkerWindow(w)
+			stays(w, "Receipt unavailable.")
+			w.press('m')
+			follows(w, send.Command.CommandID)
+			if w.screen.compose == nil {
+				t.Error("the drop closed the compose screen")
+			}
+		})
+	})
+	// The note of a drop is no such word: the next drop takes its place.
+	t.Run("another drop", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			f := newControlPeer(t)
+			other := addOtherLead(f)
+			first := unresolved(clientapi.OpLeadSend, f.row.Target, f.row.Launch.ID())
+			second := unresolved(clientapi.OpLeadSend, other.Target, other.Launch.ID())
+			f.row.Launch = launchOf(13, "b")
+			w := f.workerHolding(0, first, second)
+			w.next()
+			if !strings.Contains(w.painted(), first.Command.CommandID) {
+				t.Fatal("no first drop:", w.painted())
+			}
+			f.set(func() { f.others[0].Launch = launchOf(15, "d") })
+			follows(w, second.Command.CommandID)
+			w.end()
+			if got, want := w.outcome.diagnostic(), droppedSend(first.Command.CommandID)+"\n"+droppedSend(second.Command.CommandID); got != want {
+				t.Errorf("exit diagnostic %q, want %q", got, want)
+			}
+		})
+	})
+}
+
+// Only a fresh row of the same lead with a launch of a higher epoch proves that
+// the launch of a message has ended. Other commands stay in any case.
+func TestDeskComposeEndedLaunchNeedsProof(t *testing.T) {
+	for name, tc := range map[string]struct {
+		world  func(*controlFixture)
+		launch string   // of the commands, the fixture's epoch 12 when empty
+		ops    []string // lead.send when empty
+		drops  bool
+	}{
+		"newer launch": {world: func(f *controlFixture) { f.row.Launch = launchOf(13, "b") }, drops: true},
+		"no row":       {world: func(f *controlFixture) { f.noRows = true }},
+		"stale row": {world: func(f *controlFixture) {
+			f.row.Launch, f.row.Stale, f.row.StaleReason = launchOf(13, "b"), true, "no-snapshot"
+		}},
+		"no launch":     {world: func(f *controlFixture) { f.row.Launch = nil }},
+		"same launch":   {world: func(*controlFixture) {}},
+		"same epoch":    {world: func(f *controlFixture) { f.row.Launch = launchOf(12, "b") }},
+		"lower epoch":   {world: func(f *controlFixture) { f.row.Launch = launchOf(11, "b") }},
+		"another lead":  {world: func(f *controlFixture) { addOtherLead(f) }}, // at epoch 14
+		"unreadable ID": {world: func(f *controlFixture) { f.row.Launch = launchOf(13, "b") }, launch: "launch/012/" + strings.Repeat("a", 32)},
+		"other commands": {world: func(f *controlFixture) { f.row.Launch = launchOf(13, "b") },
+			ops: []string{clientapi.OpLeadStop, clientapi.OpLeadStart, clientapi.OpBrakeStop}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newControlPeer(t)
+				if tc.launch == "" {
+					tc.launch = f.row.Launch.ID()
+				}
+				if tc.ops == nil {
+					tc.ops = []string{clientapi.OpLeadSend}
+				}
+				var items []pendingCommand
+				for _, op := range tc.ops {
+					items = append(items, unresolved(op, f.row.Target, tc.launch))
+				}
+				tc.world(f)
+				w := f.workerHolding(0, items...)
+				before := w.screen.pending
+				for range 3 {
+					w.next()
+				}
+				if dropped := w.screen.pending.count == 0; dropped != tc.drops || (!dropped && (w.screen.pending != before || w.screen.note != "")) {
+					t.Fatalf("%d of %d unresolved, note %q", w.screen.pending.count, len(items), w.screen.note)
+				}
+				f.checkOperations(0)
+			})
+		})
+	}
+}
+
+// After a drop no command is shown, wherever the cursor was: r reads nothing,
+// and n goes through the commands that remain, in their order.
+func TestDeskComposeEndedLaunchCursor(t *testing.T) {
+	for cursor := range 5 {
+		t.Run(fmt.Sprint("cursor ", cursor), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newControlPeer(t)
+				other := addOtherLead(f)
+				ended := func() pendingCommand { return unresolved(clientapi.OpLeadSend, f.row.Target, f.row.Launch.ID()) }
+				live := func() pendingCommand {
+					return unresolved(clientapi.OpLeadSend, other.Target, other.Launch.ID())
+				}
+				items := []pendingCommand{live(), ended(), live(), ended(), live()}
+				kept := []pendingCommand{items[0], items[2], items[4]}
+				f.row.Launch = launchOf(13, "b")
+				w := f.workerHolding(cursor, items...)
+				if w.screen.pending.current() != items[cursor] {
+					t.Fatal("the first screen does not show the command at the cursor")
+				}
+				w.next()
+				p := w.screen.pending
+				if !slices.Equal(p.items[:p.count], kept) || p.cursor != p.count {
+					t.Fatalf("%d unresolved, cursor %d", p.count, p.cursor)
+				}
+				w.press('r')
+				f.checkOperations(0)
+				for _, want := range append(kept, kept[0]) {
+					w.press('n')
+					if got := w.screen.pending.current(); got != want {
+						t.Fatalf("n shows %q, want %q", got.Command.CommandID, want.Command.CommandID)
+					}
+				}
+			})
+		})
+	}
+}
+
+// The note names the only or the newest dropped message whole, also on a narrow
+// screen and after a lost connection. The exit names all, then what remains.
+func TestDeskComposeEndedLaunchNote(t *testing.T) {
+	for n, words := range map[int]string{1: "lead.send: arrival unknown, launch ended", 3: "lead.send: arrival of 3 unknown, launch ended"} {
+		t.Run(fmt.Sprint(n, " dropped"), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newControlPeer(t)
+				stop := unresolved(clientapi.OpLeadStop, f.row.Target, f.row.Launch.ID())
+				items := []pendingCommand{stop}
+				for range n {
+					items = append(items, unresolved(clientapi.OpLeadSend, f.row.Target, f.row.Launch.ID()))
+				}
+				newest := items[n].Command.CommandID
+				f.row.Launch = launchOf(13, "b")
+				w := f.workerHolding(0, items...)
+				w.next()
+				if !strings.Contains(w.painted(), words+" ("+newest+")") {
+					t.Fatal("no note:", w.painted())
+				}
+				// The words take one row, with the operation's group left out if
+				// they would not fit, and the ID has the next.
+				rows := w.screen.painted(testRows, 40)
+				if at := slices.Index(rows, newest); at < 1 || !strings.HasSuffix(words, rows[at-1]) || !strings.HasPrefix(rows[at-1], "lead.send: ") && !strings.HasPrefix(rows[at-1], "send: ") {
+					t.Errorf("at 40 columns the words or the ID are not whole on a row: %q", rows)
+				}
+				f.set(func() { f.parent.Close() })
+				for w.next(); w.screen.waiting == ""; w.next() {
+				}
+				for range 2 { // the waiting screen and the new connection's first
+					if !strings.Contains(w.painted(), newest) {
+						t.Error("the lost connection took the note:", w.painted())
+					}
+					w.next()
+				}
+				w.end()
+				var want strings.Builder
+				for _, it := range items[1:] {
+					fmt.Fprintf(&want, "lead.send: arrival unknown, launch ended (%s)\n", it.Command.CommandID)
+				}
+				want.WriteString("lead.stop: Outcome unknown for command " + stop.Command.CommandID)
+				if got := w.outcome.diagnostic(); got != want.String() {
+					t.Errorf("exit diagnostic %q, want %q", got, want.String())
+				}
+			})
+		})
+	}
+	// The terminal takes no screen any more: the worker ends while it waits to
+	// publish the drop.
+	t.Run("never published", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			f := newControlPeer(t)
+			send := unresolved(clientapi.OpLeadSend, f.row.Target, f.row.Launch.ID())
+			w := f.workerHolding(0, send)
+			f.set(func() { f.row.Launch = launchOf(13, "b") })
+			time.Sleep(2 * f.views.refreshEvery)
+			synctest.Wait()
+			w.end()
+			if w.screen.pending.count != 1 || w.screen.note != "" {
+				t.Fatalf("the drop was on a screen: %d unresolved, note %q", w.screen.pending.count, w.screen.note)
+			}
+			if got, want := w.outcome.diagnostic(), droppedSend(send.Command.CommandID); got != want {
+				t.Errorf("exit diagnostic %q, want %q", got, want)
+			}
+		})
+	})
+	// The oldest go beyond the bound.
+	t.Run("bound", func(t *testing.T) {
+		row := newControlFixture(t).row
+		var o deskOutcome
+		var want []string
+		for range maxDropped + 3 {
+			s := deskState{rows: []clientapi.DirectoryRow{row}}
+			it := unresolved(clientapi.OpLeadSend, row.Target, launchOf(1, "a").ID())
+			s.pending.add(it)
+			s.dropEndedSends(&o)
+			want = append(want, droppedSend(it.Command.CommandID))
+		}
+		if got := strings.Split(o.diagnostic(), "\n"); !slices.Equal(got, want[3:]) {
+			t.Errorf("%d lines at the exit, want the newest %d in order", len(got), maxDropped)
+		}
+	})
 }

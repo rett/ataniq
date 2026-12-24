@@ -26,8 +26,10 @@ func publish(ctx context.Context, updates chan<- *deskScreen, s *deskScreen) boo
 // Only the last notice and unresolved receipts survive a reconnect. Never
 // carry window state, grants, confirmations or keyboard input across it.
 type deskOutcome struct {
-	note    string
-	pending pendingCommands
+	note     string
+	pending  pendingCommands
+	dropNote string   // the last note of dropEndedSends
+	dropped  []string // command IDs of its sends, oldest first, at most maxDropped
 }
 
 func (o deskOutcome) viewer() deskState {
@@ -39,6 +41,9 @@ func (o deskOutcome) viewer() deskState {
 // directory field, notice or payload from the peer into this diagnostic.
 func (o *deskOutcome) diagnostic() string {
 	var lines []string
+	for _, id := range o.dropped { // local too: freshID()
+		lines = append(lines, droppedSend(id))
+	}
 	for _, p := range o.pending.items[:o.pending.count] {
 		// Both fields are local: a binding constant and freshID().
 		lines = append(lines, p.Op+": Outcome unknown for command "+p.Command.CommandID)
@@ -234,6 +239,8 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 			if err := refresh(nil); err != nil {
 				return refreshError(err)
 			}
+			// Not inside refresh: its other callers write their own note after it.
+			s.dropEndedSends(outcome)
 			watch.poll(&s.deskState, views.now())
 			republish = !s.unchanged(shown)
 		case r := <-watch.result:

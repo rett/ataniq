@@ -442,11 +442,13 @@ in the flush still belongs to the preceding prompt. If continuous input prevents
 the flush from finishing, the desk cancels the confirmation and retries the flush. Type the key after its
 prompt appears. A key read before the desk is ready for it waits, for that
 same screen only. A new screen discards it. A resize notice or the end of the
-prompt also discards a key that was typed at a prompt. Only a cancelling key or
-the same key again takes the place of a key that waits, unless a resize, a newer
-paint or a terminal that is too small stops it first. Another key is dropped: the
-first one acts, and an `x` typed after a `j` cannot act on the row that the `j`
-leaves. The desk re-reads the selection, count,
+prompt also discards a key that was typed at a prompt. Only the same key again
+or, at a prompt, a cancelling key takes the place of a key that waits and would do
+something, unless a resize, a newer paint or a terminal that is too small stops it
+first. Another key is dropped, an arrow key too: the first one acts, and an `x`
+typed after a `j` cannot act on the row that the `j` leaves. A waiting key that
+would do nothing on its screen gives its place to any key.
+The desk re-reads the selection, count,
 epoch and capabilities before submitting. It publishes the result of those
 reads and clears the confirmation before waiting for the receipt. Every read,
 including the one after a card request, closes a pane whose target, launch or
@@ -474,13 +476,15 @@ If it stays after the read, a key was dropped and the desk sent nothing for it:
 press that key again. Pressing the same key while it still waits is safe. The
 second takes the place of the first, and the desk acts once. If you typed another
 key while the first one waited, the note stays after the first one acted, as long
-as the other key would do something on the screen that follows. On the compose
+as the other key would do something on the screen that follows. If a new screen
+dropped both keys, the note shows when either would do something there. On the compose
 screen, typing on drops a Ctrl-S or Ctrl-X that still waits, so that no review
 opens while you type. The text stays in the draft and the note stays: press the
 key again when you are done.
 
 At a prompt on a terminal narrower than 60 columns the footer is
-`Missed. y again, other key cancels`. On the compose screen the note comes
+`Missed. y again, other key cancels`. On the compose screen, except while a
+[paste](#writing-a-message-at-the-desk-m) is open, the note comes
 before the shortest help that fits beside it, and on a terminal narrower than
 45 columns the footer is `Key missed. ^C quit`. The note goes when the desk takes
 a key and no other was typed while that one waited, when the missed key would no
@@ -528,9 +532,23 @@ sends alone never take the last two places. Those two places go to other
 commands. After one unresolved stop or start no further stop or start is
 offered, so the other place can go only to a brake-stop of another lead, and
 two brake-stops can take both. An unresolved send stays in the list, and
-counts toward the six, also after its lead was stopped and started again,
-until a receipt settles it or you leave the desk and log in again. At eight
-unresolved commands the broker offers no `s`, `x`, `m` or `b` until one
+counts toward the six, until a receipt or a later send to its launch settles it,
+until you leave the desk, or until the directory shows a newer launch of its lead.
+In that last case the launch of the send has ended. The desk drops the send and
+says so once, with its ID: `lead.send: arrival unknown, launch ended (ID)`. For
+several at once the note gives their number and names only the newest:
+`lead.send: arrival of 3 unknown, launch ended (ID)`. The desk's exit names them
+all, also when the note was never on the screen or did not fit on it. It stays
+unknown whether the message arrived. A stale row proves nothing, and a stop, start
+or brake-stop always stays. After the note `r` reads nothing until `n` shows one of
+the remaining IDs.
+While another note is on the screen, such as the result of a start, the desk does
+not replace it, and the sends stay in the list until a key clears that note. Press
+`n` at `n pending` for that. If the only command in the list is on the screen, `n`
+does nothing. Then `j` or `k` clears the note if the desk shows several leads, and
+so does `m` once a window for the new launch offers it. The drop follows at the
+next read.
+At eight unresolved commands the broker offers no `s`, `x`, `m` or `b` until one
 settles. You can still view,
 close or lock when offered.
 For example, to brake a different lead, select it with `j` or `k`, press
@@ -544,7 +562,9 @@ leaves the displayed ID alone. After a result settles, press `n` at
 
 On exit the broker discards the saved requests. After restoring the
 terminal it prints each unresolved operation and full local command ID,
-even after a failed reconnect. A dropped terminal can hide this diagnostic.
+even after a failed reconnect. Before them it prints each dropped send as
+`lead.send: arrival unknown, launch ended (ID)`, the oldest first. Of more than 32
+it prints the newest 32. A dropped terminal can hide this diagnostic.
 A new login cannot recover the saved requests. Keep the IDs for operator
 reconciliation. See [Recover a lost desk reply](desk-receipts.md).
 
@@ -965,8 +985,9 @@ reasons:
 - `not-ready`: the lead is working, or its screen does not take a message. The
   desk keeps the text, and the same text may be sent again later.
 - `blocked`: the lead waits for an answer to a dialog.
-- `untested`: the lead's runtime and version are not in the holder's send
-  table.
+- `untested`: the lead's runtime and version are not in the table of tested
+  ones that the check before the write uses. The holder's send table is another
+  one: it decides whether sending is offered at all.
 - `text`: the holder cannot deliver this text, for example because it holds a
   line that looks like the header.
 - `disabled`: the lead's holder takes no messages.
@@ -999,6 +1020,12 @@ selected lead. The footer shows `m message` only while this desk's window is
 open on that lead's launch, its status offers send and the window holds send.
 At any other time `m` does nothing.
 
+Sending needs a control window opened after the lead started. A lead that does
+not run offers no send, so a window from before the start holds only stop and
+start. Close it with `c`, ask again with `w` and approve the new one. If `m` is
+still missing, see
+[the runbook](runbooks.md#27-the-desk-does-not-offer-m).
+
 The compose screen takes every key as text, except these:
 
 | Key | Action |
@@ -1010,11 +1037,16 @@ The compose screen takes every key as text, except these:
 | Ctrl-C, Ctrl-D | Leave the desk. |
 
 A paste (bracketed by the terminal) is taken whole or refused whole, also
-when it holds a sequence. The line under the draft counts its bytes, up to
-3840, or says why the last input was refused. After `Character not allowed.`
-the screen lists the kinds the draft refuses: characters that draw nothing,
-controls such as tab and escape, format characters such as a bidirectional
-mark, line and paragraph separators, and spaces other than the plain space.
+when it holds a sequence. While a paste is open, every key goes into it, Ctrl-C
+included. The footer then says `Pasting: every key goes into the paste`, or only
+`Pasting` below 38 columns, in place of the keys and of the missed key note. If
+the terminal never ends the paste, close the terminal: that ends it. An open paste
+goes on taking keys after the compose screen has closed, until its end arrives. The
+line under the draft counts its bytes, up to 3840, or says why the last input was
+refused. After `Character not allowed.` the screen lists the kinds the draft
+refuses: characters that draw nothing, controls such as tab and escape, format
+characters such as a bidirectional mark, line and paragraph separators, and spaces
+other than the plain space.
 The screen also says, above the draft, that nothing here can answer a prompt
 of the lead or approve anything. On a narrow screen that sentence wraps. On a
 low screen it takes only the rows that leave one for the draft's cursor, and
@@ -1023,9 +1055,12 @@ its last row shown is cut at the edge.
 Ctrl-S shows the confirmation: the lead and the launch on the last line but
 one, and above it the whole text as the lead receives it, the header line with
 the send's new command ID first. A reversed cell starts each line of the text;
-a row without one continues the line above. If the text holds combining marks,
-which this screen does not draw, a line says how many. The whole text must
-fit on the screen. Otherwise the footer says `Enlarge terminal to confirm`.
+a row without one continues the line above. Spaces and other characters without a
+visible shape at the end of a line are reversed cells too, so you see what the
+line ends with. The editor does not mark them. East Asian characters of ambiguous
+width count as one cell, so a terminal that draws them wider can cut a long row at
+the edge. If the text holds combining marks, which this screen does not draw, a
+line says how many. The whole text must fit on the screen. Otherwise the footer says `Enlarge terminal to confirm`.
 A resize lays the text out again, and a key read across a resize cancels the
 prompt. Then `y` sends, with the same guard
 against an early, held or crossed key as a stop: the 600 ms wait, the input
@@ -1064,7 +1099,8 @@ means that the daemon holds a send of the launch uncertain that this one did
 not name: look at the lead's view and the receipts first. An unresolved send
 withholds no key by itself: `m` stays offered, and the next send names the
 uncertain one once you confirm. `m` is withheld once six sends are
-unresolved. Sending also waits while a start, stop or brake-stop is
+unresolved. Those of an ended launch leave the list by themselves, with a note.
+Sending also waits while a start, stop or brake-stop is
 unresolved. At eight
 unresolved commands, sends among them, the desk offers no stop, start, send
 or brake-stop until one settles (see

@@ -46,7 +46,11 @@ const (
 	// composeMissedNarrow is the whole footer after a missed key on a compose
 	// screen narrower than 45 columns, where the note and a help do not fit.
 	composeMissedNarrow = "Key missed. ^C quit"
-	emptyDraftNote      = "Nothing to send."
+	// composePasting and composePastingNarrow are the whole footer while a
+	// paste is open: every key goes into it then, ^C too, so none is named.
+	composePasting       = "Pasting: every key goes into the paste"
+	composePastingNarrow = "Pasting"
+	emptyDraftNote       = "Nothing to send."
 	// sendNotOfferedNote ends a compose screen whose send is no longer
 	// offered, or whose lead is no longer selected.
 	sendNotOfferedNote = "Send is not offered now. The draft is kept."
@@ -106,7 +110,21 @@ func (c *composeSession) enter(pasting bool) {
 	c.dec = composeDecoder{seq: c.dec.seq[:0], paste: c.dec.paste[:0], pasting: pasting}
 }
 
-// composeHelpFor is the compose screen's footer for cols columns.
+// footer is the compose screen's footer for cols columns, with the note after a
+// missed key. An open paste comes before both.
+func (c *composeSession) footer(cols int, missed bool) string {
+	switch {
+	case c.pasting() && len(composePasting) <= cols:
+		return composePasting
+	case c.pasting():
+		return composePastingNarrow
+	case missed:
+		return composeMissedFor(cols)
+	}
+	return composeHelpFor(cols)
+}
+
+// composeHelpFor is the footer that names the compose screen's keys.
 func composeHelpFor(cols int) string {
 	for _, h := range []string{composeHelp, composeHelpShort} {
 		if len(h) <= cols {
@@ -526,6 +544,65 @@ func (p *pendingCommands) forget(op, id string) {
 	}
 }
 
+// launchEnded reports whether the directory of the last read proves that this
+// launch of target has ended: its fresh row has a launch of a higher epoch. A
+// lead gets a new launch only once the one before has ended, and never an epoch
+// again. Whatever is missing or cannot be read proves nothing.
+func (s *deskState) launchEnded(target, launch string) bool {
+	i := slices.IndexFunc(s.rows, func(r clientapi.DirectoryRow) bool { return r.Target == target })
+	if i < 0 || s.rows[i].Stale || s.rows[i].Launch == nil || !s.rows[i].Launch.Valid() {
+		return false
+	}
+	old, ok := clientapi.ParseDirectoryLaunchID(launch)
+	return ok && s.rows[i].Launch.Epoch > old.Epoch
+}
+
+// dropEndedSends takes the unresolved sends of ended launches out of the table.
+// Nobody sends to such a launch again, so no later send would settle them and
+// free their places. Whether they arrived stays unknown, which the note says
+// once, with the ID of the newest. It also goes to o, so that a lost
+// connection cannot take it off the screen, and so do all the IDs, for the
+// exit: the note may never reach a screen, or not fit on it. The cursor then shows no command:
+// r must not read the receipt of another one than the user last saw.
+//
+// The note takes the place of an earlier one of its kind only. Any other can be
+// the only word on a settled command, such as the refusal of the very start that
+// ended the launch. The sends then wait in the table for a later read, until a
+// key has cleared that note: n does so whenever more than the shown command waits.
+func (s *deskState) dropEndedSends(o *deskOutcome) {
+	if s.note != "" && s.note != o.dropNote {
+		return
+	}
+	var kept pendingCommands
+	var dropped []string
+	for _, it := range s.pending.items[:s.pending.count] {
+		if it.Op == clientapi.OpLeadSend && s.launchEnded(it.target, it.Command.Launch) {
+			dropped = append(dropped, it.Command.CommandID)
+			continue
+		}
+		kept.add(it)
+	}
+	if len(dropped) == 0 {
+		return
+	}
+	kept.cursor = kept.count
+	s.pending = kept
+	s.note = droppedSend(dropped[len(dropped)-1])
+	if len(dropped) > 1 {
+		s.note = fmt.Sprintf("lead.send: arrival of %d unknown, launch ended (%s)", len(dropped), dropped[len(dropped)-1])
+	}
+	o.note, o.dropNote = s.note, s.note
+	o.dropped = append(o.dropped, dropped...)
+	o.dropped = o.dropped[max(0, len(o.dropped)-maxDropped):]
+}
+
+// maxDropped bounds the dropped sends that the exit names. The oldest go first.
+const maxDropped = 32
+
+func droppedSend(id string) string {
+	return "lead.send: arrival unknown, launch ended (" + id + ")"
+}
+
 // awaits reports whether a command other than a send is unresolved. An
 // unresolved send by itself withholds no key: m stays offered until maxSends
 // sends are unresolved (see blocksSend), and a stop, start or brake is never
@@ -559,12 +636,28 @@ func (p *pendingCommands) blocksSend() bool {
 	return sends >= maxSends || p.full() || p.awaits()
 }
 
+// blankCell reports whether nobody can see r on the screen: the plain space, the
+// other runes a draft takes that fonts draw as an empty cell, and each rune
+// without a cell, such as a combining mark, which is not drawn at all.
+func blankCell(r rune) bool {
+	switch r {
+	case ' ',
+		0x2800,           // braille pattern blank
+		0x13441, 0x13442, // Egyptian hieroglyph full and half blank
+		0x1d159: // musical symbol null notehead
+		return true
+	}
+	return deskgrid.RuneWidth(r) == 0
+}
+
 // textRows lays out lines on rows of at most cols cells, after a gutter of two
 // cells: a reversed cell starts each line, a plain one continues it, so a line
 // that wraps is not taken for two. A rune is never split. With cursorLine at
 // zero or more, the cell at byte cursorOff of that line, or a cell after its
-// end, is reversed, and at is the index of its row.
-func textRows(lines []string, cols, cursorLine, cursorOff int) (rows [][]deskgrid.Cell, at int) {
+// end, is reversed, and at is the index of its row. With markEnds the blank
+// cells at the end of each line are reversed too, which moves neither a cell nor
+// at.
+func textRows(lines []string, cols, cursorLine, cursorOff int, markEnds bool) (rows [][]deskgrid.Cell, at int) {
 	width := max(cols-2, 1)
 	at = -1
 	for i, line := range lines {
@@ -579,13 +672,18 @@ func textRows(lines []string, cols, cursorLine, cursorOff int) (rows [][]deskgri
 			row = append(row, c)
 			used += w
 		}
+		end := len(line)
+		if markEnds {
+			end = len(strings.TrimRightFunc(line, blankCell))
+		}
 		for off, r := range line {
 			c := deskgrid.Cell{Rune: r}
-			if i == cursorLine && off == cursorOff {
+			cursor := i == cursorLine && off == cursorOff
+			if cursor || off >= end {
 				c.Attrs = deskgrid.Reverse
 			}
 			put(c)
-			if c.Attrs != 0 {
+			if cursor {
 				at = len(rows)
 			}
 		}
@@ -651,7 +749,7 @@ func (c *composeSession) grid(paneRows, cols int) *deskgrid.Grid {
 		g.Rows = append(g.Rows, plainRow(l))
 	}
 	line, off := draft.Cursor()
-	rows, at := textRows(draft.Lines(), cols, line, off)
+	rows, at := textRows(draft.Lines(), cols, line, off, false)
 	room := paneRows - len(g.Rows)
 	if room <= 0 {
 		return g
@@ -678,7 +776,7 @@ func (c *composeSession) status() string {
 
 // sendGrid is the pane of a send's confirmation: the uncertain send it names,
 // a word on marks the screen does not draw, and the whole text the lead
-// receives, header first.
+// receives, header first, with the spaces that end a line marked.
 func (p sendPrompt) grid(cols int) *deskgrid.Grid {
 	g := &deskgrid.Grid{}
 	if p.uncertain != "" {
@@ -697,7 +795,7 @@ func (p sendPrompt) grid(cols int) *deskgrid.Grid {
 			g.Rows = append(g.Rows, plainRow(l))
 		}
 	}
-	rows, _ := textRows(strings.Split(p.text, "\n"), cols, -1, 0)
+	rows, _ := textRows(strings.Split(p.text, "\n"), cols, -1, 0, true)
 	g.Rows = append(g.Rows, rows...)
 	return g
 }

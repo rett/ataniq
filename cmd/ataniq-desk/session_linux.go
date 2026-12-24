@@ -738,7 +738,7 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 			help = "Enlarge terminal to confirm"
 		}
 	} else if s.compose != nil {
-		line, help = s.compose.status(), composeHelpFor(cols)
+		line, help = s.compose.status(), s.compose.footer(cols, s.missed)
 	} else {
 		if pending.Op != "" {
 			line = s.note
@@ -765,14 +765,12 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 	if s.submitting != nil {
 		help = "q quit"
 	}
-	if s.missed {
+	if s.missed && s.compose == nil {
 		// In the footer it hides no receipt, code or confirmation.
 		withNote := missedNote + "   " + help
 		switch {
 		case s.promptLive() && len(withNote) > cols:
 			help = missedPromptNote // the way to cancel stays visible
-		case s.compose != nil && s.submitting == nil:
-			help = composeMissedFor(cols) // the way to leave stays visible
 		default:
 			help = withNote
 		}
@@ -887,6 +885,7 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 	var heldDraft desk.Draft               // the compose screen's draft that held was typed at
 	var heldPrompt *confirmationGeneration // the prompt that held was typed at, if any
 	var deliver chan<- deskKey             // actions while held waits, otherwise nil
+	waiting := func() missedKey { return missedKey{held.key, heldPrompt, heldAt} }
 	ticks := t.ticks
 	if ticks == nil {
 		tick := time.NewTicker(time.Second)
@@ -942,8 +941,14 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 			prompt = inputPrompt{compose: s.compose}
 		}
 		// Only y is wanted at a prompt, and it cancels one that does not fit.
-		if !s.wants(missed, now) || (prompt.generation != nil && !prompt.fits) {
+		fits := prompt.generation == nil || prompt.fits
+		if missed.key != 0 && !(fits && s.wants(missed, now)) {
 			missed = missedKey{}
+			// The note can have been for a later key, dropped while held waited.
+			// Then held gets it back, also if this screen retires held below.
+			if fits && deliver != nil {
+				drop(waiting())
+			}
 		}
 		// The note is no part of the published screen or of its prompt, so it
 		// neither flushes input nor starts a new wait.
@@ -1084,18 +1089,20 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 			if deskFrameFits(rows, cols) {
 				action := deskKey{s, key, rows, cols, prompt.resize}
 				typed := missedKey{key, k.prompt, k.generation}
-				if waits := deliver != nil && held.key != 0; !waits {
+				if deliver == nil || !s.wants(waiting(), time.Now()) {
 					lost = missedKey{}
-				} else if key != 0 && key != held.key {
-					// Another key does not replace the one that waits: after a
-					// j, an x would act on the row that the j was to leave.
+				} else if key != held.key {
+					// Another key does not replace one that waits and would do
+					// something: after a j, an x would act on the row that the j
+					// was to leave. A key 0 without a prompt is such another key.
 					if drop(typed) {
 						lost = typed
 					}
 					continue
 				}
-				// The same key again takes the place of the first, and a cancel
-				// that of any key.
+				// Only the same key again takes the place of such a key. Any key
+				// takes that of one that would do nothing, such as a y whose prompt
+				// a cancel (key 0) has just ended.
 				deliver = nil
 				select {
 				case actions <- action:
