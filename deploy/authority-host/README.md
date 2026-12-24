@@ -1997,7 +1997,12 @@ This run covers the check only, not the reload list and the health check that
     owner-local `EnvironmentFile=` (the shipped Caddyfile imports the
     owner's `/etc/authority-host/seat/site.caddy`); a bare name with a dot
     or a glob character, in an imported file, is a file beside it; a bare
-    name without them is a snippet's name and is passed over. The imported
+    name without them, in an imported file, is a file of that name beside
+    it when there is one (Caddy reads it when there is no snippet of that
+    name; the check does not find out whether there is one, so a file a
+    snippet hides is read too), and a snippet's name, passed over, when
+    there is none; in the release's own Caddyfile it is a snippet's name
+    and is passed over. The imported
     file gets the same scan as the release's own (a `{env.NAME}` or
     `{$NAME}` named like a provider key is a `HIT env` naming that file),
     and a second one: a `reverse_proxy` upstream (its operands, and the
