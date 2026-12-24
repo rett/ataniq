@@ -91,6 +91,7 @@ missing successor returns `SUCCESSOR_CONFLICT`.
 | Transport | `internal/renderbroker/transport` | The provider client: Varlink name resolution, exact-name pinning, refusal of local addresses. |
 | Packs | `internal/renderbroker/packfs` | The root-owned packs folder, read by a no-follow walk. |
 | Credentials | `internal/renderbroker/credstore` | The provider keys the owner entered. |
+| Egress proxy | `internal/egressproxy`, `ataniq-render egress` | The managed leads' CONNECT proxy to a fixed list of names on port 443. It refuses before any dial, so a refused name is never resolved. It holds no key and no credential. Not wired yet: it refuses to serve ([below](#the-egress-proxy)). |
 | Service | `cmd/ataniq-render` | `ataniq-render serve`: assembles the parts and serves the sockets. The same program holds root's operator commands and the receipts read ([below](#operator-commands)). |
 
 ## Accounts
@@ -543,6 +544,63 @@ has no mark against which to check an old broker's journal.
    local state directories, start with fresh state to make a new broker key,
    enroll the new key in the new store and re-pin it on Qargi's side. Restart
    the broker, check that its new slot advances and re-issue its envelopes.
+
+## The egress proxy
+
+`ataniq-render egress` is the CONNECT proxy of the managed leads. It tunnels a
+lead's TLS connections to a fixed list of host names on port 443, and nothing
+else, without decrypting them. It holds no key and no credential: it sees only
+the TLS bytes.
+
+- It takes one request per connection: `CONNECT host:443`, where the host is
+  byte-equal to a listed name, in lower case and without a trailing dot. It
+  answers 405 to any other method, 403 to an unlisted name, an IP literal or
+  another port, 400 to a malformed request, 431 to a header block over 4096
+  bytes, 408 to one not complete within 10 seconds and 503 to a connection
+  beyond the 64 open at once.
+- It decides every one of these refusals before it dials, so a refused name is
+  never resolved. Only then does it dial the listed name. A dial that fails or
+  does not finish within the dial time answers 502.
+- Every answer, the `200` included, carries the header `Ataniq-Egress` with the
+  proxy's signature.
+- After the `200` the first TLS record must be one ClientHello with exactly one
+  server name, equal to the CONNECT host, and without the
+  `encrypted_client_hello` extension. Any other first record closes both sides.
+  The record goes upstream unchanged. Then the bytes are copied both ways, with
+  half-close, until a side closes or no byte moves for 15 minutes. A tunnel has
+  no total time limit.
+- It takes exactly one inherited listening IPv4 socket, named
+  `ataniq-render-egress` in `LISTEN_FDNAMES`, on the configured address and
+  port, and refuses any other. It refuses to run as root or as the broker's,
+  the witness's or the anchor relay's account.
+- One proxy serves every managed lead with one connection limit, so one lead
+  can hold the connections the others need. A listener per lead is the later
+  fix.
+
+It writes one journal line per tunnel and one per refusal. It never logs
+headers, content or ClientHello bytes.
+
+```
+tunnel host=H port=443 up=N down=M seconds=S end=E
+refused reason=R host=H
+refused-held count=K
+```
+
+`up` and `down` count the bytes sent to the upstream and to the lead. `end` is
+`client-closed` or `upstream-closed` (the side that closed first), `idle`,
+`no-hello` (no whole first record arrived within 10 seconds, as when a probe
+closes after the `200`), `sni-mismatch`, `ech`, `not-tls` or `shutdown`.
+`reason` is `method`, `not-listed`, `port`, `literal`, `malformed`,
+`oversized`, `header-time`, `dial` or `busy`. The host of a refusal is escaped
+to printable ASCII and cut to 64 bytes. The `malformed`, `oversized` and `busy`
+lines name none, nor does a `header-time` line that came before the request
+line. At most 10 refusal lines are written a minute. The rest are
+counted in one `refused-held` line when the minute ends.
+
+**Not wired yet.** The command does not yet read the provider-only network
+policy. It checks its running image and its account, and then refuses to serve
+with `refused: egress is not wired to a network policy yet`, before it touches
+any descriptor.
 
 ## The transport
 
