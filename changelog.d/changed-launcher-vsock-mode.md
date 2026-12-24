@@ -7,7 +7,8 @@
   keeps the first value written until a reboot, so set it at boot, after the
   vsock module is loaded, and reboot if another value was already written. Until
   it reads `local`, the daemon refuses a start before it asks for a card, and the
-  reason is in the daemon's log. If the value changes after the daemon's check,
-  the desk shows only the general words that the start failed, after the approval
-  is spent. The reason is then in the launcher's journal, in the line that begins
-  with `ataniq-launcher: start refused: unit`. No stop depends on the value.
+  reason is in the daemon's log. If the value changes after the daemon's last
+  check, the desk shows only the general words that the start failed, after the
+  approval is spent. The reason is then in the launcher's journal, in the line
+  that begins with `ataniq-launcher: start refused: unit`. No stop depends on the
+  value.
