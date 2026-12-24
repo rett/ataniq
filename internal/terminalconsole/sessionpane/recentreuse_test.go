@@ -136,6 +136,7 @@ func TestRecentRowsAreWhatEncodingEachGives(t *testing.T) {
 		"q\x1b[60b",
 		"\x1b[41m\x1b[200S\x1b[42m\x1b[200S",
 		"a\r\nb\r\nc\r\n",
+		strings.Repeat("\x1b[8S", 1024),
 	}
 	var shared, omitted, evicted, approximate bool
 	for seed := range uint64(40) {

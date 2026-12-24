@@ -724,7 +724,8 @@ const (
 
 // partAddersWanted are the files that must add a part, so that the closure
 // test is not empty: the file whose one init adds the dev launch build's
-// parts, the capture, the inject and the record part, in their order.
+// parts, the capture, the inject, the recent and the record part, in their
+// order.
 var partAddersWanted = []string{"managed_inject_linux.go"}
 
 // partAdders lists the non-test Go files of the command that assign to

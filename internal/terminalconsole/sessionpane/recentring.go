@@ -18,14 +18,21 @@ import (
 // window rows pass through: after every slice of output (and every resize)
 // the pane takes the rows out of it, encodes them, appends them to the ring
 // and empties the window, which also releases its memory. The window holds
-// one row more than the ring does, so that a slice that scrolls more rows
-// than the ring keeps is seen: the pane then knows that the count of rows it
-// has seen is a lower bound (Recent.Approximate) and keeps the newest rows,
-// which is what the ring would hold anyway. Rows of the alternate screen
-// never reach the window: the patched x/vt keeps no scrollback for that
-// screen (its notice, patch 3, explains the heap growth that the stock
-// module had), so the ring gets none and the window is the only scrollback
-// the pane asks the emulator for.
+// one row more than the ring does, and at least one more than a slice of
+// output has bytes, so that a ring never makes the pane's slices smaller: a
+// pane with a ring feeds the emulator what a pane without one does. Of the
+// rows of one slice the ring keeps the newest, as many as it holds, and counts
+// the others. A slice that fills the window may have scrolled more rows than
+// it holds: the pane then knows that the count of rows it has seen is a lower
+// bound (Recent.Approximate). Line feeds alone cannot do that, only sequences
+// that scroll many rows at once. While a slice is fed the window grows to at
+// most its size: 4097 rows for a ring of up to 4096, also for a small one, and
+// for a larger ring one row more than it holds.
+//
+// Rows of the alternate screen never reach the window: the patched x/vt keeps
+// no scrollback for that screen (its notice, patch 3, explains the heap growth
+// that the stock module had), so the ring gets none and the window is the only
+// scrollback the pane asks the emulator for.
 //
 // Rows that share their cells. The window gives lines that scrolled off with
 // the same background, one after the other, as one row (the patched x/vt's
@@ -92,8 +99,8 @@ type Recent struct {
 	// Next is the number the next row to scroll off will have: Oldest plus
 	// the rows of Entries.
 	Next uint64
-	// Approximate is true when a slice of output scrolled more rows than the
-	// ring keeps, so that the pane could only count that it was over: Oldest
+	// Approximate is true when a slice of output filled the window the rows
+	// pass through, so that the pane could only count that it was over: Oldest
 	// and Next are then lower bounds of the true numbers. The rows and their
 	// order are right.
 	Approximate bool
@@ -106,7 +113,7 @@ type Recent struct {
 type recentRing struct {
 	maxRows, maxBytes int
 	// window is the size the emulator's scrollback is given: one more than
-	// maxRows.
+	// maxRows or writeSlice, whichever is larger.
 	window int
 
 	entries []RecentEntry
@@ -123,7 +130,7 @@ func newRecentRing(rows, bytes int) *recentRing {
 	if bytes <= 0 {
 		bytes = DefaultRecentBytes
 	}
-	return &recentRing{maxRows: rows, maxBytes: bytes, window: rows + 1}
+	return &recentRing{maxRows: rows, maxBytes: bytes, window: max(rows, writeSlice) + 1}
 }
 
 func (r *recentRing) live() []RecentEntry { return r.entries[r.head:] }

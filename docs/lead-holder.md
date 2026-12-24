@@ -504,7 +504,8 @@ show what it writes in that time.
 A build can add optional parts to the managed session, each in a
 build-tagged file of its own (`managed_seam_linux.go` is the seam). The
 release and canary builds add none. A part takes four steps for a launch.
-It prepares before the session starts, where it may add terminal hooks. It
+It prepares before the session starts, where it may add terminal hooks
+or make the session keep recent rows. It
 may fill the service's injection seam before the service is made. It starts
 once the start was released. It ends on every path after the session is
 closed. No part can refuse or delay a start, change the exit status or keep
@@ -561,10 +562,11 @@ it was written. A refusal names the check and never a value. The daemon's
 proof alone opens `start.sock` only while the waiver lists `pk4-client`; the
 agreement opens it in every build. The release build has none of this.
 
-The dev launch build adds three optional parts to the managed session, in a
+The dev launch build adds four optional parts to the managed session, in a
 fixed order: first the capture (`managed_capture_linux.go`), then the inject
-part (`managed_inject_linux.go`), which needs the capture's tracker, and last
-the record part (`managed_record_linux.go`), which needs neither. The
+part (`managed_inject_linux.go`), which needs the capture's tracker, then the
+recent part (`managed_recent_linux.go`) and last the record part
+(`managed_record_linux.go`), which need none of the others. The
 capture always attaches the OSC 7501
 status-report hook and its tracker to the session. So the holder answers the
 client's query and knows from its reports whether the client is idle, working
@@ -679,6 +681,18 @@ but nothing stops two launches of one project from recording into the same
 folder at once, and no lock is taken. The capture writes only below
 `capture/` in the project's folder, where the recorder never writes, so the
 two may run for one project.
+
+The recent part makes the holder keep the last 2,000 rows that scrolled off
+the lead's main screen, at most 16 MiB of them, with the oldest dropped first.
+A viewer gets them with each snapshot. The holder keeps them in memory only
+and writes nothing of them to a file, an event line or a journal line. They
+are gone when the lead stops, and a new launch starts with none. The terminal
+keeps no row that scrolls on its full-screen page, the alternate screen, so a
+lead that draws there has no such rows, and a provider's client may do that.
+The raw recording is something else: if root switched it on, its files do hold
+what the lead wrote. The holder's memory grows by the rows it keeps. The part
+writes no line of its own. If it was not taken, there are only no older rows
+to show.
 
 The inject part gives the holder's `inject` handler a deliverer, so that the
 daemon's send reaches the lead, only when the send table
@@ -796,7 +810,8 @@ writer, the holder's own terminal replies, and (later) an injection.
 ## Caps
 
 Everything a hosted program prints is untrusted, so the holder bounds what it
-keeps. A cap that is hit is counted, not silent.
+keeps. A cap that is hit is counted, not silent, except for the recent rows,
+whose oldest are dropped without a counter.
 
 | What | Cap | Counter when hit |
 | --- | --- | --- |
@@ -812,10 +827,11 @@ keeps. A cap that is hit is counted, not silent.
 | Terminal replies waiting for the input lock | 64 KiB | `reply_dropped_chunks`, `reply_dropped_bytes` |
 | Output the reader holds while a fence has the input lock | 4 MiB; the reader waits for room and drops nothing | `held_output_full` |
 | Connections | one writer and one viewer; at most 4 connections waiting for their Hello; at most 4 tickets waiting for their Hello, and in practice 2, because the holder keeps one ticket for each place; 8 control requests at once | `attach_refused_busy` (the place is taken), `attach_refused_handshake_full`, `control_refused_other` (a control request that is refused, a ticket refused with `busy` and the 8-request cap included, and a request that cannot be read; a wrong epoch and a peer that is not the daemon have counters of their own, and a refused `inject` is logged but not counted, except in a build with the `ataniq_canary` or the `ataniq_devlaunch` tag whose holder has a deliverer (canary mode with `--inject`, and a dev launch managed holder whose start the send table takes): there the `busy` and `bad-request` refusals of `inject` are counted here) |
-| Send buffer | 1 MiB of output for each client, plus one queued snapshot outside it | `resyncs`, `too_slow_disconnects`, `stalled_disconnects` |
+| Send buffer | 1 MiB of output for each client, plus one queued snapshot outside it; a viewer's queued snapshot may have its recent rows beside it, also outside the 1 MiB | `resyncs`, `too_slow_disconnects`, `stalled_disconnects` |
 | Frame payload | 64 KiB from a client, 1 MiB from the holder, 64 KiB on the control socket | `bad_frames`; the connection is closed |
 | Snapshot frame | 19 MiB | the snapshot is not taken (`snapshot_errors`) |
-| Scrollback | none, on either screen | not applicable |
+| History frame (a viewer's recent rows) | 4 MiB; the oldest rows are left out | none |
+| Scrollback | none, except for a managed lead in a dev launch build: the last 2,000 rows of the main screen (at most 16 MiB), in memory, never of the alternate screen | none; the oldest rows are dropped |
 | Last screen in the final record | 256 KiB | `final_screen_truncated` |
 | Event log | 4 MiB a file, one rotation; 16 KiB an event; a queue of 512 events | `events_dropped`, `event_log_errors` |
 

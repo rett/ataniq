@@ -297,16 +297,16 @@ func injPartLines(r *srig) []string {
 	return out
 }
 
-// TestManagedInjectPartOrder: the dev launch build has three parts, the
-// capture first, then the inject part, then the record part, from the one init of
-// managed_inject_linux.go; the untagged and the canary build hold neither
+// TestManagedInjectPartOrder: the dev launch build has four parts, the
+// capture first, then the inject part, then the recent part, then the record
+// part, from the one init of managed_inject_linux.go; the untagged and the canary build hold neither
 // that file nor a TakesMessages of the canary holder.
 func TestManagedInjectPartOrder(t *testing.T) {
 	var names []string
 	for _, p := range managedParts {
 		names = append(names, p.name)
 	}
-	if want := []string{"capture", "inject", "record"}; !slices.Equal(names, want) {
+	if want := []string{"capture", "inject", "recent", "record"}; !slices.Equal(names, want) {
 		t.Errorf("the dev launch build's parts are %v, want %v", names, want)
 	}
 	if adders := partAdders(t); !slices.Equal(adders, []string{"managed_inject_linux.go"}) {

@@ -81,7 +81,7 @@
 // the recorder get none. A History that cannot be encoded is counted as a
 // snapshot error and left out, and the view goes on. The fresh snapshot after a
 // still picture, or after an overflow while the rows are written, waits until
-// the rows are out.
+// the rows are out. Rows still queued when the session ends are dropped.
 //
 // # Fan-out
 //

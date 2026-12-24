@@ -212,13 +212,6 @@ func (p *Pane) feed(b []byte) (rest []byte, ok bool) {
 		return nil, false
 	}
 	n := min(len(b), writeSlice)
-	if p.ring != nil {
-		// A line feed scrolls one row, so a slice of fewer bytes than the
-		// ring's window cannot scroll more rows than the window holds, and
-		// the pane counts every row it takes out of it (only a sequence that
-		// scrolls many rows at once can still overflow it).
-		n = min(n, max(1, p.ring.window-1))
-	}
 	p.write(b[:n])
 	p.harvest()
 	return b[n:], true

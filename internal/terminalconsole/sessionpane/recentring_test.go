@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"image/color"
+	"math/rand/v2"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -13,6 +15,7 @@ import (
 
 	"ataniq/internal/leadholder/wire"
 	"ataniq/internal/terminalconsole/sessionpane"
+	"ataniq/internal/terminalconsole/sessionreplay"
 )
 
 // ringText is the text of an encoded row, with the trailing blanks cut.
@@ -99,8 +102,9 @@ func TestCF04Recent(t *testing.T) {
 		if r.Next != scrolled {
 			t.Fatal("a copy of the ring changed")
 		}
-		// A sequence that scrolls more rows at once than the ring's window
-		// holds keeps the newest rows and says the numbers are lower bounds.
+		// A sequence that scrolls more rows at once than the ring holds keeps
+		// the newest rows and counts the others; a slice that scrolls more rows
+		// than the ring's window holds says the numbers are lower bounds.
 		q := sessionpane.New(20, 20, sessionpane.Options{RecentRows: 5})
 		defer q.Close()
 		var burst bytes.Buffer
@@ -113,8 +117,12 @@ func TestCF04Recent(t *testing.T) {
 		}
 		q.Write([]byte("\x1b[20S"))
 		rb := q.Recent()
-		if got := ringRows(t, rb); len(got) != 5 || got[0] != "r15" || got[4] != "r19" || !rb.Approximate {
-			t.Fatalf("burst: %q approximate %v", got, rb.Approximate)
+		if got := ringRows(t, rb); len(got) != 5 || got[0] != "r15" || got[4] != "r19" || rb.Next != 20 || rb.Approximate {
+			t.Fatalf("burst: %q next %d approximate %v", got, rb.Next, rb.Approximate)
+		}
+		q.Write(bytes.Repeat([]byte("\x1b[20S"), 205)) // 4100 rows
+		if rb = q.Recent(); len(rb.Entries) != 5 || rb.Next != 20+4097 || !rb.Approximate {
+			t.Fatalf("a burst over the window: %d entries, next %d, approximate %v", len(rb.Entries), rb.Next, rb.Approximate)
 		}
 		// A pane without the option keeps nothing, and a closed one releases it.
 		none := sessionpane.New(20, 4, sessionpane.Options{})
@@ -355,5 +363,239 @@ func TestRecentCapsAgreeWithTheFrame(t *testing.T) {
 	}
 	if sessionpane.DefaultRecentRows > wire.MaxHistoryRows {
 		t.Fatal("the default ring does not fit a frame's row count")
+	}
+}
+
+// holderSlice is the most output the holder's session gives its pane under one
+// hold of its output lock (session.OutputSlice, which this package's tests do
+// not import): the holder reads its screen, for a check, a snapshot or a send,
+// only between two such slices. One reader does not take that lock: the timer
+// that finds out when the screen was last changed reads the digest between any
+// two slices of the pane. Those are the same with a ring and without one, and
+// as long as the holder's (OneSlice below).
+const holderSlice = 4 << 10
+
+// ringScreenStep is a resize, when cols is not 0, and then output.
+type ringScreenStep struct {
+	cols, rows int
+	out        []byte
+}
+
+// ringScreenSeen is what a comparison of two panes went through: how many
+// points it compared, at how many the snapshot was refused for a sequence that
+// was open, at how many a frame of synchronized output was held, and how many
+// rows the pane with the ring saw scroll off.
+type ringScreenSeen struct {
+	points, open, held int
+	rows               uint64
+}
+
+// ringScreens gives a pane with a ring of 2000 rows and one without the same
+// steps, in slices of holderSlice, and compares after each slice and each
+// resize what a reader gets of a pane: the digest, the text snapshot, the text
+// of the whole pane as it is drawn, whether that is a held frame, and the
+// encoded snapshot or its refusal. The clock stands still.
+func ringScreens(t *testing.T, cols, rows int, steps []ringScreenStep) (seen ringScreenSeen) {
+	t.Helper()
+	c := newClock()
+	plain := newPane(t, cols, rows, sessionpane.Options{Clock: c.Now})
+	ring := newPane(t, cols, rows, sessionpane.Options{Clock: c.Now, RecentRows: sessionpane.DefaultRecentRows})
+	shown := func(p *sessionpane.Pane) string {
+		t.Helper()
+		cols, rows := p.Size()
+		s, ok := p.Text(uv.Pos(0, 0), uv.Pos(cols-1, rows-1), 1<<20)
+		if !ok {
+			t.Fatal("the text of the pane is over the limit")
+		}
+		return s
+	}
+	compare := func(step, at int) {
+		t.Helper()
+		seen.points++
+		if plain.Digest() != ring.Digest() {
+			t.Errorf("step %d, byte %d: the digests differ", step, at)
+		}
+		if a, b := plain.TextSnapshot(), ring.TextSnapshot(); !reflect.DeepEqual(a, b) {
+			t.Errorf("step %d, byte %d: the text snapshot is %+v without the ring and %+v with it", step, at, a, b)
+		}
+		if a, b := shown(plain), shown(ring); a != b {
+			t.Errorf("step %d, byte %d: the pane shows %q without the ring and %q with it", step, at, a, b)
+		}
+		a, b := sessionpane.HeldFrameShown(plain), sessionpane.HeldFrameShown(ring)
+		if a != b {
+			t.Errorf("step %d, byte %d: a held frame is shown: %v without the ring, %v with it", step, at, a, b)
+		}
+		if a {
+			seen.held++
+		}
+		snapA, errA := plain.AppendSnapshot(nil)
+		snapB, errB := ring.AppendSnapshot(nil)
+		switch {
+		case errors.Is(errA, sessionpane.ErrNotQuiescent) && errors.Is(errB, sessionpane.ErrNotQuiescent):
+			seen.open++
+		case errA != nil || errB != nil:
+			t.Errorf("step %d, byte %d: the snapshot's error is %v without the ring and %v with it", step, at, errA, errB)
+		case !bytes.Equal(snapA, snapB):
+			t.Errorf("step %d, byte %d: the encoded snapshots differ", step, at)
+		}
+		if t.Failed() {
+			t.FailNow()
+		}
+	}
+	for i, s := range steps {
+		if s.cols != 0 {
+			plain.Resize(s.cols, s.rows)
+			ring.Resize(s.cols, s.rows)
+			compare(i, 0)
+		}
+		for at := 0; at < len(s.out); {
+			n := min(holderSlice, len(s.out)-at)
+			plain.Write(s.out[at : at+n])
+			ring.Write(s.out[at : at+n])
+			at += n
+			compare(i, at)
+		}
+	}
+	seen.rows = ring.Recent().Next
+	return seen
+}
+
+// TestRecentRingKeepsTheScreen: a pane that keeps a ring takes the scrolled
+// rows out of the emulator, feeds it the slices a pane without one does, and
+// shows what that pane shows, wherever the holder can read it. So what a
+// check, a snapshot or a send reads does not move when a holder keeps recent
+// rows, also for output that shows the place where a slice ends.
+func TestRecentRingKeepsTheScreen(t *testing.T) {
+	// The holder's slice is one slice of the pane, whatever the ring holds.
+	t.Run("OneSlice", func(t *testing.T) {
+		for _, rows := range []int{0, 1, sessionpane.DefaultRecentRows, sessionpane.MaxRecentRows} {
+			p := newPane(t, 80, 24, sessionpane.Options{RecentRows: rows})
+			if rest := sessionpane.Feed(p, bytes.Repeat([]byte("\n"), holderSlice)); len(rest) != 0 {
+				t.Errorf("a ring of %d rows: %d bytes of a slice are left for the next one", rows, len(rest))
+			}
+			if r := p.Recent(); rows != 0 && (r.Approximate || r.Next != holderSlice-23) {
+				t.Errorf("a ring of %d rows counts %d rows, approximate %v, want exactly %d", rows, r.Next, r.Approximate, holderSlice-23)
+			}
+		}
+	})
+
+	t.Run("Stream", func(t *testing.T) {
+		// The tokens and the seed of TestSlicesDoNotChangeWhatTheEmulatorShows.
+		tokens := []string{"a", "bcd", "hello world ", "\n", "\r\n", "\t", "世", "é", "\x1b[1m", "\x1b[0m", "\x1b[31m",
+			"\x1b[H", "\x1b[3;4H", "\x1b[2J", "\x1b[J", "\x1b[1K", "\x1b[K", "\x1b[3L", "\x1b[2M", "\x1b[2S", "\x1b[2T", "\x1b[5X",
+			"\x1b[?1049h", "\x1b[?1049l", "\x1b[2;5r", "\x1b[r", "\x1bc", "\x1bD", "\x1bM", "\x1b[?2026h", "\x1b[?2026l",
+			"\x1b]8;;http://a.example/1\x1b\\", "\x1b]8;;\x1b\\", "\x1b]0;title\x07", "\x1b[44m", "\x1b[40b"}
+		rng := rand.New(rand.NewPCG(5, 6))
+		var out []byte
+		for len(out) < 120<<10 {
+			out = append(out, tokens[rng.IntN(len(tokens))]...)
+		}
+		seen := ringScreens(t, 80, 24, []ringScreenStep{{out: out}})
+		if seen.open == 0 || seen.open == seen.points || seen.held == 0 || seen.held == seen.points || seen.rows == 0 {
+			t.Errorf("the stream does not reach every case: %+v", seen)
+		}
+	})
+
+	// Each made-up recording as it is, its output between two resizes joined,
+	// and then its whole output again and again, since each alone is shorter
+	// than one slice.
+	for _, name := range sessionreplay.FixtureNames() {
+		t.Run(name, func(t *testing.T) {
+			rec := fixture(t, name)
+			steps := []ringScreenStep{{}}
+			for _, e := range rec.Events {
+				switch e.Kind {
+				case sessionreplay.KindOutput:
+					l := &steps[len(steps)-1]
+					l.out = append(l.out, e.Data...)
+				case sessionreplay.KindResize:
+					steps = append(steps, ringScreenStep{cols: e.Cols, rows: e.Rows})
+				}
+			}
+			all := output(rec)
+			if len(all) == 0 {
+				t.Fatal("the recording has no output")
+			}
+			steps = append(steps, ringScreenStep{out: bytes.Repeat(all, 1+3*holderSlice/len(all))})
+			ringScreens(t, rec.Cols, rec.Rows, steps)
+		})
+	}
+
+	// scrolling is output of at least n bytes that scrolls.
+	scrolling := func(mark string, n int) string {
+		var b strings.Builder
+		for i := 0; b.Len() < n; i++ {
+			fmt.Fprintf(&b, "\x1b[3%dm%s %04d\x1b[0m\r\n", i%8, mark, i)
+		}
+		return b.String()
+	}
+	const set, reset = "\x1b[?2026h", "\x1b[?2026l"
+
+	// A cut character swallows the ESC of the frame's reset, so the frame stays
+	// open, over 2000 bytes after it began and in the same slice. A pane that
+	// took a slice to end between the two would hold the screen before it.
+	t.Run("SwallowedReset", func(t *testing.T) {
+		out := scrolling("before", 900) + set + scrolling("frame", 2100) + "\xe4" + reset
+		if len(out) >= holderSlice {
+			t.Fatalf("the output is %d bytes, it should fit one slice", len(out))
+		}
+		if seen := ringScreens(t, 80, 24, []ringScreenStep{{out: []byte(out)}}); seen.points != 1 || seen.held != 0 || seen.rows == 0 {
+			t.Errorf("the open frame should not be held, and rows scroll off: %+v", seen)
+		}
+	})
+
+	// The 2000th byte is a letter, its accent follows and is then repeated with
+	// it. A slice that ended between the two would repeat something else.
+	t.Run("AccentAtByte2000", func(t *testing.T) {
+		out := scrolling("before", 1800)
+		out += strings.Repeat("\x00", 1999-len(out)) + "e\u0301\x1b[3b"
+		if out[1999] != 'e' {
+			t.Fatalf("byte 2000 is %q", out[1999])
+		}
+		if seen := ringScreens(t, 80, 24, []ringScreenStep{{out: []byte(out)}}); seen.rows == 0 {
+			t.Errorf("rows should scroll off: %+v", seen)
+		}
+	})
+
+	// The frame is over 2000 bytes long and ends inside the holder's slice.
+	t.Run("LongFrame", func(t *testing.T) {
+		out := scrolling("before", 300) + set + scrolling("frame", 3000) + reset
+		if len(out) >= holderSlice {
+			t.Fatalf("the output is %d bytes, it should fit one slice", len(out))
+		}
+		out += scrolling("after", 2*holderSlice)
+		if seen := ringScreens(t, 80, 24, []ringScreenStep{{out: []byte(out)}}); seen.held != 0 || seen.rows == 0 {
+			t.Errorf("the frame should be closed at every point, and rows scroll off: %+v", seen)
+		}
+	})
+
+	// The frame is open at the end of the holder's first slice and closes in
+	// the second: both panes hold the screen before it at the first point.
+	t.Run("OpenAcrossABoundary", func(t *testing.T) {
+		out := scrolling("before", 900) + set + scrolling("frame", holderSlice)
+		if len(out) <= holderSlice || len(out) >= 2*holderSlice-len(reset) {
+			t.Fatalf("the open frame ends at byte %d, it should end in the second slice", len(out))
+		}
+		out += reset + scrolling("after", 2*holderSlice)
+		if seen := ringScreens(t, 80, 24, []ringScreenStep{{out: []byte(out)}}); seen.held != 1 || seen.rows == 0 {
+			t.Errorf("the frame should be held at one point, and rows scroll off: %+v", seen)
+		}
+	})
+}
+
+// TestRecentRingEndsWithThePane: a closed pane has no rows any more, in the
+// ring or in the emulator.
+func TestRecentRingEndsWithThePane(t *testing.T) {
+	p := newPane(t, 80, 24, sessionpane.Options{RecentRows: sessionpane.DefaultRecentRows})
+	p.Write([]byte(strings.Repeat("a row\r\n", 100)))
+	if r := p.Recent(); len(r.Entries) != 77 {
+		t.Fatalf("the pane keeps %d rows, want the 77 that scrolled off", len(r.Entries))
+	}
+	p.Close()
+	if r := p.Recent(); len(r.Entries) != 0 || r.Next != 0 {
+		t.Errorf("a closed pane has the recent rows %+v", r)
+	}
+	if n := sessionpane.ScrollbackLen(p); n != 0 {
+		t.Errorf("a closed pane has %d rows in the emulator's window", n)
 	}
 }
