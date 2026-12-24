@@ -656,3 +656,32 @@ func TestRendererHistoryConfined(t *testing.T) {
 		t.Errorf("exit %d, log %q", code, log)
 	}
 }
+
+// A resize takes rows away under a scrolled part: the part is brought back into
+// the rows that are left, and is live when a pane shows them all.
+func TestRendererResizeWhileScrolled(t *testing.T) {
+	const cols, pane = 40, 10
+	for _, tc := range []struct{ lines, kept, above int }{
+		{lines: 100, kept: 1, above: 1},
+		{lines: 99, kept: 0, above: 0},
+	} {
+		in := &frames{t: t}
+		in.resize(100, cols)
+		in.output(numberedLines(0, tc.lines))
+		for range 20 {
+			in.scroll(deskgrid.ScrollOlder, pane)
+		}
+		in.resize(5, cols)
+		in.scroll(deskgrid.ScrollLive, pane)
+		grids := renderAll(t, in, 24)
+		if g := grids[21]; g.Kept != tc.kept || !g.Oldest || g.Above != 100+tc.kept-pane {
+			t.Fatalf("%d lines, at the top: %d kept, %d above, oldest %v", tc.lines, g.Kept, g.Above, g.Oldest)
+		}
+		if g := grids[22]; g.Kept != tc.kept || g.Above != tc.above || g.Oldest != (tc.above > 0) || len(g.Rows) != 5 {
+			t.Errorf("%d lines, resized: %d kept, %d above, oldest %v, %d rows", tc.lines, g.Kept, g.Above, g.Oldest, len(g.Rows))
+		}
+		if g := grids[23]; g.Above != 0 || len(g.Rows) != 5 {
+			t.Errorf("%d lines, live: %d above, %d rows", tc.lines, g.Above, len(g.Rows))
+		}
+	}
+}
