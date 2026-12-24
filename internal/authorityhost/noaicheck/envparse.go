@@ -659,6 +659,7 @@ type shWord struct {
 	exp    bool
 	expAt  int
 	eq     int
+	at     int // where it starts in the file
 	quoted bool
 	assign string
 }
@@ -743,6 +744,7 @@ func (l *shLexer) next() (op string, w shWord, eof bool) {
 		default:
 			start := l.i
 			w := l.word()
+			w.at = start
 			if l.i < len(l.s) && (l.s[l.i] == '<' || l.s[l.i] == '>') && descriptor(l.s[start:l.i]) {
 				continue
 			}
@@ -1272,7 +1274,9 @@ type forList struct {
 // command is, also one named by an expansion: it may set the variable
 // (integer NAME=v) or run a command that does (nohup env NAME=v cmd). So an
 // echo NAME=v is a hit. A name the check cannot know is passed over there,
-// since echo "$a=$b" is common in clean files. An alias defines no variable.
+// since echo "$a=$b" is common in clean files. An alias defines no variable,
+// and the words of sh's set, of a for list and after a sourced path are
+// parameters or values.
 //
 // A function body (NAME() { ... }, function NAME { ... }) is followed by
 // its braces: local, declare and typeset in it declare the function's own
@@ -1364,12 +1368,13 @@ func parseShell(r *envParse, data string, fish bool, funcs map[string]bool, m *p
 	declX := false    // a declaration has -x (argDeclare, argFuncDecl)
 	declShow := false // it has an option that shows something or names a function
 	optEnd := false   // its options are over
-	valueEnd := -1    // where the last NAME=value of an export ends
+	valueEnd := -1    // where the last NAME=value of an export, or before a command, ends
 	// parens is the stack of fish's open command substitutions: what is read
 	// of the command around each, which goes on after it.
 	type outer struct {
 		cmdPos bool
 		args   int
+		value  bool // it is a part of a value, which may go on after it
 	}
 	var parens []outer
 	force := -1        // where a ! after a redirection's operator is a part of it
@@ -1438,6 +1443,7 @@ loop:
 			r.bad, args = true, argNone
 		}
 		if eof || m.over {
+			r.bad = r.bad || len(parens) > 0 // a command substitution never ended
 			break loop
 		}
 		if cond {
@@ -1456,14 +1462,17 @@ loop:
 		}
 		if op != "" {
 			if !strings.ContainsAny(op, "<>") {
-				prefix = "" // any operator but a redirection ends the command
+				prefix = ""    // any operator but a redirection ends the command
+				if op != "&" { // csh's >>& is a > and a &
+					redirect = false // the ! of >! was the file's name
+				}
 			}
 			switch op {
 			case "<<", "<<-":
 				here, strip = true, op == "<<-"
 			case "<", ">", ">>", "<&", ">&", "<>", ">|", "&>", "<<<":
 				redirect, force = true, -1
-				if op[len(op)-1] == '>' || op == ">&" {
+				if !fish && (op[len(op)-1] == '>' || op == ">&") {
 					force = l.i
 				}
 			case "(":
@@ -1476,21 +1485,20 @@ loop:
 				if fish {
 					// A command substitution: what it prints is a word, or a
 					// part of one.
-					after := args
+					after, value := args, l.i-1 == valueEnd
 					switch args {
 					case argFirst, argSetenv, argEval:
 						r.bad = true // it gives the name, or what is run
 						after = argNone
 					case argExport:
-						r.bad = r.bad || l.i-1 != valueEnd // but not in a value
-						after = argWord
+						r.bad = r.bad || !value // it gives the name
 					case argForName, argForIn, argForList:
 						after = argNone // endFor gave the loop up
 					}
 					if !m.nest(len(parens) + 1) {
 						break loop
 					}
-					parens = append(parens, outer{cmdPos, after})
+					parens = append(parens, outer{cmdPos, after, value})
 					redirect = false // it is the target of the one before it
 				}
 				cmdPos, args = true, argNone
@@ -1504,6 +1512,9 @@ loop:
 				cmdPos, args = true, argNone
 				if n := len(parens); n > 0 {
 					cmdPos, args = parens[n-1].cmdPos, parens[n-1].args
+					if parens[n-1].value {
+						valueEnd = l.i
+					}
 					parens = parens[:n-1]
 				}
 			case "\n":
@@ -1550,9 +1561,14 @@ loop:
 			continue
 		}
 		pending = false
+		if fish && w.at == valueEnd {
+			valueEnd = l.i // the rest of A=x(cmd)y
+			continue
+		}
 		if cmdPos {
 			if w.assign != "" {
 				set(w.assign, w, fn())
+				valueEnd = l.i
 				continue
 			}
 			if !w.exp && (shReserved[w.lit] || (fish && fishReserved[w.lit])) {

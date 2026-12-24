@@ -116,6 +116,9 @@ func TestShellCommandBehindARedirection(t *testing.T) {
 		{"a file with a ! first", ">!f eval x\n", "bad"},
 		{"a quoted !", ">'!' eval x\n", "bad"},
 
+		{"a file named !, then a newline", "echo x >!\nexport SEAT_API_KEY=v\n", "SEAT_API_KEY"},
+		{"a file named !, then a ;", "echo x >!; eval x\n", "bad"},
+		{"csh's >>&", "x >>& f; eval x\n", "bad"},
 		{"an argument after >!", "echo x >! eval\necho x >! ~/f eval\n", ""},
 		{"a word that ends in a digit", "echo a2>x eval y\n", ""},
 		{"a quoted digit", "\"2\">x eval x\n", ""},
@@ -350,6 +353,12 @@ func TestShellFishCommandSubstitution(t *testing.T) {
 		{"a setting as the target of a redirection", "cmd <(set -gx SEAT_API_KEY v)\n", "SEAT_API_KEY"},
 		{"a command after the target of a redirection", "echo x 2>(cmd); set -gx SEAT_API_KEY v\n", "SEAT_API_KEY"},
 		{"a setting in the value of an export", "export A=(set -gx SEAT_API_KEY v)\n", "SEAT_API_KEY"},
+		{"a file named !", ">! eval x\n", "bad"},
+		{"a name after a value of one", "export A=(cmd) SEAT_API_KEY\n", "SEAT_API_KEY"},
+		{"a built name after a value of one", "export A=(cmd)/x \"$n=v\"\n", "bad"},
+		{"eval after a value of one", "A=(cmd)/x eval y\n", "bad"},
+		{"one that never ends", "export A=(cmd\n", "bad"},
+		{"values of more than one", "export A=x(cmd)/y(cmd)z B=(cmd)(cmd)\n", ""},
 		{"a setting in an assignment", "A=(set -gx SEAT_API_KEY v) cmd\n", "SEAT_API_KEY"},
 		{"a value of XDG_CONFIG_HOME", "export XDG_CONFIG_HOME=(cmd)\n", "xdg"},
 		{"a loop over one", "for f in /etc/x (cmd)\nsource $f\nend\n", "source"},
@@ -369,6 +378,7 @@ func TestFishPathOfACommand(t *testing.T) {
 			f.file(fishFile, "export PATH=/srv/x:(cmd)\n")
 			f.file("srv/x/claude", "x")
 		}, append(slices.Clone(inc), Hit{Kind: KindBinary, Path: "/srv/x/claude"})},
+		{"after another value", func(f *fixture) { f.file(fishFile, "export A=(cmd) PATH=$X/a\n") }, inc},
 		{"another variable", func(f *fixture) { f.file(fishFile, "export A=(cmd)\n") }, nil},
 	}, (*Checker).CheckBinaries)
 }
