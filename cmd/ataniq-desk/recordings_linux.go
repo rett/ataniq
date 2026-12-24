@@ -34,11 +34,13 @@ const (
 	// segment from its start, as the holder's recorder names it.
 	recordingSegmentLayout = "20060102T150405.000Z"
 	recordingSegmentSuffix = ".seg"
-	// maxRecordingEntries is the most entries a project's folder may hold.
+	// maxRecordingEntries is the most entries a project's folder may hold for
+	// the row to give its state; playing has a bound of its own.
 	// A segment ends after at most an hour and the age rule keeps 30 days,
 	// so a folder of a lead that ran all that time holds 720 segments.
 	maxRecordingEntries = 4096
-	// maxRecordingHeaders is the most segment files opened in one listing.
+	// maxRecordingHeaders is the most segment files opened in one listing for
+	// the row.
 	maxRecordingHeaders = 8
 	// maxRecordingHeader is the most bytes read of a segment: more than its
 	// longest header, 197 bytes with a lead name of 128 bytes.
@@ -132,31 +134,13 @@ func (r *recordings) late() bool {
 // segments, and writes nothing. A missing project folder is not recorded;
 // any other fault is an unknown state.
 func (r *recordings) list(project string, launch clientapi.DirectoryLaunch, now time.Time) string {
-	root, err := unix.Openat2(unix.AT_FDCWD, r.path, &unix.OpenHow{
-		Flags:   unix.O_PATH | unix.O_DIRECTORY | unix.O_CLOEXEC,
-		Resolve: unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_MAGICLINKS,
-	})
-	if err != nil {
-		return recordingUnknown
-	}
-	defer unix.Close(root)
-	var st unix.Stat_t
-	if unix.Fstat(root, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR || st.Uid != r.owner || st.Mode&0o022 != 0 {
-		return recordingUnknown
-	}
-	dir, err := unix.Openat(root, project, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if errors.Is(err, unix.ENOENT) {
-		return recordingNone
-	}
-	if err != nil {
-		return recordingUnknown
+	dir, state := r.openProject(project)
+	if state != "" {
+		return state
 	}
 	defer unix.Close(dir)
-	if unix.Fstat(dir, &st) != nil || st.Mode != recordingProjectMode || !r.projectOK(st.Uid, st.Gid) {
-		return recordingUnknown
-	}
-	names, ok := readNames(dir, maxRecordingEntries)
-	if !ok {
+	names, err := readNames(dir, maxRecordingEntries)
+	if err != nil {
 		return recordingUnknown
 	}
 	names = slices.DeleteFunc(names, func(name string) bool { return !segmentName(name) })
@@ -171,7 +155,7 @@ func (r *recordings) list(project string, launch clientapi.DirectoryLaunch, now 
 		switch {
 		case found == segmentFault:
 			return recordingUnknown
-		case found == segmentNone:
+		case found != segmentFound:
 			continue
 		case h.Launch.Epoch != launch.Epoch || h.Launch.Intent != launch.Intent:
 			// One recorder writes a project's folder, so a newer segment
@@ -186,10 +170,46 @@ func (r *recordings) list(project string, launch clientapi.DirectoryLaunch, now 
 	return recordingNone
 }
 
-// readNames reads the names in the folder fd, without "." and "..", and
-// reports false when the folder holds more than most or cannot be read. It
-// reads names only and stats nothing.
-func readNames(fd, most int) ([]string, bool) {
+// openProject opens the recordings folder and project's folder with the
+// listing's checks. state is "" when dir is open (the caller closes it),
+// recordingNone when the project has no folder, else recordingUnknown. dir is
+// -1 when state is not "".
+func (r *recordings) openProject(project string) (dir int, state string) {
+	root, err := unix.Openat2(unix.AT_FDCWD, r.path, &unix.OpenHow{
+		Flags:   unix.O_PATH | unix.O_DIRECTORY | unix.O_CLOEXEC,
+		Resolve: unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_MAGICLINKS,
+	})
+	if err != nil {
+		return -1, recordingUnknown
+	}
+	defer unix.Close(root)
+	var st unix.Stat_t
+	if unix.Fstat(root, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR || st.Uid != r.owner || st.Mode&0o022 != 0 {
+		return -1, recordingUnknown
+	}
+	dir, err = unix.Openat(root, project, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if errors.Is(err, unix.ENOENT) {
+		return -1, recordingNone
+	}
+	if err != nil {
+		return -1, recordingUnknown
+	}
+	if unix.Fstat(dir, &st) != nil || st.Mode != recordingProjectMode || !r.projectOK(st.Uid, st.Gid) {
+		unix.Close(dir)
+		return -1, recordingUnknown
+	}
+	return dir, ""
+}
+
+// errTooManyNames is a folder with more names than readNames may read.
+var errTooManyNames = errors.New("folder holds too many names")
+
+// readNames reads the names in the folder fd, without "." and "..". It gives
+// no names and errTooManyNames when the folder holds more than most, and no
+// names and the system's error when the folder cannot be read. It reads names
+// only and stats nothing. It starts where fd stands, so a second call on the
+// same descriptor gives no names.
+func readNames(fd, most int) ([]string, error) {
 	buf := make([]byte, 32<<10)
 	var names []string
 	for {
@@ -198,14 +218,14 @@ func readNames(fd, most int) ([]string, bool) {
 			continue
 		}
 		if err != nil {
-			return nil, false
+			return nil, err
 		}
 		if n <= 0 {
-			return names, true
+			return names, nil
 		}
 		_, _, names = unix.ParseDirent(buf[:n], -1, names)
 		if len(names) > most {
-			return nil, false
+			return nil, errTooManyNames
 		}
 	}
 }
@@ -224,11 +244,14 @@ func segmentName(name string) bool {
 // What a segment name gave.
 const (
 	segmentFound = iota
-	// segmentNone is a name that gives no segment: gone since the listing,
-	// a link, not a regular file, or a header that is cut off, damaged, of
-	// another version or unreadable.
+	// segmentGone is a name that is gone since the names were read.
+	segmentGone
+	// segmentVersion is a segment of another format version.
+	segmentVersion
+	// segmentNone is any other name that gives no segment: a link, not a
+	// regular file, or a header that is cut off, damaged or unreadable.
 	segmentNone
-	// segmentFault is a file the desk may not open.
+	// segmentFault is a file the desk may not open or stat.
 	segmentFault
 )
 
@@ -238,7 +261,9 @@ const (
 func readSegmentHeader(dir int, name string) (leadrecord.Header, time.Time, int) {
 	fd, err := unix.Openat(dir, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	switch {
-	case errors.Is(err, unix.ENOENT), errors.Is(err, unix.ELOOP), errors.Is(err, unix.ENXIO):
+	case errors.Is(err, unix.ENOENT):
+		return leadrecord.Header{}, time.Time{}, segmentGone
+	case errors.Is(err, unix.ELOOP), errors.Is(err, unix.ENXIO):
 		return leadrecord.Header{}, time.Time{}, segmentNone
 	case err != nil:
 		return leadrecord.Header{}, time.Time{}, segmentFault
@@ -252,7 +277,10 @@ func readSegmentHeader(dir int, name string) (leadrecord.Header, time.Time, int)
 		return leadrecord.Header{}, time.Time{}, segmentNone
 	}
 	h, err := segmentHeader(fdReader(fd))
-	if err != nil {
+	switch {
+	case errors.Is(err, leadrecord.ErrVersion):
+		return leadrecord.Header{}, time.Time{}, segmentVersion
+	case err != nil:
 		return leadrecord.Header{}, time.Time{}, segmentNone
 	}
 	return h, time.Unix(st.Mtim.Unix()), segmentFound

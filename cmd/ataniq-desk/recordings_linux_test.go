@@ -431,6 +431,78 @@ func TestDeskRecordingsListing(t *testing.T) {
 	})
 }
 
+// The parts of the listing tell apart what the listing itself does not: which
+// fault the names gave, and a name that is gone or of another format version
+// from one that is no segment. For list this test holds only that it passes
+// over a segment of another format version and counts it as one of its headers.
+// A name that is gone takes the same branch in list; no test holds that.
+func TestDeskRecordingsOutcomes(t *testing.T) {
+	f := newRecordingsFixture(t)
+	start := f.now.Add(-time.Minute)
+	version := header(t, "tools/lead", f.wireLaunch(), start)
+	version[11] = 2
+	good := f.segment(f.wireLaunch(), start, f.now)
+
+	dir, state := f.src.openProject(recordingsProject)
+	if state != "" || dir < 0 {
+		t.Fatalf("the project folder: %d %q", dir, state)
+	}
+	defer syscall.Close(dir)
+	if gone, state := f.src.openProject("absent"); gone != -1 || state != recordingNone {
+		t.Errorf("a missing project folder: %d %q", gone, state)
+	}
+	f.src.owner++
+	if refused, state := f.src.openProject(recordingsProject); refused != -1 || state != recordingUnknown {
+		t.Errorf("a refused recordings folder: %d %q", refused, state)
+	}
+	f.src.owner--
+
+	if names, err := readNames(dir, 0); names != nil || err != errTooManyNames {
+		t.Errorf("one name over the bound: %q %v", names, err)
+	}
+	if _, err := syscall.Seek(dir, 0, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	if names, err := readNames(dir, 1); err != nil || !slices.Equal(names, []string{good}) {
+		t.Errorf("a folder at the bound: %q %v", names, err)
+	}
+	file, err := syscall.Open(f.path(good), syscall.O_RDONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Close(file)
+	if names, err := readNames(file, 1); names != nil || err != syscall.ENOTDIR {
+		t.Errorf("a file read as a folder: %q %v", names, err)
+	}
+
+	f.file("version", version, f.now)
+	f.file("damaged", []byte("no segment"), f.now)
+	f.file("closed", version, f.now)
+	os.Chmod(f.path("closed"), 0)
+	if err := os.Symlink(good, f.path("link")); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]int{
+		good: segmentFound, "absent": segmentGone, "version": segmentVersion,
+		"damaged": segmentNone, "link": segmentNone, "closed": segmentFault,
+	} {
+		if _, _, got := readSegmentHeader(dir, name); got != want {
+			t.Errorf("%s: outcome %d, want %d", name, got, want)
+		}
+	}
+
+	// A header of another version counts as one of the headers.
+	for i := range maxRecordingHeaders {
+		if got := f.list(); got != recordingOn {
+			t.Errorf("%d newer headers of another version: %q", i, got)
+		}
+		f.file(recorder.SegmentName(f.now.Add(time.Duration(i)*time.Second)), version, f.now)
+	}
+	if got := f.list(); got != recordingUnknown {
+		t.Errorf("%d newer headers of another version: %q", maxRecordingHeaders, got)
+	}
+}
+
 // countingReader counts the bytes read through it.
 type countingReader struct {
 	r io.Reader
