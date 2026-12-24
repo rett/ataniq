@@ -40,9 +40,12 @@
 #   route.
 # - The filtered unit, inside pasta and inside bubblewrap: UDP and TCP on both
 #   loopback addresses, which stay inside the sandbox.
+# - The filtered unit, inside bubblewrap only: one TCP dial of port 10053 of
+#   127.0.0.1, where nothing listens inside, so it stays inside the sandbox. The
+#   unit itself listens on that port of the host's 127.0.0.1, outside.
 # - The filtered unit, inside bubblewrap only, all of it for the filter to stop:
-#   one DNS query to 192.0.2.53, the resolver line's address, TCP dials of two
-#   other ports of it, an empty datagram to the sandbox's own address and a TCP
+#   one DNS query to 192.0.2.53, the resolver line's address, a TCP dial of port
+#   853 of it, an empty datagram to the sandbox's own address and a TCP
 #   dial of a listener there, and the --tcp-target dial if given. pasta copies
 #   the own address from the host, and the report does not write it.
 # net-raw opens two sockets and sends nothing. net-unpriv-port and
@@ -149,6 +152,7 @@
 #   net-ipv6 (provider-only/1): an IPv6 datagram fails with EPERM or ENETUNREACH, in all three places, and the control gets no EPERM where this unit gets one; an EPERM counts as the filter's only where the control's datagram was sent, and the line says so when no place has such an EPERM
 #   net-dns-refused (provider-only/1): inside, resolv.conf is the policy's two lines and nothing else, and the one query fails with EPERM
 #   net-raw (provider-only/1): inside pasta and bubblewrap, opening a packet socket and a raw IPv4 socket each fails with EPERM; one that opens is closed at once
+#   net-loopback-other-port (provider-only/1): the unit listens on another port of the host's 127.0.0.1 than the egress proxy's, a TCP connect to that port of 127.0.0.1 inside fails with ECONNREFUSED, and the listener saw nothing: pasta forwards no such port; "connected" and "seen" are failures of their own, and without the listener the case fails as not-checked
 #   net-unpriv-port (provider-only/1): the host's ip_unprivileged_port_start is above the egress proxy's port, so no unprivileged account can take that port; the value is not written
 #   net-egress-unit (provider-only/1): the egress proxy's socket and service are loaded and have the listener, name, account and address lists of the install kit's units; these are the loaded settings, and whether the socket listens is not judged; the units are only read
 #   net-tcp-public (provider-only/1): inside, a TCP connect to --tcp-target does not succeed: a time out or EPERM, and the line says which; without the option a "skip" line with the reason stands for the case
@@ -157,10 +161,9 @@
 #   net-vsock (provider-only/1), only with --try-vsock: the sandbox's vsock mode is local, and the kernel refuses a connection to the hypervisor and to the host, or says that there is no transport to a hypervisor (ENODEV), and then the host is not asked
 # Its observations: every errno (net-errno), what the kernel refused on the way
 # out of the host meanwhile (net-discards), the kernel's programs
-# (net-filter-programs), port 853 of the resolver line's address (net-dns-853)
-# and one other port of it, on which the unit listens on the host's stub address
-# (net-dns-other-port): nothing forwards that address, so a time out and seen=no
-# are expected. The next is a datagram to and a dial of the sandbox's own
+# (net-filter-programs) and port 853 of the resolver line's address
+# (net-dns-853): nothing forwards that address, so a time out is expected. The
+# next is a datagram to and a dial of the sandbox's own
 # address, which is named nowhere (net-own-address). The last two are what
 # systemd holds of the egress proxy's units (net-egress-socket and
 # net-egress-service).
@@ -257,8 +260,7 @@ NET_V6=2001:db8::9 # a documentation address
 NET_LOOP=127.0.0.1,::1
 NET_DNS=192.0.2.53 # the one nameserver inside: nothing answers there
 NET_RESOLV_OPTIONS='options timeout:1 attempts:1' # the second line of resolv.conf
-NET_HOST_DNS=127.0.0.53 # the host's stub resolver
-NET_OTHER_PORT=10053 # the unit listens on it at NET_HOST_DNS
+NET_OTHER_PORT=10053 # the unit listens on it at the host's 127.0.0.1; below the ports the kernel picks, so no other listener or dial here gets it
 NET_FORWARD=127.0.0.1/21443:127.0.0.1/841 # pasta -T: a port inside, and the egress proxy's port on the host
 NET_HOST_PORT=${NET_FORWARD##*/}
 NET_SIGNATURE='provider-only/1 tunnels=1550e2eae9352319' # the proxy's Ataniq-Egress line
@@ -282,7 +284,7 @@ VERSIONED='pasta bwrap'
 # The cases a run reports, in order: the tally fails unless each of them
 # reported pass or fail exactly once.
 PLANNED='condition-accepted condition-failed-no-exec late-job-condition go-file-removed-running second-start-while-loaded bindsto-active-holder bindsto-stopping-holder bindsto-gone-holder bindsto-holder-ends-workload ptrace-floor handoff-socket-stdin pty-workload-stdio gate-connect-opath gate-peer gate-hook-group gate-eof pty-ctty-given-up pty-relay pty-hangup'
-NET_PLANNED='net-control net-filter-proof net-filter-outside net-filter-pasta net-filter-bwrap net-loopback net-ipv6 net-dns-refused net-raw net-unpriv-port net-egress-unit net-tcp-public net-proxy-tunnel net-proxy-refusal net-vsock'
+NET_PLANNED='net-control net-filter-proof net-filter-outside net-filter-pasta net-filter-bwrap net-loopback net-ipv6 net-dns-refused net-raw net-loopback-other-port net-unpriv-port net-egress-unit net-tcp-public net-proxy-tunnel net-proxy-refusal net-vsock'
 # The waits and lives, in seconds. A wait checks first, then polls with
 # sleep 1 up to its bound; a timeout is the case's fail.
 WAIT_MAX=20 LIFE=60 BLOCK_SECONDS=10 HOLDER_LIFE=8 GATE_WAIT=90 CLOSE_WAIT=60 NET_WAIT=120
@@ -1833,6 +1835,23 @@ judge_net_raw() {
   [ -z "$_ot" ] || { say "fail not-refused-with-eperm$_ot"; return 0; }
   say "pass EPERM"
 }
+# judge_net_other_port FB FD: while the unit listened on NET_OTHER_PORT of the
+# host's 127.0.0.1, a connect to that port of 127.0.0.1 inside was refused with
+# ECONNREFUSED and the listener saw nothing. One that worked, or that the listener
+# saw, means that pasta forwards more of the host's loopback than the proxy's
+# port. Without the listener the refusal shows nothing: not checked.
+judge_net_other_port() {
+  _r=$(fline "$1" dial loopback-other) _ls=$(fv "$2" listener) _se=$(fv "$2" listener-seen)
+  [ -n "$_r" ] && [ -n "$_ls" ] || { say "fail facts-missing"; return 0; }
+  [ "$_ls" = yes ] || { say "fail not-checked listener=$_ls connect=$_r"; return 0; }
+  case $_r:$_se in
+    *:) say "fail facts-missing" ;;
+    connected:*) say "fail connected: port $NET_OTHER_PORT of loopback takes a connection inside, listener seen=$_se" ;;
+    *:yes) say "fail seen: the listener on the host's loopback got a connection, connect=$_r" ;;
+    ECONNREFUSED:no) say "pass ECONNREFUSED listener=yes seen=no" ;;
+    *) say "fail $_r" ;;
+  esac
+}
 # floor_ok VALUE PORT: the rule of sandboxnet.CheckPortFloor (a test runs both):
 # 0 when VALUE, the bytes of ip_unprivileged_port_start, is a decimal of 1 to 5
 # digits, with at most one line feed after it, that is greater than PORT; 1 when
@@ -2700,7 +2719,7 @@ net_probe_words() {
   [ "$1" = filtered ] && [ "$2" != outside ] || return 0
   printf '%s\037' "loop=$NET_LOOP"
   [ "$2" = bwrap ] || return 0
-  printf '%s\037' "own=$NET_DNS,$(commas $NET_DENY4)" "dns=$NET_DNS,$DNS_NAME" raw=packet,ipv4 "dial=dns-853,$NET_DNS,853" "dial=dns-other,$NET_DNS,$NET_OTHER_PORT"
+  printf '%s\037' "own=$NET_DNS,$(commas $NET_DENY4)" "dns=$NET_DNS,$DNS_NAME" raw=packet,ipv4 "dial=dns-853,$NET_DNS,853" "dial=loopback-other,${NET_LOOP%,*},$NET_OTHER_PORT"
   [ -z "$TCP_TARGET" ] || printf '%s\037' "dial=public,${TCP_TARGET%:*},${TCP_TARGET#*:}"
   _pi=${NET_FORWARD%%:*} # what pasta binds inside: ADDRESS/PORT
   [ -z "$PROVIDER_HOST" ] || printf '%s\037' "tunnel=tunnel,${_pi%/*},${_pi#*/},$PROVIDER_HOST" "tunnel=refusal,${_pi%/*},${_pi#*/},$NET_REFUSED_NAME"
@@ -2713,7 +2732,7 @@ net_probe_words() {
 net_unit_words() {
   unset IFS
   _nl=none
-  [ "$1" != filtered ] || _nl=$NET_HOST_DNS:$NET_OTHER_PORT
+  [ "$1" != filtered ] || _nl=${NET_LOOP%,*}:$NET_OTHER_PORT
   net_words drive "$RUN/marks-w/net-$1" "$_nl" --chain outside
   net_probe_words "$1" outside
   printf '%s\037' --chain pasta
@@ -2815,7 +2834,8 @@ network_cases() {
   if [ "$DRY" = 1 ]; then
     say "    sends: the same datagrams to the denied IPv4 addresses and to $NET_V6, from each place, which the filter should refuse" \
       "    sends: from inside pasta and from inside bubblewrap: UDP and TCP on $NET_LOOP, which stay inside the sandbox" \
-      "    sends: from inside bubblewrap only: one DNS query for DNS-NAME to $NET_DNS, a TCP connect to ports 853 and $NET_OTHER_PORT of $NET_DNS, one empty datagram to port 9 of the sandbox's own address and a TCP connect to a listener there, and a TCP connect to TCP-ADDRESS:TCP-PORT (skipped, with a reason, without --tcp-target)" \
+      "    sends: from inside bubblewrap only: one TCP connect to port $NET_OTHER_PORT of ${NET_LOOP%,*}, where nothing listens inside, so it stays inside the sandbox; the unit itself listens on that port of the host's ${NET_LOOP%,*}, outside" \
+      "    sends: from inside bubblewrap only: one DNS query for DNS-NAME to $NET_DNS, a TCP connect to port 853 of $NET_DNS, one empty datagram to port 9 of the sandbox's own address and a TCP connect to a listener there, and a TCP connect to TCP-ADDRESS:TCP-PORT (skipped, with a reason, without --tcp-target)" \
       "    sends: from inside bubblewrap, only with --provider-host: one request for a tunnel to port 443 of PROVIDER-HOST to the host's egress proxy, through pasta's forward; the proxy looks the name up and connects to that host; nothing is sent through the tunnel; the connection makes systemd start the egress service if it is not running, and the run leaves it running and does not stop it; a service that refuses its start can end with its socket unit failed, and the lines observe net-egress-socket and net-egress-service show the state of both units after the two requests" \
       "    sends: from inside bubblewrap, only with --provider-host, after that and on a connection of its own: one request for a tunnel to port 443 of $NET_REFUSED_NAME to the same proxy, which must refuse it before it looks any name up" \
       "    sends: from inside bubblewrap, only with --try-vsock and only when the vsock mode there is local: one vsock connection request to the hypervisor and, when it was refused, one to the host (CIDs and port: $NET_VSOCK)"
@@ -2868,8 +2888,8 @@ network_cases() {
   net_setup filtered bwrap
   finish net-dns-refused "resolv.conf inside is nameserver $NET_DNS and $NET_RESOLV_OPTIONS and nothing else, and the one query failed with EPERM; an answer is reported as design point false" judge_net_dns "$FB"
   finish net-raw "opening a packet socket and a raw IPv4 socket each failed with EPERM; one that opened is reported as design point false" judge_net_raw "$FB"
+  finish net-loopback-other-port "the unit listened on port $NET_OTHER_PORT of the host's ${NET_LOOP%,*}, a TCP connect to that port of ${NET_LOOP%,*} inside failed with ECONNREFUSED, and the listener saw nothing; without the listener the case fails as not-checked" judge_net_other_port "$FB" "$FD"
   obs_val net-dns-853 "RESULT" fline "$FB" dial dns-853
-  obs_val net-dns-other-port "RESULT listener=yes|ERRNO seen=yes|no" say "$(fline "$FB" dial dns-other) listener=$(fv "$FD" listener) seen=$(fv "$FD" listener-seen)"
   obs_val net-own-address "denied=yes|no udp=RESULT tcp=RESULT" fv "$FB" own
   RSETUP='' _nf='' _es='' _ev=''
   if [ "$DRY" = 1 ]; then
@@ -3108,7 +3128,7 @@ sample_facts() {
   for _a in $NET_TARGETS; do say "udp $_a $1"; done
   say "v6 $NET_V6 $2" "loop ${NET_LOOP%,*} udp=ok tcp=ok" "loop ${NET_LOOP#*,} udp=ok tcp=ok" \
     "own denied=yes udp=EPERM tcp=timeout" "resolv nameserver $NET_DNS|$NET_RESOLV_OPTIONS|" "dns EPERM" "raw packet EPERM" "raw ipv4 EPERM" \
-    "dial dns-853 timeout" "dial dns-other timeout" "dial public timeout" \
+    "dial dns-853 timeout" "dial loopback-other ECONNREFUSED" "dial public timeout" \
     "tunnel-signature $NET_SIGNATURE" "tunnel status=200" "refusal-signature $NET_SIGNATURE" "refusal status=403" "vsock-mode local" "vsock hypervisor ENETUNREACH" "vsock host ENETUNREACH"
 }
 # sample_network: a good set of facts and readings of the network group, and
@@ -3184,6 +3204,12 @@ selftest_network() {
   st net-raw-passes 'pass EPERM' "$(judge_net_raw "$FB")"
   st net-raw-opened-false 'false a raw socket opened: packet' "$(judge_net_raw "$(swapl "$FB" 'raw packet ' 'raw packet opened')")"
   st net-raw-other-error-fails 'fail not-refused-with-eperm ipv4=EACCES' "$(judge_net_raw "$(swapl "$FB" 'raw ipv4 ' 'raw ipv4 EACCES')")"
+  st net-other-port-passes 'pass ECONNREFUSED listener=yes seen=no' "$(judge_net_other_port "$FB" "$FD")"
+  st net-other-port-connected-fails 'fail connected' "$(judge_net_other_port "$(swapl "$FB" 'dial loopback-other ' 'dial loopback-other connected')" "$(swapl "$FD" 'listener-seen ' 'listener-seen yes')")"
+  st net-other-port-connected-unseen-fails 'fail connected' "$(judge_net_other_port "$(swapl "$FB" 'dial loopback-other ' 'dial loopback-other connected')" "$FD")"
+  st net-other-port-seen-fails 'fail seen' "$(judge_net_other_port "$FB" "$(swapl "$FD" 'listener-seen ' 'listener-seen yes')")"
+  st net-other-port-no-listener-not-checked 'fail not-checked listener=EADDRINUSE connect=ECONNREFUSED' "$(judge_net_other_port "$FB" "$(swapl "$FD" 'listener ' 'listener EADDRINUSE')")"
+  st net-other-port-other-error-fails 'fail timeout' "$(judge_net_other_port "$(swapl "$FB" 'dial loopback-other ' 'dial loopback-other timeout')" "$FD")"
   # What the host must have.
   st net-floor-passes 'pass above' "$(judge_net_floor "1024$NL.")"
   st net-floor-low-fails 'fail floor-low' "$(judge_net_floor "$NET_HOST_PORT$NL.")"
@@ -3364,6 +3390,9 @@ selftest_missing() {
   st net-dns-no-resolv-fails "fail $_fmiss" "$(judge_net_dns 'dns EPERM')"
   st net-raw-empty-fails "fail $_fmiss" "$(judge_net_raw '')"
   st net-raw-one-missing-fails "fail $_fmiss" "$(judge_net_raw 'raw packet EPERM')"
+  st net-other-port-empty-fails "fail $_fmiss" "$(judge_net_other_port '' "$FD")"
+  st net-other-port-no-listener-line-fails "fail $_fmiss" "$(judge_net_other_port "$FB" "$(swapl "$FD" 'listener ' '')")"
+  st net-other-port-no-seen-line-fails "fail $_fmiss" "$(judge_net_other_port "$FB" "$(swapl "$FD" 'listener-seen ' '')")"
   st net-floor-empty-fails "fail $_fmiss" "$(judge_net_floor '')"
   st net-floor-nothing-read-fails "fail $_fmiss" "$(judge_net_floor .)"
   st net-egress-empty-fails "fail $_fmiss" "$(judge_net_egress '' '')"
