@@ -1944,7 +1944,7 @@ Nobody has yet observed these on this version:
 ### The memory seed
 
 A new Claude lead can start with the project memory that `--memory-dir` and
-`--memory-list` name. It gets its instruction file and these notes only: no
+`--memory-list` name. Of an earlier lead's files it gets these notes only: no
 credential, no setting, no hook and no conversation. A trial lead gets nothing
 real. The notes are copied once, before the sign-in, and never back: no step
 copies anything out of a lead's workspace.
@@ -1971,13 +1971,17 @@ the seed is not typed after `sign-in`.
    `the memory is seeded`. The fifth lists the names: those of the list and no
    other.
 
+Root reads the list and the copies from `OUT` again after the first command has
+checked them, so nothing may write to `OUT` between the first command and the
+fourth.
+
 If the second command says at the first try that `projects` exists, the folder is
 not new: remove nothing, stop and report. If the step stops half way, and only
 before the sign-in, remove what it made with the `rm` command that its text
 writes out, and type it again from the first command. After a good seed the step
-is not typed again. A second run would change nothing: the second command fails,
-the third stops at the first name, and a note that the lead has changed since
-stays as it is.
+is not typed again. A second run overwrites no note. Its second command fails,
+and whoever types it stops there, because going on could bring back a note that
+the lead has removed.
 
 `sign-in-check` then also shows the folder `projects`. A renewal leaves the notes
 alone, because it moves only the login file. So does the update mode, which takes

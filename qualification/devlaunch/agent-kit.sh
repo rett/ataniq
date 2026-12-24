@@ -1639,8 +1639,9 @@ steps() {
 # that folder but the two mount points, and before the sign-in, after which no
 # agent touches it. Root opens the copies in OUT, the lead's folder, and the
 # workload user writes, so the files are that user's with mode 0600. A mkdir
-# without -p and set -C never write over what is there. The client names the
-# folder of a tree's notes after the tree's path, with - for each /.
+# without -p and set -C never write over what is there. The client should name
+# the folder of a tree's notes after the tree's path, with - for each / (not
+# confirmed for this build; the first start shows it).
 memory_steps() {
   _key=$(printf '%s' "$_trusted" | tr / -)
   _notes=$_cfg/projects/$_key/memory
