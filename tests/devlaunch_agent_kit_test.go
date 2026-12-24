@@ -4605,6 +4605,11 @@ func dlakRenewWords(t *testing.T) {
 			"must print exactly the words the new login is in place.", "On anything else nothing was moved: stop and do renew-call-off.",
 			"Below the state folder this step makes only the one stat of the config folder and the one move.",
 			".claude.json and the folder backups", "must print exactly the words the sign-in folder is gone.",
+			// After the second command the new login is in place: a stop of the
+			// third neither calls the renewal off nor starts the lead.
+			"whatever the third prints: do not do renew-call-off then, because it ends the new login.",
+			"keep this lead stopped until you have decided whether it may start.",
+			"After the third command's words, or after your yes, start the lead with its usual start card",
 			"every start needs the seat decision", "The first start shows whether the client takes the moved login. Nobody has seen that yet.",
 			"The fresh folder then stays, and a later renewal waits until the kit knows that name: until then the mkdir of renew-sign-in fails."},
 		"renew-end-old": {"after the lead has started once with the new login", "ends the OLD login", "never the new one",
@@ -4621,6 +4626,9 @@ func dlakRenewWords(t *testing.T) {
 				t.Errorf("the step %s does not say %q: %s", id, p, text)
 			}
 		}
+	}
+	if text := dlakStepByID(steps, "renew-swap").text; strings.Contains(text, "fails. Then start the lead") {
+		t.Errorf("renew-swap still says to start the lead right after a stop of its third command: %s", text)
 	}
 	readme := string(dlakRead(t, dlakReadme))
 	kit := string(dlakRead(t, dlakScript))
@@ -4667,6 +4675,7 @@ func dlakRenewWords(t *testing.T) {
 		"On any other name the owner goes on to neither `renew-swap` nor `renew-call-off`",
 		"The fresh folder then stays, nothing in it is removed by hand", "A later renewal waits until the kit knows that name.",
 		"the fresh folder then stays, nothing in it is removed by hand", "then the fresh folder stays until the kit knows that name",
+		"the lead stays stopped until the owner has decided whether it may start",
 		// Every owner's step that acts below the state folder after the sign-in.
 		"Root could, and only these steps of the owner, typed as root through the workload user, do:",
 		"- `sign-in-check`: a `stat` of the login file, an `ls -A` of the config folder, a `grep` of its first-run entry and the client's `auth status`;",
@@ -4684,7 +4693,8 @@ func dlakRenewWords(t *testing.T) {
 	sec, _, _ = strings.Cut(sec, "\n## ")
 	flatSec := strings.Join(strings.Fields(sec), " ")
 	for _, want := range append(slices.Clone(dlakRenewIDs), "### 3.4 Renew a managed Claude lead's login", "(../qualification/devlaunch/README.md#the-owners-sign-in)", "the new login is in place", "the sign-in folder is gone", "leads: listed",
-		"The sixth lists the names in the fresh folder", "a later renewal waits until the kit knows that name") {
+		"The sixth lists the names in the fresh folder", "a later renewal waits until the kit knows that name",
+		"the lead stays stopped until you have decided whether it may start") {
 		if !strings.Contains(flatSec, want) {
 			t.Errorf("section 3 of docs/runbooks.md does not say: %s", want)
 		}

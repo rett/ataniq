@@ -489,7 +489,11 @@ host, not recorded, with no agent session attached. The detail is in
    second must print `the new login is in place`. The third must print
    `the sign-in folder is gone`. If the third names anything else, stop, remove
    nothing by hand and tell the lead the name, never what is in it. The folder
-   then stays, and a later renewal waits until the kit knows that name.
+   then stays, and a later renewal waits until the kit knows that name. Once
+   `the new login is in place` was printed, do not do `renew-call-off`: it ends
+   the new login. If the third did not print its words, the lead stays stopped
+   until you have decided whether it may start. A started lead cannot read what
+   stays in that folder.
 4. **Start the lead** with its usual start card and the seat decision. Press `v`
    and look (send nothing): the agent must work. Nobody has seen yet whether
    the client takes a moved login, so look closely the first time.

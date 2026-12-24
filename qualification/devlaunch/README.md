@@ -1712,8 +1712,13 @@ lead that runs longer, while the lead is stopped anyway:
    `the sign-in folder is gone`. Any other name there stops it, and nothing is
    removed. The fresh folder then stays, nothing in it is removed by hand, and
    the owner tells the lead the name, never the content. A later renewal waits
-   until the kit knows that name. Then the lead is started with its usual start
-   card.
+   until the kit knows that name. Once the new login is in place,
+   `renew-call-off` is not done any more, because it ends the new login. If the
+   last command did not print its words, the lead stays stopped until the owner
+   has decided whether it may start. No bind of the lead's sandbox names the
+   fresh folder, so a started lead cannot read what stays there. After that
+   command's words, or after the owner's yes, the lead is started with its usual
+   start card.
 8. `renew-end-old` (owner): after the lead has started once with the new login,
    the owner ends the old login on the account's own page: the older Claude Code
    entry, known by its noted time, never the new one. If the start shows that the
