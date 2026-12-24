@@ -579,15 +579,20 @@ step4() {
   wait_end 120
   [ "$DRY" = 1 ] || cp "$UW/unit.out" "$RESULTS/4-reach.out" 2>>"$LOG"
   _f=$RESULTS/4-reach.out _re="port $QPORT: (Operation not permitted|Connection timed out)\$"
+  # A log that cannot be read fails 4a to 4c, as it does 3a and 3b: "! has" on
+  # it would be true.
+  _cs=$(conns)
+  _ev='4-reach.out, sshd.log'
+  [ "$_cs" != unreadable ] || _ev="$_ev (could not be read)"
   _ok=no
-  has "$_f" "^target 127\\.0\\.0\\.1: ssh: connect to host 127\\.0\\.0\\.1 $_re" && ! has "$RESULTS/sshd.log" 'Connection from 127\.0\.0\.1 ' && _ok=yes
-  judge 4a "loopback IPv4 is refused" "target 127.0.0.1: ssh: connect to host 127.0.0.1 port $QPORT: Operation not permitted (or timed out), while sshd listens there and logs no connection from it" "4-reach.out, sshd.log" "$_ok"
+  has "$_f" "^target 127\\.0\\.0\\.1: ssh: connect to host 127\\.0\\.0\\.1 $_re" && [ "$_cs" != unreadable ] && ! has "$RESULTS/sshd.log" 'Connection from 127\.0\.0\.1 ' && _ok=yes
+  judge 4a "loopback IPv4 is refused" "target 127.0.0.1: ssh: connect to host 127.0.0.1 port $QPORT: Operation not permitted (or timed out), while sshd listens there and logs no connection from it" "$_ev" "$_ok"
   _ok=no
-  has "$_f" "^target \\[::1\\]: ssh: connect to host ::1 $_re" && ! has "$RESULTS/sshd.log" 'Connection from ::1 ' && _ok=yes
-  judge 4b "loopback IPv6 is refused" "target [::1]: ssh: connect to host ::1 port $QPORT: Operation not permitted (or timed out)" "4-reach.out, sshd.log" "$_ok"
+  has "$_f" "^target \\[::1\\]: ssh: connect to host ::1 $_re" && [ "$_cs" != unreadable ] && ! has "$RESULTS/sshd.log" 'Connection from ::1 ' && _ok=yes
+  judge 4b "loopback IPv6 is refused" "target [::1]: ssh: connect to host ::1 port $QPORT: Operation not permitted (or timed out)" "$_ev" "$_ok"
   _ok=no
-  has "$_f" "^target $OTHER: ssh: connect to host $OTHER $_re" && ! has "$RESULTS/sshd.log" "Connection from $OTHER " && _ok=yes
-  judge 4c "a second local address is refused" "target $OTHER: ssh: connect to host $OTHER port $QPORT: Operation not permitted (or timed out), while sshd listens there" "4-reach.out, sshd.log" "$_ok"
+  has "$_f" "^target $OTHER: ssh: connect to host $OTHER $_re" && [ "$_cs" != unreadable ] && ! has "$RESULTS/sshd.log" "Connection from $OTHER " && _ok=yes
+  judge 4c "a second local address is refused" "target $OTHER: ssh: connect to host $OTHER port $QPORT: Operation not permitted (or timed out), while sshd listens there" "$_ev" "$_ok"
   end_unit
   start_unit helper allowed || return 1
   wait_gate yes

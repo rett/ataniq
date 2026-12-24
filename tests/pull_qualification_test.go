@@ -642,6 +642,66 @@ func TestPullQualifJudgesStripCR(t *testing.T) {
 	}
 }
 
+// 4a to 4c judge that sshd logged no connection from the address tried, and
+// never pass on a log that could not be read: "no such line in it" is true of a
+// missing log, or of one that is a folder, so each is a FAIL for all three,
+// whose evidence says "sshd.log (could not be read)" on the terminal and in
+// summary.txt. A readable log with no connection from the address passes; one
+// with a connection from it fails that check only. The script's step4 runs on
+// sample evidence of refused connects.
+func TestPullQualifReachChecksNeedAReadableLog(t *testing.T) {
+	const marker = "/releases/qualify-marker\n"
+	const reach = "target 127.0.0.1: ssh: connect to host 127.0.0.1 port 22022: Operation not permitted\r\n" +
+		"target [::1]: ssh: connect to host ::1 port 22022: Operation not permitted\r\n" +
+		"target 192.0.2.20: ssh: connect to host 192.0.2.20 port 22022: Operation not permitted\r\n" + marker
+	const unreadable = "sshd.log (could not be read)"
+	const listening = "Server listening on 192.0.2.10 port 22022.\r\n"
+	with := func(name, data string) map[string]string {
+		return map[string]string{name: data, "unit/unit.out": reach, "unit/unit.rc": "0\n"}
+	}
+	for _, c := range []struct {
+		name  string
+		files map[string]string
+		want  map[string]string // check -> PASS or FAIL
+		bad   bool              // the evidence says the log could not be read
+	}{
+		{"no log", with("none", ""), map[string]string{"4a": "FAIL", "4b": "FAIL", "4c": "FAIL"}, true},
+		{"a folder for a log", with("sshd.log/keep", "x"), map[string]string{"4a": "FAIL", "4b": "FAIL", "4c": "FAIL"}, true},
+		{"a log with no connection", with("sshd.log", listening), map[string]string{"4a": "PASS", "4b": "PASS", "4c": "PASS"}, false},
+		{"an empty log", with("sshd.log", ""), map[string]string{"4a": "PASS", "4b": "PASS", "4c": "PASS"}, false},
+		{"a connection from the loopback", with("sshd.log", listening+"Connection from 127.0.0.1 port 40022 on 127.0.0.1 port 22022 rdomain \"\"\r\n"),
+			map[string]string{"4a": "FAIL", "4b": "PASS", "4c": "PASS"}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			const mark = "==summary==\n"
+			out := pqJudge(t, c.files, "step4\necho "+mark+"cat \"$RESULTS/summary.txt\"")
+			terminal, summary, ok := strings.Cut(out, mark)
+			if !ok {
+				t.Fatalf("no summary.txt follows the run:\n%s", out)
+			}
+			for where, text := range map[string]string{"the terminal": terminal, "summary.txt": summary} {
+				for id, verdict := range c.want {
+					var line string
+					for _, l := range strings.Split(text, "\n") {
+						if strings.HasPrefix(l, "PASS "+id+":") || strings.HasPrefix(l, "FAIL "+id+":") {
+							line = l
+						}
+					}
+					if !strings.HasPrefix(line, verdict+" "+id+":") {
+						t.Errorf("%s: want %s %s:\n%s", where, verdict, id, text)
+					}
+					if strings.Contains(line, unreadable) != c.bad {
+						t.Errorf("%s: %s: the evidence should say %q: %t:\n%s", where, id, unreadable, c.bad, line)
+					}
+					if !strings.Contains(line, "sshd.log") {
+						t.Errorf("%s: %s does not name sshd.log in its evidence:\n%s", where, id, line)
+					}
+				}
+			}
+		})
+	}
+}
+
 // The units' gates are waited for on systemd's own record, as the helper
 // waits for it: wait_gate yes returns 0 only when systemctl show gives
 // ActiveState=active, SubState=running and one ExecStartPre record, the
