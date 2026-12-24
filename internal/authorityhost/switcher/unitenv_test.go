@@ -3,9 +3,11 @@ package switcher
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -514,6 +516,8 @@ func TestUnitEnvDanglingDropin(t *testing.T) {
 			host: map[string]string{lib + "z.conf": setsA}, wantErr: both("/"+etc+"z.conf", "/"+lib+"z.conf")},
 		{name: "the first link and the first text are named", links: map[string]string{etc + "z.conf": "/srv/gone.conf", run + "z.conf": "/srv/gone.conf"},
 			host: map[string]string{lib + "z.conf": setsA}, wantErr: both("/"+etc+"z.conf", "/"+lib+"z.conf")},
+		{name: "of two such names the first in order is reported", links: map[string]string{etc + "z.conf": "/srv/gone.conf", etc + "b.conf": "/srv/gone.conf"},
+			host: map[string]string{lib + "z.conf": setsA, lib + "b.conf": setsA}, wantErr: both("/"+etc+"b.conf", "/"+lib+"b.conf")},
 		{name: "the same name with text in the release", links: map[string]string{lib + "z.conf": "/srv/gone.conf"},
 			release: map[string]string{etc + "z.conf": setsA}, wantErr: both("/"+lib+"z.conf", etc+"z.conf of the release")},
 
@@ -579,6 +583,56 @@ func TestUnitEnvDanglingDropin(t *testing.T) {
 				t.Errorf("%d checked, problems %q, want $A unset: %v", checked, problems, tc.unset)
 			}
 		})
+	}
+}
+
+// TestUnitEnvUnreadableDropinTarget: a drop-in link whose target exists but
+// may not be read is refused, not passed over as a dangling one.
+func TestUnitEnvUnreadableDropinTarget(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a file of any mode")
+	}
+	e := newEnv(t)
+	e.release(rel1, "s")
+	e.write(filepath.Join(e.root, "srv/secret.conf"), "[Service]\n", 0)
+	link := filepath.Join(e.root, "etc/systemd/system/app.service.d/z.conf")
+	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/srv/secret.conf", link); err != nil {
+		t.Fatal(err)
+	}
+	if code := e.switchTo(rel1); code != ExitFailed {
+		t.Fatalf("exit %d, want %d\n%s", code, ExitFailed, e.last)
+	}
+	for _, want := range []string{CodeUnitEnv, "app.service.d/z.conf cannot be read", "permission denied"} {
+		if !strings.Contains(e.last, want) {
+			t.Errorf("the refusal lacks %q:\n%s", want, e.last)
+		}
+	}
+}
+
+// TestIsDangling: only a link whose target does not exist is dangling. A
+// regular file that vanished between the listing and the read is not.
+func TestIsDangling(t *testing.T) {
+	missing := &fs.PathError{Op: "statat", Path: "x.conf", Err: syscall.ENOENT}
+	for _, tc := range []struct {
+		name string
+		typ  fs.FileMode
+		err  error
+		want bool
+	}{
+		{"a link to nothing", fs.ModeSymlink, missing, true},
+		{"a regular file that vanished", 0, missing, false},
+		{"a link that can be read", fs.ModeSymlink, nil, false},
+		{"a link to a file without permission", fs.ModeSymlink, fs.ErrPermission, false},
+		{"a link to a place below a file", fs.ModeSymlink, syscall.ENOTDIR, false},
+		{"a loop", fs.ModeSymlink, errHostLoop, false},
+		{"a climb above the root", fs.ModeSymlink, errHostEscape, false},
+	} {
+		if got := isDangling(tc.typ, tc.err); got != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }
 

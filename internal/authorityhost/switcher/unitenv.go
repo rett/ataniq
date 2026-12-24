@@ -596,7 +596,7 @@ func (s *Switcher) unitTexts(rel *release, hostRoot *os.Root, name string) ([]un
 					// The target may exist once the switch is done.
 					return nil, failf(CodeUnitEnv, "unit %s: drop-in %s cannot be read: %s; it leads through /%s, which the switch changes: remove the link, and if the new release ships the file, put it back after the switch", q(name), q(abs), q(err.Error()), BaseDir)
 				}
-				if e.Type()&fs.ModeSymlink != 0 && errors.Is(err, fs.ErrNotExist) {
+				if isDangling(e.Type(), err) {
 					if _, seen := dangling[e.Name()]; !seen {
 						dangling[e.Name()] = abs
 					}
@@ -622,6 +622,13 @@ func (s *Switcher) unitTexts(rel *release, hostRoot *os.Root, name string) ([]un
 		texts = append(texts, dropins[n])
 	}
 	return texts, nil
+}
+
+// isDangling reports whether err, the error of reading a folder's entry of
+// type typ, says that the entry is a link to nothing. A regular file that
+// does not exist vanished after the folder was listed, and is no such link.
+func isDangling(typ fs.FileMode, err error) bool {
+	return typ&fs.ModeSymlink != 0 && errors.Is(err, fs.ErrNotExist)
 }
 
 // checkDangling refuses a drop-in link of the host to a target that does not
