@@ -1397,14 +1397,18 @@ before the agent starts; they say nothing about what the agent does after.
 **Where the reason of a refused managed start is.** The dev launch build writes
 the step and its detail to the journal of the holder's unit, in the line that
 begins with `ataniq-holder: dev: refused at`. It sends that line once and does not
-wait for the journal. While no qualification record exists, a start that an
-assertion refuses is answered `not-qualified`, whatever assertion caused it. So
-the journal line is the place to look. A starter that refuses early, for example
-for a missing stamp or a held lock, can end the workload's unit before the
-launcher's proof: the desk then shows the start as `uncertain`, and the
-launcher's journal says `network limit not proven` with the reason `the unit
-ended before the proof`. The starter's own reason, a code and a step, is in the
-journal of the holder's unit, in the line that begins with
+wait for the journal. That build excuses a missing qualification record, so when
+the judgement of the whole report refuses a start, the answer is that of the
+check that refused it: `inside-failed` when a check inside the sandbox failed,
+otherwise `outside-failed`, also for an inside check that could not be made.
+Every other build answers `not-qualified` there while no qualification record
+exists, whatever else failed. No answer names the assertion, so the journal line
+is still the place to look. A starter that refuses early, for example for a
+missing stamp or a held lock, can end the workload's unit before the launcher's
+proof: the desk then shows the start as `uncertain`, and the launcher's journal
+says `network limit not proven` with the reason `the unit ended before the
+proof`. The starter's own reason, a code and a step, is in the journal of the
+holder's unit, in the line that begins with
 `ataniq-holder: dev: the workload said:`.
 
 ## Reading lead-writable folders without following links
