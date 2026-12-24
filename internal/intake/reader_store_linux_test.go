@@ -3,6 +3,7 @@
 package intake
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -12,6 +13,8 @@ import (
 	"testing"
 
 	"golang.org/x/sys/unix"
+
+	"ataniq/internal/intake/verify"
 )
 
 // dirWithMode makes a folder with exactly this mode, setgid bit included.
@@ -230,4 +233,171 @@ func TestReadOnlyStoreWritesNothing(t *testing.T) {
 			t.Errorf("reading while the lock is held: %v, %+v", err, vers)
 		}
 	})
+}
+
+// checksRig is a rig whose verification records another store holds: writer is
+// how the account of the checks opens it, and reader how the integration does.
+type checksRig struct {
+	*rig
+	writer, reader *Store
+	checksDir      string
+}
+
+func newChecksRig(t *testing.T, g *rig) *checksRig {
+	t.Helper()
+	w, dir := newReadersStore(t)
+	return &checksRig{rig: g, writer: w, reader: openReadOnly(t, dir), checksDir: dir}
+}
+
+// check stores a result for the lead's tip in the second store.
+func (g *checksRig) check(mod func(*verify.Result)) VerificationRecord {
+	g.t.Helper()
+	res := passResult(g.tip)
+	if mod != nil {
+		mod(&res)
+	}
+	rec, err := g.writer.PutVerification(testProject, res, testGates)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	return rec
+}
+
+// twoStores makes req read the checks from the second store.
+func (g *checksRig) twoStores(req IntegrateRequest) IntegrateRequest {
+	req.Verifications = g.reader
+	return req
+}
+
+// TestIntegrateReadsChecksFromTheSecondStore: with Verifications set, a pass
+// counts from there alone, the intake record goes into Store, and nothing is
+// written into Verifications. What cannot be read there stops the integration,
+// and so does a Store that cannot take the record.
+func TestIntegrateReadsChecksFromTheSecondStore(t *testing.T) {
+	build := func(t *testing.T) (*checksRig, IntegrateRequest) {
+		s := flaggedScene(t)
+		g := newChecksRig(t, newRig(t, s))
+		return g, g.twoStores(g.req(s.inspect()))
+	}
+	t.Run("a pass there", func(t *testing.T) {
+		g, req := build(t)
+		pass := g.check(func(r *verify.Result) { r.Output = []byte("exchange-sample-marker\n") })
+		before := mustReadDir(t, g.checksDir)
+		if _, err := Integrate(context.Background(), g.source(), req); err != nil {
+			t.Fatal(err)
+		}
+		if got := g.id(upstreamRef); got != g.tip {
+			t.Errorf("the target is at %s, want %s", got, g.tip)
+		}
+		recs := g.intakes()
+		if len(recs) != 1 || recs[0].Tip != g.tip || recs[0].Verification.OutputSHA256 != pass.OutputSHA256 {
+			t.Errorf("intake records %+v, want one that holds %+v", recs, pass)
+		}
+		if after := mustReadDir(t, g.checksDir); !slices.Equal(after, before) {
+			t.Errorf("files of the second store %q, want %q", after, before)
+		}
+	})
+	t.Run("a pass in Store alone", func(t *testing.T) {
+		g, req := build(t)
+		g.record(nil)
+		if err := g.refuse("a pass in Store alone", req); !errors.Is(err, ErrNotVerified) {
+			t.Errorf("%v, want ErrNotVerified", err)
+		}
+	})
+	t.Run("a failure there and a later pass in Store", func(t *testing.T) {
+		g, req := build(t)
+		g.check(func(r *verify.Result) { r.Passed, r.Exit = false, 2 })
+		g.record(nil)
+		if err := g.refuse("a failure there", req); !errors.Is(err, ErrNotVerified) {
+			t.Errorf("%v, want ErrNotVerified", err)
+		}
+	})
+	t.Run("a malformed record there", func(t *testing.T) {
+		g, req := build(t)
+		g.check(nil)
+		name := writeRecord(t, g.checksDir, "20300101T000000.000000000Z", "verification", "{broken")
+		if err := g.refuse("a malformed record", req); !errors.Is(err, ErrStore) || errors.Is(err, ErrNotVerified) || !strings.Contains(err.Error(), name) {
+			t.Errorf("%v, want an ErrStore that names %s", err, name)
+		}
+	})
+	t.Run("a record there that may not be opened", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root opens every file")
+		}
+		g, req := build(t)
+		g.check(nil)
+		if err := os.Chmod(only(t, g.checksDir, ".json"), 0); err != nil {
+			t.Fatal(err)
+		}
+		if err := g.refuse("a closed record", req); !errors.Is(err, os.ErrPermission) || !errors.Is(err, ErrStore) || errors.Is(err, ErrNotVerified) {
+			t.Errorf("%v, want an ErrStore for the permission and not ErrNotVerified", err)
+		}
+	})
+	t.Run("a read-only Store", func(t *testing.T) {
+		g, req := build(t)
+		g.check(nil)
+		req.Store = g.reader
+		// An inspection would say that this branch does not exist.
+		req.Review.BaseRef = "refs/heads/missing"
+		for name, verifications := range map[string]*Store{"two stores": g.reader, "one store": nil} {
+			req.Verifications = verifications
+			if err := g.refuse(name, req); !errors.Is(err, ErrStore) || !strings.Contains(err.Error(), "read-only") {
+				t.Errorf("%s: %v, want an ErrStore that says read-only", name, err)
+			}
+		}
+	})
+	t.Run("a Store that cannot be listed", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root lists every folder")
+		}
+		g, req := build(t)
+		g.check(nil)
+		setMode(t, g.dir, 0)
+		_, err := Integrate(context.Background(), g.source(), req)
+		setMode(t, g.dir, 0o700)
+		if !errors.Is(err, ErrStore) || errors.Is(err, ErrRecordMissing) {
+			t.Errorf("%v, want an ErrStore before the move", err)
+		}
+		if got := g.id(upstreamRef); got != g.base {
+			t.Errorf("the target is at %s, want %s", got, g.base)
+		}
+	})
+}
+
+// TestIntegrateFailureInEitherStoreIsFinal: under a policy a failed check in
+// either store is final, whatever passed later in both. With passes alone the
+// same change is integrated.
+func TestIntegrateFailureInEitherStoreIsFinal(t *testing.T) {
+	for name, c := range map[string]struct {
+		inStore, inVerifications bool
+		want                     error
+	}{
+		"in Store":         {inStore: true, want: ErrCheckFailed},
+		"in Verifications": {inVerifications: true, want: ErrCheckFailed},
+		"in neither":       {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			one, r := policyRig(t, "docs/a.md")
+			g := newChecksRig(t, one)
+			tree := g.id(g.tip + "^{tree}")
+			if c.inStore {
+				g.record(checked(tree, 2))
+			}
+			if c.inVerifications {
+				g.check(checked(tree, 2))
+			}
+			g.record(checked(tree, 0))
+			g.check(checked(tree, 0))
+			req := g.twoStores(g.policyReq(r, FormOrdinary))
+			if c.want == nil {
+				if _, err := Integrate(context.Background(), g.source(), req); err != nil || g.id(upstreamRef) != g.tip {
+					t.Errorf("%v, target at %s, want %s", err, g.id(upstreamRef), g.tip)
+				}
+				return
+			}
+			if err := g.refuse(name, req); !errors.Is(err, c.want) || errors.Is(err, ErrNotVerified) {
+				t.Errorf("%v, want %v", err, c.want)
+			}
+		})
+	}
 }

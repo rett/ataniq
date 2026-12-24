@@ -165,7 +165,11 @@
 // records of the review's mode count: for a lead branch the
 // records of the project and the tip that are not merge records, and for a
 // merge the merge-mode records whose merge is the tip and whose base is the
-// review's base (see Merge mode). Then it moves the upstream branch to the tip with one
+// review's base (see Merge mode). The verification records can lie in a second
+// store, which another account writes ([IntegrateRequest.Verifications]). Then a
+// pass counts from that store alone, and is the word of its owner; a failure
+// that is final counts from both; and the intake record goes into the caller's
+// own store, which must not be read-only. Then it moves the upstream branch to the tip with one
 // compare-and-swap, git update-ref in a transaction on standard input that
 // expects the target to be at the base the review saw, and writes an
 // [IntakeRecord]. The move is fast-forward only: Inspect has refused a tip
