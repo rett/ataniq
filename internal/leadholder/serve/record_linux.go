@@ -16,7 +16,10 @@ import (
 // socket. It gets the stream a console gets: a Welcome, a snapshot at a point,
 // then position-checked Output, Modes, Size, State, Role, Notice and Check
 // frames through the same bounded queue and sender, and the State and Exit at
-// the end of the session. It differs from an attach client in these ways only:
+// the end of the session. A Notice that the snapshot is waiting, or the State
+// and the Exit when the session ends first, can come before the first
+// snapshot; a recorder drops everything before it. It differs from an attach
+// client in these ways only:
 //
 //   - It takes no ticket, no viewer slot and no writer slot, and is not a
 //     present viewer in status: a console can view the lead at the same time.
@@ -62,7 +65,10 @@ var ErrRecordClosed = errors.New("serve: the service is closing; nothing to reco
 // Record attaches the holder's recorder to conn, the holder's end of an
 // in-process connection, and returns at once: the stream is written to conn
 // by the recorder's sender, and what conn sends is read as from a viewer. It
-// starts with a Welcome for the viewer role and a snapshot at the next point.
+// starts with a Welcome for the viewer role and a snapshot at the next point;
+// a Notice that the snapshot is waiting, or the State and the Exit when the
+// session ends first, can come before that snapshot, and a recorder drops
+// everything before it.
 // A recorder that is attached already is taken out first (reason "replaced"),
 // so there is at most one, and ending a segment is closing conn and calling
 // Record again. The service closes conn when the recorder leaves, and on

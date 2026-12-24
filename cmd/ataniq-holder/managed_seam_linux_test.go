@@ -8,11 +8,13 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io"
 	"net"
 	"os"
 	"os/exec"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -249,6 +251,235 @@ func TestManagedSeamNote(t *testing.T) {
 	releasedRun(t, r)
 	if got, want := partLines(r), []string{"prepared", "started"}; !slices.Equal(got, want) {
 		t.Errorf("the part's lines are %v, want %v", got, want)
+	}
+}
+
+// journalSocket is a holder's standard error that is a socket, as the
+// journal's stream is, so that the parts' journal lines (partSend) are sent.
+// The test reads what came through it.
+type journalSocket struct {
+	w       *os.File
+	buf     syncBuf
+	done    chan struct{}
+	flushes int
+}
+
+// newJournalSocket makes a socket pair and reads its other end until the
+// test ends.
+func newJournalSocket(t *testing.T) *journalSocket {
+	t.Helper()
+	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := &journalSocket{w: os.NewFile(uintptr(fds[0]), "journal"), done: make(chan struct{})}
+	rd := os.NewFile(uintptr(fds[1]), "journal-reader")
+	go func() {
+		defer close(j.done)
+		b := make([]byte, 4096)
+		for {
+			n, err := rd.Read(b)
+			j.buf.Write(b[:n])
+			if err != nil {
+				return
+			}
+		}
+	}()
+	t.Cleanup(func() { j.w.Close(); <-j.done; rd.Close() })
+	return j
+}
+
+// journalFlush starts the line the test sends, numbered, so that what came
+// before it has been read once it is. A line of the holder may come after it.
+const journalFlush = "\x00flush "
+
+// text returns what came through the socket so far, without the test's own
+// lines: it sends a new journalFlush line and waits, for at most 10 s, until
+// it was read. Only the test's goroutine calls it.
+func (j *journalSocket) text(t *testing.T) string {
+	t.Helper()
+	j.flushes++
+	mark := journalFlush + strconv.Itoa(j.flushes) + "\n"
+	if _, err := j.w.Write([]byte(mark)); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		if s := j.buf.String(); strings.Contains(s, mark) {
+			var b strings.Builder
+			for line := range strings.Lines(s) {
+				if !strings.HasPrefix(line, journalFlush) {
+					b.WriteString(line)
+				}
+			}
+			return b.String()
+		}
+	}
+	t.Fatal("the journal's socket was not read")
+	return ""
+}
+
+// rigJournal gives the rig's holder a journal socket as its standard error.
+// Call it before the rig begins; the holder's output is then in the socket,
+// not in the rig's stderr.
+func rigJournal(t *testing.T, r *srig) *journalSocket {
+	t.Helper()
+	j := newJournalSocket(t)
+	inner := r.mfix.tweak
+	r.mfix.tweak = func(d *deps) {
+		if inner != nil {
+			inner(d)
+		}
+		d.stderr = j.w
+	}
+	return j
+}
+
+// TestManagedSeamJournal: a part's journal line is one send on a holder's
+// standard error that is a socket, with the part's own name, its code word and
+// its counts in key order; a code or a key that is not a code word, or a line
+// longer than partLineMax, is written as bad-line and never as given; a
+// standard error that is not a file, or is a pipe, gets no byte. On a socket
+// whose reader never reads, the sends return at once once it is full, and the
+// reader gets whole lines only. In a released start each of two parts writes under its own name, from
+// its prepare and from its start, and the exit status is the one without the
+// parts.
+func TestManagedSeamJournal(t *testing.T) {
+	sock := newJournalSocket(t)
+	j := partJournal(holderOut{sock.w})
+	j("fake", "recording", map[string]uint64{"segments": 2, "bytes": 1024, "bytes-per-hour": 7})
+	j("fake", "ended", nil)
+	j("fake", "Not A Word", map[string]uint64{"bytes": 1})
+	j("fake", "recording", map[string]uint64{"/tmp/x": 1})
+	j("fake", "", nil)
+	j("fake", strings.Repeat("a", partWordMax+1), nil)
+	long := map[string]uint64{}
+	for i := range 40 {
+		long["key-"+strconv.Itoa(i)] = ^uint64(0)
+	}
+	j("fake", "recording", long) // over partLineMax: 40 counts of 27 bytes and more
+	j("Fake Name", "recording", nil)
+	want := "ataniq-holder: part-fake: recording bytes=1024 bytes-per-hour=7 segments=2\n" +
+		"ataniq-holder: part-fake: ended\n" +
+		"ataniq-holder: part-fake: bad-line\n" +
+		"ataniq-holder: part-fake: bad-line\n" +
+		"ataniq-holder: part-fake: bad-line\n" +
+		"ataniq-holder: part-fake: bad-line\n" +
+		"ataniq-holder: part-fake: bad-line\n" +
+		"ataniq-holder: part-bad-line\n"
+	if got := sock.text(t); got != want {
+		t.Errorf("the journal holds\n%s\nwant\n%s", got, want)
+	}
+	var buf bytes.Buffer
+	partJournal(holderOut{&buf})("fake", "recording", nil)
+	if buf.Len() != 0 {
+		t.Errorf("a standard error that is not a file got %q", buf.String())
+	}
+	t.Run("a full socket", journalFullSocket)
+	t.Run("a pipe", func(t *testing.T) {
+		pr, pw, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer pr.Close()
+		partJournal(holderOut{pw})("fake", "recording", map[string]uint64{"bytes": 1})
+		pw.Close()
+		if got, err := io.ReadAll(pr); err != nil || len(got) != 0 {
+			t.Errorf("a pipe as standard error got %q: %v", got, err)
+		}
+	})
+
+	r, _ := seamRig(t, nil)
+	if r == nil {
+		return
+	}
+	journal := rigJournal(t, r)
+	part := func(name string) managedPart {
+		return managedPart{name: name, prepare: func(cfg *session.Config, l partLaunch) (partSteps, error) {
+			l.Journal("prepared", nil)
+			return partSteps{start: func(st partStart) error {
+				st.Launch.Journal("started", map[string]uint64{"n": 1})
+				return nil
+			}}, nil
+		}}
+	}
+	withParts(t, part("fake"), part("other"))
+	r.serving()
+	r.open(serve.ProvenAgreement)
+	starterOf(t, r)
+	r.stillServing()
+	r.slave.Close()
+	if code := r.ended(); code != exitOK {
+		t.Errorf("exit %d, want %d; the journal %q", code, exitOK, journal.text(t))
+	}
+	lines := strings.Split(strings.TrimSuffix(journal.text(t), "\n"), "\n")
+	slices.Sort(lines)
+	if want := []string{
+		"ataniq-holder: part-fake: prepared",
+		"ataniq-holder: part-fake: started n=1",
+		"ataniq-holder: part-other: prepared",
+		"ataniq-holder: part-other: started n=1",
+	}; !slices.Equal(lines, want) {
+		t.Errorf("the journal holds %q, want %q", lines, want)
+	}
+	if r.stderr() != "" {
+		t.Errorf("the rig's stderr holds %q", r.stderr())
+	}
+	if got := partLines(r); len(got) != 0 {
+		t.Errorf("the event log holds the part's lines %v", got)
+	}
+}
+
+// journalFullSocket: on a socket with the smallest send buffer, whose reader
+// does not read until the sends are over, a run of journal lines returns at
+// once although the socket is full after a few lines (a send that waited
+// would wait for ever), the lines that did not fit are dropped, and what the
+// reader gets is whole lines, in the order sent.
+func journalFullSocket(t *testing.T) {
+	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.SetsockoptInt(fds[0], syscall.SOL_SOCKET, syscall.SO_SNDBUF, 1); err != nil {
+		t.Fatal(err)
+	}
+	w := os.NewFile(uintptr(fds[0]), "journal")
+	rd := os.NewFile(uintptr(fds[1]), "journal-reader")
+	// Closing the reader ends a send that waits, should one wait.
+	defer rd.Close()
+	const sends = 2000
+	sent := make(chan struct{})
+	go func() {
+		defer close(sent)
+		j := partJournal(holderOut{w})
+		for i := range sends {
+			j("fake", "recording", map[string]uint64{"n": uint64(i), "bytes-per-hour": 1 << 40})
+		}
+	}()
+	select {
+	case <-sent:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the sends on a full socket did not return within 2 s")
+	}
+	w.Close()
+	got, err := io.ReadAll(rd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) == 0 || got[len(got)-1] != '\n' {
+		t.Fatalf("the reader got %d bytes, which do not end a line", len(got))
+	}
+	lines := strings.Split(strings.TrimSuffix(string(got), "\n"), "\n")
+	if len(lines) >= sends {
+		t.Fatalf("all %d lines fitted: the socket was never full", len(lines))
+	}
+	last := -1
+	for _, l := range lines {
+		n, ok := strings.CutPrefix(l, "ataniq-holder: part-fake: recording bytes-per-hour="+strconv.FormatUint(1<<40, 10)+" n=")
+		i, err := strconv.Atoi(n)
+		if !ok || err != nil || i <= last {
+			t.Fatalf("the reader got the line %q after the line of %d", l, last)
+		}
+		last = i
 	}
 }
 
@@ -493,7 +724,7 @@ const (
 
 // partAddersWanted are the files that must add a part, so that the closure
 // test is not empty: the file whose one init adds the dev launch build's
-// parts, the capture and the inject part, in their order.
+// parts, the capture, the inject and the record part, in their order.
 var partAddersWanted = []string{"managed_inject_linux.go"}
 
 // partAdders lists the non-test Go files of the command that assign to

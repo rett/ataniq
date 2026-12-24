@@ -518,6 +518,19 @@ its end after that. A start step that is late goes on running, so the holder
 tells the part when it judged that start not successful. A stop signal that comes during the start
 steps is taken once they have returned or their 100 ms are over. So the
 longest end of a released start, with a live terminal, is 1.45 s of the 2 s.
+A part writes its own lines in one of two ways. A note is an event line of
+the state `part-<name>` with a code word of the part as its reason. A journal
+line goes to the holder's journal, which outlives the launch folder and its
+event log: `ataniq-holder: part-<name>: <code> <key>=<value> ...`, with the
+counts in key order. The code and each key are code words (lower-case
+letters, digits and hyphens) and each value is decimal, so a journal line
+never carries a path or a value that was read. A line whose code or key is
+not a code word, or that would be longer than 1024 bytes after the holder's
+prefix, is written as `bad-line`, without its counts. The line is one send on
+standard error that does not wait. It is dropped when standard error is not a
+socket, as the journal's stream is, or has no room, so it never delays the
+holder. A line that short is sent whole or not at all, so the journal never
+gets a cut line.
 
 A drain on the authenticated control connection fences the named views and
 waits for their senders to finish. The holder reports command completion
@@ -548,9 +561,10 @@ it was written. A refusal names the check and never a value. The daemon's
 proof alone opens `start.sock` only while the waiver lists `pk4-client`; the
 agreement opens it in every build. The release build has none of this.
 
-The dev launch build adds two optional parts to the managed session, in a
+The dev launch build adds three optional parts to the managed session, in a
 fixed order: first the capture (`managed_capture_linux.go`), then the inject
-part (`managed_inject_linux.go`), which needs the capture's tracker. The
+part (`managed_inject_linux.go`), which needs the capture's tracker, and last
+the record part (`managed_record_linux.go`), which needs neither. The
 capture always attaches the OSC 7501
 status-report hook and its tracker to the session. So the holder answers the
 client's query and knows from its reports whether the client is idle, working
@@ -589,6 +603,61 @@ most screens a recording keeps, and the titles and payloads go on) or
 everything the lead's screen showed, so it is
 meant only for making test fixtures from a disposable project. No captured byte
 and no path below the recordings folder goes into a log line.
+
+The record part records the lead's raw screen stream into segment files
+(`internal/leadholder/recorder`, in the format of `internal/leadrecord`) in
+the project's folder of the recordings folder, `<recordings folder>/<project
+key>/`. It records only while root's switch for the project, the file named
+by the project key in the layout's recording switch folder, grants a length,
+counted from the first segment of the project's recording period. So
+recording is off unless root switches it on. The recorder's rules for the
+switch, the folders, the size and space limits and the period are in that
+package's documentation. The part starts the recorder once the start is
+released, as one more client of the holder's own hub (`serve.Server.Record`):
+it takes no ticket and no viewer slot, so the owner can view the lead at the
+same time. Everything the recorder is given comes from what the start
+verified: the two folders of the layout, the record's project key, role,
+epoch and launch intent, the holder's own uid, root's uid and the desk
+group's gid, which the part looks up before the session starts. The lookup
+reads the group database. If it is late, the part is dropped with the event
+line `prepare-late` only, and no journal line of the part follows. A refused
+start records nothing, makes no file and writes no line of the part.
+
+The part writes the recorder's state to the holder's journal, not to the
+event log, because an ordinary close removes the launch folder: state lines
+and one last line after the end, as `ataniq-holder: part-record: ended
+attaches=1 bytes=1784 bytes-per-hour=1784 ... final=1 ...`. A state line is
+written for the newest state code when it differs from the last one written.
+A code that is replaced before the part's writer runs is not written. The
+last line alone carries `final=1`, and no state line follows it. The code is the recorder's state (`recording`,
+`switch-off`, `period-over`, `folder`, `start-file`, `low-space`,
+`disk-full`, `disk-hung`, `disk-failed`, `not-attached` or `ended`) or one
+of the part's own: `desk-group` (the desk group cannot be looked up) and
+`config` (the recorder refused its configuration), each without a recorder,
+and `no-state` for a recorder that has no state yet. The counts
+are `attaches`, `segments`, `records`, `bytes`, `bytes-per-hour` (the bytes
+written in the last 60 minutes), `early` (frames dropped before a
+connection's first snapshot), `refused`, `failures` and `removed`. No line
+holds a path, a recorded byte or a text of the screen. A session that ends
+before the hub's first snapshot leaves no segment and is no failure: its
+lines are `recording` and `ended`. Nothing the recorder meets refuses or
+delays a start or changes the exit status. At the end the part stops the
+recorder within 200 ms, inside the parts' 250 ms, and a hung disk costs the
+segment's tail, never the stop. A recorder that has not stopped in time adds
+`stop-late=1` to the last line. After such a late stop the last line's code
+is the recorder's state at the end, which may never have been written as a
+state line. A panic in the writing of the state lines is recovered and ends
+them; the last line is still attempted once, under its own recover. The
+recorder's own goroutines recover no panic, so a panic there would end the
+holder. That is a known rest.
+
+Exactly one recorder may use a project's folder at a time: the recorder
+requires it, and so does the desk's rule that a newer header of another
+launch means "not recorded". The holder runs one recorder for its launch,
+but nothing stops two launches of one project from recording into the same
+folder at once, and no lock is taken. The capture writes only below
+`capture/` in the project's folder, where the recorder never writes, so the
+two may run for one project.
 
 The inject part gives the holder's `inject` handler a deliverer, so that the
 daemon's send reaches the lead, only when the send table

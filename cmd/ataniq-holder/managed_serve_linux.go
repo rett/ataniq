@@ -264,7 +264,7 @@ func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) (code int)
 	// untagged and canary builds. Their end runs on every path from here on,
 	// after the session is closed and before the event log is.
 	parts := prepareParts(managedParts, &scfg, partLaunch{Record: rec, Activation: l.act, Inputs: l.in.mi, Root: l.root, Layout: l.lay},
-		partNote(log, rec.Role, epoch))
+		partNote(log, rec.Role, epoch), partJournal(out))
 	defer parts.end()
 
 	if d.tweakSession != nil {

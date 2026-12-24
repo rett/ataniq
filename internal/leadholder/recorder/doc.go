@@ -1,5 +1,6 @@
 // Package recorder records a lead's screen into segment files of package
-// leadrecord, as the holder serves it to a console. Nothing imports it yet.
+// leadrecord, as the holder serves it to a console. The dev launch build's
+// managed holder uses it (its record part).
 //
 // # The stream
 //

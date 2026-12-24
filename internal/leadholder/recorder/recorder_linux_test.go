@@ -680,20 +680,13 @@ func TestWriteFailed(t *testing.T) {
 // records again once it returned.
 func TestHungWrite(t *testing.T) {
 	r := newRig(t, Limits{})
-	hang := make(chan struct{})
-	defer func() {
-		select {
-		case <-hang:
-		default:
-			close(hang)
-		}
-	}()
 	r.start()
+	hang := r.hang()
 	c := r.conn()
 	c.welcome()
 	c.snapshot(0, size100x30)
 	r.eventually("the snapshot", func() bool { return r.rec.Status().Records == 3 })
-	r.disk.set(func(d *fakeDisk) { d.hang = hang })
+	r.disk.set(func(d *fakeDisk) { d.hang = hang.c })
 	c.output(0, []byte("x"))
 	r.eventually("the write's timer", func() bool { return r.clk.pending(r.rec.lim.OpTimeout) == 1 })
 	r.clk.advance(r.rec.lim.OpTimeout)
@@ -706,7 +699,7 @@ func TestHungWrite(t *testing.T) {
 		t.Fatalf("status %+v", st)
 	}
 	r.disk.set(func(d *fakeDisk) { d.hang = nil })
-	close(hang)
+	hang.release()
 	// The write returns in its own time: the recorder tries each minute
 	// until it did.
 	c2 := r.nextConn()
@@ -723,12 +716,11 @@ func TestHungWrite(t *testing.T) {
 func TestStopWithinBudget(t *testing.T) {
 	r := newRig(t, Limits{OpTimeout: time.Hour})
 	r.cfg.Clock = SystemClock{}
-	hang := make(chan struct{})
-	defer close(hang)
 	r.start()
+	hang := r.hang()
 	c := r.conn()
 	c.welcome()
-	r.disk.set(func(d *fakeDisk) { d.hang = hang })
+	r.disk.set(func(d *fakeDisk) { d.hang = hang.c })
 	go func() {
 		// The sends end with an error once Stop closed the connection.
 		for _, typ := range []byte{wire.TypeSnapshot, wire.TypeModes, wire.TypeSize} {
@@ -752,6 +744,80 @@ func TestStopWithinBudget(t *testing.T) {
 	}
 	r.eventually("the connection closed", c.closed)
 }
+
+// diskHang is a hang of the rig's disk (fakeDisk.hang) that the test may
+// release, and that is released at the latest when the test ends.
+type diskHang struct {
+	c    chan struct{}
+	once sync.Once
+}
+
+func (h *diskHang) release() { h.once.Do(func() { close(h.c) }) }
+
+// hang returns a hang for the rig's disk. Call it after r.start: its cleanup
+// then runs before the rig's own and before the test's folder is removed. It
+// stops the recorder and waits for its loop, then releases the hang, and when
+// the worker was still in the operation the loop gave up on, it waits until
+// the worker has done every file operation it had left. A released write of
+// the period-start file still links the file into the project's folder, so
+// without the wait the worker can make a file while the folder is removed.
+func (r *rig) hang() *diskHang {
+	r.t.Helper()
+	h := &diskHang{c: make(chan struct{})}
+	rec := r.rec
+	r.t.Cleanup(func() {
+		defer h.release()
+		go rec.Stop(time.Second)
+		select {
+		case <-rec.done:
+		case <-time.After(10 * time.Second):
+			r.t.Error("the recorder's loop did not end within 10 s")
+			return
+		}
+		// The loop has ended, so it starts no operation and lets go of no
+		// file. A worker that is still in the given-up operation waits on
+		// the hang, so it is alive: a mark queued now, behind the files the
+		// loop let go of, is the last thing it handles before it returns.
+		hung := rec.hung
+		if hung == nil {
+			return
+		}
+		select {
+		case <-hung.res:
+			return // the operation has returned: no file operation is left but closes
+		default:
+		}
+		mark := &markFile{closed: make(chan struct{})}
+		select {
+		case rec.closes <- closing{f: mark}:
+			h.release()
+		default:
+			// The queue is full: once released, the worker takes from it,
+			// and the mark gets in before the worker can find it empty.
+			h.release()
+			select {
+			case rec.closes <- closing{f: mark}:
+			case <-time.After(10 * time.Second):
+				r.t.Error("the worker did not take from its queue within 10 s")
+				return
+			}
+		}
+		select {
+		case <-mark.closed:
+		case <-time.After(10 * time.Second):
+			r.t.Error("the worker did not finish within 10 s of the hang's release")
+		}
+	})
+	return h
+}
+
+// markFile is a file the worker closes and nothing else: its close says the
+// worker got there.
+type markFile struct{ closed chan struct{} }
+
+func (m *markFile) Write(p []byte) (int, error) { return len(p), nil }
+func (m *markFile) Sync() error                 { return nil }
+func (m *markFile) Close() error                { close(m.closed); return nil }
 
 // A state line that blocks does not hold Stop past its budget: Stop reports
 // that the loop did not end in time. A state change made after Stop is never

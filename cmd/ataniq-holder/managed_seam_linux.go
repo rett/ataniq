@@ -41,13 +41,21 @@ package main
 // succeed takes no other step; one whose serve or start did not takes no later
 // step but its end, and a start step's own partStart.Stopped is closed then. A
 // part's own lines (partLaunch.Note) are event lines of the same state with a
-// code word of the part's as the reason.
+// code word of the part's as the reason. A part whose lines must outlive the
+// launch folder, where the event log is, writes them to the holder's journal
+// instead (partLaunch.Journal): the part's name, a code word and counts only.
 
 import (
 	"errors"
+	"maps"
 	"net"
+	"os"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"ataniq/internal/activation"
 	"ataniq/internal/assignment/launchrec"
@@ -92,6 +100,22 @@ type partLaunch struct {
 	// that was read. It may be called from any goroutine; once the event log
 	// is closed it writes nothing.
 	Note func(code string)
+	// Journal writes one line of the part to the holder's journal, which
+	// outlives the launch folder: the part's name, the code word and the
+	// counts in key order, as
+	//
+	//	ataniq-holder: part-<name>: <code> <key>=<value> ...
+	//
+	// code and each key are code words (lower-case letters, digits and
+	// hyphens), and each value is decimal. It never carries a path or a
+	// value that was read. A line whose code or a key is not a code word, or
+	// that is longer than partLineMax, is not written as given: the line is
+	// the fixed word bad-line, without counts. The line is one send on the holder's standard error that does
+	// not wait (partSend): it is dropped when standard error is not a socket,
+	// as the journal's stream is, or has no room, so it never delays the
+	// holder and never mixes into the holder's own output elsewhere. It may
+	// be called from any goroutine, also once the event log is closed.
+	Journal func(code string, counts map[string]uint64)
 }
 
 // partServer is what a part may use of the attach and control service: its
@@ -131,6 +155,11 @@ var partStepWait = 100 * time.Millisecond
 // partEndWait is the longest the holder waits for the end steps.
 const partEndWait = 250 * time.Millisecond
 
+// partEndDeadline is the wait of the end steps: partEndWait. It is a variable
+// only so that a test of a part's whole run may raise it on a loaded host;
+// nothing else sets it.
+var partEndDeadline = partEndWait
+
 // The words of a step that did not succeed.
 const (
 	partFailed   = "failed"
@@ -138,14 +167,31 @@ const (
 	partLate     = "late"
 )
 
-// partStatePrefix starts the state of a part's event lines.
+// partStatePrefix starts the state of a part's event lines, and the part's
+// name in its journal lines.
 const partStatePrefix = "part-"
+
+// partBadLine is the journal line of a part whose code or a key of whose
+// counts is not a code word, in place of what it gave.
+const partBadLine = "bad-line"
+
+// partWordMax is the longest code word of a journal line.
+const partWordMax = 64
+
+// partLineMax is the longest text of a journal line after the holder's
+// prefix. A send of a line this short on a Unix stream socket is one buffer
+// of the socket, sent whole or not at all, whatever send buffer the stream
+// has (Linux keeps it at 4608 bytes at least and sends up to half of it less
+// 64 bytes in one buffer), so a send that finds too little room never cuts a
+// line.
+const partLineMax = 1024
 
 // sessionParts are the parts of one launch whose prepare succeeded.
 type sessionParts struct {
-	launch partLaunch
-	note   func(name, code string)
-	live   []*livePart
+	launch  partLaunch
+	note    func(name, code string)
+	journal func(name, code string, counts map[string]uint64)
+	live    []*livePart
 }
 
 type livePart struct {
@@ -163,16 +209,88 @@ func partNote(log *eventlog.Log, role, epoch string) func(name, code string) {
 	}
 }
 
+// partJournal is the journal of the parts of a launch: one line of the
+// holder's journal in out, of the form that partLaunch.Journal names, sent by
+// partSend.
+func partJournal(out holderOut) func(name, code string, counts map[string]uint64) {
+	return func(name, code string, counts map[string]uint64) {
+		partSend(out, "ataniq-holder: "+partJournalLine(name, code, counts)+"\n")
+	}
+}
+
+// partSend sends line as one message on out's stream when it is a file, with
+// MSG_DONTWAIT and MSG_NOSIGNAL, as the optional dev lines are sent
+// (tryDevJournalText). It is dropped when the stream is not a file or not a
+// socket, or when the send fails, and never waits.
+func partSend(out holderOut, line string) {
+	f, ok := out.w.(*os.File)
+	if !ok {
+		return
+	}
+	raw, err := f.SyscallConn()
+	if err != nil {
+		return
+	}
+	msg := []byte(line)
+	_ = raw.Control(func(fd uintptr) {
+		_ = unix.Sendmsg(int(fd), msg, nil, nil, unix.MSG_DONTWAIT|unix.MSG_NOSIGNAL)
+	})
+}
+
+// partJournalLine is the text of a part's journal line, after the holder's
+// prefix: part-<name>: then the code and the counts in key order, or the
+// fixed word partBadLine when the code or a key is not a code word or the
+// text would be longer than partLineMax. A name that is not one gives
+// part-bad-line alone.
+func partJournalLine(name, code string, counts map[string]uint64) string {
+	if !partCodeWord(name) {
+		return partStatePrefix + partBadLine
+	}
+	head := partStatePrefix + name + ": "
+	keys := slices.Sorted(maps.Keys(counts))
+	if !partCodeWord(code) || slices.ContainsFunc(keys, func(k string) bool { return !partCodeWord(k) }) {
+		return head + partBadLine
+	}
+	var b strings.Builder
+	b.WriteString(head)
+	b.WriteString(code)
+	for _, k := range keys {
+		b.WriteString(" " + k + "=" + strconv.FormatUint(counts[k], 10))
+	}
+	if b.Len() > partLineMax {
+		return head + partBadLine
+	}
+	return b.String()
+}
+
+// partCodeWord says s is a code word of a journal line: 1 to partWordMax
+// lower-case letters, digits and hyphens.
+func partCodeWord(s string) bool {
+	if s == "" || len(s) > partWordMax {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
 // prepareParts runs step 1 of each part on cfg, one after the other under one
-// deadline, and returns the parts that succeeded.
-func prepareParts(parts []managedPart, cfg *session.Config, l partLaunch, note func(name, code string)) *sessionParts {
-	l.Note = nil // each step is given the note of its own part
-	s := &sessionParts{launch: l, note: note}
+// deadline, and returns the parts that succeeded. note writes a part's event
+// lines and journal its journal lines.
+func prepareParts(parts []managedPart, cfg *session.Config, l partLaunch, note func(name, code string), journal func(name, code string, counts map[string]uint64)) *sessionParts {
+	// Each step is given the note and the journal of its own part.
+	l.Note, l.Journal = nil, nil
+	s := &sessionParts{launch: l, note: note, journal: journal}
 	deadline := time.Now().Add(partStepWait)
 	for _, p := range parts {
 		pl := l
 		name := p.name
 		pl.Note = func(code string) { note(name, code) }
+		pl.Journal = func(code string, counts map[string]uint64) { journal(name, code, counts) }
 		cp := *cfg
 		cp.OSC = slices.Clone(cfg.OSC)
 		var steps partSteps
@@ -242,9 +360,9 @@ func (s *sessionParts) start(sess *session.Session, srv partServer) {
 }
 
 // end runs step 4 of each part, the parts together, and returns at the latest
-// at the deadline of partEndWait.
+// at the deadline of partEndWait (partEndDeadline).
 func (s *sessionParts) end() {
-	deadline := time.Now().Add(partEndWait)
+	deadline := time.Now().Add(partEndDeadline)
 	var steps []func() error
 	var names []*livePart
 	for _, p := range s.live {
@@ -262,11 +380,12 @@ func (s *sessionParts) end() {
 	}
 }
 
-// noted is the launch facts with the note of part p.
+// noted is the launch facts with the note and the journal of part p.
 func (s *sessionParts) noted(p *livePart) partLaunch {
 	l := s.launch
-	name, note := p.name, s.note
+	name, note, journal := p.name, s.note, s.journal
 	l.Note = func(code string) { note(name, code) }
+	l.Journal = func(code string, counts map[string]uint64) { journal(name, code, counts) }
 	return l
 }
 
