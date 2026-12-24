@@ -605,6 +605,19 @@ one. Never use `pkill`, `killall`, `pkill -f` or a pattern of any kind.
 Do not delete `<state root>` or `<runtime root>` to finish. They are not in the
 way, and deleting them while a lead runs breaks what the lead has bound.
 
+### 4.6 A managed lead that does not end
+
+The steps above are for scratch leads. A managed lead is stopped at the desk (see
+[managed lead stops](desk-control.md#managed-lead-stops)). Two cases need the
+owner as root. Each has its own runbook in the lead daemon guide, and neither has
+been run on a host:
+
+- The daemon cannot be started and a lead must end:
+  [ending the managed leads while the daemon is down](lead-daemon.md#ending-the-managed-leads-of-one-instance-while-the-daemon-is-down).
+- The daemon runs, and after a stop its status shows the lead `unknown` with the
+  reason `unbound-unit`:
+  [ending a unit that does not match its launch](lead-daemon.md#ending-a-unit-that-does-not-match-its-launch).
+
 ## 5. The planned handoff and cutover, and the rollback
 
 There is no live cutover procedure. The pure assignment reducer checks the
