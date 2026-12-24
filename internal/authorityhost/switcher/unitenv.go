@@ -592,9 +592,9 @@ func (s *Switcher) unitTexts(rel *release, hostRoot *os.Root, name string) ([]un
 				}
 				abs := "/" + path.Join(dir, e.Name())
 				data, err := hostFile(hostRoot, abs)
-				if _, ok := errors.AsType[missingInCurrent](err); ok {
-					// The switch moves current, and the target may exist then.
-					return nil, failf(CodeUnitEnv, "unit %s: drop-in %s cannot be read: %s; it leads through the current release (/%s): place such a link after the switch to the release that ships the file", q(name), q(abs), q(err.Error()), currentLink)
+				if _, ok := errors.AsType[missingInBase](err); ok {
+					// The target may exist once the switch is done.
+					return nil, failf(CodeUnitEnv, "unit %s: drop-in %s cannot be read: %s; it leads through /%s, which the switch changes: remove the link, and if the new release ships the file, put it back after the switch", q(name), q(abs), q(err.Error()), BaseDir)
 				}
 				if e.Type()&fs.ModeSymlink != 0 && errors.Is(err, fs.ErrNotExist) {
 					if _, seen := dangling[e.Name()]; !seen {
@@ -631,7 +631,7 @@ func (s *Switcher) unitTexts(rel *release, hostRoot *os.Root, name string) ([]un
 // let the link hide it, and the switch cannot say which. Both readings give
 // the same text when there is no such drop-in or it is empty; only then is
 // the link passed over. A drop-in of the host replaces the release's, so if
-// there is one, it alone counts. A link through the current release is not
+// there is one, it alone counts. A link that leads through BaseDir is not
 // among links: unitTexts refuses it.
 func checkDangling(unit string, links map[string]string, host, release map[string]unitText) error {
 	for _, n := range slices.Sorted(maps.Keys(links)) {
