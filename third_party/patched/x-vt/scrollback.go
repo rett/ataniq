@@ -52,16 +52,18 @@ func (s *Scrollback) Push(line uv.Line) {
 
 	// Clone the line content up to and including the last non-empty cell
 	cloned := slices.Clone(line[:lastNonEmpty+1])
-	s.add(cloned)
+	s.add(cloned, 1)
 }
 
 // pushMarked adds the row that Push would make of a line of width cells that
 // are all *c, which is what the mark of a line says (see blank.go), without
 // the line: a plain blank line is a row with no cells, and any other the cell
 // once for each column. A row is made once and shared by the rows that follow
-// it with the same cell, compared by pointer, and width.
-func (s *Scrollback) pushMarked(c *uv.Cell, width int) {
-	if s == nil || s.maxLines <= 0 {
+// it with the same cell, compared by pointer, and width. It adds the row n
+// times, and none for n of zero or less. No count costs more than the size of
+// the buffer.
+func (s *Scrollback) pushMarked(c *uv.Cell, width, n int) {
+	if s == nil || s.maxLines <= 0 || n <= 0 {
 		return
 	}
 	if s.rowCell != c || s.rowWidth != width {
@@ -74,18 +76,27 @@ func (s *Scrollback) pushMarked(c *uv.Cell, width int) {
 		}
 		s.row, s.rowCell, s.rowWidth = row, c, width
 	}
-	s.add(s.row)
+	s.add(s.row, n)
 }
 
-// add appends a row, which nothing may change from here on. A full buffer
-// drops its oldest line by starting one line later, so that the list moves
-// only when append finds its array used up, and not for every line.
-func (s *Scrollback) add(line uv.Line) {
-	if len(s.lines) >= s.maxLines {
-		s.lines[0] = nil // or the array would keep the line
-		s.lines = s.lines[1:]
+// add appends a row n times, n at least 1 and the size above zero. Nothing may
+// change the row from here on. Of more rows than the buffer holds only as many
+// as it holds are added. The oldest lines that have no room are dropped by
+// starting the list later, so that the list moves only when its array is used
+// up, and not for every line. When all of them are dropped the list starts
+// again where it is.
+func (s *Scrollback) add(line uv.Line, n int) {
+	n = min(n, s.maxLines)
+	if drop := len(s.lines) + n - s.maxLines; drop == len(s.lines) {
+		s.lines = s.lines[:0]
+	} else if drop > 0 {
+		clear(s.lines[:drop]) // or the array would keep the lines
+		s.lines = s.lines[drop:]
 	}
-	s.lines = append(s.lines, line)
+	s.lines = slices.Grow(s.lines, n)
+	for range n {
+		s.lines = append(s.lines, line)
+	}
 }
 
 // PushN adds n lines from the buffer starting at line y to the scrollback.

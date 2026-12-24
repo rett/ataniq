@@ -113,9 +113,11 @@ func (e *Emulator) carriageReturn() {
 // scroll over rows that are already full of the character are skipped, which
 // leaves every field of [State] as the printing would. Any other state (a
 // pen under a hyperlink, a region narrower than the screen, a cursor outside
-// the region, a scrollback, a character that is not printable ASCII) cannot
-// skip, and a count over two lines is cut to two lines. Either way
-// `Counters().RepeatsCut` counts the sequence.
+// the region, a character that is not printable ASCII) cannot skip, and a
+// count over two lines is cut to two lines. Either way
+// `Counters().RepeatsCut` counts the sequence. A scrollback gets the lines
+// that the printing would leave in it, and whether there is one changes
+// nothing on the screen.
 func (e *Emulator) repeatPreviousCharacter(n int) {
 	if e.lastChar == 0 {
 		return
@@ -133,7 +135,8 @@ func (e *Emulator) repeatPreviousCharacter(n int) {
 }
 
 // repeatInBulk prints lastChar n times, n at least 3, at a cost of a few
-// screens whatever n is, and reports whether it did. It does not when the
+// screens and at most the size of the scrollback, whatever n is, and reports
+// whether it did. It does not when the
 // bulk would not give what the prints give, and then it changes nothing.
 //
 // The prints are: the first buffers the character, each of the others draws
@@ -149,14 +152,21 @@ func (e *Emulator) repeatPreviousCharacter(n int) {
 //     line, or the region scrolls one line when it is at the bottom of the
 //     region) and the line is filled. The lines above the bottom of the region
 //     are done one by one. Of the lines that scroll, as many as the region has
-//     lines replace every line of the region, and so the rest change nothing:
-//     the cursor is at the bottom, the region holds only the character. The
+//     lines replace every line of the region, and so the rest change nothing
+//     on the screen: the cursor is at the bottom, the region holds only the
+//     character. The scrollback gets them (see the paragraph below). The
 //     draws that are left over, less than a line, are printed.
 //
-// A scrollback would keep the lines that scroll off, and a link table would
-// count the cells under a link it refuses, so a pen under a link and a
-// screen with a scrollback print everything. The comparison tests of this
-// package check the result against the prints on small screens.
+// The scrollback gets the lines that the prints would scroll off, in their
+// order: the lines of the region from the top, as they stood when its last line
+// was full, and then one full line of the character for each line more. It
+// holds the newest of them, as many as its size, and so it takes no more full
+// lines than that, however many there are. They come from the cell, share one
+// row, and nothing of them is written (see pushMarked).
+//
+// A link table would count the cells under a link it refuses, so a pen under
+// a link prints everything. The comparison tests of this package check the
+// result against the prints on small screens.
 func (e *Emulator) repeatInBulk(n int) bool {
 	if !e.repeatBulkable() {
 		return false
@@ -201,9 +211,13 @@ func (e *Emulator) repeatInBulk(n int) bool {
 		}
 		if lines > 0 {
 			// At the bottom of the region: every line is a scroll of one line
-			// and a full bottom line.
+			// and a full bottom line. When all the lines of the region scroll
+			// off, they are saved before they are filled, and the lines more
+			// are full ones. ScrollUp saves its own lines.
 			size := region.Dy()
 			if s := min(lines, size); s == size {
+				scr.saveLines(region.Min.Y, size)
+				scr.scrollback.pushMarked(cell, w, lines-size)
 				for yy := region.Min.Y; yy < region.Max.Y; yy++ {
 					scr.fillLine(yy, cell)
 				}
@@ -224,13 +238,11 @@ func (e *Emulator) repeatInBulk(n int) bool {
 }
 
 // repeatBulkable reports whether repeatInBulk can do a repeat: the character
-// is printable ASCII, the pen has no link, no scrollback keeps the lines that
-// scroll off, and with autowrap on the cursor is in a scroll region that is
-// as wide as the screen.
+// is printable ASCII, the pen has no link, and with autowrap on the cursor is
+// in a scroll region that is as wide as the screen.
 func (e *Emulator) repeatBulkable() bool {
 	scr := e.scr
-	if !printableASCII(e.lastChar) || scr.cursorLink().URL != "" ||
-		(scr.scrollback != nil && scr.scrollback.MaxLines() > 0) {
+	if !printableASCII(e.lastChar) || scr.cursorLink().URL != "" {
 		return false
 	}
 	if e.isModeSet(ansi.ModeAutoWrap) {

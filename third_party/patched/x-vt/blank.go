@@ -112,16 +112,6 @@ func (s *Screen) flush(y int) {
 	s.stale--
 }
 
-// flushRows writes the stale lines from y0 up to y1.
-func (s *Screen) flushRows(y0, y1 int) {
-	if s.stale == 0 {
-		return
-	}
-	for y := max(y0, 0); y < min(y1, len(s.marks)); y++ {
-		s.flush(y)
-	}
-}
-
 // flushAll writes every stale line.
 func (s *Screen) flushAll() {
 	if s.stale == 0 {

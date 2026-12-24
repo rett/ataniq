@@ -220,6 +220,8 @@ func (se *SafeEmulator) ScrollbackLen() int {
 }
 
 // ScrollbackCellAt returns a cell from the scrollback buffer in a concurrency-safe manner.
+//
+// Lines may share their cells: a caller must not change the cell.
 func (se *SafeEmulator) ScrollbackCellAt(x, y int) *uv.Cell {
 	se.mu.RLock()
 	defer se.mu.RUnlock()

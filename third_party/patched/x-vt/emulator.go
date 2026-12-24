@@ -512,6 +512,8 @@ func (e *Emulator) ScrollbackLen() int {
 // ScrollbackCellAt returns the cell at the given position in the scrollback buffer.
 // x is the column, y is the line index (0 = oldest line in scrollback).
 // Returns nil if position is out of bounds.
+//
+// Lines may share their cells: a caller must not change the cell.
 func (e *Emulator) ScrollbackCellAt(x, y int) *uv.Cell {
 	sb := e.Scrollback()
 	if sb == nil {

@@ -40,6 +40,8 @@ type Terminal interface {
 	Render() string
 	Resize(width int, height int)
 	Scrollback() *Scrollback
+	// ScrollbackCellAt returns the cell at column x of scrollback line y, or
+	// nil. Lines may share their cells: a caller must not change the cell.
 	ScrollbackCellAt(x, y int) *uv.Cell
 	ScrollbackLen() int
 	SendKey(k uv.KeyEvent)

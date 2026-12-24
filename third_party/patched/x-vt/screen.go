@@ -154,7 +154,7 @@ func (s *Screen) saveLines(y, n int) {
 	}
 	for i := y; i < min(y+n, len(s.buf.Lines)); i++ {
 		if s.markedWhole(i) {
-			s.scrollback.pushMarked(s.marks[i].cell, len(s.buf.Lines[i]))
+			s.scrollback.pushMarked(s.marks[i].cell, len(s.buf.Lines[i]), 1)
 		} else {
 			s.scrollback.Push(s.buf.Lines[i])
 		}
