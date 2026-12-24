@@ -1127,13 +1127,24 @@ unresolved commands, sends among them, the desk offers no stop, start, send
 or brake-stop until one settles (see
 [recovering a lost reply](#recovering-a-lost-reply)).
 
-Two limits:
+After `not sent: an earlier message's outcome is uncertain; look at it first`
+the next confirmation for the launch names the message that the daemon holds
+uncertain. It does so after a new login too, and when the desk's own latest
+unresolved send is another one. The message may be from another desk. Before
+you press `y`, look in the lead's view for the header line with that ID. The ID
+alone does not say whether the message arrived. The desk keeps one such ID: a
+refusal for another lead takes its place, and the next refusal for the first
+lead names its message again.
+
+Three limits:
 
 - The desk keeps the uncertain message's command ID in its own process only.
-  After a new login it can no longer name it, and every later send to that
-  launch ends with
-  `not sent: an earlier message's outcome is uncertain; look at it first`
-  until the lead has been stopped and started again.
+  After a new login it learns the ID from a refusal, so the first message to a
+  locked launch is refused once, and that send counts toward the six a minute.
+- The daemon names one message, the latest that it holds uncertain. After a
+  lost outcome record an earlier uncertain message can stand behind it, which
+  nothing names. So check the view for every message whose arrival you did not
+  see.
 - Keys typed while the screen changes are dropped, as on every desk screen:
   right after `m`, after Ctrl-S or Ctrl-X, and when a refresh closes the
   compose screen.
