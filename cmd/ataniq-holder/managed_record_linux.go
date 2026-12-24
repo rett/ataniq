@@ -121,6 +121,9 @@ type recordSettings struct {
 	// started.
 	tweak   func(*recorder.Config)
 	started func(*recorder.Recorder)
+	// endWait replaces recordEndWait when it is not zero, so that a test can
+	// hold a stop that must not wait to a bound no slow host reaches.
+	endWait time.Duration
 }
 
 var recordConfig recordSettings
@@ -248,7 +251,11 @@ func (p *recordPart) end(deadline time.Time) {
 	if rec == nil {
 		return
 	}
-	stopped := rec.Stop(min(recordEndWait, time.Until(deadline)))
+	wait := recordEndWait
+	if p.set.endWait != 0 {
+		wait = p.set.endWait
+	}
+	stopped := rec.Stop(min(wait, time.Until(deadline)))
 	lines.finish(rec.Status(), !stopped, deadline)
 }
 

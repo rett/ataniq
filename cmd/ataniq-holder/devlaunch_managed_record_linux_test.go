@@ -45,6 +45,19 @@ func withRecord(t *testing.T, s recordSettings) {
 	t.Cleanup(func() { recordConfig = old })
 }
 
+// recordWideWait is the end's wait of the tests whose stop must not be late:
+// the recorder's own (recordSettings.endWait) and the seam's
+// (partEndDeadline). A stop that waited on a hung disk would run it out and
+// say stop-late=1; a slow host comes nowhere near it.
+const recordWideWait = 10 * time.Second
+
+// withEndDeadline sets the seam's wait of the end steps for the test.
+func withEndDeadline(t *testing.T, d time.Duration) {
+	old := partEndDeadline
+	partEndDeadline = d
+	t.Cleanup(func() { partEndDeadline = old })
+}
+
 // withDeskGroup makes the desk group's lookup give gid, or err when set.
 func withDeskGroup(t *testing.T, gid uint32, err error) {
 	old := lookupDeskGroup
@@ -171,8 +184,9 @@ type recordRun struct {
 
 // recordRig is a serve rig whose start the fake RunHolder releases, with the
 // dev launch build's own parts, the record part's settings (root's uid the
-// test user's, the disk of the test, then tweak) and captureStepWait, and a
-// journal socket as the holder's standard error. Its service has a real hub
+// test user's, the disk of the test, then tweak, and recordWideWait as the
+// part's end wait and the seam's) and captureStepWait, and a journal socket as
+// the holder's standard error. Its service has a real hub
 // for the recorder (recordServer); attach, when set, replaces the hub's
 // Record.
 func recordRig(t *testing.T, tweak func(*recorder.Config), attach func(net.Conn) error) *recordRun {
@@ -181,13 +195,14 @@ func recordRig(t *testing.T, tweak func(*recorder.Config), attach func(net.Conn)
 	r := newSRig(t, f)
 	r.start, r.serveEndsWithSession = releaseStart, true
 	disk := &recordDisk{}
-	withRecord(t, recordSettings{rootUID: uint32(os.Geteuid()), tweak: func(c *recorder.Config) {
+	withRecord(t, recordSettings{rootUID: uint32(os.Geteuid()), endWait: recordWideWait, tweak: func(c *recorder.Config) {
 		c.Disk = disk
 		if tweak != nil {
 			tweak(c)
 		}
 	}})
 	withStepWait(t, captureStepWait)
+	withEndDeadline(t, recordWideWait)
 	dir, err := os.MkdirTemp("", "rec")
 	if err != nil {
 		t.Fatal(err)
@@ -530,7 +545,7 @@ func (rl *recordLaunch) codes() []string {
 func TestManagedRecordNoSnapshot(t *testing.T) {
 	root := capRoot(t)
 	proj := recordFolders(t, root, "demo", true)
-	withRecord(t, recordSettings{rootUID: uint32(os.Geteuid()), tweak: func(c *recorder.Config) { c.Disk = &recordDisk{} }})
+	withRecord(t, recordSettings{rootUID: uint32(os.Geteuid()), endWait: recordWideWait, tweak: func(c *recorder.Config) { c.Disk = &recordDisk{} }})
 	rl := newRecordLaunch(root, nil)
 	steps, err := prepareRecord(&session.Config{}, rl.l)
 	if err != nil || steps.start == nil || steps.end == nil {
@@ -555,7 +570,7 @@ func TestManagedRecordNoSnapshot(t *testing.T) {
 	for deadline := time.Now().Add(10 * time.Second); !slices.Contains(rl.codes(), recorder.StateEnded) && time.Now().Before(deadline); {
 		time.Sleep(5 * time.Millisecond)
 	}
-	steps.end(time.Now().Add(partEndWait))
+	steps.end(time.Now().Add(recordWideWait))
 	if got, want := rl.codes(), []string{recorder.StateRecording, recorder.StateEnded, recorder.StateEnded + "+final"}; !slices.Equal(got, want) {
 		t.Fatalf("the lines are %v, want %v", got, want)
 	}
@@ -742,7 +757,9 @@ func TestManagedRecordStateLines(t *testing.T) {
 // or whose attach never returns, keeps neither the holder past its stop time
 // nor changes its exit status: the terminal's end and a stop signal each end
 // the holder with 0 and the part's lines only, within the stop time; the
-// recorder that could not stop in time says stop-late=1 in its last line.
+// recorder that could not stop in time says stop-late=1 in its last line. A
+// hung disk never makes the stop late: with the rig's wide end waits, a stop
+// that waited on the disk would run them out and say stop-late=1.
 func TestManagedRecordHungDisk(t *testing.T) {
 	limit := recordStopTime(t)
 	for _, c := range []struct {
@@ -769,6 +786,11 @@ func TestManagedRecordHungDisk(t *testing.T) {
 				}
 			}
 			r := recordRig(t, nil, hang)
+			if c.attach {
+				// The attach never returns, so the end runs out
+				// recordEndWait, under the seam's wide deadline.
+				recordConfig.endWait = 0
+			}
 			key := r.base.Key.Project
 			proj := recordFolders(t, r.root, key, true)
 			if !c.attach {

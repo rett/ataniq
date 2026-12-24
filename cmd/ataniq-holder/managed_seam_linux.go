@@ -155,6 +155,11 @@ var partStepWait = 100 * time.Millisecond
 // partEndWait is the longest the holder waits for the end steps.
 const partEndWait = 250 * time.Millisecond
 
+// partEndDeadline is the wait of the end steps: partEndWait. It is a variable
+// only so that a test of a part's whole run may raise it on a loaded host;
+// nothing else sets it.
+var partEndDeadline = partEndWait
+
 // The words of a step that did not succeed.
 const (
 	partFailed   = "failed"
@@ -355,9 +360,9 @@ func (s *sessionParts) start(sess *session.Session, srv partServer) {
 }
 
 // end runs step 4 of each part, the parts together, and returns at the latest
-// at the deadline of partEndWait.
+// at the deadline of partEndWait (partEndDeadline).
 func (s *sessionParts) end() {
-	deadline := time.Now().Add(partEndWait)
+	deadline := time.Now().Add(partEndDeadline)
 	var steps []func() error
 	var names []*livePart
 	for _, p := range s.live {
