@@ -779,10 +779,14 @@ func TestCanaryRigEndsItsAgents(t *testing.T) {
 		c.waitReady()
 		c.wait()
 		c.mu.Lock()
-		watched := len(c.agents)
+		watched, pids := len(c.agents), append([]int(nil), c.pids...)
 		c.mu.Unlock()
-		if watched != 1 {
-			t.Fatalf("%d agents are watched, want 1", watched)
+		if watched != 1 || len(pids) != 1 {
+			t.Fatalf("%d agents are watched and %d recorded, want 1 of each", watched, len(pids))
+		}
+		// Ended by itself and reaped: wait until the session has reaped it.
+		if state, gone := waitProcessGone(pids[0], zombieReapBound); !gone {
+			t.Fatalf("the agent %d that ended by itself was not reaped (state %s)", pids[0], state)
 		}
 		if ended := c.endLeftAgents(); len(ended) != 0 {
 			t.Errorf("the cleanup ended the agents %v, which had ended by themselves", ended)
