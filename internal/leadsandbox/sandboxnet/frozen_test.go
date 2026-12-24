@@ -27,17 +27,20 @@ func frozenFile(name PolicyName) string {
 }
 
 // renderFrozen writes every accessor of p, one line each in the order of
-// the method names: every exported method that takes no argument and returns
-// one value. A value of a type it does not know is an error, so a new
-// accessor cannot be left out silently.
+// the method names: every exported method that takes no argument. One that
+// does not return exactly one value, or a value of a type it does not know,
+// is an error, so a new accessor cannot be left out silently.
 func renderFrozen(p Policy) (string, error) {
 	var b strings.Builder
 	v := reflect.ValueOf(p)
 	ty := v.Type()
 	for i := range ty.NumMethod() {
 		m := ty.Method(i)
-		if m.Type.NumIn() != 1 || m.Type.NumOut() != 1 {
+		if m.Type.NumIn() != 1 {
 			continue
+		}
+		if m.Type.NumOut() != 1 {
+			return "", fmt.Errorf("%s returns %d values, not one", m.Name, m.Type.NumOut())
 		}
 		text, err := frozenValue(v.Method(i).Call(nil)[0].Interface())
 		if err != nil {
@@ -116,14 +119,59 @@ func TestFrozenPoliciesKeepTheirValues(t *testing.T) {
 			t.Errorf("%s does not keep the values of %s:\ngot\n%s\nwant\n%s", name, frozenFile(name), got, want)
 		}
 	}
-	// The form holds every accessor, the new ones of provider-only/1 too.
-	got, err := renderFrozen(mustPolicy(t, PolicyProviderOnly))
+}
+
+// Every exported method of Policy that takes no argument has its line in the
+// frozen form, so a value added later is frozen too. The method set is read
+// by reflection, apart from the renderer's own walk.
+func TestFrozenRenderingCoversEveryAccessor(t *testing.T) {
+	p := mustPolicy(t, PolicyProviderOnly)
+	got, err := renderFrozen(p)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, accessor := range []string{"Name", "PastaArgs", "CardText", "TunnelHosts", "EgressSignature", "Ready", "Provable", "OutsideLoopback"} {
-		if !strings.Contains(got, "\n"+accessor+": ") && !strings.HasPrefix(got, accessor+": ") {
-			t.Errorf("the frozen form has no %s", accessor)
+	lines := strings.Split(strings.TrimSuffix(got, "\n"), "\n")
+	keys := map[string]string{}
+	for _, l := range lines {
+		k, v, ok := strings.Cut(l, ": ")
+		if !ok {
+			t.Fatalf("the line %q is not key: value", l)
+		}
+		if _, seen := keys[k]; seen {
+			t.Errorf("%s has two lines", k)
+		}
+		keys[k] = v
+	}
+	accessors := 0
+	ty := reflect.TypeOf(Policy{})
+	for i := range ty.NumMethod() {
+		m := ty.Method(i)
+		if m.Type.NumIn() != 1 {
+			continue
+		}
+		accessors++
+		if _, ok := keys[m.Name]; !ok {
+			t.Errorf("the frozen form has no %s", m.Name)
+		}
+	}
+	if accessors != len(keys) {
+		t.Errorf("the frozen form has %d lines for %d accessors", len(keys), accessors)
+	}
+	// The values of the proxy are in it now, as the accessors give them.
+	for k, want := range map[string]string{
+		"ProxyHostPort":   strconv.Itoa(int(p.ProxyHostPort())),
+		"ProxyNSPort":     strconv.Itoa(int(p.ProxyNSPort())),
+		"RefusalProbe":    strconv.Quote(p.RefusalProbe()),
+		"NoProxy":         strconv.Quote(p.NoProxy()),
+		"OutsideLoopback": p.OutsideLoopback().String(),
+	} {
+		if keys[k] != want {
+			t.Errorf("%s: frozen as %q, want %q", k, keys[k], want)
+		}
+	}
+	for _, k := range []string{"ProxyHostPort", "ProxyNSPort", "RefusalProbe", "NoProxy", "OutsideLoopback"} {
+		if v := keys[k]; v == "" || v == "0" || v == `""` || v == "none" {
+			t.Errorf("%s is empty in the form of provider-only/1", k)
 		}
 	}
 }
