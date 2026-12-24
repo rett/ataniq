@@ -305,10 +305,14 @@ task, and the tracker keeps the ids of the open tasks:
 - No report of the session closes a task, `clear` included.
 - The tracker follows at most 32 open tasks. One more sets a mark that stays for
   the life of the tracker, because the close of that task cannot be matched.
+- An unreadable payload with an `id` field sets the same mark, whatever its state
+  or its `id`: it may have opened a task, and the next report of the session
+  clears `Stale`. All of the payload is searched for the field, also past the
+  limits above.
 
 `Status` carries the number of open tasks (`OpenTasks`), their sorted ids
-(`TaskIDs`) and the mark (`TaskOverflow`). With the mark, `OpenTasks` is a lower
-bound and at least 1.
+(`TaskIDs`) and the mark (`TasksUncertain`). With the mark a task that is not
+named may be open, so `OpenTasks` is at least 1.
 
 A failing background task has not been recorded yet, so that `error` opens a
 task is provisional. What an open task that never closes does is under
@@ -1051,11 +1055,14 @@ bluntly as we can state them.
   after a paste accepts `idle` from the report alone, and only with a marker
   that was not there before the paste. It cannot rule out a background task that
   no report showed.
-- **An open task that never closes.** Three things keep a lead `working`, so
+- **An open task that never closes.** Four things keep a lead `working`, so
   that nothing is sent to it, until it is started again: a close that was lost, a
-  task that reported `error` and never closes, and more open tasks than the
-  tracker follows. That is the safe side: a task that may still open a prompt is
-  never taken for idle.
+  task that reported `error` and never closes, more open tasks than the tracker
+  follows, and a report with an `id` field that cannot be read. That is the safe
+  side: a task that may still open a prompt is not taken for idle.
+- **A task report that never arrives whole.** A report that the terminal layer
+  drops, or cuts before its `id` field, cannot be told from one of the session
+  or is not seen at all. If it opened a task, that task is not known.
 - **Journal growth.** Refused submissions are journaled without a bound, and
   ended commands stay in memory with no compaction. The daemon must rate-limit
   before `Submit` and trim.

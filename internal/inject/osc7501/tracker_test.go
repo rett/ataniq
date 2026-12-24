@@ -200,7 +200,7 @@ func TestTaskStatesOpenAndClose(t *testing.T) {
 	now := time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
 	open := func(tr *Tracker, step string, want ...string) {
 		t.Helper()
-		if st := tr.Status(); st.OpenTasks != len(want) || !slices.Equal(st.TaskIDs, want) || st.TaskOverflow {
+		if st := tr.Status(); st.OpenTasks != len(want) || !slices.Equal(st.TaskIDs, want) || st.TasksUncertain {
 			t.Errorf("%s: Status = %+v, want the open tasks %q", step, st, want)
 		}
 	}
@@ -248,7 +248,7 @@ func TestTaskSetIsBounded(t *testing.T) {
 		want = append(want, id(i))
 	}
 	full := tr.Status()
-	if full.OpenTasks != 32 || !slices.Equal(full.TaskIDs, want) || full.TaskOverflow {
+	if full.OpenTasks != 32 || !slices.Equal(full.TaskIDs, want) || full.TasksUncertain {
 		t.Fatalf("32 open tasks: %+v", full)
 	}
 	full.TaskIDs[0] = "changed"
@@ -256,23 +256,23 @@ func TestTaskSetIsBounded(t *testing.T) {
 		t.Fatalf("a caller changed the tracker through a Status: %q", st.TaskIDs)
 	}
 
-	// An id that no parser rule allows is no task, and no report at all.
+	// An id that no parser rule allows is not followed: the payload is no report.
 	for _, bad := range []string{"", "a b", "a.b", "a\x1b", "é", strings.Repeat("a", 65)} {
 		var hostile Tracker
 		if got := hostile.Observe([]byte("state=working:id="+bad), now); got != EventInvalid {
 			t.Errorf("id %q: event %v, want invalid", bad, got)
 		}
-		if st := hostile.Status(); !reflect.DeepEqual(st, Status{Stale: true}) {
+		if st := hostile.Status(); !reflect.DeepEqual(st, Status{Stale: true, OpenTasks: 1, TasksUncertain: true}) {
 			t.Errorf("id %q: Status = %+v", bad, st)
 		}
 	}
 
 	observe(t, &tr, "state=working:id="+id(0), now)
-	if tr.Status().TaskOverflow {
+	if tr.Status().TasksUncertain {
 		t.Fatal("a repeated open of a full set set the mark")
 	}
 	observe(t, &tr, "state=working:id=one-more", now)
-	if st := tr.Status(); st.OpenTasks != 32 || !slices.Equal(st.TaskIDs, want) || !st.TaskOverflow {
+	if st := tr.Status(); st.OpenTasks != 32 || !slices.Equal(st.TaskIDs, want) || !st.TasksUncertain {
 		t.Fatalf("33 open tasks: %+v", st)
 	}
 	observe(t, &tr, "state=clear:id=one-more", now)
@@ -280,8 +280,90 @@ func TestTaskSetIsBounded(t *testing.T) {
 		observe(t, &tr, "state=clear:id="+id, now)
 	}
 	observe(t, &tr, "state=clear", now)
-	if st := tr.Status(); st.OpenTasks != 1 || len(st.TaskIDs) != 0 || !st.TaskOverflow {
+	if st := tr.Status(); st.OpenTasks != 1 || len(st.TaskIDs) != 0 || !st.TasksUncertain {
 		t.Fatalf("every id closed after an overflow: %+v, want the mark and one open task", st)
+	}
+}
+
+// A payload that cannot be read and has an id field may have opened a task. The
+// next report of the session clears Stale, so the tracker keeps a mark that
+// nothing clears. A payload without such a field, and a query, set none.
+func TestUnreadableTaskReportIsRemembered(t *testing.T) {
+	now := time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
+	const session = "state=done:app=any-app"
+	rep, err := Parse([]byte(session))
+	if err != nil {
+		t.Fatal(err)
+	}
+	long := strings.Repeat("A", MaxPayload+4)
+	var fields strings.Builder
+	for i := range MaxFields {
+		fmt.Fprintf(&fields, ":k%d=1", i)
+	}
+
+	for name, payload := range map[string]string{
+		"too long, id first":             "state=working:id=t1:title=" + long,
+		"too long, id past the limit":    "state=working:title=" + long + ":id=t1",
+		"bad base64":                     "state=working:id=t1:title=!!!!",
+		"bad UTF-8":                      "state=working:id=t1:title=/w==",
+		"bad id":                         "state=working:id=a.b",
+		"empty id":                       "state=working:id=",
+		"duplicate id":                   "state=working:id=t1:id=t2",
+		"missing state":                  "app=any-app:id=t1",
+		"unknown state":                  "state=sleeping:id=t1",
+		"more fields than the limit":     "state=working" + fields.String() + ":id=t1",
+		"id is the first field":          "id=t1:state=sleeping",
+		"with the prefix":                "7501;state=working:id=t1:title=!!!!",
+		"with the prefix, id is first":   "7501;id=t1:title=!!!!",
+		"a close, which counts the same": "state=clear:id=t1:title=!!!!",
+	} {
+		var tr Tracker
+		observe(t, &tr, session, now)
+		if got := tr.Observe([]byte(payload), now); got != EventInvalid {
+			t.Fatalf("%s: event %v, want invalid", name, got)
+		}
+		want := Status{Report: rep, At: now, Has: true, Stale: true, OpenTasks: 1, TasksUncertain: true}
+		if st := tr.Status(); !reflect.DeepEqual(st, want) {
+			t.Errorf("%s: Status = %+v, want %+v", name, st, want)
+		}
+		for _, p := range []string{"state=clear:id=t1", "state=clear", session} {
+			observe(t, &tr, p, now)
+		}
+		want.Stale = false
+		if st := tr.Status(); !reflect.DeepEqual(st, want) {
+			t.Errorf("%s, then a close and the session's reports: Status = %+v, want %+v", name, st, want)
+		}
+		if c := (Counts{Reports: 4, Invalid: 1}); tr.Counts() != c {
+			t.Errorf("%s: Counts = %+v, want %+v", name, tr.Counts(), c)
+		}
+	}
+
+	for name, payload := range map[string]string{
+		"no id field":             "state=working:title=!!!!",
+		"too long, no id field":   "state=working:title=" + long,
+		"another key ends in id":  "state=idle:kid=x:oops",
+		"the first key does":      "kid=x:state=sleeping",
+		"id= inside a msg":        "state=idle:msg=id=x",
+		"the key in capitals":     "state=sleeping:ID=x",
+		"a query":                 "?:id=t1",
+		"a query with the prefix": "7501;?:id=t1",
+	} {
+		var tr Tracker
+		if got := tr.Observe([]byte(payload), now); got == EventReport {
+			t.Fatalf("%s: a report", name)
+		}
+		observe(t, &tr, session, now)
+		if st, want := tr.Status(), (Status{Report: rep, At: now, Has: true}); !reflect.DeepEqual(st, want) {
+			t.Errorf("%s: Status = %+v, want %+v", name, st, want)
+		}
+	}
+
+	// The tasks that are known stay known beside the mark.
+	var tr Tracker
+	observe(t, &tr, "state=working:id=t1", now)
+	tr.Observe([]byte("state=clear:id=t1:title=!!!!"), now)
+	if st := tr.Status(); st.OpenTasks != 1 || !slices.Equal(st.TaskIDs, []string{"t1"}) || !st.TasksUncertain {
+		t.Errorf("an unreadable close of a known task: %+v", st)
 	}
 }
 

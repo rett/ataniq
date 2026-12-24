@@ -483,7 +483,16 @@ func TestOpenTaskVetoesIdle(t *testing.T) {
 			feed(t, &tr, "state=clear:id=t1")
 			check("the task has closed", StateIdle)
 
-			check("an overflow", StateWorking, func(in *Input) { in.Report.TaskOverflow = true })
+			// A task opens with a title that cannot be read, and the session
+			// is done: the task may still run.
+			if got := tr.Observe([]byte("state=working"+app+":id=t2:title=/w=="), time.Time{}); got != osc7501.EventInvalid {
+				t.Fatalf("event %v, want invalid", got)
+			}
+			check("an unreadable report of a task", StateUnknown)
+			feed(t, &tr, "state=done"+app)
+			check("the session is done after it", StateWorking)
+			feed(t, &tr, "state=clear:id=t2")
+			check("the close cannot be matched", StateWorking)
 		})
 	}
 	if seen["claude"] == 0 || seen["codex"] == 0 || hidden == 0 {
@@ -552,7 +561,7 @@ func TestTaskSignalIsBounded(t *testing.T) {
 			count string
 		}{{full, "32 open tasks"}, {over, "at least 32 open tasks"}, {mark, "at least 1 open task"}} {
 			st := st
-			st.OpenTasks, st.TaskIDs, st.TaskOverflow = tasks.OpenTasks, tasks.TaskIDs, tasks.TaskOverflow
+			st.OpenTasks, st.TaskIDs, st.TasksUncertain = tasks.OpenTasks, tasks.TaskIDs, tasks.TasksUncertain
 			got := report(st)
 			if got.Says != plain.Says {
 				t.Errorf("%s, %s: says %q, want the session's %q", name, tasks.count, got.Says, plain.Says)

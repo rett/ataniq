@@ -201,9 +201,9 @@ func (r report) says(states ...osc7501.State) bool {
 }
 
 // taskOpen reports whether a background task of the agent is open, or may be
-// because more were open than the tracker follows.
+// because the tracker cannot tell (osc7501.Status.TasksUncertain).
 func taskOpen(st osc7501.Status) bool {
-	return st.OpenTasks > 0 || st.TaskOverflow
+	return st.OpenTasks > 0 || st.TasksUncertain
 }
 
 // withTasks adds the open tasks to the detail of the report signal: their
@@ -216,7 +216,7 @@ func withTasks(detail string, st osc7501.Status) string {
 		detail += "; "
 	}
 	n := max(st.OpenTasks, 1)
-	if st.TaskOverflow {
+	if st.TasksUncertain {
 		detail += "at least "
 	}
 	detail += strconv.Itoa(n) + " open task"

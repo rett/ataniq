@@ -1,6 +1,7 @@
 package osc7501
 
 import (
+	"bytes"
 	"maps"
 	"slices"
 	"sync"
@@ -58,11 +59,11 @@ type Tracker struct {
 	// the session: it records the order of arrival, which the times cannot
 	// (several payloads of one read carry the same time).
 	stale bool
-	// tasks holds the ids of the open tasks, at most MaxTasks. taskOverflow is
-	// set by an open that did not fit and is never cleared: no later close can
-	// be matched to it.
-	tasks        map[string]struct{}
-	taskOverflow bool
+	// tasks holds the ids of the open tasks, at most MaxTasks. tasksUncertain is
+	// set by an open that did not fit and by an unreadable report of a task. It
+	// is never cleared: no later close can be matched to either.
+	tasks          map[string]struct{}
+	tasksUncertain bool
 }
 
 // Status is everything a caller needs to know about the reports, read at once.
@@ -76,8 +77,9 @@ type Tracker struct {
 //
 // OpenTasks is the number of tasks that were reported open and not closed since,
 // and TaskIDs their ids, sorted, at most MaxTasks and a copy of the caller's
-// own. TaskOverflow is true once more tasks were open than the Tracker follows:
-// OpenTasks is then a lower bound and at least 1, for the life of the Tracker.
+// own. TasksUncertain is true once more tasks were open than the Tracker follows
+// or a report of a task could not be read. A task that TaskIDs does not name may
+// then be open, for the life of the Tracker, and OpenTasks is at least 1.
 // The zero Status has no report and no open task.
 type Status struct {
 	Report Report
@@ -85,9 +87,9 @@ type Status struct {
 	Has    bool
 	Stale  bool
 
-	OpenTasks    int
-	TaskIDs      []string
-	TaskOverflow bool
+	OpenTasks      int
+	TaskIDs        []string
+	TasksUncertain bool
 }
 
 // Observe classifies one OSC 7501 payload received at the given time and
@@ -95,8 +97,9 @@ type Status struct {
 // included) and leaves the open tasks as they are. A valid report with an ID
 // opens or closes that task and changes nothing else. An invalid payload leaves
 // the last report alone but records its time, see LastInvalid, and marks the
-// report stale until the next valid report without an ID, see Status. A query
-// changes only its count.
+// report stale until the next valid report without an ID, see Status. An invalid
+// payload with an id field also makes the open tasks uncertain for good: it may
+// have opened a task. A query changes only its count.
 func (t *Tracker) Observe(payload []byte, at time.Time) Event {
 	if IsQuery(payload) {
 		t.mu.Lock()
@@ -111,6 +114,9 @@ func (t *Tracker) Observe(payload []byte, at time.Time) Event {
 		t.counts.Invalid++
 		t.lastInvalid, t.hasInvalid = at, true
 		t.stale = true
+		if hasID(payload) {
+			t.tasksUncertain = true
+		}
 		return EventInvalid
 	}
 	t.counts.Reports++
@@ -121,6 +127,13 @@ func (t *Tracker) Observe(payload []byte, at time.Time) Event {
 	t.last, t.lastAt, t.hasLast = r, at, true
 	t.stale = false
 	return EventReport
+}
+
+// hasID reports whether a payload that Parse refused has a field with the key
+// id. It looks at every byte, also past the limits of Parse, and not at the id.
+func hasID(payload []byte) bool {
+	p := trimPrefix(payload)
+	return bytes.HasPrefix(p, []byte("id=")) || bytes.Contains(p, []byte(":id="))
 }
 
 // observeTask opens or closes the task of a report with an ID. The app is not
@@ -137,7 +150,7 @@ func (t *Tracker) observeTask(r Report) {
 		return
 	}
 	if len(t.tasks) >= MaxTasks {
-		t.taskOverflow = true
+		t.tasksUncertain = true
 		return
 	}
 	if t.tasks == nil {
@@ -154,9 +167,9 @@ func (t *Tracker) Status() Status {
 	defer t.mu.Unlock()
 	st := Status{
 		Report: t.last, At: t.lastAt, Has: t.hasLast, Stale: t.stale,
-		OpenTasks: len(t.tasks), TaskIDs: slices.Sorted(maps.Keys(t.tasks)), TaskOverflow: t.taskOverflow,
+		OpenTasks: len(t.tasks), TaskIDs: slices.Sorted(maps.Keys(t.tasks)), TasksUncertain: t.tasksUncertain,
 	}
-	if st.TaskOverflow {
+	if st.TasksUncertain {
 		st.OpenTasks = max(st.OpenTasks, 1)
 	}
 	return st

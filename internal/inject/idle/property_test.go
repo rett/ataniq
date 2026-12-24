@@ -34,8 +34,8 @@ func checkProperty(t testing.TB, runtime string, in Input, cl Classification, wh
 		t.Errorf("%s: idle but ended", where)
 	case st.Stale:
 		t.Errorf("%s: idle with a stale report", where)
-	case st.OpenTasks > 0 || st.TaskOverflow:
-		t.Errorf("%s: idle with an open task: %d, overflow %v", where, st.OpenTasks, st.TaskOverflow)
+	case st.OpenTasks > 0 || st.TasksUncertain:
+		t.Errorf("%s: idle with an open task: %d, uncertain %v", where, st.OpenTasks, st.TasksUncertain)
 	case st.Has && st.Report.App != app:
 		t.Errorf("%s: idle with a report from app %q", where, st.Report.App)
 	case st.Has && (st.Report.State == osc7501.StateBlocked || st.Report.State == osc7501.StateWorking ||
@@ -78,7 +78,7 @@ func checkTaskVeto(t testing.TB, c Classifier, in Input, cl Classification, wher
 	}
 	task, mark := in, in
 	task.Report.OpenTasks, task.Report.TaskIDs = 1, []string{"t1"}
-	mark.Report.TaskOverflow = true
+	mark.Report.TasksUncertain = true
 	for name, in := range map[string]Input{"an open task": task, "the mark": mark} {
 		again := c.Classify(in)
 		if again.State != StateWorking || again.ReportOnly {
