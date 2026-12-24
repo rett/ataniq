@@ -33,9 +33,10 @@ import (
 // the class stand-in it checks the stand-in's shape instead. The holder and the
 // starter refuse a start whose egress text or egress revision differs from the
 // network policy of managed starts, and so does the planner, on every read of
-// the plan, before any card is raised. Under a policy with an egress proxy the
-// request alone (planRequestEgress) also asks the proxy, as its last check
-// before the card is raised. Nobody checks the rest, which stays root's
+// the plan, so a stale file is refused at the request before any card is
+// raised. Under a policy with an egress proxy the request alone
+// (planRequestEgress) also asks the proxy, as its last check before the card
+// is raised. Nobody checks the rest, which stays root's
 // statement: that a provider's name and build are the executable's, that the
 // class is that of the mode, the three launch rules, the definition's revision,
 // the sandbox profile and its revision, and the budget. The owner accepted that

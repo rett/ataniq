@@ -222,6 +222,27 @@ func TestManagedPlanEgressCheckLast(t *testing.T) {
 			t.Errorf("the log lacks the code:\n%s", log)
 		}
 	})
+	// The step comes after the judge: a start the judge refuses is answered
+	// policy-unavailable and never reaches the egress check.
+	t.Run("a judge that refuses", func(t *testing.T) {
+		refuse, answer := false, error(nil)
+		f, order := fixture(t, &refuse, &answer)
+		h, ok := f.x.desk.h.(interface{ clearStartPolicy() })
+		if !ok {
+			t.Fatal("the fixture cannot clear the start policy")
+		}
+		h.clearStartPolicy()
+		r := f.request()
+		if r.OK || r.Error == nil || r.Error.Code != "policy-unavailable" {
+			t.Fatalf("the request = %+v (%+v)", r, r.Error)
+		}
+		if ids := f.seat.pendingIDs(); len(ids) != 0 {
+			t.Fatalf("a card was raised: %v", ids)
+		}
+		if !reflect.DeepEqual(*order, []string{"plan"}) {
+			t.Errorf("the order %q: the egress check ran before or despite the judge", *order)
+		}
+	})
 	t.Run("a check that passes", func(t *testing.T) {
 		refuse, answer := false, error(nil)
 		f, order := fixture(t, &refuse, &answer)
@@ -397,6 +418,13 @@ func TestCheckEgressProxyAnswers(t *testing.T) {
 		{"two signatures", mpeAnswer("HTTP/1.1 403 Forbidden\r\nAtaniq-Egress: " + mpeSignature + "\r\nAtaniq-Egress: " + mpeSignature + "\r\n\r\n")},
 		{"a 200", mpeAnswer("HTTP/1.1 200 Connection established\r\nAtaniq-Egress: " + mpeSignature + "\r\n\r\n")},
 		{"a silent peer", func(c *net.TCPConn) { _, _ = io.Copy(io.Discard, c) }},
+		// The peer answers a valid signed 403 only once the check has given
+		// up: it waits until the check closes its side, which the check does
+		// only when its one deadline has passed. No clock of the test bounds it.
+		{"a signed 403 after the deadline", func(c *net.TCPConn) {
+			_, _ = io.Copy(io.Discard, c)
+			_, _ = c.Write([]byte(signed))
+		}},
 		{"a reset", func(c *net.TCPConn) { _ = c.SetLinger(0) }},
 		{"a head over 1024 bytes", mpeAnswer("HTTP/1.1 403 Forbidden\r\nAtaniq-Egress: " + mpeSignature +
 			"\r\nX-Sample: " + strings.Repeat("a", 1024) + "\r\n\r\n")},
