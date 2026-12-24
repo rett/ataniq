@@ -125,7 +125,9 @@
 //
 // A record made under a project's policy holds the policy's digest: an
 // [IntakeRecord] with its form, a [VerificationRecord] as the policy that its
-// gates and its template were taken from. Without a policy the fields are left
+// gates and its template were taken from. Such a [VerificationRecord] also
+// holds the tree of the tip, when the caller read it, and says when the run
+// ended before its first gate. Without a policy the fields are left
 // out, so such a record is written as it was before they existed, and an older
 // record reads with them empty.
 //
@@ -144,8 +146,10 @@
 // clean pass ([ErrNotVerified] otherwise, so a later failed run withdraws an
 // earlier pass; a pass whose output was cut, or that was stopped, is not
 // clean; under a policy, a newest pass that ran another plan or was not made
-// under that policy is refused too). Only the records of the review's mode
-// count: for a lead branch the
+// under that policy is refused too). The newest record decides only when no
+// check of the policy failed on the same files: under a policy such a failure
+// is final ([ErrCheckFailed], see Under a policy). For the pass only the
+// records of the review's mode count: for a lead branch the
 // records of the project and the tip that are not merge records, and for a
 // merge the merge-mode records whose merge is the tip and whose base is the
 // review's base (see Merge mode). Then it moves the upstream branch to the tip with one
@@ -180,8 +184,9 @@
 // verify). Any passing record of the review's mode for the project and the tip
 // (for a merge, on the review's base) counts, whatever gates it ran, unless
 // the caller names the plan the newest pass must have
-// ([IntegrateRequest.PlanDigest]). An intake under a policy must name it, and
-// its newest pass must also name that policy. The policy's digest in a record
+// ([IntegrateRequest.PlanDigest]). An intake under a policy must name it, its
+// newest pass must also name that policy, and no check of that policy may have
+// failed on the same files. The policy's digest in a record
 // says which policy the caller of the run gave; it is no proof of what ran.
 // This package does not know the project's current gates, and it does not
 // compare the record's lead ref with the review's. The
@@ -219,6 +224,8 @@
 //     no evidence and do not withdraw a pass. The host adapter of the owner
 //     channel (package hostadapter, tagged build) makes these records, one for
 //     each run of the suite on the merge, and counts them by the same rule.
+//     A failed check of a policy is the exception: it binds in both modes (see
+//     Under a policy).
 //   - [Integrate] moves the target from the base to the merge, with the same
 //     compare-and-swap, and nothing else: the pin stays (the host removes it),
 //     and the lead's branches, tags and HEAD are not touched.
@@ -256,6 +263,29 @@
 // the verdict whether a change is ordinary, which also covers its size, its
 // binary files and its target, are package policy's; this package does not
 // import it.
+//
+// Under a policy a failed check is final. A run that ended by itself with a
+// status other than 0 after a gate had begun
+// ([VerificationRecord.FinalFailure]) binds the project, the policy's digest
+// and the tree of the commit: [Integrate] refuses these files in both forms
+// with [ErrCheckFailed], whatever run came later, and a new commit with the
+// same files changes nothing ([Store.FailedCheck]). A failure in either mode
+// of the review counts in both. A run that gave no verdict may be repeated: one
+// that was stopped, one that ended before its first gate, and one with status 0
+// that is not a clean pass. The limits of this rule:
+//
+//   - A gate that hangs, or that floods its output, is stopped, so it gives no
+//     verdict and can be repeated.
+//   - A gate that reads the pipe of its own output back before the host does
+//     can take away the line that says it began. Its failure then counts as a
+//     run that ended before its first gate, and can be repeated (see package
+//     verify).
+//   - A failure is remembered by its record alone. One whose record could not be
+//     written, or was moved out of the folder, is not remembered.
+//   - The policy's digest is over the bytes of its file, which name the gates
+//     and the sandbox template. Any other bytes, also a change that touches no
+//     gate, are another policy, and start anew.
+//   - Without a policy nothing is final, and the newest record decides.
 //
 // # The summary
 //

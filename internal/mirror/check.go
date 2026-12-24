@@ -73,7 +73,8 @@ func checkConfig(listing []byte) string {
 			if sub == "" && name == "external" {
 				return "the config sets diff.external"
 			}
-			if sub != "" && (name == "command" || name == "textconv") {
+			// The name of a driver may be empty: "diff..command".
+			if name != rest && (name == "command" || name == "textconv") {
 				return "the config sets a diff command or textconv"
 			}
 		}

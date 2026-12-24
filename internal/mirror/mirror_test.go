@@ -361,6 +361,8 @@ func TestOpenRefusals(t *testing.T) {
 		{"diff command", appendConfig("[diff \"d\"]\n\tcommand = /x\n"), "diff command or textconv"},
 		{"diff textconv", appendConfig("[diff \"d\"]\n\ttextconv = /x\n"), "diff command or textconv"},
 		{"diff textconv dotted driver", appendConfig("[diff \"a.b\"]\n\tTextConv = /x\n"), "diff command or textconv"},
+		{"diff command empty name", appendConfig("[diff \"\"]\n\tcommand = /x\n"), "diff command or textconv"},
+		{"diff textconv empty name", appendConfig("[diff \"\"]\n\ttextconv = /x\n"), "diff command or textconv"},
 		{"diff external", appendConfig("[diff]\n\texternal = /x\n"), "diff.external"},
 		{"remote", appendConfig("[remote \"origin\"]\n\turl = /x\n"), "a remote"},
 		{"remote bare section", appendConfig("[remote]\n\tpushDefault = origin\n"), "a remote"},

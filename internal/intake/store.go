@@ -66,10 +66,13 @@ var ErrNotSynced = errors.New("intake: the record was written but the folder cou
 // not block, a record has at most 1 MiB, and a file whose name is not a
 // record's name is ignored. A file with a record's name that cannot be read or
 // decoded is an error that names it, and no later step goes on without it:
-// a record that cannot be read could be the failure that withdraws a pass.
+// a record that cannot be read could be the failure that withdraws a pass, or
+// the one that is final.
 //
 // The order of the names is the order of the records, and the newest
-// verification record for a tip decides. It does not depend on a clock: a
+// verification record for a tip decides, except that under a policy a failed
+// check is final whatever comes after it ([Store.FailedCheck]). The order does
+// not depend on a clock: a
 // write takes an exclusive lock on the folder (shared by every Store on it,
 // in any process), reads the newest record name in the folder, and gives the
 // new record a time later than it when the writer's clock is not. Names can
@@ -204,9 +207,12 @@ func (s *Store) put(name string, data []byte) error {
 // the Base the merge was built against. The other combinations are refused,
 // so that a record never names a ref of the other mode. The record keeps
 // Merge and Base, and the digest of the policy that the result names, if any.
+// Only with such a digest does it also keep the result's Tree and NoGateRan.
 //
 // PutVerification records what it is given, also a failure. Whether a record
-// allows an integration is decided by [Integrate].
+// allows an integration is decided by [Integrate]. A failed check of a policy
+// is final only if its record was written: when PutVerification fails, nothing
+// remembers the failure, so the caller must say that it was not stored.
 func (s *Store) PutVerification(project string, res verify.Result, gates []verify.Gate) (VerificationRecord, error) {
 	if !sandboxplan.ValidName(project) {
 		return VerificationRecord{}, fmt.Errorf("%w: the project name is not valid", ErrStore)
@@ -221,6 +227,9 @@ func (s *Store) PutVerification(project string, res verify.Result, gates []verif
 		Passed: res.Passed, Exit: res.Exit, Stopped: res.Stopped,
 		OutputSHA256: hex.EncodeToString(sum[:]), OutputBytes: int64(len(res.Output)), OutputCut: res.OutputCut,
 		Started: res.Started, DurationMS: res.Duration.Milliseconds(),
+	}
+	if res.PolicyDigest != "" {
+		rec.Tree, rec.NoGateRan = res.Tree, res.NoGateRan
 	}
 	if err := rec.check(); err != nil {
 		return VerificationRecord{}, fmt.Errorf("%w: %w", ErrStore, err)
@@ -329,6 +338,30 @@ func (s *Store) read(f recordFile, v any) error {
 // those of other tips: one that cannot be read or decoded is an error that
 // names it.
 func (s *Store) Verifications(tip string) ([]VerificationRecord, error) {
+	return s.verifications(func(v VerificationRecord) bool { return v.Tip == tip })
+}
+
+// FailedCheck returns the oldest verification record that is a final failure
+// ([VerificationRecord.FinalFailure]) of the project under the policy with this
+// digest, on these files: a record with the tree, or, for a record written
+// before the tree was, with the tip. It reports whether there is one. The mode
+// of the record and what came after it do not matter. tip and tree are full
+// object ids ([TreeOf]). Every record file is read, as in
+// [Store.Verifications], and one that cannot be read is an error.
+func (s *Store) FailedCheck(project, policyDigest, tip, tree string) (VerificationRecord, bool, error) {
+	failed, err := s.verifications(func(v VerificationRecord) bool {
+		return v.FinalFailure() && v.Project == project && v.PolicyDigest == policyDigest &&
+			(v.Tip == tip || v.Tree != "" && v.Tree == tree)
+	})
+	if err != nil || len(failed) == 0 {
+		return VerificationRecord{}, false, err
+	}
+	return failed[0], true, nil
+}
+
+// verifications reads every verification record and returns those that keep
+// wants, oldest first.
+func (s *Store) verifications(keep func(VerificationRecord) bool) ([]VerificationRecord, error) {
 	files, err := s.recordFiles()
 	if err != nil {
 		return nil, err
@@ -342,7 +375,7 @@ func (s *Store) Verifications(tip string) ([]VerificationRecord, error) {
 		if err := s.read(f, &rec); err != nil {
 			return nil, err
 		}
-		if rec.Tip == tip {
+		if keep(rec) {
 			out = append(out, rec)
 		}
 	}

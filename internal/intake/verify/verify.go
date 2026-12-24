@@ -1,6 +1,7 @@
 package verify
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"ataniq/internal/exchange/boundedexec"
+	"ataniq/internal/exchange/gitenv"
 	"ataniq/internal/exchange/sandboxplan"
 )
 
@@ -118,6 +120,9 @@ type Request struct {
 	// PolicyDigest is the digest of the policy that the gates and the
 	// template were taken from, empty without one. Run only passes it on.
 	PolicyDigest string
+	// Tree is the tree of the tip as the caller read it, a full object id of
+	// the format of Tip, empty without one. Run only passes it on.
+	Tree string
 }
 
 // Result is what a run found. It says nothing about the code beyond what the
@@ -129,14 +134,19 @@ type Result struct {
 	Base        string
 	// PlanDigest is [PlanDigest] of the gates that were run.
 	PlanDigest string
-	// PolicyDigest is the request's.
-	PolicyDigest string
+	// PolicyDigest and Tree are the request's.
+	PolicyDigest, Tree string
 	// Passed is true only when the command exited 0 by itself, was not
 	// stopped, the output cap was not hit and both folders were removed.
 	Passed bool
 	// Exit is the command's exit status, or -1 when it did not exit by
 	// itself. See the package comment about statuses 90 to 99.
 	Exit int
+	// NoGateRan is true when Exit is not 0 and no line of standard output
+	// starts with [MarkerPrefix]: the script, or the launcher before it,
+	// ended before the first gate. With status 0 it is always false. See
+	// the package comment about what a gate can do to it.
+	NoGateRan bool
 	// Stopped is "", "timeout", "output-limit" or "error".
 	Stopped string
 	// Output is standard output and standard error together, at most
@@ -190,6 +200,9 @@ func (r *Request) validate() (Limits, error) {
 	if err := checkBase(r.Merge, r.Tip, r.Base); err != nil {
 		return zero, err
 	}
+	if r.Tree != "" && (!gitenv.IsObjectID(r.Tree) || len(r.Tree) != len(r.Tip)) {
+		return zero, errors.New("verify: tree is not a full lower-case object id of the format of the tip")
+	}
 	if err := validateGates(r.Gates); err != nil {
 		return zero, err
 	}
@@ -215,7 +228,7 @@ func Run(ctx context.Context, req Request) (res Result, err error) {
 		return Result{}, err
 	}
 	res = Result{Tip: req.Tip, TipRef: req.TipRef, Merge: req.Merge, Base: req.Base, PlanDigest: PlanDigest(req.Gates),
-		PolicyDigest: req.PolicyDigest, Exit: -1}
+		PolicyDigest: req.PolicyDigest, Tree: req.Tree, Exit: -1}
 
 	wr, err := openWorkRoot(req.WorkRoot)
 	if err != nil {
@@ -286,6 +299,11 @@ func Run(ctx context.Context, req Request) (res Result, err error) {
 	return res, nil
 }
 
+// hasMarker reports whether a line of out starts with [MarkerPrefix].
+func hasMarker(out []byte) bool {
+	return bytes.HasPrefix(out, []byte(MarkerPrefix)) || bytes.Contains(out, []byte("\n"+MarkerPrefix))
+}
+
 // finish turns what the runner returned into the result's fields.
 func finish(res *Result, r boundedexec.Result, rerr error, lim Limits) {
 	res.Exit = r.Exit
@@ -304,6 +322,8 @@ func finish(res *Result, r boundedexec.Result, rerr error, lim Limits) {
 	default:
 		res.Stopped = StoppedError
 	}
+	// Before any cut below, so that a dropped marker is not a missing one.
+	res.NoGateRan = res.Exit != 0 && !hasMarker(r.Stdout)
 
 	// Standard output first, then whatever the launcher itself wrote to
 	// standard error (the script joins its own).
