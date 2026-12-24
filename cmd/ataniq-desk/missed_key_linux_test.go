@@ -1,9 +1,11 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"testing/synctest"
@@ -16,9 +18,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// The confirming key arrives while the worker reads the directory again. The
-// prompt stays, the footer says that the key was not taken, and nothing is sent
-// until the key comes again.
+// The confirming key arrives while the worker reads the directory again, and
+// waits. The read changes the screen, so the key is dropped. The prompt stays, the
+// footer says that the key was missed, and nothing is sent until it comes again.
 func TestDeskMissedConfirmation(t *testing.T) {
 	f := newControlFixture(t)
 	f.ready()
@@ -33,7 +35,7 @@ func TestDeskMissedConfirmation(t *testing.T) {
 	}
 	before := f.requestIndex()
 	f.key("y")
-	f.sees(testRows, missedNote+"   y confirm")
+	f.sees(testRows, waitsNote+"   y confirm")
 	f.sees(testRows-1, "Brake-stop")
 	// The dialog note marks the paint of the paused refresh.
 	f.mu.Lock()
@@ -113,7 +115,7 @@ func (f *controlFixture) typedInRead(key string) (reply clientapi.ManagedHelloRe
 	reply = f.awaitHello(paused)
 	before = f.requestIndex()
 	f.key(key)
-	f.sees(testRows, missedNote)
+	f.sees(testRows, waitsNote)
 	return reply, before, resume
 }
 
@@ -301,6 +303,8 @@ func TestDeskKeyOverRefresh(t *testing.T) {
 type ptyScreen struct {
 	sink
 	tty *os.File
+	// painted gets the footer of each paint before the loop goes on.
+	painted func(footer string)
 }
 
 func (s *ptyScreen) Fd() uintptr { return s.tty.Fd() }
@@ -308,7 +312,19 @@ func (s *ptyScreen) Fd() uintptr { return s.tty.Fd() }
 func (s *ptyScreen) Write(p []byte) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.painted != nil {
+		frame := new(sink)
+		frame.buf.Write(p)
+		rows, _, _ := termSize(s.Fd())
+		s.painted((&controlFixture{screen: frame}).line(rows))
+	}
 	return s.buf.Write(p)
+}
+
+func (s *ptyScreen) onPaint(painted func(footer string)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.painted = painted
 }
 
 // missedKeyLoop is a terminal loop without a keyboard reader or a worker. The
@@ -318,6 +334,7 @@ type missedKeyLoop struct {
 	terminal deskTerminal
 	master   *os.File
 	out      *ptyScreen
+	sigs     chan os.Signal
 	keys     chan keyMsg
 	updates  chan *deskScreen
 	actions  chan deskKey
@@ -338,10 +355,10 @@ func newMissedKeyLoopOn(t *testing.T, s *deskScreen, updates chan *deskScreen, a
 	t.Cleanup(restore)
 	resizeDeskPTY(t, tty, 8, 80)
 	l := &missedKeyLoop{t: t, master: master, out: &ptyScreen{tty: tty},
-		keys: make(chan keyMsg), updates: updates, actions: actions}
+		sigs: make(chan os.Signal, 1), keys: make(chan keyMsg), updates: updates, actions: actions}
 	l.terminal.keyboard(tty)
 	end, done := make(chan error), make(chan error, 1)
-	go func() { done <- l.terminal.loop(l.out, nil, l.keys, l.updates, l.actions, end) }()
+	go func() { done <- l.terminal.loop(l.out, l.sigs, l.keys, l.updates, l.actions, end) }()
 	t.Cleanup(func() {
 		close(end)
 		if err := <-done; err != nil {
@@ -394,11 +411,30 @@ func (l *missedKeyLoop) line(row int) string {
 	return (&controlFixture{screen: &l.out.sink}).line(row)
 }
 
+// noteOf is the note in a footer.
+func noteOf(footer string) keyNote {
+	switch {
+	case strings.HasPrefix(footer, missedNote), footer == missedPromptNote, footer == composeMissedNarrow:
+		return keyMissed
+	case strings.HasPrefix(footer, waitsNote), footer == waitsPromptNote:
+		return keyWaits
+	}
+	return noKeyNote
+}
+
+// check looks for the note of a dropped key.
 func (l *missedKeyLoop) check(when string, note bool) {
 	l.t.Helper()
-	line := l.line(8)
-	if (strings.HasPrefix(line, missedNote) || line == missedPromptNote) != note {
-		l.t.Errorf("%s: footer %q, note wanted: %v", when, line, note)
+	if line := l.line(8); (noteOf(line) == keyMissed) != note {
+		l.t.Errorf("%s: footer %q, missed note wanted: %v", when, line, note)
+	}
+}
+
+// waits looks for the note of a key that waits.
+func (l *missedKeyLoop) waits(when string, note bool) {
+	l.t.Helper()
+	if line := l.line(8); (noteOf(line) == keyWaits) != note {
+		l.t.Errorf("%s: footer %q, waiting note wanted: %v", when, line, note)
 	}
 }
 
@@ -438,8 +474,9 @@ func TestDeskFirstKeyWaits(t *testing.T) {
 				before := f.requestIndex()
 				resume := l.holdRead(f)
 				l.press(l.typed('j', nil))
-				l.check("the j waits", true)
+				l.waits("the j waits", true)
 				l.press(l.typed(second, nil))
+				l.waits("the second key is dropped", true)
 				move, resumeMove := f.pauseReply(clientapi.OpHello)
 				t.Cleanup(resumeMove)
 				resume()
@@ -494,8 +531,9 @@ func TestDeskFirstKeyWaits(t *testing.T) {
 			l.show(&later)
 			l.press(l.typed('z', nil))
 			l.check("the z waits", false)
+			l.waits("the z waits", false)
 			l.press(l.typed('L', nil))
-			l.check("the L waits", true)
+			l.waits("the L waits", true)
 			if k := <-l.actions; k.key != 'L' || k.screen != &later {
 				t.Fatalf("the worker took %q, want L", k.key)
 			}
@@ -518,7 +556,7 @@ func TestDeskFirstKeyWaits(t *testing.T) {
 			resume := l.holdRead(f)
 			l.press(l.typed('j', nil))
 			l.press(l.typed('x', nil))
-			l.check("both typed", true)
+			l.waits("both typed", true)
 			f.set(func() { f.epoch = 0 })
 			resume()
 			if line := l.line(8); strings.Contains(line, "x stop") || !strings.Contains(line, "j/k select") {
@@ -543,7 +581,7 @@ func TestDeskFirstKeyWaits(t *testing.T) {
 			resume := l.holdRead(f)
 			l.types("j")
 			l.types("\x1b[A")
-			l.check("the j still waits", true)
+			l.waits("the j still waits", true)
 			resume()
 			time.Sleep(5 * time.Second)
 			synctest.Wait()
@@ -585,7 +623,7 @@ func TestDeskHeldReview(t *testing.T) {
 				before := f.requestIndex()
 				resume := l.holdRead(f)
 				l.types(string(rune(keyReview)))
-				l.check("the review waits", true)
+				l.waits("the review waits", true)
 				if tc.more != "" {
 					l.types(tc.more)
 				}
@@ -625,7 +663,7 @@ func TestDeskMissedKeyNote(t *testing.T) {
 			l := newMissedKeyLoop(t, s)
 			painted := l.terminal.painted.Load()
 			l.press(l.typed('y', s.generation))
-			l.check("busy worker", true)
+			l.waits("busy worker", true)
 			if !s.promptLive() || l.terminal.painted.Load() != painted || !l.terminal.dwellUntil.IsZero() {
 				t.Error("the note changed the prompt")
 			}
@@ -642,13 +680,14 @@ func TestDeskMissedKeyNote(t *testing.T) {
 			// The worker acts on it now, so a repeat is not missed.
 			l.press(l.typed('y', s.generation))
 			l.check("repeat", false)
+			l.waits("repeat", false)
 		},
 		// A key that waited for the worker was taken, not missed.
 		"taken late": func(t *testing.T) {
 			s := lockScreen()
 			l := newMissedKeyLoop(t, s)
 			l.press(l.typed('y', s.generation))
-			l.check("busy worker", true)
+			l.waits("busy worker", true)
 			select {
 			case k := <-l.actions:
 				if k.key != 'y' || k.screen != s {
@@ -662,12 +701,32 @@ func TestDeskMissedKeyNote(t *testing.T) {
 			// The worker acts on it now, so a repeat is not missed.
 			l.press(l.typed('y', s.generation))
 			l.check("repeat", false)
+			l.waits("repeat", false)
+		},
+		// The worker acts on the first key and then shows a new screen, so the
+		// second can never act, although the loop still holds it.
+		"another key while the worker acts": func(t *testing.T) {
+			s := ordinaryScreen()
+			s.caps["directory"] = append(s.caps["directory"], clientapi.OpWindowClose)
+			s.requestID = "request"
+			l := newMissedKeyLoop(t, s)
+			l.take('L')
+			l.press(l.typed('c', nil))
+			l.check("the worker acts on the L", true)
+			next := *s
+			l.show(&next)
+			l.check("the result", true)
+			select {
+			case k := <-l.actions:
+				t.Errorf("the worker got %q", k.key)
+			default:
+			}
 		},
 		"the prompt ends": func(t *testing.T) {
 			s := lockScreen()
 			l := newMissedKeyLoop(t, s)
 			l.press(l.typed('y', s.generation))
-			l.check("busy worker", true)
+			l.waits("busy worker", true)
 			l.show(ordinaryScreen())
 			l.check("without the prompt", false)
 			l.show(lockScreen())
@@ -707,7 +766,7 @@ func TestDeskMissedKeyNote(t *testing.T) {
 			l.press(second)
 			l.check("typed before the result", false)
 			l.press(l.typed('v', nil))
-			l.check("typed at the result", true)
+			l.waits("typed at the result", true)
 		},
 		"flushed repeat": func(t *testing.T) {
 			s := viewScreen(t, nil)
@@ -726,11 +785,12 @@ func TestDeskMissedKeyNote(t *testing.T) {
 			s := lockScreen()
 			l := newMissedKeyLoop(t, s)
 			l.press(l.typed('y', s.generation))
-			l.check("fits", true)
+			l.waits("fits", true)
 			resizeDeskPTY(t, l.out.tty, 8, 40)
 			time.Sleep(time.Second) // the next repaint
 			synctest.Wait()
 			l.check("too narrow", false)
+			l.waits("too narrow", false)
 			if !s.promptLive() {
 				t.Error("the resize cancelled the prompt")
 			}
@@ -738,7 +798,7 @@ func TestDeskMissedKeyNote(t *testing.T) {
 		"bound key": func(t *testing.T) {
 			l := newMissedKeyLoop(t, ordinaryScreen())
 			l.press(l.typed('L', nil))
-			l.check("offered", true)
+			l.waits("offered", true)
 			l.keys <- l.typed('z', nil)
 			<-l.actions
 			synctest.Wait()
@@ -749,6 +809,7 @@ func TestDeskMissedKeyNote(t *testing.T) {
 			for _, key := range []byte("yzxjknr") {
 				l.press(l.typed(key, nil))
 				l.check("dropped "+string(key), false)
+				l.waits("dropped "+string(key), false)
 			}
 		},
 		"nothing offered": func(t *testing.T) {
@@ -757,11 +818,13 @@ func TestDeskMissedKeyNote(t *testing.T) {
 			l := newMissedKeyLoop(t, s)
 			l.press(l.typed('L', nil))
 			l.check("waiting", false)
+			l.waits("waiting", false)
 			s = ordinaryScreen()
 			s.submitting = make(chan uint64, 1)
 			l.show(s)
 			l.press(l.typed('L', nil))
 			l.check("submitting", false)
+			l.waits("submitting", false)
 		},
 		"quit": func(t *testing.T) {
 			l := newMissedKeyLoop(t, ordinaryScreen())
@@ -775,27 +838,33 @@ func TestDeskMissedKeyNote(t *testing.T) {
 	}
 }
 
-// checkMissedFooter paints the prompt of s with the note, at the narrowest width
-// where the prompt fits and around 60 columns. How to confirm and how to cancel
-// are both whole at every width.
+// checkMissedFooter paints the prompt of s with each note, at the narrowest width
+// where the prompt fits and around the widths where the usual keys fit beside the
+// note. How to cancel is whole at every width, and after a missed key so is how to
+// confirm.
 func checkMissedFooter(t *testing.T, s *deskScreen) {
 	t.Helper()
-	frame := *s
-	frame.missed = true
 	narrowest := len(s.confirmationLine())
 	if narrowest == 0 || !s.fits(testRows, narrowest) || s.fits(testRows, narrowest-1) {
 		t.Fatalf("%q does not fit first at %d columns", s.confirmationLine(), narrowest)
 	}
-	for _, cols := range []int{narrowest, 59, 60} {
-		want := missedPromptNote
-		if cols >= 60 {
-			want = missedNote + "   y confirm   any other key cancels"
-		}
-		if cols < narrowest {
-			continue
-		}
-		if got := strings.TrimSpace(frame.painted(testRows, cols)[testRows-1]); got != want {
-			t.Errorf("%q at %d columns: footer %q, want %q", s.confirmationLine(), cols, got, want)
+	for note, footer := range map[keyNote]struct {
+		narrow string
+		room   int // columns for the note and the usual keys
+	}{keyMissed: {missedPromptNote, 60}, keyWaits: {waitsPromptNote, 46}} {
+		frame := *s
+		frame.missed = note
+		for _, cols := range []int{narrowest, footer.room - 1, footer.room} {
+			want := footer.narrow
+			if cols >= footer.room {
+				want = note.words() + "   y confirm   any other key cancels"
+			}
+			if cols < narrowest {
+				continue
+			}
+			if got := strings.TrimSpace(frame.painted(testRows, cols)[testRows-1]); got != want {
+				t.Errorf("%q at %d columns: footer %q, want %q", s.confirmationLine(), cols, got, want)
+			}
 		}
 	}
 }
@@ -825,8 +894,383 @@ func TestDeskMissedNoteKeepsCancel(t *testing.T) {
 
 func TestDeskMissedNoteFitsNarrowScreen(t *testing.T) {
 	s := viewScreen(t, nil)
-	s.missed = true
+	s.missed = keyMissed
 	if got := s.painted(8, 24)[7]; strings.TrimSpace(got) != missedNote {
 		t.Fatalf("footer %q", got)
+	}
+}
+
+// narrowPrompt is the confirmation of a stop with the shortest line a role gives.
+// It fits below 46 columns, where neither note fits beside the prompt's keys.
+func narrowPrompt() *deskScreen {
+	launch := &clientapi.DirectoryLaunch{Epoch: 1, Intent: strings.Repeat("a", 32)}
+	one := 1
+	s := new(deskScreen)
+	s.rows = []clientapi.DirectoryRow{{Target: "a", LeadRole: "a", Launch: launch}}
+	s.caps = clientapi.TargetCapabilities{"a": {clientapi.OpWindowStopStatus, clientapi.OpLeadStop}}
+	s.status = statusRead{Outcome: notOffered, Target: "a", Launch: launch.ID()}
+	s.root = clientapi.DeskStopStatus{Version: 1, Target: "a", Launch: launch.ID(), Epoch: 1, Coordinators: &one, ExpiresAt: time.Now().Add(time.Hour)}
+	s.confirm = desk.Confirmation{Selection: s.selectionFor(clientapi.OpLeadStop), Op: clientapi.OpLeadStop}
+	s.generation = new(confirmationGeneration)
+	return s
+}
+
+// Each note on the main screen, at a prompt and on the compose screen. The note is
+// whole at every width.
+func TestDeskNoteWidths(t *testing.T) {
+	for _, s := range []string{waitsNote, waitsPromptNote, composeWaitsNarrow, missedNote, composeMissedNarrow} {
+		if len(s) > 24 {
+			t.Errorf("%q does not fit on 24 columns", s)
+		}
+	}
+	if len(waitsPromptNote) > len(missedPromptNote) {
+		t.Errorf("%q is longer than %q", waitsPromptNote, missedPromptNote)
+	}
+	compose := ordinaryScreen()
+	compose.compose = newComposeSession(desk.Draft{})
+	const keys = "   y confirm   any other key cancels"
+	for name, tc := range map[string]struct {
+		s     *deskScreen
+		wants map[int][2]string // the footer with keyMissed and with keyWaits
+	}{
+		"main": {ordinaryScreen(), map[int][2]string{
+			24: {missedNote, waitsNote + "   q quit   L"},
+			40: {missedNote + "   q quit   L lo", waitsNote + "   q quit   L lock desk"},
+			45: {missedNote + "   q quit   L lock de", waitsNote + "   q quit   L lock desk"},
+			80: {missedNote + "   q quit   L lock desk", waitsNote + "   q quit   L lock desk"},
+		}},
+		"prompt": {narrowPrompt(), map[int][2]string{
+			45: {missedPromptNote, waitsPromptNote},
+			80: {missedNote + keys, waitsNote + keys},
+		}},
+		"compose": {compose, map[int][2]string{
+			24: {composeMissedNarrow, composeWaitsNarrow},
+			40: {composeMissedNarrow, waitsNote + "   " + composeHelpShort},
+			45: {missedNote + "   " + composeHelpNarrow, waitsNote + "   " + composeHelpShort},
+			80: {missedNote + "   " + composeHelp, waitsNote + "   " + composeHelp},
+		}},
+	} {
+		for cols, want := range tc.wants {
+			if tc.s.promptLive() && !tc.s.fits(8, cols) {
+				t.Errorf("the prompt %q does not fit on %d columns", tc.s.confirmationLine(), cols)
+			}
+			for i, note := range []keyNote{keyMissed, keyWaits} {
+				frame := *tc.s
+				frame.missed = note
+				if got := frame.painted(8, cols)[7]; got != want[i] {
+					t.Errorf("%s at %d columns: footer %q, want %q", name, cols, got, want[i])
+				}
+			}
+		}
+	}
+	// No prompt fits on 40 columns. A key that waited there is retired, and the
+	// footer has no note, only the way on.
+	for _, cols := range []uint16{24, 40} {
+		synctest.Test(t, func(t *testing.T) {
+			s := narrowPrompt()
+			l := newMissedKeyLoop(t, s)
+			l.press(l.typed('y', s.generation))
+			l.waits("fits", true)
+			resizeDeskPTY(t, l.out.tty, 8, cols)
+			time.Sleep(time.Second)
+			synctest.Wait()
+			if want := "Enlarge terminal to confirm"[:min(cols, 27)]; l.line(8) != want {
+				t.Errorf("%d columns: footer %q, want %q", cols, l.line(8), want)
+			}
+		})
+	}
+}
+
+// notes keeps the note of each paint from now on, without repeats.
+func (l *missedKeyLoop) notes() *[]keyNote {
+	seen := new([]keyNote)
+	l.out.onPaint(func(footer string) {
+		if note := noteOf(footer); len(*seen) == 0 || (*seen)[len(*seen)-1] != note {
+			*seen = append(*seen, note)
+		}
+	})
+	return seen
+}
+
+// While the worker is held in a read, a key that can still act waits, and no
+// paint says that a key was missed.
+func TestDeskKeyWaitsNote(t *testing.T) {
+	for name, tc := range map[string]struct {
+		open   string // the key that opens the prompt, if any
+		keys   []string
+		change func(*controlFixture)
+		during []keyNote // while the read is held
+		after  []keyNote // once it has ended, in order
+		ops    []string
+		footer string // in the end
+	}{
+		"unchanged": {open: "b", keys: []string{"y"}, during: []keyNote{keyWaits}, after: []keyNote{noKeyNote},
+			ops: []string{clientapi.OpBrakeStop}},
+		"the same key twice": {open: "b", keys: []string{"y", "y"}, during: []keyNote{keyWaits}, after: []keyNote{noKeyNote},
+			ops: []string{clientapi.OpBrakeStop}},
+		"changed, the prompt stays": {open: "b", keys: []string{"y"}, change: func(f *controlFixture) { f.dialog = true },
+			during: []keyNote{keyWaits}, after: []keyNote{keyMissed}, footer: missedNote + "   y confirm   any other key cancels"},
+		"changed, the prompt ends": {open: "b", keys: []string{"y"}, change: func(f *controlFixture) { f.noRows = true },
+			during: []keyNote{keyWaits}, after: []keyNote{noKeyNote}},
+		"cancelled":                 {open: "b", keys: []string{"y", "n"}, during: []keyNote{keyWaits, noKeyNote}},
+		"cancelled by an arrow key": {open: "b", keys: []string{"y", "\x1b[A"}, during: []keyNote{keyWaits, noKeyNote}},
+		"j, then w": {keys: []string{"j", "w"}, during: []keyNote{keyWaits}, after: []keyNote{keyMissed},
+			footer: missedNote + "   j/k select   q quit"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newControlPeer(t)
+				f.steady = time.Now()
+				addOtherLead(f)
+				l := f.worker().loopOver()
+				if tc.open != "" {
+					l.types(tc.open)
+					time.Sleep(5 * time.Second)
+					synctest.Wait()
+					if !strings.HasPrefix(l.line(8), "y confirm") {
+						t.Fatalf("no prompt: %q", l.line(8))
+					}
+				}
+				before := f.requestIndex()
+				resume := l.holdRead(f)
+				seen := l.notes()
+				for _, key := range tc.keys {
+					l.types(key)
+				}
+				time.Sleep(3 * time.Second) // three more repaints
+				synctest.Wait()
+				if !slices.Equal(*seen, tc.during) {
+					t.Errorf("notes during the read %v, want %v", *seen, tc.during)
+				}
+				f.checkOperations(before)
+				if tc.change != nil {
+					f.set(func() { tc.change(f) })
+				}
+				resume()
+				time.Sleep(5 * time.Second)
+				synctest.Wait()
+				if got, want := *seen, append(slices.Clone(tc.during), tc.after...); !slices.Equal(got, want) {
+					t.Errorf("notes %v, want %v", got, want)
+				}
+				if line := l.line(8); !strings.HasPrefix(line, tc.footer) {
+					t.Errorf("footer %q, want %q", line, tc.footer)
+				}
+				f.checkOperations(before, tc.ops...)
+			})
+		})
+	}
+}
+
+// A key typed while the worker acts on an earlier one is dropped. The footer says
+// so at once, but not for the same key again.
+func TestDeskKeyWhileWorkerActs(t *testing.T) {
+	for key, note := range map[string]keyNote{"w": keyMissed, "j": noKeyNote} {
+		t.Run("j then "+key, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newControlPeer(t)
+				f.steady = time.Now()
+				addOtherLead(f)
+				l := f.worker().loopOver()
+				before := f.requestIndex()
+				paused, resume := f.pauseReply(clientapi.OpHello)
+				t.Cleanup(resume)
+				l.types("j")
+				<-paused // the worker took the j and reads the other row
+				synctest.Wait()
+				seen := l.notes()
+				l.types(key)
+				time.Sleep(2 * time.Second) // more repaints
+				synctest.Wait()
+				if want := []keyNote{note}; !slices.Equal(*seen, want) {
+					t.Errorf("notes while the worker acts %v, want %v", *seen, want)
+				}
+				resume()
+				time.Sleep(5 * time.Second)
+				synctest.Wait()
+				if line := l.line(2); !strings.HasPrefix(line, "2/2   other/lead") {
+					t.Errorf("selection %q, want one move", line)
+				}
+				if want := []keyNote{note}; !slices.Equal(*seen, want) {
+					t.Errorf("notes %v, want %v", *seen, want)
+				}
+				f.checkOperations(before)
+			})
+		})
+	}
+}
+
+// A key is retired while the loop writes a paint that says that it waits, and the
+// worker gets ready in the same instant. The key does not reach it.
+func TestDeskKeyRetiredDuringPaint(t *testing.T) {
+	composing := ordinaryScreen()
+	composing.compose = newComposeSession(desk.Draft{})
+	for name, tc := range map[string]struct {
+		s      *deskScreen
+		key    byte
+		change func(*deskScreen)
+	}{
+		"prompt cancelled": {lockScreen(), 'y', func(s *deskScreen) { s.generation.cancelled.Store(true) }},
+		"changed draft":    {composing, keyReview, func(s *deskScreen) { s.compose.input([]byte("more")) }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				l := newMissedKeyLoop(t, tc.s)
+				l.press(l.typed(tc.key, tc.s.generation))
+				l.waits("typed", true)
+				free, stop := make(chan struct{}), make(chan struct{})
+				defer close(stop)
+				got := make(chan byte, 1)
+				go func() {
+					select {
+					case <-free:
+					case <-stop:
+						return
+					}
+					select {
+					case k := <-l.actions:
+						got <- k.key
+					case <-stop:
+					}
+				}()
+				l.out.onPaint(func(footer string) {
+					l.out.painted = nil // this paint only
+					if noteOf(footer) != keyWaits {
+						t.Errorf("footer %q before the change", footer)
+					}
+					tc.change(tc.s)
+					close(free)
+				})
+				l.press(keyMsg{}) // of no paint: the loop drops it and repaints
+				time.Sleep(2 * time.Second)
+				synctest.Wait()
+				select {
+				case k := <-got:
+					t.Errorf("the worker got %q", k)
+				default:
+				}
+			})
+		})
+	}
+}
+
+// The worker is busy while a key waits, and gets ready at the first paint that says
+// that a key was missed. No key typed before that paint reaches it, and the same
+// key typed afterwards does.
+func TestDeskMissedNoteMeansNoKeyActs(t *testing.T) {
+	composing := func() *deskScreen {
+		s := ordinaryScreen()
+		s.compose = newComposeSession(desk.Draft{})
+		return s
+	}
+	repaint := func(l *missedKeyLoop) { l.press(keyMsg{}) } // of no paint: the loop drops it
+	// beforePaint runs do as the next repaint begins, ahead of its look at the size.
+	beforePaint := func(l *missedKeyLoop, do func()) {
+		size := l.terminal.size
+		l.terminal.size = func(fd uintptr) (int, int, bool) {
+			l.terminal.size = size
+			do()
+			return size(fd)
+		}
+		repaint(l)
+	}
+	for name, tc := range map[string]struct {
+		screen func() *deskScreen
+		key    byte
+		retire func(*missedKeyLoop, *deskScreen)
+		again  byte // key, unless its prompt ended
+	}{
+		"new screen": {ordinaryScreen, 'L', func(l *missedKeyLoop, s *deskScreen) {
+			next := *s
+			l.show(&next)
+		}, 'L'},
+		"new screen, the prompt stays": {lockScreen, 'y', func(l *missedKeyLoop, s *deskScreen) {
+			next := *s
+			l.show(&next)
+		}, 'y'},
+		// No y is missed without its prompt. The note is for an L that was typed
+		// before the prompt ended.
+		"ended prompt": {lockScreen, 'y', func(l *missedKeyLoop, s *deskScreen) {
+			old := l.typed('L', nil)
+			s.generation.cancelled.Store(true)
+			repaint(l)
+			l.press(old)
+		}, 'L'},
+		"new screen without the prompt": {lockScreen, 'y', func(l *missedKeyLoop, _ *deskScreen) {
+			old := l.typed('L', nil)
+			l.show(ordinaryScreen())
+			l.press(old)
+		}, 'L'},
+		"resize": {lockScreen, 'y', func(l *missedKeyLoop, _ *deskScreen) {
+			resizeDeskPTY(l.t, l.out.tty, 8, 100)
+			repaint(l)
+		}, 'y'},
+		"resize notice": {lockScreen, 'y', func(l *missedKeyLoop, _ *deskScreen) {
+			l.sigs <- syscall.SIGWINCH
+			synctest.Wait()
+		}, 'y'},
+		"resize notice just before a paint": {lockScreen, 'y', func(l *missedKeyLoop, _ *deskScreen) {
+			beforePaint(l, func() { l.sigs <- syscall.SIGWINCH })
+		}, 'y'},
+		"changed draft": {composing, keyReview, func(l *missedKeyLoop, _ *deskScreen) { l.types("more") }, keyReview},
+		// The text is in the draft, and its message has not reached the loop.
+		"changed draft just before a paint": {composing, keyReview, func(l *missedKeyLoop, s *deskScreen) {
+			beforePaint(l, func() { s.compose.input([]byte("more")) })
+		}, keyReview},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := tc.screen()
+				l := newMissedKeyLoop(t, s)
+				var mu sync.Mutex
+				var order []string // paints and actions
+				add := func(event string) {
+					mu.Lock()
+					defer mu.Unlock()
+					order = append(order, event)
+				}
+				free, stop := make(chan struct{}), make(chan struct{})
+				ready := sync.OnceFunc(func() { close(free) })
+				defer close(stop)
+				go func() {
+					select {
+					case <-free:
+					case <-stop:
+						return
+					}
+					for {
+						select {
+						case k := <-l.actions:
+							add(fmt.Sprintf("action %q", k.key))
+						case <-stop:
+							return
+						}
+					}
+				}()
+				l.out.onPaint(func(footer string) {
+					add("paint " + footer)
+					if noteOf(footer) == keyMissed {
+						ready()
+					}
+				})
+				l.press(l.typed(tc.key, s.generation))
+				l.waits("typed", true)
+				tc.retire(l, s)
+				time.Sleep(2 * time.Second) // more repaints
+				synctest.Wait()
+				mu.Lock()
+				missed := slices.ContainsFunc(order, func(e string) bool { return noteOf(strings.TrimPrefix(e, "paint ")) == keyMissed })
+				acted := slices.ContainsFunc(order, func(e string) bool { return strings.HasPrefix(e, "action") })
+				mu.Unlock()
+				if !missed || acted {
+					t.Fatalf("missed note %v, action %v, in this order: %q", missed, acted, order)
+				}
+				l.press(l.typed(tc.again, l.terminal.prompt.generation))
+				mu.Lock()
+				defer mu.Unlock()
+				if !slices.Contains(order, fmt.Sprintf("action %q", tc.again)) {
+					t.Errorf("the key typed again did not act: %q", order)
+				}
+			})
+		})
 	}
 }

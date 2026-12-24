@@ -43,9 +43,11 @@ const (
 	// narrower screens; the way to leave stays, down to 24 columns.
 	composeHelpShort  = "^S review ^X close ^C quit"
 	composeHelpNarrow = "^C quit  ^S review"
-	// composeMissedNarrow is the whole footer after a missed key on a compose
-	// screen narrower than 45 columns, where the note and a help do not fit.
+	// composeMissedNarrow and composeWaitsNarrow are the whole footer with a
+	// note on a compose screen where the note and a help do not fit: below 45
+	// columns after a missed key, and below 31 while a key waits.
 	composeMissedNarrow = "Key missed. ^C quit"
+	composeWaitsNarrow  = "Key waits. ^C quit"
 	// composePasting and composePastingNarrow are the whole footer while a
 	// paste is open: every key goes into it then, ^C too, so none is named.
 	composePasting       = "Pasting: every key goes into the paste"
@@ -110,16 +112,16 @@ func (c *composeSession) enter(pasting bool) {
 	c.dec = composeDecoder{seq: c.dec.seq[:0], paste: c.dec.paste[:0], pasting: pasting}
 }
 
-// footer is the compose screen's footer for cols columns, with the note after a
-// missed key. An open paste comes before both.
-func (c *composeSession) footer(cols int, missed bool) string {
+// footer is the compose screen's footer for cols columns, with the note on a key
+// that waits or was missed. An open paste comes before both.
+func (c *composeSession) footer(cols int, note keyNote) string {
 	switch {
 	case c.pasting() && len(composePasting) <= cols:
 		return composePasting
 	case c.pasting():
 		return composePastingNarrow
-	case missed:
-		return composeMissedFor(cols)
+	case note != noKeyNote:
+		return composeNotedFor(cols, note)
 	}
 	return composeHelpFor(cols)
 }
@@ -134,14 +136,17 @@ func composeHelpFor(cols int) string {
 	return composeHelpNarrow
 }
 
-// composeMissedFor is the compose screen's footer for cols columns after a
-// missed key: the note before the shortest help that fits beside it, or,
-// below 45 columns, a short footer that keeps the way to leave.
-func composeMissedFor(cols int) string {
+// composeNotedFor is the compose screen's footer for cols columns with a note:
+// the note before the longest help that fits beside it, or, where none does, a
+// short footer that keeps the way to leave.
+func composeNotedFor(cols int, note keyNote) string {
 	for _, h := range []string{composeHelp, composeHelpShort, composeHelpNarrow} {
-		if s := missedNote + "   " + h; len(s) <= cols {
+		if s := note.words() + "   " + h; len(s) <= cols {
 			return s
 		}
+	}
+	if note == keyWaits {
+		return composeWaitsNarrow
 	}
 	return composeMissedNarrow
 }

@@ -81,9 +81,9 @@ type keyMsg struct {
 	prompt     *confirmationGeneration // prompt that data was typed at, if any; a quit read cancelled it
 }
 
-// missedKey is a key that was read and then dropped, because the worker was
-// busy with a refresh or a new screen had been painted. It never acts on a
-// later screen. Until one comes, the worker can still take a key that waits.
+// missedKey is a key that was read and not taken, because the worker was busy
+// with a refresh or a new screen had been painted. It never acts on a later
+// screen. Until it is retired, the worker can still take a key that waits.
 type missedKey struct {
 	key        byte
 	prompt     *confirmationGeneration // the prompt it was typed at, if any
@@ -446,19 +446,52 @@ type deskScreen struct {
 	viewError  string // fixed broker text for this selection, independent of command receipts
 	waiting    string
 	submitting chan uint64 // receives the resize revision after the verified paint and flush
-	missed     bool        // a key for this screen was dropped; only the terminal loop's copy sets it
+	missed     keyNote     // the footer's word on a key typed at this screen; only the terminal loop's copy sets it
+}
+
+// keyNote is what the footer says about a key that the worker has not taken.
+type keyNote uint8
+
+const (
+	noKeyNote keyNote = iota
+	// keyMissed: a key was dropped and can no longer act, and no key waits that
+	// could.
+	keyMissed
+	// keyWaits: a key waits and can still act, because the worker has not taken
+	// a key of this screen yet. It hides a keyMissed for another key until the
+	// worker takes the one that waits.
+	keyWaits
+)
+
+// words is the note that goes before a footer's help.
+func (n keyNote) words() string {
+	if n == keyWaits {
+		return waitsNote
+	}
+	return missedNote
+}
+
+// atPrompt is the whole footer of a prompt that has no room for words ahead of
+// its keys.
+func (n keyNote) atPrompt() string {
+	if n == keyWaits {
+		return waitsPromptNote
+	}
+	return missedPromptNote
 }
 
 const (
 	// missedNote fits the narrowest screen, 24 columns.
 	missedNote = "Key missed. Press again."
-	// missedPromptNote is the whole footer of a prompt that has no room for
-	// missedNote ahead of its keys. It is shorter than any confirmation line.
+	waitsNote  = "Key waits."
+	// The footer of a prompt without room for the note ahead of its keys. Both
+	// are shorter than any confirmation line.
 	missedPromptNote = "Missed. y again, other key cancels"
+	waitsPromptNote  = "Waits. Other key cancels"
 )
 
-// wants reports whether k, which was dropped, would mean something if it were
-// pressed again on this screen. A key that was typed at another prompt, or
+// wants reports whether k, which waits or was dropped, would mean something if it
+// were pressed now on this screen. A key that was typed at another prompt, or
 // before the prompt was shown, does not: the user has to read the prompt first.
 func (s *deskScreen) wants(k missedKey, now time.Time) bool {
 	switch {
@@ -765,12 +798,12 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 	if s.submitting != nil {
 		help = "q quit"
 	}
-	if s.missed && s.compose == nil {
+	if s.missed != noKeyNote && s.compose == nil {
 		// In the footer it hides no receipt, code or confirmation.
-		withNote := missedNote + "   " + help
+		withNote := s.missed.words() + "   " + help
 		switch {
 		case s.promptLive() && len(withNote) > cols:
-			help = missedPromptNote // the way to cancel stays visible
+			help = s.missed.atPrompt() // the way to cancel stays visible
 		default:
 			help = withNote
 		}
@@ -902,7 +935,8 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 			return nil, false
 		}
 	}
-	// missed is the dropped key that the footer tells the user about, until the
+	// missed is the key that the footer calls missed once no key waits: a dropped
+	// one, or the one that waits, in case it is retired. It lasts until the
 	// worker takes a key or this one would mean nothing. taken is the last key
 	// the worker took, at the paint takenAt. The same key again is only a repeat
 	// while the worker acts on that, and also later if it was typed at that paint,
@@ -918,6 +952,27 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 		}
 		missed = k
 		return true
+	}
+	// retire drops the key that waits, for good, if it can no longer act. A new
+	// screen retires it. A key typed at a prompt also goes with that prompt and
+	// with a resize. A cancel (key 0) stays: it wakes the worker, which then clears
+	// the dismissed prompt. On the compose screen it goes when the draft changes:
+	// the reader puts text in the draft before its message comes here.
+	retire := func(prompt inputPrompt) {
+		if deliver == nil {
+			return
+		}
+		gone := held.screen != s
+		if heldPrompt != nil && held.key != 0 {
+			gone = gone || heldPrompt.cancelled.Load() || held.resize != prompt.resize
+		}
+		if !gone && s.compose != nil {
+			draft, _, _ := s.compose.state()
+			gone = draft != heldDraft
+		}
+		if gone {
+			deliver = nil
+		}
 	}
 	for {
 		resize := t.resize.Load()
@@ -945,15 +1000,25 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 		if missed.key != 0 && !(fits && s.wants(missed, now)) {
 			missed = missedKey{}
 			// The note can have been for a later key, dropped while held waited.
-			// Then held gets it back, also if this screen retires held below.
+			// Then held gets it back, also if this screen retires held now.
 			if fits && deliver != nil {
 				drop(waiting())
 			}
 		}
+		// Retire before the paint, so that a key that the footer calls missed can
+		// never act, and one that it says waits still can.
+		retire(prompt)
 		// The note is no part of the published screen or of its prompt, so it
 		// neither flushes input nor starts a new wait.
 		frame := *s
-		frame.missed = missed.key != 0
+		switch {
+		// Once the worker has taken a key of this screen, it publishes a new one,
+		// so a key held after that cannot act.
+		case deliver != nil && taken.screen != s && fits && s.wants(waiting(), now):
+			frame.missed = keyWaits
+		case missed.key != 0:
+			frame.missed = keyMissed
+		}
 		if _, err := out.Write(frame.paint(rows, cols, now)); err != nil {
 			return nil
 		}
@@ -997,31 +1062,21 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 		if prompt.generation != nil && prompt.resize != t.resize.Load() {
 			continue // the flush observed another resize during this paint
 		}
-		// A new screen retires the key that waits. A key typed at a prompt also goes
-		// with that prompt and with a resize, seen or still pending. A cancel (key 0)
-		// stays: it wakes the worker, which then clears the dismissed prompt. A
-		// signal or a cancellation can still come after this look, so the worker
-		// refuses such a key too: by its current screen, promptLive and the resize of
-		// the verified paint.
-		if deliver != nil && held.screen != s {
-			deliver = nil
-		}
+		// Look again after the paint, and for a resize still pending. The reader can
+		// have ended the prompt or changed the draft meanwhile. Its message then
+		// follows and repaints, so no paint is due here: one could flush the cancel
+		// that has to reach the worker. A signal or a cancellation can still come
+		// after this look, so the worker refuses such a key too: by its current
+		// screen, promptLive and the resize of the verified paint.
+		retire(prompt)
 		if deliver != nil && heldPrompt != nil && held.key != 0 {
-			if heldPrompt.cancelled.Load() || held.resize != prompt.resize {
-				deliver = nil
-			} else if sig, pending := pendingSignal(); pending {
+			if sig, pending := pendingSignal(); pending {
 				if sig != syscall.SIGWINCH {
 					return nil
 				}
 				t.resize.Add(1)
 				deliver = nil
 				continue
-			}
-		}
-		if deliver != nil && s.compose != nil {
-			// The reader puts text in the draft before its message comes here.
-			if draft, _, _ := s.compose.state(); draft != heldDraft {
-				deliver = nil
 			}
 		}
 		select {
