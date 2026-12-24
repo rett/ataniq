@@ -689,12 +689,12 @@ stop the same launch once more for that. Each runs the same sequence and moves
 the role from `unknown` to `stopped` once the proof is made, and nothing else
 does: no command reaches `ResolveUnknown` (see
 [`ResolveUnknown`](#resolveunknown)). So a unit that stays loaded and unbound
-keeps its role `unknown` until it is gone. How the owner ends it is in [the next
-section](#ending-a-unit-that-does-not-match-its-launch). A launcher that reports its consumed record as not
-trusted refuses the consumed question, so the close cannot finish until root has
-repaired that record, which this guide does not cover. A role that stays
-`starting` with the reason `launch-intent` is not `unknown`: see "A launch that
-was bound and never sent" above.
+keeps its role `unknown` until it is gone. How the owner ends it is in
+[the next section](#ending-a-unit-that-does-not-match-its-launch). A launcher
+that reports its consumed record as not trusted refuses the consumed question,
+so the close cannot finish until root has repaired that record, which this guide
+does not cover. A role that stays `starting` with the reason `launch-intent` is
+not `unknown`: see "A launch that was bound and never sent" above.
 
 **A state this procedure does not clear.** Everything above assumes that the
 daemon which comes back has the incarnation and the home log that the launcher's
@@ -818,8 +818,11 @@ whole unit name. A step marked read-only changes nothing.
 
    Each unit must show `LoadState=not-found`. The folder that `ControlGroup`
    named in step 2, below `/sys/fs/cgroup`, must be gone, or its file
-   `cgroup.events` must say `populated 0`. If a unit is still loaded, stop it
-   once more. If it stays, report it and do not go on by other means.
+   `cgroup.events` must say `populated 0`. If step 2 showed no `ControlGroup`,
+   only `LoadState` is checked. If the unit is gone and the folder still says
+   `populated 1`, a process of the lead is still there: report it, and do not go
+   on to step 6. If a unit is still loaded, stop it once more. If it stays,
+   report it and do not go on by other means.
 5. **Wait two minutes and read the status again (read-only)**, as in step 1. If
    the role is `stopped`, go to step 7. That happens when the daemon was closing
    the launch by itself, and its log (`journalctl -u DAEMON_UNIT`) then has a
