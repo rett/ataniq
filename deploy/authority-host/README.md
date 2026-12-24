@@ -303,7 +303,8 @@ new files. ID is the release's id and is typed by the owner. `stage` takes only
   release. A stage that passed stays, to be signed and switched from; the
   switch's own `--from` imports it into `releases/<id>` as new files. Only the
   owner's `ah-fetch --drop ID` and `ah-fetch --clean` remove a kept stage; a
-  stage that fails removes its own copy.
+  stage that fails removes its own copy. `ah-switch status` names each
+  release that has a stage there.
 - **The checks, on the copy only.** Folders and regular files with one link
   each (a link, device, fifo, socket or hard link is `bad-entry`); the path
   rules (`bad-name`); every name and sum of `SHA256SUMS`; no
@@ -586,11 +587,22 @@ ah-switch [--root DIR] [--dry] ack --txn ID[,ID...] --asked WORDS
   still to resume, `outcome owed, not final (...)` and no `ack` command,
   since settling it may still change the outcome owed under the same
   transaction and `ack` is refused until then), the owner's last
-  acknowledgement, and the last outcome from `deploy.json`. It takes the
-  lock shared, so what it prints is
+  acknowledgement, the kept stages, and the last outcome from
+  `deploy.json`. It takes the lock shared, so what it prints is
   one state between two switches: while a switch runs it exits 3, and
-  while it reads, a switch is refused with exit 3. It prints all of it or
-  nothing, and it changes nothing.
+  while it reads, a switch is refused with exit 3. It changes nothing, and
+  it prints all of it or nothing, but for the stages: when the stage folder
+  cannot be opened, trusted or read, the one line `kept stages: cannot be
+  read: CODE: ...` stands in their place and the rest is printed.
+
+  Each release with a stage in `/var/lib/authority-host/stage/` has one line,
+  however many stages it has: `kept stage: ID: ah-fetch --resume ID goes on
+  with a kept one, ah-fetch --drop ID removes it`. A name there that is not of
+  the form `<id>.<16 hex digits>` is no stage and is not shown. The line says
+  that a stage is there, not that it passed: a stage takes the lock shared
+  too, so one that is still being made is listed, and so is the one just
+  switched to in the status that `ah-fetch` prints after its switch, before
+  it removes that stage as it ends.
 - `boot` qualifies `current` again after a reboot, with decisions
   inhibited meanwhile, and lifts only the inhibit it wrote itself; it takes
   only `--root` and `--allow-exec`. See "Boot requalification" under "The

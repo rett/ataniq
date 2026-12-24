@@ -8,6 +8,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -16,7 +18,7 @@ import (
 // releases/ and outside any folder a release is fetched into. Each stage is
 // a new folder in it, <id>.<16 hex digits>, that stays once the stage passes
 // (for the owner to sign, then to switch from); nothing but the owner's own
-// cleaning removes one that passed.
+// cleaning removes one that passed. Status names the releases that have one.
 const StageDir = "stage"
 
 // maxSummaryUnits bounds the services the summary of a stage names.
@@ -315,22 +317,28 @@ func (s *Switcher) stageCounter(id ReleaseID) (string, uint64, error) {
 	return line, highest, err
 }
 
-// openStageParent opens StageDir in the state folder, which lockWith
-// opened and checked from the root down (see openTrusted), making StageDir
-// with mode 0700 when it is missing; never the state folder itself. StageDir
-// must be a real folder, trusted as the state folder is, and of mode 0700.
+// openStageParent opens StageDir for a stage (see openStageDir), making it
+// with mode 0700 when it is missing; never the state folder itself.
 func (s *Switcher) openStageParent() (*os.Root, error) {
-	full := filepath.Join(s.stateDir(), StageDir)
-	info, err := s.stateRoot.Lstat(StageDir)
-	if errors.Is(err, fs.ErrNotExist) {
+	if _, err := s.stateRoot.Lstat(StageDir); errors.Is(err, fs.ErrNotExist) {
 		if err = s.stateRoot.Mkdir(StageDir, 0o700); err == nil {
 			// The umask cannot widen 0700, but may narrow it.
 			err = s.stateRoot.Chmod(StageDir, 0o700)
 		}
-		if err == nil || errors.Is(err, fs.ErrExist) {
-			info, err = s.stateRoot.Lstat(StageDir)
+		if err != nil && !errors.Is(err, fs.ErrExist) {
+			return nil, err
 		}
 	}
+	return s.openStageDir()
+}
+
+// openStageDir opens StageDir in the state folder, which lockWith opened and
+// checked from the root down (see openTrusted), and makes nothing: a missing
+// StageDir is fs.ErrNotExist. It must be a real folder, trusted as the state
+// folder is, and of mode 0700.
+func (s *Switcher) openStageDir() (*os.Root, error) {
+	full := filepath.Join(s.stateDir(), StageDir)
+	info, err := s.stateRoot.Lstat(StageDir)
 	if err == nil {
 		err = s.trusted(full, info, true)
 	}
@@ -359,6 +367,46 @@ func newStageName(id ReleaseID) (string, error) {
 		return "", err
 	}
 	return id.Name + "." + hex.EncodeToString(b[:]), nil
+}
+
+// stagePattern is the form of a name newStageName makes; its first group is
+// still to be parsed as a release id.
+var stagePattern = regexp.MustCompile(`^(.+)\.[0-9a-f]{16}$`)
+
+// keptStages is the releases that have a stage in StageDir, each once and
+// sorted: the ids of the names newStageName makes. A name of another form is
+// no stage and is passed over. It reads the names only, opens no stage and
+// makes nothing; without StageDir there is none.
+func (s *Switcher) keptStages() ([]string, error) {
+	parent, err := s.openStageDir()
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer parent.Close()
+	d, err := parent.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	defer d.Close()
+	names, err := d.Readdirnames(-1)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, name := range names {
+		m := stagePattern.FindStringSubmatch(name)
+		if m == nil {
+			continue
+		}
+		if id, err := ParseID(m[1]); err == nil {
+			ids = append(ids, id.Name)
+		}
+	}
+	slices.Sort(ids)
+	return slices.Compact(ids), nil
 }
 
 // stageContent checks a stage's copy as the switch checks a release before
