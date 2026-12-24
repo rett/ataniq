@@ -312,6 +312,28 @@ func TestManagedRetire(t *testing.T) {
 		f.want("sample", AdminRetired{Left: 18, Codes: want})
 	})
 
+	// A launch the launcher refuses for good is in neither count: only the
+	// journal has its code, once.
+	t.Run("RefusedForGoodIsNotCounted", func(t *testing.T) {
+		var lead, co []assignment.LaunchID
+		f := newRetireRig(t, func(r *mrRig) { lead, co = retireProject(r, "sample", 1) })
+		f.tree.folder("sample")
+		f.l.answer = retireByLaunch(map[assignment.LaunchID]string{co[0]: "bad-signature"})
+		lines := f.want("sample", AdminRetired{Retired: 1, Codes: []string{}})
+		want := []string{
+			fmt.Sprintf("ataniqd: managed retire of sample/coord/feature, launch %d/%s (admin): bad-signature", co[0].Epoch, co[0].Intent),
+			fmt.Sprintf("ataniqd: managed retire of sample/lead, launch %d/%s (admin): retired", lead[0].Epoch, lead[0].Intent),
+			"ataniqd: managed retire of sample (admin): 1 retired, 0 left, removed no",
+		}
+		if !reflect.DeepEqual(lines, want) {
+			t.Fatalf("journal %q, want %q", lines, want)
+		}
+		lines = f.want("sample", AdminRetired{Codes: []string{}})
+		if n := len(f.asked()); n != 2 || len(lines) != 1 {
+			t.Fatalf("%d calls after a second retire, want the first one's two; journal %q", n, lines)
+		}
+	})
+
 	t.Run("UnansweredReportsWhatWasDone", func(t *testing.T) {
 		bound := adminRetireTimeout
 		adminRetireTimeout = 50 * time.Millisecond
