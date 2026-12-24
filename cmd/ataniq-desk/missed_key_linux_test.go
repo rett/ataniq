@@ -2,13 +2,16 @@ package main
 
 import (
 	"os"
+	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"ataniq/internal/clientapi"
 	"ataniq/internal/terminalconsole/leadctl/desk"
+	"ataniq/internal/viewwire"
 
 	"golang.org/x/sys/unix"
 )
@@ -47,6 +50,251 @@ func TestDeskMissedConfirmation(t *testing.T) {
 		return strings.Contains(line, "L lock desk") && !strings.Contains(line, missedNote)
 	})
 	f.checkOperations(before, clientapi.OpBrakeStop)
+}
+
+// newSteadyDesk is a desk whose refreshes change nothing until the test does,
+// and come often enough to wait for.
+func newSteadyDesk(t *testing.T) *controlFixture {
+	f := newControlPeer(t)
+	f.steady = time.Now()
+	f.tuneViews = func(v *Views) { v.refreshEvery = 50 * time.Millisecond }
+	f.startTerminal()
+	f.ready()
+	return f
+}
+
+// settle returns when every read that has begun is over, with the screen it
+// published, and at least one that began after the call.
+func (f *controlFixture) settle() {
+	f.t.Helper()
+	from := f.requestIndex()
+	waitFor(f.t, "three more refreshes", func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		hellos := 0
+		for _, r := range f.requests[from:] {
+			if r.Op == clientapi.OpHello {
+				hellos++
+			}
+		}
+		return hellos >= 3
+	})
+}
+
+// prompts opens the prompt of key. The first refresh after a change publishes
+// once more, which would drop the key.
+func (f *controlFixture) prompts(key, words string) {
+	f.t.Helper()
+	f.settle()
+	f.key(key)
+	f.sees(testRows-1, words)
+	f.sees(testRows, "y confirm")
+}
+
+// awaitHello returns the reply of the paused hello, not yet sent.
+func (f *controlFixture) awaitHello(paused <-chan any) clientapi.ManagedHelloResult {
+	f.t.Helper()
+	select {
+	case reply := <-paused:
+		return reply.(clientapi.ManagedHelloResult)
+	case <-time.After(5 * time.Second):
+		f.t.Fatal("no read began")
+	}
+	panic("unreachable")
+}
+
+// typedInRead holds the next refresh at its hello and types key, which the
+// terminal then keeps for the worker.
+func (f *controlFixture) typedInRead(key string) (reply clientapi.ManagedHelloResult, before int, resume func()) {
+	f.t.Helper()
+	f.settle()
+	paused, resume := f.pauseReply(clientapi.OpHello)
+	f.t.Cleanup(resume)
+	reply = f.awaitHello(paused)
+	before = f.requestIndex()
+	f.key(key)
+	f.sees(testRows, missedNote)
+	return reply, before, resume
+}
+
+func (f *controlFixture) set(change func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	change()
+}
+
+// submits checks that op was sent once, for the row on the screen.
+func (f *controlFixture) submits(before int, op string) {
+	f.t.Helper()
+	waitFor(f.t, "the confirmed "+op, func() bool { return len(f.effects()) != 0 })
+	f.settle()
+	f.checkOperations(before, op)
+	req := f.operation(op)
+	cmd, err := clientapi.DecodeLeadCommand(op, req.Params)
+	if err != nil || req.Target != f.row.Target || cmd.Launch != f.row.Launch.ID() || (cmd.WindowEpoch == 7) != (op != clientapi.OpBrakeStop) || (cmd.Card == startID) != (op == clientapi.OpLeadStart) {
+		f.t.Fatalf("submitted %+v for %q, %v", cmd, req.Target, err)
+	}
+}
+
+// A key typed while the desk reads the directory and status again acts when the
+// read changed nothing, and otherwise is dropped with the note. The worker and
+// the terminal's loop run together, and the read is held while the key comes.
+func TestDeskKeyOverRefresh(t *testing.T) {
+	brake := func(f *controlFixture) { f.prompts("b", "Brake-stop tools/lead") }
+	stop := func(f *controlFixture) {
+		f.settle()
+		f.open()
+		f.prompts("x", "Stop tools/lead")
+	}
+	start := func(f *controlFixture) {
+		f.settle()
+		f.open()
+		f.settle()
+		f.key("s")
+		f.sees(3, "R2D-9XK")
+		f.set(func() { f.approved, f.pending = true, "" })
+		f.sees(testRows, "s start")
+		f.prompts("s", "Start tools/lead")
+	}
+	cases := map[string]func(*controlFixture){
+		"plain key": func(f *controlFixture) {
+			_, before, resume := f.typedInRead("v")
+			resume()
+			f.sees(4, paneText)
+			f.settle()
+			f.checkOperations(before, viewwire.OpViewOpen)
+		},
+		"pressed twice": func(f *controlFixture) {
+			brake(f)
+			_, before, resume := f.typedInRead("y")
+			f.key("y")
+			waitFor(f.t, "the second key read", func() bool {
+				f.terminal.mu.Lock()
+				defer f.terminal.mu.Unlock()
+				n, err := f.terminal.queued()
+				return n == 0 && err == nil
+			})
+			f.sees(testRows, "y confirm")
+			resume()
+			f.submits(before, clientapi.OpBrakeStop)
+		},
+		// The next tick is due when the read ends. The key can wait for that read
+		// too, or go first.
+		"two reads": func(f *controlFixture) {
+			brake(f)
+			_, before, resume := f.typedInRead("y")
+			paused, resumeNext := f.pauseReply(clientapi.OpHello)
+			f.t.Cleanup(resumeNext)
+			resume()
+			f.awaitHello(paused)
+			resumeNext()
+			f.submits(before, clientapi.OpBrakeStop)
+		},
+		"cancel key": func(f *controlFixture) {
+			brake(f)
+			_, before, resume := f.typedInRead("y")
+			f.key("n")
+			f.sees(testRows, "b brake-stop")
+			resume()
+			f.settle()
+			f.checkOperations(before)
+		},
+		"quit key": func(f *controlFixture) {
+			brake(f)
+			_, before, resume := f.typedInRead("y")
+			f.key("q")
+			waitFor(f.t, "the end of the session", func() bool { return strings.Contains(f.screen.String(), screenOff) })
+			resume()
+			f.checkOperations(before)
+		},
+		"resize": func(f *controlFixture) {
+			brake(f)
+			_, before, resume := f.typedInRead("y")
+			f.signals <- syscall.SIGWINCH
+			f.sees(testRows, missedNote+"   y confirm")
+			resume()
+			f.settle()
+			f.checkOperations(before)
+			f.sees(testRows, missedNote+"   y confirm")
+			f.key("y")
+			f.submits(before, clientapi.OpBrakeStop)
+		},
+		"another directory": func(f *controlFixture) {
+			brake(f)
+			_, before, resume := f.typedInRead("y")
+			f.set(func() { f.refuseLists = 1 })
+			resume()
+			f.settle()
+			f.sees(testRows, "b brake-stop")
+			f.checkOperations(before)
+		},
+		// The retry replaced the screen, so the desk shows its state again even
+		// if that is what the screen before the retry showed.
+		"same directory after a retry": func(f *controlFixture) {
+			_, before, resume := f.typedInRead("v")
+			f.set(func() { f.refuseOp = clientapi.OpDirectoryList })
+			paused, resumeNext := f.pauseReply(clientapi.OpHello)
+			f.t.Cleanup(resumeNext)
+			resume()
+			f.awaitHello(paused)
+			f.sees(1, "refreshing directory")
+			f.set(func() { f.refuseOp = "" })
+			resumeNext()
+			f.sees(1, "no active control window")
+			f.settle()
+			f.checkOperations(before)
+		},
+	}
+	for name, tc := range map[string]struct {
+		prompt func(*controlFixture)
+		op     string
+	}{"brake-stop": {brake, clientapi.OpBrakeStop}, "stop": {stop, clientapi.OpLeadStop}, "start": {start, clientapi.OpLeadStart}} {
+		cases["unchanged/"+name] = func(f *controlFixture) {
+			tc.prompt(f)
+			_, before, resume := f.typedInRead("y")
+			resume()
+			f.submits(before, tc.op)
+		}
+	}
+	// note: the prompt stays, so the note tells the user to press y again.
+	for name, tc := range map[string]struct {
+		change func(*controlFixture, clientapi.ManagedHelloResult)
+		note   bool
+	}{
+		"epoch": {func(f *controlFixture, _ clientapi.ManagedHelloResult) { f.epoch = 8 }, false},
+		"launch": {func(f *controlFixture, _ clientapi.ManagedHelloResult) {
+			f.row.Launch = &clientapi.DirectoryLaunch{Epoch: 13, Intent: strings.Repeat("c", 32)}
+		}, false},
+		"selection": {func(f *controlFixture, _ clientapi.ManagedHelloResult) { f.noRows = true }, false},
+		"rows": {func(f *controlFixture, reply clientapi.ManagedHelloResult) {
+			reply.Capabilities[addOtherLead(f).Target] = f.otherOps
+		}, true},
+		"capabilities": {func(f *controlFixture, reply clientapi.ManagedHelloResult) {
+			f.omitView = true
+			ops := reply.Capabilities[f.row.Target]
+			reply.Capabilities[f.row.Target] = slices.DeleteFunc(ops, func(op string) bool { return op == viewwire.OpViewOpen })
+		}, true},
+	} {
+		cases["changed/"+name] = func(f *controlFixture) {
+			stop(f)
+			reply, before, resume := f.typedInRead("y")
+			f.set(func() { tc.change(f, reply) })
+			resume()
+			f.settle()
+			if tc.note {
+				f.sees(testRows, missedNote+"   y confirm")
+			} else {
+				f.sees(testRows, "L lock desk")
+				if line := f.line(testRows); strings.Contains(line, missedNote) {
+					f.t.Errorf("footer %q without the prompt", line)
+				}
+			}
+			f.checkOperations(before)
+		}
+	}
+	for name, test := range cases {
+		t.Run(name, func(t *testing.T) { test(newSteadyDesk(t)) })
+	}
 }
 
 // ptyScreen keeps what the terminal loop paints. Its size is that of tty.

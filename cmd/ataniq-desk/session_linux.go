@@ -437,8 +437,9 @@ func bar(dst []byte, row, cols int, text string) []byte {
 	return deskgrid.Draw(dst, deskgrid.Rect{Row: row, Col: 1, Rows: 1, Cols: cols}, &deskgrid.Grid{Rows: [][]deskgrid.Cell{cells}})
 }
 
-// Each published screen belongs to one reading of one connection. A key for
-// a superseded screen cannot act on a new selection or survive a reconnect.
+// Each published screen belongs to one reading of one connection, and to the
+// later ones that changed nothing (see unchanged). A key for a superseded
+// screen cannot act on a new selection or survive a reconnect.
 type deskScreen struct {
 	deskState
 	view       *View
