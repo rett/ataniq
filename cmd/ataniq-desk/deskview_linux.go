@@ -43,6 +43,7 @@ type viewInput struct {
 	Waiting, StaleFirst            bool
 	AwaitReceipt, BrakeBlocked     bool
 	SendBlocked                    bool // no room for a send, or another command is unresolved
+	TableFull                      bool // no place for another unresolved command ID
 	Now                            time.Time
 }
 
@@ -166,6 +167,11 @@ func deriveView(in viewInput) deskView {
 	// submit a lead command while earlier replies are unresolved.
 	if in.AwaitReceipt {
 		v.Ops.Stop, v.Ops.Start, v.Ops.StartRequest = false, false, false
+	}
+	// Unresolved sends leave room for a stop or a start (see maxSends), but
+	// nothing is offered that a full table has no place for.
+	if in.TableFull {
+		v.Ops.Stop, v.Ops.Start, v.Ops.Send = false, false, false
 	}
 	switch {
 	case locked:

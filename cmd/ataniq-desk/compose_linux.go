@@ -38,7 +38,11 @@ const (
 	// character, with the kinds of character the draft refuses.
 	refusedKindsLine = "Refused: characters that draw nothing, controls such as tab and escape, format characters such as a bidirectional mark, line and paragraph separators, and spaces other than the plain space."
 	composeHelp      = "^S review   ^X close, draft kept   ^C quit"
-	emptyDraftNote   = "Nothing to send."
+	// composeHelpShort and composeHelpNarrow stand for composeHelp on
+	// narrower screens; the way to leave stays, down to 24 columns.
+	composeHelpShort  = "^S review ^X close ^C quit"
+	composeHelpNarrow = "^C quit  ^S review"
+	emptyDraftNote    = "Nothing to send."
 	// sendNotOfferedNote ends a compose screen whose send is no longer
 	// offered, or whose lead is no longer selected.
 	sendNotOfferedNote = "Send is not offered now. The draft is kept."
@@ -89,11 +93,23 @@ func (c *composeSession) input(b []byte) byte {
 	return 0
 }
 
-// enter starts the decoder inside a paste when the terminal was in one.
+// enter starts the decoder afresh each time the screen takes the keyboard,
+// inside a paste when the terminal was in one: what a paste or a sequence
+// left when the screen was last left is dropped, never joined to later input.
 func (c *composeSession) enter(pasting bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.dec.pasting = pasting
+	c.dec = composeDecoder{seq: c.dec.seq[:0], paste: c.dec.paste[:0], pasting: pasting}
+}
+
+// composeHelpFor is the compose screen's footer for cols columns.
+func composeHelpFor(cols int) string {
+	for _, h := range []string{composeHelp, composeHelpShort} {
+		if len(h) <= cols {
+			return h
+		}
+	}
+	return composeHelpNarrow
 }
 
 // pasting reports whether the session ends inside a paste.
@@ -477,10 +493,22 @@ func (p *pendingCommands) awaits() bool {
 	return false
 }
 
-// blocksSend reports whether a send cannot be added: no room, or another
-// command than a send is unresolved.
+// maxSends is the most unresolved sends the desk keeps. The last two places
+// of the table stay for a stop or a start, which unresolved sends never
+// withhold.
+const maxSends = len(pendingCommands{}.items) - 2
+
+// blocksSend reports whether a send cannot be added: maxSends sends are
+// unresolved, the table is full, or another command than a send is
+// unresolved.
 func (p *pendingCommands) blocksSend() bool {
-	return p.count == len(p.items) || p.awaits()
+	sends := 0
+	for _, it := range p.items[:p.count] {
+		if it.Op == clientapi.OpLeadSend {
+			sends++
+		}
+	}
+	return sends >= maxSends || p.full() || p.awaits()
 }
 
 // textRows lays out lines on rows of at most cols cells, after a gutter of two
@@ -561,7 +589,10 @@ func plainRow(s string) []deskgrid.Cell {
 // its cursor up, as much as fits.
 func (c *composeSession) grid(paneRows, cols int) *deskgrid.Grid {
 	draft, refusal, _ := c.state()
-	g := &deskgrid.Grid{Rows: [][]deskgrid.Cell{plainRow(noApprovalLine)}}
+	g := &deskgrid.Grid{}
+	for _, l := range wrapWords(noApprovalLine, cols) {
+		g.Rows = append(g.Rows, plainRow(l))
+	}
 	if refusal == desk.RefusedCharacter {
 		for _, l := range wrapWords(refusedKindsLine, cols) {
 			g.Rows = append(g.Rows, plainRow(l))

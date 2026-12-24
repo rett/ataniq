@@ -117,6 +117,7 @@ type controlFixture struct {
 	// answered with the next of sendReceipts, or done.
 	sendOffered, sendGranted bool
 	sendReceipts             []clientapi.LeadReceipt
+	terminal                 *deskTerminal // the session's, with startTerminal
 }
 
 func newControlPeer(t *testing.T) *controlFixture {
@@ -153,6 +154,7 @@ func (f *controlFixture) startTerminal() {
 	f.client = client
 	done := make(chan error, 1)
 	var terminal deskTerminal
+	f.terminal = &terminal
 	f.ticks = make(chan time.Time)
 	terminal.ticks = f.ticks
 	f.advancePrompt = advanceAndArm(t, &terminal, fakePromptClock(&terminal))

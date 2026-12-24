@@ -349,6 +349,7 @@ is used or forgotten.
 | `x` | Review a seat or root window stop for the recorded launch and its reported coordinator count. |
 | `b` | Review a brake-stop from the view tier, with the same launch and count checks. |
 | `s` | Request a start card. After seat approval, press `s` again to review the start. |
+| `m` | Write a message to the lead where the window holds send, and review it before sending; see [writing a message at the desk](#writing-a-message-at-the-desk-m). |
 | `r` | Read the receipt for the displayed unresolved command ID. |
 | `n` | Cycle through unresolved IDs or show one after a settled result. |
 | `c` | Close the seat-approved window or withdraw its pending request after confirmation. |
@@ -452,8 +453,12 @@ cannot rule out an effect. If the outcome stays unresolved, have the
 operator check the control journal and launch evidence before deciding
 what to do.
 
-While any ID remains unresolved, the broker withholds both uses of `s`
-and ordinary stop (`x`). You can still view, close or lock when offered.
+While a start, stop or brake-stop ID remains unresolved, the broker
+withholds both uses of `s`, ordinary stop (`x`) and `m`. An unresolved send
+withholds only the next send: at most six sends stay unresolved, so the last
+two places stay for a stop or a start. At eight unresolved commands the
+broker offers no `s`, `x`, `m` or `b` until one settles. You can still view,
+close or lock when offered.
 For example, to brake a different lead, select it with `j` or `k`, press
 `b` if offered, check the launch and coordinator count and confirm with
 `y`. This brake gets its own ID. The broker blocks brakes on each unresolved
@@ -881,8 +886,22 @@ holder settles it, and the desk drops it. The result
 `not sent: an earlier message's outcome is uncertain; look at it first`
 means that the daemon holds a send of the launch uncertain that this one did
 not name: look at the lead's view and the receipts first. An unresolved send
-never withholds stop, start or brake-stop. Sending waits while a start, stop
-or brake-stop is unresolved, or while eight commands are.
+withholds only the next send, and at most six sends stay unresolved. Sending
+also waits while a start, stop or brake-stop is unresolved. At eight
+unresolved commands, sends among them, the desk offers no stop, start, send
+or brake-stop until one settles (see
+[recovering a lost reply](#recovering-a-lost-reply)).
+
+Two limits:
+
+- The desk keeps the uncertain message's command ID in its own process only.
+  After a new login it can no longer name it, and every later send to that
+  launch ends with
+  `not sent: an earlier message's outcome is uncertain; look at it first`
+  until the lead has been stopped and started again.
+- Keys typed while the screen changes are dropped, as on every desk screen:
+  right after `m`, after Ctrl-S or Ctrl-X, and when a refresh closes the
+  compose screen.
 
 The text of a message stays on the compose and confirmation screens. A
 receipt, a note, an error and the exit diagnostic name the command ID only.

@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -567,12 +569,22 @@ func TestDeskComposeAtTerminal(t *testing.T) {
 	f.key("\x1b[200~two\r\nthree\x1b[201~")
 	f.sees(7, "three")
 	f.key(string(rune(keyReview)))
-	waitFor(t, "the confirmation", func() bool { return strings.Contains(f.line(testRows-1), "Send the message above to tools/lead") })
-	f.key("y") // within the prompt's first 600 ms: dropped
-	f.sees(testRows-1, "Send the message above to tools/lead")
-	if len(f.sends()) != 0 {
-		t.Fatal("an early y sent the message")
+	// The terminal has published the confirmation as its prompt: a y now is
+	// read at the prompt, within its first 600 ms, which the fake clock holds.
+	var prompt *confirmationGeneration
+	waitFor(t, "the published prompt", func() bool { prompt = f.terminal.publishedPrompt(); return prompt != nil })
+	f.key("y")
+	waitFor(t, "the early y read", func() bool { n, err := f.terminal.queued(); return err == nil && n == 0 })
+	for range 50 {
+		if len(f.sends()) != 0 {
+			t.Fatal("a y within the prompt's wait sent the message")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
+	if prompt.cancelled.Load() || f.terminal.publishedPrompt() != prompt {
+		t.Fatal("the early y ended the prompt")
+	}
+	f.sees(testRows-1, "Send the message above to tools/lead")
 	f.key("y")
 	waitFor(t, "the send", func() bool { return len(f.sends()) == 1 })
 	sent := f.sends()[0]
@@ -581,4 +593,140 @@ func TestDeskComposeAtTerminal(t *testing.T) {
 		t.Fatalf("sent %q, %v", text, err)
 	}
 	f.sees(testRows-2, "lead.send: sent")
+	if len(f.sends()) != 1 {
+		t.Fatal("the message was sent more than once")
+	}
+}
+
+// publishedPrompt is the confirmation the terminal has published as its
+// prompt, if any.
+func (t *deskTerminal) publishedPrompt() *confirmationGeneration {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.prompt.generation
+}
+
+// admitRPC answers every submitted lead command with an admitted receipt of
+// result.
+type admitRPC struct{ result string }
+
+func (admitRPC) Hello(context.Context) (clientapi.ManagedHelloResult, error) {
+	return clientapi.ManagedHelloResult{}, errors.New("not here")
+}
+
+func (admitRPC) Directory(context.Context, clientapi.TargetCapabilities) (clientapi.DirectoryListResult, error) {
+	return clientapi.DirectoryListResult{}, errors.New("not here")
+}
+
+func (a admitRPC) Call(_ context.Context, _, _ string, params, result any) error {
+	cmd, ok := params.(clientapi.LeadCommand)
+	if !ok {
+		return errors.New("not a lead command")
+	}
+	raw, err := json.Marshal(clientapi.Admitted{CommandID: cmd.CommandID, Admission: "adm", Receipt: clientapi.LeadReceipt{Result: a.result}})
+	*result.(*json.RawMessage) = raw
+	return err
+}
+
+// Unresolved sends leave room for a stop: with maxSends of them x is offered
+// and its ID is added, and m is not. A full table offers neither x nor m,
+// a submit adds nothing, and add itself refuses.
+func TestDeskComposeTableRoom(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		_, w := composeStart(t)
+		s := w.screen.deskState
+		sel := s.selection()
+		for range maxSends {
+			if !s.pending.add(pendingCommand{sel.Target, clientapi.ReceiptLookup{Op: clientapi.OpLeadSend,
+				Command: clientapi.LeadCommand{CommandID: freshID(), Launch: sel.Launch}}, "uncertain"}) {
+				t.Fatal("no room for a send")
+			}
+		}
+		if s.can(clientapi.OpLeadSend) || !s.can(clientapi.OpLeadStop) || !s.can(clientapi.OpBrakeStop) {
+			t.Fatalf("with %d unresolved sends: send %v, stop %v, brake %v", maxSends,
+				s.can(clientapi.OpLeadSend), s.can(clientapi.OpLeadStop), s.can(clientapi.OpBrakeStop))
+		}
+		stop := func() desk.Confirmation {
+			s.generation = new(confirmationGeneration)
+			s.generation.rootExpires = s.root.ExpiresAt
+			s.confirm = desk.Confirmation{Selection: s.selectionFor(clientapi.OpLeadStop), Op: clientapi.OpLeadStop}
+			return s.confirm
+		}
+		var outcome string
+		if err := s.submit(t.Context(), admitRPC{"uncertain"}, stop(), &outcome); err != nil {
+			t.Fatal(err)
+		}
+		if s.pending.count != maxSends+1 || s.pending.items[maxSends].Op != clientapi.OpLeadStop {
+			t.Fatalf("the stop was not kept: %d unresolved", s.pending.count)
+		}
+		// A brake of another target fills the table.
+		if !s.pending.add(pendingCommand{freshID(), clientapi.ReceiptLookup{Op: clientapi.OpBrakeStop,
+			Command: clientapi.LeadCommand{CommandID: freshID()}}, "unknown"}) || !s.pending.full() {
+			t.Fatal("the table is not full")
+		}
+		for _, op := range []string{clientapi.OpLeadStop, clientapi.OpLeadStart, clientapi.OpLeadSend, clientapi.OpBrakeStop} {
+			if s.can(op) {
+				t.Errorf("a full table offers %s", op)
+			}
+		}
+		before := s.pending
+		if err := s.submit(t.Context(), admitRPC{"done"}, stop(), &outcome); err != nil || s.pending != before ||
+			s.note != "Selection or permission changed. Action cancelled." {
+			t.Fatalf("a submit at a full table: %v, %d unresolved, note %q", err, s.pending.count, s.note)
+		}
+		if s.pending.add(pendingCommand{}) || s.pending != before {
+			t.Fatal("add took a ninth command")
+		}
+	})
+}
+
+// The compose screen keeps its line on what a message is whole, and the way
+// to leave, down to the narrowest frame.
+func TestDeskComposeNarrow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		_, w := composeStart(t)
+		w.press('m')
+		for _, cols := range []int{24, 40} {
+			var rows []string
+			for _, row := range w.screen.compose.grid(12, cols).Rows {
+				var b strings.Builder
+				for _, c := range row {
+					b.WriteRune(c.Rune)
+				}
+				if b.Len() > cols {
+					t.Errorf("%d columns: row %q is too wide", cols, b.String())
+				}
+				rows = append(rows, b.String())
+			}
+			if !strings.HasPrefix(strings.Join(rows, " "), noApprovalLine) {
+				t.Errorf("%d columns: %q", cols, rows)
+			}
+			for _, missed := range []bool{false, true} {
+				s := *w.screen
+				s.missed = missed
+				help := composeHelpFor(cols)
+				if page := string(s.paint(12, cols, time.Now())); !strings.Contains(help, "^C quit") || len(help) > cols || !strings.Contains(page, help) {
+					t.Errorf("%d columns, missed %v: footer %q", cols, missed, help)
+				}
+			}
+		}
+	})
+}
+
+// A paste cut off when the screen was left is not joined to a later one.
+func TestDeskComposeEnter(t *testing.T) {
+	c := newComposeSession(desk.Draft{})
+	c.enter(false)
+	c.input([]byte("\x1b[200~cut"))
+	c.enter(false)
+	c.input([]byte("x"))
+	c.input([]byte("\x1b[200~ab"))
+	c.enter(true)
+	c.input([]byte("cd\x1b[201~"))
+	c.input([]byte("\x1b["))
+	c.enter(false)
+	c.input([]byte("A"))
+	if d, r, _ := c.state(); d.Body() != "xcdA" || r != desk.Accepted {
+		t.Fatalf("draft %q, %q", d.Body(), r)
+	}
 }

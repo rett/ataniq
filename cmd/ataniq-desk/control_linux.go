@@ -129,6 +129,7 @@ func (s deskState) viewInput(now time.Time) viewInput {
 	return viewInput{
 		Selected:       selected,
 		AwaitReceipt:   s.pending.awaits(),
+		TableFull:      s.pending.full(),
 		BrakeBlocked:   s.pending.blocksBrake(row.Target),
 		SendBlocked:    s.pending.blocksSend(),
 		Confirmable:    confirmable(row.LeadRole),
@@ -530,11 +531,18 @@ func (p *pendingCommands) next() {
 }
 
 // The submission gate has checked capacity and target before dispatch.
-func (p *pendingCommands) add(item pendingCommand) {
+// add reports false, and adds nothing, when the table is full.
+func (p *pendingCommands) add(item pendingCommand) bool {
+	if p.full() {
+		return false
+	}
 	p.cursor = p.count
 	p.items[p.cursor] = item
 	p.count++
+	return true
 }
+
+func (p *pendingCommands) full() bool { return p.count >= len(p.items) }
 
 func (p *pendingCommands) settle() {
 	copy(p.items[p.cursor:], p.items[p.cursor+1:p.count])
@@ -547,7 +555,9 @@ func (p *pendingCommands) settle() {
 // submit uses the worker's refreshed facts and checks time-sensitive permissions
 // again after the verified screen has been published.
 func (s *deskState) submit(ctx context.Context, c deskRPC, shown desk.Confirmation, outcome *string) error {
-	if s.generation.cancelled.Load() || !s.canSubmit(shown) {
+	// A command needs a place for its unresolved ID: nothing is added to a
+	// full table, whatever the view offered.
+	if s.generation.cancelled.Load() || !s.canSubmit(shown) || (!revocation(shown.Op) && s.pending.full()) {
 		s.note = "Selection or permission changed. Action cancelled."
 		return nil
 	}
