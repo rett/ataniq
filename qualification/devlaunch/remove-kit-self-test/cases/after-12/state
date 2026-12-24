@@ -3,7 +3,9 @@ json absent
 lock absent
 lead.d absent
 workspace absent
+recordings absent
 temp/tmp present
 temp/var/tmp present
 temp/dev/shm present
+capture-folder absent
 upstream absent

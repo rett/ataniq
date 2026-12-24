@@ -2,8 +2,10 @@
 # remove-kit.sh: the dev removal kit of the scratch machine. It removes one
 # managed project from a host of the dev layout: root's sandbox inputs of the
 # project, the launcher's line of the project, the workspace, the upstream when
-# the owner's word names it, and the project's two accounts (the holder and the
-# workload). Searches then prove that no file of the two accounts is left. The
+# the owner's word names it, the project's recording switches and its recordings
+# folder (or, on the word "recordings keep", that folder is given to root and
+# stays), and the project's two accounts (the holder and the workload). Searches
+# then prove that no file of the two accounts is left. The
 # kit prints a plan with its SHA-256 and applies it only when root confirms that
 # digest. The upstream is bound to the project: it has at least three
 # components, its last one is NAME or NAME.git, and while it exists it has the
@@ -55,20 +57,24 @@
 # The kit never runs git, ssh, sudo, su, runuser, an editor, an interpreter, or
 # any file of the workspace, the upstream or the managed executable folder;
 # never systemctl with a verb but list-units, list-unit-files and show; never
-# userdel or groupdel with an option; never chown, and chmod only in a sample
+# userdel or groupdel with an option; chown only on the project's recordings
+# folder and only on the word "recordings keep", and chmod only in a sample
 # (below). Below the daemon's runtime folder it runs nothing but find, and it
 # never opens, lists or prints a name below the workspace: rm -rf
-# --one-file-system removes it whole, its error output discarded. It asks no
-# daemon and restarts nothing.
+# --one-file-system removes it whole, its error output discarded. It opens no
+# recording and prints no name, size or time of one: a hit of a search below the
+# recordings folder is shown as that project's folder. It asks no daemon and
+# restarts nothing.
 #
 # SAMPLE STAND-INS. A sample has no real account numbers, account database,
 # unit manager, process table or mount table, no root and no clock of its own.
 # Each of these facts is read through one function with two bodies, the
 # host's and the sample's: fact_numbers (the owner of a file and the find
 # predicate of the two accounts), fact_accounts, fact_units, fact_procs,
-# fact_mounts, fact_clock and fact_root (root's removal of a read-only tree).
-# The sample bodies read sample files below ROOT and take getent, userdel,
-# groupdel and systemctl from ROOT/tools by their full path, never from PATH.
+# fact_mounts, fact_clock, fact_chown and fact_root (root's removal of a
+# read-only tree). The sample bodies read sample files below ROOT and take
+# getent, userdel, groupdel, systemctl and chown from ROOT/tools by their full
+# path, never from PATH.
 # In a sample a file belongs to UID:GID when its name starts with oUID_GID_,
 # else to root, and a name that starts with orphan_ has no owner; the table
 # ROOT/facts/files ("PATH UID GID MODE LINKS TIME", - for "as the file is")
@@ -107,6 +113,9 @@ L_HOLDER_PREFIX=ataniq-dev-h # hostlayout dev HolderUserPrefix
 L_WORKLOAD_PREFIX=ataniq-dev-w # hostlayout dev WorkloadUserPrefix
 L_UNIT_PREFIX=ataniq-m2- # hostlayout dev UnitPrefix
 L_DAEMON_EXE=ataniqd-devlaunch # hostlayout dev DaemonExe
+L_RECORDINGS=/var/lib/ataniq-devlaunch-recordings # hostlayout dev RecordingsDir
+L_RECORDING_SWITCH=/etc/ataniq-devlaunch/recording # hostlayout dev RecordingSwitchDir
+L_DESK_GROUP=ataniq-desk-dev # hostlayout dev DeskGroup
 
 # markers: hostlayout dev CheckHost, in its order
 L_MARKERS='
@@ -122,12 +131,12 @@ file etc/ataniq/roster-anchor
 '
 
 # The programs --run runs, every one of them: a missing one is refused. getent,
-# userdel, groupdel and systemctl are the host's under --run only; every
+# userdel, groupdel, systemctl and chown are the host's under --run only; every
 # --self-test form takes them from ROOT/tools. TOOLS_SAMPLE are run by the
 # self-test forms alone: mkdir and cp build a sample (--self-test tree) and
 # chmod makes a sample tree writable (fact_root).
-TOOLS='id awk sed tr cat wc find stat date mv rm rmdir ls sha256sum getent userdel groupdel systemctl'
-TOOLS_HOST='getent userdel groupdel systemctl'
+TOOLS='id awk sed tr cat wc find stat date mv rm rmdir ls sha256sum getent userdel groupdel systemctl chown'
+TOOLS_HOST='getent userdel groupdel systemctl chown'
 TOOLS_SAMPLE='mkdir cp chmod'
 
 # The order of a removal, each step with who types it: desk (at the desk),
@@ -156,6 +165,10 @@ K_RECORD_HEAD='remove-kit record 1' # the first line of lead.removing
 K_NO_PROJECT='# no project' # the line of a projects file whose last project was removed: the launcher refuses an empty file
 K_UNSEEN='Work that was never committed in the workspace is destroyed unseen.'
 K_STAYS="The project's registration in the home ledger and its history in the journals stay; see what stays behind."
+K_CAPTURE_SWITCH=capture # the holder's captureSwitchFolder below the switch folder, so no project of that name
+K_CAPTURE_FOLDER=capture # the holder's captureFolderName below the project's recordings folder
+K_KEPT='Kept recordings stay readable by the desk until the age rule deletes them.'
+K_AGE_RULE="The age rule of the recordings is for every project and stays: when no project's folder is left below $L_RECORDINGS, the agent kit's step recordings-age-off removes it."
 K_GATE_NOTE='the render broker reads this file once at its start: after removing the entry, restart the dev render broker by hand'
 
 # The folders the kit reads for references and units, and the temporary
@@ -177,6 +190,7 @@ HERE=''
 RUN_MODE=''
 A_PROJECT='' A_CONFIRM='' A_STOP=''
 ERR=''
+F_STATE=''
 FACT=''
 PRED=''
 FMT=''
@@ -271,6 +285,12 @@ judge_name() {
   esac
   if [ "${#1}" -gt 63 ]; then
     fail project-name "--project is longer than 63 bytes"
+    return 1
+  fi
+  # The recording switch of that project would be the folder of the capture
+  # switches; the agent kit refuses the name too.
+  if [ "$1" = "$K_CAPTURE_SWITCH" ]; then
+    fail project-name "--project is $K_CAPTURE_SWITCH, the name of the capture switch folder"
     return 1
   fi
 }
@@ -611,6 +631,18 @@ fact_mounts() {
   fi
 }
 
+# fact_chown OWNER PATH: gives PATH and all below it to OWNER, following no link
+# and changing no mode; status chown's. Its messages name files below PATH, so
+# they are discarded.
+fact_chown() {
+  place "$2"
+  if [ "$SAMPLE" = 1 ]; then
+    _fc=$("$ROOT/tools/chown" -R -h -P "$1" "$P" 2>&1)
+  else
+    _fc=$(chown -R -h -P "$1" "$P" 2>&1)
+  fi
+}
+
 # fact_clock: FACT, the time in seconds.
 fact_clock() {
   if [ "$SAMPLE" = 1 ]; then
@@ -770,6 +802,9 @@ gather_files() {
   D_JSON=$D_DIR/lead.json
   D_LOCK=$D_DIR/lead.lock
   D_SRC=$D_DIR/lead.d
+  D_REC=$L_RECORDINGS/$A_PROJECT
+  D_SWITCH=$L_RECORDING_SWITCH/$A_PROJECT
+  D_CAPTURE_SWITCH=$L_RECORDING_SWITCH/$K_CAPTURE_SWITCH/$A_PROJECT
   gather_file projects "$L_LAUNCHER_PROJECTS" || return 1
   gather_file record "$D_RECORD" || return 1
   gather_file word "$D_WORD" || return 1
@@ -866,6 +901,20 @@ gather_chain() {
   eval "F_CHAIN_$1=\$_gc_out"
 }
 
+# gather_switches: F_SWITCHES, "capture STAT" and "project STAT" of the two
+# recording switches of the project, each a stat line or absent.
+gather_switches() {
+  if [ -n "$CASE" ]; then
+    cfv switches ''
+    F_SWITCHES=$CFV
+    return 0
+  fi
+  fact_numbers stat "$D_CAPTURE_SWITCH" || return 1
+  F_SWITCHES="capture $FACT$NL"
+  fact_numbers stat "$D_SWITCH" || return 1
+  F_SWITCHES="${F_SWITCHES}project $FACT"
+}
+
 # present PATH: whether something is at PATH, a link included.
 present() {
   place "$1"
@@ -873,7 +922,8 @@ present() {
 }
 
 # gather_state: F_STATE, "NAME present|absent" for each thing the steps remove,
-# and for each temporary folder whether it is a real folder.
+# and for each temporary folder and the capture folder in the project's
+# recordings folder whether it is a real folder.
 gather_state() {
   if [ -n "$CASE" ]; then
     cfv state ''
@@ -881,7 +931,7 @@ gather_state() {
     return 0
   fi
   F_STATE=''
-  for _gs in "stamp $D_STAMP" "json $D_JSON" "lock $D_LOCK" "lead.d $D_SRC" "workspace $S_WS"; do
+  for _gs in "stamp $D_STAMP" "json $D_JSON" "lock $D_LOCK" "lead.d $D_SRC" "workspace $S_WS" "recordings $D_REC"; do
     if present "${_gs#* }"; then _gsv=present; else _gsv=absent; fi
     F_STATE="$F_STATE${_gs%% *} $_gsv$NL"
   done
@@ -890,6 +940,9 @@ gather_state() {
     if [ -d "$P" ] && [ ! -L "$P" ]; then _gsv=present; else _gsv=absent; fi
     F_STATE="${F_STATE}temp$_gs $_gsv$NL"
   done
+  place "$D_REC/$K_CAPTURE_FOLDER"
+  if [ -d "$P" ] && [ ! -L "$P" ]; then _gsv=present; else _gsv=absent; fi
+  F_STATE="${F_STATE}capture-folder $_gsv$NL"
   _gsv=absent
   if [ -n "$W_UPSTREAM" ] && present "$W_UPSTREAM"; then _gsv=present; fi
   F_STATE="${F_STATE}upstream $_gsv"
@@ -909,7 +962,9 @@ state() {
 # byte outside printable ASCII into '?' and then each NUL into LF, so that no
 # name can start a record. It prints "UID:GID TYPE PATH" with the host path,
 # then "rc N", find's status. The sample's records "S TYPE PATH" take their
-# owner from the name, as SAMPLE STAND-INS says.
+# owner from the name, as SAMPLE STAND-INS says. A hit at or below a project's
+# folder in the recordings folder rec is printed as "recordings folder FOLDER",
+# once for a folder: the name of a recording reaches no output.
 AWK_HITS='
 /^rc [0-9]+$/ { rc = $2; next }
 {
@@ -928,6 +983,11 @@ AWK_HITS='
     else if (index(p, rootp "/") == 1) p = substr(p, length(rootp) + 1)
     else bad = 1
   }
+  if (rec != "" && index(p, rec "/") == 1) {
+    p = substr(p, length(rec) + 2); sub(/\/.*/, "", p)
+    if (seen[p]++) next
+    h = "recordings folder "; p = rec "/" p
+  }
   print h p
 }
 END { if (bad || rc == "") print "rc bad"; else print "rc " rc }
@@ -943,7 +1003,7 @@ run_find() {
   HITS=$({
     find "$@" && _rf_r=0 || _rf_r=$?
     printf 'rc %s\000' "$_rf_r"
-  } | tr -c '\000 -~' '?' | tr '\000' '\n' | awk -v rootp="$ROOTP" -v sample="$SAMPLE" "$AWK_HITS") || return 1
+  } | tr -c '\000 -~' '?' | tr '\000' '\n' | awk -v rootp="$ROOTP" -v sample="$SAMPLE" -v rec="$L_RECORDINGS" "$AWK_HITS") || return 1
   _rf_last=${HITS##*"$NL"}
   case $HITS in
     *"$NL"*) HITS=${HITS%"$NL"*} ;;
@@ -1004,15 +1064,17 @@ search_words() { own_words search "$@"; }
 # nouser_words MOUNT NESTS: the count of files without an owner or a group.
 nouser_words() { own_words nouser "$@"; }
 
-# AWK_MOUNTS reads four parts, each ended by a line "=": the workspace and the
-# upstream, the other projects' workspaces, the rest of the prune list, then the
+# AWK_MOUNTS reads four parts, each ended by a line "=": the workspace, the
+# upstream and the project's recordings folder, the other projects' workspaces,
+# the rest of the prune list, then the
 # mount table. Per mount point (the last mount of a point counts) it prints
 # "search MP" with a line "nest MP2" for each mount point below it, "note btrfs
 # MP" for a searched btrfs mount, "skipped TYPE MP" for a network or user-space
 # mount and "skipped below-workspace" for a mount at or below another project's
 # workspace; nothing for a kernel view, a mount below one, or a mount at or below
-# the rest of the prune list. "own" says a mount lies at or below the workspace
-# or the upstream, "bad" a line or a point the search cannot take.
+# the rest of the prune list. "own" says a mount lies at or below the workspace,
+# the upstream or the recordings folder (chown would cross it, rm would stop at
+# it), "bad" a line or a point the search cannot take.
 AWK_MOUNTS='
 function below(a, b) { return b == "/" ? a != "/" : index(a, b "/") == 1 }
 function under(a, b) { return a == b || below(a, b) }
@@ -1065,6 +1127,7 @@ END {
 mount_plan() {
   _mp_own=$S_WS
   if [ -n "$W_UPSTREAM" ]; then _mp_own="$_mp_own$NL$W_UPSTREAM"; fi
+  if recordings_left; then _mp_own="$_mp_own$NL$D_REC"; fi
   _mp_other=$(printf '%s\n' "$S_OTHERS" | awk '$1 == "OTHER" { print $9 }')
   _mp_rest="$L_SANDBOX_INPUTS/$A_PROJECT"
   M_PLAN=$(printf '%s\n=\n%s\n=\n%s\n=\n%s\n' "$_mp_own" "$_mp_other" "$_mp_rest" "$F_MOUNTS" | awk "$AWK_MOUNTS") || {
@@ -1073,7 +1136,7 @@ mount_plan() {
   }
   case "$NL$M_PLAN$NL" in
     *"${NL}own$NL"*)
-      fail foreign-files 'a mount lies at or below the workspace or the upstream: unmount it first'
+      fail foreign-files "a mount lies at or below the workspace, the upstream or the project's recordings folder: unmount it first"
       return 1
       ;;
     *"${NL}bad "*)
@@ -1733,7 +1796,7 @@ $1 == "OTHER" {
 # in the folders of the kit's layout, the script's folder and the temporary
 # folders; the upstream is not related to the workspace or another project's.
 judge_relations() {
-  _jl_fixed="$L_SANDBOX_INPUTS $L_CONFIG $L_INSTANCE_RUN $HERE $K_TEMP_DIRS"
+  _jl_fixed="$L_SANDBOX_INPUTS $L_CONFIG $L_INSTANCE_RUN $L_RECORDINGS $L_RECORDING_SWITCH $HERE $K_TEMP_DIRS"
   _js=$(printf '%s\n' "$S_OTHERS" | awk -v hu="$S_HU" -v wu="$S_WU" -v nums=" $NUMS " -v ws="$S_WS" -v want="$A_PROJECT" "$AWK_SHARED")
   if [ -n "$_js" ]; then
     fail shared-account "another line of $L_LAUNCHER_PROJECTS shares with $A_PROJECT:$NL$(cap_list "$_js")"
@@ -1934,6 +1997,43 @@ $_jc
 EOF
 }
 
+# judge_switches: a recording switch is a regular file or absent: a folder, a
+# link or another type is refused, so that no step needs more than rm -f.
+judge_switches() {
+  while IFS= read -r _jw_l; do
+    [ -n "$_jw_l" ] || continue
+    set -- $_jw_l
+    [ "$2" != absent ] || continue
+    if [ "$#" -lt 8 ] || [ "$8" != regular ]; then
+      case $1 in
+        capture) _jw_p=$D_CAPTURE_SWITCH ;;
+        *) _jw_p=$D_SWITCH ;;
+      esac
+      fail recordings-switch "$_jw_p is not a regular file (a folder or a link is refused)"
+      return 1
+    fi
+  done <<EOF
+$F_SWITCHES
+EOF
+}
+
+# switches_left: whether a recording switch of the project is there.
+switches_left() {
+  case "$NL$F_SWITCHES$NL" in
+    *"${NL}capture "[0-9]* | *"${NL}project "[0-9]*) return 0 ;;
+  esac
+  return 1
+}
+
+# recordings_left: whether the project's recordings folder is there and step 9
+# still has it to remove or to give away. A kept folder counts again in a run
+# that was stopped after step 9: the owner of the folder itself does not prove
+# that chown reached every file, and a second chown changes nothing. Once the
+# mark is there step 9 is over.
+recordings_left() {
+  state recordings && ! cleanup_only
+}
+
 judge_hits() {
   if [ -n "$F_REMOVING" ]; then
     fail other-removal "another removal is under way (its lead.removing is there): $(printf '%s\n' "$F_REMOVING" | awk 'NF { printf "%s%s", s, $0; s = " " }')"
@@ -1982,11 +2082,13 @@ judge_foreign() {
   fi
 }
 
-# prune_list: P_LIST, the paths the search never enters.
+# prune_list [after]: P_LIST, the paths the search never enters. The project's
+# recordings folder is one until step 9 (after: the searches after that step).
 prune_list() {
   P_LIST=''
   if state workspace; then P_LIST="$S_WS$NL"; fi
   if [ -n "$W_UPSTREAM" ] && state upstream; then P_LIST="$P_LIST$W_UPSTREAM$NL"; fi
+  if [ "${1-}" != after ] && recordings_left; then P_LIST="$P_LIST$D_REC$NL"; fi
   _pl=$(printf '%s\n' "$S_OTHERS" | awk '$1 == "OTHER" { print $9 }')
   if [ -n "$_pl" ]; then P_LIST="$P_LIST$_pl$NL"; fi
   P_LIST="$P_LIST$L_SANDBOX_INPUTS/$A_PROJECT"
@@ -2073,6 +2175,8 @@ plan_states() {
   if state workspace; then ST_7=do; fi
   ST_8=already
   if [ -n "$W_UPSTREAM" ] && state upstream; then ST_8=do; fi
+  ST_9=already
+  if recordings_left || switches_left; then ST_9=do; fi
   ST_10=already
   if [ -n "$T_HITS" ]; then ST_10=do; fi
   GROUPS_KEPT=$(printf '%s\n' "$ACCT" | awk '/^GROUP / && $3 != "" { print "group " $2 " has the members " $3 }')
@@ -2080,7 +2184,30 @@ plan_states() {
   ST_12=already
   if [ "$ACCOUNTS_LEFT" = 1 ] || [ -n "$GROUPS_LEFT" ]; then ST_12=do; fi
   ST_13=do ST_14=do
-  if cleanup_only; then ST_1=already ST_13=already; fi
+  if cleanup_only; then ST_1=already ST_9=already ST_13=already; fi
+}
+
+# plan_recordings: step 9: the two switches first, then the project's folder as
+# the word says, each choice in a branch of its own.
+plan_recordings() {
+  p "step 9 recordings: $ST_9"
+  prun 9 "$ST_9" "rm -f -- $D_CAPTURE_SWITCH $D_SWITCH"
+  if ! state recordings; then
+    p "  note: the project has no recordings folder"
+    return 0
+  fi
+  if state capture-folder; then
+    p "  note: the project's recordings folder holds a folder $K_CAPTURE_FOLDER"
+  else
+    p "  note: the project's recordings folder holds no folder $K_CAPTURE_FOLDER"
+  fi
+  case $W_RECORDINGS in
+    delete) prun 9 "$ST_9" "rm -rf --one-file-system -- $D_REC" ;;
+    keep)
+      prun 9 "$ST_9" "chown -R -h -P root:$L_DESK_GROUP $D_REC"
+      p "  note: $K_KEPT"
+      ;;
+  esac
 }
 
 # build_plan: PLAN, DO and DIGEST from the judged facts.
@@ -2139,7 +2266,7 @@ EOF
     p "step 8 upstream: already"
     p "  note: the word names no upstream"
   fi
-  p 'recordings: not built here'
+  plan_recordings
   p "step 10 temp: $ST_10"
   if [ -n "$T_HITS" ]; then p "$(cap_list "$T_HITS")"; fi
   pcheck 10 "$ST_10" listing 'the search lists in the temporary folders exactly the hits above'
@@ -2223,6 +2350,21 @@ plan_all() {
     return 1
   }
   judge_upstream_repo || return 1
+  gather_chain recordings "$D_REC" || {
+    fail recordings-parent "the folders of $D_REC cannot be read"
+    return 1
+  }
+  judge_chain recordings recordings-parent || return 1
+  gather_chain switches "${D_CAPTURE_SWITCH%/*}" || {
+    fail recordings-switch "the folders of $D_CAPTURE_SWITCH cannot be read"
+    return 1
+  }
+  judge_chain switches recordings-switch strict || return 1
+  gather_switches || {
+    fail recordings-switch "the recording switches of $A_PROJECT cannot be read"
+    return 1
+  }
+  judge_switches || return 1
   gather_state || return 1
   gather_procs || return 1
   gather_units || return 1
@@ -2327,6 +2469,7 @@ rm_tree() {
   case $1 in
     "$S_WS") _rt='the workspace' ;;
     "$W_UPSTREAM") _rt='the upstream' ;;
+    "$D_REC") _rt='the recordings folder' ;;
     *) _rt=$1 ;;
   esac
   if [ "$1" = "$S_WS" ] || [ "$1" = "$W_UPSTREAM" ]; then
@@ -2371,6 +2514,17 @@ do_run() {
       shift
       find "$P" "$@"
       ;;
+    chown)
+      # Step 9 on the word "recordings keep": this one form, on the project's
+      # recordings folder alone.
+      [ "$*" = "chown -R -h -P root:$L_DESK_GROUP $D_REC" ] || return 1
+      _dr_rc=0
+      fact_chown "$5" "$6" || _dr_rc=$?
+      if [ "$_dr_rc" != 0 ]; then
+        say "the recordings folder could not be given to root whole (chown exit $_dr_rc)"
+        return 1
+      fi
+      ;;
     userdel)
       [ "$#" = 2 ] || return 1
       fact_accounts userdel "$2"
@@ -2413,6 +2567,7 @@ do_check() {
       fi
       ;;
     search)
+      prune_list after
       search_each search || return 1
       if [ -n "$S_HITS" ]; then
         stopped 11 "the search still finds $(count_lines "$S_HITS") files of the two accounts:$NL$(cap_list "$S_HITS")"
@@ -2450,6 +2605,7 @@ do_check() {
       done
       ;;
     numbers)
+      prune_list after
       search_each search || return 1
       if [ -n "$S_HITS" ]; then
         stopped 13 "the search by the numbers $NUMS finds $(count_lines "$S_HITS") files:$NL$(cap_list "$S_HITS")"
@@ -2489,6 +2645,7 @@ apply_plan() {
   done
   say "removed: $A_PROJECT"
   say "$K_STAYS"
+  say "$K_AGE_RULE"
 }
 
 # run_body: the plan of the host (or of the sample) and its apply.
@@ -2549,7 +2706,7 @@ do_dry() {
   say "  6 recheck: again; on a hit put the line back"
   say "  7 workspace: rm -rf --one-file-system -- WORKSPACE"
   say "  8 upstream: the same, when the word names it"
-  say "  recordings: not built here"
+  say "  9 recordings: remove the switches $L_RECORDING_SWITCH/$K_CAPTURE_SWITCH/$_n and $L_RECORDING_SWITCH/$_n, then $L_RECORDINGS/$_n whole; on the word recordings keep, that folder is given to root and the group $L_DESK_GROUP instead. $K_KEPT"
   say "  10 temp: the files of the two accounts in /tmp, /var/tmp and /dev/shm"
   say "  11 search: the whole search again"
   say "  12 accounts: userdel of each account, groupdel of a group left with no member"
@@ -2557,6 +2714,7 @@ do_dry() {
   say "  14 mark: $_d/lead.removed (root, 0644); then the word and the record are removed"
   say "$K_UNSEEN"
   say "$K_STAYS"
+  say "$K_AGE_RULE"
   say 'dry: nothing was read, written or started'
 }
 
@@ -2695,10 +2853,10 @@ st_filter() {
   _sfr=$({
     cat -- "$ST/filter/raw"
     printf 'rc 0\000'
-  } | tr -c '\000 -~' '?' | tr '\000' '\n' | awk -v rootp='' -v sample=0 "$AWK_HITS")
+  } | tr -c '\000 -~' '?' | tr '\000' '\n' | awk -v rootp='' -v sample=0 -v rec="$L_RECORDINGS" "$AWK_HITS")
   read_text "$ST/filter/expected"
   if [ "$_sfr$NL" = "$TXT" ]; then
-    st_ok 'filter: odd bytes are ?, a newline in a name starts no record'
+    st_ok 'filter: odd bytes are ?, a newline in a name starts no record, a recording is its folder'
   else
     st_bad 'filter: the lines differ from filter/expected; they are:'
     printf '%s\n' "$_sfr" | awk '{ print "| " $0 }'
@@ -2793,7 +2951,7 @@ tree_main() {
   put 0644 "$L_SANDBOX_INPUTS/beta/lead.provisioned" ''
   put 0644 "$L_RENDER_GATE_PEERS" "unit=ataniq-m2-*-workload.service user=ataniq-dev-w02$NL"
   put 0644 /etc/passwd "root:x:0:0::/root:/bin/sh${NL}ataniq-dev-h01:x:911:911::/:/usr/sbin/nologin${NL}ataniq-dev-w01:x:921:921::/:/usr/sbin/nologin${NL}ataniq-dev-h02:x:912:912::/:/usr/sbin/nologin${NL}ataniq-dev-w02:x:922:922::/:/usr/sbin/nologin$NL"
-  put 0644 /etc/group "root:x:0:${NL}ataniq-dev-h01:x:911:${NL}ataniq-dev-w01:x:921:${NL}ataniq-dev-h02:x:912:${NL}ataniq-dev-w02:x:922:$NL"
+  put 0644 /etc/group "root:x:0:${NL}ataniq-dev-h01:x:911:${NL}ataniq-dev-w01:x:921:${NL}ataniq-dev-h02:x:912:${NL}ataniq-dev-w02:x:922:${NL}$L_DESK_GROUP:x:931:$NL"
   mkd 0755 /srv /srv/devlaunch-sample
   mkd 0700 "$_tr_ws" "$_tr_ws/state" "$_tr_ws/state/mirrors" "$_tr_ws/state/leads" "$_tr_ws/state/leads/lead"
   mkd 0755 "$_tr_tree" "$_tr_tree/.git" "$_tr_tree/.git/objects" "$_tr_tree/.git/objects/pack" "$_tr_tree/.git/objects/pack/sealed" "$_tr_tree/.git/objects/info"
@@ -2826,6 +2984,21 @@ tree_main() {
   put 0644 /var/tmp/o921_921_cache "cache$NL"
   put 0644 /var/lib/orphan_old "an old file of no account$NL"
   put 0644 /dev/shm/o911_911_shm "shm$NL"
+  # The recordings of both projects, with made-up bytes, their switches and the
+  # age rule they share.
+  mkd 0755 "$L_RECORDINGS" "$L_RECORDING_SWITCH" "$L_RECORDING_SWITCH/$K_CAPTURE_SWITCH" /etc/tmpfiles.d
+  put 0644 /etc/tmpfiles.d/ataniq-devlaunch-recordings.conf "e $L_RECORDINGS/* - - - m:30d$NL"
+  for _tr_rec in alpha:911 beta:912; do
+    _tr_rn=${_tr_rec#*:}
+    _tr_rec=${_tr_rec%:*}
+    mkd 2750 "$L_RECORDINGS/$_tr_rec"
+    put 0644 "$L_RECORDINGS/$_tr_rec/o${_tr_rn}_931_period-start" "sample$NL"
+    put 0600 "$L_RECORDINGS/$_tr_rec/o${_tr_rn}_931_20000101T000000.000Z.seg" "sample bytes of $_tr_rec$NL"
+    mkd 0700 "$L_RECORDINGS/$_tr_rec/$K_CAPTURE_FOLDER" "$L_RECORDINGS/$_tr_rec/$K_CAPTURE_FOLDER/0123456789abcdef0123456789abcdef"
+    put 0600 "$L_RECORDINGS/$_tr_rec/$K_CAPTURE_FOLDER/0123456789abcdef0123456789abcdef/o${_tr_rn}_${_tr_rn}_0001.txt" "sample screen of $_tr_rec$NL"
+    put 0644 "$L_RECORDING_SWITCH/$_tr_rec" "7d$NL"
+    put 0644 "$L_RECORDING_SWITCH/$K_CAPTURE_SWITCH/$_tr_rec" ''
+  done
   put 0644 /dev/pts/0 ''
   mkd 0755 /run "$L_INSTANCE_RUN" "$L_INSTANCE_RUN/0123456789abcdef" /run/systemd /run/systemd/system
   put 0644 "$L_INSTANCE_RUN/0123456789abcdef/state" "the daemon's$NL"
@@ -2889,6 +3062,14 @@ st_left() {
   else
     st_bad 'apply: the record or the word is left'
   fi
+  _sl=''
+  for _slp in "$L_RECORDINGS/alpha" "$L_RECORDING_SWITCH/alpha" "$L_RECORDING_SWITCH/$K_CAPTURE_SWITCH/alpha"; do
+    if present "$_slp"; then _sl="$_sl $_slp"; fi
+  done
+  for _slp in "$L_RECORDINGS/beta" "$L_RECORDING_SWITCH/beta" "$L_RECORDING_SWITCH/$K_CAPTURE_SWITCH/beta"; do
+    if ! present "$_slp"; then _sl="$_sl no:$_slp"; fi
+  done
+  if [ -z "$_sl" ]; then st_ok "apply: alpha's recordings and switches are gone, beta's stay"; else st_bad "apply: the recordings:$_sl"; fi
 }
 
 st_apply_main() {
