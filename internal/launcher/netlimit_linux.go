@@ -22,15 +22,19 @@ import (
 // running unit after the start.
 
 // networkPolicy is the network policy of every workload the launcher starts.
-// Nothing in a request, a file or the configuration names another one.
-const networkPolicy = sandboxnet.PolicyDropLocal
+// Nothing in a request, a file or the configuration names another one. It
+// follows the managed policy: the switch of managed starts to another policy
+// changes sandboxnet.ManagedPolicy alone, and this line with it.
+const networkPolicy = sandboxnet.ManagedPolicy
 
 // maxHostAddrs is the most addresses of the host a workload's deny list gets
 // after the policy's own prefixes.
 const maxHostAddrs = 64
 
-// hostLoopback is never denied: the lead's own test servers listen there, and
-// pasta reaches the host's stub resolver there. The policy does not deny it.
+// hostLoopback is the loopback network. The launcher never adds one of its
+// addresses from the host's: pasta, in the same unit, reaches the host's service
+// there that the policy's way out goes through. A policy may deny it by itself:
+// provider-only/1 denies all of it except the allowed 127.0.0.1/32.
 var hostLoopback = netip.MustParsePrefix("127.0.0.0/8")
 
 // ReadHostAddrs reads the addresses of the host's interfaces. It is the
@@ -61,20 +65,17 @@ func interfaceAddrs(list []net.Addr) ([]netip.Addr, error) {
 	return out, nil
 }
 
-// workloadNetwork is the network limit of a workload that starts on a host with
-// these addresses, and how many of them it adds: the policy's deny lists as they
-// are, then each IPv4 address of the host as one /32, sorted and without
-// repeats, and the policy's allow list. An address of the loopback network and
-// one the policy denies already are not added. An IPv6 address is not either:
-// the policy denies all of IPv6. An error says which rule failed.
+// workloadNetwork is the network limit under policy of a workload that starts
+// on a host with these addresses, and how many of them it adds: the policy's
+// deny lists as they are, then each IPv4 address of the host as one /32, sorted
+// and without repeats, and the policy's allow list. An address of the loopback
+// network and one the policy denies already are not added. An IPv6 address is
+// not either: a policy of managed starts denies all of IPv6. An error says
+// which rule failed.
 //
 // The addresses are those of the moment. One the host gets after the start is
 // not denied to a workload that already runs.
-func workloadNetwork(host []netip.Addr) (*leadunit.Network, int, error) {
-	policy, err := sandboxnet.LookupPolicy(networkPolicy)
-	if err != nil {
-		return nil, 0, errors.New("the network policy is not known")
-	}
+func workloadNetwork(policy sandboxnet.Policy, host []netip.Addr) (*leadunit.Network, int, error) {
 	if len(host) == 0 {
 		return nil, 0, errors.New("the host names no address")
 	}
@@ -111,7 +112,11 @@ func (rc *reqCtx) hostNetwork() (*leadunit.Network, int, *Refusal) {
 	if err != nil {
 		return nil, 0, unread
 	}
-	n, added, err := workloadNetwork(host)
+	policy, err := sandboxnet.LookupPolicy(networkPolicy)
+	if err != nil {
+		return nil, 0, refuse(brokerwire.CodeUnavailable, "the network policy is not known")
+	}
+	n, added, err := workloadNetwork(policy, host)
 	if err != nil {
 		return nil, 0, refuse(brokerwire.CodeUnavailable, "%s", err)
 	}
@@ -128,6 +133,10 @@ var (
 
 // maxNetworkReason bounds the reason in the journal line of a failed proof.
 const maxNetworkReason = 512
+
+// endedEarly is the reason when the unit is gone before the proof. A starter
+// that refuses early ends the unit this way, so it is no finding on the limit.
+const endedEarly = "the unit ended before the proof, which says nothing about the network limit"
 
 // networkWait proves the network limit of a workload that was started. The
 // server runs it outside its mutex, before it writes the reply. It holds only
@@ -198,7 +207,7 @@ func (w *networkWait) running(ctx context.Context) error {
 		case err != nil:
 			return errors.New("the unit cannot be inspected")
 		case !st.Loaded:
-			return errors.New("the unit ended before the proof")
+			return errors.New(endedEarly)
 		case leadunit.MatchBound(w.spec, st, nil) != nil:
 			return errors.New("the unit is not shown to be the unit of the launch")
 		case st.InvocationID != w.invocation:
@@ -206,7 +215,7 @@ func (w *networkWait) running(ctx context.Context) error {
 		case st.Active == leadunit.ActiveActive && st.MainPID > 0:
 			return nil
 		case st.Active != leadunit.ActiveActive && st.Active != leadunit.ActiveActivating:
-			return errors.New("the unit ended before the proof")
+			return errors.New(endedEarly)
 		}
 		select {
 		case <-ctx.Done():

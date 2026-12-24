@@ -8,9 +8,11 @@
 //     unit before the fetch client starts: everything is denied but the one
 //     address the fetch may reach. The fetch client starts only after a proof.
 //   - the root launcher of managed leads (internal/launcher) runs [ProveLists]
-//     on a lead's workload unit after its start: the denied prefixes are the
-//     named network policy's and the host's own addresses, everything else is
-//     open. The daemon gets no OK for the workload without a proof.
+//     on a lead's workload unit after its start: the lists are those of the
+//     launcher's network policy, today provider-only/1, which denies
+//     everything but loopback; the host's own addresses are added only where
+//     the policy leaves an address range open. The daemon gets no OK for the
+//     workload without a proof.
 //
 // Both run the same reads in the same order and differ in the check of the two
 // address lists alone. Each rests on the settings check for what the attached

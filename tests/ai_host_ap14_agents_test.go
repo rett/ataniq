@@ -10,7 +10,7 @@ import (
 )
 
 func TestAiHostAP14AgentRule(t *testing.T) {
-	requireInstructionImport(t, "CLAUDE.md")
+	requireInstructionImport(t, instructionEntry)
 	row := instructionRow(t, "deploy/ai-host/ap14-level1.sh")
 	requireAgentModeDeclaration(t, row, "`--self-test` only, unprivileged")
 	requirePhrases(t, row, "Go tests", "run `--check` only where its arguments are refused",

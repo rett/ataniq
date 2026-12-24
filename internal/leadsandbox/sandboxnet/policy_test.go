@@ -73,13 +73,25 @@ func TestOpenIsTodaysNetwork(t *testing.T) {
 }
 
 func TestLookupPolicyIsClosed(t *testing.T) {
-	for _, name := range []PolicyName{"", "OPEN", "Open", "open ", "open/1", "drop-local", "DROP-LOCAL/1", "drop-local/2", "drop-local/1 "} {
+	for _, name := range []PolicyName{"", "OPEN", "Open", "open ", "open/1", "drop-local", "DROP-LOCAL/1", "drop-local/2", "drop-local/1 ",
+		"provider-only", "provider-only/2", "PROVIDER-ONLY/1", "provider-only/1 "} {
 		p, err := LookupPolicy(name)
 		if !errors.Is(err, ErrUnknownPolicy) {
 			t.Errorf("%q: error %v", name, err)
 		}
 		if p.Name() != "" || p.PastaArgs() != nil {
 			t.Errorf("%q: an unknown name gives a policy", name)
+		}
+	}
+	for i, name := range knownPolicies {
+		if p := mustPolicy(t, name); p.Name() != name || p.PastaArgs() == nil {
+			t.Errorf("%q looks up as %q", name, p.Name())
+		}
+		if slices.Contains(knownPolicies[:i], name) {
+			t.Errorf("%q is known twice", name)
+		}
+		if !strings.Contains(ErrUnknownPolicy.Error(), string(name)) {
+			t.Errorf("the error of an unknown name does not name %q", name)
 		}
 	}
 }

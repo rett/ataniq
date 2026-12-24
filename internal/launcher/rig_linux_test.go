@@ -147,6 +147,9 @@ type rig struct {
 	ptrace func() ([]byte, error)
 	// vsock is what Config.VsockMode returns; "local\n" by default.
 	vsock func() ([]byte, error)
+	// portStart is what Config.UnprivPortStart returns; "1024\n" by default,
+	// so that no start reads the host's own value under any policy.
+	portStart func() ([]byte, error)
 	// addrs is what Config.HostAddrs returns, one private address by default
 	// (tHostAddr), which the policy denies already; addrReads counts its calls.
 	addrs     func() ([]netip.Addr, error)
@@ -207,6 +210,13 @@ func newRig(t *testing.T, opts ...rigOption) *rig {
 	rg.cfg.VsockMode = func() ([]byte, error) {
 		rg.mu.Lock()
 		f := rg.vsock
+		rg.mu.Unlock()
+		return f()
+	}
+	rg.portStart = func() ([]byte, error) { return []byte("1024\n"), nil }
+	rg.cfg.UnprivPortStart = func() ([]byte, error) {
+		rg.mu.Lock()
+		f := rg.portStart
 		rg.mu.Unlock()
 		return f()
 	}

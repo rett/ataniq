@@ -57,9 +57,10 @@ func dropGate(mp managedPlanInput) (*plan.Plan, plan.Options, error) {
 	return p, o, err
 }
 
-func dropLocalPolicy(t *testing.T) sandboxnet.Policy {
+// managedPolicyOf is the network policy of managed starts.
+func managedPolicyOf(t *testing.T) sandboxnet.Policy {
 	t.Helper()
-	p, err := sandboxnet.LookupPolicy(sandboxnet.PolicyDropLocal)
+	p, err := sandboxnet.LookupPolicy(sandboxnet.ManagedPolicy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,7 +187,7 @@ func TestManagedWorkload(t *testing.T) {
 		var steps []startwire.Step
 		r.onReady = func(c net.Conn, got startwire.Ready) bool { steps = got.Steps; c.Close(); return true }
 		r.run()
-		want := dropLocalPolicy(t).ResolvConf()
+		want := managedPolicyOf(t).ResolvConf()
 		if want == derivedResolv {
 			t.Fatal("the fake host derives the policy's own line: this case proves nothing")
 		}
@@ -227,7 +228,7 @@ func TestManagedWorkload(t *testing.T) {
 		if len(plans) != 2 || plans[0] == nil || plans[1] == nil {
 			t.Fatalf("%d plans, want the holder's and the starter's", len(plans))
 		}
-		want := dropLocalPolicy(t).PastaArgs()
+		want := managedPolicyOf(t).PastaArgs()
 		for i, p := range plans {
 			if !slices.Equal(p.Pasta[1:], want) {
 				t.Errorf("plan %d: pasta arguments %q, want %q", i, p.Pasta[1:], want)
@@ -276,13 +277,9 @@ func TestManagedWorkload(t *testing.T) {
 			t.Errorf("holder paths %q, identities %v", spec.HolderPaths, spec.ForbiddenIdentities)
 		}
 		// Every sentinel of the policy, and no assertion that may go unchecked.
-		policy := dropLocalPolicy(t)
-		var denied []string
-		for _, a := range append(policy.DeniedSentinels(), policy.DeniedIPv6Sentinel()) {
-			denied = append(denied, a.String())
-		}
-		if spec.NetworkPolicy != sandboxnet.PolicyDropLocal || len(denied) != 9 || !slices.Equal(spec.NetworkDenied, denied) ||
-			spec.NetworkAllowed != policy.AllowedSentinel().String() || len(spec.Optional) != 0 {
+		denied, allowed := assert.NetworkSentinels(managedPolicyOf(t))
+		if spec.NetworkPolicy != sandboxnet.ManagedPolicy || !slices.Equal(spec.NetworkDenied, denied) ||
+			spec.NetworkAllowed != allowed || len(spec.Optional) != 0 {
 			t.Errorf("network policy %q, denied %q, allowed %q, optional %v", spec.NetworkPolicy, spec.NetworkDenied, spec.NetworkAllowed, spec.Optional)
 		}
 		if !rdy.LockHeld || !rdy.Walk.Made || rdy.Walk.Problems != 0 || rdy.Plan != planRef(r.expected()) || spec.Digest != rdy.Plan.Digest {
