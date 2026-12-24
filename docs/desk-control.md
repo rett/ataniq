@@ -411,7 +411,7 @@ is used or forgotten.
 | `y` | Submit the displayed confirmation. Another key cancels it. |
 | `q` | Leave the desk. |
 
-The desk offers start, stop and brake-stop confirmations only for roles it can
+The desk offers start, stop, brake-stop, message and interrupt confirmations only for roles it can
 print in those prompts (up to 128 ASCII letters, digits, dots, slashes,
 underscores or hyphens). A confirmation must fit completely and its operation must still be available.
 Wait at least 600 ms after the prompt appears before typing. The broker starts
@@ -609,7 +609,7 @@ interrupt and its own refusal, `interrupt-refused`.
 
 On the authenticated parent stream, `window.request` takes `targets`
 (each with the directory's `target` and full `launch_id`), `ops` (stop,
-start or both, and `send` where the row's status offers it; see
+start or both, and `send` and `interrupt` where the row's status offers them; see
 [when send is offered](#when-send-is-offered)) and a hexadecimal `nonce`. The selected target must appear in
 the list. For a lead awaiting its first launch, send an empty `launch_id`. Only
 a row confirmed by a fresh home snapshot qualifies. If that first-launch row
@@ -935,9 +935,9 @@ the lead. It approves nothing and is never a decision.
 and start. It lists `send` after them while the waiver permits send, the
 row has a launch, the desk is not locked and the lead's holder says in its
 status that it takes messages (`takes_messages`; absent means no, and an older
-holder never sets it). It lists `interrupt` last, with or without `send`, while
-the same holds and the holder says that it takes an interrupt
-(`takes_interrupt`). Without the member the row offers stop and start only.
+holder never sets it). It lists `interrupt` last while the waiver permits an
+interrupt, the row has a launch, the desk is not locked and the holder says that
+it takes an interrupt (`takes_interrupt`), whether or not it takes messages. Without the member the row offers stop and start only.
 A window request may name `send` or `interrupt` only for targets that offer it.
 With `send` the seat card says that the desk may send messages to the leads it
 names. With `interrupt` it says that the desk may stop what such a lead is doing
@@ -966,6 +966,11 @@ the desk's session: the desk keeps the row, its stop, brake-stop and window
 request, and shows no `m`. Every other holder call keeps its own bounds: 20
 seconds to connect and 30 seconds for the control exchange, for a stop, the
 inject request of an admitted send and a view.
+
+The question whether the holder takes an interrupt follows the same rules and
+shares the one bound of 300 ms. So with a holder that does not answer in time the
+desk also shows no `i`, and a window request that names `interrupt` is refused in
+the same way.
 
 ### The request
 
