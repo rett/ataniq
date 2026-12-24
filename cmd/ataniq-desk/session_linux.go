@@ -504,6 +504,9 @@ func (s *deskScreen) wants(k missedKey, now time.Time) bool {
 		return k.key == keyReview || k.key == keyComposeClose || k.key == 3 || k.key == 4
 	case isQuit([]byte{k.key}):
 		return true
+	case s.play != nil:
+		// p closes the recording, and the others are the keys of its player.
+		return k.key == 'p' || playKey(k.key)
 	case k.key == 0 || s.waiting != "" || s.submitting != nil:
 		return false
 	}
@@ -1146,6 +1149,16 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 				continue
 			}
 			if deskFrameFits(rows, cols) {
+				if s.play != nil && key != 'p' {
+					// While a recording is shown the worker gets p and nothing else,
+					// not even a key 0. The player acts on no lead, so its keys also
+					// go past a p that waits.
+					if key != 0 {
+						s.play.key(key)
+						missed = missedKey{}
+					}
+					continue
+				}
 				action := deskKey{s, key, rows, cols, prompt.resize}
 				typed := missedKey{key, k.prompt, k.generation}
 				if deliver == nil || !s.wants(waiting(), time.Now()) {
@@ -1181,6 +1194,9 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 			changed = nil
 			if s.view != nil {
 				changed = s.view.Updated()
+			}
+			if s.play != nil {
+				changed = s.play.Updated()
 			}
 		case <-changed:
 		case <-ticks:
