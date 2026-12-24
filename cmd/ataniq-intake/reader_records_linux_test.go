@@ -116,6 +116,12 @@ func TestReadersFlow(t *testing.T) {
 			t.Errorf("%s: exit %d\n%s\n%s", name, code, out, errb)
 		}
 	}
+	// The caller's own folder must still be closed to everybody else.
+	setMode(t, w.records, readersMode)
+	if code, out, errb := w.sub("integrate", args...); code != exitFailed || out != "" || !strings.Contains(errb, "mode 2750, not 0700") || w.refs() != before {
+		t.Errorf("a shared folder as --records: exit %d\n%s\n%s", code, out, errb)
+	}
+	setMode(t, w.records, 0o700)
 	isEmpty(t, "after the refusals, the first one's records", w.records)
 
 	out := w.mustOK(w.sub("integrate", args...))
