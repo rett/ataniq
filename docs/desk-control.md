@@ -112,8 +112,8 @@ too, so only the renderer decodes it.
    absolute and clean (no empty, `.` or `..` element and no trailing slash).
    Any other key, or a key given twice, stops the desk before it connects.
    Without the line the desk reads no recording and every screen is as
-   before. The AI-host desk kit's check does not know the key yet and
-   refuses a file that has it.
+   before. The AI-host desk kit's check judges the `recordings` line by the
+   same rule as the desk: at most once, absolute and clean.
 5. Connects to the socket and reads the socket's own credentials from the kernel
    through `internal/peercred`. The socket must be root's: the system manager
    makes it and the daemon only inherits it, so the kernel names root, not the
