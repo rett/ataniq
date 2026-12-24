@@ -132,8 +132,10 @@
 // records, so the owner moves old ones away before that.
 //
 // Records are read through safefs: regular files only, at most 1 MiB,
-// no symlink followed, no block on a FIFO. A file whose name is not a record's
-// name is ignored. A file with a record's name that cannot be read, or that
+// no symlink followed, no block on a FIFO. A record that would be larger is not
+// written, and [Integrate] finds that out before it moves a branch. A file
+// whose name is not a record's name is ignored. A file with a record's name
+// that cannot be read, or that
 // does not decode strictly (an unknown field, a wrong version, a missing
 // value), is an error that names it, and nothing goes on without it, because a
 // record that cannot be read could be the failure that withdraws a pass. Raw

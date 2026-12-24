@@ -444,3 +444,68 @@ func TestIntegrateNeedsAStoreThatTakesARecord(t *testing.T) {
 		refused(t, g, g.req(s.inspect()), name+" has no valid time")
 	})
 }
+
+// TestStoreRefusesARecordItCouldNotRead: a verification record of exactly the
+// size that is read is written and read back. One byte more is refused and
+// nothing is written, and so is an intake record that is too large.
+func TestStoreRefusesARecordItCouldNotRead(t *testing.T) {
+	s, dir := newTestStore(t)
+	put := func(arg int) (VerificationRecord, error) {
+		gates := []verify.Gate{{Name: "test", Argv: []string{"make", strings.Repeat("x", arg)}}}
+		res := passResult(idOf('a'))
+		res.PlanDigest = verify.PlanDigest(gates)
+		return s.PutVerification(testProject, res, gates)
+	}
+	if _, err := put(1); err != nil {
+		t.Fatal(err)
+	}
+	fits := 1 + maxRecordBytes - int(statOf(t, only(t, dir, ".json")).Size)
+	ver, err := put(fits)
+	if err != nil {
+		t.Fatalf("a record of %d bytes: %v", maxRecordBytes, err)
+	}
+	before := mustReadDir(t, dir)
+	_, err = put(fits + 1)
+	for what, err := range map[string]error{"a verification record": err, "an intake record": s.putIntake(sampleIntake(ver))} {
+		if !errors.Is(err, ErrStore) || !strings.Contains(err.Error(), "more than 1048576") {
+			t.Errorf("%s: %v, want an ErrStore that says more than 1048576", what, err)
+		}
+	}
+	if after := mustReadDir(t, dir); !slices.Equal(after, before) {
+		t.Errorf("files %q, want %q", after, before)
+	}
+	if vers, err := s.Verifications(idOf('a')); err != nil || len(vers) != 2 {
+		t.Errorf("%v, %d records, want 2", err, len(vers))
+	}
+}
+
+// TestIntegrateRefusesAnIntakeRecordTooLarge: a verification record that is
+// small enough to be read can be too large inside the intake record, where a
+// raw "<" is written as six bytes. That is found before the branch moves.
+func TestIntegrateRefusesAnIntakeRecordTooLarge(t *testing.T) {
+	const marker = "exchange-sample-marker"
+	g := newRig(t, flaggedScene(t))
+	gates := []verify.Gate{{Name: "test", Argv: []string{"make", marker}}}
+	res := passResult(g.tip)
+	res.PlanDigest = verify.PlanDigest(gates)
+	if _, err := g.store.PutVerification(testProject, res, gates); err != nil {
+		t.Fatal(err)
+	}
+	text, err := os.ReadFile(only(t, g.dir, ".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	large := strings.Replace(string(text), marker, strings.Repeat("<", maxRecordBytes/4), 1)
+	writeRecord(t, g.dir, "20300101T000000.000000000Z", "verification", large)
+	r := g.inspect()
+	if ver, err := NewestVerification(g.store, testProject, r); err != nil || len(ver.Gates[0].Argv[1]) != maxRecordBytes/4 {
+		t.Fatalf("the large record is not the newest pass: %v", err)
+	}
+	before := mustReadDir(t, g.dir)
+	if err := g.refuse("too large", g.req(r)); !errors.Is(err, ErrStore) || errors.Is(err, ErrRecordMissing) || !strings.Contains(err.Error(), "more than 1048576") {
+		t.Errorf("%v, want an ErrStore from before the move that says more than 1048576", err)
+	}
+	if after := mustReadDir(t, g.dir); !slices.Equal(after, before) {
+		t.Errorf("files %q, want %q", after, before)
+	}
+}

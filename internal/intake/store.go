@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	// maxRecordBytes is the largest record file that is read.
+	// maxRecordBytes is the largest record file that is read, and written.
 	maxRecordBytes = 1 << 20
 	// maxStoreEntries is the most names read from the records folder, of
 	// every kind (a record, its ".out" file, or any other). A verification
@@ -304,6 +304,29 @@ func (s *Store) putMode(name string, data []byte, mode uint32) error {
 	return nil
 }
 
+// encodeRecord returns the content of a record's file. A record that is longer
+// than a read accepts is refused, so that none is written that would stop every
+// later read of the folder.
+func encodeRecord(rec any) ([]byte, error) {
+	data, err := json.MarshalIndent(rec, "", "  ")
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrStore, err)
+	}
+	data = append(data, '\n')
+	if len(data) > maxRecordBytes {
+		return nil, fmt.Errorf("%w: the record would have %d bytes, more than %d", ErrStore, len(data), maxRecordBytes)
+	}
+	return data, nil
+}
+
+// encodeIntake checks an intake record and returns the content of its file.
+func encodeIntake(rec IntakeRecord) ([]byte, error) {
+	if err := rec.check(); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrStore, err)
+	}
+	return encodeRecord(rec)
+}
+
 // PutVerification stores the result of a verification run as a record in the
 // folder and returns it. gates are the gates that were run; res.PlanDigest
 // must be the digest of them. The record holds the SHA-256 and the length of
@@ -327,6 +350,9 @@ func (s *Store) putMode(name string, data []byte, mode uint32) error {
 // so that a record never names a ref of the other mode. The record keeps
 // Merge and Base, and the digest of the policy that the result names, if any.
 // Only with such a digest does it also keep the result's Tree and NoGateRan.
+//
+// A record that would be larger than 1 MiB, the most that is read, is refused
+// and nothing is written.
 //
 // PutVerification records what it is given, also a failure. Whether a record
 // allows an integration is decided by [Integrate]. A failed check of a policy
@@ -356,9 +382,9 @@ func (s *Store) PutVerification(project string, res verify.Result, gates []verif
 	if verify.PlanDigest(gates) != res.PlanDigest {
 		return VerificationRecord{}, fmt.Errorf("%w: the plan digest of the result is not the digest of the gates", ErrStore)
 	}
-	data, err := json.MarshalIndent(rec, "", "  ")
+	data, err := encodeRecord(rec)
 	if err != nil {
-		return VerificationRecord{}, fmt.Errorf("%w: %w", ErrStore, err)
+		return VerificationRecord{}, err
 	}
 	unlock, err := s.lock()
 	if err != nil {
@@ -378,7 +404,7 @@ func (s *Store) PutVerification(project string, res verify.Result, gates []verif
 			warn = err
 		}
 	}
-	if err := s.put(base+".json", append(data, '\n')); err != nil {
+	if err := s.put(base+".json", data); err != nil {
 		if !errors.Is(err, ErrNotSynced) {
 			return VerificationRecord{}, err
 		}
@@ -389,12 +415,9 @@ func (s *Store) PutVerification(project string, res verify.Result, gates []verif
 
 // putIntake stores an intake record. The name takes its time from the record.
 func (s *Store) putIntake(rec IntakeRecord) error {
-	if err := rec.check(); err != nil {
-		return fmt.Errorf("%w: %w", ErrStore, err)
-	}
-	data, err := json.MarshalIndent(rec, "", "  ")
+	data, err := encodeIntake(rec)
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrStore, err)
+		return err
 	}
 	unlock, err := s.lock()
 	if err != nil {
@@ -405,7 +428,7 @@ func (s *Store) putIntake(rec IntakeRecord) error {
 	if err != nil {
 		return err
 	}
-	return s.put(base+".json", append(data, '\n'))
+	return s.put(base+".json", data)
 }
 
 // recordFile is one record file of the folder.

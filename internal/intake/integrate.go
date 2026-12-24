@@ -164,7 +164,10 @@ type IntegrateRequest struct {
 //     can be listed and the newest name in it has a valid time, else an error
 //     that matches [ErrStore]. The lock is released at once, so that a run that
 //     is just recording a failure still can; another process can therefore
-//     take it before step 6. The folder is listed again right before step 5.
+//     take it before step 6. Right before step 5 the intake record, whole but
+//     for its time, must be well formed and not longer than 1 MiB, the most
+//     that is read (it holds the verification record, whose text can grow when
+//     it is written anew), and the folder is listed again.
 //     With req.PolicyDigest, no verification record of the project may be a
 //     failed check of that policy on the files of the tip, whatever came
 //     after it, whichever commit with the same tree it was made for and
@@ -320,6 +323,21 @@ func Integrate(ctx context.Context, src Source, req IntegrateRequest) (IntakeRec
 		return IntakeRecord{}, fmt.Errorf("%w: the newest pass for tip %s was not made under the policy %s",
 			ErrNotVerified, rev.Tip, req.PolicyDigest)
 	}
+	signed := slices.Clone(req.SignOff.Paths)
+	slices.Sort(signed)
+	signed = slices.Compact(signed)
+	rec := IntakeRecord{
+		Version: recordVersion, Time: longestTime, Project: req.Project,
+		TargetRef: rev.BaseRef, TipRef: rev.TipRef, Base: rev.Base, Tip: rev.Tip,
+		ReviewDigest: rev.Digest(), Commits: len(rev.Commits), Paths: len(rev.Changes),
+		SignedPaths: signed, Verification: ver,
+		Form: req.Form, PolicyDigest: req.PolicyDigest,
+	}
+	// Only the time is not known yet, and no time is written longer than this
+	// one, so a record that passes here is not refused for its size later.
+	if _, err := encodeIntake(rec); err != nil {
+		return IntakeRecord{}, err
+	}
 	// The write of the intake record lists its folder first. A folder that
 	// cannot be listed, or is full, must stop here and not after the move.
 	if _, err := req.Store.recordFiles(); err != nil {
@@ -336,16 +354,7 @@ func Integrate(ctx context.Context, src Source, req IntegrateRequest) (IntakeRec
 	if moveErr != nil && !atTip {
 		return IntakeRecord{}, moveErr
 	}
-	signed := slices.Clone(req.SignOff.Paths)
-	slices.Sort(signed)
-	signed = slices.Compact(signed)
-	rec := IntakeRecord{
-		Version: recordVersion, Time: now().UTC(), Project: req.Project,
-		TargetRef: rev.BaseRef, TipRef: rev.TipRef, Base: rev.Base, Tip: rev.Tip,
-		ReviewDigest: rev.Digest(), Commits: len(rev.Commits), Paths: len(rev.Changes),
-		SignedPaths: signed, Verification: ver,
-		Form: req.Form, PolicyDigest: req.PolicyDigest,
-	}
+	rec.Time = now().UTC()
 	// The error that goes with a record that is there, if the update ended
 	// unclearly: a warning, which keeps the error of the update.
 	var recovered error
@@ -400,6 +409,10 @@ func NewestVerification(st *Store, project string, rev *Review) (VerificationRec
 	}
 	return newest, nil
 }
+
+// longestTime is a time in UTC whose JSON text is as long as that of any time
+// in UTC with a year of four digits: its fraction ends in no zero.
+var longestTime = time.Date(2000, 1, 1, 0, 0, 0, 999999999, time.UTC)
 
 // rereadTimeout is the time limit of the look at the target after a failed
 // update. It is a limit of its own: the call's time may be used up.
