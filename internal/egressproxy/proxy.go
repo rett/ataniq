@@ -1,0 +1,585 @@
+// Package egressproxy is the CONNECT proxy of the managed leads: it tunnels
+// a lead's TLS connections to a fixed list of host names on port 443 and
+// nothing else, without decrypting them.
+//
+// It accepts one request per connection: CONNECT with an authority host:443
+// whose host is byte-equal to a listed name (lower case, no trailing dot).
+// It refuses every other method (405), an unlisted name, an IP literal or
+// another port (403), a malformed request (400), a header block over
+// MaxHeader (431) or not complete within HeaderTime (408), and a connection
+// beyond MaxConns (503). Every one of these refusals is decided before the
+// dialer is called, so an unlisted name is never resolved. Only then it dials
+// the listed name through Config.Dialer within DialTime (502 on a failure).
+// Every answer carries the Ataniq-Egress header with Config.Signature, so the
+// caller knows the answer came from this proxy.
+//
+// After the 200 the first TLS record must be a ClientHello whose one
+// server_name equals the CONNECT host, without the encrypted_client_hello
+// extension; any other first record closes both sides. The record goes
+// upstream unchanged, and the bytes are copied both ways, with half-close,
+// until a side closes or no byte moves for Idle.
+//
+// The proxy holds no credential and no key: it sees only the TLS bytes and
+// never logs headers, content or ClientHello bytes. It writes one journal
+// line through Config.Log per tunnel and per refusal, the refusal lines
+// limited to RefusalLinesPerMinute.
+//
+// One server serves every caller on its listener with one MaxConns limit,
+// so one lead can take every connection of the others. This is accepted for
+// now; the later fix is a listener per lead.
+package egressproxy
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/netip"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+// Dialer opens the upstream connection to a listed name. The pinned dialer
+// of the render broker's transport satisfies it.
+type Dialer interface {
+	DialContext(ctx context.Context, network, address string) (net.Conn, error)
+}
+
+// Config is the proxy's fixed configuration. The limits take their defaults
+// when zero.
+type Config struct {
+	// Hosts are the only names a CONNECT may name: lower-case DNS names,
+	// no IP literal, no trailing dot, no wildcard and no port.
+	Hosts []string
+	// Port is the only port a CONNECT may name; it must be 443.
+	Port uint16
+	// Signature is the Ataniq-Egress value of every answer: 1 to 128
+	// printable ASCII characters, no space at either end.
+	Signature string
+	// Dialer opens the upstream connections.
+	Dialer Dialer
+	// Log takes one journal line at a time; the server serializes calls.
+	Log func(line string)
+	// DialTime bounds one dial, from 1 s to 30 s. It has no default.
+	DialTime time.Duration
+
+	// MaxHeader bounds the request line and headers in bytes (4096).
+	MaxHeader int
+	// HeaderTime bounds reading the request line and headers (10 s).
+	HeaderTime time.Duration
+	// HelloTime bounds reading the first TLS record after the 200 (10 s).
+	HelloTime time.Duration
+	// MaxHello bounds the first TLS record's body in bytes (16384).
+	MaxHello int
+	// Idle closes a tunnel in which no byte moved either way for this
+	// long (15 min). A tunnel has no total cap.
+	Idle time.Duration
+	// MaxConns bounds the connections open at once, from accept to close
+	// (64).
+	MaxConns int
+	// RefusalLinesPerMinute bounds the refusal lines of one minute (10).
+	RefusalLinesPerMinute int
+}
+
+const (
+	defaultMaxHeader    = 4096
+	defaultHeaderTime   = 10 * time.Second
+	defaultHelloTime    = 10 * time.Second
+	defaultMaxHello     = 16384
+	defaultIdle         = 15 * time.Minute
+	defaultMaxConns     = 64
+	defaultRefusalLines = 10
+
+	minDialTime = time.Second
+	maxDialTime = 30 * time.Second
+
+	// tlsMaxPlaintext is the largest TLS record body a ClientHello may use.
+	tlsMaxPlaintext = 16384
+	// answerTime bounds writing an answer to the client.
+	answerTime = 2 * time.Second
+	// lingerTime and lingerBytes bound the read that drains a refused
+	// client's unread bytes, so the close does not reset the answer away.
+	lingerTime  = 500 * time.Millisecond
+	lingerBytes = 64 << 10
+)
+
+// Server is a configured proxy. Serve runs it.
+type Server struct {
+	c     Config
+	hosts map[string]bool
+
+	// now is the clock of the journal's seconds; New takes time.Now.
+	now func() time.Time
+	// minute ends the refusal-line minute; nil takes a one-minute ticker.
+	minute <-chan time.Time
+
+	logMu sync.Mutex
+
+	mu      sync.Mutex
+	open    map[*session]struct{}
+	closing bool
+	served  bool
+	shown   int // refusal lines written this minute
+	held    int // refusal lines held back this minute
+}
+
+// New checks c and makes a server with the real clock.
+func New(c Config) (*Server, error) { return newServer(c, time.Now, nil) }
+
+func newServer(c Config, now func() time.Time, minute <-chan time.Time) (*Server, error) {
+	if len(c.Hosts) == 0 {
+		return nil, errors.New("egressproxy: the host list is empty")
+	}
+	hosts := make(map[string]bool, len(c.Hosts))
+	for _, h := range c.Hosts {
+		if !validHost(h) {
+			return nil, fmt.Errorf("egressproxy: the host %q is not a lower-case exact name", h)
+		}
+		if hosts[h] {
+			return nil, fmt.Errorf("egressproxy: the host %q is listed twice", h)
+		}
+		hosts[h] = true
+	}
+	if c.Port != 443 {
+		return nil, fmt.Errorf("egressproxy: the port %d is not 443", c.Port)
+	}
+	if !validSignature(c.Signature) {
+		return nil, errors.New("egressproxy: the signature is not 1 to 128 printable ASCII characters")
+	}
+	if c.Dialer == nil {
+		return nil, errors.New("egressproxy: no dialer")
+	}
+	if c.Log == nil {
+		return nil, errors.New("egressproxy: no log")
+	}
+	if c.DialTime < minDialTime || c.DialTime > maxDialTime {
+		return nil, fmt.Errorf("egressproxy: the dial time %v is not from 1s to 30s", c.DialTime)
+	}
+	if c.MaxHeader < 0 || c.HeaderTime < 0 || c.HelloTime < 0 || c.MaxHello < 0 || c.Idle < 0 || c.MaxConns < 0 || c.RefusalLinesPerMinute < 0 {
+		return nil, errors.New("egressproxy: a limit is negative")
+	}
+	if c.MaxHello > tlsMaxPlaintext {
+		return nil, fmt.Errorf("egressproxy: MaxHello %d is over %d", c.MaxHello, tlsMaxPlaintext)
+	}
+	setDefault(&c.MaxHeader, defaultMaxHeader)
+	setDefault(&c.HeaderTime, defaultHeaderTime)
+	setDefault(&c.HelloTime, defaultHelloTime)
+	setDefault(&c.MaxHello, defaultMaxHello)
+	setDefault(&c.Idle, defaultIdle)
+	setDefault(&c.MaxConns, defaultMaxConns)
+	setDefault(&c.RefusalLinesPerMinute, defaultRefusalLines)
+	c.Hosts = append([]string(nil), c.Hosts...)
+	return &Server{c: c, hosts: hosts, now: now, minute: minute, open: map[*session]struct{}{}}, nil
+}
+
+func setDefault[T int | time.Duration](v *T, d T) {
+	if *v == 0 {
+		*v = d
+	}
+}
+
+// validHost accepts a lower-case DNS name of at least two labels whose last
+// label is not all digits: no IP literal, trailing dot, wildcard or port.
+func validHost(h string) bool {
+	if len(h) == 0 || len(h) > 253 {
+		return false
+	}
+	if _, err := netip.ParseAddr(h); err == nil {
+		return false
+	}
+	labels := strings.Split(h, ".")
+	if len(labels) < 2 {
+		return false
+	}
+	for _, l := range labels {
+		if len(l) == 0 || len(l) > 63 || l[0] == '-' || l[len(l)-1] == '-' {
+			return false
+		}
+		for i := 0; i < len(l); i++ {
+			c := l[i]
+			if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
+				return false
+			}
+		}
+	}
+	last := labels[len(labels)-1]
+	return strings.Trim(last, "0123456789") != ""
+}
+
+func validSignature(s string) bool {
+	if len(s) == 0 || len(s) > 128 || s[0] == ' ' || s[len(s)-1] == ' ' {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+// Serve accepts on l until ctx ends, then stops accepting, closes the open
+// tunnels (end=shutdown) and every other open connection, waits for their
+// handlers and answers nil. An accept failure other than a passing shortage
+// ends it the same way with that failure. A server serves once.
+func (s *Server) Serve(ctx context.Context, l net.Listener) error {
+	s.mu.Lock()
+	if s.served {
+		s.mu.Unlock()
+		return errors.New("egressproxy: the server already served")
+	}
+	s.served = true
+	s.mu.Unlock()
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var handlers sync.WaitGroup
+	minuteDone := make(chan struct{})
+	go func() {
+		defer close(minuteDone)
+		s.minutes(ctx)
+	}()
+	stop := context.AfterFunc(ctx, func() { l.Close() })
+	defer stop()
+
+	var failure error
+	backoff := time.Duration(0)
+	for {
+		conn, err := l.Accept()
+		if err != nil {
+			if ctx.Err() != nil {
+				break
+			}
+			if passing(err) {
+				backoff = min(max(2*backoff, 5*time.Millisecond), time.Second)
+				select {
+				case <-ctx.Done():
+				case <-time.After(backoff):
+				}
+				continue
+			}
+			failure = err
+			break
+		}
+		backoff = 0
+		ss, ok := s.admit(conn)
+		if !ok {
+			s.refuse(conn, nil, 503, "busy", "", false)
+			conn.Close()
+			continue
+		}
+		handlers.Add(1)
+		go func() {
+			defer handlers.Done()
+			defer s.release(ss)
+			s.handle(ctx, ss)
+		}()
+	}
+	cancel()
+	s.mu.Lock()
+	s.closing = true
+	for ss := range s.open {
+		ss.force("shutdown")
+	}
+	s.mu.Unlock()
+	handlers.Wait()
+	<-minuteDone
+	s.endMinute()
+	return failure
+}
+
+// passing is an accept failure that a later accept may not meet.
+func passing(err error) bool {
+	return errors.Is(err, syscall.EMFILE) || errors.Is(err, syscall.ENFILE) ||
+		errors.Is(err, syscall.ENOBUFS) || errors.Is(err, syscall.ENOMEM) ||
+		errors.Is(err, syscall.ECONNABORTED) || errors.Is(err, syscall.EINTR)
+}
+
+// admit counts conn against MaxConns, or answers false at the limit.
+func (s *Server) admit(conn net.Conn) (*session, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closing || len(s.open) >= s.c.MaxConns {
+		return nil, false
+	}
+	ss := &session{client: conn, done: make(chan struct{})}
+	s.open[ss] = struct{}{}
+	return ss, true
+}
+
+func (s *Server) release(ss *session) {
+	ss.closeAll()
+	s.mu.Lock()
+	delete(s.open, ss)
+	s.mu.Unlock()
+}
+
+// session is one accepted connection and, once dialed, its upstream.
+type session struct {
+	client net.Conn
+	done   chan struct{}
+
+	mu       sync.Mutex
+	upstream net.Conn
+	forced   string // idle or shutdown, when the server ended it
+	closed   bool   // a side of the tunnel closed, or the session ended
+}
+
+// force closes both sides. It names reason as the session's end unless a
+// side of the tunnel closed first.
+func (ss *session) force(reason string) {
+	ss.mu.Lock()
+	if !ss.closed && ss.forced == "" {
+		ss.forced = reason
+	}
+	up := ss.upstream
+	ss.mu.Unlock()
+	ss.client.Close()
+	if up != nil {
+		up.Close()
+	}
+}
+
+func (ss *session) setUpstream(c net.Conn) bool {
+	ss.mu.Lock()
+	defer ss.mu.Unlock()
+	if ss.forced != "" {
+		return false
+	}
+	ss.upstream = c
+	return true
+}
+
+func (ss *session) forcedReason() string {
+	ss.mu.Lock()
+	defer ss.mu.Unlock()
+	return ss.forced
+}
+
+// sideClosed records that a side of the tunnel closed, so a later force
+// does not rename the end.
+func (ss *session) sideClosed() {
+	ss.mu.Lock()
+	defer ss.mu.Unlock()
+	ss.closed = true
+}
+
+func (ss *session) closeAll() {
+	ss.mu.Lock()
+	ss.closed = true
+	up := ss.upstream
+	ss.mu.Unlock()
+	ss.client.Close()
+	if up != nil {
+		up.Close()
+	}
+}
+
+func (s *Server) handle(ctx context.Context, ss *session) {
+	conn := ss.client
+	br := bufio.NewReaderSize(conn, s.c.MaxHeader)
+	conn.SetReadDeadline(time.Now().Add(s.c.HeaderTime))
+	req, perr := readRequest(br, s.c.MaxHeader)
+	if perr != nil {
+		if ss.forcedReason() != "" {
+			return
+		}
+		s.refuse(conn, br, perr.code, perr.reason, perr.host, perr.hasHost)
+		return
+	}
+	host := req.host
+	if code, reason := s.judge(req); code != 0 {
+		s.refuse(conn, br, code, reason, req.logHost(), true)
+		return
+	}
+	conn.SetReadDeadline(time.Time{})
+
+	up, err := s.dial(ctx, host)
+	if err != nil {
+		if ctx.Err() != nil || ss.forcedReason() != "" {
+			return
+		}
+		s.refuse(conn, br, 502, "dial", host, true)
+		return
+	}
+	if !ss.setUpstream(up) {
+		up.Close()
+		return
+	}
+	start := s.now()
+	t := &tunnel{s: s, ss: ss, br: br, up: up, host: host}
+	end := t.run()
+	if f := ss.forcedReason(); f != "" {
+		end = f
+	}
+	secs := int64(s.now().Sub(start) / time.Second)
+	s.log(fmt.Sprintf("tunnel host=%s port=%d up=%d down=%d seconds=%d end=%s",
+		host, s.c.Port, t.upBytes.Load(), t.downBytes.Load(), secs, end))
+}
+
+// judge refuses a well-formed request that names no listed name on the
+// listed port; it calls no dialer and no resolver.
+func (s *Server) judge(r request) (int, string) {
+	if r.method != "CONNECT" {
+		return 405, "method"
+	}
+	if r.literal {
+		return 403, "literal"
+	}
+	if r.port != strconv.Itoa(int(s.c.Port)) {
+		return 403, "port"
+	}
+	if !s.hosts[r.host] {
+		return 403, "not-listed"
+	}
+	return 0, ""
+}
+
+// dial opens the upstream within DialTime, whether or not the dialer keeps
+// to its context.
+func (s *Server) dial(ctx context.Context, host string) (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(ctx, s.c.DialTime)
+	defer cancel()
+	type result struct {
+		c   net.Conn
+		err error
+	}
+	got := make(chan result, 1)
+	addr := net.JoinHostPort(host, strconv.Itoa(int(s.c.Port)))
+	go func() {
+		c, err := s.c.Dialer.DialContext(ctx, "tcp", addr)
+		if err == nil && c == nil {
+			err = errors.New("egressproxy: the dialer answered no connection")
+		}
+		got <- result{c, err}
+	}()
+	select {
+	case r := <-got:
+		if r.err != nil {
+			if r.c != nil {
+				r.c.Close()
+			}
+			return nil, r.err
+		}
+		if ctx.Err() != nil {
+			r.c.Close()
+			return nil, ctx.Err()
+		}
+		return r.c, nil
+	case <-ctx.Done():
+		go func() {
+			if r := <-got; r.c != nil {
+				r.c.Close()
+			}
+		}()
+		return nil, ctx.Err()
+	}
+}
+
+var reasonText = map[int]string{
+	400: "Bad Request",
+	403: "Forbidden",
+	405: "Method Not Allowed",
+	408: "Request Timeout",
+	431: "Request Header Fields Too Large",
+	502: "Bad Gateway",
+	503: "Service Unavailable",
+}
+
+// refuse logs one refusal line and answers code. With hasHost the line names
+// host, escaped and cut. With br, the reader of a handled connection, it
+// drains what the client sent, within bounds, so that closing does not reset
+// the answer away; the accept loop's busy answer passes none and does not
+// wait.
+func (s *Server) refuse(conn net.Conn, br *bufio.Reader, code int, reason, host string, hasHost bool) {
+	line := "refused reason=" + reason
+	if hasHost && reason != "malformed" && reason != "oversized" {
+		line += " host=" + escapeHost(host)
+	}
+	s.refusal(line)
+	answer := fmt.Sprintf("HTTP/1.1 %d %s\r\nAtaniq-Egress: %s\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+		code, reasonText[code], s.c.Signature)
+	conn.SetWriteDeadline(time.Now().Add(answerTime))
+	if _, err := io.WriteString(conn, answer); err != nil || br == nil {
+		return
+	}
+	cw, ok := conn.(interface{ CloseWrite() error })
+	if !ok || cw.CloseWrite() != nil {
+		return
+	}
+	conn.SetReadDeadline(time.Now().Add(lingerTime))
+	io.CopyN(io.Discard, br, lingerBytes)
+}
+
+func (s *Server) log(line string) {
+	s.logMu.Lock()
+	defer s.logMu.Unlock()
+	s.c.Log(line)
+}
+
+// refusal writes a refusal line unless this minute's lines are spent, and
+// then counts it as held.
+func (s *Server) refusal(line string) {
+	s.mu.Lock()
+	if s.shown >= s.c.RefusalLinesPerMinute {
+		s.held++
+		s.mu.Unlock()
+		return
+	}
+	s.shown++
+	s.mu.Unlock()
+	s.log(line)
+}
+
+// minutes ends a refusal-line minute at each tick until ctx ends.
+func (s *Server) minutes(ctx context.Context) {
+	tick := s.minute
+	if tick == nil {
+		t := time.NewTicker(time.Minute)
+		defer t.Stop()
+		tick = t.C
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick:
+			s.endMinute()
+		}
+	}
+}
+
+// endMinute writes the held count, if any, and starts a new minute.
+func (s *Server) endMinute() {
+	s.mu.Lock()
+	held := s.held
+	s.shown, s.held = 0, 0
+	s.mu.Unlock()
+	if held > 0 {
+		s.log(fmt.Sprintf("refused-held count=%d", held))
+	}
+}
+
+// escapeHost writes h in printable ASCII, every other byte, the backslash
+// and the equals sign as \xNN, cut to 64 bytes without splitting an escape.
+func escapeHost(h string) string {
+	const limit = 64
+	var b strings.Builder
+	for i := 0; i < len(h); i++ {
+		c := h[i]
+		piece := string(c)
+		if c <= 0x20 || c >= 0x7f || c == '\\' || c == '=' {
+			piece = fmt.Sprintf(`\x%02x`, c)
+		}
+		if b.Len()+len(piece) > limit {
+			break
+		}
+		b.WriteString(piece)
+	}
+	return b.String()
+}
