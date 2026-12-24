@@ -162,6 +162,22 @@ func forbiddenSource(p string) string {
 func TestGoVerifyTemplateBindsAreReadOnly(t *testing.T) {
 	ours, canary := verifyPrefix(t, goTemplateFile), verifyPrefix(t, canaryFile)
 
+	// bubblewrap applies its options in order: a --setenv before
+	// --clearenv is wiped, and a bind before the bind of /usr is covered by
+	// it. Each addition must therefore stand after both.
+	clearAt, usrAt := -1, -1
+	for i, a := range ours {
+		if a == "--clearenv" && clearAt < 0 {
+			clearAt = i
+		}
+		if a == "--ro-bind" && i+2 < len(ours) && ours[i+1] == "/usr" && ours[i+2] == "/usr" && usrAt < 0 {
+			usrAt = i
+		}
+	}
+	if clearAt < 0 || usrAt < 0 {
+		t.Fatalf("the verify prefix has no --clearenv (at %d) or no read-only bind of /usr (at %d)", clearAt, usrAt)
+	}
+
 	// Take the additions out of our prefix. What is left must be the
 	// canary's prefix with the toolchain's bin in front of its PATH.
 	var rest []string
@@ -170,6 +186,9 @@ func TestGoVerifyTemplateBindsAreReadOnly(t *testing.T) {
 	for i := 0; i < len(ours); i++ {
 		a := ours[i]
 		if a == "--ro-bind" && i+2 < len(ours) && ours[i+1] == ours[i+2] && slices.Contains(goVerifyAddedBinds, ours[i+1]) {
+			if i < clearAt || i < usrAt {
+				t.Errorf("the read-only bind of %s stands at %d, before --clearenv (%d) or the bind of /usr (%d)", ours[i+1], i, clearAt, usrAt)
+			}
 			seenBind[ours[i+1]]++
 			i += 2
 			continue
@@ -178,6 +197,9 @@ func TestGoVerifyTemplateBindsAreReadOnly(t *testing.T) {
 			if want, ok := goVerifyAddedEnv[ours[i+1]]; ok {
 				if ours[i+2] != want {
 					t.Errorf("%s is set to %q, want %q", ours[i+1], ours[i+2], want)
+				}
+				if i < clearAt {
+					t.Errorf("%s is set at %d, before --clearenv (%d), which wipes it", ours[i+1], i, clearAt)
 				}
 				seenEnv[ours[i+1]]++
 				i += 2
