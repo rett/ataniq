@@ -363,10 +363,15 @@ func (e *env) printSignOffError(sg *intake.SignOffError) {
 			continue
 		}
 		seen[f.Path] = true
-		fmt.Fprintf(w, "%s- a flagged path is not accepted (%s): add %s\n", indent, f.Kind, acceptArg(f.Path))
+		// The path ends its own line, and the argument to paste is on the
+		// next, with no lead text on it.
+		fmt.Fprintf(w, "%s- a flagged path is not accepted (%s): %s\n", indent, f.Kind, leadtext.Escape(f.Path))
+		fmt.Fprintf(w, "%s%s%sadd %s\n", indent, indent, indent, acceptArg(f.Path))
 	}
 	for _, p := range sg.Unknown {
-		fmt.Fprintf(w, "%s- a path you accepted is not flagged in this review: remove %s\n", indent, acceptArg(p))
+		// Only a path that was typed gets here. It has no argument to copy:
+		// take it out of the arguments.
+		fmt.Fprintf(w, "%s- a path that was accepted is not flagged in this review: %s\n", indent, leadtext.Escape(p))
 	}
 	fmt.Fprintf(w, "Paths above are %s, shown escaped.\n", leadtext.Label)
 }

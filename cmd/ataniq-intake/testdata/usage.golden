@@ -31,9 +31,12 @@ working checkout is never touched. It gets the commits by its own fetch from
 the mirror.
 
 Sign-off: the command never asks a question. You sign off by typing
-arguments to integrate: --accept-change for the change as a whole, and one
---accept-path for each path that review lists under "Needs your sign-off".
-Paths and names from a lead are printed escaped. Type them as printed.
+arguments to integrate: --accept-change for the change as a whole, and for
+each path that review lists under "Needs your sign-off" the argument that
+review prints below it, --accept-path-sha256 and 64 hex digits. Read the path
+above it, then paste the argument: nothing that a lead wrote is on that line.
+Paths and names from a lead are printed escaped. A name that you type yourself,
+for --branch, --target or --accept-path, is typed as printed.
 
 Path rules: --path-rule adds a pattern to the execution-config set, and the
 same list must be given to review and to integrate. The review digest covers
@@ -237,6 +240,8 @@ only, in the mirror. Your working checkout is not touched.
   --accept-path-sha256 HEX
                       you accept one flagged path by its digest: the SHA-256 of
                       the raw bytes of the path, as 64 lower-case hex digits.
+                      'review' prints it below each path under "Needs your
+                      sign-off"; paste it, after you read the path above it.
                       'printf %s PATH | sha256sum' gives it. The digest names
                       the path and not the change: --digest binds the sign-off
                       to the change. The command makes the review again and
@@ -244,8 +249,8 @@ only, in the mirror. Your working checkout is not touched.
                       a review that moved, and a digest that no flagged path
                       has. Not with --ordinary.
   --accept-path PATH  you accept one flagged path that you type yourself, as
-                      an escaped path; one for each path under "Needs your
-                      sign-off" that you do not give by its digest
+                      an escaped path, as an alternative to its digest. 'review'
+                      does not print it as an argument to paste.
   --path-rule PATTERN the same list that you gave to review
   --records DIR       your records folder, mode 0700 (required). The intake
                       record is written there.
@@ -310,8 +315,8 @@ Review the lead branch ROLE/BRANCH against the upstream branch TARGET. Nothing
 is checked out. It prints the base and tip commit ids, the review digest, the
 commits, the changed paths, the verification records of the tip when you give
 --records, and the section "Needs your sign-off": every path that needs its own
-sign-off, with its kind, its reason and the exact --accept-path argument to
-type.
+sign-off, with its kind, its reason and the exact --accept-path-sha256 argument
+to paste. The path is on a line of its own above that argument, and not in it.
 
 The commits are read as the raw objects the lead wrote, and no text is
 converted. A commit that has an encoding header other than UTF-8, or whose

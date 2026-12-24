@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -37,17 +38,27 @@ func TestWithin(t *testing.T) {
 	}
 }
 
+// TestAcceptArgIsOneShellWord: what review prints to paste for a path is the
+// flag, one blank and the SHA-256 of the raw bytes of the path, whatever the
+// path is. Nothing of the path is in it, so a shell reads it as two plain
+// words and no byte of it is the lead's.
 func TestAcceptArgIsOneShellWord(t *testing.T) {
-	for in, want := range map[string]string{
-		".claude/settings.json": `--accept-path '.claude/settings.json'`,
-		"has space":             `--accept-path 'has space'`,
-		"it's":                  `--accept-path 'it'\''s'`,
-		"a\nb":                  `--accept-path 'a\nb'`,
-		`back\slash`:            `--accept-path 'back\\slash'`,
+	shaOfAbc := "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+	if got, want := acceptArg("abc"), "--accept-path-sha256 "+shaOfAbc; got != want {
+		t.Errorf("acceptArg(%q) = %s, want %s", "abc", got, want)
+	}
+	plain := regexp.MustCompile(`^--accept-path-sha256 [0-9a-f]{64}$`)
+	for _, in := range []string{
+		".claude/settings.json", "has space", "it's", "a\nb", `back\slash`, "$(x)", "--accept-change",
+		"\x1b[2J", "\xff\xfe", "", "a b\u202ec",
 	} {
-		if got := acceptArg(in); got != want {
-			t.Errorf("acceptArg(%q) = %s, want %s", in, got, want)
+		got := acceptArg(in)
+		if !plain.MatchString(got) || got != "--accept-path-sha256 "+sha256Hex(in) {
+			t.Errorf("acceptArg(%q) = %q", in, got)
 		}
+	}
+	if acceptArg("a") == acceptArg("b") || pathDigest("a") != sha256Hex("a") {
+		t.Error("the digest does not name the path")
 	}
 }
 

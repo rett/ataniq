@@ -3,10 +3,8 @@ package main
 import (
 	"flag"
 	"fmt"
-	"strings"
 
 	"ataniq/internal/exchange/leadtext"
-	"ataniq/internal/exchange/sandboxplan"
 	"ataniq/internal/intake"
 	"ataniq/internal/intake/execconfig"
 	"ataniq/internal/intake/policy"
@@ -320,13 +318,10 @@ func signPaths(rev *intake.Review) []signPath {
 	return out
 }
 
-// acceptArg returns the exact argument to type for a flagged path: the
-// escaped path, as one shell word.
+// acceptArg returns the exact argument to paste for a flagged path. It holds
+// only bytes that this command made: the flag and the digest of the path. The
+// path itself stands on a line of its own above it, for the owner to read, and
+// is not in this line on purpose.
 func acceptArg(path string) string {
-	word, err := sandboxplan.ShellQuote([]string{leadtext.Escape(path)})
-	if err != nil {
-		// The escaped text holds no NUL byte; this cannot happen.
-		word = "'" + strings.ReplaceAll(leadtext.Escape(path), "'", `'\''`) + "'"
-	}
-	return "--accept-path " + word
+	return "--accept-path-sha256 " + pathDigest(path)
 }

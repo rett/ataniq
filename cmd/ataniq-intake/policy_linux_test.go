@@ -127,7 +127,7 @@ func TestReviewPolicyPrintsVerdictAndDigest(t *testing.T) {
 	checkOwnLines(t, "review --policy", r.text)
 	if !strings.HasSuffix(r.text, s.verdictLines("needs-owner: flagged 2, no-pass 1")) ||
 		!strings.Contains(r.text, "\nGive integrate the same --policy.\n") ||
-		!strings.Contains(r.text, "  path: src/a.go\n    exec-config: not on the project's ordinary list\n    to accept it, add: --accept-path 'src/a.go'\n") {
+		!strings.Contains(r.text, "  path: src/a.go\n    exec-config: not on the project's ordinary list\n    to accept it, add: --accept-path-sha256 "+sha256Hex("src/a.go")+"\n") {
 		t.Errorf("flagged paths:\n%s", r.text)
 	}
 }
@@ -550,7 +550,7 @@ func TestIntegrateOwnerFormNeedsEachPath(t *testing.T) {
 
 	s.mustOK(s.verifyPolicy())
 	code, out, errb = s.sub("integrate", s.signedArgs(r)...)
-	if code != exitRefused || out != "" || !strings.Contains(errb, "a flagged path is not accepted (exec-config): add --accept-path 'src/a.go'\n") {
+	if code != exitRefused || out != "" || !strings.Contains(errb, "a flagged path is not accepted (exec-config): src/a.go\n      add --accept-path-sha256 "+sha256Hex("src/a.go")+"\n") {
 		t.Errorf("a path not accepted: exit %d\n%s\n%s", code, out, errb)
 	}
 	s.unmoved("a path not accepted")

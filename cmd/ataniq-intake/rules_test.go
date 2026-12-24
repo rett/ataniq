@@ -38,7 +38,7 @@ func TestPathRulesMustMatchBetweenReviewAndIntegrate(t *testing.T) {
 		"  docs/gen/",
 		"  path: docs/gen/out.txt",
 		"exec-config: project addition",
-		"to accept it, add: --accept-path 'docs/gen/out.txt'",
+		"to accept it, add: --accept-path-sha256 " + sha256Hex("docs/gen/out.txt"),
 		"Give integrate the same --path-rule list.",
 	} {
 		if !strings.Contains(ruled.text, want) {
@@ -69,7 +69,7 @@ func TestPathRulesMustMatchBetweenReviewAndIntegrate(t *testing.T) {
 	// The same list: the path still needs its own sign-off, then it goes.
 	same := append(w.integrateArgs(testRole, "gen", "main", ruled), "--path-rule", "docs/gen/")
 	code, _, errb = w.sub("integrate", same...)
-	if code != exitRefused || !strings.Contains(errb, "add --accept-path 'docs/gen/out.txt'") {
+	if code != exitRefused || !strings.Contains(errb, "add --accept-path-sha256 "+sha256Hex("docs/gen/out.txt")+"\n") {
 		t.Fatalf("without the path: exit %d\n%s", code, errb)
 	}
 	same = append(w.integrateArgs(testRole, "gen", "main", ruled, "docs/gen/out.txt"), "--path-rule", "docs/gen/")

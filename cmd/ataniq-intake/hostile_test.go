@@ -172,12 +172,12 @@ func TestHostileTextIsEscapedEverywhere(t *testing.T) {
 		}
 	}
 
-	// A path with odd bytes is named exactly by what the command printed.
+	// A path with odd bytes is named by the digest that the command printed.
 	args := acceptArgs(t, rev.text)
 	if len(args) == 0 {
 		t.Fatal("no path needs a sign-off")
 	}
-	out = w.mustOK(w.sub("integrate", w.integrateArgs(testRole, shown, "main", rev, args...)...))
+	out = w.mustOK(w.sub("integrate", append(w.integrateArgs(testRole, shown, "main", rev), pasted(args)...)...))
 	checkOwnLines(t, "integrate", out)
 	if got := refLines(w.refs())["refs/heads/main"]; got != tip {
 		t.Fatalf("main is at %s, want %s", got, tip)

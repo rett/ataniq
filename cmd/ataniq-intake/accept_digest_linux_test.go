@@ -4,8 +4,7 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -18,22 +17,6 @@ import (
 // Tests of the digest form of the sign-off of a path: integrate takes
 // --accept-path-sha256 HEX, the SHA-256 of the raw bytes of a flagged path,
 // looks it up in the review that was signed, and signs off the path.
-
-// sha256Hex is the digest of a path, made here by the standard library on its
-// own: the command's pathDigest is the one under test.
-func sha256Hex(s string) string {
-	sum := sha256.Sum256([]byte(s))
-	return hex.EncodeToString(sum[:])
-}
-
-// byDigest are the flags that sign off paths by the digest of each.
-func byDigest(paths ...string) []string {
-	var args []string
-	for _, p := range paths {
-		args = append(args, "--accept-path-sha256", sha256Hex(p))
-	}
-	return args
-}
 
 // hostilePaths are flagged paths (they are under .claude/) whose names a
 // shell or a terminal would take for something else.
@@ -301,5 +284,70 @@ func TestAcceptDigestWithTheBranchAtTheTarget(t *testing.T) {
 	code, out, errb := w.sub("integrate", append(w.integrateArgs(testRole, "feature", "main", rev), byDigest(".claude/a.json")...)...)
 	if code != exitRefused || out != "" || !strings.Contains(errb, "nothing to integrate") || w.refs() != before {
 		t.Fatalf("exit %d\n%s\n%s", code, out, errb)
+	}
+}
+
+// TestReviewPrintsOnlyDigestsToPaste: of the lines that hold "--accept-path",
+// the ones of review and of a refused integrate are fixed words and 64 hex
+// digits, for paths that a shell or a terminal would take for something else.
+// The escaped path is on a line of its own, above the line to paste.
+func TestReviewPrintsOnlyDigestsToPaste(t *testing.T) {
+	w, rev := digestLead(t, hostilePaths...)
+	checkOwnLines(t, "review", rev.text)
+	onlyFixed := func(what, text string, fixed *regexp.Regexp) {
+		t.Helper()
+		n := 0
+		for _, line := range strings.Split(text, "\n") {
+			if !strings.Contains(line, "--accept-path") {
+				continue
+			}
+			n++
+			if !fixed.MatchString(line) {
+				t.Errorf("%s: a line with --accept-path is not the fixed words and a digest: %q", what, line)
+			}
+		}
+		if n != len(hostilePaths) {
+			t.Errorf("%s: %d lines with --accept-path, want %d", what, n, len(hostilePaths))
+		}
+	}
+
+	onlyFixed("review", rev.text, regexp.MustCompile(`^    to accept it, add: --accept-path-sha256 [0-9a-f]{64}$`))
+	for _, p := range hostilePaths {
+		want := "\n  path: " + leadtext.Escape(p) + "\n" + "    exec-config: "
+		i := strings.Index(rev.text, want)
+		if i < 0 {
+			t.Errorf("review does not show %q escaped on a line of its own", p)
+			continue
+		}
+		// The line to paste is the third line of the entry: the path, its
+		// reason, the digest.
+		entry := strings.SplitN(rev.text[i+1:], "\n", 4)
+		if len(entry) < 3 || entry[2] != "    to accept it, add: --accept-path-sha256 "+sha256Hex(p) {
+			t.Errorf("the entry of %q: %q", p, entry)
+		}
+	}
+
+	// A refusal of integrate names each path escaped at the end of its own
+	// line, and the argument to add on the next.
+	code, out, errb := w.sub("integrate", w.integrateArgs(testRole, "feature", "main", rev)...)
+	if code != exitRefused || out != "" {
+		t.Fatalf("exit %d\n%s\n%s", code, out, errb)
+	}
+	noControl(t, "integrate refusal", errb)
+	onlyFixed("integrate", errb, regexp.MustCompile(`^      add --accept-path-sha256 [0-9a-f]{64}$`))
+	for _, p := range hostilePaths {
+		want := "(exec-config): " + leadtext.Escape(p) + "\n      add --accept-path-sha256 " + sha256Hex(p) + "\n"
+		if !strings.Contains(errb, want) {
+			t.Errorf("the refusal lacks %q:\n%s", want, errb)
+		}
+	}
+
+	// An accepted path that is not flagged is named, and no line of it holds
+	// an argument.
+	args := append(w.integrateArgs(testRole, "feature", "main", rev, hostilePaths...), "--accept-path", `plain.txt`)
+	code, out, errb = w.sub("integrate", args...)
+	if code != exitRefused || out != "" || !strings.Contains(errb, "a path that was accepted is not flagged in this review: plain.txt\n") ||
+		strings.Contains(errb, "--accept-path") {
+		t.Errorf("exit %d\n%s\n%s", code, out, errb)
 	}
 }
