@@ -1851,6 +1851,76 @@ func TestPlaybackNoLockAcrossIO(t *testing.T) {
 	})
 }
 
+// Every change of the display wakes who paints it.
+func TestPlaybackUpdated(t *testing.T) {
+	// change drains Updated, makes one change and waits for a value with which
+	// the display has it.
+	change := func(t *testing.T, r *playerRig, what string, do func(), ok func(d playDisplay) bool) {
+		t.Helper()
+		// What the sink said before may still be on its way.
+		for quiet := false; !quiet; {
+			select {
+			case <-r.p.Updated():
+			case <-time.After(20 * time.Millisecond):
+				quiet = true
+			}
+		}
+		if d := r.display(); ok(d) {
+			t.Fatalf("%s: the display has it before: %+v", what, d)
+		}
+		do()
+		patience := time.After(5 * time.Second)
+		for {
+			select {
+			case <-r.p.Updated():
+				if ok(r.display()) {
+					return
+				}
+			case <-patience:
+				t.Fatalf("%s: no value with the change; the display is %+v", what, r.display())
+			}
+		}
+	}
+
+	t.Run("in a play", func(t *testing.T) {
+		r := newPlayerRig(t)
+		r.short(r.wireLaunch(), r.now.Add(-2*time.Hour), "s1")
+		start := r.now.Add(-time.Hour)
+		r.write(r.wireLaunch(), start, start, r.screen(0, "s2"),
+			playerRec(500*time.Millisecond, r.h.notice(wire.ReasonResync)),
+			playerRec(time.Second, r.h.snapshot(9, []byte("AGAIN"))),
+			playerRec(time.Minute, r.h.check(9)))
+		p := r.open()
+		r.seeEntry(2)
+		r.waitsFor(500 * time.Millisecond)
+		sink := r.opener.last(t)
+		change(t, r, "a pause", func() { p.key(' ') }, func(d playDisplay) bool { return d.paused && d.state == playPaused })
+		change(t, r, "the end of the pause", func() { p.key(' ') }, func(d playDisplay) bool { return !d.paused && d.state == playPlaying })
+		change(t, r, "a speed", func() { p.key('+') }, func(d playDisplay) bool { return d.speed == 2 })
+		change(t, r, "a grid", func() {
+			sink.mu.Lock()
+			defer sink.mu.Unlock()
+			sink.grid = playerGrid("late")
+			sink.news()
+		}, func(d playDisplay) bool { return d.text() == "late" })
+		change(t, r, "a line", func() { r.pass(250 * time.Millisecond) }, func(d playDisplay) bool { return d.line == playLineResync })
+		change(t, r, "a quiet wait", func() { r.pass(250 * time.Millisecond) }, func(d playDisplay) bool {
+			return d.state == playQuiet+"0:00:59"+playQuietEnd
+		})
+		change(t, r, "an entry", func() { p.key('{') }, func(d playDisplay) bool { return d.entry == 1 && d.grid == nil })
+		change(t, r, "its screen", func() { r.pass(playKeyWait) }, func(d playDisplay) bool { return d.text() == "s1" })
+		change(t, r, "a failure", sink.die, func(d playDisplay) bool { return d.state == playFailed })
+	})
+	t.Run("the state of the folder", func(t *testing.T) {
+		r := newPlayerRig(t)
+		names := r.gates[playFileName]
+		names.close()
+		r.open()
+		waitFor(t, "the end of the names", names.held)
+		change(t, r, "the state", names.open, func(d playDisplay) bool { return d.state == playNoneInFolder })
+	})
+}
+
 // A file operation that hangs is said after two seconds, and the display is
 // painted again as the seconds go by.
 func TestPlaybackDiskSlow(t *testing.T) {
