@@ -49,6 +49,17 @@ func OddPath(path string) string {
 	return ""
 }
 
+// oddPathFlag returns the odd-path flag of a path that [OddPath] has a reason
+// for, and false for any other. It is the one text of that flag.
+func oddPathFlag(path string) (Flag, bool) {
+	why := OddPath(path)
+	if why == "" {
+		return Flag{}, false
+	}
+	return Flag{Kind: FlagOddPath, Path: path,
+		Reason: "the path is odd (" + why + "); the matcher does not fold it"}, true
+}
+
 // nfcRanges are the characters from U+0300 up that NFC rewrites or can
 // combine, other than the combining marks (Mn, Mc, Me), which [mayChangeInNFC]
 // takes by category: the precomposed characters that are not in form C

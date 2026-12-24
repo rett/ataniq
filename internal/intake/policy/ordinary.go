@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"unicode/utf8"
 
 	"ataniq/internal/intake"
 	"ataniq/internal/intake/execconfig"
@@ -40,13 +39,14 @@ func compileOrdinary(p string) (wholePath, error) {
 }
 
 // matches reports whether the pattern matches the whole path: as many
-// elements, each matched by its own.
+// elements, each matched by its own with [execconfig.MatchElement]. Neither
+// side is folded first, so the list tells case apart.
 func (w wholePath) matches(elems []string) bool {
 	if len(elems) != len(w.elems) {
 		return false
 	}
 	for i, pe := range w.elems {
-		if !glob(pe, elems[i]) {
+		if !execconfig.MatchElement(pe, elems[i]) {
 			return false
 		}
 	}
@@ -74,38 +74,4 @@ func ordinaryPath(list []wholePath, path string) bool {
 		}
 	}
 	return false
-}
-
-// glob matches name against pat with "*" (any run of bytes) and "?" (one
-// character; one byte when the bytes are not UTF-8). Every other byte of pat
-// must equal the byte of name. It is the element match of package execconfig,
-// copied: that one is not exported and is applied to names folded to lower
-// case, which this list must not do.
-func glob(pat, name string) bool {
-	px, nx := 0, 0
-	starP, starN := -1, 0
-	for nx < len(name) {
-		switch {
-		case px < len(pat) && pat[px] == '*':
-			starP, starN = px, nx
-			px++
-		case px < len(pat) && pat[px] == '?':
-			_, w := utf8.DecodeRuneInString(name[nx:])
-			px++
-			nx += w
-		case px < len(pat) && pat[px] == name[nx]:
-			px++
-			nx++
-		case starP >= 0:
-			_, w := utf8.DecodeRuneInString(name[starN:])
-			starN += w
-			px, nx = starP+1, starN
-		default:
-			return false
-		}
-	}
-	for px < len(pat) && pat[px] == '*' {
-		px++
-	}
-	return px == len(pat)
 }

@@ -39,9 +39,17 @@
 // its folder are owned by root and not writable by group or others, judged on
 // the handles it opened. The owner check is what the kernel reports: in a
 // user namespace that maps an account to 0, that account's files read as
-// root's, so the check is not a wall by itself. What the policy decided is
-// bound by its digest ([Policy.Digest], the SHA-256 of the bytes read), which
-// the command puts into the review's digest and the intake record.
+// root's, and a file system mounted by that account (FUSE) can report any owner
+// too, so the check is not a wall by itself. What the policy decided is bound
+// by its digest ([Policy.Digest], the SHA-256 of the bytes read), which the
+// command puts into the review's digest and the intake record.
+//
+// The folders above the policy's folder are resolved the ordinary way, links
+// followed, and their owner and mode are not judged. Whoever can write one of
+// them can make the path lead to another folder of root's, as whoever types the
+// path can. Load still refuses a file or a folder whose reported owner is not
+// root, or that its group or others may write; what a reported owner is worth
+// is said above.
 //
 // # The ordinary list
 //

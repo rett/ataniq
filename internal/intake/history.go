@@ -38,8 +38,9 @@ type seen struct {
 // the branch that carries it has it in its own change, and upstream's own
 // change is not the lead's. A path that was execution config, a
 // symlink or a submodule entry in the change of some commit, and that is not
-// in the net change, was added and removed again inside the branch. It enters
-// upstream history although not the tip's tree, so it needs a sign-off. A
+// in the net change, was added and removed again, or changed and changed back,
+// inside the branch. What the commits did to it enters upstream history and the
+// net change does not show it, so it needs a sign-off. A
 // path that is in the net change gets the flag too when it was a symlink or a
 // submodule entry in a commit and is neither at the tip: the net change then
 // does not show it. A path that lies at or below the target of an aliasing
@@ -53,6 +54,14 @@ type seen struct {
 // counts as execution config. A path of the net change that was an
 // executable file in a commit and is none on either side of the net change
 // gets the flag too, as a symlink does.
+//
+// In a strict review and in merge mode, where an odd path of the net change
+// gets the flag odd-path, a path that [OddPath] has a reason for and that is
+// not in the net change gets the history-only flag as well. The kind is
+// history-only and not odd-path, since it says that the net change does not
+// show the path. A path that is in the net change has its odd-path flag there
+// and gets nothing here for its name, no words in the reason of another flag
+// either.
 func (r *runner) historyFlags(ctx context.Context, req Request, aliases *aliasSet, commits []Commit, changes []Change, lim Limits) ([]Flag, error) {
 	rules := req.Rules
 	if len(commits) == 0 {
@@ -121,7 +130,12 @@ func (r *runner) historyFlags(ctx context.Context, req Request, aliases *aliasSe
 	var flags []Flag
 	for _, p := range paths {
 		s := hist[p]
-		if !(s.match != nil || s.symlink || s.submodule || len(s.aliases) > 0 || s.offList || s.executable) {
+		ch, inNet := net[p]
+		odd := ""
+		if !inNet && (req.Strict || req.Merge) {
+			odd = OddPath(p)
+		}
+		if !(s.match != nil || s.symlink || s.submodule || len(s.aliases) > 0 || s.offList || s.executable || odd != "") {
 			continue
 		}
 		var parts []string
@@ -149,10 +163,13 @@ func (r *runner) historyFlags(ctx context.Context, req Request, aliases *aliasSe
 		if s.submodule {
 			parts = append(parts, "a submodule entry")
 		}
-		ch, inNet := net[p]
+		if odd != "" {
+			parts = append(parts, "an odd path ("+odd+")")
+		}
 		switch {
 		case !inNet:
-			f.Reason = "added and removed again inside the branch, so it enters history but not the tip's tree: " +
+			f.Reason = "added and removed again, or changed and changed back, inside the branch, " +
+				"so it enters history and the net change does not show it: " +
 				strings.Join(parts, ", ")
 		case (s.symlink || s.submodule) && !hasKind(ch.Flags, FlagSymlink) && !hasKind(ch.Flags, FlagSubmodule):
 			f.Reason = "was a symlink or submodule entry inside the branch and is not one at its tip: " +

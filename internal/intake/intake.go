@@ -121,7 +121,9 @@ type Request struct {
 	// Strict selects the strict review: a regular file with an execute bit
 	// on either side, in the net change or in the change of any commit of
 	// the branch, gets the flag exec-config ("an executable file"), and an
-	// odd path gets [FlagOddPath] on a lead branch too.
+	// odd path gets [FlagOddPath] on a lead branch too. A path of either
+	// kind that only a commit of the branch shows gets [FlagHistory]; for an
+	// odd path merge mode does the same without Strict.
 	Strict bool
 	// Limits bounds the call. Zero fields take their defaults.
 	Limits Limits
