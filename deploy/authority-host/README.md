@@ -1985,8 +1985,12 @@ It prints one line per hit and the exit status:
     - a word behind `>!`, `>>!`, `>&!`, `&>!`, `&>>!` or `<>!` (`cmd >! file`),
       which shells read differently: `env-syntax`; write `>|`, which writes over
       the file under `noclobber` too in bash, dash and zsh, or a plain `>`;
-    - zsh's `>>|`, `>&|`, `&>|`, `>>&|` and `>>&!`: `env-syntax`; write `>|` or
-      `>>`, and `2>&1` behind the file for both outputs;
+    - zsh's `>>|`, `>&|`, `&>|`, `>>&|` and `>>&!` (csh has the last too):
+      `env-syntax`; write `>|` or `>>`, and `2>&1` behind the file for both
+      outputs;
+    - digits or a `{NAME}` before a redirection where a source has its path
+      (`. 10>file`, `. {fd}>file`), which is the path for dash: `env-syntax`; put
+      the redirection behind the path;
     - a word of the command behind the file of `&>` or `&>>` (`cmd &>file arg`,
       `&>file cmd`), which starts another command in dash: `env-syntax`; put the
       redirection last (`cmd arg &>file`), or write `>file 2>&1`;
@@ -2312,15 +2316,17 @@ link above the last component does not change the ID and is not refused.
   included) is read as if it stood alone;
   `command -v` and `command -V` only look one up and set nothing. A
   redirection before or between the words of a command (`2>/dev/null export
-  NAME=value`, `{fd}>file`) is passed over with its descriptor and its target,
-  and a process substitution (`<(cmd)`) is one word, whose commands are not
-  read. Shells differ on some redirections. A word behind `>!`, `>>!` or `>&!`
-  is the file for zsh and csh. For bash the file is named `!` and the word
+  NAME=value`, `{fd}>file`) is passed over with its descriptor and its target.
+  dash knows descriptors of one digit only: for it `10` and `{fd}` are words, so
+  a source with one where its path stands (`. 10>file`) is `HIT incomplete
+  env-syntax <file>`, and behind `<<` they are the here-document's delimiter. A
+  process substitution (`<(cmd)`) is one word, whose commands are not read. Shells differ on some
+  redirections. A word behind `>!`, `>>!` or `>&!` is the file for zsh and csh. For bash the file is named `!` and the word
   belongs to the command (`. >! ~/x` sources `~/x`), and so it is for dash, which
   refuses only `>&!`. The same goes for `&>!` and `&>>!`, and `<>!` is treated
-  alike. `>>|`, `>&|`, `&>|`, `>>&|` and `>>&!` are zsh's own, and dash reads
-  `&>|` as a `&` and a `>|`. A `&>` or `&>>` ends the command in dash, so a word
-  behind its file starts another one (`cmd &>file . ~/x` sources `~/x`); with no
+  alike. `>>|`, `>&|`, `&>|`, `>>&|` and `>>&!` are zsh's, the last csh's too,
+  and dash reads `&>|` as a `&` and a `>|`. A `&>` or `&>>` ends the command in
+  dash, so a word behind its file starts another one (`cmd &>file . ~/x` sources `~/x`); with no
   such word, as in `cmd &>/dev/null`, nothing differs. A file with one of these
   is read as bash, dash and zsh each do and is `HIT incomplete env-syntax <file>`
   as well. A function

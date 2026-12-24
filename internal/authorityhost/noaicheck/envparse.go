@@ -708,6 +708,8 @@ type shLexer struct {
 	fish     bool         // the file is fish's: \' and \\ are escapes in '...'
 	dq       bool         // in a double-quoted text, but not in a $(...) of it: see group
 	cond     bool         // in a [[ ... ]] conditional (see parseShell)
+	delim    bool         // the next word is a here-document's delimiter: no descriptor
+	dropped  bool         // next passed over a descriptor that is a word in dash
 	assigned func(string) // called with the name each assigning expansion sets (see assigningName)
 }
 
@@ -725,8 +727,11 @@ var shOps = []string{"<<<", "<<-", ";;&", "&&", "||", ";;", ";&", "<<", ">>", "<
 // empty and eof is true. A newline is the operator "\n"; the bodies of the
 // here-documents started on its line are skipped after it. The descriptor of
 // a redirection (see descriptor) is dropped, since it is no word of the
-// command. A "<(" or ">(" starts a word (see word).
+// command; dropped then says that it is one in dash, which knows descriptors of
+// one digit only. A "<(" or ">(" starts a word (see word).
 func (l *shLexer) next() (op string, w shWord, eof bool) {
+	delim := l.delim
+	l.delim, l.dropped = false, false
 	for l.i < len(l.s) {
 		c := l.s[l.i]
 		switch {
@@ -746,6 +751,7 @@ func (l *shLexer) next() (op string, w shWord, eof bool) {
 			for _, op := range shOps {
 				if strings.HasPrefix(l.s[l.i:], op) {
 					l.i += len(op)
+					l.delim = op == "<<" || op == "<<-"
 					return op, shWord{}, false
 				}
 			}
@@ -753,7 +759,8 @@ func (l *shLexer) next() (op string, w shWord, eof bool) {
 			start := l.i
 			w := l.word()
 			w.at = start
-			if l.i < len(l.s) && (l.s[l.i] == '<' || l.s[l.i] == '>') && descriptor(l.s[start:l.i]) {
+			if !delim && l.i < len(l.s) && (l.s[l.i] == '<' || l.s[l.i] == '>') && descriptor(l.s[start:l.i]) {
+				l.dropped = l.dropped || len(w.lit) > 1
 				continue
 			}
 			return "", w, false
@@ -768,9 +775,11 @@ func (l *shLexer) next() (op string, w shWord, eof bool) {
 // descriptor reports whether raw, the text of a word as it is written with a
 // '<' or '>' right after it, is the descriptor of that redirection: digits
 // only (2>x), or {NAME} ({fd}>x). The text is judged with its quotes, since
-// "2">x and a2>x are a word and then a redirection. A number that is the
-// target of the redirection before it (the 1 of >&1>x) is dropped too, which
-// is harmless: the next word is then the target of both.
+// "2">x and a2>x are a word and then a redirection. A word of this form behind
+// another redirection is the target of that one where a shell takes the text at
+// all (bash the 1 of >&1>x, dash the 10 of >10>x). It is dropped too: the next
+// word is then the target of both. The delimiter of a here-document is not (the
+// 10 of <<10>x, for dash), since the lines up to it are no commands.
 func descriptor(raw string) bool {
 	raw = strings.ReplaceAll(raw, "\\\n", "")
 	if strings.HasPrefix(raw, "{") && strings.HasSuffix(raw, "}") {
@@ -1385,8 +1394,9 @@ const (
 //     it is the target for zsh and csh (but for <>!). For bash and dash the
 //     target is a file named !, and the word is one of the command (dash refuses
 //     >&!);
-//   - >>|, >&|, &>|, >>&| and >>&! are operators of zsh's (see clobber). dash
-//     reads &>| as a & and a >|, and bash and dash refuse the others;
+//   - >>|, >&|, &>|, >>&| and >>&! are operators of zsh's, the last of csh's too
+//     (see clobber). dash reads &>| as a & and a >|, and bash and dash refuse
+//     the others;
 //   - &> and &>> send both outputs to a file for bash and zsh, and the command
 //     goes on behind the target. For dash the & ends the command, and a > or >>
 //     starts another one.
@@ -1508,6 +1518,9 @@ loop:
 			break loop
 		}
 		op, w, eof := l.next()
+		if l.dropped && args == argSource && !redirect {
+			r.bad = true // for dash it is the file: . 10>x
+		}
 		if fish && args == argSource && (eof || (op != "" && !strings.ContainsAny(op, "<>"))) {
 			// A source that names no file reads its input (cmd | source).
 			// Only in fish: elsewhere "source)" is a pattern of a case.

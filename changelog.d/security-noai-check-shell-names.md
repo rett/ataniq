@@ -5,7 +5,8 @@
   `>!`, `>>!`, `>&!`, `&>!`, `&>>!` or `<>!` (`. >! file`), which is the
   redirection's file for some shells and a word of the command for others, a word
   behind the file of `&>` or `&>>` (`cmd &>file . other`), which starts another
-  command in dash, each of zsh's `>>|`, `>&|`, `&>|`, `>>&|` and `>>&!`, and a
+  command in dash, each of `>>|`, `>&|`, `&>|`, `>>&|` and `>>&!` (zsh's, the last
+  csh's too), a source with a descriptor where its path stands (`. 10>file`), and a
   `<(` in a `[[ ... ]]` conditional that is not closed before the `]]` or holds a
   `]]`. Where a written name
   is a finding, a name the check cannot know is `incomplete`: `declare "$n=v"`,

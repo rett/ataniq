@@ -200,6 +200,32 @@ func TestShellBothOutputsToAFile(t *testing.T) {
 	checkShellForms(t, fishFile, []shellForm{{"fish's &>", "cmd &>/x eval\n", ""}})
 }
 
+// Digits or a {NAME} with a redirection right behind them are a descriptor for
+// bash, but not where they are the delimiter of a here-document. dash knows
+// descriptors of one digit only: for it 10 and {k} are words, and so the file of
+// a source.
+func TestShellDescriptorThatIsAWord(t *testing.T) {
+	forms := []shellForm{
+		{"a delimiter like a named descriptor", "cat <<{E}>f\nb\n{E}\n. ~/d/k.sh\nf\n", "d/k.sh"},
+		{"a delimiter of digits", "cat <<10>f\nb\n10\nexport SEAT_API_KEY=v\nf\n", "SEAT_API_KEY"},
+		{"a delimiter of digits behind <<-", "cat <<-10>f\nb\n\t10\nexport SEAT_API_KEY=v\nf\n", "SEAT_API_KEY"},
+		{"a delimiter of digits before an input", "cat <<10<f\nb\n10\nexport SEAT_API_KEY=v\nf\n", "SEAT_API_KEY"},
+		{"dash's source of a file 10", ". 10>f\n", "bad"},
+		{"dash's source of a file {k}", ". {k}>f\n", "bad"},
+		{"dash's source of a file 10 and bash's of another", ". 10>f ~/d/k.sh\n", "bad d/k.sh"},
+
+		{"a source with a descriptor of one digit", ". 1>f ~/d/k.sh\n", "d/k.sh"},
+		{"a source behind dash's target 10", ". >10>f ~/d/k.sh\n", "d/k.sh"},
+		{"a named descriptor of another command", "exec {fd}>/x\ncmd {fd}>/x 10>/y\n", ""},
+	}
+	for _, op := range []string{">", ">>", "<", "<>", ">|", ">&", "<&", "<<<"} {
+		for _, w := range []string{"1", "10", "{k}"} {
+			forms = append(forms, shellForm{"an export behind " + op + w + " and another redirection", op + w + ">/x export SEAT_API_KEY\n", "SEAT_API_KEY"})
+		}
+	}
+	checkShellForms(t, bashFile, forms)
+}
+
 // Where a written name is a finding, one the check cannot know makes the file
 // incomplete, and so does an option that may be any; near forms that set
 // nothing, or nothing that outlives a function, are clean.
