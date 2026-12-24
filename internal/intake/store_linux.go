@@ -67,8 +67,9 @@ func openFolder(dir string, root *safefs.Root, owner, mode uint32) (folder, erro
 
 func (f folder) close() error { return unix.Close(f.fd) }
 
-// lockWait is how long lock waits for another writer of the folder.
-const lockWait = 30 * time.Second
+// lockWait is how long lock waits for another writer of the folder. Tests
+// shorten it.
+var lockWait = 30 * time.Second
 
 // lock takes an exclusive flock on the folder's descriptor, which excludes
 // every other descriptor of the folder (another Store, another process). The

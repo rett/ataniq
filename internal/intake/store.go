@@ -133,6 +133,10 @@ func OpenStore(dir string) (*Store, error) {
 //     hold it. Every write then fails after a wait of 30 seconds and no record
 //     is made, also not that of a failed check, which is then not remembered.
 //     So an account in the group is trusted not to do that.
+//   - Taken while [Integrate] is between its check of the folder and its write,
+//     the lock leaves the branch moved and its intake record missing
+//     ([RecordError], [ErrRecordMissing]). A folder for intake records should
+//     therefore come from [OpenStore], unless its readers are trusted with that.
 func OpenStoreForReaders(dir string) (*Store, error) {
 	s, err := openStore(dir, uint32(os.Geteuid()), readersFolderMode)
 	if err != nil {
@@ -228,21 +232,43 @@ func (s *Store) nameTime(t time.Time) (time.Time, error) {
 	if !t.After(s.last) {
 		t = s.last.Add(time.Nanosecond)
 	}
-	files, err := s.recordFiles()
+	newest, err := s.newestTime()
 	if err != nil {
 		return time.Time{}, err
 	}
-	if n := len(files); n > 0 {
-		newest, err := time.Parse(nameTimeFormat, recordName.FindStringSubmatch(files[n-1].name)[1])
-		if err != nil {
-			return time.Time{}, fmt.Errorf("%w: record %s has no valid time in its name", ErrStore, files[n-1].name)
-		}
-		if !t.After(newest) {
-			t = newest.Add(time.Nanosecond)
-		}
+	if !t.After(newest) {
+		t = newest.Add(time.Nanosecond)
 	}
 	s.last = t
 	return t, nil
+}
+
+// newestTime returns the time in the newest record name of the folder, or the
+// zero time when there is no record. The caller holds the lock.
+func (s *Store) newestTime() (time.Time, error) {
+	files, err := s.recordFiles()
+	if err != nil || len(files) == 0 {
+		return time.Time{}, err
+	}
+	name := files[len(files)-1].name
+	newest, err := time.Parse(nameTimeFormat, recordName.FindStringSubmatch(name)[1])
+	if err != nil {
+		return time.Time{}, fmt.Errorf("%w: record %s has no valid time in its name", ErrStore, name)
+	}
+	return newest, nil
+}
+
+// probe reports why a write could not choose a name now: it takes the lock,
+// reads the newest name as a write does, and releases the lock. It writes
+// nothing and promises nothing about a later write.
+func (s *Store) probe() error {
+	unlock, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	_, err = s.newestTime()
+	return err
 }
 
 // newBase returns the part of a file name that the record file and its

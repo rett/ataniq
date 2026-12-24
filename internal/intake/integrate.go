@@ -98,7 +98,11 @@ type IntegrateRequest struct {
 	SignOff SignOff
 	// Store receives the intake record, so one that is read-only is refused
 	// before anything is inspected. It holds the verification records too
-	// when Verifications is nil.
+	// when Verifications is nil. It should come from [OpenStore], unless the
+	// readers of the folder are trusted with this: in a folder of
+	// [OpenStoreForReaders] a reader can take the lock between the check of
+	// step 4 of [Integrate] and the write, and then the branch has moved and
+	// its record is missing (a *[RecordError], [ErrRecordMissing]).
 	Store *Store
 	// Verifications, when set, is where the verification records are read,
 	// for example a folder of the account that runs the checks, opened with
@@ -156,7 +160,12 @@ type IntegrateRequest struct {
 //     must flag no path, whatever the sign-off names, else [ErrNotOrdinary];
 //     that a review of this form is strict and its sign-off names no path is
 //     checked before step 1.
-//  4. With req.PolicyDigest, no verification record of the project may be a
+//  4. req.Store must be able to take a record: its lock can be had, its folder
+//     can be listed and the newest name in it has a valid time, else an error
+//     that matches [ErrStore]. The lock is released at once, so that a run that
+//     is just recording a failure still can; another process can therefore
+//     take it before step 6. The folder is listed again right before step 5.
+//     With req.PolicyDigest, no verification record of the project may be a
 //     failed check of that policy on the files of the tip, whatever came
 //     after it, whichever commit with the same tree it was made for and
 //     whatever its mode, else [ErrCheckFailed] ([Store.FailedCheck]). With
@@ -278,6 +287,9 @@ func Integrate(ctx context.Context, src Source, req IntegrateRequest) (IntakeRec
 		return IntakeRecord{}, fmt.Errorf("%w: the review of tip %s has %d flag(s)", ErrNotOrdinary, rev.Tip, len(rev.Flagged))
 	}
 	if err := rev.CheckSignOff(req.SignOff); err != nil {
+		return IntakeRecord{}, err
+	}
+	if err := req.Store.probe(); err != nil {
 		return IntakeRecord{}, err
 	}
 	if req.PolicyDigest != "" {

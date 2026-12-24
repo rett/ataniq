@@ -110,7 +110,11 @@
 // commands of the gates, but not the raw output of a run. A reader cannot
 // change or remove a record. It can hold the lock of the folder, and then every
 // write fails after a wait and no record is made, also not that of a failed
-// check, so an account that reads is trusted not to do that.
+// check, so an account that reads is trusted not to do that. A reader that takes
+// the lock between the check and the write of [Integrate] leaves the branch
+// moved and its record missing ([RecordError], [ErrRecordMissing]), so a folder
+// for intake records should come from [OpenStore] unless its readers are trusted
+// with that.
 //
 // A file is written to a temporary name, synced, and given its name without
 // replacing anything that is there; this package never overwrites or deletes a

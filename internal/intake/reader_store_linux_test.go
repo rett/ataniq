@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -400,4 +401,46 @@ func TestIntegrateFailureInEitherStoreIsFinal(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestIntegrateNeedsAStoreThatTakesARecord: what would stop the write of the
+// intake record is found before the branch moves: a lock that another writer
+// holds, and a newest name without a valid time.
+func TestIntegrateNeedsAStoreThatTakesARecord(t *testing.T) {
+	refused := func(t *testing.T, g *rig, req IntegrateRequest, word string) {
+		t.Helper()
+		_, err := Integrate(context.Background(), g.source(), req)
+		if !errors.Is(err, ErrStore) || errors.Is(err, ErrRecordMissing) || !strings.Contains(err.Error(), word) {
+			t.Errorf("%v, want an ErrStore from before the move that says %q", err, word)
+		}
+		if got := g.id(upstreamRef); got != g.base {
+			t.Errorf("the target is at %s, want %s", got, g.base)
+		}
+	}
+	t.Run("the lock is held", func(t *testing.T) {
+		old := lockWait
+		lockWait = 50 * time.Millisecond
+		defer func() { lockWait = old }()
+		s := flaggedScene(t)
+		g := newRig(t, s)
+		g.record(nil)
+		req := g.req(s.inspect())
+		unlock, err := openTestStore(t, g.dir).lock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		refused(t, g, req, "holds the folder lock")
+		unlock()
+		if _, err := Integrate(context.Background(), g.source(), req); err != nil || g.id(upstreamRef) != g.tip {
+			t.Errorf("after the lock was released: %v, target at %s", err, g.id(upstreamRef))
+		}
+	})
+	t.Run("a name with no valid time", func(t *testing.T) {
+		s := flaggedScene(t)
+		g := newRig(t, s)
+		g.record(nil)
+		// An intake record, which no lookup of the checks opens.
+		name := writeRecord(t, g.dir, "20309999T000000.000000000Z", "intake", "{}")
+		refused(t, g, g.req(s.inspect()), name+" has no valid time")
+	})
 }
