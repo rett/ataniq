@@ -96,8 +96,21 @@ type IntegrateRequest struct {
 	Review Request
 	// SignOff is what the owner signed.
 	SignOff SignOff
-	// Store holds the verification records and receives the intake record.
+	// Store receives the intake record, so one that is read-only is refused
+	// before anything is inspected. It holds the verification records too
+	// when Verifications is nil. It should come from [OpenStore], unless the
+	// readers of the folder are trusted with this: in a folder of
+	// [OpenStoreForReaders] a reader can take the lock between the check of
+	// step 4 of [Integrate] and the write, and then the branch has moved and
+	// its record is missing (a *[RecordError], [ErrRecordMissing]).
 	Store *Store
+	// Verifications, when set, is where the verification records are read,
+	// for example a folder of the account that runs the checks, opened with
+	// [OpenStoreReadOnly]. Integrate never writes there. A pass counts from
+	// this store alone, and it is the word of the account that owns the
+	// folder. A failed check of the policy counts from both: Store can hold
+	// the records of a time when one account did everything.
+	Verifications *Store
 	// Now gives the time of the record. Nil means time.Now.
 	Now func() time.Time
 	// Form and PolicyDigest are written into the intake record: the form of
@@ -109,9 +122,10 @@ type IntegrateRequest struct {
 	// is refused before anything is done. The newest verification record must
 	// name the same policy ([VerificationRecord.PolicyDigest]), else
 	// [ErrNotVerified]: a pass made without the policy, or under another one,
-	// does not count, even with the same gates. No record of the project may
-	// be a failed check of that policy on the files of the tip, else
-	// [ErrCheckFailed], in both forms. Integrate holds FormOrdinary to
+	// does not count, even with the same gates. No record of the project, in
+	// Verifications or in Store, may be a failed check of that policy on the
+	// files of the tip, else [ErrCheckFailed], in both forms. Integrate holds
+	// FormOrdinary to
 	// what it says, as far as the review shows it: Review.Strict must be set,
 	// SignOff.Paths must be empty and the fresh review must flag nothing, else
 	// [ErrNotOrdinary]. The bounds of a small change and the targets are the
@@ -146,12 +160,26 @@ type IntegrateRequest struct {
 //     must flag no path, whatever the sign-off names, else [ErrNotOrdinary];
 //     that a review of this form is strict and its sign-off names no path is
 //     checked before step 1.
-//  4. With req.PolicyDigest, no verification record of the project may be a
+//  4. req.Store must be able to take a record: its lock can be had, its folder
+//     can be listed and the newest name in it has a valid time, else an error
+//     that matches [ErrStore]. The lock is released at once, so that a run that
+//     is just recording a failure still can; another process can therefore
+//     take it before step 6. Right before step 5 the intake record, whole but
+//     for its time, must be well formed and not longer than 1 MiB, the most
+//     that is read (it holds the verification record, whose text can grow when
+//     it is written anew), and the folder is listed again.
+//     With req.PolicyDigest, no verification record of the project may be a
 //     failed check of that policy on the files of the tip, whatever came
 //     after it, whichever commit with the same tree it was made for and
-//     whatever its mode, else [ErrCheckFailed] ([Store.FailedCheck]). Then
-//     the newest verification record of the store for this project and tip
-//     must be a clean pass, else [ErrNotVerified]. Without req.PlanDigest any
+//     whatever its mode, else [ErrCheckFailed] ([Store.FailedCheck]). With
+//     req.Verifications it is looked for there and in req.Store, and one in
+//     either is final. Then the newest verification record for this project
+//     and tip must be a clean pass, else [ErrNotVerified]. It is read from
+//     req.Verifications if that is set, and a pass in req.Store then counts
+//     for nothing. A verification record that cannot be read stops the
+//     integration, in each store that is looked in: without req.PolicyDigest
+//     those in req.Store are not opened when req.Verifications is set.
+//     Without req.PlanDigest any
 //     passing record for the project and the tip counts, whatever gates it
 //     ran; with it, the newest record must have that plan, else
 //     [ErrNotVerified]; with req.PolicyDigest it must also have been made
@@ -200,6 +228,15 @@ type IntegrateRequest struct {
 func Integrate(ctx context.Context, src Source, req IntegrateRequest) (IntakeRecord, error) {
 	if req.Store == nil {
 		return IntakeRecord{}, errors.New("intake: no records store")
+	}
+	if err := req.Store.writable(); err != nil {
+		return IntakeRecord{}, err
+	}
+	// checks holds the verification records, and stores is every store that a
+	// failed check may be in.
+	checks, stores := req.Store, []*Store{req.Store}
+	if req.Verifications != nil && req.Verifications != req.Store {
+		checks, stores = req.Verifications, []*Store{req.Verifications, req.Store}
 	}
 	if !sandboxplan.ValidName(req.Project) {
 		return IntakeRecord{}, errors.New("intake: the name of the project is not valid")
@@ -257,21 +294,26 @@ func Integrate(ctx context.Context, src Source, req IntegrateRequest) (IntakeRec
 	if err := rev.CheckSignOff(req.SignOff); err != nil {
 		return IntakeRecord{}, err
 	}
+	if err := req.Store.probe(); err != nil {
+		return IntakeRecord{}, err
+	}
 	if req.PolicyDigest != "" {
 		tree, err := TreeOf(ctx, src, rev.Tip)
 		if err != nil {
 			return IntakeRecord{}, err
 		}
-		failed, found, err := req.Store.FailedCheck(req.Project, req.PolicyDigest, rev.Tip, tree)
-		if err != nil {
-			return IntakeRecord{}, err
-		}
-		if found {
-			return IntakeRecord{}, fmt.Errorf("%w: the run on commit %s, started at %s, ended with exit status %d",
-				ErrCheckFailed, failed.Tip, failed.Started.UTC().Format(time.RFC3339), failed.Exit)
+		for _, st := range stores {
+			failed, found, err := st.FailedCheck(req.Project, req.PolicyDigest, rev.Tip, tree)
+			if err != nil {
+				return IntakeRecord{}, err
+			}
+			if found {
+				return IntakeRecord{}, fmt.Errorf("%w: the run on commit %s, started at %s, ended with exit status %d",
+					ErrCheckFailed, failed.Tip, failed.Started.UTC().Format(time.RFC3339), failed.Exit)
+			}
 		}
 	}
-	ver, err := NewestVerification(req.Store, req.Project, rev)
+	ver, err := NewestVerification(checks, req.Project, rev)
 	if err != nil {
 		return IntakeRecord{}, err
 	}
@@ -282,6 +324,26 @@ func Integrate(ctx context.Context, src Source, req IntegrateRequest) (IntakeRec
 	if req.PolicyDigest != "" && ver.PolicyDigest != req.PolicyDigest {
 		return IntakeRecord{}, fmt.Errorf("%w: the newest pass for tip %s was not made under the policy %s",
 			ErrNotVerified, rev.Tip, req.PolicyDigest)
+	}
+	signed := slices.Clone(req.SignOff.Paths)
+	slices.Sort(signed)
+	signed = slices.Compact(signed)
+	rec := IntakeRecord{
+		Version: recordVersion, Time: longestTime, Project: req.Project,
+		TargetRef: rev.BaseRef, TipRef: rev.TipRef, Base: rev.Base, Tip: rev.Tip,
+		ReviewDigest: rev.Digest(), Commits: len(rev.Commits), Paths: len(rev.Changes),
+		SignedPaths: signed, Verification: ver,
+		Form: req.Form, PolicyDigest: req.PolicyDigest,
+	}
+	// Only the time is not known yet, and no time is written longer than this
+	// one, so a record that passes here is not refused for its size later.
+	if _, err := encodeIntake(rec); err != nil {
+		return IntakeRecord{}, err
+	}
+	// The write of the intake record lists its folder first. A folder that
+	// cannot be listed, or is full, must stop here and not after the move.
+	if _, err := req.Store.recordFiles(); err != nil {
+		return IntakeRecord{}, err
 	}
 	if req.afterChecks != nil {
 		req.afterChecks()
@@ -294,16 +356,7 @@ func Integrate(ctx context.Context, src Source, req IntegrateRequest) (IntakeRec
 	if moveErr != nil && !atTip {
 		return IntakeRecord{}, moveErr
 	}
-	signed := slices.Clone(req.SignOff.Paths)
-	slices.Sort(signed)
-	signed = slices.Compact(signed)
-	rec := IntakeRecord{
-		Version: recordVersion, Time: now().UTC(), Project: req.Project,
-		TargetRef: rev.BaseRef, TipRef: rev.TipRef, Base: rev.Base, Tip: rev.Tip,
-		ReviewDigest: rev.Digest(), Commits: len(rev.Commits), Paths: len(rev.Changes),
-		SignedPaths: signed, Verification: ver,
-		Form: req.Form, PolicyDigest: req.PolicyDigest,
-	}
+	rec.Time = now().UTC()
 	// The error that goes with a record that is there, if the update ended
 	// unclearly: a warning, which keeps the error of the update.
 	var recovered error
@@ -333,8 +386,9 @@ func Integrate(ctx context.Context, src Source, req IntegrateRequest) (IntakeRec
 // review's base. The other records are not evidence for this review, so they
 // neither stand for it nor withdraw a pass. It is the lookup of the pass in
 // [Integrate] step 4, for a command that shows the pass before the sign-off;
-// Integrate reads it again itself. It does not look for an earlier failed
-// check, which is final under a policy: [Store.FailedCheck] does.
+// Integrate reads it again itself, from [IntegrateRequest.Verifications] if
+// that is set. It does not look for an earlier failed check, which is final
+// under a policy: [Store.FailedCheck] does.
 func NewestVerification(st *Store, project string, rev *Review) (VerificationRecord, error) {
 	tip := rev.Tip
 	all, err := st.Verifications(tip)
@@ -357,6 +411,10 @@ func NewestVerification(st *Store, project string, rev *Review) (VerificationRec
 	}
 	return newest, nil
 }
+
+// longestTime is a time in UTC whose JSON text is as long as that of any time
+// in UTC with a year of four digits: its fraction ends in no zero.
+var longestTime = time.Date(2000, 1, 1, 0, 0, 0, 999999999, time.UTC)
 
 // rereadTimeout is the time limit of the look at the target after a failed
 // update. It is a limit of its own: the call's time may be used up.

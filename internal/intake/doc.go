@@ -90,14 +90,31 @@
 //
 // # Records
 //
-// A [Store] is the owner's records folder, with one JSON file for each
-// record: a [VerificationRecord] for each verification run, written by
+// A [Store] is a records folder, with one JSON file for each record: a
+// [VerificationRecord] for each verification run, written by
 // [Store.PutVerification], and an [IntakeRecord] for each integration. The
-// folder must be a real folder owned by the caller with mode 0700. It is the
-// owner's: it must not be inside the exchange mirror or inside a state folder
-// that a lead can read or write, and a lead's sandbox must not have it
+// folder must be a real folder owned by the caller with mode 0700
+// ([OpenStore]). It must not be inside the exchange mirror or inside a state
+// folder that a lead can read or write, and a lead's sandbox must not have it
 // mounted. This package cannot know the layout, so the command that opens a
 // Store checks it.
+//
+// A second form lets one account write the records and others only read them:
+// a folder with mode 02750 and the group of the readers, which root prepares.
+// Its owner opens it with [OpenStoreForReaders] and its records have mode
+// 0640; a reader opens it with [OpenStoreReadOnly], which names the account
+// that must own it and refuses every write. No command uses this form yet. A
+// reader trusts that account: it can write any record, so its pass is its
+// word. A record that the reader cannot open is an error, not a missing
+// record. Everybody in the group sees the names of the lead refs and the
+// commands of the gates, but not the raw output of a run. A reader cannot
+// change or remove a record. It can hold the lock of the folder, and then every
+// write fails after a wait and no record is made, also not that of a failed
+// check, so an account that reads is trusted not to do that. A reader that takes
+// the lock between the check and the write of [Integrate] leaves the branch
+// moved and its record missing ([RecordError], [ErrRecordMissing]), so a folder
+// for intake records should come from [OpenStore] unless its readers are trusted
+// with that.
 //
 // A file is written to a temporary name, synced, and given its name without
 // replacing anything that is there; this package never overwrites or deletes a
@@ -115,8 +132,10 @@
 // records, so the owner moves old ones away before that.
 //
 // Records are read through safefs: regular files only, at most 1 MiB,
-// no symlink followed, no block on a FIFO. A file whose name is not a record's
-// name is ignored. A file with a record's name that cannot be read, or that
+// no symlink followed, no block on a FIFO. A record that would be larger is not
+// written, and [Integrate] finds that out before it moves a branch. A file
+// whose name is not a record's name is ignored. A file with a record's name
+// that cannot be read, or that
 // does not decode strictly (an unknown field, a wrong version, a missing
 // value), is an error that names it, and nothing goes on without it, because a
 // record that cannot be read could be the failure that withdraws a pass. Raw
@@ -152,7 +171,11 @@
 // records of the review's mode count: for a lead branch the
 // records of the project and the tip that are not merge records, and for a
 // merge the merge-mode records whose merge is the tip and whose base is the
-// review's base (see Merge mode). Then it moves the upstream branch to the tip with one
+// review's base (see Merge mode). The verification records can lie in a second
+// store, which another account writes ([IntegrateRequest.Verifications]). Then a
+// pass counts from that store alone, and is the word of its owner; a failure
+// that is final counts from both; and the intake record goes into the caller's
+// own store, which must not be read-only. Then it moves the upstream branch to the tip with one
 // compare-and-swap, git update-ref in a transaction on standard input that
 // expects the target to be at the base the review saw, and writes an
 // [IntakeRecord]. The move is fast-forward only: Inspect has refused a tip
