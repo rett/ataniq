@@ -10,21 +10,10 @@ import (
 	"ataniq/internal/inject/screen"
 )
 
-// recordedSnap is a recorded screen of claude 2.1.351 as a snapshot. None of the
-// ones used here holds faint text.
-func recordedSnap(t *testing.T, name string, altScreen bool) screen.Snapshot {
-	t.Helper()
-	fx, rows := loadFixture(t, "claude-2.1.351", name)
-	return screen.Snapshot{
-		Text: strings.Join(rows, "\n"), Cols: fx.Cols, Rows: fx.Rows, CursorX: fx.CursorX, CursorY: fx.CursorY,
-		AltScreen: altScreen, Title: "Claude Code",
-	}
-}
-
 // sampleText is the text of the recorded paste of a header and two lines.
 const sampleText = "[ataniq-msg id=sample-1 from=ataniq kind=desk]\nPlease read the notes.\nTell me what comes next."
 
-// TestFake351MatchesFixtures: from the box down, the fake of claude 2.1.351
+// TestFake351MatchesFixtures: from the box down, the fake of 2.1.351
 // draws the recorded screens, and the recogniser reads them alike.
 func TestFake351MatchesFixtures(t *testing.T) {
 	six := "one\ntwo\nthree\nfour\nfive\nsix"
@@ -47,7 +36,7 @@ func TestFake351MatchesFixtures(t *testing.T) {
 			f.onPaste(c.paste)
 		}
 		f.sync()
-		fx, rows := loadFixture(t, "claude-2.1.351", c.fixture)
+		fx, rows := loadFixture(t, fixtures351, c.fixture)
 		snap := f.emu.snap
 		mine := strings.Split(snap.Text, "\n")
 		if len(mine) != len(rows) || snap.Rows != fx.Rows || snap.Cols != fx.Cols || snap.CursorX != fx.CursorX || snap.CursorY != fx.CursorY {
@@ -83,7 +72,7 @@ func evScreen(snap screen.Snapshot) func(*fake) {
 	return func(f *fake) { f.push(f.echoDelay, func(e *emuState) { e.snap = snap }) }
 }
 
-// TestFenceDelivers351: on claude 2.1.351, from the recorded screen of an idle,
+// TestFenceDelivers351: on 2.1.351, from the recorded screen of an idle,
 // empty composer, a message ends in one Enter, whether the client shows it as
 // text or as the marker. The screen then hides the state, so a turn, a task or a
 // question that starts after the paste must be seen in the report or by the
@@ -131,10 +120,7 @@ func TestFenceDelivers351(t *testing.T) {
 			{"a start question", "no composer", evScreen(recordedSnap(t, "offline-start-trust", false))},
 			{"the exit notice", "no composer", evScreen(recordedSnap(t, "offline-notice-exit", true))},
 			// The dialog recorded with 2.1.325; none of this version is.
-			{"a dialog", "blocked", func(f *fake) {
-				d := newFake(t, "claude").setMode(mDialog).emu.snap
-				evScreen(d)(f)
-			}},
+			{"a dialog", "blocked", evScreen(newFake(t, newFake351(t).rt).setMode(mDialog).emu.snap)},
 		} {
 			t.Run(c.name+", then "+e.name, func(t *testing.T) {
 				f := newFake351(t).at(stepSettle2, e.do)

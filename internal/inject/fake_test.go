@@ -191,9 +191,23 @@ func newFake351(t *testing.T) *fake {
 	t.Helper()
 	f := newFake(t, "claude")
 	f.version, f.expected = "2.1.351", "acceptEdits"
-	_, f.base = loadFixture(t, "claude-2.1.351", "offline-idle-empty")
+	_, f.base = loadFixture(t, fixtures351, "offline-idle-empty")
 	f.sync()
 	return f
+}
+
+// fixtures351 is the folder of the recorded screens of claude 2.1.351.
+const fixtures351 = "claude-2.1.351"
+
+// recordedSnap is a recorded screen of claude 2.1.351 as a snapshot, with the
+// title every offline session had. None of the ones used holds faint text.
+func recordedSnap(t *testing.T, name string, altScreen bool) screen.Snapshot {
+	t.Helper()
+	fx, rows := loadFixture(t, fixtures351, name)
+	return screen.Snapshot{
+		Text: strings.Join(rows, "\n"), Cols: fx.Cols, Rows: fx.Rows, CursorX: fx.CursorX, CursorY: fx.CursorY,
+		AltScreen: altScreen, Title: "Claude Code",
+	}
 }
 
 // runtimes are the two runtimes every scenario runs for.
