@@ -520,7 +520,8 @@ except where the owner is named:
 1. Upgrade the dev base: the install kit's `--phase base` with the dev names
    file from the commit to deploy (the plan read, `--confirm HEX`, then
    `systemctl daemon-reload`). It makes the render gate group, the render run
-   folders and the six render units, including the anchor relay.
+   folders and the six render units, including the anchor relay, and the egress
+   proxy's account and its two units.
 2. If upgrading a pre-anchor render witness, move the old render state
    aside as described under [Running a deploy](#running-a-deploy).
 3. Deploy with `deploy.sh --run HOST` (it installs the eleven executables and
@@ -533,7 +534,13 @@ except where the owner is named:
    and start `ataniq-dev-render-anchor-relay.service`. A trial with the dev
    anchor switched off can proceed directly to the sockets. Start the dev render units: the witness's socket, then the broker's gate and
    operator sockets (the services start on use). The owner types
-   `ataniq-render key enter` for a provider key.
+   `ataniq-render key enter` for a provider key. Start the egress proxy's
+   socket, `ataniq-dev-render-egress.socket` (the service starts on use), only
+   with a deployed build whose managed policy has an egress proxy. If the egress
+   service refuses at its start (for example, a build whose managed policy has
+   no proxy, or a lapsed dev waiver), systemd starts it again for the waiting
+   connection until the start limit, and then the socket unit fails and frees
+   the port: after the cause is repaired, start the socket again by hand.
 6. Only now render the lead's inputs again (`agent-kit.sh --write`) and take a
    new seat decision for each lead, since the inputs file, and so the start
    card's definition, changed.
@@ -1174,6 +1181,8 @@ once the one before it is up:
 
 If the machine uses the render pair, its units start as in step 5 of
 [The render pair on the scratch machine](#the-render-pair-on-the-scratch-machine).
+The egress proxy's socket, `ataniq-dev-render-egress.socket`, starts after them
+(root, lead), under the condition that step 5 names.
 
 After each boot, and before a start card is asked for, also check the host's
 vsock setting: `cat /proc/sys/net/vsock/child_ns_mode` must print `local`.

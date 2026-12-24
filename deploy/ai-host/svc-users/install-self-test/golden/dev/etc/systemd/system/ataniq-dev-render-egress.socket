@@ -1,0 +1,13 @@
+[Unit]
+Description=Ataniq egress proxy socket
+
+[Socket]
+ListenStream=127.0.0.1:841
+FileDescriptorName=ataniq-render-egress
+Accept=no
+Service=ataniq-dev-render-egress.service
+IPAddressDeny=any
+IPAddressAllow=127.0.0.1
+
+[Install]
+WantedBy=sockets.target

@@ -217,7 +217,8 @@ judged too: it must be `/`. All of these are step 33.
 
 ### The render broker's gate group and run folders
 
-Phase base of `install.sh` also installs the five render units, makes the
+Phase base of `install.sh` also installs the units of the render broker, of its
+witness, of its anchor relay and of the egress proxy, makes the
 render gate group and writes the three render run folders into its `tmpfiles.d`
 file ([INSTALL.md](INSTALL.md), "The render broker's units"):
 
@@ -229,11 +230,17 @@ file ([INSTALL.md](INSTALL.md), "The render broker's units"):
   an `enter_key` request, which root sends with `ataniq-render key enter`);
 - `ataniq-render-witness.socket` and `ataniq-render-witness.service`, its
   witness: `witness.sock` in `/run/ataniq-render-witness`,
-  `ataniq-render-witness:ataniq-render` 0660.
+  `ataniq-render-witness:ataniq-render` 0660;
+- `ataniq-render-anchor-relay.service`, the broker's anchor relay, which makes
+  its own socket and run folder;
+- `ataniq-render-egress.socket` and `ataniq-render-egress.service`, the managed
+  leads' egress proxy: a TCP port on 127.0.0.1, with no socket file and no run
+  folder.
 
 The kit installs them and never starts or enables them; they stay disabled and
 stopped until a reviewed release installs `ataniq-render` and
-`ataniq-render-witness` in `/usr/lib/ataniq`.
+`ataniq-render-witness` in `/usr/lib/ataniq`, and the egress proxy's two until a
+release whose managed network policy has an egress proxy.
 
 `ataniq-render-gate` is the group that may connect to the broker's socket. It
 has no member, and no one joins it: a workload gets it as one supplementary
