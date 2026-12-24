@@ -79,6 +79,113 @@ func refusedAll(t *testing.T, what string, errs [3]error) {
 	}
 }
 
+const removedRel = "inputs/sample/lead.removed"
+
+func TestCheckRemoved(t *testing.T) {
+	if p, err := RemovedPath("/" + inputsRel); err != nil || p != "/"+removedRel {
+		t.Errorf("RemovedPath = %q, %v, want %q", p, err, "/"+removedRel)
+	}
+	if p, err := RemovedPath("/" + stampRel); err == nil {
+		t.Errorf("RemovedPath of a path that is not an inputs file = %q", p)
+	}
+	tr := newTree(t)
+	if ok, err := CheckRemoved(tr.rule, "/"+removedRel); ok || err != nil {
+		t.Errorf("no mark = %v, %v, want false, nil", ok, err)
+	}
+	tr.put(removedRel, nil, 0o644)
+	if ok, err := CheckRemoved(tr.rule, "/"+removedRel); !ok || err != nil {
+		t.Errorf("a good mark = %v, %v, want true, nil", ok, err)
+	}
+	// The mark is not the stamp, and neither passes under the other's name.
+	if ok, err := CheckStamp(tr.rule, "/"+stampRel); ok || err != nil {
+		t.Errorf("the stamp beside a mark = %v, %v, want false, nil", ok, err)
+	}
+	if ok, err := CheckStamp(tr.rule, "/"+removedRel); ok || !errors.Is(err, ErrInvalid) {
+		t.Errorf("CheckStamp of the mark = %v, %v, want false and ErrInvalid", ok, err)
+	}
+	for _, p := range []string{"/" + stampRel, "/" + inputsRel, "/" + removedRel + "x", "/" + dirRel, "/inputs/Proj/lead.removed", removedRel} {
+		if ok, err := CheckRemoved(tr.rule, p); ok || !errors.Is(err, ErrInvalid) {
+			t.Errorf("CheckRemoved(%q) = %v, %v, want false and ErrInvalid", p, ok, err)
+		}
+	}
+	for name, edit := range map[string]func(*tree){
+		"content":     func(tr *tree) { tr.put(removedRel, []byte("x"), 0o644) },
+		"mode 0664":   func(tr *tree) { tr.put(removedRel, nil, 0o664) },
+		"a dead link": func(tr *tree) { tr.must(os.Symlink("nowhere", tr.at(removedRel))) },
+		"a link to a good mark": func(tr *tree) {
+			tr.put(removedRel+".real", nil, 0o644)
+			tr.must(os.Symlink("lead.removed.real", tr.at(removedRel)))
+		},
+		"two links": func(tr *tree) {
+			tr.put(removedRel, nil, 0o644)
+			tr.must(os.Link(tr.at(removedRel), tr.at(removedRel+".copy")))
+		},
+		"a folder":          func(tr *tree) { tr.must(os.Mkdir(tr.at(removedRel), 0o755)) },
+		"no project folder": func(tr *tree) { tr.must(os.Remove(tr.at(dirRel))) },
+		"a loose folder": func(tr *tree) {
+			tr.put(removedRel, nil, 0o644)
+			tr.must(os.Chmod(tr.at(dirRel), 0o757))
+		},
+		"another owner": func(tr *tree) {
+			tr.put(removedRel, nil, 0o644)
+			tr.rule.Owner++
+		},
+	} {
+		tr := newTree(t)
+		edit(tr)
+		if ok, err := CheckRemoved(tr.rule, "/"+removedRel); ok || !errors.Is(err, ErrRule) {
+			t.Errorf("%s: %v, %v, want false and ErrRule", name, ok, err)
+		}
+	}
+}
+
+func TestInputsAbsent(t *testing.T) {
+	tr := newTree(t)
+	if absent, err := InputsAbsent(tr.rule, "/"+inputsRel); !absent || err != nil {
+		t.Errorf("no inputs file = %v, %v, want true, nil", absent, err)
+	}
+	// What is there is not judged: only a name with nothing at it is absent.
+	for name, edit := range map[string]func(*tree){
+		"a good file":   func(tr *tree) { tr.put(inputsRel, []byte(golden(t)), 0o644) },
+		"a loose mode":  func(tr *tree) { tr.put(inputsRel, []byte(golden(t)), 0o666) },
+		"bad content":   func(tr *tree) { tr.put(inputsRel, []byte("not an inputs file"), 0o644) },
+		"an empty file": func(tr *tree) { tr.put(inputsRel, nil, 0o644) },
+		"a folder":      func(tr *tree) { tr.must(os.Mkdir(tr.at(inputsRel), 0o755)) },
+	} {
+		tr := newTree(t)
+		edit(tr)
+		if absent, err := InputsAbsent(tr.rule, "/"+inputsRel); absent || err != nil {
+			t.Errorf("%s = %v, %v, want false, nil", name, absent, err)
+		}
+	}
+	for name, edit := range map[string]func(*tree){
+		"no project folder": func(tr *tree) { tr.must(os.Remove(tr.at(dirRel))) },
+		"a link on the way": func(tr *tree) {
+			tr.must(os.Rename(tr.at(dirRel), tr.at("inputs/real")), os.Symlink("real", tr.at(dirRel)))
+		},
+		"a loose folder":    func(tr *tree) { tr.must(os.Chmod(tr.at(dirRel), 0o775)) },
+		"a dead link at it": func(tr *tree) { tr.must(os.Symlink("nowhere", tr.at(inputsRel))) },
+		"a link to a file": func(tr *tree) {
+			tr.put("real", []byte(golden(t)), 0o644)
+			tr.must(os.Symlink("../../real", tr.at(inputsRel)))
+		},
+		"another owner's":    func(tr *tree) { tr.rule.Owner++ },
+		"a loose root of it": func(tr *tree) { tr.must(os.Chmod(tr.root, 0o777)) },
+	} {
+		tr := newTree(t)
+		edit(tr)
+		if absent, err := InputsAbsent(tr.rule, "/"+inputsRel); absent || !errors.Is(err, ErrRule) {
+			t.Errorf("%s = %v, %v, want false and ErrRule", name, absent, err)
+		}
+	}
+	// ParsePath's error comes back as it is.
+	for p, want := range map[string]error{"/" + removedRel: ErrInvalid, "/inputs/sample/other.json": ErrRole, inputsRel: ErrInvalid} {
+		if absent, err := InputsAbsent(tr.rule, p); absent || !errors.Is(err, want) {
+			t.Errorf("InputsAbsent(%q) = %v, %v, want false and %v", p, absent, err, want)
+		}
+	}
+}
+
 func init() {
 	// readGolden returns the golden and what Read gave of it in a tree.
 	readGolden := func(t *testing.T) (g string, m Managed, raw []byte) {

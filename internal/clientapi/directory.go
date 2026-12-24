@@ -76,6 +76,10 @@ func (l DirectoryLaunch) ID() string {
 // home, for instance a row taken from the daemon's registry while the home is
 // down; StaleReason then names why, as a short word, and is empty exactly when
 // Stale is false.
+//
+// Removed is true when root's mark names the project as removed and every role
+// of it is at rest. The row and its target are unchanged: a client may show the
+// row apart but must keep every operation on it.
 type DirectoryRow struct {
 	DirectoryTarget
 	Target                string           `json:"target"`
@@ -85,6 +89,7 @@ type DirectoryRow struct {
 	DisplayName           string           `json:"display_name"`
 	Coordinators          *int             `json:"coordinator_count,omitempty"`
 	DialogWaiting         *bool            `json:"dialog_waiting,omitempty"`
+	Removed               bool             `json:"removed,omitempty"`
 	ConversationID        string           `json:"conversation_id"`
 	ConversationAvailable bool             `json:"conversation_available"`
 }

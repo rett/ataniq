@@ -230,13 +230,44 @@ func (l *Lock) Close() error {
 // the name and any fault on the way is ErrRule: a damaged stamp is neither
 // present nor absent.
 func CheckStamp(r Rule, stampPath string) (bool, error) {
-	if err := checkSibling(stampPath, stampName); err != nil {
+	return checkEmpty(r, stampPath, stampName)
+}
+
+// CheckRemoved reports whether the removed mark removedPath (RemovedPath of an
+// inputs file) is there, by the rule of CheckStamp. The mark alone does not say
+// that the project is removed: one provisioned again keeps its old mark, so the
+// caller asks InputsAbsent too.
+func CheckRemoved(r Rule, removedPath string) (bool, error) {
+	return checkEmpty(r, removedPath, removedName)
+}
+
+// checkEmpty judges the empty file p, which must be the place of the file name
+// beside an inputs file.
+func checkEmpty(r Rule, p, name string) (bool, error) {
+	if err := checkSibling(p, name); err != nil {
 		return false, err
 	}
-	f, absent, err := openJudged(r, stampPath, true, func(st *unix.Stat_t) string { return judgeFile(st, r.Owner, 0o644, false, 0) })
+	f, absent, err := openJudged(r, p, true, func(st *unix.Stat_t) string { return judgeFile(st, r.Owner, 0o644, false, 0) })
 	if err != nil || absent {
 		return false, err
 	}
 	f.Close()
 	return true, nil
+}
+
+// InputsAbsent reports whether no inputs file is at inputsPath: true only when
+// every folder on the way passes its rule and the last name is not there. It is
+// false for anything there that can be opened, which is neither read nor judged.
+// A fault on the way, a link as the last name and a name that cannot be opened
+// are ErrRule.
+func InputsAbsent(r Rule, inputsPath string) (bool, error) {
+	if _, _, err := ParsePath(inputsPath); err != nil {
+		return false, err
+	}
+	f, absent, err := openTrusted(r, inputsPath)
+	if err != nil || absent {
+		return absent, err
+	}
+	f.Close()
+	return false, nil
 }

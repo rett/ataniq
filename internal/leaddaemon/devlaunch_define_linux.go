@@ -173,6 +173,7 @@ func (m *managedDaemon) defineManaged(ctx context.Context, project string) (stri
 	if err != nil {
 		return "", errors.New(inputsErrorCode(err))
 	}
+	m.removed.clear(project) // an inputs file that was read: not removed
 	stamp, err := managedprovision.StampPath(path)
 	if err != nil {
 		return "", errors.New(planInputsRole)
