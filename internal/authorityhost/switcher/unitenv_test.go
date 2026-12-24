@@ -559,6 +559,21 @@ func TestUnitEnvRequiredFile(t *testing.T) {
 			notes: []string{"%h/app.env uses a specifier the switch does not resolve; whether it exists and the variables it may set are not checked",
 				"%t/b.env uses a specifier the switch does not resolve; the variables it may set are not checked"}},
 
+		// Globs that path.Match does not read as systemd does: whether a file
+		// matches is not known, and none is asked for.
+		{name: "a negated bracket", lines: "EnvironmentFile=/etc/app.d/[!_]*.env\n" + exec, host: map[string]string{"etc/app.d/x.env": ""},
+			notes: []string{"[!_]*.env uses a pattern the switch does not read as systemd does; whether it exists and the variables it may set are not checked"}},
+		{name: "a negated bracket and a variable", lines: "EnvironmentFile=/etc/app.d/[!_]*.env\n" + needsA, host: map[string]string{"etc/app.d/x.env": "A=1\n"},
+			notes: []string{"whether it exists and the variables it may set are not checked"}},
+		{name: "a negated bracket and a variable, optional", lines: "EnvironmentFile=-/etc/app.d/[!_]*.env\n" + needsA, host: map[string]string{"etc/app.d/x.env": "A=1\n"},
+			notes: []string{"uses a pattern the switch does not read as systemd does; the variables it may set are not checked"}},
+		{name: "a negated bracket, optional", lines: "EnvironmentFile=-/etc/app.d/[!_]*.env\n" + exec},
+		{name: "a character class in a folder", lines: "EnvironmentFile=/etc/app[[:digit:]]/x.env\n" + exec, host: map[string]string{"etc/app1/x.env": ""},
+			notes: []string{"whether it exists and the variables it may set are not checked"}},
+		{name: "an unclosed bracket", lines: "EnvironmentFile=/etc/app.d/[a.env\n" + exec, host: map[string]string{"etc/app.d/[a.env": ""},
+			notes: []string{"[a.env uses a pattern the switch does not read as systemd does; whether it exists and the variables it may set are not checked"}},
+		{name: "a plain bracket", lines: "EnvironmentFile=/etc/app.d/[a-x]*.env\n" + exec, host: map[string]string{"etc/app.d/x.env": ""}},
+
 		// Paths that lead into the base folder.
 		{name: "through current", lines: "EnvironmentFile=" + base + "current/etc/x.env\n" + exec,
 			want: []string{absent(base+"current/etc/x.env (after the switch "+place+"etc/x.env)", unit, noFile, "take a release that ships it")}},

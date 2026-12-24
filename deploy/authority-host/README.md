@@ -777,7 +777,9 @@ are stopped and decisions stay inhibited, see step 4).
      that file. A glob may stand in any component of the path (`/etc/app*/x.env`)
      and is matched on the host; a wildcard does not match a name that begins
      with a dot, nor a folder. A path with a specifier other than `%%` cannot be
-     resolved: the check says so and refuses no variable of that unit. It says
+     resolved, nor can a glob that the switch does not read as systemd does: a
+     negated bracket (`[!a]`, `[^a]`), a character class (`[[:digit:]]`) or an
+     unclosed `[`. The check says so and refuses no variable of that unit. It says
      so of a required path in a unit without a variable too, since it cannot
      tell whether the file exists. A stage then fails, and a switch goes on.
    - An environment file is read as systemd reads it: blank lines and lines

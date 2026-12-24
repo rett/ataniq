@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"path"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -73,7 +74,8 @@ import (
 //     other units are judged all the same.
 //   - The path of a required file must be absolute. A relative one is
 //     refused by itself, and nothing is looked for.
-//   - A file the check cannot resolve (a specifier other than %%) cannot
+//   - A file the check cannot resolve (a specifier other than %%, or a glob
+//     that path.Match does not read as systemd does, see oddGlob) cannot
 //     be read: for that unit the check refuses no missing variable and
 //     says so. Of a required file it says so in every unit.
 //
@@ -629,6 +631,26 @@ func expandPath(p string) (string, bool) {
 	return b.String(), true
 }
 
+// oddBracket matches a bracket of a glob that path.Match does not read as
+// glob(3) does: a negated one ([!a], which path.Match reads literally, and
+// [^a]), and one with a class, a collating symbol or an equivalence class
+// ([[:alpha:]], [[.a.]], [[=a=]]). It is the rule of the no-AI check, which
+// reads the same lines in step 4 (oddBracket in noaicheck, private to it).
+var oddBracket = regexp.MustCompile(`\[[!^:]|\[[^]]*\[[:.=]`)
+
+// oddGlob reports whether a component of the path p is a glob that path.Match
+// refuses, such as one with an unclosed "[", or may read otherwise than
+// systemd (see oddBracket). What it names is not known then.
+func oddGlob(p string) bool {
+	return slices.ContainsFunc(strings.Split(path.Clean(p), "/"), func(c string) bool {
+		if !strings.ContainsAny(c, "*?[") {
+			return false
+		}
+		_, err := path.Match(c, "")
+		return err != nil || oddBracket.MatchString(c)
+	})
+}
+
 // dropinRoots are the folders of the host in which systemd looks for the
 // units and drop-ins of the system manager, in the order of their priority:
 // a drop-in of one hides one of the same name in a later one. (Folders
@@ -861,13 +883,17 @@ func (s *Switcher) unitEnvProblems(rel *release) (problems, notes []string, chec
 				continue // nothing depends on it
 			}
 			p, ok := expandPath(ref.path)
+			odd := "a specifier the switch does not resolve"
+			if ok && path.IsAbs(p) && oddGlob(p) {
+				ok, odd = false, "a pattern the switch does not read as systemd does"
+			}
 			if !ok {
 				unresolved = true
 				unchecked := "whether it exists and the variables it may set"
 				if ref.optional {
 					unchecked = "the variables it may set"
 				}
-				notes = append(notes, fmt.Sprintf("unit %s: EnvironmentFile= %s uses a specifier the switch does not resolve; %s are not checked", q(name), q(ref.path), unchecked))
+				notes = append(notes, fmt.Sprintf("unit %s: EnvironmentFile= %s uses %s; %s are not checked", q(name), q(ref.path), odd, unchecked))
 				continue
 			}
 			if !ref.optional && !path.IsAbs(p) {
@@ -1105,7 +1131,8 @@ func openHostDir(v *hostView, abs string) (*os.File, string, error) {
 // globHost returns the files of the host an EnvironmentFile= path names: the
 // file itself, or the regular files a glob matches. Every component of the
 // path may hold a glob (* ? [), as systemd's does: a wildcard does not match
-// a name that begins with a dot unless the pattern does. A missing file or
+// a name that begins with a dot unless the pattern does. The caller has asked
+// oddGlob, so that path.Match reads each of them. A missing file or
 // folder is no file; a literal path that is a folder is an error.
 func globHost(v *hostView, p string) ([]string, error) {
 	if !path.IsAbs(p) {
@@ -1209,8 +1236,8 @@ func listHostDir(v *hostView, abs string) ([]hostEntry, error) {
 // On a rollback the old release is going back to a host that may have moved
 // on, and an unset variable or a missing file only makes the health check say
 // so: it prints what it found as a warning and goes on, in both steps. What it
-// could not check (a note: an EnvironmentFile= whose specifier it does not
-// resolve, so neither the file nor the variables are checked) a switch prints
+// could not check (a note: an EnvironmentFile= whose specifier or glob it does
+// not resolve, so neither the file nor the variables are checked) a switch prints
 // and goes on with, and a stage refuses with CodeUnitEnv.
 func (s *Switcher) checkUnitEnv(a *attempt, rel *release) error {
 	n, end := 1, "nothing was stopped or changed: correct what is named here and switch again"

@@ -5,6 +5,9 @@
   signed it, and the switch failed later. The refusal names the file and what to
   correct. An empty file is enough when the unit lacks no variable. A stage also
   refuses a required path with a specifier that the switch does not resolve in a
-  unit that uses no variable. A required file that cannot be read no longer
+  unit that uses no variable. A glob that the switch does not read as systemd
+  does (`[!a]*`, a character class, an unclosed `[`) is handled as such a path:
+  the check says that it did not look, and does not judge the unit's variables.
+  A required file that cannot be read no longer
   hides the faults of the other units, and a required path that is not absolute
   is named as such. A rollback warns and goes on.
