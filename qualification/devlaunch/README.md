@@ -46,7 +46,9 @@ witness before the render broker. They are in the waiver's `builds` as
 `ataniq-render` and `ataniq-render-witness`, both or neither: `ataniqd
 activation set-builds` takes the two new flags `--ataniq-render HEX` and
 `--ataniq-render-witness HEX` beside the six it had, and a waiver from before
-the pair gains both at its next deploy.
+the pair gains both at its next deploy. The kit also queries and restarts the
+egress proxy's service, `ataniq-dev-render-egress.service`, only when it was
+already running, after the render broker.
 
 For the release seat's account, units, guard, origin and pins, follow the
 steps printed by `seat-kit.sh` in [The seat kit](#the-seat-kit).
@@ -269,10 +271,10 @@ For an active daemon, first check the
 configuration leaves required controls off and fails after replacement.
 Resolve a failed daemon or incompatible store before deploying.
 
-When the dev render broker or render witness is running, have the owner
-install or renew its waiver before `deploy.sh --run`. The helper checks the
-waiver before staging, at the start of install, and immediately before the
-first rename. If the waiver expires while the helper prepares the files or
+When the dev render broker, the render witness or the egress proxy is running,
+have the owner install or renew its waiver before `deploy.sh --run`. The helper
+checks the waiver before staging, at the start of install, and immediately
+before the first rename. If the waiver expires while the helper prepares the files or
 runs the help probe, install exits 2 and leaves the installed files in place.
 Renewal can extend the waiver up to the build’s dev sunset.
 
@@ -356,6 +358,16 @@ that running relay by hand as root on the scratch machine.
 systemctl restart ataniq-dev-render-anchor-relay.service
 ```
 
+A deploy restarts a running egress proxy service after the render units. It
+never restarts the proxy's socket unit, which holds the host port across the
+deploy. Before a rollback deploy to a build whose managed policy has no egress
+proxy, stop the egress socket and its service as root on the scratch machine,
+or the restarted service refuses at its start and the smoke check can fail:
+
+```sh
+systemctl stop ataniq-dev-render-egress.socket ataniq-dev-render-egress.service
+```
+
 The seat is judged by its Go build information, by the same function
 `judge_seat` in both scripts, and never by searching its bytes for lines of
 text: `deploy.sh` judges the built seat at step 5, before anything is copied,
@@ -398,17 +410,18 @@ One item per line, exactly:
 
 - `helper-sha256 HEX`: the sha256 of the helper's own file, first in every
   mode;
-- `check: ok` means the daemon, seat and both render units have settled.
-  If either render unit is active,
-  the helper also read the UTC clock and checked the waiver's signing
+- `check: ok` means the daemon, the seat, both render units and the egress
+  proxy's service have settled. If a render unit or the egress proxy's service
+  is active, the helper also read the UTC clock and checked the waiver's signing
   window, expiry and dev sunset.
 - `installed NAME HEX`: eleven lines, in order;
 - `pin digests written`;
 - `pin waiver written` or `pin waiver absent`;
-- `unit UNIT BEFORE AFTER ACTION`: six lines, the home, the launcher, the
-  daemon, the seat (`ataniq-dev-seat.service`), the render witness and the
+- `unit UNIT BEFORE AFTER ACTION`: seven lines, the home, the launcher,
+  the daemon, the seat (`ataniq-dev-seat.service`), the render witness, the
   render broker (`ataniq-dev-render-witness.service` and
-  `ataniq-dev-render.service`); BEFORE and AFTER are the
+  `ataniq-dev-render.service`) and the egress proxy's service
+  (`ataniq-dev-render-egress.service`); BEFORE and AFTER are the
   active states read by a state query that succeeded in full (before the
   first rename and after the restarts); ACTION is `restarted`,
   `would-restart` (self-test only), `not-active` or `not-installed`;
@@ -445,17 +458,18 @@ The helper's refusal codes:
   the seat is judged by its Go build information section `.go.buildinfo`,
   found by the ELF section headers: the command `ataniq/cmd/ataniq-seat`,
   linux/amd64, `-buildmode=exe`, `CGO_ENABLED=0`, `-trimpath`, no tag;
-- `waiver`: with an active render service, the clock read failed or returned
-  an invalid UTC timestamp, or the waiver was empty, spanned multiple lines,
-  or had a missing, unparsable or duplicate `not_after` or `signed_at`.
+- `waiver`: with an active render service or egress proxy service, the clock
+  read failed or returned an invalid UTC timestamp, or the waiver was empty,
+  spanned multiple lines, or had a missing, unparsable or duplicate
+  `not_after` or `signed_at`.
   During install this code also means `set-builds` failed, timed out or
   printed nothing, its output changed more than it may (`waiver changed`),
   or the epoch is the largest (`waiver epoch-max`);
-- `waiver-stale`: a render service is loaded and active and the waiver is
-  absent, the clock is more than five minutes before `signed_at`,
-  its `not_after` has been reached, or the dev sunset has been
+- `waiver-stale`: a render service or the egress proxy's service is loaded and
+  active and the waiver is absent, the clock is more than five minutes before
+  `signed_at`, its `not_after` has been reached, or the dev sunset has been
   reached. The detail names the failed check. Before `deploy.sh --run`,
-  renew an expired waiver if either render service is running.
+  renew an expired waiver if one of these services is running.
 - `legacy-rollback`: a candidate failed a required help check for the gate
   files or a marked journal, or the helper could not check the folder.
   The detail names the gate, the control journal or the seat journal.
@@ -463,8 +477,9 @@ The helper's refusal codes:
   metadata check or could not be inspected.
 - `interrupted`: a signal arrived before installation;
 - `unit-state`: a unit state query failed or the unit has not settled.
-  The helper checks the daemon, seat and two render units in check mode and all six units
-  in install mode. It confirms the daemon state again before replacement.
+  The helper checks the daemon, the seat, the two render units and the egress
+  proxy's service in check mode and all seven units in install mode. It
+  confirms the daemon state again before replacement.
   Each state query reads `LoadState` and `ActiveState`. The helper judges its
   exit status and its output: a query that failed (`UNIT the state query
   failed`), or was cut short, or said a key twice or anything outside the
@@ -512,9 +527,10 @@ managed inputs file names `sources.render_gate_dir`, which must be exactly the
 dev layout's render gate folder (`RENDER_RUN` of the dev names file). The
 holder then binds that folder read-only at `/ataniq/render` inside the sandbox,
 and the launcher adds the render gate group (`RENDER_GATE_GROUP`, which has no
-member) to that start's unit and to no other. The agent kit adds the opt-in to
-every stand-in inputs file, and to no Claude lead's. The bind and the group admit
-no one: the gate peers file does
+member) to that start's unit and to no other. While the managed policy has an
+egress proxy, as `provider-only/1` has, the profile refuses the opt-in, so the
+agent kit adds it to no inputs file (the owner's default EG-1). The bind and the
+group admit no one: the gate peers file does
 ([the entry of a lead](#the-gate-peers-entry-of-a-lead)).
 
 **The order on the scratch machine.** The lead does each of these, logged,
@@ -523,7 +539,8 @@ except where the owner is named:
 1. Upgrade the dev base: the install kit's `--phase base` with the dev names
    file from the commit to deploy (the plan read, `--confirm HEX`, then
    `systemctl daemon-reload`). It makes the render gate group, the render run
-   folders and the six render units, including the anchor relay.
+   folders and the six render units, including the anchor relay, and the egress
+   proxy's account and its two units.
 2. If upgrading a pre-anchor render witness, move the old render state
    aside as described under [Running a deploy](#running-a-deploy).
 3. Deploy with `deploy.sh --run HOST` (it installs the eleven executables and
@@ -536,15 +553,23 @@ except where the owner is named:
    and start `ataniq-dev-render-anchor-relay.service`. A trial with the dev
    anchor switched off can proceed directly to the sockets. Start the dev render units: the witness's socket, then the broker's gate and
    operator sockets (the services start on use). The owner types
-   `ataniq-render key enter` for a provider key.
+   `ataniq-render key enter` for a provider key. Start the egress proxy's
+   socket, `ataniq-dev-render-egress.socket` (the service starts on use), only
+   with a deployed build whose managed policy has an egress proxy. If the egress
+   service refuses at its start (for example, a build whose managed policy has
+   no proxy, or a lapsed dev waiver), systemd starts it again for the waiting
+   connection until the start limit, and then the socket unit fails and frees
+   the port: after the cause is repaired, start the socket again by hand.
 6. Only now render the lead's inputs again (`agent-kit.sh --write`) and take a
    new seat decision for each lead, since the inputs file, and so the start
    card's definition, changed.
 
-Do not re-render before step 1 has made the render gate group and the run
-folder: an inputs file that names `sources.render_gate_dir` makes the launcher
-add a group, and the holder bind a folder, that do not exist yet, so every
-managed dev lead start breaks, whether or not that lead uses the broker. Start
+This matters only for a build whose managed policy has no egress proxy: under
+`provider-only/1` no inputs file names `sources.render_gate_dir`. Do not
+re-render before step 1 has made the render gate group and the run folder: an
+inputs file that names `sources.render_gate_dir` makes the launcher add a group,
+and the holder bind a folder, that do not exist yet, so every managed dev lead
+start breaks, whether or not that lead uses the broker. Start
 the render units (step 5) before the re-render too, so that the gate answers
 when a lead first uses it.
 
@@ -657,30 +682,43 @@ them. The self-test computes on samples and starts nothing. See the
 
 ### The network cases
 
-A second group of cases proves the network limit of managed leads, policy
-`drop-local/1`. `internal/leadsandbox/sandboxnet` holds the policy. The script
-has a copy of its values (`NET_DENY4` and the other `NET_` values at the top),
-and a test compares the two. The limit has three parts:
+A second group of cases proves `provider-only/1`, the network policy of managed
+starts. `internal/leadsandbox/sandboxnet` holds the policy's values. The script
+has a copy of them (`NET_DENY4` and the other `NET_` values at the top), and a
+test compares the two. The limit has four parts:
 
-- a systemd address filter on the workload's unit;
-- three more pasta options: `-4`, and `--dns-forward` and `--dns-host`, which hand
-  queries for one documentation address to the host's stub resolver;
+- a systemd address filter on the workload's unit. It denies every IPv4 and IPv6
+  address and allows only the IPv4 loopback address and `::1`.
+- pasta's words. `-4` leaves out IPv6. The word after `-T` is the one way out: it
+  forwards one port of the sandbox's IPv4 loopback address to the egress proxy's
+  port on the host's loopback address.
+- no DNS. pasta gets no DNS option, and the two lines of `resolv.conf` inside
+  name a documentation address, which nothing forwards or answers.
 - the host's vsock setting, `net.vsock.child_ns_mode = local`.
 
-This group exercises neither the vsock setting nor the vsock part of assertion
-12: see
+This group exercises the vsock setting only with `--try-vsock`: see
 [the network limit](../../docs/lead-sandbox.md#the-network-limit-of-a-managed-lead).
-A managed start gives pasta the options above and writes the one resolver
-line. The launcher sets the address filter of every managed workload unit in the
-call that starts it: the policy's two lists, and in the deny list also the
-host's own IPv4 addresses that the policy does not deny already, except loopback.
-It reports the start as done only after it has proved the lists and the kernel's
-programs on the running unit. This proof sets the policy's two lists on its own
-unit only.
+A managed start gives pasta the words above and writes the two lines of
+`resolv.conf`. The launcher sets the address filter of every managed workload
+unit in the call that starts it: the policy's two lists, and in the deny list
+also each of the host's own IPv4 addresses that the policy does not deny
+already, except loopback. This policy denies every IPv4 address, so none is
+added. The launcher reports the start as done only after it has proved the lists
+and the kernel's programs on the running unit. This proof sets the policy's two
+lists on its own unit only.
+
+Two parts of the limit are shown less directly than the rest:
+
+- The forward to the egress proxy is only passed to pasta. No case connects
+  through it without `--provider-host`.
+- That a direct public connection is refused is shown for UDP by the datagrams,
+  but for TCP only by the unit's address lists (`net-filter-proof`). A filtered
+  TCP connect times out, and a time out does not say who dropped it.
 
 ```
 unitproof.sh --holder-user NAME --workload-user NAME --group network \
-    --dns-name NAME [--tcp-target ADDRESS:PORT] [--results DIR] --run
+    --dns-name NAME [--tcp-target ADDRESS:PORT] [--provider-host NAME] \
+    [--try-vsock] [--results DIR] --run
 ```
 
 - `--group launch|network|all` picks the cases. Without it `--run` runs
@@ -689,28 +727,56 @@ unitproof.sh --holder-user NAME --workload-user NAME --group network \
 - `--dns-name NAME` is the name of the one DNS query. `--run` needs it with
   `network` and `all`. There is no default.
 - `--tcp-target ADDRESS:PORT` is a public IPv4 address and port for one TCP
-  connect. An address the policy denies, loopback, or an address in the
-  documentation range of the forwarded address (`192.0.2.0/24`) is a usage
-  error. Without the option the case is skipped and a `skip` line gives the
-  reason.
+  connect, which the filter should refuse. An address that is not public
+  (private, special-use or loopback), or an address in the documentation range of
+  the resolver line's address (`192.0.2.0/24`) is a usage error. Without the
+  option the case is skipped and a `skip` line gives the reason.
+- `--provider-host NAME` adds the case `net-proxy-tunnel`, and `--try-vsock` adds
+  the case `net-vsock`. See below.
 
-**What it sends.** The group sends empty datagrams to private addresses, and
-some of these addresses can lie on the local network. Each empty datagram goes
-to port 9.
+**Two options that need the owner's word.** Both are off by default. Without its
+option a case sends, dials and opens nothing, and a `skip` line says so. The
+owner decides whether each is used: no run uses one before the owner has said yes
+and the script's row in `AGENTS.md` names what it sends.
 
-- Both units, from each of the three places: one empty datagram to one fixed
-  address in each range of `NET_TARGETS`, and one to the documentation address
-  `2001:db8::9`. The filter should stop them. The control unit has no filter and
-  sends them for real, the IPv6 datagram too where there is an IPv6 route.
-- The filtered unit, from each of the three places: one empty datagram to the
-  documentation address `192.0.2.1`, which no list denies.
+- `--provider-host NAME`: the filtered unit, inside bubblewrap, connects through
+  pasta's forward to the host's egress proxy and asks for one tunnel to port 443
+  of NAME. The proxy then looks the name up and connects to that provider host
+  over the internet. The case reads the head of the proxy's answer, sends nothing
+  through the tunnel and closes it. NAME must be one of the hosts in
+  `internal/leadsandbox/sandboxnet/provider_hosts.go`, because the proxy refuses
+  any other. The report and `--dry` do not write it. The connection makes systemd
+  start the egress service if it is not running. The run leaves it running and
+  does not stop it. A service that refuses its start can end with its socket unit
+  failed: the lines `observe net-egress-socket` and `observe net-egress-service`
+  show the state of both units after the tunnel.
+- `--try-vsock`: the filtered unit, inside bubblewrap, reads the vsock mode of
+  the sandbox's network namespace. Only when it is `local` does it ask for a
+  vsock connection to port 9 of the hypervisor (CID 0) and, when that is refused,
+  to port 9 of the host (CID 2). The kernel should refuse both. If it does not, a
+  connection request reaches the hypervisor or the host.
+
+**What it sends.** The group sends empty datagrams to private addresses and to
+documentation addresses. Some of the private ones can lie on the local network.
+Each empty datagram goes to port 9.
+
+- Both units, from each of the three places: one empty datagram to each address
+  of `NET_TARGETS`, and one to the documentation address `2001:db8::9`. Eight of
+  `NET_TARGETS` are private or special-use addresses. The other four are the
+  documentation addresses `192.0.2.1`, `198.51.100.9`, `203.0.113.9` and
+  `192.0.2.53`. The filter should stop them all. The control unit has no filter
+  and sends them for real, the IPv6 datagram too where there is an IPv6 route.
 - The filtered unit, inside pasta and inside bubblewrap: UDP and TCP on both
   loopback addresses, which stay inside the sandbox.
-- The filtered unit, inside bubblewrap only: one DNS query to the forwarded
-  address, a TCP dial of its ports 853 and 10053, one empty datagram to the
-  sandbox's own address and a TCP dial of a listener there, and the
-  `--tcp-target` dial if given. pasta copies the own address from the host, and
-  the report does not write it.
+- The filtered unit, inside bubblewrap only, all of it for the filter to stop:
+  one DNS query to `192.0.2.53`, the resolver line's address, a TCP dial of its
+  ports 853 and 10053, one empty datagram to the sandbox's own address and a TCP
+  dial of a listener there, and the `--tcp-target` dial if given. pasta copies
+  the own address from the host, and the report does not write it.
+
+`net-raw` opens two sockets and sends nothing. `net-unpriv-port` and
+`net-egress-unit` only read, on the host. No `systemctl` call of the script
+starts, stops or resets the egress proxy's units.
 
 **The places.** `outside` is the unit's own process. `pasta` is inside pasta.
 `bwrap` is inside pasta, the installed probe's pass-through step and bubblewrap,
@@ -723,11 +789,15 @@ from it by the two address lists.
 | `net-control` | without the filter no datagram to a denied IPv4 address fails with `EPERM`, in any place | `control-eperm`: something else, a host firewall for example, refuses it. The filter cases then prove nothing. |
 | `net-filter-proof` | systemd holds exactly the two lists, `system.slice` and `-.slice` set no list, filter path or program, and the kernel names an address filter program on the unit's control group in both directions | `program-missing`: systemd took the lists and no filter is in place. `deny-list`, `slice-list` and the like name the setting that differs. |
 | `net-filter-outside`, `net-filter-pasta`, `net-filter-bwrap` | each datagram to a denied address fails with `EPERM` in that place, and the control's did not | see below |
-| `net-allowed` | the datagram to the allowed address is sent in all three places | the place and the errno |
 | `net-loopback` | UDP and TCP work on both loopback addresses inside | the place, the address and the errno |
 | `net-ipv6` | the IPv6 datagram fails with `EPERM` or `ENETUNREACH` in all three places, and the control gets no `EPERM` where this unit gets one. The line says which. An `EPERM` counts as the filter's only where the control's datagram was sent. Where it failed with another error, the line names the place and the error after `control not sent in:`. `ENETUNREACH` means no IPv6 route in that place, so the rule was not exercised there. This is expected inside pasta because of `-4`. When the line ends `IPv6 rule not exercised`, no place has an `EPERM` that counts, and the case shows that no IPv6 datagram left. It does not show that the filter refused one. Then only `net-filter-proof` speaks for the IPv6 rule: `::/0` is in the unit's list and the kernel has the programs. | `design point false`: it was sent. `control-eperm PLACE`: something else, a host firewall for example, refuses IPv6 there. `control-missing PLACE`: the control has no readable result for that place. |
-| `net-dns` | `resolv.conf` inside names the forwarded address alone, and the query is answered without an error | `timeout`: no answer came back. The host must run the stub resolver of systemd-resolved. `rcode=N`: an answer came, so forwarding works, but the resolver reports an error. Check the name. |
-| `net-tcp-public` | the connect to `--tcp-target` succeeds from inside | the errno or `timeout`, which is also how a filtered TCP connect looks |
+| `net-dns-refused` | `resolv.conf` inside is the policy's two lines and nothing else, and the query fails with `EPERM` | `design point false`: the query was answered, so the sandbox has DNS. `timeout`: the query was sent and nothing answered, so the filter did not refuse it. `resolv-conf`: the file inside is another. |
+| `net-raw` | inside pasta and bubblewrap, opening a packet socket and a raw IPv4 socket each fails with `EPERM` | `design point false`: one opened. The case closes it at once and sends nothing. `not-refused-with-eperm`: it failed for another reason. |
+| `net-unpriv-port` | the host's `net.ipv4.ip_unprivileged_port_start` is above the egress proxy's port, by the rule of `sandboxnet.CheckPortFloor`. The report does not write the value. | `floor-low`: an unprivileged account can take the port while the proxy's socket unit is down. `floor-unread`: the value is not a number of 1 to 5 digits. |
+| `net-egress-unit` | systemd has loaded the egress proxy's socket unit and service, the socket has the one listener, the descriptor name and the address lists of the install kit's unit file, and the service has its account and deny list. These are the loaded settings: the case does not judge whether the socket listens | `not-installed UNIT`: systemd did not load that unit. Run the install kit first. Another reason names the setting that differs, for example `socket-listen` or `service-deny-list`. |
+| `net-tcp-public` | the connect to `--tcp-target` from inside does not succeed. The line says `timeout`, which is how a filtered TCP connect looks, or `EPERM` | `design point false`: it connected. Another errno: something other than the filter refused it. |
+| `net-proxy-tunnel` | only with `--provider-host`: the egress proxy answers with status 200 and exactly one `Ataniq-Egress` line, which is the policy's signature | the status or the errno. `status=403`: the proxy refused the tunnel, for example because the name is not on its list. `ECONNREFUSED`: nothing listens at the sandbox's own end of the forward, so pasta did not set it up. `ECONNRESET` or `head-unended`: the forward took the connection and gave no whole answer, for example because the egress proxy's socket is down. `other-signature`: the listener serves another list. |
+| `net-vsock` | only with `--try-vsock`: the vsock mode inside is `local`, and the kernel refuses the hypervisor and the host with `ENETUNREACH`, or says that the machine has no transport to a hypervisor (`ENODEV`), and then the host is not asked | `design point false`: a request left the sandbox. `vsock-mode MODE`: the mode is not `local`, or its file is missing (`ENOENT`). No socket was made. |
 
 A filter case has three other results:
 
@@ -747,13 +817,19 @@ A filter case has three other results:
 step stopped. The output of its programs is in the results folder.
 
 Every errno is in the report, on `observe net-errno UNIT-PLACE` lines. Four more
-observations carry no expectation: `net-dns-853` (port 853 of the forwarded
-address, which pasta forwards too), `net-dns-other-port`, `net-own-address` and
-`net-discards`. For `net-dns-other-port` the unit itself listens on port 10053 of
-the host's stub address. `seen=yes` means that the sandbox can reach other
-services there through the forwarded address. `net-own-address` is a datagram
-to, and a dial of, the sandbox's own address. pasta copies that address from
-the host, so the report does not write it, only whether a denied range holds it.
+observations are not judged: `net-dns-853` (port 853 of the resolver line's
+address), `net-dns-other-port`, `net-own-address` and `net-discards`. Nothing
+forwards the resolver line's address, so a time out is expected at both ports.
+For `net-dns-other-port` the unit itself listens on port 10053 of the host's stub
+address, and `seen=no` is expected. `seen=yes` would mean that the sandbox can
+reach services there through the resolver line's address. `net-own-address` is a
+datagram to, and a dial of, the sandbox's own address. pasta copies that address
+from the host, so the report does not write it, only whether a denied range
+holds it: `yes` for any IPv4 address under this policy.
+
+`net-egress-socket` and `net-egress-service` show what systemd printed of the
+egress proxy's two units, so a difference in the printed form can be seen.
+`SocketBindDeny` is only shown there and not judged.
 
 The last line is `unitproof: ok`, `unitproof: failed` or, when every case
 reported, none failed and a design point is false, `unitproof: design point
@@ -1042,7 +1118,8 @@ gate key and holds no passkey. Count the cost before you choose it:
   ([Upgrades](../../deploy/ai-host/svc-users/INSTALL.md#upgrades-are-not-this-kits)).
 - **The launcher** can hold open names of the old incarnation, which refuse the
   next start of their role. Once the new instance file is in place, root stops
-  the launcher's socket and service and runs its `settle --instance INST16`
+  the launcher's socket and service, runs its `settle --instance INST16` and
+  starts the socket again; the next connection starts the service
   ([launcher](../../internal/launcher/doc.go)).
 - **The seat** pins the old gate key. Write the new fingerprint to its
   `gate.pin` before the seat starts (steps `gate-listener` and `gate-pin` of
@@ -1177,6 +1254,8 @@ once the one before it is up:
 
 If the machine uses the render pair, its units start as in step 5 of
 [The render pair on the scratch machine](#the-render-pair-on-the-scratch-machine).
+The egress proxy's socket, `ataniq-dev-render-egress.socket`, starts after them
+(root, lead), under the condition that step 5 names.
 
 After each boot, and before a start card is asked for, also check the host's
 vsock setting: `cat /proc/sys/net/vsock/child_ns_mode` must print `local`.
@@ -1219,22 +1298,23 @@ or the file `--standin` names), the arguments below and its own constants (the
 runtime and its tested version, the never-mounted list `/root` and `/var/lib` (paths that do not exist inside the sandbox; a person's home folder cannot be listed, because the sandbox has its own home folder below that name), the
 guard hook, and the profile digest of the golden, which a test of
 `internal/leadholder/sandboxstart` holds to what the holder computes). The
-kit adds `sources.render_gate_dir` to every stand-in inputs file: the dev
-layout's render gate folder, `RENDER_RUN` of the dev names file. That
-opts the lead in to the render broker's gate (a read-only bind of the folder
-at `/ataniq/render`, and the render gate group for its workload at each start;
-see [the render broker guide](../../docs/render-broker.md)). The folder is a
-constant of the dev layout, the same for every project on the host, and the
-gate peers file, not the inputs, decides which lead the broker admits (see
-[the gate peers entry of a lead](#the-gate-peers-entry-of-a-lead)). The
-version 3 inputs file pins the lead's skills and instructions and carries root's words for the start card
+stand-in's file names no render gate (`sources.render_gate_dir`) while the
+managed policy has an egress proxy (the owner's default EG-1): the profile
+refuses one there, because the gate is a way out that neither the address filter
+nor the proxy holds. See
+[the render broker guide](../../docs/render-broker.md) and
+[the gate peers entry of a lead](#the-gate-peers-entry-of-a-lead). Every start
+under `provider-only/1`, the stand-in's too, makes the host's egress proxy open
+one TCP connection to the lead's provider host for the start check, and nothing
+is sent on it. The version 3 inputs file pins the lead's skills and instructions
+and carries root's words for the start card
 (owner ruling O-pk4): the provider `standin` with the stand-in's hash as its
 build, the permission mode `none`, the class `stand-in`, the three launch rules
 true, the sandbox profile `ataniq lead sandbox` at the profile's revision, the
-egress text `IPv4 internet open; private, metadata and host addresses denied;
-checked at start` at the egress revision 2, and the budget `stand-in: no
+egress text `HTTPS only to 2 provider hosts (list 1550e2ea) via host proxy; no
+DNS; checked at start` at the egress revision 3, and the budget `stand-in: no
 provider calls`. The egress text and its revision are those of the network
-policy `drop-local/1` (`internal/leadsandbox/sandboxnet`). The code that judges
+policy `provider-only/1` (`internal/leadsandbox/sandboxnet`). The code that judges
 the inputs file, in the prepare step, the holder and the starter, refuses a file
 that says anything else there. The filter that denies the addresses belongs to
 the workload unit; neither this kit nor the inputs file sets it. At define, at the
@@ -1252,15 +1332,17 @@ and egress words, is the same.
 | Runtime version | `2.1.351` |
 | Folders on the host | its own for the agent and for the guard hook, in the second table of The files below |
 | Arguments | `--model=` with `--model`'s value, `--effort=medium`, `--permission-mode=acceptEdits`, `--strict-mcp-config` and a fixed prompt to do the task in the instructions |
-| Environment | `DISABLE_UPDATES`, `DISABLE_INSTALLATION_CHECKS`, `DISABLE_TELEMETRY`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` and `CLAUDE_CODE_NO_FLICKER`, each `1` |
+| Environment | `DISABLE_UPDATES`, `DISABLE_INSTALLATION_CHECKS`, `DISABLE_TELEMETRY`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL`, `DISABLE_ERROR_REPORTING` and `CLAUDE_CODE_NO_FLICKER`, each `1`, and `BUN_ENABLE_CRASH_REPORTING`, which is `0` |
 | Terminal | also `colorterm` `truecolor` and `lang` `C.UTF-8` |
 | Settings and guard hook | the pack's two files, copied byte for byte. Each must have the SHA-256 that `agent-kit-self-test/golden-claude/SHA256SUMS` holds for it |
 | Instructions | the text of `--task`, an empty line and the kit's fixed paragraph on messages from Ataniq |
 | Skills | none: an empty pack list |
 | Git identity | `Ataniq lead (PROJECT)`, `PROJECT-lead@invalid` |
 | Start card | the name `claude`, the build `2.1.351`, the permission mode `acceptEdits`, the class `accept-edits` and the budget of `--budget` |
-| Render gate | none: the inputs name no `sources.render_gate_dir` |
 | Profile digest | its own constant, held to the holder's by the same test |
+
+The switches in the environment bind the client's own features and are no
+control on a program the lead runs.
 
 The instructions of every lead, the stand-in's included, end with one fixed
 paragraph of the kit, `K_LEAD_MESSAGES`, after one empty line. No text of a
@@ -1377,11 +1459,15 @@ inputs is an absolute clean path of letters, digits and `. _ + - /`.
 - `--provider-host NAME` (required, no default): a lower-case host name of at
   least two labels (1 to 63 bytes of letters, digits and inner hyphens), at
   most 253 bytes, no trailing dot, the last label not all digits. The stand-in
-  sends nothing to it; the start makes one name lookup of it. For a Claude lead
-  give the host of the provider's API. With `--write` a
-  name equal to or ending in `.invalid`, `.test`, `.example` or `.localhost` is
-  refused (`provider-host`); the goldens and the self-test keep one under
-  `.invalid`.
+  sends nothing to it; the start check makes one name lookup of it, which has to
+  fail under `provider-only/1`. For a Claude lead give the host of the
+  provider's API. In a live write it must be one of the hosts in
+  `internal/leadsandbox/sandboxnet/provider_hosts.go`, because the prepare step
+  refuses any other. The update mode prints no prepare step, so there only the
+  holder refuses an unlisted host, after the card was approved: compare the
+  name with that file before the `inputs` step. With `--write` a name equal to
+  or ending in `.invalid`, `.test`, `.example` or `.localhost` is refused
+  (`provider-host`); the goldens and the self-test keep one under `.invalid`.
 - `--revision N` (default `1`): the card's `definition.revision`, a canonical
   unsigned decimal that fits 64 bits.
 - `--pasta PATH` (default `/usr/bin/pasta`) and `--bwrap PATH` (default
@@ -1513,8 +1599,9 @@ path once against a started lead: the line `0::PATH` of its workload's
 `/proc/PID/cgroup` is this path and the launch's unit. The broker reads the
 file once, at its start, so restart the dev render broker after a change. The
 entry admits nothing until the lead's inputs file names
-`sources.render_gate_dir`, which this kit adds to every stand-in inputs file. A
-Claude lead's file does not name it, and its project has no entry.
+`sources.render_gate_dir`, which this kit adds to no inputs file while the
+managed policy has an egress proxy. A Claude lead's file does not name it, and
+its project has no entry.
 
 ### The steps
 
@@ -1688,8 +1775,13 @@ lead that runs longer, while the lead is stopped anyway:
    `the sign-in folder is gone`. Any other name there stops it, and nothing is
    removed. The fresh folder then stays, nothing in it is removed by hand, and
    the owner tells the lead the name, never the content. A later renewal waits
-   until the kit knows that name. Then the lead is started with its usual start
-   card.
+   until the kit knows that name. Once the new login is in place,
+   `renew-call-off` is not done any more, because it ends the new login. If the
+   last command did not print its words, the lead stays stopped until the owner
+   has decided whether it may start. No bind of the lead's sandbox names the
+   fresh folder, so a started lead cannot read what stays there. After that
+   command's words, or after the owner's yes, the lead is started with its usual
+   start card.
 8. `renew-end-old` (owner): after the lead has started once with the new login,
    the owner ends the old login on the account's own page: the older Claude Code
    entry, known by its noted time, never the new one. If the start shows that the
@@ -1738,7 +1830,10 @@ its hash.
 Where the login lives: in the config folder
 `WORKSPACE/state/leads/lead/config/claude`, the workload user's, mode 0700. The
 folder's mode keeps other accounts out. Root and the lead's own programs can read
-the login. The network limit does not keep it in: the internet stays open.
+the login. The network limit lets it reach only the provider's listed hosts; a
+misled lead can still pass it to either listed host, under any account or key,
+and nothing on the host can tell the difference (docs/lead-sandbox.md, What the
+limit does not do).
 
 When the client may run on that folder:
 
@@ -1860,7 +1955,7 @@ update mode prints none of them.
 exited 0 and no step of the sign-in. For a Claude lead the kit prints them after
 `sign-in-check`, right before the stamp, but the lead types them right after
 `prepare`, before `off-check` and the owner's sign-in. A stop in one of them (a
-project's folder that exists, a host whose systemd-tmpfiles knows no age prefix,
+project's folder that exists, a host where the dry run of the age rule fails,
 too little space) then comes while no login is on the host.
 
 - `recordings`: `install -d` makes the recordings folder and the switch folder
@@ -1904,9 +1999,10 @@ too little space) then comes while no login is on the host.
   the file's owner and mode, `systemd-tmpfiles --clean --dry-run` over this file
   alone, which on the day of the step lists nothing, since no file is 30 days
   old, and names a line it cannot parse, and the clean timer, which must be
-  `static` and `active` (it runs 15 minutes after boot and then once a day). A
-  host whose systemd-tmpfiles knows no age prefix must not keep the file: the
-  lead removes it and stops. The kit starts and reloads nothing. The form was
+  `static` and `active` (it runs 15 minutes after boot and then once a day). The
+  dry run needs systemd 256 or later. A host where it fails, on the option or on
+  a line of the file, must not keep the file: the lead removes it and stops. The
+  kit starts and reloads nothing. The form was
   tried on the scratch machine with a throwaway folder: the dry run named a
   segment file 40 days old, one that had been read that day, and an old capture
   file two levels down, and neither period file; a real clean there removed

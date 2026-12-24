@@ -3,6 +3,7 @@ package leaddaemon
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"strconv"
 
 	"ataniq/internal/approval/controlcard"
@@ -13,6 +14,7 @@ import (
 	"ataniq/internal/hostlayout"
 	"ataniq/internal/leadregistry"
 	"ataniq/internal/leadrole"
+	"ataniq/internal/leadsandbox/sandboxnet"
 	"ataniq/internal/managedprovision"
 )
 
@@ -30,7 +32,11 @@ import (
 // lead's record, and refuses a class that is not ask, plan or accept-edits. For
 // the class stand-in it checks the stand-in's shape instead. The holder and the
 // starter refuse a start whose egress text or egress revision differs from the
-// network policy of managed starts. Nobody checks the rest, which stays root's
+// network policy of managed starts, and so does the planner, on every read of
+// the plan, so a stale file is refused at the request before any card is
+// raised. Under a policy with an egress proxy the request alone
+// (planRequestEgress) also asks the proxy, as its last check before the card
+// is raised. Nobody checks the rest, which stays root's
 // statement: that a provider's name and build are the executable's, that the
 // class is that of the mode, the three launch rules, the definition's revision,
 // the sandbox profile and its revision, and the budget. The owner accepted that
@@ -43,7 +49,9 @@ import (
 //
 // The planner reads and writes nothing of its own: it opens no file except
 // through the inputs reader it is given, binds nothing, starts nothing,
-// dials nothing and calls no launcher. It keeps nothing between plans, so two
+// dials nothing and calls no launcher. Only planRequestEgress, which the
+// request runs and no read of the plan does, reads a kernel value and dials
+// the egress proxy. The planner keeps nothing between plans, so two
 // plans over unchanged sources are equal values, which the dev request's
 // decider compares at the decision (plan-changed on any difference).
 
@@ -64,7 +72,8 @@ var (
 	// a start now.
 	ErrPlanLaunchGate = errors.New("leaddaemon: the launch gate refuses the start")
 	// ErrPlanInvalid: the sources do not make a plan: the registry moved, or
-	// the inputs file is absent, refused, of version 1 or for another project.
+	// the inputs file is absent, refused, of version 1, for another project or
+	// for another network policy, or the request's egress step refuses.
 	ErrPlanInvalid = errors.New("leaddaemon: the start plan is not valid")
 	// ErrPlanRecord is an ErrPlanInvalid: the registry's record of the lead is
 	// not the one define makes of the inputs file as it is now.
@@ -87,6 +96,10 @@ const (
 	planInputsInvalid    = "inputs-invalid"
 	planInputsUnreadable = "inputs-unreadable"
 	planRecordDiffers    = "record-differs, run define again"
+	planEgressWords      = "egress-words, render the inputs again"
+	planEgressNotReady   = "egress-not-ready"
+	planEgressUnanswered = "egress-unanswered"
+	planEgressPortFloor  = "egress-port-floor"
 
 	// planRoleWord is the one role word of stage 1 (N7 4.1: lead roles only).
 	planRoleWord = "lead"
@@ -116,6 +129,21 @@ var _ planDirectory = (*DirectoryHandler)(nil)
 // in every other build, which plans nothing.
 var planRecordCheck func(recorded leadregistry.Requested, file managedprovision.Managed) error
 
+// planNetwork is what the planner reads of the network policy of managed
+// starts. sandboxnet.Policy is one.
+type planNetwork interface {
+	CardText() string
+	CardEgressRevision() string
+	HasProxy() bool
+	Ready() bool
+	ProxyHostAddr() netip.AddrPort
+	ProxyHostPort() uint16
+	RefusalProbe() string
+	EgressSignature() string
+}
+
+var _ planNetwork = sandboxnet.Policy{}
+
 // startPlanner makes the plan of a start. Every port is a field a test
 // replaces.
 type startPlanner struct {
@@ -131,15 +159,24 @@ type startPlanner struct {
 	rootWords bool
 	// checkRecord is planRecordCheck.
 	checkRecord func(leadregistry.Requested, managedprovision.Managed) error
+	// network is the network policy of managed starts, whose card words the
+	// inputs file has to state. A nil network refuses every plan.
+	network planNetwork
 }
 
 // newManagedPlanner makes the planner of a composition. It reads nothing when
 // it is made. Only the dev launch build, by its build constant, takes root's
-// words; a release start needs the design row pk4-launch-spec.
+// words; a release start needs the design row pk4-launch-spec. The network is
+// sandboxnet.ManagedPolicy, a constant of the program, so an error of its
+// lookup is a wrong constant.
 func newManagedPlanner(reg planRegistry, startAllowed func(assignment.Key) error, dir planDirectory,
 	readInputs func(leadrole.Role) (managedprovision.Managed, []byte, error), authority string, logf func(string, ...any)) *startPlanner {
+	network, err := sandboxnet.LookupPolicy(sandboxnet.ManagedPolicy)
+	if err != nil {
+		panic(err)
+	}
 	return &startPlanner{reg: reg, startAllowed: startAllowed, dir: dir, readInputs: readInputs, authority: authority, logf: logf,
-		rootWords: hostlayout.Mode == "devlaunch", checkRecord: planRecordCheck}
+		rootWords: hostlayout.Mode == "devlaunch", checkRecord: planRecordCheck, network: network}
 }
 
 // readInputs reads the project's trusted inputs file: the path of
@@ -162,10 +199,16 @@ func (cfg *ManagedConfig) provisionRule() managedprovision.Rule {
 
 // refuse logs the refusal's code and returns err.
 func (p *startPlanner) refuse(project, role, code string, err error) (StartPlan, error) {
-	if p.logf != nil {
-		p.logf("start plan of %s/%s: refused %s", SafeText(project), SafeText(role), code)
-	}
+	logPlanRefusal(p.logf, project, role, code)
 	return StartPlan{}, err
+}
+
+// logPlanRefusal writes the one log line of a refusal of the planner: the
+// project and the role through SafeText, and the code.
+func logPlanRefusal(logf func(format string, a ...any), project, role, code string) {
+	if logf != nil {
+		logf("start plan of %s/%s: refused %s", SafeText(project), SafeText(role), code)
+	}
 }
 
 // plan is ManagedConfig.Plan: the plan of a start of the role of the project.
@@ -178,6 +221,39 @@ func (p *startPlanner) plan(project, role string) (StartPlan, error) {
 // registry insertion. StartAllowed is the admission gate for a new bind.
 func (p *startPlanner) boundFacts(project, role string) (StartPlan, error) {
 	return p.readPlan(project, role, false)
+}
+
+// planRequestEgress is the egress step of a start request, its last check
+// before the card is raised. Under a network policy of managed starts with an
+// egress proxy, the policy has to be ready and the proxy has to answer its
+// refusal probe signed (planEgressCheck). A policy without a proxy passes
+// and nothing is called. Only the request runs it: the reads of the plan when
+// the approval is taken and before the bind do not, so a proxy that stops
+// after the owner's yes does not end the start, and the probe inside the
+// sandbox stays the binding check. A refusal logs one line that names only
+// its code, and its error wraps ErrPlanInvalid.
+func planRequestEgress(project, role string, logf func(format string, a ...any)) error {
+	refuse := func(code string) error {
+		logPlanRefusal(logf, project, role, code)
+		return fmt.Errorf("%w: the egress step refuses the start", ErrPlanInvalid)
+	}
+	n, err := planEgressNetwork()
+	if err != nil || n == nil {
+		return refuse(planEgressNotReady)
+	}
+	if !n.HasProxy() {
+		return nil
+	}
+	if !n.Ready() {
+		return refuse(planEgressNotReady)
+	}
+	if planEgressCheck == nil {
+		return refuse(planEgressUnanswered)
+	}
+	if err := planEgressCheck(n); err != nil {
+		return refuse(egressRefusalCode(err))
+	}
+	return nil
 }
 
 func (p *startPlanner) readPlan(project, role string, beforeBind bool) (StartPlan, error) {
@@ -262,6 +338,12 @@ func (p *startPlanner) readPlan(project, role string, beforeBind bool) (StartPla
 		}
 	}
 	c := m.Card
+	// The card has to state the network policy of managed starts: a file
+	// rendered for another policy is refused here, before any card is raised,
+	// rather than by the holder after the owner's yes.
+	if n := p.network; n == nil || c.Sandbox.Egress != n.CardText() || c.Sandbox.EgressRevision != n.CardEgressRevision() {
+		return p.refuse(project, role, planEgressWords, ErrPlanInvalid)
+	}
 	start := controlcard.Start{
 		Key:           controlcard.Key{Home: key.Home, Project: key.Project, Role: key.Role},
 		Head:          controlcard.Head{BindingID: row.BindingID, Generation: strconv.FormatUint(row.Generation, 10)},

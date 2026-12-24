@@ -104,9 +104,18 @@ type Config struct {
 	// VsockMode reads the bytes of the host's vsock mode for new network
 	// namespaces, net.vsock.child_ns_mode. Production is [ReadVsockMode],
 	// which New fills in for a nil one; a test returns the bytes it chose. It
-	// is called once by each start-holder and start-workload, as the last
-	// check of root's policy, and by nothing else: no stop depends on it.
+	// is called once by each start-holder and start-workload, in root's
+	// policy right after PtraceScope, and by nothing else: no stop depends on
+	// it.
 	VsockMode func() ([]byte, error)
+	// UnprivPortStart reads the bytes of the host's lowest port that an
+	// unprivileged account cannot bind, net.ipv4.ip_unprivileged_port_start.
+	// Production is [ReadUnprivPortStart], which New fills in for a nil one; a
+	// test returns the bytes it chose. Under a network policy with an egress
+	// proxy it is called once by each start-holder and start-workload, as the
+	// last check of root's policy, and by nothing else: no stop depends on it.
+	// Under a policy without a proxy nothing calls it.
+	UnprivPortStart func() ([]byte, error)
 	// HostAddrs reads the host's own addresses, which a workload is denied
 	// beside the prefixes of the network policy. Production is
 	// [ReadHostAddrs], which New fills in for a nil one; a test returns the

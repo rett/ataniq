@@ -98,16 +98,18 @@ The three rules must be `true`: a file cannot state a start the card refuses. A
 refusal names the member and never its value.
 
 Two words of `sandbox` are held to the network policy of a managed start,
-`drop-local/1` (`internal/leadsandbox/sandboxnet`): `egress` is
-`IPv4 internet open; private, metadata and host addresses denied; checked at start`,
-and `egress_revision` is `2`. The code that judges the inputs file, in the prepare
+`provider-only/1` (`internal/leadsandbox/sandboxnet`): `egress` is
+`HTTPS only to 2 provider hosts (list 1550e2ea) via host proxy; no DNS; checked at start`
+and `egress_revision` is `3`. The code that judges the inputs file, in the prepare
 mode, the holder and the starter, refuses a file that says anything else there.
-The daemon does not compare these words, so the holder's refusal
-(`sandbox-inputs`) comes after the owner has approved the start card. So every
-`lead.json` is written again after the policy changes, before a start card is
-asked for (see [who makes the files](#who-makes-the-files-and-in-what-order)).
-The text says what the start enforces and no more: the internet stays open, the
-limit is for managed leads only, and a managed lead has no IPv6 (see
+The daemon's planner refuses other words too, before any card is raised
+(`egress-words`), so the owner is not asked about a start that the holder would
+refuse. Every `lead.json` is written again after the policy changes, before a
+start card is asked for (see
+[who makes the files](#who-makes-the-files-and-in-what-order)).
+The text says what the start enforces and no more: there is no direct route out,
+only the provider's listed hosts through the host's proxy, there is no DNS, and
+the limit is for managed leads only (see
 [the network limit](lead-sandbox.md#the-network-limit-of-a-managed-lead)).
 
 For a provider lead the four words of `provider` are those of the launch policy:
@@ -222,7 +224,7 @@ with the path of the inputs file.
 ## What the network limit needs on the host
 
 [The network limit](lead-sandbox.md#the-network-limit-of-a-managed-lead) needs
-five things of the host. Without any one of them no managed lead starts:
+seven things of the host. Without any one of them no managed lead starts:
 
 - A kernel with vsock namespaces, that is, one that has `net.vsock.ns_mode` and
   `net.vsock.child_ns_mode`. Without them a start is refused before a start card
@@ -243,8 +245,20 @@ five things of the host. Without any one of them no managed lead starts:
 - IPv6 not disabled in the kernel. `ipv6.disable=1` refuses every managed start,
   although a managed lead has no IPv6. This is by decision: the check is strict.
   The reason is in the journal of the holder's unit.
-- A resolver at `127.0.0.53`, which is the stub of systemd-resolved. The reason is
-  in the journal of the holder's unit.
+- `net.ipv4.ip_unprivileged_port_start` above the egress proxy's port, 841. The
+  kernel's default is 1024. The reason of a refusal is in the launcher's journal,
+  in the line that begins with `ataniq-launcher: start refused: unit`.
+- The egress socket unit active before a start card is asked for
+  (`ataniq-render-egress.socket`, with the dev names
+  `ataniq-dev-render-egress.socket` and `ataniq-dev-render-egress.service`).
+  Without it the planner refuses the request with `egress-unanswered` and no card
+  is raised. The install kit does not enable the socket, so it is started by hand
+  again after each boot.
+- systemd-resolved with its Varlink socket, `/run/systemd/resolve/io.systemd.Resolve`,
+  through which the proxy resolves the listed names. The stub at `127.0.0.53` is
+  no longer needed. Without the Varlink socket the planner's check passes, and
+  the start probe refuses the start after the owner has approved it. The proxy's
+  journal has `refused reason=dial`.
 
 The dev launch build writes the reasons in the holder's journal, in the line that
 begins with `ataniq-holder: dev: refused at`.
@@ -257,10 +271,13 @@ files do it, for example:
 | `/etc/modules-load.d` | `vsock` |
 | `/etc/sysctl.d` | `net.vsock.child_ns_mode = local` |
 
-Check the value before a start card is asked for, and after each boot:
-`cat /proc/sys/net/vsock/child_ns_mode` prints `local`. A start that is refused
-for it uses up the owner's approval only if the value changed after the card was
-asked for.
+Check these before a start card is asked for, and after each boot:
+`cat /proc/sys/net/vsock/child_ns_mode` prints `local`,
+`cat /proc/sys/net/ipv4/ip_unprivileged_port_start` prints a number above 841,
+and `systemctl is-active ataniq-render-egress.socket` (the dev name:
+`ataniq-dev-render-egress.socket`) prints `active`. A start that is refused for
+the vsock value uses up the owner's approval only if the value changed after the
+card was asked for.
 
 A lead that was started before the value was first written keeps the host's
 vsock. Stop every such lead first, then write the value, then start them again.
@@ -272,6 +289,30 @@ family, and the vsock value does not either. The starter reads the kernel's
 release at each start, but nothing compares it with these versions, so no start is
 refused because the release is too old. A seccomp filter for older kernels is
 planned and not built.
+
+A proxy that refuses at its start is started again by systemd for the waiting
+connection, until the start limit. Then the socket unit fails and frees the port.
+After the cause is repaired the socket is started again by hand.
+
+**Refusals before a card.** The daemon's planner checks the egress words and the
+proxy at each start request, before any card is raised, and logs
+`start plan of PROJECT/ROLE: refused CODE`. The code `vsock-mode` of the first two
+points above stands in the same line. The other codes, and what to do:
+
+| Code | What it says and what to do |
+|---|---|
+| `egress-words` (logged as `egress-words, render the inputs again`) | The card's egress text or revision in the inputs file is not the policy's. Render the inputs file again and install it. |
+| `egress-not-ready` | The installed build's managed network policy is unknown or not ready. Install a build whose policy is ready. |
+| `egress-port-floor` | The host's unprivileged port start is not above the proxy's port, or cannot be read. Raise it above 841, or find why it cannot be read. |
+| `egress-unanswered` | The proxy did not answer a request for a name it refuses with a signed refusal. Start the egress socket unit, and read the journal of the egress service. `refused reason=caller` in its journal for every connection means that the kernel's `tcp_diag` cannot be loaded, for example after a kernel update without a reboot; a reboot into the installed kernel repairs it ([the egress proxy](render-broker.md#the-egress-proxy)). A proxy whose build has another policy or another list signs differently and is refused. A passed check does not show that the proxy is of the installed build. |
+
+The proxy writes at most 10 refusal lines a minute for each account and counts
+the rest in one `refused-held` line. The daemon's check before a card connects as
+the daemon's account and makes one refusal line. The start probe connects through
+pasta, which runs as the lead's own workload account, and makes three refusal
+lines and one line of a tunnel that ended without a first record (`no-hello`). So
+the `refused-held` count of a lead's account can hold its start probe's lines as
+well as its refused requests.
 
 ## Who makes the files, and in what order
 

@@ -1582,7 +1582,7 @@ func TestOwnerChannelTagScratchSeatDryRun(t *testing.T) {
 }
 
 func TestOwnerChannelTagInstructions(t *testing.T) {
-	requireInstructionImport(t, "CLAUDE.md")
+	requireInstructionImport(t, instructionEntry)
 	rules := agentInstructions(t)
 	requirePhrases(t, rules, "make test-ownerchannel", ownerTag, "make test-canary")
 	requirePhrases(t, instructionRow(t, "make ownerchannel-build"), "build/owner/", "OwnerChannelTag")

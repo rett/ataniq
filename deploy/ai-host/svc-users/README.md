@@ -137,7 +137,7 @@ with `#` are ignored):
 |---|---|
 | `instance INST16` | the one `/etc/ataniq/launcher/instances/*.conf`, by its name without `.conf`; `instance none` or `instance many` when there is not exactly one |
 | `passwd NAME:UID:GID:SHELL` | every line of `/etc/passwd`, without the comment and the home folder |
-| `pwhome NAME root\|other` | for `ataniq-render` and `ataniq-render-witness` only: `root` when the account's passwd home is `/`, which the install sets, and `other` when it is anything else (the home itself is never listed) |
+| `pwhome NAME root\|other` | for `ataniq-render`, `ataniq-render-witness`, `ataniq-render-anchor-relay` and `ataniq-render-egress` only: `root` when the account's passwd home is `/`, which the install sets, and `other` when it is anything else (the home itself is never listed) |
 | `pwclass NAME CLASS` | the class of an `ataniq*` account's password field: `star` (`*`), `bang` (`!`, `!!` or `!*`), `empty`, `hash` (anything else, a locked hash `!$...` too) or `missing` |
 | `group NAME:GID:MEMBERS` | every line of `/etc/group` |
 | `subuid NAME:START:COUNT`, `subgid ...` | every line of `/etc/subuid` and `/etc/subgid` |
@@ -149,7 +149,7 @@ with `#` are ignored):
 | `instkey KEY VALUE` | the `authority` and `incarnation` lines of the instance file |
 | `unit KIND PATH [-> TARGET]` | each `ataniq*` entry, and each link to an `ataniq-m2-` name, in the system unit search paths |
 | `globaldropin PATH` | each file under a `service.d` folder there |
-| `sockunit KEY VALUE` | the `[Socket]` lines of `ataniqd-desk.socket`, read as systemd reads them: blanks at either end of a line are stripped (an indented `ListenStream` or a tab-indented `SocketMode` is listed, and judged), blank lines and lines starting with `#` or `;` are skipped, a key holds letters, digits and dashes, and an empty value is `-`; a line of that section that is not `KEY=VALUE` or ends in a backslash, and a section header that is not closed, is a `badline sockunit N` (a stop) |
+| `sockunit KEY VALUE` | the `[Socket]` lines of `ataniqd-desk.socket`, read as systemd reads them: blanks at either end of a line are stripped (an indented `ListenStream` or a tab-indented `SocketMode` is listed, and judged), blank lines and lines starting with `#` or `;` are skipped, a key starts with a letter and holds letters, digits, dashes and underscores, and an empty value is `-`; a unit that is a link is not read, and only its `unit l` record shows it; a line of that section that is not `KEY=VALUE` or ends in a backslash, and a section header that is not closed, is a `badline sockunit N` (a stop) |
 | `polkit SHA256 SYSTEMD1 ATANIQ PATH` | each polkit rule file, with whether it mentions `org.freedesktop.systemd1` and `ataniq` |
 | `yama N` | the Yama ptrace scope, or `yama missing` |
 | `badname PATH`, `badline WHAT N` | something the check could not list safely or parse |
@@ -163,9 +163,10 @@ the tests use it on trees they make.
 ### Accounts and groups (section 4.1)
 
 The accounts are `ataniq-home` (the home), `ataniqd` (the daemon),
-`ataniq-render` (the render broker), `ataniq-render-witness` (its witness), and
-for each project `ataniq-hNN` (its holder) and `ataniq-wNN` (its workload), the two
-digits NN pairing them. The groups are `ataniq-homegate`, `ataniq-launch`,
+`ataniq-render` (the render broker), `ataniq-render-witness` (its witness),
+`ataniq-render-anchor-relay` (its anchor relay), `ataniq-render-egress` (the
+managed leads' egress proxy), and for each project `ataniq-hNN` (its holder) and
+`ataniq-wNN` (its workload), the two digits NN pairing them. The groups are `ataniq-homegate`, `ataniq-launch`,
 `ataniq-desk` and `ataniq-render-gate`, and each account's own group. Desk accounts (`ataniq-desk-*`) are
 checked here only for the groups they are in: their shell, keys and session
 rules are the desk kit's.
@@ -182,20 +183,20 @@ that group. The check refuses:
   `/etc/subgid` range;
 - a login shell other than `nologin` or `false`; a password field other than `*`
   or `!`; lingering;
-- a missing `ataniq-home`, `ataniqd`, `ataniq-render` or
-  `ataniq-render-witness`; a holder without its workload or the
+- a missing `ataniq-home`, `ataniqd`, `ataniq-render`, `ataniq-render-witness`,
+  `ataniq-render-anchor-relay` or `ataniq-render-egress`; a holder without its workload or the
   reverse (no pair at all is only a note: root adds projects later); another
   account that starts with `ataniq`;
 - a primary group that is not the account's own;
 - a render account whose passwd home is not `/` (the install gives it no home
-  folder: it keeps its state in its folder under `/var/lib`, see "The state
-  folders of the render broker and its witness");
+  folder: the broker and its witness keep their state in folders under
+  `/var/lib`, see "The state folders of the render broker and its witness");
 - the daemon outside `ataniq-homegate` or `ataniq-launch`, or in any other
   group; anyone but the daemon in those two groups; any account but a desk
   account in `ataniq-desk`; the daemon in a holder's or a workload's group; a
   holder in a workload's group or in the daemon's; anyone but the owner in the
-  group of `ataniq-home`, the daemon, `ataniq-render`, `ataniq-render-witness`, a
-  holder or a workload; a service or desk account in `wheel`, `sudo` or `admin`;
+  group of `ataniq-home`, the daemon, `ataniq-render`, `ataniq-render-witness`,
+  `ataniq-render-anchor-relay`, `ataniq-render-egress`, a holder or a workload; a service or desk account in `wheel`, `sudo` or `admin`;
   any other group a service account is in. The render accounts have no group
   beside their own;
 - a missing `ataniq-render-gate` (RenderGateGroupMissing), and any member of it
@@ -216,7 +217,8 @@ judged too: it must be `/`. All of these are step 33.
 
 ### The render broker's gate group and run folders
 
-Phase base of `install.sh` also installs the five render units, makes the
+Phase base of `install.sh` also installs the units of the render broker, of its
+witness, of its anchor relay and of the egress proxy, makes the
 render gate group and writes the three render run folders into its `tmpfiles.d`
 file ([INSTALL.md](INSTALL.md), "The render broker's units"):
 
@@ -228,11 +230,17 @@ file ([INSTALL.md](INSTALL.md), "The render broker's units"):
   an `enter_key` request, which root sends with `ataniq-render key enter`);
 - `ataniq-render-witness.socket` and `ataniq-render-witness.service`, its
   witness: `witness.sock` in `/run/ataniq-render-witness`,
-  `ataniq-render-witness:ataniq-render` 0660.
+  `ataniq-render-witness:ataniq-render` 0660;
+- `ataniq-render-anchor-relay.service`, the broker's anchor relay, which makes
+  its own socket and run folder;
+- `ataniq-render-egress.socket` and `ataniq-render-egress.service`, the managed
+  leads' egress proxy: a TCP port on 127.0.0.1, with no socket file and no run
+  folder.
 
 The kit installs them and never starts or enables them; they stay disabled and
 stopped until a reviewed release installs `ataniq-render` and
-`ataniq-render-witness` in `/usr/lib/ataniq`.
+`ataniq-render-witness` in `/usr/lib/ataniq`, and the egress proxy's two until a
+release whose managed network policy has an egress proxy.
 
 `ataniq-render-gate` is the group that may connect to the broker's socket. It
 has no member, and no one joins it: a workload gets it as one supplementary
@@ -424,9 +432,9 @@ at all. Lock the account so no password can ever open it: the field `*` or `!`.
 of its own running for it, outside the system units this layout expects. Turn
 lingering off for it and remove its entry in the lingering folder.
 
-**9. ServiceAccountMissing.** `ataniq-home`, `ataniqd`, `ataniq-render` or
-`ataniq-render-witness` does not exist. Create the account, as the install steps
-say: a locked system account of its own, with a nologin shell and its own group.
+**9. ServiceAccountMissing.** `ataniq-home`, `ataniqd`, `ataniq-render`,
+`ataniq-render-witness`, `ataniq-render-anchor-relay` or `ataniq-render-egress`
+does not exist. Create the account, as the install steps say: a locked system account of its own, with a nologin shell and its own group.
 The install makes the render accounts with the home `/` and no home folder.
 
 **10. HolderWithoutWorkload.** A project has an `ataniq-hNN` without its
@@ -474,8 +482,9 @@ route.
 
 **21. ServiceGroupExtraMember.** An account other than the owner is a member of
 the group of `ataniq-home`, of the daemon, of `ataniq-render`, of
-`ataniq-render-witness`, of a holder or of a workload (a workload in a holder's
-group, a render account in the other's group, or a desk account in any of them),
+`ataniq-render-witness`, of `ataniq-render-anchor-relay`, of
+`ataniq-render-egress`, of a holder or of a workload (a workload in a holder's
+group, a render account in another's group, or a desk account in any of them),
 or of the own group of a desk account (`ataniq-desk-NAME`), which only the
 account of that name may be in. Take it out of that group.
 
@@ -564,11 +573,12 @@ mode 0600. Check its unit, and have the system manager make the socket again.
 **38. DeskSocketNotFromManager.** The desk socket is not made by the system
 manager as this layout says. Either the socket is not owned by root with group
 `ataniq-desk` and mode 0660, or the unit `/etc/systemd/system/ataniqd-desk.socket`
-is missing or does not set `ListenStream` to the desk path, `SocketUser` to
-`root`, `SocketGroup` to `ataniq-desk`, `SocketMode` to `0660` and
-`FileDescriptorName` to `ataniq-desk`. The same finding names a drop-in folder
-(`ataniqd-desk.socket.d`, `ataniq-launcher.socket.d`) in a unit path, and a copy
-or a link of either socket unit in a path systemd reads before
+is missing, is a link or does not set `ListenStream` to the desk path,
+`SocketUser` to `root`, `SocketGroup` to `ataniq-desk`, `SocketMode` to `0660`
+and `FileDescriptorName` to `ataniq-desk`. The check reads no unit through a
+link, so root makes a unit that is a link a regular file. The same finding names
+a drop-in folder (`ataniqd-desk.socket.d`, `ataniq-launcher.socket.d`) in a unit
+path, and a copy or a link of either socket unit in a path systemd reads before
 `/etc/systemd/system` (`system.control`, `transient`, `generator.early`): any of
 them can change what the unit sets, and the check reads only the unit in
 `/etc/systemd/system`. Fix the unit as root, and have the system

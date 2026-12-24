@@ -19,6 +19,7 @@ import (
 	"ataniq/internal/launcher/brokerwire"
 	"ataniq/internal/launchhandoff"
 	holderwire "ataniq/internal/leadholder/wire"
+	"ataniq/internal/leadsandbox/sandboxnet"
 	"ataniq/internal/leadunit"
 	"ataniq/internal/unitid"
 )
@@ -134,6 +135,9 @@ func (rc *reqCtx) policy(v launchrec.Verified, unit string, act *activation.Veri
 	if ref := rc.vsockLocal(unit); ref != nil {
 		return nil, ref
 	}
+	if ref := rc.portFloor(unit); ref != nil {
+		return nil, ref
+	}
 	return proj, nil
 }
 
@@ -153,6 +157,15 @@ func (rc *reqCtx) ptraceFloor() *Refusal {
 		return refuse(brokerwire.CodePtraceScope, "the kernel's ptrace floor is below 2")
 	}
 	return nil
+}
+
+// startRefused refuses the start of unit as unavailable for a setting or an
+// address of the host, and writes the same words as one line to the journal: the
+// daemon keeps only the code. why is one of the launcher's fixed texts. It never
+// holds what was read of the host or a reader's error.
+func (rc *reqCtx) startRefused(unit, why string) *Refusal {
+	fmt.Fprintf(rc.s.journal, "ataniq-launcher: start refused: unit %s: %s\n", unit, why)
+	return refuse(brokerwire.CodeUnavailable, "%s", why)
 }
 
 // vsockLocal refuses the start of unit unless net.vsock.child_ns_mode of the
@@ -177,8 +190,58 @@ func (rc *reqCtx) vsockLocal(unit string) *Refusal {
 	default:
 		return nil
 	}
-	fmt.Fprintf(rc.s.journal, "ataniq-launcher: start refused: unit %s: %s\n", unit, why)
-	return refuse(brokerwire.CodeUnavailable, "%s", why)
+	return rc.startRefused(unit, why)
+}
+
+// floorPolicy is what portFloor reads of the launcher's network policy.
+type floorPolicy interface {
+	HasProxy() bool
+	Ready() bool
+	ProxyHostPort() uint16
+}
+
+// startNetwork is the network policy of the launcher's starts. Only tests
+// replace it.
+var startNetwork = func() (floorPolicy, error) { return sandboxnet.LookupPolicy(networkPolicy) }
+
+// errPortFloorUnread is the error CheckPortFloor gives a value that does not
+// parse: an empty value never does.
+var errPortFloorUnread = sandboxnet.CheckPortFloor(nil, 0)
+
+// portFloor refuses the start of unit under a network policy with an egress
+// proxy unless the policy is ready and the host's
+// net.ipv4.ip_unprivileged_port_start is above the proxy's host port: only
+// then can no unprivileged account bind that port while the proxy's socket
+// unit is down. Under a policy without a proxy it reads nothing and returns
+// nil. Each refusal writes one line to the journal, as vsockLocal does.
+// Neither the detail nor the line holds the bytes that were read or the
+// reader's error.
+func (rc *reqCtx) portFloor(unit string) *Refusal {
+	p, err := startNetwork()
+	var why string
+	switch {
+	case err != nil:
+		why = "the managed network policy is unknown"
+	case !p.HasProxy():
+		return nil
+	case !p.Ready():
+		why = "the managed network policy is not ready"
+	default:
+		var b []byte
+		err := errors.New("no reader")
+		if rc.cfg.UnprivPortStart != nil {
+			b, err = rc.cfg.UnprivPortStart()
+		}
+		switch ferr := sandboxnet.CheckPortFloor(b, p.ProxyHostPort()); {
+		case err != nil || errors.Is(ferr, errPortFloorUnread):
+			why = "the host's unprivileged port start cannot be read"
+		case ferr != nil:
+			why = "the host lets an unprivileged account bind the egress port"
+		default:
+			return nil
+		}
+	}
+	return rc.startRefused(unit, why)
 }
 
 // parsePtraceScope reads the floor as one ASCII digit 0 to 3, optionally
