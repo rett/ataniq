@@ -30,11 +30,11 @@ fails to open its state. Every broker request returns `BROKER_DOWN` and the
 broker writes nothing, including a generation increment.
 
 After installing the binaries, the dev deploy helper runs `try-restart` on
-services it found active, with the render witness and broker last. The witness
-exits if it restarts against version 1 state. With `Type=exec`, the restart
-can return success before the witness opens its state. The deploy's smoke
-check can then fail after installation, or the deploy can report success
-and the witness can fail just afterwards.
+services it found active, with the render witness, the broker and the egress
+proxy last. The witness exits if it restarts against version 1 state. With
+`Type=exec`, the restart can return success before the witness opens its
+state. The deploy's smoke check can then fail after installation, or the
+deploy can report success and the witness can fail just afterwards.
 
 On scratch, the lead logs each root command. Follow the
 [Restored AI host](#restored-ai-host) procedure with the dev names in this order.
@@ -47,8 +47,9 @@ On scratch, the lead logs each root command. Follow the
    The lead keeps the machine running without a reboot until step 5.
 2. Before the deploy, the owner installs or renews the dev waiver. The lead
    runs the deploy with the render units stopped. The helper skips their
-   restarts and the waiver window check. The lead checks that the deploy
-   prints `pin waiver written`. This does not prove the dev waiver is current.
+   restarts, and it skips the waiver window check only when the egress proxy's
+   service is stopped too. The lead checks that the deploy prints
+   `pin waiver written`. This does not prove the dev waiver is current.
    An expired waiver causes a start refusal at step 5.
 3. **Only with remote anchoring on**, the owner retires the old anchor slot
    on the authority host with `anchor-retire` and the saved fingerprint.

@@ -32,8 +32,10 @@
 # (the list below is CheckHost's, in its order), a host without the dev
 # folders the owner made, and a dev folder or an ancestor that is a symbolic
 # link, not the expected owner's or writable by group or others. When a render
-# service is running, check and install both require a waiver inside its
-# signing window, before not_after and the dev sunset.
+# service or the egress proxy's service (the render broker's executable, which
+# checks the same waiver at its start) is running, check and install both
+# require a waiver inside its signing window, before not_after and the dev
+# sunset.
 #
 # install runs check again, then takes the stage (the lead's
 # HOME/STAGE folder: the manifest and exactly the eleven executables), copies
@@ -54,10 +56,10 @@
 # used. The seat is not a party of the waiver: its hash is never an argument of
 # set-builds and never in the waiver. Then it renames everything into place,
 # restarts the dev service units that were already running, the dev seat's
-# and the render witness's and render broker's among them (a stopped unit stays
-# stopped, and a socket unit is never touched; the dev witness
-# is installed like the others but has no unit, so none is queried, restarted,
-# enabled or started for it), and looks for
+# the render witness's, the render broker's and the egress proxy's among them
+# (a stopped unit stays stopped, and a socket unit is never touched; the dev
+# witness is installed like the others but has no unit, so none is queried,
+# restarted, enabled or started for it), and looks for
 # the launcher's start line and the restarted daemon's managed controls
 # in their journals. It never installs a first waiver,
 # never changes another member of the waiver, never names the production pins
@@ -67,7 +69,7 @@
 # the seat journal requires the corresponding candidate's rollback synopsis.
 # Every start still needs the seat decision.
 #
-# The state of each of the six services is read before the first rename and
+# The state of each of the seven services is read before the first rename and
 # after the restarts. Each read uses one query (systemctl show of LoadState and
 # ActiveState) whose exit status and output are both judged: a query that
 # failed, was cut short or said anything outside the known states is never
@@ -84,11 +86,11 @@
 #   pin digests written
 #   pin waiver written | pin waiver absent
 #   unit UNIT BEFORE AFTER ACTION   home, launcher, daemon, seat, render
-#                               witness, render broker; BEFORE and
-#                               AFTER are the active states read by a query
-#                               that succeeded in full; ACTION is restarted,
-#                               would-restart (self-test only), not-active or
-#                               not-installed
+#                               witness, render broker, egress proxy;
+#                               BEFORE and AFTER are the active states read by
+#                               a query that succeeded in full; ACTION is
+#                               restarted, would-restart (self-test only),
+#                               not-active or not-installed
 #   startline UNIT ok|missing|not-restarted
 #   controls UNIT ready|not-restarted
 #   install: ok
@@ -131,6 +133,7 @@ L_HOME_UNIT=ataniq-dev-home.service # hostlayout dev HomeUnit
 L_LAUNCHER_UNIT=ataniq-dev-launcher.service # hostlayout dev LauncherUnit
 L_RENDER_UNIT=ataniq-dev-render.service # hostlayout dev RenderUnit
 L_RENDER_WITNESS_UNIT=ataniq-dev-render-witness.service # hostlayout dev RenderWitnessUnit
+L_RENDER_EGRESS_UNIT=ataniq-dev-render-egress.service # hostlayout dev RenderEgressUnit
 L_START_WORDS='DEV LAUNCH MODE' # hostlayout dev StartLine
 K_DEV_TAG=ataniq_devlaunch # kit
 K_HELPER=ataniq-devlaunch-deploy # kit
@@ -162,9 +165,12 @@ file etc/ataniq/roster-anchor
 EXES="$L_DAEMON_EXE $L_HOLDER_EXE $L_LAUNCHER_EXE $L_HOME_EXE $L_PROBE_EXE $L_HOOK_EXE $L_DESK_EXE $L_WITNESS_EXE $L_RENDER_EXE $L_RENDER_WITNESS_EXE $K_SEAT_EXE"
 DEV_EXES="$L_DAEMON_EXE $L_HOLDER_EXE $L_LAUNCHER_EXE $L_HOME_EXE $L_WITNESS_EXE $L_RENDER_EXE $L_RENDER_WITNESS_EXE"
 # The units, in the order of the restarts: the render witness before the render
-# broker, which reaches it. Only these services are queried or restarted; their
-# socket units never are.
-UNITS_ORDER="$L_HOME_UNIT $L_LAUNCHER_UNIT $L_DAEMON_UNIT $K_SEAT_UNIT $L_RENDER_WITNESS_UNIT $L_RENDER_UNIT"
+# broker, which reaches it, and the egress proxy's service last. Only these
+# services are queried or restarted; their socket units never are. The egress
+# proxy's socket unit is not in the order because it holds the host port across
+# a deploy, so that no other account can take the port while the service
+# restarts.
+UNITS_ORDER="$L_HOME_UNIT $L_LAUNCHER_UNIT $L_DAEMON_UNIT $K_SEAT_UNIT $L_RENDER_WITNESS_UNIT $L_RENDER_UNIT $L_RENDER_EGRESS_UNIT"
 # The keys of the waiver's builds member, in their canonical order. The two
 # shared executables keep their names there; the other six are the release
 # names of the dev executables. The render pair (ataniq-render and
@@ -464,7 +470,7 @@ read_unit_states() {
   render_active=0
   UNIT_PHASE=before
   units=$UNITS_ORDER
-  if [ "$MODE" = check ]; then units="$L_DAEMON_UNIT $K_SEAT_UNIT $L_RENDER_WITNESS_UNIT $L_RENDER_UNIT"; fi
+  if [ "$MODE" = check ]; then units="$L_DAEMON_UNIT $K_SEAT_UNIT $L_RENDER_WITNESS_UNIT $L_RENDER_UNIT $L_RENDER_EGRESS_UNIT"; fi
   for _u in $units; do
     _s=$(unit_state "$_u")
     _r=$?
@@ -478,7 +484,9 @@ read_unit_states() {
     if [ "$_u" = "$K_SEAT_UNIT" ] && [ "$_s" = 'loaded active' ] && [ "$daemon_before" = inactive ]; then
       refuse unit-state 'a running seat requires a running daemon'
     fi
-    if [ "$_s" = 'loaded active' ] && { [ "$_u" = "$L_RENDER_UNIT" ] || [ "$_u" = "$L_RENDER_WITNESS_UNIT" ]; }; then
+    # The egress proxy is the render broker's executable and checks the same
+    # waiver at its start, so its service counts as a render service here.
+    if [ "$_s" = 'loaded active' ] && { [ "$_u" = "$L_RENDER_UNIT" ] || [ "$_u" = "$L_RENDER_WITNESS_UNIT" ] || [ "$_u" = "$L_RENDER_EGRESS_UNIT" ]; }; then
       render_active=1
     fi
     eval "B_$(printf '%s' "$_u" | tr -c 'a-z0-9\n' '_')=\$_s"
@@ -1337,7 +1345,7 @@ self_test_all() {
       st_fail "the install of $_n: $OUT"
     st_ok "$_n is installed and pinned in the digests and the waiver"
   done
-  for _u in "$L_RENDER_WITNESS_UNIT" "$L_RENDER_UNIT"; do
+  for _u in "$L_RENDER_WITNESS_UNIT" "$L_RENDER_UNIT" "$L_RENDER_EGRESS_UNIT"; do
     st_has "unit $_u active active would-restart" || st_fail "the unit $_u: $OUT"
     st_ok "a running $_u would be restarted"
   done
@@ -1654,6 +1662,14 @@ EOF
   st_run stopped install "$STDIR/units-stopped"
   { [ "$RC" = 0 ] && st_has "unit $K_SEAT_UNIT inactive inactive not-installed" && st_has 'install: ok'; } || st_fail "a seat unit that is not found: $OUT"
   st_ok 'a unit that is not found is not-installed and the install passes'
+
+  st_tree egressoff
+  st_old 3 > "$STDIR/egressoff/root$L_WAIVER"
+  st_new egressoff 4 > "$STDIR/egressoff/out"
+  st_units egressoff "$L_RENDER_EGRESS_UNIT" 'loaded inactive'
+  st_run egressoff install "$STDIR/units-egressoff"
+  { [ "$RC" = 0 ] && st_has "unit $L_RENDER_EGRESS_UNIT inactive inactive not-active" && st_has 'install: ok'; } || st_fail "a stopped egress proxy service: $OUT"
+  st_ok 'a stopped egress proxy service stays stopped and the install passes'
 
   st_tree lateq
   st_old 3 > "$STDIR/lateq/root$L_WAIVER"
