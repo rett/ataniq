@@ -68,7 +68,7 @@ func TestConnectListedHostTunnels(t *testing.T) {
 		if b, err := io.ReadAll(r); err != nil || string(b) != "bye" {
 			t.Fatalf("the client read %q, %v after its half-close", b, err)
 		}
-		want := fmt.Sprintf("tunnel host=%s port=443 up=%d down=8 seconds=3 end=client-closed", listed, len(early)+4)
+		want := fmt.Sprintf("tunnel host=%s port=443 up=%d down=8 seconds=3%s end=client-closed", listed, len(early)+4, byTest)
 		if line := h.log.wait(t, "tunnel "); line != want {
 			t.Fatalf("journal %q, want %q", line, want)
 		}
@@ -163,7 +163,7 @@ func TestRefusalsAreSigned(t *testing.T) {
 			if !strings.HasPrefix(line, "refused reason="+tc.reason) {
 				t.Fatalf("journal %q, want reason %s", line, tc.reason)
 			}
-			if tc.slow && line != "refused reason=header-time host="+listed {
+			if tc.slow && line != "refused reason=header-time"+byTest+" host="+listed {
 				t.Fatalf("journal %q", line)
 			}
 		})
@@ -206,7 +206,7 @@ func TestRefusalMakesNoDial(t *testing.T) {
 	if n := b.dialer.calls.Load(); n != 0 {
 		t.Fatalf("503: the dialer was called %d times", n)
 	}
-	if line := b.log.wait(t, "refused "); line != "refused reason=busy" {
+	if line := b.log.wait(t, "refused "); line != "refused reason=busy"+byTest {
 		t.Fatalf("journal %q", line)
 	}
 }
@@ -252,7 +252,7 @@ func TestBusyAt64Connections(t *testing.T) {
 	if n := h.dialer.calls.Load(); n != 4 {
 		t.Fatalf("the dialer was called %d times, want 4", n)
 	}
-	if line := h.log.wait(t, "refused "); line != "refused reason=busy" {
+	if line := h.log.wait(t, "refused "); line != "refused reason=busy"+byTest {
 		t.Fatalf("journal %q", line)
 	}
 	// A closed connection frees its place.
@@ -278,7 +278,7 @@ func helloEnd(t *testing.T, first []byte, end string) {
 	up := h.takeUpstream()
 	expectClosed(t, r)
 	expectClosed(t, up)
-	want := "tunnel host=" + listed + " port=443 up=0 down=0 seconds=0 end=" + end
+	want := "tunnel host=" + listed + " port=443 up=0 down=0 seconds=0" + byTest + " end=" + end
 	if line := h.log.wait(t, "tunnel "); line != want {
 		t.Fatalf("journal %q, want %q", line, want)
 	}
@@ -326,7 +326,7 @@ func TestCloseBeforeHelloIsNoHello(t *testing.T) {
 	up := h.takeUpstream()
 	c.Close()
 	expectClosed(t, up)
-	want := "tunnel host=" + listed + " port=443 up=0 down=0 seconds=0 end=no-hello"
+	want := "tunnel host=" + listed + " port=443 up=0 down=0 seconds=0" + byTest + " end=no-hello"
 	if line := h.log.wait(t, "tunnel "); line != want {
 		t.Fatalf("journal %q, want %q", line, want)
 	}
@@ -428,7 +428,7 @@ func TestJournalHoldsNoContent(t *testing.T) {
 	// A hello that is refused carries a mark too.
 	_, r2, _ := h.connect(listed, record(helloBody(helloSpec{names: []string{"other.example.test"}, extra: []byte(marks[2])})))
 	expectClosed(t, r2)
-	h.log.wait(t, "tunnel host="+listed+" port=443 up=0 down=0 seconds=0 end=sni-mismatch")
+	h.log.wait(t, "tunnel host="+listed+" port=443 up=0 down=0 seconds=0"+byTest+" end=sni-mismatch")
 	// Another method's target carries a path and a query: neither the 405
 	// nor the 408 after its request line names it.
 	other := h.dial()
@@ -445,7 +445,7 @@ func TestJournalHoldsNoContent(t *testing.T) {
 	h.log.wait(t, "refused reason=header-time")
 	h.stop()
 	lines := h.log.all()
-	if len(lines) != 5 || lines[3] != "refused reason=method" || lines[4] != "refused reason=header-time" {
+	if len(lines) != 5 || lines[3] != "refused reason=method"+byTest || lines[4] != "refused reason=header-time"+byTest {
 		t.Fatalf("journal %q", lines)
 	}
 	for _, l := range lines {
@@ -469,7 +469,7 @@ func TestRefusedHostEscapedAndCut(t *testing.T) {
 		if got := readAnswer(t, bufio.NewReader(c)); got != refusal(403, "Forbidden") {
 			t.Fatalf("%q: answer %q", tc.host, got)
 		}
-		want := "refused reason=not-listed host=" + tc.want
+		want := "refused reason=not-listed" + byTest + " host=" + tc.want
 		if line := h.log.wait(t, want); line != want {
 			t.Fatalf("journal %q, want %q", line, want)
 		}
@@ -492,7 +492,7 @@ func TestRefusedHostEscapedAndCut(t *testing.T) {
 	}
 	h.stop()
 	lines := h.log.all()
-	if got := lines[len(lines)-2:]; got[0] != "refused reason=malformed" || got[1] != "refused reason=oversized" {
+	if got := lines[len(lines)-2:]; got[0] != "refused reason=malformed"+byTest || got[1] != "refused reason=oversized"+byTest {
 		t.Fatalf("journal %q", got)
 	}
 }
@@ -539,7 +539,7 @@ func TestRefusalLinesLimited(t *testing.T) {
 		t.Fatalf("%d refusal lines in the minute, want 3: %q", n, h.log.all())
 	}
 	h.minute <- time.Now()
-	h.log.wait(t, "refused-held count=2")
+	h.log.wait(t, "refused-held count=2"+byTest)
 	refuse(1)
 	deadline := time.Now().Add(5 * time.Second)
 	for count("refused reason=") != 4 && time.Now().Before(deadline) {
@@ -551,10 +551,7 @@ func TestRefusalLinesLimited(t *testing.T) {
 	// A minute with nothing held writes no held line.
 	h.minute <- time.Now()
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
-		h.s.mu.Lock()
-		shown := h.s.shown
-		h.s.mu.Unlock()
-		if shown == 0 {
+		if counted(h.s, testUID).shown == 0 {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -575,9 +572,8 @@ func TestEarlyTunnelEndsShareTheRefusalBudget(t *testing.T) {
 	spent := func(n int) {
 		t.Helper()
 		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
-			h.s.mu.Lock()
-			got := h.s.shown + h.s.held
-			h.s.mu.Unlock()
+			u := counted(h.s, testUID)
+			got := u.shown + u.held
 			if got == n {
 				return
 			}
@@ -630,7 +626,7 @@ func TestEarlyTunnelEndsShareTheRefusalBudget(t *testing.T) {
 		t.Fatalf("%d tunnel lines in the minute, want the budget of 3: %q", len(got), h.log.all())
 	}
 	for i, l := range got {
-		if want := "tunnel host=" + listed + " port=443 up=0 down=0 seconds=0 end=" + ends[i].end; l != want {
+		if want := "tunnel host=" + listed + " port=443 up=0 down=0 seconds=0" + byTest + " end=" + ends[i].end; l != want {
 			t.Fatalf("line %d is %q, want %q", i, l, want)
 		}
 	}
@@ -663,16 +659,13 @@ func TestEarlyTunnelEndsShareTheRefusalBudget(t *testing.T) {
 			t.Fatalf("the tunnel with a hello was not logged: %q", h.log.all())
 		}
 	}
-	h.s.mu.Lock()
-	held := h.s.held
-	h.s.mu.Unlock()
-	if held != 3 {
+	if held := counted(h.s, testUID).held; held != 3 {
 		t.Fatalf("%d lines held, want 3", held)
 	}
 	// The minute's end writes one count of the two early ends and the
 	// refusal; the next minute writes an early end again.
 	h.minute <- time.Now()
-	h.log.wait(t, "refused-held count=3")
+	h.log.wait(t, "refused-held count=3"+byTest)
 	earlyEnd(nil)
 	for deadline := time.Now().Add(5 * time.Second); len(lines("tunnel ")) != 5; time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(deadline) {
@@ -775,6 +768,9 @@ func TestNewRefusesBadConfig(t *testing.T) {
 		"dial time short":   func(c *Config) { c.DialTime = time.Second - 1 },
 		"dial time over 30": func(c *Config) { c.DialTime = 30*time.Second + 1 },
 		"negative limit":    func(c *Config) { c.MaxConns = -1 },
+		"negative shared":   func(c *Config) { c.MaxAllConns = -1 },
+		"shared below own":  func(c *Config) { c.MaxConns, c.MaxAllConns = 3, 2 },
+		"own over default":  func(c *Config) { c.MaxConns = 513 },
 		"hello over 16384":  func(c *Config) { c.MaxHello = 16385 },
 	} {
 		c := good()
@@ -797,7 +793,7 @@ func TestNewRefusesBadConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	if s.c.MaxHeader != 4096 || s.c.HeaderTime != 10*time.Second || s.c.HelloTime != 10*time.Second || s.c.MaxHello != 16384 ||
-		s.c.Idle != 15*time.Minute || s.c.MaxConns != 64 || s.c.RefusalLinesPerMinute != 10 || s.c.DialTime != 5*time.Second {
+		s.c.Idle != 15*time.Minute || s.c.MaxConns != 64 || s.c.MaxAllConns != 512 || s.c.RefusalLinesPerMinute != 10 || s.c.DialTime != 5*time.Second {
 		t.Fatalf("defaults %+v", s.c)
 	}
 }

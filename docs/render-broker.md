@@ -558,9 +558,11 @@ the TLS bytes.
   answers 405 to any other method, 403 to an unlisted name, an IP literal or
   another port, 400 to a malformed request, 431 to a header block over 4096
   bytes, 408 to one not complete within 10 seconds and 503 to a connection
-  beyond the 64 open at once. It writes the 503 and closes at once, without
-  reading what the client sent, so a client that already sent its request can
-  see a reset in place of the signed 503.
+  beyond the 64 that one account may hold open at once, beyond the 512 of all
+  accounts together, or whose account the kernel does not name, which is also
+  the answer when the client had already closed its side. It writes the 503 and
+  closes at once, without reading what the client sent, so a client that
+  already sent its request can see a reset in place of the signed 503.
 - It decides every one of these refusals before it dials, so a refused name is
   never resolved. Only then does it dial the listed name. A dial that fails or
   does not finish within the dial time answers 502.
@@ -577,35 +579,52 @@ the TLS bytes.
   port, and refuses any other. Once it holds that socket it unsets
   `LISTEN_PID`, `LISTEN_FDS` and `LISTEN_FDNAMES`. It refuses to run as root
   or as any account but its own, `ataniq-render-egress`.
-- One proxy serves every managed lead with one connection limit, so one lead
-  can hold the connections the others need. A listener per lead is the later
-  fix.
+- One proxy serves every managed lead and counts for each local account. A
+  lead's connections come from pasta, which runs as the lead's own workload
+  account, and the proxy asks the kernel at each accept which account owns the
+  client's end. So one lead cannot take the connections of another lead, of
+  another start's check or of the daemon's check before a card, and cannot use
+  up their refusal lines. All leads still share the 512, which eight accounts
+  at their limit fill, and the one process with its one accept queue: when it
+  stops, every tunnel ends.
+- The lookup needs an `AF_NETLINK` socket and the host's own account numbers, so
+  the proxy's unit allows that family and has no user namespace of its own. It
+  also needs the kernel's `tcp_diag`, which the kernel loads by itself on first
+  use. Where it cannot be loaded (the running kernel's module files are gone
+  after a kernel update, for example), every connection is refused with
+  `reason=caller`, so no managed lead starts and a running one opens no new
+  connection. A reboot into the installed kernel repairs it.
 
 It writes one journal line per tunnel and one per refusal. It never logs
 headers, content or ClientHello bytes.
 
 ```
-tunnel host=H port=443 up=N down=M seconds=S end=E
-refused reason=R host=H
-refused-held count=K
+tunnel host=H port=443 up=N down=M seconds=S uid=U end=E
+refused reason=R uid=U host=H
+refused-held count=K uid=U
 ```
 
-`up` and `down` count the bytes sent to the upstream and to the lead. `end` is
-`client-closed` or `upstream-closed` (the side that closed first, when both
-directions ended), `idle` or `shutdown` (the proxy ended the tunnel, also after
-one side had half-closed), `no-hello` (no whole first record arrived within 10
-seconds, as when a probe closes after the `200`), `sni-mismatch`, `ech` or
-`not-tls`. `reason` is `method`, `not-listed`, `port`, `literal`, `malformed`,
-`oversized`, `header-time`, `dial` or `busy`. A refusal line names only the
-host of a CONNECT request, escaped to printable ASCII and cut to 64 bytes. A
-request with any other method names no host, since its target can carry a path
-and a query. The `malformed`, `oversized` and `busy` lines name none either,
-nor does a `header-time` line that came before the request line. The refusal
-lines and the lines of tunnels that ended before an accepted ClientHello
-(`no-hello`, `not-tls`, `sni-mismatch` and `ech`) share one budget: at most 10
-of them are written a minute. The rest are counted in one `refused-held` line
-when the minute ends. A tunnel that carried an accepted ClientHello is always
-logged.
+`up` and `down` count the bytes sent to the upstream and to the lead. `uid` is
+the number of the local account that owns the client's end; a line without a
+known account has no `uid`. `end` is `client-closed` or `upstream-closed` (the
+side that closed first, when both directions ended), `idle` or `shutdown` (the
+proxy ended the tunnel, also after one side had half-closed), `no-hello` (no
+whole first record arrived within 10 seconds, as when a probe closes after the
+`200`), `sni-mismatch`, `ech` or `not-tls`. `reason` is `method`, `not-listed`,
+`port`, `literal`, `malformed`, `oversized`, `header-time`, `dial`, `busy` (the
+account holds its 64), `full` (all accounts together hold the 512) or `caller`
+(the kernel did not name the account, so the line names none either). A refusal
+line names only the host of a CONNECT request, escaped to printable ASCII and
+cut to 64 bytes. A request with any other method names no host, since its
+target can carry a path and a query. The `malformed`, `oversized`, `busy`,
+`full` and `caller` lines name no host either, nor does a `header-time` line
+that came before the request line. The refusal lines and the lines of tunnels
+that ended before an accepted ClientHello (`no-hello`, `not-tls`,
+`sni-mismatch` and `ech`) share one budget for each account: at most 10 of its
+lines are written a minute. The rest are counted in one `refused-held` line for
+that account when the minute ends. The connections without a known account
+share one such budget and count. A tunnel that carried an accepted ClientHello
+is always logged.
 
 **The managed policy.** The command serves only the host list, the signature
 and the listen address of the managed network policy, the one policy of every

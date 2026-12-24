@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"strconv"
@@ -22,7 +23,13 @@ import (
 const (
 	listed    = "api.example.test"
 	signature = "egress-test-signature/1"
+
+	// testUID is the account of every client, until a test sets another.
+	testUID = 61001
 )
+
+// byTest is the uid member of testUID's journal lines.
+var byTest = fmt.Sprintf(" uid=%d", testUID)
 
 // journal collects the server's lines.
 type journal struct {
@@ -101,6 +108,31 @@ type harness struct {
 	upstream chan net.Conn
 	minute   chan time.Time
 	stop     func()
+
+	// uid is the account that the fake Caller answers, and with unknown it
+	// fails. The server asks once for each connection, after its accept, so
+	// a test changes them only when the connection before was admitted or
+	// answered.
+	uid     atomic.Uint32
+	unknown atomic.Bool
+}
+
+// caller is the harness's Config.Caller.
+func (h *harness) caller(net.Conn) (uint32, error) {
+	if h.unknown.Load() {
+		return 0, errors.New("no account in this test")
+	}
+	return h.uid.Load(), nil
+}
+
+// counted is what s counts for the account uid, zero when it has no record.
+func counted(s *Server, uid uint32) usage {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if u := s.usage[account{uid: uid, known: true}]; u != nil {
+		return *u
+	}
+	return usage{}
 }
 
 // start serves a proxy for listed with a fake dialer to a test upstream;
@@ -118,6 +150,7 @@ func startClock(t *testing.T, change func(*Config), now func() time.Time) *harne
 		t.Fatal(err)
 	}
 	h := &harness{t: t, log: &journal{}, upstream: make(chan net.Conn, 128), minute: make(chan time.Time)}
+	h.uid.Store(testUID)
 	h.dialer = &fakeDialer{mode: "upstream", target: up.Addr().String()}
 	go func() {
 		for {
@@ -128,7 +161,7 @@ func startClock(t *testing.T, change func(*Config), now func() time.Time) *harne
 			h.upstream <- c
 		}
 	}()
-	c := Config{Hosts: []string{listed, "other.example.test"}, Port: 443, Signature: signature, Dialer: h.dialer, Log: h.log.add, DialTime: time.Second}
+	c := Config{Hosts: []string{listed, "other.example.test"}, Port: 443, Signature: signature, Dialer: h.dialer, Caller: h.caller, Log: h.log.add, DialTime: time.Second}
 	if change != nil {
 		change(&c)
 	}

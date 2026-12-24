@@ -7,11 +7,12 @@
 // It refuses every other method (405), an unlisted name, an IP literal or
 // another port (403), a malformed request (400), a header block over
 // MaxHeader (431) or not complete within HeaderTime (408), and a connection
-// beyond MaxConns (503). Every one of these refusals is decided before the
-// dialer is called, so an unlisted name is never resolved. Only then it dials
-// the listed name through Config.Dialer within DialTime (502 on a failure).
-// Every answer carries the Ataniq-Egress header with Config.Signature, so the
-// caller knows the answer came from this proxy.
+// beyond MaxConns or MaxAllConns or without a known account (503, below).
+// Every one of these refusals is decided before the dialer is called, so an
+// unlisted name is never resolved. Only then it dials the listed name through
+// Config.Dialer within DialTime (502 on a failure). Every answer carries the
+// Ataniq-Egress header with Config.Signature, so the client knows the answer
+// came from this proxy.
 //
 // After the 200 the first TLS record must be a ClientHello whose one
 // server_name equals the CONNECT host, without the encrypted_client_hello
@@ -24,32 +25,40 @@
 //
 // The proxy holds no credential and no key: it sees only the TLS bytes and
 // never logs headers, content or ClientHello bytes. It writes one journal
-// line through Config.Log per tunnel and per refusal. The refusal lines and
-// the lines of the tunnels that ended before an accepted ClientHello
-// (no-hello, not-tls, sni-mismatch, ech) share one budget of
-// RefusalLinesPerMinute; the lines over it are counted in one refused-held
-// line when the minute ends. A tunnel that carried an accepted ClientHello
-// is always logged. A refusal line names the CONNECT host;
-// it names no host for any other method, whose target can carry a path and
-// a query.
+// line through Config.Log per tunnel and per refusal, with the number of the
+// client's account. The refusal lines and the lines of the tunnels that ended
+// before an accepted ClientHello (no-hello, not-tls, sni-mismatch, ech) share
+// their account's budget of RefusalLinesPerMinute; the lines over it are
+// counted in the account's one refused-held line when the minute ends. A
+// tunnel that carried an accepted ClientHello is always logged. A refusal
+// line names the CONNECT host; it names no host for any other method, whose
+// target can carry a path and a query.
 //
-// The busy 503 is written and the connection closed at once, without
-// draining what the client sent, so a client that already sent bytes can
-// see a reset in place of the signed 503.
+// A 503 is written and the connection closed at once, without draining what
+// the client sent, so a client that already sent bytes can see a reset in
+// place of the signed 503.
 //
-// One server serves every caller on its listener with one MaxConns limit,
-// so one lead can take every connection of the others. This is accepted for
-// now; the later fix is a listener per lead.
+// One server serves every local account on its one listener. Each managed
+// lead has a workload account of its own. The server asks Config.Caller at
+// each accept which account owns the client's end, and counts for each
+// account the open connections (MaxConns) and the refusal lines, so no
+// account can take those of another. A connection without a known account is
+// refused and takes no place. What all accounts share is MaxAllConns, which
+// protects the process and not one account from another, and the process with
+// its one accept loop: when it ends, every tunnel ends.
 package egressproxy
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -78,6 +87,10 @@ type Config struct {
 	// soon after its context ends: a dial abandoned at DialTime runs on in
 	// its own goroutine and no longer counts against MaxConns.
 	Dialer Dialer
+	// Caller answers the local account that owns the client's end of an
+	// accepted connection. It runs in the accept loop, so it must answer
+	// soon. Nil asks the kernel.
+	Caller func(c net.Conn) (uint32, error)
 	// Log takes one journal line at a time; the server serializes calls.
 	Log func(line string)
 	// DialTime bounds one dial, from 1 s to 30 s. It has no default.
@@ -94,11 +107,17 @@ type Config struct {
 	// Idle closes a tunnel in which no byte moved either way for this
 	// long (15 min). A tunnel has no total cap.
 	Idle time.Duration
-	// MaxConns bounds the connections open at once, from accept to close
-	// (64).
+	// MaxConns bounds the connections that one account holds open at once,
+	// from accept to close (64).
 	MaxConns int
-	// RefusalLinesPerMinute bounds the refusal lines of one minute, together
-	// with the lines of the tunnels that ended before an accepted hello (10).
+	// MaxAllConns bounds the connections of all accounts together (512). It
+	// protects the process, not one account from another, and must not be
+	// below MaxConns.
+	MaxAllConns int
+	// RefusalLinesPerMinute bounds one account's refusal lines of one minute,
+	// together with the lines of its tunnels that ended before an accepted
+	// hello (10). The connections without a known account share one such
+	// budget.
 	RefusalLinesPerMinute int
 }
 
@@ -109,6 +128,7 @@ const (
 	defaultMaxHello     = 16384
 	defaultIdle         = 15 * time.Minute
 	defaultMaxConns     = 64
+	defaultMaxAllConns  = 512
 	defaultRefusalLines = 10
 
 	minDialTime = time.Second
@@ -138,10 +158,43 @@ type Server struct {
 
 	mu      sync.Mutex
 	open    map[*session]struct{}
+	usage   map[account]*usage // of the accounts that have something to count
 	closing bool
 	served  bool
-	shown   int // refusal lines written this minute
-	held    int // refusal lines held back this minute
+}
+
+// account is the local account of a connection. The zero value stands for the
+// connections without a known account and is not account 0.
+type account struct {
+	uid   uint32
+	known bool
+}
+
+// member is the uid member of a journal line, with its leading space; a line
+// without a known account has none.
+func (a account) member() string {
+	if !a.known {
+		return ""
+	}
+	return fmt.Sprintf(" uid=%d", a.uid)
+}
+
+// compare orders the accounts by number, the one that is not known last.
+func (a account) compare(b account) int {
+	if a.known != b.known {
+		if a.known {
+			return -1
+		}
+		return 1
+	}
+	return cmp.Compare(a.uid, b.uid)
+}
+
+// usage is what the server counts for one account.
+type usage struct {
+	open  int // open connections; always 0 without a known account
+	shown int // refusal lines written this minute
+	held  int // refusal lines held back this minute
 }
 
 // New checks c and makes a server with the real clock.
@@ -176,7 +229,7 @@ func newServer(c Config, now func() time.Time, minute <-chan time.Time) (*Server
 	if c.DialTime < minDialTime || c.DialTime > maxDialTime {
 		return nil, fmt.Errorf("egressproxy: the dial time %v is not from 1s to 30s", c.DialTime)
 	}
-	if c.MaxHeader < 0 || c.HeaderTime < 0 || c.HelloTime < 0 || c.MaxHello < 0 || c.Idle < 0 || c.MaxConns < 0 || c.RefusalLinesPerMinute < 0 {
+	if c.MaxHeader < 0 || c.HeaderTime < 0 || c.HelloTime < 0 || c.MaxHello < 0 || c.Idle < 0 || c.MaxConns < 0 || c.MaxAllConns < 0 || c.RefusalLinesPerMinute < 0 {
 		return nil, errors.New("egressproxy: a limit is negative")
 	}
 	if c.MaxHello > tlsMaxPlaintext {
@@ -188,9 +241,16 @@ func newServer(c Config, now func() time.Time, minute <-chan time.Time) (*Server
 	setDefault(&c.MaxHello, defaultMaxHello)
 	setDefault(&c.Idle, defaultIdle)
 	setDefault(&c.MaxConns, defaultMaxConns)
+	setDefault(&c.MaxAllConns, defaultMaxAllConns)
 	setDefault(&c.RefusalLinesPerMinute, defaultRefusalLines)
+	if c.MaxAllConns < c.MaxConns {
+		return nil, fmt.Errorf("egressproxy: MaxAllConns %d is below MaxConns %d", c.MaxAllConns, c.MaxConns)
+	}
+	if c.Caller == nil {
+		c.Caller = kernelCaller
+	}
 	c.Hosts = append([]string(nil), c.Hosts...)
-	return &Server{c: c, hosts: hosts, now: now, minute: minute, open: map[*session]struct{}{}}, nil
+	return &Server{c: c, hosts: hosts, now: now, minute: minute, open: map[*session]struct{}{}, usage: map[account]*usage{}}, nil
 }
 
 func setDefault[T int | time.Duration](v *T, d T) {
@@ -283,11 +343,17 @@ func (s *Server) Serve(ctx context.Context, l net.Listener) error {
 			break
 		}
 		backoff = 0
-		ss, ok := s.admit(conn)
-		if !ok {
+		var who account
+		var ss *session
+		reason := "caller"
+		if uid, err := s.c.Caller(conn); err == nil {
+			who = account{uid: uid, known: true}
+			ss, reason = s.admit(conn, who)
+		}
+		if ss == nil {
 			// No drain here, so as not to hold the accept loop: a client
 			// that already sent bytes can see a reset in place of the 503.
-			s.refuse(conn, nil, 503, "busy", "", false)
+			s.refuse(conn, nil, who, 503, reason, "", false)
 			conn.Close()
 			continue
 		}
@@ -318,28 +384,54 @@ func passing(err error) bool {
 		errors.Is(err, syscall.ECONNABORTED) || errors.Is(err, syscall.EINTR)
 }
 
-// admit counts conn against MaxConns, or answers false at the limit.
-func (s *Server) admit(conn net.Conn) (*session, bool) {
+// admit counts conn against who's MaxConns and against MaxAllConns, or
+// answers no session and the reason: busy when who is at its own limit (or
+// the server is closing), else full when all accounts together are at theirs.
+func (s *Server) admit(conn net.Conn, who account) (*session, string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closing || len(s.open) >= s.c.MaxConns {
-		return nil, false
+	u := s.usage[who]
+	if s.closing || u != nil && u.open >= s.c.MaxConns {
+		return nil, "busy"
 	}
-	ss := &session{client: conn, done: make(chan struct{})}
+	if len(s.open) >= s.c.MaxAllConns {
+		return nil, "full"
+	}
+	ss := &session{client: conn, who: who, done: make(chan struct{})}
 	s.open[ss] = struct{}{}
-	return ss, true
+	s.usageOf(who).open++
+	return ss, ""
 }
 
+// release closes ss and gives its place back.
 func (s *Server) release(ss *session) {
 	ss.closeAll()
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	delete(s.open, ss)
-	s.mu.Unlock()
+	u := s.usage[ss.who]
+	u.open--
+	if *u == (usage{}) {
+		delete(s.usage, ss.who)
+	}
+}
+
+// usageOf is who's record, made when there is none. The caller holds s.mu and
+// counts something in it. release and endMinute forget a record that counts
+// nothing any more, so the records never outgrow the accounts in use.
+func (s *Server) usageOf(who account) *usage {
+	u := s.usage[who]
+	if u == nil {
+		u = &usage{}
+		s.usage[who] = u
+	}
+	return u
 }
 
 // session is one accepted connection and, once dialed, its upstream.
 type session struct {
 	client net.Conn
+	who    account
 	done   chan struct{}
 
 	mu       sync.Mutex
@@ -434,13 +526,13 @@ func (s *Server) handle(ctx context.Context, ss *session) {
 		if ss.forcedReason() != "" {
 			return
 		}
-		s.refuse(conn, br, perr.code, perr.reason, perr.host, perr.hasHost)
+		s.refuse(conn, br, ss.who, perr.code, perr.reason, perr.host, perr.hasHost)
 		return
 	}
 	host := req.host
 	if code, reason := s.judge(req); code != 0 {
 		logHost, hasHost := req.logHost()
-		s.refuse(conn, br, code, reason, logHost, hasHost)
+		s.refuse(conn, br, ss.who, code, reason, logHost, hasHost)
 		return
 	}
 	conn.SetReadDeadline(time.Time{})
@@ -450,7 +542,7 @@ func (s *Server) handle(ctx context.Context, ss *session) {
 		if ctx.Err() != nil || ss.forcedReason() != "" {
 			return
 		}
-		s.refuse(conn, br, 502, "dial", host, true)
+		s.refuse(conn, br, ss.who, 502, "dial", host, true)
 		return
 	}
 	if !ss.setUpstream(up) {
@@ -464,13 +556,13 @@ func (s *Server) handle(ctx context.Context, ss *session) {
 		end = f
 	}
 	secs := int64(s.now().Sub(start) / time.Second)
-	line := fmt.Sprintf("tunnel host=%s port=%d up=%d down=%d seconds=%d end=%s",
-		host, s.c.Port, t.upBytes.Load(), t.downBytes.Load(), secs, end)
+	line := fmt.Sprintf("tunnel host=%s port=%d up=%d down=%d seconds=%d%s end=%s",
+		host, s.c.Port, t.upBytes.Load(), t.downBytes.Load(), secs, ss.who.member(), end)
 	if !t.hello {
 		// A tunnel that ended before an accepted hello (no-hello, not-tls,
 		// sni-mismatch, ech, or a shutdown while the hello was awaited) is
 		// as cheap to cause as a refusal, so its line shares their budget.
-		s.refusal(line)
+		s.refusal(ss.who, line)
 		return
 	}
 	s.log(line)
@@ -545,18 +637,19 @@ var reasonText = map[int]string{
 	503: "Service Unavailable",
 }
 
-// refuse logs one refusal line and answers code. With hasHost the line names
-// host, escaped and cut. With br, the reader of a handled connection, it
-// drains what the client sent, within bounds, so that closing does not reset
-// the answer away; the accept loop's busy answer passes none and does not
-// wait, so a busy client that already sent bytes can see a reset in place of
-// the 503.
-func (s *Server) refuse(conn net.Conn, br *bufio.Reader, code int, reason, host string, hasHost bool) {
-	line := "refused reason=" + reason
+// refuse logs one refusal line of who and answers code. With hasHost the line
+// names host, escaped and cut, and always last: it is the one text that the
+// client chose. With br, the reader of a handled connection, it drains what
+// the client sent, within bounds, so that closing does not reset the answer
+// away; the accept loop's answers (busy, full, caller) pass none and do not
+// wait, so a client that already sent bytes can see a reset in place of the
+// 503.
+func (s *Server) refuse(conn net.Conn, br *bufio.Reader, who account, code int, reason, host string, hasHost bool) {
+	line := "refused reason=" + reason + who.member()
 	if hasHost && reason != "malformed" && reason != "oversized" {
 		line += " host=" + escapeHost(host)
 	}
-	s.refusal(line)
+	s.refusal(who, line)
 	answer := fmt.Sprintf("HTTP/1.1 %d %s\r\nAtaniq-Egress: %s\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
 		code, reasonText[code], s.c.Signature)
 	conn.SetWriteDeadline(time.Now().Add(answerTime))
@@ -577,17 +670,18 @@ func (s *Server) log(line string) {
 	s.c.Log(line)
 }
 
-// refusal writes a refusal line, or the line of a tunnel that ended before
-// an accepted hello, unless this minute's lines are spent, and then counts
-// it as held.
-func (s *Server) refusal(line string) {
+// refusal writes a refusal line of who, or the line of its tunnel that ended
+// before an accepted hello, unless who's lines of this minute are spent, and
+// then counts it as held.
+func (s *Server) refusal(who account, line string) {
 	s.mu.Lock()
-	if s.shown >= s.c.RefusalLinesPerMinute {
-		s.held++
+	u := s.usageOf(who)
+	if u.shown >= s.c.RefusalLinesPerMinute {
+		u.held++
 		s.mu.Unlock()
 		return
 	}
-	s.shown++
+	u.shown++
 	s.mu.Unlock()
 	s.log(line)
 }
@@ -610,14 +704,23 @@ func (s *Server) minutes(ctx context.Context) {
 	}
 }
 
-// endMinute writes the held count, if any, and starts a new minute.
+// endMinute writes the held count of each account that has one, starts a new
+// minute and forgets the accounts without an open connection.
 func (s *Server) endMinute() {
+	held := map[account]int{}
 	s.mu.Lock()
-	held := s.held
-	s.shown, s.held = 0, 0
+	for who, u := range s.usage {
+		if u.held > 0 {
+			held[who] = u.held
+		}
+		u.shown, u.held = 0, 0
+		if u.open == 0 {
+			delete(s.usage, who)
+		}
+	}
 	s.mu.Unlock()
-	if held > 0 {
-		s.log(fmt.Sprintf("refused-held count=%d", held))
+	for _, who := range slices.SortedFunc(maps.Keys(held), account.compare) {
+		s.log(fmt.Sprintf("refused-held count=%d%s", held[who], who.member()))
 	}
 }
 
