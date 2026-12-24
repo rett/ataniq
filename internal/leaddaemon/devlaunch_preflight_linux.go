@@ -130,6 +130,20 @@ func (p *devPreflight) check(ctx context.Context, role leadrole.Role, e leadregi
 // handler calls it again before it admits each send. Without a drive there is
 // no waiver to read and no send.
 func (m *managedDaemon) sendPermit() func() error {
+	return m.waiverPermit(activation.OpSend, errSendNotPermitted)
+}
+
+// interruptPermit is the same check for an interrupt
+// (activation.OpInterrupt), which also needs phase 2. Nothing composes it yet.
+func (m *managedDaemon) interruptPermit() func() error {
+	return m.waiverPermit(activation.OpInterrupt, errInterruptNotPermitted)
+}
+
+// waiverPermit is the check that the installed, verified waiver is valid for
+// this instance and that its phase allows op. It reads the waiver at each
+// call and answers refused when it does not permit op. Without a drive it is
+// nil.
+func (m *managedDaemon) waiverPermit(op activation.Op, refused error) func() error {
 	d := m.drive
 	if d == nil || d.readActivation == nil {
 		return nil
@@ -138,11 +152,11 @@ func (m *managedDaemon) sendPermit() func() error {
 	return func() error {
 		state := read()
 		if state.Status != activation.Valid || state.Verified == nil {
-			return errSendNotPermitted
+			return refused
 		}
 		r := state.Verified.Record
-		if r.CheckInstance(authority, incarnation) != nil || r.CheckPhase(activation.OpSend) != nil {
-			return errSendNotPermitted
+		if r.CheckInstance(authority, incarnation) != nil || r.CheckPhase(op) != nil {
+			return refused
 		}
 		return nil
 	}

@@ -15,6 +15,9 @@ import (
 // composes them yet, so no desk operation, status or log line comes from this
 // file. Nothing here writes a journal, a log line or a card.
 
+// errInterruptNotPermitted: the waiver does not permit an interrupt now.
+var errInterruptNotPermitted = errors.New("leaddaemon: the waiver does not permit an interrupt")
+
 // interruptHolders is the daemon's way to the holder of a lead at one launch,
 // for an interrupt. Each method makes one authenticated request, or none when
 // the holder cannot be resolved, and never a second one.
