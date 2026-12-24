@@ -106,9 +106,13 @@ type sendLaunch struct{ target, launch string }
 //
 //   - commands, by principal and command ID. A send holds its own from before
 //     its second journal lookup to its answer, so that a command ID is
-//     admitted at most once, whatever lead a request with it names: a repeat
-//     waits for the send before it and then gets that send's receipt or the
-//     command conflict.
+//     admitted at most once, whatever lead a request with it names. A repeat
+//     that arrives before the send's admission waits for its answer and then
+//     gets its receipt or the command conflict, or goes on as a new send when
+//     nothing was admitted. One that arrives after the admission takes no
+//     lock: the first journal lookup answers it at once, uncertain with the
+//     reason in-progress until the outcome is recorded, or with the command
+//     conflict.
 //   - launches, by launch. A send holds its launch's for the same time, so that
 //     sends to one launch never overlap and each sees the result of the one
 //     before it.
@@ -122,7 +126,7 @@ type sendLaunch struct{ target, launch string }
 // deadlock: whoever holds a launch lock never waits for a command lock.
 //
 // So a holder that does not answer delays only the sends to its own launch and
-// the repeats of a command ID in progress, by up to sendQuestionBound and then
+// the repeats that wait for a command lock, by up to sendQuestionBound and then
 // managedControlTimeout plus the dial. A request that waits for a lock does not
 // watch its context. The window status and the window request take none of
 // these locks.

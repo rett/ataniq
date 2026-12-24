@@ -934,11 +934,20 @@ func testSendRate(t *testing.T) {
 	for i := range maxSendsPerMinute {
 		f.want("r"+strconv.Itoa(i), "", resultNotDone, clientapi.SendNotReady)
 	}
-	before := f.commands()
+	// The rate is checked before the question: a holder that takes no messages
+	// is not asked, and the reason is the rate.
+	statuses := func() int {
+		f.holder.mu.Lock()
+		defer f.holder.mu.Unlock()
+		return f.holder.statuses
+	}
+	f.holder.set(false, nil)
+	before, asked := f.commands(), statuses()
 	f.refusedBefore(f.send("over", "", "hello"), clientapi.SendRefusedRate)
-	if f.commands() != before || len(f.holder.calls()) != maxSendsPerMinute {
+	if f.commands() != before || len(f.holder.calls()) != maxSendsPerMinute || statuses() != asked {
 		t.Fatal("a seventh send in a minute wrote or reached the holder")
 	}
+	f.holder.set(true, nil)
 	f.x.cfg.Clock.(*leadunit.FakeClock).Advance(time.Minute)
 	f.want("later", "", resultNotDone, clientapi.SendNotReady)
 }
