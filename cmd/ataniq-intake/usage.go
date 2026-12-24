@@ -256,7 +256,9 @@ with its count. The exit status is 0 in both cases. The reasons:
   binary     changed files that are binary
   too-large  bounds of the policy that the change passes, of commits, paths,
              bytes of patch and bytes of the largest new file; a change too
-             large to measure passes them
+             large to measure passes them, and so does one whose measurement
+             was stopped by its time limit, so that running the command again
+             can change the verdict
   target     the policy does not allow the upstream branch as a target
   gates      the pass ran other gates than the policy's
   no-pass    the newest verification of the tip is no clean pass made under this

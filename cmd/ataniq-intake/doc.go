@@ -9,7 +9,7 @@
 // lists them, review shows what a branch changes and which paths need their
 // own sign-off, verify runs the gates in a sandbox, and integrate moves the
 // upstream branch to the reviewed tip, fast-forward only. The sign-off is made
-// of arguments. The command never asks a question and never reads a terminal.
+// of arguments. The command never asks a question.
 //
 // It has nine subcommands. Besides those six, connect and serve are the two
 // halves of a remote fetch, which the owner does not type: git starts connect

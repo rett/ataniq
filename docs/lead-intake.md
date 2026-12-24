@@ -555,7 +555,7 @@ status is 0 in both cases. The reasons, in the order they are printed:
 | --- | --- |
 | `flagged` | The flags of the review, of any kind. |
 | `binary` | The changed files that are binary. |
-| `too-large` | The bounds of the policy's small change that are passed: commits, paths, bytes of patch, and bytes of the largest new file. A change too large to measure passes the bound it was measured for. |
+| `too-large` | The bounds of the policy's small change that are passed: commits, paths, bytes of patch, and bytes of the largest new file. A change too large to measure passes the bound it was measured for. So does one whose measurement was stopped by its time limit, so running the command again can change the verdict. |
 | `target` | 1 when the policy does not allow the upstream branch as a target. |
 | `gates` | 1 when the pass ran other gates than the policy's. |
 | `no-pass` | 1 when the newest verification of the tip is not a clean pass made under this very policy. Without `--records` the review sees no pass, and this reason is always there. |
