@@ -40,8 +40,14 @@ func TestIntegrateRefusesAfterFailure(t *testing.T) {
 	noTree := func(r *verify.Result) { r.Tree = "" }
 	for name, c := range map[string]struct {
 		form    string // empty means FormOrdinary
+		noPass  bool   // no pass is stored after records
 		records func(g *rig, tree string)
 	}{
+		// Without a pass the newest record would be ErrNotVerified, so this
+		// holds that the failure is looked up first.
+		"and no pass": {noPass: true, records: func(g *rig, tree string) {
+			g.record(checked(tree, 2))
+		}},
 		"then a pass": {records: func(g *rig, tree string) {
 			g.record(checked(tree, 2))
 		}},
@@ -82,7 +88,9 @@ func TestIntegrateRefusesAfterFailure(t *testing.T) {
 			if got := g.id(g.tip + "^{tree}"); got != tree {
 				t.Fatalf("the tip has the tree %s, want %s", got, tree)
 			}
-			g.record(checked(tree, 0))
+			if !c.noPass {
+				g.record(checked(tree, 0))
+			}
 			form := c.form
 			if form == "" {
 				form = FormOrdinary
@@ -97,6 +105,30 @@ func TestIntegrateRefusesAfterFailure(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestIntegrateMergeRefusesAfterLeadModeFailure: in merge mode a failed check
+// of a lead branch with the files of the merge is final too, also when the
+// merge passed later. The other way round is a row of
+// TestIntegrateRefusesAfterFailure.
+func TestIntegrateMergeRefusesAfterLeadModeFailure(t *testing.T) {
+	g, m := newMergeRig(t, featureChange)
+	tree, failed := g.id(m.merge+"^{tree}"), idOf('a')
+	g.recordFor(failed, checked(tree, 2))
+	g.recordMerge(m, checked(tree, 0))
+	review := m.mergeRequest()
+	review.Ordinary, review.OrdinaryID, review.Strict = docsOnly, samplePolicyDigest, true
+	r, err := Inspect(context.Background(), m.source(), review)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := g.mergeReq(m, r)
+	req.Review = review
+	req.Form, req.PolicyDigest, req.PlanDigest = FormOwner, samplePolicyDigest, verify.PlanDigest(testGates)
+	err = g.refuse("a failure in lead mode", req)
+	if !errors.Is(err, ErrCheckFailed) || errors.Is(err, ErrNotVerified) || !strings.Contains(err.Error(), failed) {
+		t.Errorf("%v, want ErrCheckFailed that names %s, and not ErrNotVerified", err, failed)
 	}
 }
 
