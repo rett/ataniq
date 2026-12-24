@@ -243,7 +243,7 @@ func (s *server) respondManaged(ctx context.Context, conn net.Conn, req Request)
 			case ok && req.Op == OpLeadSend:
 				// A send that was never admitted is told apart from one
 				// whose outcome is unknown.
-				if fail = refuser.RefuseSend(handlerCtx, req.Target, req.Params); !sendRefused(req.Op, fail) {
+				if fail = refuser.RefuseSend(handlerCtx, req.Target, req.Params); !refusedBeforeAdmission(req.Op, fail) {
 					return nil, forbidden
 				}
 			default:
@@ -283,9 +283,9 @@ func (s *server) respondManaged(ctx context.Context, conn net.Conn, req Request)
 		delivered = true
 		return out, nil
 	}
-	if sendRefused(req.Op, fail) {
+	if refusedBeforeAdmission(req.Op, fail) {
 		// Nothing was admitted: the refusal says so even when the window
-		// that offered the send ended meanwhile.
+		// that offered the send or the interrupt ended meanwhile.
 		return nil, fail
 	}
 	currentCaps, err := s.managed.Capabilities(handlerCtx)

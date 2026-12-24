@@ -91,6 +91,32 @@
 // release or newer: an older desk refuses the whole status when the member is
 // present. A status without it offers stop and start only.
 //
+// # Interrupting a lead
+//
+// [OpLeadInterrupt] asks for one key to be written to a lead: the lead's
+// holder writes it, and nothing else is sent. It is a [LeadCommand] with the
+// fields of a stop, and its word in a window request and in "offered_ops" is
+// [WindowOpInterrupt]. An interrupt answers no dialog with yes and approves
+// nothing. A receipt of "done" says that the key was written, and nothing
+// about what the lead's turn did with it.
+//
+// The receipt of "not-done" has [InterruptDisabled] (the lead's holder writes
+// no interrupt) or [InterruptBusy] (nothing was written; it may be tried
+// again), and may have a reason that other commands have. The receipt of
+// "uncertain" has [InterruptUnproven]: it is not known whether the key
+// reached the lead, and no later lookup says more, so the operator decides.
+//
+// An interrupt refused before its admission is answered [CodeInterruptRefused]
+// with a reason of the list of [CodeSendRefused], never a second list: nothing
+// was admitted, and nothing reached the lead. [InterruptRefusalReason] reads
+// it. The server tells it even when the capability of the interrupt ended
+// while the handler ran. An interrupt whose capability is gone before the
+// handler runs is answered "forbidden", as a stop is. Any other answer of
+// "forbidden" or "internal", and a malformed reply, leave its outcome unknown
+// to the desk. The daemon's spacing for one lead is [InterruptSpacing]; the
+// desk withholds its key for that time, because the refusal for the rate is
+// counted and a few counted refusals close the window.
+//
 // # Desk stream kinds
 //
 // A [ManagedServer] with a [ManagedOptions].Gate serves two kinds of stream.

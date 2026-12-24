@@ -253,7 +253,7 @@ func TestLeadSendRefusedBeforeAdmission(t *testing.T) {
 			if !refused || got != reason || !errors.As(err, &typed) || typed.Code != CodeSendRefused || errors.Is(err, ErrBadResponse) {
 				t.Fatalf("error %v, want the refusal %q", err, reason)
 			}
-			if body := SendRefusal(reason); body.Code != CodeSendRefused || body.Message != reason || !sendRefused(OpLeadSend, body) {
+			if body := SendRefusal(reason); body.Code != CodeSendRefused || body.Message != reason || !refusedBeforeAdmission(OpLeadSend, body) {
 				t.Fatalf("the daemon's body %+v", body)
 			}
 		})
@@ -263,7 +263,7 @@ func TestLeadSendRefusedBeforeAdmission(t *testing.T) {
 		if got, refused := SendRefusalReason(err); !refused || got != "" {
 			t.Fatalf("error %v: reason %q, refused %v", err, got, refused)
 		}
-		if body := SendRefusal("later-word"); body.Message != SendRefusedAdmission || sendRefused(OpLeadStop, body) {
+		if body := SendRefusal("later-word"); body.Message != SendRefusedAdmission || refusedBeforeAdmission(OpLeadStop, body) {
 			t.Fatalf("a word off the list gives %+v", body)
 		}
 	})
