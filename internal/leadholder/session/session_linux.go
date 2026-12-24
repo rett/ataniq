@@ -210,11 +210,12 @@ type Config struct {
 
 	// RecentRows is the bound, in rows, of the ring of recent output that the
 	// holder's pane keeps for a console that attaches later (see
-	// sessionpane.Options.RecentRows). Zero, the default, keeps no ring:
-	// nothing serves it yet, and it costs memory and changes the pane's
-	// slicing of output. A positive number enables it with that bound;
-	// sessionpane.DefaultRecentRows is the provisional value for a caller that
-	// opts in.
+	// sessionpane.Options.RecentRows). A viewer of the attach service gets the
+	// rows after each snapshot, in a History frame. Zero, the default, keeps no
+	// ring: it costs memory and changes the pane's slicing of output, and only
+	// a holder whose viewers take that frame may set it. A positive number
+	// enables it with that bound; sessionpane.DefaultRecentRows is the
+	// provisional value for a caller that opts in.
 	RecentRows int
 
 	// RoleLock is the path of the role's lock file. Unless HeldRoleLock is

@@ -400,6 +400,7 @@ type tclient struct {
 	haveSnap  bool
 	snapshots int
 	snapSizes []int
+	histories []wire.History
 	welcome   *wire.Welcome
 	notices   []wire.Notice
 	modes     []wire.Modes
@@ -566,6 +567,16 @@ func (c *tclient) handle(f wire.Frame) {
 		c.pos, c.haveSnap = pos, true
 		c.snapshots++
 		c.snapSizes = append(c.snapSizes, len(snap))
+	case wire.TypeHistory:
+		h, err := wire.DecodeHistory(f.Payload)
+		if err != nil {
+			c.fail("history: %v", err)
+			return
+		}
+		c.histories = append(c.histories, h)
+		if !c.haveSnap || h.Position != c.pos {
+			c.fail("history of position %d, the client is at %d", h.Position, c.pos)
+		}
 	case wire.TypeOutput:
 		pos, data, err := wire.DecodeOutput(f.Payload)
 		if err != nil {

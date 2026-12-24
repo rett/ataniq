@@ -75,19 +75,27 @@
 // recorder gets none, because a recording holds only screens that output can
 // follow.
 //
+// When the session's pane keeps recent rows ([session.Config.RecentRows]) and
+// has some, a viewer gets them in a History frame directly after every
+// Snapshot, a still picture included, at the Snapshot's position. A writer and
+// the recorder get none. A History that cannot be encoded is counted as a
+// snapshot error and left out, and the view goes on. The fresh snapshot after a
+// still picture, or after an overflow while the rows are written, waits until
+// the rows are out.
+//
 // # Fan-out
 //
 // The session calls one subscriber for each chunk, under its output lock. The
 // subscriber copies the chunk into a bounded queue per client and returns;
 // each client has one sender goroutine that writes the queue to its socket.
 // The PTY loop never waits for a client. A queue holds at most [QueueBytes] of
-// payload, plus one snapshot that does not count. When it would overflow, the
-// queued output is dropped, the client gets a resync notice and one fresh
-// snapshot; an overflow while a snapshot is unsent, or a second one within the
-// window, disconnects the client with a too-slow notice. A client whose socket
-// takes no bytes for the stall time is disconnected. Output that arrives while
-// a resync snapshot is waiting for its point is not queued: the snapshot
-// covers it.
+// payload, plus one snapshot and, for a viewer, its recent rows (one History),
+// which do not count. When it would overflow, the queued output is dropped, the
+// client gets a resync notice and one fresh snapshot; an overflow while a
+// snapshot is unsent, or a second one within the window, disconnects the
+// client with a too-slow notice. A client whose socket takes no bytes for the
+// stall time is disconnected. Output that arrives while a resync snapshot is
+// waiting for its point is not queued: the snapshot covers it.
 //
 // # Writer input and the order of locks
 //
@@ -200,7 +208,8 @@ const (
 // Limits and default timings (the lead-hosting design, sections 2.1 to 2.5).
 const (
 	// QueueBytes is the default bound of a client's output queue, in payload
-	// bytes. One snapshot outside it may wait as well.
+	// bytes. One snapshot and, for a viewer, its recent rows may wait outside
+	// it as well.
 	QueueBytes = 1 << 20
 	// MaxHandshakes is the most attach connections that wait for their
 	// Hello at once; a further one is closed at once.

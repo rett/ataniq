@@ -7,10 +7,11 @@ import (
 )
 
 // HistoryVersion is the version of the History frame's own layout, the first
-// byte of its payload. It is the layout's, not the protocol's: the frame is
-// not part of the attach exchange until the holder sends it, and a client
-// that finds another version refuses the frame with [ErrHistoryVersion]
-// without reading the rest.
+// byte of its payload. It is the layout's, not the protocol's: the holder
+// sends the frame to a viewer after a Snapshot, when its pane keeps recent
+// rows, and neither the Hello nor the Welcome tells of it. A client that finds
+// another version refuses the frame with [ErrHistoryVersion] without reading
+// the rest.
 const HistoryVersion = 1
 
 // Caps of a History frame.

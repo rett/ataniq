@@ -982,7 +982,7 @@ decode closes the connection; there is no error frame.
 | Client to holder | Holder to client |
 | --- | --- |
 | Hello (version, ticket, name, size, colours) | Welcome (version, role, lead, epoch, runtime, caps) |
-| Input | Snapshot, Output (start position and raw bytes) |
+| Input | Snapshot, History (recent rows), Output (start position and raw bytes) |
 | Paste | Modes (the full mode set, on every change) |
 | Resize | Size, State (the three facts, idle, title), Role (who writes) |
 | Detach | Check (a digest at a position), Notice, Exit (the final record) |
@@ -997,8 +997,11 @@ The flow:
    everything an emulator needs to go on from it, taken only when the parser is
    between sequences. With synchronized output on, it waits up to 150 ms for the
    frame to end and else takes the last complete one. After 1 second without a
-   point the client gets a `snapshot-waiting` notice. A client gets the visible
-   screen only; there is no scrollback. After 5 seconds without a point, as when
+   point the client gets a `snapshot-waiting` notice. A holder that keeps
+   recent rows (the last ones that scrolled off the lead's main screen) sends
+   them to a viewer in a History right after the Snapshot, at the same position,
+   and right after a still picture too. A writer and the holder's recorder get
+   the visible screen only. After 5 seconds without a point, as when
    the lead hangs in the middle of a sequence, a viewer gets a still picture: a
    Snapshot of what the screen shows now, with its Modes, Size, State and Role
    and no Check. No output follows it. At the next point the viewer gets a
