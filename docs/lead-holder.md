@@ -632,7 +632,12 @@ and one last line after the end, as `ataniq-holder: part-record: ended
 attaches=1 bytes=1784 bytes-per-hour=1784 ... final=1 ...`. A state line is
 written for the newest state code when it differs from the last one written.
 A code that is replaced before the part's writer runs is not written. The
-last line alone carries `final=1`, and no state line follows it. The code is the recorder's state (`snapshot-wait`,
+last line alone carries `final=1`, and no state line follows it. A part
+without a recorder writes no last line: `desk-group` or `config` is then its
+only line, and when the holder judged the start late before it started the
+recorder, the recorder never starts and the part writes no line. When the writer of the state lines has not returned by the
+end's deadline, the last line is left out, so that no state line can follow
+it. The code is the recorder's state (`snapshot-wait`,
 `recording`, `no-snapshot`, `switch-off`, `period-over`, `folder`,
 `start-file`, `low-space`, `disk-full`, `disk-hung`, `disk-failed`,
 `not-attached` or `ended`) or one
@@ -687,7 +692,12 @@ session has no status-report hook and the part no tracker) is not sendable.
 Then the handler answers `disabled` as before. Once the start is released,
 the holder writes one journal line for the part: `sendable`, or
 `not-sendable-` and the first check that refused it, in this order: `card`,
-`argv`, `tracker`, `hooks`, `table`. The line says nothing else, and a
+`argv`, `tracker`, `hooks`, `table`. The word `sendable` says that every
+check of the launch passed, not that sending is on: a start that the holder
+judged late writes it too, and only the holder's event log, with the line
+`start-late` of the state `part-inject`, shows that sending did not stay on
+(it never turned on, or it stopped at that judgement). The line says nothing
+else, and a
 refused start writes none, so it appears for a started lead only. The send
 table has no row yet, so no holder takes messages yet.
 
