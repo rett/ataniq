@@ -7,7 +7,8 @@
   refuses a required path with a specifier that the switch does not resolve in a
   unit that uses no variable. A glob that the switch does not read as systemd
   does (`[!a]*`, a character class, an unclosed `[`) is handled as such a path:
-  the check says that it did not look, and does not judge the unit's variables.
-  A required file that cannot be read no longer
-  hides the faults of the other units, and a required path that is not absolute
-  is named as such. A rollback warns and goes on.
+  the check says that it did not look. Because the file may set them, it does not
+  refuse the unit's variables that are missing or empty before that path, only
+  one that a later environment file sets empty. A required file that cannot be
+  read no longer hides the faults of the other units, and a required path that
+  is not absolute is named as such. A rollback warns and goes on.

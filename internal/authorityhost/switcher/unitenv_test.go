@@ -354,7 +354,8 @@ func TestUnitEnvSources(t *testing.T) {
 			bad: [][]string{{"/etc/app.d/*", "requires, matches no file"}, {"$A", "/etc/app.d/*"}}},
 		{name: "glob through a folder link", unit: head + "EnvironmentFile=/etc/app*/x.env\nExecStart=/bin/app $A\n",
 			host: map[string]string{"srv/real/x.env": "A=1\n"}, links: map[string]string{"etc/app1": "/srv/real"}, checked: 1},
-		{name: "specifier cannot be resolved", unit: head + "EnvironmentFile=%h/app.env\nExecStart=/bin/app $A\n", checked: 1, notes: 1},
+		{name: "specifier cannot be resolved", unit: head + "EnvironmentFile=%h/app.env\nExecStart=/bin/app $A\n", notes: 1},
+		{name: "specifier cannot be resolved, another variable is set", unit: head + "Environment=B=1\nEnvironmentFile=%h/app.env\nExecStart=/bin/app $A $B\n", checked: 1, notes: 1},
 		{name: "percent percent resolves", unit: head + "EnvironmentFile=/etc/100%%/app.env\nExecStart=/bin/app $A\n",
 			host: map[string]string{"etc/100%/app.env": "A=1\n"}, checked: 1},
 		{name: "every Exec key", unit: head + "ExecStartPre=/bin/p $P\nExecStart=/bin/app\nExecStartPost=/bin/q $Q\nExecStop=/bin/s $S\nExecReload=/bin/r $R\n", checked: 4,
@@ -576,6 +577,19 @@ func TestUnitEnvRequiredFile(t *testing.T) {
 			notes: []string{"whether it exists and the variables it may set are not checked"}},
 		{name: "an unclosed bracket", lines: "EnvironmentFile=/etc/app.d/[a.env\n" + exec, host: map[string]string{"etc/app.d/[a.env": ""},
 			notes: []string{"[a.env uses a pattern the switch does not read as systemd does; whether it exists and the variables it may set are not checked"}},
+		// A file that is not looked at may give a value to what is empty before
+		// it, and not to what a later file empties.
+		{name: "an empty variable before a negated bracket", lines: "Environment=A=\nEnvironmentFile=/etc/app.d/[!_]*.env\n" + needsA, host: map[string]string{"etc/app.d/x.env": "A=1\n"},
+			notes: []string{"the variables it may set are not checked"}},
+		{name: "an empty variable before a negated bracket, optional", lines: "Environment=A=\nEnvironmentFile=-/etc/app.d/[!_]*.env\n" + needsA, host: map[string]string{"etc/app.d/x.env": "A=1\n"},
+			notes: []string{"the variables it may set are not checked"}},
+		{name: "an empty variable before a specifier", lines: "Environment=A=\nEnvironmentFile=%h/app.env\n" + needsA,
+			notes: []string{"the variables it may set are not checked"}},
+		{name: "a file that empties a variable before a negated bracket", lines: line + "EnvironmentFile=/etc/app.d/[!_]*.env\n" + needsA, host: map[string]string{"etc/app.env": "A=\n"},
+			notes: []string{"the variables it may set are not checked"}},
+		{name: "a file that empties a variable after a negated bracket", lines: "EnvironmentFile=/etc/app.d/[!_]*.env\n" + line + needsA, host: map[string]string{"etc/app.d/x.env": "A=1\n", "etc/app.env": "A=\n"},
+			want:  []string{"unit app.service: ExecStart refers to $A, which /etc/app.env sets empty; give it a value"},
+			notes: []string{"the variables it may set are not checked"}},
 		{name: "a plain bracket", lines: "EnvironmentFile=/etc/app.d/[a-x]*.env\n" + exec, host: map[string]string{"etc/app.d/x.env": ""}},
 
 		// Paths that lead into the base folder.

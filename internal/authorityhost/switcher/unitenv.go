@@ -77,8 +77,10 @@ import (
 //     refused by itself, and nothing is looked for.
 //   - A file the check cannot resolve (a specifier other than %%, or a glob
 //     that path.Match does not read as systemd does, see oddGlob) cannot
-//     be read: for that unit the check refuses no missing variable and
-//     says so. Of a required file it says so in every unit.
+//     be read, and the check says so. The file may set any variable that is
+//     missing or empty before it, so none of those is refused; one that a
+//     file read after it sets empty is. Of a required file the check says so
+//     in every unit.
 //
 // The check reads names and whether a value is empty; it never prints or
 // keeps a value. The drop-ins read are those of every folder of the host that
@@ -929,6 +931,8 @@ func (s *Switcher) unitEnvProblems(rel *release, max int) (problems envProblems,
 			}
 			if !ok {
 				unresolved = true
+				// It may give those a value; one read later has the last word.
+				maps.DeleteFunc(vars, func(_ string, src envSource) bool { return src.empty })
 				unchecked := "whether it exists and the variables it may set"
 				if ref.optional {
 					unchecked = "the variables it may set"
@@ -993,8 +997,12 @@ func (s *Switcher) unitEnvProblems(rel *release, max int) (problems envProblems,
 			if systemdVariable(n) || u.optional[n] {
 				continue
 			}
+			src, set := vars[n]
+			if !set && unresolved {
+				continue // the note says that it is not checked
+			}
 			checked++
-			if src, set := vars[n]; set && src.empty || !set && !unresolved {
+			if src.empty || !set {
 				lacking = append(lacking, n)
 			}
 		}

@@ -781,10 +781,12 @@ are stopped and decisions stay inhibited, see step 4).
      a name that begins with a dot, nor a folder. A path with a specifier other
      than `%%` cannot be resolved, nor can a glob that the switch does not read
      as systemd does: a negated bracket (`[!a]`, `[^a]`), a character class
-     (`[[:digit:]]`) or an unclosed `[`. The check says so and refuses no
-     variable of that unit. It says so of a required path in a unit without a
-     variable too, since it cannot tell whether the file exists. A stage then
-     fails, and a switch goes on.
+     (`[[:digit:]]`) or an unclosed `[`. The check says so. It refuses no
+     variable of that unit that is missing or empty before that path is read,
+     since the file may set it, but it still refuses one that an environment
+     file read later sets empty. It says so of a required path in a unit without
+     a variable too, since it cannot tell whether the file exists. A stage then
+     fails, and a switch goes on, unless it refuses something else.
    - An environment file is read as systemd reads it: blank lines and lines
      starting with `#` or `;` are skipped, a line is `NAME=VALUE`, and a
      value may be quoted (across lines) with `'` or `"` when the quote
