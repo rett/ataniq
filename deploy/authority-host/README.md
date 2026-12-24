@@ -1905,8 +1905,9 @@ It prints one line per hit and the exit status:
     - an exported variable named by an expansion (`declare -x "$n=v"`, and
       `typeset`, `readonly` and `local` with `-x`): `env-syntax`.
 
-    A file of any syntax that sets `ZDOTDIR` is `env-syntax` too: take the
-    setting out and keep zsh's startup files in the home.
+    A file that sets `ZDOTDIR`, an assigning expansion such as
+    `${ZDOTDIR:=...}` included, is `env-syntax` too: take the setting out and
+    keep zsh's startup files in the home.
 
     A package whose profile needs such a form, or cannot be read by the check
     for another reason, is not installed on this host: remove it.
@@ -2176,7 +2177,9 @@ folder whose `share/` holds the lists (and, in `pre` and `post`, whose
   Each file is read in its own syntax. A shell profile is read as shell
   words: an assignment at the start of a command, the names `export`,
   `declare`, `typeset`, `readonly` and `env` set, `setenv` (csh) and, in
-  a `.fish` file, `set`; comments, quoted values, substitutions and
+  a `.fish` file, `set`, and the name an assigning expansion sets
+  (`${NAME=...}`, `${NAME:=...}`, zsh's `${NAME::=...}`), also in double
+  quotes; comments, single-quoted text, other values, substitutions and
   here-documents are never read for names, and a `[[ ... ]]` conditional
   is one expression up to its `]]` (a parenthesis of a regular
   expression in it starts no command). A function body
@@ -2256,10 +2259,14 @@ folder whose `share/` holds the lists (and, in `pre` and `post`, whose
   after a sourced path (zsh's glob qualifier `*(D)`, bash's `!(x)`), and
   `eval` with an argument. The check matches a glob as the shell does with
   none of these set, so a profile that sets one is not read as it would run.
-  A file of any syntax (a profile, an environment file, `.pam_environment`, a
-  unit) that sets or passes on `ZDOTDIR` is `HIT incomplete env-syntax <file>`
-  too: zsh then reads its startup files from another folder, where the check
-  does not look. An `unset ZDOTDIR` and a use of `$ZDOTDIR` are no hit.
+  A file that sets or passes on `ZDOTDIR` is `HIT incomplete env-syntax
+  <file>` too: zsh then reads its startup files from another folder, where the
+  check does not look. That is an environment file, `.pam_environment` or a
+  unit that names it, and a profile that sets it by an assignment, `export` or
+  a declaration, `env`, `setenv`, fish's `set` or an assigning expansion
+  (`${ZDOTDIR=...}`, `${ZDOTDIR:=...}`, zsh's `${ZDOTDIR::=...}`). A `read
+  ZDOTDIR` and a `printf -v ZDOTDIR` are not found. An `unset ZDOTDIR` and a
+  plain use (`$ZDOTDIR`, `${ZDOTDIR:-...}`) are no hit.
 - `process`: a running process whose name or executable is named like an
   executable of `ai-names.list`. A process that ends while it is read (its
   `/proc` folder is gone) and a kernel thread are passed over. Only a

@@ -263,9 +263,13 @@ func wordsCost(ws []srcWord) int64 {
 	return n
 }
 
-// add records the variable n, which the file sets or passes on, in any
-// syntax: a provider-key name is kept, and ZDOTDIR makes the file bad, since
-// zsh then reads its startup files from a folder the check does not look in.
+// add records the variable n, which the file sets or passes on: a
+// provider-key name is kept, and ZDOTDIR makes the file bad, since zsh then
+// reads its startup files from a folder the check does not look in. It is
+// given the names of environment files, .pam_environment and units, and in a
+// shell file those of an assignment, export and the declarations, env,
+// setenv, fish's set and an assigning expansion (${NAME:=...}). What
+// "read NAME" and "printf -v NAME" set is not found.
 func (r *envParse) add(n string) {
 	r.bad = r.bad || n == "ZDOTDIR"
 	if !validName(n) || !ProviderKeyName(n) {
@@ -670,8 +674,9 @@ type shLexer struct {
 	i        int
 	bad      bool
 	heredocs []heredoc
-	m        *parseMeter // never nil
-	depth    int         // the expansions open (see group)
+	m        *parseMeter  // never nil
+	depth    int          // the expansions open (see group)
+	assigned func(string) // called with the name each assigning expansion sets (see assigningName)
 }
 
 type heredoc struct {
@@ -869,6 +874,9 @@ func (l *shLexer) expansion(i int) int {
 	case '(':
 		return l.group(i+1, '(', ')')
 	case '{':
+		if n := assigningName(l.s[i+2:]); n != "" {
+			l.assigned(n)
+		}
 		return l.group(i+1, '{', '}')
 	case '\'':
 		for j := i + 2; j < len(l.s); j++ {
@@ -883,6 +891,22 @@ func (l *shLexer) expansion(i int) int {
 		return len(l.s)
 	}
 	return i + 1
+}
+
+// assigningName returns the variable an expansion sets, given the text after
+// its "${": NAME of ${NAME=...}, ${NAME:=...} and zsh's ${NAME::=...}; ""
+// for any other expansion.
+func assigningName(s string) string {
+	j := 0
+	for j < len(s) && ident(s[j]) {
+		j++
+	}
+	for _, op := range []string{"=", ":=", "::="} {
+		if strings.HasPrefix(s[j:], op) {
+			return s[:j]
+		}
+	}
+	return ""
 }
 
 // group skips from the opening byte at i to its matching close, over
@@ -961,7 +985,8 @@ type forList struct {
 // the names of the assignments at the start of a command (NAME=value
 // cmd ... included), the names that export, declare, typeset, readonly
 // and env set, the first argument of setenv (csh) and, in a fish file, of
-// set. A value is never read for names.
+// set, and the names an assigning expansion sets (${NAME:=...}, wherever it
+// is expanded). A value is not read for names otherwise.
 //
 // A function body (NAME() { ... }, function NAME { ... }) is followed by
 // its braces: local, declare and typeset in it declare the function's own
@@ -1008,7 +1033,7 @@ func parseShell(r *envParse, data string, fish bool, funcs map[string]bool, m *p
 	if m == nil {
 		m = &parseMeter{}
 	}
-	l := &shLexer{s: data, m: m}
+	l := &shLexer{s: data, m: m, assigned: r.add}
 	const (
 		argNone = iota
 		argExport

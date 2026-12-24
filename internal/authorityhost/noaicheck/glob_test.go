@@ -150,7 +150,25 @@ func TestProfileThatChangesAGlobIsIncomplete(t *testing.T) {
 		"unset of ZDOTDIR":     {"unset ZDOTDIR\n", false},
 		"a use of ZDOTDIR":     {"echo \"$ZDOTDIR\" \"${ZDOTDIR:-$HOME}\"\n", false},
 		"a name like ZDOTDIR":  {"export OLD_ZDOTDIR=x\n", false},
-		"a source of a quoted": {". \"$HOME/d/x\"\n", false},
+		"a quoted source path": {". \"$HOME/d/x\"\n", false},
+
+		"ZDOTDIR by :=":                   {": \"${ZDOTDIR:=$HOME/.config/zsh}\"\n", true},
+		"ZDOTDIR by a bare :=":            {": ${ZDOTDIR:=/z}\n", true},
+		"ZDOTDIR by =":                    {"echo ${ZDOTDIR=/z}\n", true},
+		"ZDOTDIR by a quoted =":           {"echo \"${ZDOTDIR=/z}\"\n", true},
+		"ZDOTDIR by zsh's ::=":            {": ${ZDOTDIR::=/z}\n", true},
+		"ZDOTDIR by a quoted ::=":         {": \"${ZDOTDIR::=/z}\"\n", true},
+		"ZDOTDIR by := in a value":        {"D=${ZDOTDIR:=/z}\n", true},
+		"ZDOTDIR by := in a quoted value": {"export D=\"x ${ZDOTDIR:=/z}\"\n", true},
+		"ZDOTDIR by a nested :=":          {": ${X:-${ZDOTDIR:=/z}}\n", true},
+		"ZDOTDIR by a quoted nested :=":   {": \"${X:-\"${ZDOTDIR:=/z}\"}\"\n", true},
+		"ZDOTDIR by := in a conditional":  {"[[ -n ${ZDOTDIR:=/z} ]]\n", true},
+		":= of a longer name":             {": \"${ZDOTDIR2:=/z}\" ${OLD_ZDOTDIR:=/z}\n", false},
+		"other expansions of ZDOTDIR":     {": ${ZDOTDIR} ${ZDOTDIR:-x} ${ZDOTDIR:+x} ${ZDOTDIR-a=b} ${#ZDOTDIR}\n", false},
+		"other quoted ones":               {": \"${ZDOTDIR}\" \"${ZDOTDIR:-x}\" \"${ZDOTDIR:+x}\" \"${#ZDOTDIR}\"\n", false},
+		":= of ZDOTDIR in single quotes":  {"echo '${ZDOTDIR:=/z}'\n", false},
+		":= of ZDOTDIR with an escaped $": {"echo \"\\${ZDOTDIR:=/z}\"\n", false},
+		":= of ZDOTDIR in a comment":      {"echo a # ${ZDOTDIR:=/z}\n", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := cleanFixture(t)
@@ -174,8 +192,9 @@ func TestProfileThatChangesAGlobIsIncomplete(t *testing.T) {
 	}
 }
 
-// A file of any syntax that sets ZDOTDIR is "incomplete env-syntax": zsh then
-// reads its startup files from a folder the check does not look in.
+// In each syntax a file that sets ZDOTDIR is "incomplete env-syntax": zsh then
+// reads its startup files from a folder the check does not look in. (The
+// forms of a shell file are in TestProfileThatChangesAGlobIsIncomplete.)
 func TestZDOTDIRIsIncomplete(t *testing.T) {
 	for name, tc := range map[string]struct{ file, text string }{
 		"/etc/environment":      {"etc/environment", "ZDOTDIR=/srv/z\n"},
