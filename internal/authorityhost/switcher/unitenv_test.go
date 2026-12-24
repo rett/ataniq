@@ -333,9 +333,9 @@ func TestUnitEnvSources(t *testing.T) {
 		{name: "optional file below a file", unit: head + "Environment=A=1\nEnvironmentFile=-/etc/app.env/x.env\nExecStart=/bin/app $A\n",
 			host: map[string]string{"etc/app.env": "A=2\n"}, checked: 1},
 		{name: "required folder is refused", unit: head + "Environment=A=1\nEnvironmentFile=/etc/app.env\nExecStart=/bin/app $A\n",
-			host: map[string]string{"etc/app.env/x": "A=2\n"}, wantErr: "is a folder"},
+			host: map[string]string{"etc/app.env/x": "A=2\n"}, bad: [][]string{{"/etc/app.env cannot be read", "is a folder"}}},
 		{name: "required relative path is refused", unit: head + "Environment=A=1\nEnvironmentFile=app.env\nExecStart=/bin/app $A\n",
-			wantErr: "not an absolute path"},
+			bad: [][]string{{"app.env", "the path must be absolute"}}},
 		{name: "glob in a folder component", unit: head + "EnvironmentFile=/etc/app*/x.env\nExecStart=/bin/app $A\n",
 			host: map[string]string{"etc/app1/x.env": "A=1\n", "etc/app2/y.env": "B=1\n", "etc/other/x.env": "C=1\n"}, checked: 1},
 		{name: "glob in a folder component, second file overrides", unit: head + "EnvironmentFile=/etc/app*/x.env\nExecStart=/bin/app $A\n",
@@ -425,9 +425,9 @@ func TestUnitEnvSources(t *testing.T) {
 			links: map[string]string{"etc/app.env": "/dev/null"}, checked: 1,
 			bad: [][]string{{"$A", "/etc/app.env", "no A line"}}},
 		{name: "link that leaves the root is refused", unit: head + "EnvironmentFile=/etc/app.env\nExecStart=/bin/app $A\n",
-			links: map[string]string{"etc/app.env": "../../outside.env"}, wantErr: "leads out of the root"},
+			links: map[string]string{"etc/app.env": "../../outside.env"}, bad: [][]string{{"/etc/app.env cannot be read", "leads out of the root"}}},
 		{name: "link loop is refused", unit: head + "EnvironmentFile=/etc/app.env\nExecStart=/bin/app $A\n",
-			links: map[string]string{"etc/app.env": "app.env"}, wantErr: "too many levels"},
+			links: map[string]string{"etc/app.env": "app.env"}, bad: [][]string{{"/etc/app.env cannot be read", "too many levels"}}},
 		{name: "masked host drop-in sets nothing", unit: head + "ExecStart=/bin/app $A\n",
 			links: map[string]string{"etc/systemd/system/app.service.d/vendor.conf": "/dev/null"}, checked: 1,
 			bad: [][]string{{"$A"}}},
@@ -504,13 +504,16 @@ func TestUnitEnvRequiredFile(t *testing.T) {
 		return "unit app.service: " + path + ", which EnvironmentFile= of " + origin + " requires, " + fault + ", so systemd would not start the unit: " + remedy
 	}
 	create := []string{absent("/etc/app.env", unit, noFile, "create it")}
+	// relative is the problem of the path app.env in a line of origin.
+	relative := func(origin, remedy string) string {
+		return "unit app.service: app.env, which EnvironmentFile= of " + origin + " names, is not absolute, and the path must be absolute: " + remedy
+	}
 	for _, tc := range []struct {
 		name                 string
 		lines                string // of the unit, below [Service]
 		host, links, release map[string]string
 		want                 []string // the problems, whole
 		notes                []string // the ends of the notes
-		wantErr              string
 	}{
 		{name: "the variable is set elsewhere", lines: "Environment=A=1\n" + line + needsA, want: create},
 		{name: "the variable is set elsewhere, optional", lines: "Environment=A=1\nEnvironmentFile=-/etc/app.env\n" + needsA},
@@ -531,9 +534,16 @@ func TestUnitEnvRequiredFile(t *testing.T) {
 			want: append(create[:1:1], absent("/etc/b.env", unit, noFile, "create it"))},
 		{name: "an empty line after it", lines: line + "EnvironmentFile=\n" + exec},
 		{name: "an empty line of a drop-in after it", lines: line + exec, host: map[string]string{zconf: "[Service]\nEnvironmentFile=\n"}},
-		{name: "a folder", lines: line + exec, host: map[string]string{"etc/app.env/x": ""}, wantErr: "unit app.service: /etc/app.env cannot be read: \"is a folder\""},
+		{name: "a folder", lines: line + exec, host: map[string]string{"etc/app.env/x": ""}, want: []string{"unit app.service: /etc/app.env cannot be read: \"is a folder\""}},
+		{name: "a folder, named twice", lines: line + line + exec, host: map[string]string{"etc/app.env/x": ""}, want: []string{"unit app.service: /etc/app.env cannot be read: \"is a folder\""}},
+		{name: "a folder, and a file that is missing", lines: line + "EnvironmentFile=/etc/b.env\n" + needsA, host: map[string]string{"etc/app.env/x": ""},
+			want: []string{"unit app.service: /etc/app.env cannot be read: \"is a folder\"", absent("/etc/b.env", unit, noFile, "create it")}},
 		{name: "a folder, optional", lines: "EnvironmentFile=-/etc/app.env\n" + exec, host: map[string]string{"etc/app.env/x": ""}},
-		{name: "a relative path", lines: "EnvironmentFile=app.env\n" + exec, wantErr: "not an absolute path"},
+		{name: "a relative path", lines: "EnvironmentFile=app.env\n" + exec,
+			want: []string{relative(unit, "take a release that names an absolute path")}},
+		{name: "a relative path, optional", lines: "EnvironmentFile=-app.env\n" + exec},
+		{name: "a relative path in a drop-in of the host", lines: exec, host: map[string]string{zconf: "[Service]\nEnvironmentFile=app.env\n"},
+			want: []string{relative("/"+zconf, "correct the line")}},
 
 		{name: "a drop-in of the host", lines: exec, host: map[string]string{zconf: "[Service]\n" + line},
 			want: []string{absent("/etc/app.env", "/"+zconf, noFile, "create it or take the line out of that drop-in")}},
@@ -581,12 +591,6 @@ func TestUnitEnvRequiredFile(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			problems, notes, _, err := problemsWith(t, "app.service", "[Service]\n"+tc.lines, tc.host, tc.links, tc.release)
-			if tc.wantErr != "" {
-				if err == nil || !strings.Contains(err.Error(), CodeUnitEnv) || !strings.Contains(err.Error(), tc.wantErr) {
-					t.Fatalf("error %v, want %s with %q", err, CodeUnitEnv, tc.wantErr)
-				}
-				return
-			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -730,6 +734,70 @@ func TestUnitEnvRequiredFileRemedy(t *testing.T) {
 			t.Errorf("current -> %q", got)
 		}
 	})
+}
+
+// TestUnitEnvUnreadableFileOfOneUnit: a required file that cannot be read is a
+// problem of its unit alone. The others are judged too, so a refusal names what
+// is wrong with each, and a rollback warns about each and goes on.
+func TestUnitEnvUnreadableFileOfOneUnit(t *testing.T) {
+	const units = "etc/systemd/system/"
+	wants := []string{"unit first.service: /etc/first.env cannot be read: \"is a folder\"", "unit second.service: ExecStart refers to $A, which nothing sets"}
+	e := newEnv(t)
+	first, second := filepath.Join(e.root, "etc/first.env"), filepath.Join(e.root, "etc/second.env")
+	e.write(first, "A=1\n", 0o600)
+	e.write(second, "A=1\n", 0o600)
+	dir := e.release(rel1, "s")
+	for _, n := range []string{"first", "second"} {
+		e.write(filepath.Join(dir, units+n+".service"), "[Service]\nEnvironmentFile=/etc/"+n+".env\n"+needsA, 0o644)
+	}
+	e.sums(dir)
+	breaks := func() {
+		e.write(second, "B=1\n", 0o600)
+		if err := os.Remove(first); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(first, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mends := func() {
+		if err := os.Remove(first); err != nil {
+			t.Fatal(err)
+		}
+		e.write(first, "A=1\n", 0o600)
+		e.write(second, "A=1\n", 0o600)
+	}
+
+	breaks()
+	if code := e.switchTo(rel1); code != ExitFailed {
+		t.Fatalf("exit %d, want %d\n%s", code, ExitFailed, e.last)
+	}
+	for _, w := range append(wants, "FAILED: "+CodeUnitEnv, "nothing was stopped or changed: correct what is named here") {
+		if !strings.Contains(e.last, w) {
+			t.Errorf("the refusal lacks %q:\n%s", w, e.last)
+		}
+	}
+	if len(e.runner.calls) != 0 || e.link("current") != "" {
+		t.Errorf("the refusal ran %v, current -> %q", e.runner.calls, e.link("current"))
+	}
+
+	mends()
+	if code := e.switchTo(rel1); code != ExitOK {
+		t.Fatalf("switch 1: exit %d\n%s", code, e.last)
+	}
+	e.release(rel2, "s")
+	if code := e.switchTo(rel2); code != ExitOK {
+		t.Fatalf("switch 2: exit %d\n%s", code, e.last)
+	}
+	breaks()
+	if code := e.rollBack("previous"); code != ExitOK {
+		t.Fatalf("rollback: exit %d\n%s", code, e.last)
+	}
+	for _, w := range wants {
+		if !strings.Contains(e.last, "unit environment: WARNING: "+w) {
+			t.Errorf("the rollback lacks the warning %q:\n%s", w, e.last)
+		}
+	}
 }
 
 // TestUnitEnvReleaseDropin: systemd reads the drop-ins of its own folders and

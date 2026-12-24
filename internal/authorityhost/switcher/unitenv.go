@@ -68,6 +68,11 @@ import (
 //     no file, is refused by itself, also in a unit whose command lines refer
 //     to no variable: systemd would not start the unit. It sets nothing, so
 //     the check names it among the reasons of a variable nothing sets too.
+//   - A required file that exists but cannot be read is refused by itself
+//     too. The variables of that unit are judged once it can be read; the
+//     other units are judged all the same.
+//   - The path of a required file must be absolute. A relative one is
+//     refused by itself, and nothing is looked for.
 //   - A file the check cannot resolve (a specifier other than %%) cannot
 //     be read: for that unit the check refuses no missing variable and
 //     says so. Of a required file it says so in every unit.
@@ -817,8 +822,8 @@ func checkDangling(unit string, links map[string]envOrigin, host map[string]unit
 }
 
 // unitEnvProblems reads every unit of rel and returns, per problem, a line
-// naming the unit, the variable or the required file that does not exist, and
-// what to correct; and the number of variables that were checked. notes are
+// naming the unit, the variable or the required file that does not exist or
+// cannot be read, and what to correct; and the number of variables that were checked. notes are
 // what could not be checked.
 func (s *Switcher) unitEnvProblems(rel *release) (problems, notes []string, checked int, err error) {
 	v, err := newHostView(s.cfg.Root, rel)
@@ -843,7 +848,14 @@ func (s *Switcher) unitEnvProblems(rel *release) (problems, notes []string, chec
 			dropinHint = "take a release that sets it"
 		}
 		unresolved := false
-		absent := map[string]bool{} // the required paths a problem names
+		unread := false            // what a required file sets is not known
+		named := map[string]bool{} // the required paths a problem names
+		refuse := func(p, line string) {
+			if c := path.Clean(p); !named[c] {
+				named[c] = true
+				problems = append(problems, fmt.Sprintf("unit %s: %s", q(name), line))
+			}
+		}
 		for _, ref := range u.files {
 			if ref.optional && len(refs) == 0 {
 				continue // nothing depends on it
@@ -858,6 +870,15 @@ func (s *Switcher) unitEnvProblems(rel *release) (problems, notes []string, chec
 				notes = append(notes, fmt.Sprintf("unit %s: EnvironmentFile= %s uses a specifier the switch does not resolve; %s are not checked", q(name), q(ref.path), unchecked))
 				continue
 			}
+			if !ref.optional && !path.IsAbs(p) {
+				unread = true
+				remedy := "take a release that names an absolute path"
+				if v.owned(ref.origin) {
+					remedy = "correct the line"
+				}
+				refuse(p, fmt.Sprintf("%s, which EnvironmentFile= of %s names, is not absolute, and the path must be absolute: %s", q(p), ref.origin, remedy))
+				continue
+			}
 			files, err := globHost(v, p)
 			if err != nil {
 				// systemd ignores every error of a "-" file: it sets nothing.
@@ -865,7 +886,9 @@ func (s *Switcher) unitEnvProblems(rel *release) (problems, notes []string, chec
 					look.optUnread = append(look.optUnread, v.hostOrigin(p))
 					continue
 				}
-				return nil, nil, 0, failf(CodeUnitEnv, "unit %s: %s cannot be read: %s", q(name), v.hostOrigin(p), readError(err))
+				unread = true
+				refuse(p, fmt.Sprintf("%s cannot be read: %s", v.hostOrigin(p), readError(err)))
+				continue
 			}
 			if len(files) == 0 {
 				if ref.optional {
@@ -873,10 +896,7 @@ func (s *Switcher) unitEnvProblems(rel *release) (problems, notes []string, chec
 					continue
 				}
 				look.missing = append(look.missing, v.hostOrigin(p))
-				if c := path.Clean(p); !absent[c] {
-					absent[c] = true
-					problems = append(problems, fmt.Sprintf("unit %s: %s", q(name), missingFile(v, p, ref.origin)))
-				}
+				refuse(p, missingFile(v, p, ref.origin))
 				continue
 			}
 			for _, f := range files {
@@ -887,13 +907,18 @@ func (s *Switcher) unitEnvProblems(rel *release) (problems, notes []string, chec
 						look.optUnread = append(look.optUnread, origin)
 						continue
 					}
-					return nil, nil, 0, failf(CodeUnitEnv, "unit %s: %s cannot be read: %s", q(name), origin, readError(err))
+					unread = true
+					refuse(f, fmt.Sprintf("%s cannot be read: %s", origin, readError(err)))
+					continue
 				}
 				look.read = append(look.read, origin)
 				for _, a := range parseEnvFileAssigns(string(data)) {
 					vars[a.name] = envSource{origin: origin, empty: a.empty}
 				}
 			}
+		}
+		if unread {
+			continue // it may set or empty any of them
 		}
 		for _, n := range refs {
 			if systemdVariable(n) || u.optional[n] {
@@ -931,7 +956,7 @@ func missingFile(v *hostView, p string, origin envOrigin) string {
 		named, fault = path.Dir(named[:i]+"*"), "matches no file"
 	}
 	at := v.hostOrigin(named)
-	owned := origin.host && !strings.HasPrefix(origin.place, hostAbs(path.Dir(v.dir))+"/")
+	owned := v.owned(origin)
 	var ways []string
 	if at.place == "" {
 		ways = append(ways, "create it")
@@ -953,6 +978,12 @@ func missingFile(v *hostView, p string, origin envOrigin) string {
 		}
 	}
 	return fmt.Sprintf("%s, which EnvironmentFile= of %s requires, %s, so systemd would not start the unit: %s", v.hostOrigin(p), origin, fault, strings.Join(ways, " or "))
+}
+
+// owned reports whether o is a drop-in of the host that lies in no release, so
+// that its lines are the owner's to correct.
+func (v *hostView) owned(o envOrigin) bool {
+	return o.host && !strings.HasPrefix(o.place, hostAbs(path.Dir(v.dir))+"/")
 }
 
 // linksDropins reports whether a drop-in folder of the host for the unit name
@@ -1170,7 +1201,8 @@ func listHostDir(v *hostView, abs string) ([]hostEntry, error) {
 
 // checkUnitEnv is the unit environment check of a forward switch to rel: it
 // refuses a release one of whose units refers to a variable nothing sets, or
-// requires an environment file that does not exist. It runs in step 1, before anything is stopped or changed, and in step 3 after a
+// requires an environment file that does not exist or cannot be read. It runs
+// in step 1, before anything is stopped or changed, and in step 3 after a
 // package step, whose packages may have changed what the units read. That
 // second call, which it knows by a.t, comes when the transaction has begun:
 // its refusal stops the decision services and says what the owner does next.

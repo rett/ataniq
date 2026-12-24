@@ -762,8 +762,10 @@ are stopped and decisions stay inhibited, see step 4).
    - An `EnvironmentFile=` whose path begins with `-` is optional: when it
      is missing, or cannot be resolved or read for any reason (a folder, a
      relative path, a link that leaves the root, a permission), it sets
-     nothing and is not refused by itself, as systemd ignores it. A required
-     one that cannot be read is refused as unreadable. A required one that
+     nothing and is not refused by itself, as systemd ignores it. The path
+     of a required one must be absolute, or it is refused. A required
+     one that cannot be read is refused as unreadable, and the variables of
+     that unit are judged once it can be read. A required one that
      does not exist, or a required glob that matches no file, is refused by
      itself, also in a unit whose command lines refer to no variable, because
      systemd would not start the unit: `unit UNIT: /etc/x.env, which
