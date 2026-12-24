@@ -61,6 +61,14 @@ type callResult struct {
 	err    error
 }
 
+// unanswered marks the error of a read whose poll broke before a whole reply
+// frame arrived. Only exchangeOn sets it, never for a mutation, and only
+// requestQueue.exchange reads it and takes it off. It does not leave this
+// package.
+type unanswered struct{ error }
+
+func (u unanswered) Unwrap() error { return u.error }
+
 // PendingMutation identifies the canonical intent held for reconciliation.
 type PendingMutation struct {
 	ID     cp.ID
@@ -105,6 +113,11 @@ type requestQueue struct {
 	recovery      atomic.Bool
 }
 
+// exchange holds the call's lane until a poll has answered it. A witness that
+// stopped can leave a poll behind that takes a call and never answers, so a
+// read whose poll broke is offered once more: the same bytes, on the same
+// lane, inside the same deadline. The witness keeps no record of a read, so a
+// second copy is no replay. A mutation may have committed and is offered once.
 func (q *requestQueue) exchange(ctx context.Context, k frame.Kind, data []byte, recovery bool) (answer, error) {
 	unsent := cp.ErrUnavailable
 	if k.Mutation() {
@@ -120,17 +133,29 @@ func (q *requestQueue) exchange(ctx context.Context, k frame.Kind, data []byte, 
 		return answer{}, errors.Join(unsent, cp.ErrBusy)
 	}
 	defer lane.Store(false)
-	call := pendingCall{ctx, k, data, make(chan callResult, 1)}
+	r := q.offer(ctx, calls, pendingCall{ctx, k, data, make(chan callResult, 1)}, unsent)
+	lost, broke := r.err.(unanswered)
+	if broke && !k.Mutation() && ctx.Err() == nil {
+		r = q.offer(ctx, calls, pendingCall{ctx, k, data, make(chan callResult, 1)}, unsent)
+		lost, broke = r.err.(unanswered)
+	}
+	if broke {
+		r.err = lost.error
+	}
+	return r.answer, r.err
+}
+
+// offer hands the call to the next poll and waits for that poll's result.
+func (q *requestQueue) offer(ctx context.Context, calls chan<- pendingCall, call pendingCall, unsent error) callResult {
 	select {
 	case calls <- call:
 		// The worker observes cancellation on the socket and classifies how
 		// much of the request was written before releasing this reservation.
-		r := <-call.result
-		return r.answer, r.err
+		return <-call.result
 	case <-ctx.Done():
-		return answer{}, errors.Join(unsent, ctx.Err())
+		return callResult{err: errors.Join(unsent, ctx.Err())}
 	case <-q.closed:
-		return answer{}, unsent
+		return callResult{err: unsent}
 	}
 }
 

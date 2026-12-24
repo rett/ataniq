@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -111,8 +112,12 @@ func TestPollShutdownCancelsGrant(t *testing.T) {
 	e, r := f.listener(t)
 	w := blockedGrant{Witness: memoryWitness{f.w}, entered: make(chan struct{})}
 	stop := startPolling(t, f.s, r, w)
+	// The grant check is offered once more after the witness stops, and no
+	// witness comes back to take it.
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
 	result := make(chan error, 1)
-	go func() { _, err := e.Connect(t.Context(), f.slot, f.home, f.session); result <- err }()
+	go func() { _, err := e.Connect(ctx, f.slot, f.home, f.session); result <- err }()
 	select {
 	case <-w.entered:
 	case <-time.After(time.Second):
@@ -140,12 +145,12 @@ func TestPermanentPollConfigurationError(t *testing.T) {
 
 type slowCurrentRead struct {
 	memoryWitness
-	entered chan struct{}
+	enter func() // called for each current read
 }
 
 func (w slowCurrentRead) ReadHome(ctx context.Context, q cp.ReadRequest, key ed25519.PublicKey) (cp.View, error) {
 	if q.ReceiptID == (cp.ID{}) {
-		close(w.entered)
+		w.enter()
 		<-ctx.Done()
 		return cp.View{}, ctx.Err()
 	}
@@ -154,13 +159,14 @@ func (w slowCurrentRead) ReadHome(ctx context.Context, q cp.ReadRequest, key ed2
 func TestRecoveryBehindSlowOrdinaryRead(t *testing.T) {
 	f := newFixture(t, "witness")
 	e, r := f.listener(t)
-	w := slowCurrentRead{memoryWitness{f.w}, make(chan struct{})}
+	entered := make(chan struct{})
+	w := slowCurrentRead{memoryWitness{f.w}, sync.OnceFunc(func() { close(entered) })}
 	startPolling(t, f.s, r, w)
 	f.enroll(t, f.w.Administration())
 	c, err := e.Connect(t.Context(), f.slot, f.home, f.session)
 	must(t, err)
 	go c.Read(t.Context(), cp.ReadRequest{Slot: f.slot, Challenge: cp.ID{1}})
-	<-w.entered
+	<-entered
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 	defer cancel()
 	_, err = c.Settle(ctx, 1, f.slot, cp.ID{2})
