@@ -6,7 +6,9 @@
 // version says only that the fence can read the version's screens. A send row
 // says that sending under that one configuration is on trial or qualified. A
 // row counts only for a version the tested table lists. The send table has no
-// row yet, so nothing is sendable, and nothing calls Sendable yet.
+// row yet, so nothing is sendable. The managed holder of a dev launch build
+// calls Sendable at each start (cmd/ataniq-holder/managed_inject_linux.go)
+// and takes messages only for a key it accepts.
 //
 // A candidate row counts only in a dev launch build. That is decided when the
 // package is built, by the constant sendCandidates: send_devlaunch.go, built

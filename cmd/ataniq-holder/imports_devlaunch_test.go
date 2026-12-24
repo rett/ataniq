@@ -9,7 +9,9 @@ var guardListFlags = []string{"-tags", "ataniq_devlaunch"}
 // build adds to the release dependencies: the recording code it shares with
 // canary mode (record_shared_linux.go), which holds the bridge's status-report
 // hook and counters, the screen recorder, and the packages of the injection
-// library the bridge needs. The root check of canary mode is not among them.
+// library the bridge needs, and those the inject part (managed_inject_linux.go)
+// adds: the body and header rules (command) and the send table (sendtable).
+// The root check of canary mode is not among them.
 var devLaunchRepoDeps = []string{
 	"ataniq/internal/leadholder/injectbridge",
 	"ataniq/internal/leadholder/screenrec",
@@ -21,6 +23,9 @@ var devLaunchRepoDeps = []string{
 	"ataniq/internal/inject/screen",
 	"ataniq/internal/inject/title",
 	"ataniq/internal/inject/versions",
+	// The inject part's rules of a message and its send table.
+	"ataniq/internal/inject/command",
+	"ataniq/internal/inject/sendtable",
 }
 
 // guardRepoDeps combines the release dependencies with the additions of the

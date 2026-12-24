@@ -62,7 +62,11 @@ in a release build.
   the control socket answers an `inject` request with `disabled`. The holder
   does not call the library of [the lead injection guide](lead-injection.md).
   In canary mode with `--inject` and a deliverer, the holder delivers one
-  message at a time through that library's fence and answers with a result;
+  message at a time through that library's fence and answers with a result.
+  The managed holder of a dev launch build does too, but only for a start
+  whose runtime, version, permission mode and settings file the send table
+  takes (see [In a dev launch build](#in-a-dev-launch-build)). The table has
+  no row yet;
 - idle classification: the holder always reports `unknown`, and does not use
   that library's classifier. This holds in canary mode too: the fence reads the
   screen itself, inside a delivery, and the reported fact stays `unknown`;
@@ -544,8 +548,10 @@ it was written. A refusal names the check and never a value. The daemon's
 proof alone opens `start.sock` only while the waiver lists `pk4-client`; the
 agreement opens it in every build. The release build has none of this.
 
-The dev launch build adds one optional part to the managed session, the
-capture (`managed_capture_linux.go`). It always attaches the OSC 7501
+The dev launch build adds two optional parts to the managed session, in a
+fixed order: first the capture (`managed_capture_linux.go`), then the inject
+part (`managed_inject_linux.go`), which needs the capture's tracker. The
+capture always attaches the OSC 7501
 status-report hook and its tracker to the session. So the holder answers the
 client's query and knows from its reports whether the client is idle, working
 or showing a dialog, and the session's counters count the queries and reports.
@@ -583,6 +589,47 @@ most screens a recording keeps, and the titles and payloads go on) or
 everything the lead's screen showed, so it is
 meant only for making test fixtures from a disposable project. No captured byte
 and no path below the recordings folder goes into a log line.
+
+The inject part gives the holder's `inject` handler a deliverer, so that the
+daemon's send reaches the lead, only when the send table
+(`internal/inject/sendtable`) takes the start's runtime, version, permission
+mode and managed settings SHA-256. Each comes from what the start itself
+verified, never from a field a lead could write: the runtime and the version
+of root's inputs, the settings digest the start checked against the file it
+hashed, and the permission mode of the start card, which counts only when an
+argument of the agent after the first is that word or ends in `=` and that
+word. A launch without a card or a mode, with the mode missing from the
+arguments, or whose capture part was not taken (so the session has no
+status-report hook and the part no tracker) is not sendable. Then the handler
+answers `disabled` as before. The send table has no row yet, so no holder
+takes messages yet.
+
+With a match, the part turns sending on once the start was released. The
+status says `takes_messages` exactly while sending is on, the start was not
+judged unsuccessful, and the session lives. At any other time the deliverer
+writes nothing and answers `not-now`, `not-ready`, written `nothing`. Before
+the fence the holder checks, in this order:
+
+1. The message ID was not used before in this launch. A repeated ID writes
+   nothing and is answered `refused`, `text`, written `nothing`, with the
+   detail `the message id was used before`. Otherwise the ID is recorded as
+   used before anything is written. The holder keeps the newest 1024 IDs of
+   the launch in memory. A restarted holder is a new launch with a new session,
+   and the daemon never sends again by itself.
+2. The first line is exactly the daemon's header of a desk send for that ID,
+   `[ataniq-msg id=<id> from=ataniq kind=desk]`.
+3. The rest of the text passes the injection library's body rule, so no other
+   line carries a header's marker.
+4. The rest of the text has no character that draws nothing, the Unicode
+   properties `Other_Default_Ignorable_Code_Point` and `Variation_Selector`.
+   The desk refuses those too.
+
+Each refusal is `refused`, `text`, written `nothing`, with a fixed detail that
+repeats none of the text. Only then does the fence run: the header line first,
+one bracketed paste, a second check and one Enter. The fence compares the
+card's permission mode with the mode the lead's screen shows, in the screen's
+own short names, so a mode that the screen recognizer does not know writes
+nothing.
 
 ## Input rules
 
@@ -653,7 +700,7 @@ keeps. A cap that is hit is counted, not silent.
 | One PTY read | 64 KiB; a longer burst is several chunks | none |
 | Terminal replies waiting for the input lock | 64 KiB | `reply_dropped_chunks`, `reply_dropped_bytes` |
 | Output the reader holds while a fence has the input lock | 4 MiB; the reader waits for room and drops nothing | `held_output_full` |
-| Connections | one writer and one viewer; at most 4 connections waiting for their Hello; at most 4 tickets waiting for their Hello, and in practice 2, because the holder keeps one ticket for each place; 8 control requests at once | `attach_refused_busy` (the place is taken), `attach_refused_handshake_full`, `control_refused_other` (a control request that is refused, a ticket refused with `busy` and the 8-request cap included, and a request that cannot be read; a wrong epoch and a peer that is not the daemon have counters of their own, and a refused `inject` is logged but not counted, except in a build with the `ataniq_canary` or the `ataniq_devlaunch` tag whose holder has a deliverer (only canary mode gives one): there the `busy` and `bad-request` refusals of `inject` are counted here) |
+| Connections | one writer and one viewer; at most 4 connections waiting for their Hello; at most 4 tickets waiting for their Hello, and in practice 2, because the holder keeps one ticket for each place; 8 control requests at once | `attach_refused_busy` (the place is taken), `attach_refused_handshake_full`, `control_refused_other` (a control request that is refused, a ticket refused with `busy` and the 8-request cap included, and a request that cannot be read; a wrong epoch and a peer that is not the daemon have counters of their own, and a refused `inject` is logged but not counted, except in a build with the `ataniq_canary` or the `ataniq_devlaunch` tag whose holder has a deliverer (canary mode with `--inject`, and a dev launch managed holder whose start the send table takes): there the `busy` and `bad-request` refusals of `inject` are counted here) |
 | Send buffer | 1 MiB of output for each client, plus one queued snapshot outside it | `resyncs`, `too_slow_disconnects`, `stalled_disconnects` |
 | Frame payload | 64 KiB from a client, 1 MiB from the holder, 64 KiB on the control socket | `bad_frames`; the connection is closed |
 | Snapshot frame | 19 MiB | the snapshot is not taken (`snapshot_errors`) |
@@ -730,8 +777,9 @@ a restart shows as the number going back to 1. An event is one write and
 survives a crash of the holder, but is not synced to disk each time.
 
 In a build with the `ataniq_canary` or the `ataniq_devlaunch` tag, whose
-holder was given a deliverer (only canary mode with `--inject` gives one; a
-build without a tag has none), an accepted `inject` request logs up to three
+holder was given a deliverer (canary mode with `--inject` gives one, and so
+does a dev launch managed holder whose start the send table takes; a build
+without a tag has none), an accepted `inject` request logs up to three
 `inject` events, each with the message ID, the command ID and the SHA-256 of
 the text in hex, never the text: one with the outcome `started`; one with the
 answer, its outcome and reason and the state `written-` and the amount written;

@@ -4,11 +4,13 @@ package main
 
 // The optional parts of a managed session: the one extension point of
 // serveManaged (managed_serve_linux.go) for what a build adds to a released
-// managed lead, such as the status-report hook or a recorder. A part is added
-// by a build-tagged file of its own, whose init appends it to managedParts; no
-// later part edits managed_serve_linux.go. The untagged and canary builds add
-// none, so their list is empty and none of this runs there
-// (TestManagedSeamReleaseClosure holds that the release binary holds no part).
+// managed lead, such as the status-report hook or a recorder. A part lives in
+// a build-tagged file of its own, and one init of a build-tagged file appends
+// the build's parts to managedParts in their one fixed order (for the dev
+// launch build, managed_inject_linux.go); no later part edits
+// managed_serve_linux.go. The untagged and canary builds add none, so their
+// list is empty and none of this runs there (TestManagedSeamReleaseClosure
+// holds that the release binary holds no part).
 //
 // Each part has four steps, run in this order for one launch:
 //
@@ -56,8 +58,8 @@ import (
 	"ataniq/internal/leadholder/session"
 )
 
-// managedParts are the optional parts of a managed session, in the order their
-// files' init appended them. Only a build-tagged file appends to it.
+// managedParts are the optional parts of a managed session, in the order the
+// one init that appends them gives. Only a build-tagged file appends to it.
 var managedParts []managedPart
 
 // managedPart is one optional part of a managed session.

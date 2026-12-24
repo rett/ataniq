@@ -10,7 +10,8 @@ package main
 // starts, so that the holder answers the client's query and knows from its
 // reports whether the lead's client is idle, working or showing a dialog, and
 // once the start is released it copies the tracker's totals into the
-// session's counters (counterPump, record_shared_linux.go).
+// session's counters (counterPump, record_shared_linux.go). It hands the
+// tracker to the inject part (captureTracker), whose bridge reads it.
 //
 // Only when root's capture switch for the project is on does it also run the
 // screen recorder of canary mode (package screenrec), into a new folder for
@@ -62,6 +63,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -138,10 +140,16 @@ type captureSettings struct {
 
 var captureConfig captureSettings
 
-// The capture part is the dev launch build's one optional part.
-func init() {
-	managedParts = append(managedParts, managedPart{name: "capture", prepare: prepareCapture})
-}
+// The capture part is the first of the dev launch build's optional parts; the
+// one init of managed_inject_linux.go adds it, before the inject part.
+
+// captureTracker hands the launch's tracker to the inject part
+// (managed_inject_linux.go): each prepare of the capture stores its tracker,
+// replacing what an earlier launch of the process left, and the inject part's
+// prepare, which runs after it, takes it. It counts there only when the
+// capture's prepare was taken, which the inject part checks by the one
+// status-report hook in its copy of the session's configuration.
+var captureTracker atomic.Pointer[osc7501.Tracker]
 
 // capture is the part's state for one launch.
 type capture struct {
@@ -165,6 +173,7 @@ type capture struct {
 // when the switch is on.
 func prepareCapture(cfg *session.Config, l partLaunch) (partSteps, error) {
 	c := &capture{launch: l, set: captureConfig, tracker: &osc7501.Tracker{}, opened: make(chan struct{})}
+	captureTracker.Store(c.tracker)
 	hook := injectbridge.Hook(c.tracker, nil)
 	if captureSwitchOn(l.Root, l.Layout.RecordingSwitchDir, l.Record.Key.Project, c.set.rootUID) && captureIntent(l.Record.LaunchIntent) {
 		// The recorder's lines are not logged, since they are text: only
