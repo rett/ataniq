@@ -89,14 +89,14 @@ type confirmationGeneration struct {
 // change only costs a key press. shown is the screen that was published, never
 // the last read, so that small differences cannot add up unseen.
 //
-// Other goroutines write behind view, generation and compose, so these are
+// Other goroutines write behind view, play, generation and compose, so these are
 // compared by pointer only and nothing here may follow them. The rootExpires of
 // a generation never changes once a screen has it.
 //
 // submitting and missed are left out: the worker's own state never has them.
 func (s *deskScreen) unchanged(shown *deskScreen) bool {
 	return shown != nil &&
-		s.view == shown.view && s.generation == shown.generation && s.compose == shown.compose &&
+		s.view == shown.view && s.play == shown.play && s.generation == shown.generation && s.compose == shown.compose &&
 		s.viewError == shown.viewError && s.waiting == shown.waiting &&
 		// The rows and capabilities hold plain values and pointers to them.
 		reflect.DeepEqual(s.rows, shown.rows) && s.index == shown.index &&

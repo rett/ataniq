@@ -443,7 +443,8 @@ func bar(dst []byte, row, cols int, text string) []byte {
 type deskScreen struct {
 	deskState
 	view       *View
-	viewError  string // fixed broker text for this selection, independent of command receipts
+	play       *playback // the open recording, nil without one; paint then shows nothing else
+	viewError  string    // fixed broker text for this selection, independent of command receipts
 	waiting    string
 	submitting chan uint64 // receives the resize revision after the verified paint and flush
 	missed     keyNote     // the footer's word on a key typed at this screen; only the terminal loop's copy sets it
@@ -653,6 +654,9 @@ func blankRow(row []deskgrid.Cell) bool {
 func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 	if !deskFrameFits(rows, cols) {
 		return deskgrid.Text([]byte("\x1b[2J"), 1, 1, min(cols, 9999), "terminal too small")
+	}
+	if s.play != nil {
+		return s.paintPlayback(rows, cols, now)
 	}
 	rows, cols = min(rows, deskgrid.MaxRows), min(cols, deskgrid.MaxCols)
 	v := s.viewAt(now)
