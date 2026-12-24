@@ -148,7 +148,9 @@ type managedSends struct {
 	// recorded, leaves it. A send to a locked launch proceeds only when it
 	// names that ID in UncertainID. The next admission of the same target
 	// at another launch drops it (dropEnded). A restart reads the same rule
-	// back from the journal (sendLocks).
+	// back from the journal (sendLocks). The receipt of a send that the lock
+	// refused names the ID, once its not-done outcome is recorded, unless it
+	// is that send's own.
 	locks map[sendLaunch]string
 	// spent holds the admission times of each principal's sends in the last
 	// minute, over all leads.
@@ -485,7 +487,8 @@ func (h *deskOperations) send(ctx context.Context, target string, raw json.RawMe
 	}
 	receipt := h.finish(adm, out)
 	result := resultUncertain
-	if r, ok := receipt.Receipt.(clientapi.LeadReceipt); ok {
+	r, ok := receipt.Receipt.(clientapi.LeadReceipt)
+	if ok {
 		result = r.Result
 	}
 	// A send that the lock refused leaves the lock as it is when its
@@ -494,6 +497,13 @@ func (h *deskOperations) send(ctx context.Context, target string, raw json.RawMe
 	// would read it back.
 	if proceeds || result == resultUncertain {
 		ss.settle(at, s.CommandID, result)
+	}
+	// Only now is the refusal certain, so only now does it name the message
+	// that the lock waits for. Two principals can use one command ID: a
+	// receipt never names its own, which the desk could not read.
+	if !proceeds && result == resultNotDone && lock != s.CommandID {
+		r.UncertainID = lock
+		receipt.Receipt = r
 	}
 	return receipt, nil
 }
