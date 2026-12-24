@@ -99,14 +99,16 @@ missing successor returns `SUCCESSOR_CONFLICT`.
 
 All names come from `internal/hostlayout`. The release names are shown; the dev
 launch layout adds `-dev` to the accounts and the group (`ataniq-render-dev`,
-`ataniq-render-witness-dev`, `ataniq-render-egress-dev` and
-`ataniq-render-gate-dev`) and names its folders `ataniq-devlaunch-render...`.
+`ataniq-render-witness-dev`, `ataniq-render-egress-dev`,
+`ataniq-render-anchor-relay-dev` and `ataniq-render-gate-dev`) and names its
+folders `ataniq-devlaunch-render...`.
 
 | Account or group | Is | Rules |
 | --- | --- | --- |
 | `ataniq-render` | The broker's system account, with its own group | No login shell, no home folder (its passwd home is `/`), no supplementary group. The broker refuses to run as root or as any other account. |
 | `ataniq-render-witness` | The witness's system account, with its own group | The same rules. The broker refuses to start when the witness's account is root or its own. |
 | `ataniq-render-egress` | The egress proxy's system account, with its own group | The same rules. The proxy refuses to run as root or as any other account. |
+| `ataniq-render-anchor-relay` | The anchor relay's system account, with its own group | The same rules. The relay refuses to run as root or as any other account, and refuses to start when the broker's account is root or its own. |
 | `ataniq-render-gate` | The gate group | It has no member, ever. The group that owns the broker's run folder is what lets a process reach the gate socket. |
 
 **The per-start supplementary group.** A managed workload gets the gate group
@@ -629,9 +631,9 @@ is always logged.
 
 **The managed policy.** The command serves only the host list, the signature
 and the listen address of the managed network policy, the one policy of every
-managed start. While that policy has no egress proxy (today it is
-`drop-local/1`), the command checks its running image and its account and then
-refuses to serve with
+managed start. Today that policy is `provider-only/1`, which has one. In a build
+whose managed policy has no egress proxy, the command checks its running image
+and its account and then refuses to serve with
 `refused: the managed network policy NAME has no egress proxy`, before it
 touches any descriptor. A managed policy with a proxy whose list is not ready
 is refused the same way, with
