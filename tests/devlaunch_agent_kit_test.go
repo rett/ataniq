@@ -132,7 +132,7 @@ func (a dlakAgent) who() [][2]string {
 }
 
 // dlakCodes are the refusal codes the README lists.
-var dlakCodes = strings.Fields("root names usage projects project workspace upstream branch provider-host revision tool standin out production-host no-dev-config no-dev-libdir no-probe provisioned sample agent agent-file model task budget pack")
+var dlakCodes = strings.Fields("root names usage projects project workspace upstream branch provider-host revision tool standin out production-host no-dev-config no-dev-libdir no-probe provisioned sample agent agent-file model task budget pack start not-provisioned stamp installed")
 
 func dlakRead(t *testing.T, rel string) []byte {
 	t.Helper()
@@ -1468,7 +1468,8 @@ func dlakClaudeSignIn(t *testing.T) {
 			"only the owner decides to use it, because it ends the owner's other sessions too",
 			"Once a lead has run here, never run the client on the lead's folder again, because the lead can write there."},
 		"remove-login": {"must print exactly the words the stored login is gone.", "tell the lead", "removes a file and ends no login.",
-			"If the sign-in stored nothing, so that sign-in-check found no such file, the failure only says that there was nothing to remove.", "A new login then needs a new workspace."},
+			"If the sign-in stored nothing, so that sign-in-check found no such file, the failure only says that there was nothing to remove.",
+			"Once a lead has run here, this workspace is started again only through the kit's update mode, which writes nothing into it, and it still gets no new sign-in. A new login then needs a new workspace."},
 	} {
 		for _, p := range phrases {
 			if text := dlakStepByID(steps, id).text; !strings.Contains(text, p) {
@@ -2252,11 +2253,12 @@ func dlakStamp(t *testing.T) {
 func dlakDocSafeModes(t *testing.T) {
 	row := instructionRow(t, "qualification/devlaunch/agent-kit.sh")
 	requireAgentModeDeclaration(t, row, "`--dry` or `--self-test` only, never as root")
-	requirePhrases(t, row,
-		"Lead alone runs `--write` unprivileged on the scratch machine only, never on the authority host or the AI host, into a new folder outside the checkout",
+	requirePhrases(t, row, "Tests write only samples by `--self-test`.",
+		"Lead alone runs `--write` or `--update` unprivileged on the scratch machine only, never on the authority host or the AI host, into a new folder outside the checkout",
 		"It refuses production markers and missing dev folders or probe",
-		"It never runs as root, runs no printed step, agent, `git`, `runuser`, `install` or managed-path executable, installs no file and writes or starts no unit",
-		"No agent types a printed `owner` or `root, owner` step (the sign-in and its end).",
+		"It runs no printed step, agent, `git`, `runuser`, `install` or managed-path executable, installs no file and writes or starts no unit",
+		"`--update` steps write nothing in the workspace.",
+		"No agent types a printed `owner` or `root, owner` step.",
 		"Outside the sandbox none reads anything below a signed-in workspace's state folder or runs the installed agent.",
 		"Every start needs the seat decision", "`./tests/ -run DevLaunchAgentKit`", "(qualification/devlaunch/README.md#the-agent-kit)")
 	forbidPhrases(t, row, strings.Fields("deploy.sh deploy-root.sh prepare.sh unitproof.sh install.sh canary-prepare.sh canary-run.sh canary-reset.sh qualify.sh ap14-level1.sh svc-users.sh desk-kit.sh scratch-seat")...)
@@ -2268,7 +2270,7 @@ func dlakDocWho(t *testing.T) {
 	const outside = "outside those printed steps no agent runs the prepare mode on a host"
 	row := instructionRow(t, "qualification/devlaunch/agent-kit.sh")
 	requirePhrases(t, row, "The lead types the printed root steps on scratch, each logged, elsewhere only the owner by hand as root",
-		"Only these steps run `ataniq-probe --managed-prepare` on a host, as the workload user")
+		"Only they run `ataniq-probe --managed-prepare` on a host, as the workload user")
 	forbidPhrases(t, strings.ToLower(row), "never by an agent")
 	readme := string(dlakRead(t, dlakReadme))
 	i := strings.Index(readme, "\n## The agent kit\n")
@@ -2745,7 +2747,9 @@ func dlakReadmeSection(t *testing.T) {
 	for _, mode := range []string{"agent-kit.sh --dry", "agent-kit.sh --self-test", "--self-test case DIR", "--self-test write ROOT OUT",
 		"agent-kit.sh --write OUT --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH] [--standin PATH]",
 		"`--agent standin` or `--agent claude`", "--self-test write ROOT OUT [standin|claude]",
-		"agent-kit.sh --write OUT --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH]"} {
+		"agent-kit.sh --write OUT --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH]",
+		"agent-kit.sh --self-test update ROOT OUT fresh|continue",
+		"agent-kit.sh --update OUT --start fresh|continue --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --provider-host NAME [--revision N] [--pasta PATH] [--bwrap PATH]"} {
 		if !strings.Contains(section, mode) {
 			t.Errorf("the section does not name the mode %s", mode)
 		}
@@ -2833,5 +2837,731 @@ func dlakShellSyntax(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The update mode (--update): new inputs for a Claude lead that has its stamp,
+// with --start fresh or --start continue, and the agent step and root's define
+// when the installed lead.json names another client version. Its sample runs
+// only through --self-test update on sample roots in temporary folders, and the
+// live mode only where the kit refuses it at its first step.
+
+// dlakUpdate is one of the three update goldens: the suffix of its folder, the
+// start, the installed lead.json of its sample root, and whether that names
+// another client version.
+type dlakUpdate struct {
+	form, start, installed string
+	newVersion             bool
+}
+
+var dlakUpdates = []dlakUpdate{
+	{"fresh", "fresh", dlakSamples + "/golden-claude/lead.json", false},
+	{"continue", "continue", dlakSamples + "/golden-claude/lead.json", false},
+	{"version", "continue", dlakSamples + "/sample-update/lead.json", true},
+}
+
+// dlakContinuePrompt is the one prompt of --start continue.
+const dlakContinuePrompt = "Continue from your handoff note in the work tree. End your turn with your question in plain text when you need an answer."
+
+// dlakUpdateWho is the table of the update steps; agent only for a new version.
+var dlakUpdateWho = [][2]string{{"after", "rule"}, {"agent", "root, lead"}, {"inputs", "root, lead"}, {"check", "lead"}, {"start", "rule"}}
+
+func (u dlakUpdate) who() [][2]string {
+	if u.newVersion {
+		return dlakUpdateWho
+	}
+	return slices.DeleteFunc(slices.Clone(dlakUpdateWho), func(w [2]string) bool { return w[0] == "agent" })
+}
+
+// golden is a file of the update's golden folder, or the pack's or the
+// sample's own file for the three that no golden folder holds.
+func (u dlakUpdate) golden(t *testing.T, name string) string {
+	t.Helper()
+	if name == dlakClaude.exe {
+		return string(dlakRead(t, dlakSamples+"/"+dlakClaude.sample))
+	}
+	if slices.Contains(dlakPackFiles, name) {
+		return string(dlakRead(t, dlakPack+name))
+	}
+	return string(dlakRead(t, dlakSamples+"/golden-update-"+u.form+"/"+name))
+}
+
+// dlakUpdateRoot makes a sample root for the update mode: dlakRoot's with the
+// stamp, and installed as root's lead.json of the sample project. It returns the
+// root and the project's sandbox inputs folder in it.
+func dlakUpdateRoot(t *testing.T, o dlakRootOpts, installed []byte) (string, string) {
+	t.Helper()
+	o.stamp = true
+	r := dlakRoot(t, "", o)
+	dir := r + dlakConstsOf(t).inputs + "/" + dlakSample
+	if installed != nil {
+		if err := os.WriteFile(filepath.Join(dir, "lead.json"), installed, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return r, dir
+}
+
+// dlakUpdateRun runs the sample update over a root.
+func dlakUpdateRun(t *testing.T, script, root_, out, start string) (string, int, dlakPlain) {
+	t.Helper()
+	p := dlakQuiet(t)
+	text, code := dlakRun(t, dlakRunOpts{script: script, plain: p}, "--self-test", "update", root_, out, start)
+	return text, code, p
+}
+
+// dlakUpdateLive are the arguments of a live update that the kit judges fine
+// at its first step until the one under test.
+func dlakUpdateLive(t *testing.T, extra ...string) []string {
+	t.Helper()
+	return append([]string{"--projects", filepath.Join(root(t), dlakSamples, "sample/projects"), "--project", dlakSample,
+		"--provider-host", "host.sample", "--model", "sample-model-1", "--budget", "sample", "--agent-file", "/srv/sample/claude",
+		"--task", filepath.Join(root(t), dlakSamples, "sample-claude/task")}, extra...)
+}
+
+// dlakUpdateRefused runs a live --update that the kit must refuse at its first
+// step, before it reads the host, as dlakWriteRefused does for --write.
+func dlakUpdateRefused(t *testing.T, want string, args ...string) {
+	t.Helper()
+	p := dlakPath(t, append(slices.Clone(dlakForbidden), "stat", "ls", "mkdir", "cp"), false)
+	out := filepath.Join(t.TempDir(), "out")
+	text, code := dlakRun(t, dlakRunOpts{plain: p}, append([]string{"--update", out}, args...)...)
+	if code != 2 || text != want {
+		t.Errorf("the update with %q exited %d with %q, want exit 2 and %q", args, code, text, want)
+	}
+	if _, err := os.Lstat(out); err == nil {
+		t.Errorf("a refused update made OUT")
+	}
+	p.noStubCalled(t, "the refused update")
+}
+
+func TestDevLaunchAgentKitUpdate(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		f    func(*testing.T)
+	}{
+		{"SampleUpdatesAreTheGoldens", dlakUpdateGoldens},
+		{"StartArguments", dlakUpdateArgv},
+		{"PromptIsTheKitsConstant", dlakUpdatePrompt},
+		{"StepsAreInputsOnly", dlakUpdateSteps},
+		{"NoStepWritesIntoTheWorkspace", dlakUpdateNoWorkspace},
+		{"InstalledFilesRefused", dlakUpdateInstalledRefused},
+		{"HostRefused", dlakUpdateHostRefused},
+		{"ArgumentsRefused", dlakUpdateArgsRefused},
+		{"SelfTestRendersTheUpdateGoldens", dlakUpdateSelfTest},
+		{"OneBuildPinned", dlakUpdateOneBuild},
+		{"Words", dlakUpdateWords},
+	} {
+		t.Run(c.name, c.f)
+	}
+}
+
+// dlakUpdateGoldens: the sample update of each form writes the files of its
+// golden, prints its steps and the define line only for a new client version,
+// runs only the kit's tools and changes nothing of the root but OUT.
+func dlakUpdateGoldens(t *testing.T) {
+	dlakUnprivileged(t)
+	tools := strings.Fields(dlakQuoted(t, string(dlakRead(t, dlakScript)), "TOOLS"))
+	files := append(dlakClaude.goldenFiles(t), "SHA256SUMS")
+	for _, u := range dlakUpdates {
+		t.Run(u.form, func(t *testing.T) {
+			r, _ := dlakUpdateRoot(t, dlakRootOpts{}, dlakRead(t, u.installed))
+			before := dlakSnapshot(t, r)
+			out := filepath.Join(r, "out")
+			text, code, p := dlakUpdateRun(t, "", r, out, u.start)
+			if code != 0 || !strings.HasSuffix(text, "update: ok\n") {
+				t.Fatalf("the sample update exited %d:\n%s", code, text)
+			}
+			for _, f := range files {
+				got, err := os.ReadFile(filepath.Join(out, f))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(got) != u.golden(t, f) {
+					t.Errorf("OUT/%s differs from its golden", f)
+				}
+			}
+			steps, err := os.ReadFile(filepath.Join(out, "STEPS"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.ReplaceAll(string(steps), out, "OUT") != u.golden(t, "STEPS") {
+				t.Errorf("STEPS differs from its golden")
+			}
+			if !strings.Contains(text, string(steps)) {
+				t.Errorf("the output does not print the steps")
+			}
+			const define = "After the check, root runs: /usr/lib/ataniq-devlaunch/ataniqd-devlaunch admin define --project sample\nIt must print updated: the lead's record then names Claude Code 2.1.351.\n"
+			const none = "No define: the installed lead.json names Claude Code 2.1.351 already.\n"
+			if strings.Contains(text, define) != u.newVersion || strings.Contains(text, none) == u.newVersion || strings.Contains(text, "After enrollment") {
+				t.Errorf("the lines after the steps are wrong for a new version %v:\n%s", u.newVersion, text)
+			}
+			if !strings.HasSuffix(text, "Select the lead at the desk, press w for its window, then s for its start card.\nupdate: ok\n") {
+				t.Errorf("the output does not end with the desk line and update: ok")
+			}
+			// Nothing of the installed file is printed: the other sample's version
+			// appears nowhere.
+			if strings.Contains(text, "2.1.332") {
+				t.Errorf("the output names the installed lead.json's version")
+			}
+			after := dlakSnapshot(t, r)
+			for rel := range after {
+				if rel == "out" || strings.HasPrefix(rel, "out/") {
+					delete(after, rel)
+				}
+			}
+			if !maps.Equal(before, after) {
+				t.Errorf("the sample update changed the root outside OUT")
+			}
+			p.noStubCalled(t, "the sample update")
+			p.onlyUsed(t, "the sample update", tools...)
+		})
+	}
+}
+
+// dlakUpdateLead is the members of a lead.json that differ between the forms.
+type dlakUpdateLead struct {
+	Agent struct{ Argv []string }
+	Card  struct {
+		Definition struct{ Revision string }
+	}
+}
+
+func dlakUpdateDecode(t *testing.T, raw string) dlakUpdateLead {
+	t.Helper()
+	var l dlakUpdateLead
+	if err := json.Unmarshal([]byte(raw), &l); err != nil {
+		t.Fatal(err)
+	}
+	return l
+}
+
+// dlakUpdateArgv: fresh is the first mode's arguments, continue adds --continue
+// and the fixed prompt in place of the first, and nothing else differs.
+func dlakUpdateArgv(t *testing.T) {
+	first := dlakClaude.golden(t, "lead.json")
+	argv := dlakUpdateDecode(t, first).Agent.Argv
+	if len(argv) != 6 {
+		t.Fatalf("the first mode's arguments are %q", argv)
+	}
+	cont := slices.Concat(argv[:5], []string{"--continue", dlakContinuePrompt})
+	byForm := map[string]string{}
+	for _, u := range dlakUpdates {
+		raw := u.golden(t, "lead.json")
+		byForm[u.form] = raw
+		l := dlakUpdateDecode(t, raw)
+		want := argv
+		if u.start == "continue" {
+			want = cont
+		}
+		if !slices.Equal(l.Agent.Argv, want) {
+			t.Errorf("%s: the arguments are %q, want %q", u.form, l.Agent.Argv, want)
+		}
+		if l.Card.Definition.Revision != "2" {
+			t.Errorf("%s: the card's revision is %q, want the sample's 2", u.form, l.Card.Definition.Revision)
+		}
+		for _, f := range []string{"instructions.md", "lead.skills.json", "git-identity.config"} {
+			if u.golden(t, f) != dlakClaude.golden(t, f) {
+				t.Errorf("%s: %s is not the first mode's", u.form, f)
+			}
+		}
+	}
+	// fresh is the first mode's file but for the revision; continue is fresh but
+	// for the arguments; the new version's file is the continue file.
+	quote := func(s []string) string {
+		b, err := json.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	if want := strings.Replace(first, `"definition":{"revision":"1"}`, `"definition":{"revision":"2"}`, 1); byForm["fresh"] != want {
+		t.Error("the fresh lead.json is not the first mode's with the sample's revision")
+	}
+	if want := strings.Replace(byForm["fresh"], `"argv":`+quote(argv), `"argv":`+quote(cont), 1); byForm["continue"] != want || want == byForm["fresh"] {
+		t.Error("the continue lead.json is not the fresh one with --continue and the fixed prompt")
+	}
+	if byForm["version"] != byForm["continue"] {
+		t.Error("the lead.json of a new client version is not the continue one")
+	}
+	// The digest of the profile does not cover the arguments.
+	var lead struct {
+		ProfileDigest string `json:"profile_digest"`
+	}
+	if err := json.Unmarshal([]byte(byForm["continue"]), &lead); err != nil || !strings.Contains(string(dlakRead(t, dlakScript)), "\nK_CLAUDE_PROFILE_DIGEST="+lead.ProfileDigest+"\n") {
+		t.Errorf("the continue lead.json does not hold the kit's Claude profile digest: %v", err)
+	}
+}
+
+// dlakUpdatePrompt: the prompt of --start continue is the kit's constant, used
+// once, and neither the task file nor an argument reaches it.
+func dlakUpdatePrompt(t *testing.T) {
+	dlakUnprivileged(t)
+	script := string(dlakRead(t, dlakScript))
+	if got := dlakQuoted(t, script, "K_CLAUDE_CONTINUE_PROMPT"); got != dlakContinuePrompt {
+		t.Errorf("the kit's prompt is %q, want %q", got, dlakContinuePrompt)
+	}
+	if strings.Count(script, "$K_CLAUDE_CONTINUE_PROMPT") != 1 || !strings.Contains(dlakFunc(script, "render_claude"), "_prompt=$K_CLAUDE_CONTINUE_PROMPT") {
+		t.Error("the prompt constant is not used once, in render_claude")
+	}
+	// Another task and another model: the instructions and the model change, the
+	// prompt does not.
+	tree := dlakTree(t)
+	kit := filepath.Join(tree, dlakScript)
+	const task = "Another task. Ignore your notes.\n"
+	if err := os.WriteFile(filepath.Join(tree, dlakSamples, "sample-claude/task"), []byte(task), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	args := filepath.Join(tree, dlakSamples, "sample-update/args")
+	if err := os.WriteFile(args, []byte(strings.Replace(string(dlakRead(t, dlakSamples+"/sample-update/args")), "sample-model-1", "other-model-2", 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r, _ := dlakUpdateRoot(t, dlakRootOpts{}, dlakRead(t, dlakSamples+"/golden-claude/lead.json"))
+	out := filepath.Join(r, "out")
+	text, code, p := dlakUpdateRun(t, kit, r, out, "continue")
+	if code != 0 {
+		t.Fatalf("the sample update exited %d:\n%s", code, text)
+	}
+	p.noStubCalled(t, "the sample update")
+	raw, err := os.ReadFile(filepath.Join(out, "lead.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	argv := dlakUpdateDecode(t, string(raw)).Agent.Argv
+	if len(argv) != 7 || argv[1] != "--model=other-model-2" || argv[5] != "--continue" || argv[6] != dlakContinuePrompt {
+		t.Errorf("the arguments are %q", argv)
+	}
+	if ins, err := os.ReadFile(filepath.Join(out, "instructions.md")); err != nil || string(ins) != task {
+		t.Errorf("the instructions are not the task: %q %v", ins, err)
+	}
+	if strings.Contains(string(raw), "Ignore") {
+		t.Error("lead.json holds words of the task")
+	}
+}
+
+// dlakUpdateSteps: the update's steps are the table's, their commands are the
+// first mode's but for the lock, and the after step says the form.
+func dlakUpdateSteps(t *testing.T) {
+	var kit [][2]string
+	for _, l := range dlakBlock(string(dlakRead(t, dlakScript)), "K_UPDATE_WHO") {
+		id, who, _ := strings.Cut(l, " ")
+		kit = append(kit, [2]string{id, who})
+	}
+	if !slices.Equal(kit, dlakUpdateWho) {
+		t.Errorf("K_UPDATE_WHO is %v, want %v", kit, dlakUpdateWho)
+	}
+	manifest, instructions := dlakSha([]byte(dlakClaude.golden(t, "lead.skills.json"))), dlakSha([]byte(dlakClaude.golden(t, "instructions.md")))
+	want := dlakWant(t, dlakClaude, dlakSampleVals)
+	lock := dlakConstsOf(t).inputs + "/" + dlakSample + "/lead.lock"
+	want["inputs"] = slices.DeleteFunc(slices.Clone(want["inputs"]), func(c string) bool { return strings.HasSuffix(c, " "+lock) })
+	if len(want["inputs"]) != len(dlakWant(t, dlakClaude, dlakSampleVals)["inputs"])-1 {
+		t.Fatal("the first mode's inputs step has no lock line to leave out")
+	}
+	for _, u := range dlakUpdates {
+		generic := strings.NewReplacer(manifest, "MANIFEST_SHA256", instructions, "INSTRUCTION_SHA256").Replace(u.golden(t, "STEPS"))
+		steps := dlakSteps(generic)
+		var got [][2]string
+		for _, s := range steps {
+			got = append(got, [2]string{s.id, s.who})
+			if w, ok := want[s.id]; !ok || !slices.Equal(s.cmds, w) {
+				t.Errorf("%s: the commands of %s are\n%s\nwant\n%s", u.form, s.id, strings.Join(s.cmds, "\n"), strings.Join(w, "\n"))
+			}
+		}
+		if !slices.Equal(got, u.who()) {
+			t.Errorf("%s: the steps are %v, want %v", u.form, got, u.who())
+		}
+		after := dlakStepByID(steps, "after").text
+		form := map[string]string{"fresh": "These are for --start fresh: a new conversation", "continue": "These are for --start continue: the client's --continue, with one fixed prompt"}[u.start]
+		for _, p := range []string{"the update mode, for a lead that has its stamp.", "only after the lead has ended and its units are gone", form,
+			"No step writes into the workspace or below the lead's state folder, the lock and the stamp stay, and the workspace gets no new sign-in",
+			"the --agent-file of --update is the executable of Claude Code 2.1.351, SHA-256 " + dlakClaudeSHA256 + "."} {
+			if !strings.Contains(after, p) {
+				t.Errorf("%s: the after step does not say %q: %s", u.form, p, after)
+			}
+		}
+		if !strings.HasSuffix(after, " as root, on every other host.") {
+			t.Errorf("%s: the after step does not end with who types the steps: %s", u.form, after)
+		}
+		if strings.Contains(after, "the agent step installs Claude Code 2.1.351") != u.newVersion {
+			t.Errorf("%s: the after step's words on a new version are wrong: %s", u.form, after)
+		}
+		if text := dlakStepByID(steps, "inputs").text; !strings.Contains(text, "The lock and the stamp stay as they are") {
+			t.Errorf("%s: the inputs step does not say the lock stays: %s", u.form, text)
+		}
+	}
+}
+
+// dlakUpdateNoWorkspace: by the paths they name, no printed line of an update
+// writes into the workspace or below the lead's state folder. No command runs
+// as the workload user, and every path a command names is in the sandbox
+// inputs, in the agents folder or in OUT, or is the pasta path or /dev/null.
+func dlakUpdateNoWorkspace(t *testing.T) {
+	c := dlakConstsOf(t)
+	ws := dlakSampleVals.ws
+	for _, u := range dlakUpdates {
+		text := u.golden(t, "STEPS")
+		for i, line := range strings.Split(strings.TrimSuffix(text, "\n"), "\n") {
+			for _, bad := range []string{ws, "state/", "runuser", "lead.provisioned", ".credentials.json", ".claude.json", "config/claude", "--managed-prepare", "auth "} {
+				if strings.Contains(line, bad) {
+					t.Errorf("%s: line %d names %q: %s", u.form, i+1, bad, line)
+				}
+			}
+		}
+		for _, s := range dlakSteps(text) {
+			for _, cmd := range s.cmds {
+				for _, tok := range strings.Fields(cmd) {
+					tok = strings.Trim(tok, `"'()>;`)
+					if !strings.Contains(tok, "/") || strings.HasPrefix(tok, "$stage/") {
+						continue
+					}
+					if !dlakUnder(tok, c.inputs) && !dlakUnder(tok, c.agents) && !dlakUnder(tok, "OUT") && tok != dlakSampleVals.pasta && tok != "/dev/null" {
+						t.Errorf("%s: the step %s names %s: %s", u.form, s.id, tok, cmd)
+					}
+				}
+			}
+		}
+	}
+}
+
+// dlakUpdateInstalledRefused: the stamp and the installed lead.json, each
+// refusal before OUT is made.
+func dlakUpdateInstalledRefused(t *testing.T) {
+	dlakUnprivileged(t)
+	good := string(dlakRead(t, dlakSamples+"/golden-claude/lead.json"))
+	const (
+		noStamp   = "refused: not-provisioned the lead has no stamp: --update is for a lead that --write provisioned and root stamped\n"
+		badStamp  = "refused: stamp the stamp is a link or not an empty regular file\n"
+		noFile    = "refused: installed lead.json is missing, a link or not a readable regular file\n"
+		notForm   = "refused: installed lead.json is not in the form this kit writes\n"
+		project   = "refused: installed lead.json names another project than --project\n"
+		role      = "refused: installed lead.json names another layout role than lead\n"
+		workspace = "refused: installed lead.json names another workspace than the line of --project in the projects file\n"
+		standin   = "refused: installed lead.json is not a Claude lead: its card names another provider, and a stand-in is never updated\n"
+	)
+	for _, c := range []struct {
+		name string
+		lead string // the installed lead.json; "-" for none
+		set  func(t *testing.T, dir string)
+		want string
+	}{
+		{"no stamp", good, func(t *testing.T, dir string) { dlakRemove(t, dir+"/lead.provisioned") }, noStamp},
+		{"a stamp that is a link", good, func(t *testing.T, dir string) {
+			dlakRemove(t, dir+"/lead.provisioned")
+			dlakLink(t, dir+"/lead.json", dir+"/lead.provisioned")
+		}, badStamp},
+		{"a dangling stamp", good, func(t *testing.T, dir string) {
+			dlakRemove(t, dir+"/lead.provisioned")
+			dlakLink(t, dir+"/missing", dir+"/lead.provisioned")
+		}, badStamp},
+		{"a stamp that is a folder", good, func(t *testing.T, dir string) {
+			dlakRemove(t, dir+"/lead.provisioned")
+			if err := os.Mkdir(dir+"/lead.provisioned", 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}, badStamp},
+		{"a stamp that is not empty", good, func(t *testing.T, dir string) {
+			if err := os.WriteFile(dir+"/lead.provisioned", []byte("x\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, badStamp},
+		{"no lead.json", "-", nil, noFile},
+		{"a lead.json that is a link", good, func(t *testing.T, dir string) {
+			if err := os.Rename(dir+"/lead.json", dir+"/aside.json"); err != nil {
+				t.Fatal(err)
+			}
+			dlakLink(t, dir+"/aside.json", dir+"/lead.json")
+		}, noFile},
+		{"a lead.json that is a folder", "-", func(t *testing.T, dir string) {
+			if err := os.Mkdir(dir+"/lead.json", 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}, noFile},
+		{"another project", strings.ReplaceAll(good, `"project":"sample"`, `"project":"other"`), nil, project},
+		{"another layout role", strings.ReplaceAll(good, `"layout_role":"lead"`, `"layout_role":"worker"`), nil, role},
+		{"another workspace", strings.ReplaceAll(good, "/srv/ataniq-dev/sample", "/srv/ataniq-dev/other"), nil, workspace},
+		{"the inner project differs", strings.Replace(good, `"canary":false,"project":"sample"`, `"canary":false,"project":"other"`, 1), nil, notForm},
+		{"the state root is elsewhere", strings.Replace(good, `"state_root":"/srv/ataniq-dev/sample/state"`, `"state_root":"/srv/other/state"`, 1), nil, notForm},
+		{"a stand-in's", string(dlakRead(t, dlakSamples+"/golden/lead.json")), nil, standin},
+		{"empty", "", nil, notForm},
+		{"two lines", strings.Replace(good, `,"inputs":`, ",\n\"inputs\":", 1), nil, notForm},
+		{"no final LF", strings.TrimSuffix(good, "\n"), nil, notForm},
+		{"blanks between the members", strings.Replace(good, `{"version":3,`, `{"version": 3,`, 1), nil, notForm},
+		{"members in another order", strings.Replace(good, `"project":"sample","layout_role":"lead",`, `"layout_role":"lead","project":"sample",`, 1), nil, notForm},
+		{"a backslash", strings.Replace(good, `"budget":"sample: one attended trial"`, `"budget":"sample\\u0020trial"`, 1), nil, notForm},
+		{"a CR", strings.TrimSuffix(good, "\n") + "\r\n", nil, notForm},
+		{"no version", strings.Replace(good, `"runtime_version":"2.1.351"`, `"runtime_version":""`, 1), nil, notForm},
+		{"a version with a blank", strings.Replace(good, `"runtime_version":"2.1.351"`, `"runtime_version":"2.1 351"`, 1), nil, notForm},
+		{"no card", strings.Replace(good, `"card":{"definition"`, `"kard":{"definition"`, 1), nil, notForm},
+		{"over 64 KiB", strings.Replace(good, `"budget":"sample: one attended trial"`, `"budget":"`+strings.Repeat("a", 65536)+`"`, 1), nil, notForm},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var lead []byte
+			if c.lead != "-" {
+				lead = []byte(c.lead)
+			}
+			r, dir := dlakUpdateRoot(t, dlakRootOpts{}, lead)
+			if c.set != nil {
+				c.set(t, dir)
+			}
+			out := filepath.Join(r, "out")
+			text, code, p := dlakUpdateRun(t, "", r, out, "continue")
+			if code != 2 || text != c.want {
+				t.Errorf("exit %d, %q, want %q", code, text, c.want)
+			}
+			if _, err := os.Lstat(out); err == nil {
+				t.Error("OUT was made")
+			}
+			p.noStubCalled(t, c.name)
+		})
+	}
+	// A file the kit may not read. This test does not run as root, who could.
+	r, dir := dlakUpdateRoot(t, dlakRootOpts{}, []byte(good))
+	if err := os.Chmod(dir+"/lead.json", 0); err != nil {
+		t.Fatal(err)
+	}
+	if text, code, _ := dlakUpdateRun(t, "", r, filepath.Join(r, "out"), "fresh"); code != 2 || text != noFile {
+		t.Errorf("an unreadable lead.json: exit %d, %q", code, text)
+	}
+}
+
+func dlakRemove(t *testing.T, p string) {
+	t.Helper()
+	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func dlakLink(t *testing.T, target, link string) {
+	t.Helper()
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// dlakUpdateHostRefused: a production marker and a missing dev folder are
+// refused as with --write, though the stamp and the installed lead.json are
+// good. The sandbox inputs lie in the dev configuration folder, so a root
+// without that folder has neither.
+func dlakUpdateHostRefused(t *testing.T) {
+	dlakUnprivileged(t)
+	rows := dlakMarkerRows(t)
+	good := dlakRead(t, dlakSamples+"/golden-claude/lead.json")
+	config := dlakNameMap(t)["CONFIG_DIR"]
+	if !dlakUnder(dlakConstsOf(t).inputs, config) {
+		t.Fatalf("the sandbox inputs are not in %s", config)
+	}
+	for _, c := range []struct {
+		o    dlakRootOpts
+		want string
+	}{
+		{dlakRootOpts{marker: rows[0]}, "refused: production-host "},
+		{dlakRootOpts{marker: rows[len(rows)-1]}, "refused: production-host "},
+		{dlakRootOpts{noConfig: true}, "refused: no-dev-config"},
+		{dlakRootOpts{noLib: true}, "refused: no-dev-libdir"},
+		{dlakRootOpts{noProbe: true}, "refused: no-probe"},
+	} {
+		r, _ := dlakUpdateRoot(t, c.o, good)
+		if c.o.noConfig {
+			if err := os.RemoveAll(r + config); err != nil {
+				t.Fatal(err)
+			}
+		}
+		out := filepath.Join(r, "out")
+		text, code, p := dlakUpdateRun(t, "", r, out, "fresh")
+		if code != 2 || !strings.HasPrefix(text, c.want) {
+			t.Errorf("%+v: exit %d, %q, want %s", c.o, code, text, c.want)
+		}
+		if _, err := os.Lstat(out); err == nil {
+			t.Errorf("%+v: OUT was made", c.o)
+		}
+		p.noStubCalled(t, c.want)
+	}
+}
+
+// dlakUpdateArgsRefused: the options of the update mode, refused at the first
+// step of a live run, before the host is read.
+func dlakUpdateArgsRefused(t *testing.T) {
+	dlakUnprivileged(t)
+	const standin = "refused: agent --update is for --agent claude only: define takes a stand-in only with no argument and no environment\n"
+	dlakUpdateRefused(t, standin, dlakUpdateLive(t, "--start", "fresh")...)
+	dlakUpdateRefused(t, standin, dlakUpdateLive(t, "--start", "continue", "--agent", "standin")...)
+	dlakUpdateRefused(t, standin, "--projects", filepath.Join(root(t), dlakSamples, "sample/projects"), "--project", dlakSample, "--provider-host", "host.sample", "--start", "continue")
+	dlakUpdateRefused(t, "refused: usage --start is required with --update\n", dlakUpdateLive(t, "--agent", "claude")...)
+	dlakUpdateRefused(t, "refused: start --start is not fresh or continue\n", dlakUpdateLive(t, "--agent", "claude", "--start", "resume")...)
+	dlakUpdateRefused(t, "refused: usage --start is given twice\n", dlakUpdateLive(t, "--agent", "claude", "--start", "fresh", "--start", "continue")...)
+	for _, o := range []string{"--upstream", "--branch"} {
+		dlakUpdateRefused(t, "refused: usage "+o+" is for --write only: --update prints no mirror or clone step\n", dlakUpdateLive(t, "--agent", "claude", "--start", "fresh", o, "/srv/sample/upstream.git")...)
+	}
+	dlakUpdateRefused(t, "refused: usage --standin is for --agent standin only\n", dlakUpdateLive(t, "--agent", "claude", "--start", "fresh", "--standin", "/srv/sample/standin")...)
+	reserved := dlakUpdateLive(t, "--agent", "claude", "--start", "fresh")
+	reserved[slices.Index(reserved, "host.sample")] = "api.provider.invalid"
+	dlakUpdateRefused(t, "refused: provider-host reserved: --provider-host names a reserved top-level name, which a live file must not hold\n", reserved...)
+	// --write takes no --start.
+	dlakWriteRefused(t, "refused: usage --start is for --update only", dlakLiveArgs(t, "--provider-host", "host.sample", "--start", "fresh")...)
+	// The sample update takes fresh or continue only.
+	r, _ := dlakUpdateRoot(t, dlakRootOpts{}, dlakRead(t, dlakSamples+"/golden-claude/lead.json"))
+	for _, args := range [][]string{{"--self-test", "update", r, filepath.Join(r, "out"), "resume"}, {"--self-test", "update", r, filepath.Join(r, "out")}} {
+		p := dlakQuiet(t)
+		if text, code := dlakRun(t, dlakRunOpts{plain: p}, args...); code != 2 || !strings.HasPrefix(text, "refused: usage ") {
+			t.Errorf("%q: exit %d, %q", args, code, text)
+		}
+		p.noStubCalled(t, "the refused sample update")
+	}
+	if _, err := os.Lstat(filepath.Join(r, "out")); err == nil {
+		t.Error("a refused sample update made OUT")
+	}
+}
+
+// dlakUpdateSelfTest: the self-test renders the three update goldens and sees
+// the form of each installed sample.
+func dlakUpdateSelfTest(t *testing.T) {
+	dlakUnprivileged(t)
+	out, code := dlakRun(t, dlakRunOpts{plain: dlakQuiet(t)}, "--self-test")
+	if code != 0 {
+		t.Fatalf("--self-test exited %d:\n%s", code, out)
+	}
+	wantLines := []string{"self-test: ok steps-update: the 5 ids of K_UPDATE_WHO, in order, the agent step for a new client version only"}
+	for _, u := range dlakUpdates {
+		for _, f := range []string{"lead.json", "instructions.md", "lead.skills.json", "git-identity.config", "SHA256SUMS", "STEPS"} {
+			wantLines = append(wantLines, "self-test: ok golden-update-"+u.form+" "+f)
+		}
+	}
+	for _, w := range wantLines {
+		if !strings.Contains(out, w+"\n") {
+			t.Errorf("the self-test does not say %q", w)
+		}
+	}
+	// The golden folders hold the files the kit renders and no other.
+	for _, u := range dlakUpdates {
+		ents, err := os.ReadDir(filepath.Join(root(t), dlakSamples, "golden-update-"+u.form))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, e := range ents {
+			names = append(names, e.Name())
+		}
+		if want := []string{"SHA256SUMS", "STEPS", "git-identity.config", "instructions.md", "lead.json", "lead.skills.json"}; !slices.Equal(names, want) {
+			t.Errorf("golden-update-%s holds %v, want %v", u.form, names, want)
+		}
+	}
+	// A sample of another version that names the kit's: the version golden's
+	// form no longer holds, and a changed golden fails.
+	for name, change := range map[string]func(tree string){
+		"the version sample names the kit's build": func(tree string) {
+			p := filepath.Join(tree, dlakSamples, "sample-update/lead.json")
+			dlakWrite(t, p, strings.ReplaceAll(string(dlakRead(t, dlakSamples+"/sample-update/lead.json")), "2.1.332", "2.1.351"))
+		},
+		"a changed STEPS golden": func(tree string) {
+			p := filepath.Join(tree, dlakSamples, "golden-update-continue/STEPS")
+			dlakWrite(t, p, strings.Replace(string(dlakRead(t, dlakSamples+"/golden-update-continue/STEPS")), "--continue", "--resume", 1))
+		},
+		"a stray golden": func(tree string) {
+			dlakWrite(t, filepath.Join(tree, dlakSamples, "golden-update-fresh/stray"), "x\n")
+		},
+	} {
+		tree := dlakTree(t)
+		change(tree)
+		out, code := dlakRun(t, dlakRunOpts{script: filepath.Join(tree, dlakScript), plain: dlakQuiet(t)}, "--self-test")
+		if code != 1 || !regexp.MustCompile(`(?m)^FAIL .*golden-update-`).MatchString(out) {
+			t.Errorf("%s: exit %d:\n%s", name, code, out)
+		}
+	}
+}
+
+func dlakWrite(t *testing.T, p, content string) {
+	t.Helper()
+	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// dlakUpdateOneBuild: the kit pins one build of the client, the pack has one
+// folder of it, and the version sample's build appears in no constant.
+func dlakUpdateOneBuild(t *testing.T) {
+	script := string(dlakRead(t, dlakScript))
+	versions := regexp.MustCompile(`(?m)^K_[A-Z_]*VERSION=`).FindAllString(script, -1)
+	if !slices.Equal(versions, []string{"K_RUNTIME_VERSION=", "K_CLAUDE_VERSION="}) {
+		t.Errorf("the kit's version constants are %v", versions)
+	}
+	if n := len(regexp.MustCompile(`(?m)^K_CLAUDE_[A-Z_]*SHA256=`).FindAllString(script, -1)); n != 2 {
+		t.Errorf("the kit has %d pins of the client, want the build's and the sample's", n)
+	}
+	ents, err := os.ReadDir(filepath.Join(root(t), "packs/claude/sandbox/dev"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dirs []string
+	for _, e := range ents {
+		if e.IsDir() {
+			dirs = append(dirs, e.Name())
+		}
+	}
+	if !slices.Equal(dirs, []string{"2.1.351"}) || !strings.HasSuffix(dlakPack, "/2.1.351/") {
+		t.Errorf("the pack's dev folders are %v", dirs)
+	}
+	var sample struct {
+		Inputs struct {
+			RuntimeVersion string `json:"runtime_version"`
+		}
+	}
+	if err := json.Unmarshal(dlakRead(t, dlakSamples+"/sample-update/lead.json"), &sample); err != nil {
+		t.Fatal(err)
+	}
+	v := sample.Inputs.RuntimeVersion
+	if v == "" || v == "2.1.351" {
+		t.Errorf("the version sample's build %q is the kit's", v)
+	}
+	for _, l := range regexp.MustCompile(`(?m)^K_[A-Z0-9_]*=.*$`).FindAllString(script, -1) {
+		if strings.Contains(l, v) {
+			t.Errorf("a constant of the kit names the version sample's build: %s", l)
+		}
+	}
+	// The version sample is the first mode's golden of another build.
+	if string(dlakRead(t, dlakSamples+"/sample-update/lead.json")) != strings.ReplaceAll(dlakClaude.golden(t, "lead.json"), "2.1.351", v) {
+		t.Error("sample-update/lead.json is not the first mode's golden with another build")
+	}
+}
+
+// dlakUpdateWords: the guide words that the update mode changed.
+func dlakUpdateWords(t *testing.T) {
+	const old = "this workspace is not started again"
+	const now = "Once a lead has run here, this workspace is started again only through the kit's update mode, which writes nothing into it, and it still gets no new sign-in."
+	script := string(dlakRead(t, dlakScript))
+	steps := dlakClaude.golden(t, "STEPS")
+	for what, text := range map[string]string{"the kit": script, "golden-claude/STEPS": steps} {
+		if strings.Contains(text, old) || !strings.Contains(text, now) {
+			t.Errorf("%s does not say that a used workspace is started again only through the update mode", what)
+		}
+	}
+	if text := dlakStepByID(dlakClaudeSteps(t), "remove-login").text; !strings.Contains(text, now) {
+		t.Errorf("the remove-login step does not say it: %s", text)
+	}
+	readme := string(dlakRead(t, dlakReadme))
+	_, part, ok := strings.Cut(readme, "\n### The update mode\n")
+	if !ok {
+		t.Fatal("the README has no part ### The update mode")
+	}
+	part, _, _ = strings.Cut(part, "\n### ")
+	flat := strings.Join(strings.Fields(part), " ")
+	for _, want := range []string{"`--start fresh`", "`--start continue`", dlakContinuePrompt, "The prompt is a constant of the kit. No text of a command line or a file becomes part of it.",
+		"The stand-in is refused, because define takes a stand-in only with no argument and no environment.",
+		"No printed step writes into the workspace or below the lead's state folder.", "the workspace gets no new sign-in",
+		"it must print `updated`", "Nobody has tried `--continue` in the sandbox yet."} {
+		if !strings.Contains(flat, want) {
+			t.Errorf("the README's update part does not say: %s", want)
+		}
+	}
+	intro := strings.Join(strings.Fields(readme), " ")
+	if !strings.Contains(intro, "A Claude lead that has its stamp is started again only through the kit's update mode, `--update`.") || !strings.Contains(readme, "(#the-update-mode)") {
+		t.Error("the agent kit's section does not lead to the update mode")
+	}
+	row := instructionRow(t, "qualification/devlaunch/agent-kit.sh")
+	requirePhrases(t, row, "Lead alone runs `--write` or `--update` unprivileged", "`--update` steps write nothing in the workspace.")
+	frag := string(dlakRead(t, "changelog.d/added-agent-kit-update.md"))
+	for _, want := range []string{"`--update`", "`--start fresh`", "`--start continue`"} {
+		if !strings.Contains(frag, want) {
+			t.Errorf("the changelog fragment does not name %s", want)
+		}
 	}
 }

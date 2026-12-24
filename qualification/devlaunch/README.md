@@ -1181,6 +1181,11 @@ deploy kit's executables or the dev executable folder: the agent's copy lives
 below `/usr/lib/ataniq-devlaunch-agents`, outside `/usr/lib/ataniq-devlaunch`.
 Every start still needs the seat decision.
 
+A Claude lead that has its stamp is started again only through the kit's update
+mode, `--update`. It renders new inputs for the same workspace and prints only
+the steps that install them, none that writes into the workspace: see
+[The update mode](#the-update-mode).
+
 For the stand-in it takes what it renders from the configuration kit's
 `projects` file, the stand-in that `make canary-build` builds (`build/canary/ataniq-canary-standin`,
 or the file `--standin` names), the arguments below and its own constants (the
@@ -1262,15 +1267,17 @@ agent-kit.sh --dry
 agent-kit.sh --self-test
 agent-kit.sh --self-test case DIR
 agent-kit.sh --self-test write ROOT OUT [standin|claude]
+agent-kit.sh --self-test update ROOT OUT fresh|continue
 agent-kit.sh --write OUT --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH] [--standin PATH]
 agent-kit.sh --write OUT --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH]
+agent-kit.sh --update OUT --start fresh|continue --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --provider-host NAME [--revision N] [--pasta PATH] [--bwrap PATH]
 ```
 
-- `--write` is the lead's to run, on the scratch machine only, never on the
-  authority host or the AI host (owner ruling O4 (a)). It refuses a host that
-  shows a production marker of `internal/hostlayout`, and one that lacks the
-  dev folders or the probe. Any other agent runs the kit only with `--dry` and
-  `--self-test`.
+- `--write` and `--update` are the lead's to run, on the scratch machine only,
+  never on the authority host or the AI host (owner ruling O4 (a)). Each refuses
+  a host that shows a production marker of `internal/hostlayout`, and one that
+  lacks the dev folders or the probe. Any other agent runs the kit only with
+  `--dry` and `--self-test`.
 - `--dry` prints the steps of one agent with placeholders and the file table; it
   reads only `dev.names`, writes nothing and runs no program but `id`. The agent
   is the stand-in, or the one of `--agent standin` or `--agent claude` given as
@@ -1284,7 +1291,13 @@ agent-kit.sh --write OUT --agent claude --agent-file PATH --model NAME --task FI
   sample root, with the sample's arguments and the reserved provider host, for
   the stand-in or the agent named after `OUT`:
   `ROOT` must hold the regular file `.devlaunch-agent-kit-sample`, and `OUT`
-  lies below it. The Go tests reach the write code only this way.
+  lies below it. `--self-test update ROOT OUT fresh|continue` is the code of
+  `--update` in the same way, with the arguments of `sample-update/args`, over a
+  `ROOT` that also holds the stamp and an installed `lead.json`. The Go tests
+  reach the write code only these ways. The self-test also renders the three
+  update goldens: `golden-update-fresh` and `golden-update-continue` over the
+  first mode's `golden-claude/lead.json`, and `golden-update-version` over
+  `sample-update/lead.json`, which names another client version.
 - With `--write`, in order and with nothing made before the last check passed:
   the arguments, the projects file, the task and the pack's files are judged
   first (a refusal there reads nothing else of the host); then `OUT`; then the
@@ -1351,6 +1364,10 @@ default, because root states them. `--standin` is refused there.
   and LF with exactly one final LF and no blank last line.
 - `--budget WORDS`: the card's budget, 1 to 96 bytes of printable ASCII without
   `"`, `\`, `<`, `>` and `&`.
+
+`--start fresh|continue` is for `--update` only, where it is required. There
+`--agent claude` is required too, and `--upstream` and `--branch` are refused:
+see [The update mode](#the-update-mode).
 
 ### The files
 
@@ -1599,7 +1616,8 @@ When the client may run on that folder:
   sandbox, for any reason. The lead can write there, and the client reads its
   settings there. A planted setting could run a program outside the sandbox. So
   the kit prints no client command to sign out, and a new login needs a new
-  workspace.
+  workspace. A lead started again after the update mode uses the login that the
+  workspace holds: the update mode prints no sign-in.
 - While no stamp exists and no lead has run, `end-login`, `remove-login`,
   `sign-in` and `sign-in-check` may be repeated in this order. `trust` is not
   repeated: its file stays.
@@ -1658,6 +1676,65 @@ Nobody has yet observed these on this version:
   how soon;
 - that the client honours the six lines of `off-check`.
 
+### The update mode
+
+A stopped lead can be started again in the same workspace, with its tree, its
+notes and its conversation. Its arguments are fixed in root's `lead.json`, so a
+start after the first one gives it the first task's prompt again. `--update`
+renders that file anew for a Claude lead that has its stamp:
+
+- `--start fresh`: the arguments of `--write`, for a new conversation with the
+  prompt to do the task in the instructions.
+- `--start continue`: the same arguments with the client's `--continue`, which
+  takes up the most recent conversation in the lead's tree, and one fixed prompt
+  in place of the first: `Continue from your handoff note in the work tree. End
+  your turn with your question in plain text when you need an answer.` The
+  prompt is a constant of the kit. No text of a command line or a file becomes
+  part of it. So the lead's task text must tell it to keep a short handoff note
+  in its tree. Nobody has tried `--continue` in the sandbox yet. If the
+  conversation is damaged or missing, install the `fresh` form again.
+
+The other options are those of `--write OUT --agent claude`, judged the same
+way, with a new `--revision` to show the change on the start card. The stand-in
+is refused, because define takes a stand-in only with no argument and no
+environment. Beyond `--write`'s checks of the host the kit reads two files of
+root's below `/etc/ataniq-devlaunch/sandbox-inputs/PROJECT`, and nothing of the
+workspace:
+
+- the stamp `lead.provisioned`, which must be an empty regular file, not a link;
+- the installed `lead.json`, which must be one line in the form this kit writes,
+  for the project of `--project`, the layout role `lead` and the workspace of
+  the project's line in the projects file, with a card for the provider
+  `claude`. The kit keeps only its `inputs.runtime_version`, and prints none of
+  it.
+
+`OUT` gets the same files as with `--write`. The steps are these, in order:
+
+- `after` (rule): the form, and that the steps come only after the lead has
+  ended and its units are gone.
+- `agent` (root, lead): only when the installed `lead.json` names another client
+  version than the kit's one build, 2.1.351. It is the step of `--write`.
+- `inputs` (root, lead): the step of `--write` without the lock. The lock and
+  the stamp stay as they are. A new lock file could let a second start take a
+  lock while an earlier one holds the old.
+- `check` (lead) and `start` (rule): the steps of `--write`.
+
+No printed step writes into the workspace or below the lead's state folder. No
+command runs as the workload user, and every path a command names lies in the
+sandbox inputs, in the agents folder or in `OUT`, or is the pasta path or
+`/dev/null`. There is no
+`prepare`, no stamp and no sign-in: the workspace gets no new sign-in, and
+`end-login` and `remove-login` of the first `STEPS` still come after the lead's
+last run.
+
+After the steps, for another client version, root runs
+`/usr/lib/ataniq-devlaunch/ataniqd-devlaunch admin define --project NAME`, and
+it must print `updated`. The next start card shows the new build. Otherwise no
+define is needed: define compares the provider, the version and the permission
+mode, and the planner rereads root's file at each start card and shows its
+digest. Every start still needs an open window, its own start card and the seat
+decision.
+
 ### Refusals and exit codes
 
 A refusal prints `refused: CODE DETAIL` before anything was made:
@@ -1686,7 +1763,15 @@ A refusal prints `refused: CODE DETAIL` before anything was made:
 - `no-dev-config` and `no-dev-libdir`: the dev configuration or executable
   folder is missing: the deploy kit's one-time steps come first;
 - `no-probe`: the probe is not a regular file in the dev executable folder;
-- `provisioned`: the lead has its stamp; removing it is root's deliberate act;
+- `provisioned`: `--write` for a lead that has its stamp; removing it is root's
+  deliberate act, and `--update` serves such a lead;
+- `agent` with `--update`: the agent is not `claude`;
+- `start`: `--start` is not `fresh` or `continue`;
+- `not-provisioned`: `--update` for a lead without its stamp;
+- `stamp`: the stamp is a link or not an empty regular file;
+- `installed`: the installed `lead.json` is missing, a link or not readable, is
+  not in the form this kit writes, names another project, layout role or
+  workspace, or is not a Claude lead's;
 - `sample`: the sample write's `ROOT` is `/`, is not a folder at its physical
   path or holds no `.devlaunch-agent-kit-sample`, or `OUT` is not below it.
 
