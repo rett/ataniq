@@ -138,18 +138,22 @@ func TestClassifyAgreesWithReview(t *testing.T) {
 	s.fetch(testRole)
 
 	r := s.reviewPolicy()
-	flagged := acceptArgs(t, r.text)
+	digests := acceptArgs(t, r.text)
 	want := []string{"docs/link.md", "docs/odd:x.md", "docs/run.md", "docs/sub.md", "src/a.go"}
-	if !slices.Equal(flagged, want) || strings.Contains(r.text, "aliased: ") {
-		t.Fatalf("the review flags %q, want %q:\n%s", flagged, want, r.text)
+	var wantDigests []string
+	for _, p := range want {
+		wantDigests = append(wantDigests, sha256Hex(p))
+	}
+	if !slices.Equal(digests, wantDigests) || strings.Contains(r.text, "aliased: ") {
+		t.Fatalf("the review flags digests %q, want those of %q:\n%s", digests, want, r.text)
 	}
 	input := s.mirrorGit(append(slices.Clone(diffTreeArgs), s.base, r.tip)...)
 	code, out, errb := classifyRaw(strings.NewReader(input), "--policy", s.path)
 	if code != exitRefused || errb != "" || !strings.HasSuffix(out, "\nListed: 5 of 6 changed paths\n") {
 		t.Fatalf("exit %d\n%s\n%s", code, out, errb)
 	}
-	if got := listedPaths(t, out); !slices.Equal(got, flagged) {
-		t.Errorf("listed %q, the review flags %q", got, flagged)
+	if got := listedPaths(t, out); !slices.Equal(got, want) {
+		t.Errorf("listed %q, the review flags %q", got, want)
 	}
 }
 

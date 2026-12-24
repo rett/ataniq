@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"os/exec"
@@ -325,22 +327,50 @@ func (w *world) store() *intake.Store {
 	return s
 }
 
-// acceptArgs reads the exact --accept-path values that a review printed, in
-// order, as the owner would type them.
+// sha256Hex is the digest of a path, made here by the standard library on its
+// own: the command's pathDigest is the one under test.
+func sha256Hex(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
+// byDigest are the flags that sign off paths by the digest of each.
+func byDigest(paths ...string) []string {
+	var args []string
+	for _, p := range paths {
+		args = append(args, "--accept-path-sha256", sha256Hex(p))
+	}
+	return args
+}
+
+// pasted are the flags of an integrate that paste digests, as read from a
+// review by acceptArgs.
+func pasted(digests []string) []string {
+	var args []string
+	for _, d := range digests {
+		args = append(args, "--accept-path-sha256", d)
+	}
+	return args
+}
+
+// pasteLine is a line of a review that holds the argument to paste for a
+// flagged path: fixed words and 64 hex digits, and nothing else.
+var pasteLine = regexp.MustCompile(`^    to accept it, add: --accept-path-sha256 ([0-9a-f]{64})$`)
+
+// acceptArgs reads the digests that a review printed to paste, in order. Every
+// line of the review that holds "--accept-path" must be such a line.
 func acceptArgs(t *testing.T, text string) []string {
 	t.Helper()
 	var out []string
-	const marker = "to accept it, add: --accept-path "
 	for _, line := range strings.Split(text, "\n") {
-		i := strings.Index(line, marker)
-		if i < 0 {
+		if !strings.Contains(line, "--accept-path") {
 			continue
 		}
-		word := line[i+len(marker):]
-		if len(word) < 2 || word[0] != '\'' || word[len(word)-1] != '\'' || strings.Contains(word[1:len(word)-1], "'") {
-			t.Fatalf("not one simple quoted word: %q", word)
+		m := pasteLine.FindStringSubmatch(line)
+		if m == nil {
+			t.Fatalf("a line with --accept-path is not the fixed words and a digest: %q", line)
 		}
-		out = append(out, word[1:len(word)-1])
+		out = append(out, m[1])
 	}
 	return out
 }

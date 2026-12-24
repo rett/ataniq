@@ -3,10 +3,8 @@ package main
 import (
 	"flag"
 	"fmt"
-	"strings"
 
 	"ataniq/internal/exchange/leadtext"
-	"ataniq/internal/exchange/sandboxplan"
 	"ataniq/internal/intake"
 	"ataniq/internal/intake/execconfig"
 	"ataniq/internal/intake/policy"
@@ -16,8 +14,8 @@ import (
 // for a tip, newest first.
 const maxShownVerifications = 3
 
-// Bounds for the commit lines of a review. Paths are never cut: the owner
-// types them back.
+// Bounds for the commit lines of a review. Paths are never cut, so that the
+// owner reads each in full before accepting it.
 const (
 	maxNameBytes    = 80
 	maxSubjectBytes = 200
@@ -282,7 +280,10 @@ func printSignOff(p *printer, rev *intake.Review, rules []string, underPolicy bo
 	paths := signPaths(rev)
 	p.f("%s", heading("Needs your sign-off"))
 	for _, sp := range paths {
-		p.f("%spath: %s", indent, leadtext.Escape(sp.path))
+		// Every blank of the path is shown as \x20, so that a path cannot end
+		// in blanks that nobody sees, and a row of a long path that the
+		// terminal wraps cannot look like a line of the command.
+		p.f("%spath: %s", indent, leadtext.EscapeName(sp.path))
 		for _, f := range sp.flags {
 			p.f("%s%s%s: %s", indent, indent, f.Kind, safeText(f.Reason))
 		}
@@ -320,13 +321,10 @@ func signPaths(rev *intake.Review) []signPath {
 	return out
 }
 
-// acceptArg returns the exact argument to type for a flagged path: the
-// escaped path, as one shell word.
+// acceptArg returns the exact argument to paste for a flagged path. It holds
+// only bytes that this command made: the flag and the digest of the path. The
+// path itself stands on a line of its own above it, for the owner to read, and
+// is not in this line on purpose.
 func acceptArg(path string) string {
-	word, err := sandboxplan.ShellQuote([]string{leadtext.Escape(path)})
-	if err != nil {
-		// The escaped text holds no NUL byte; this cannot happen.
-		word = "'" + strings.ReplaceAll(leadtext.Escape(path), "'", `'\''`) + "'"
-	}
-	return "--accept-path " + word
+	return "--accept-path-sha256 " + pathDigest(path)
 }

@@ -1,9 +1,12 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
+	"slices"
 
 	"ataniq/internal/exchange/gitenv"
 	"ataniq/internal/exchange/leadtext"
@@ -25,7 +28,7 @@ func (e *env) cmdIntegrate(args []string) int {
 	var (
 		role, branch, target, tip, digest, records, policyPath, verifications string
 		acceptChange, ordinary                                                bool
-		acceptPaths, rules                                                    listFlag
+		acceptPaths, acceptDigests, rules                                     listFlag
 		verificationsOwner                                                    accountFlag
 	)
 	fs.StringVar(&role, "role", "", "")
@@ -35,6 +38,7 @@ func (e *env) cmdIntegrate(args []string) int {
 	fs.StringVar(&digest, "digest", "", "")
 	fs.BoolVar(&acceptChange, "accept-change", false, "")
 	fs.Var(&acceptPaths, "accept-path", "")
+	fs.Var(&acceptDigests, "accept-path-sha256", "")
 	fs.Var(&rules, "path-rule", "")
 	fs.StringVar(&records, "records", "", "")
 	fs.StringVar(&verifications, "verifications", "", "")
@@ -71,6 +75,8 @@ func (e *env) cmdIntegrate(args []string) int {
 		return e.fail("integrate", usagef("--path-rule does not go with --policy: the rules are the policy's"))
 	case ordinary && given["accept-path"]:
 		return e.fail("integrate", usagef("--accept-path does not go with --ordinary: an ordinary change has no path to accept"))
+	case ordinary && given["accept-path-sha256"]:
+		return e.fail("integrate", usagef("--accept-path-sha256 does not go with --ordinary: an ordinary change has no path to accept"))
 	case given["verifications"] != verificationsOwner.given:
 		return e.fail("integrate", usagef("--verifications DIR and --verifications-owner UID go together: the records folder of the account that checks, and its number"))
 	}
@@ -87,9 +93,16 @@ func (e *env) cmdIntegrate(args []string) int {
 	for _, a := range acceptPaths {
 		p, err := leadtext.Unescape(a)
 		if err != nil {
-			return e.fail("integrate", usagef("--accept-path: not a path as printed by review: %s", quote(a)))
+			// The value is not repeated: it is text that was typed, and the
+			// line of a usage error is not one to copy from.
+			return e.fail("integrate", usagef("--accept-path: a value is not an escaped path (a backslash must start \\\\, \\n, \\r, \\t, \\xNN or \\u{HEX})"))
 		}
 		paths = append(paths, p)
+	}
+	for _, d := range acceptDigests {
+		if !isDigest(d) {
+			return e.fail("integrate", usagef("--accept-path-sha256: a value is not 64 lower-case hex digits, the digest that review printed"))
+		}
 	}
 	set, err := ruleSet(rules)
 	if err != nil {
@@ -153,8 +166,11 @@ func (e *env) cmdIntegrate(args []string) int {
 
 	src := sourceOf(e, m)
 	var rec intake.IntakeRecord
-	if req.Form == intake.FormOrdinary {
+	switch {
+	case req.Form == intake.FormOrdinary:
 		err = e.requireOrdinary(src, req, pol)
+	case len(acceptDigests) > 0:
+		req.SignOff.Paths, err = e.pathsOfDigests(src, req, acceptDigests)
 	}
 	if err == nil {
 		rec, err = e.deps.integrate(e.ctx, src, req)
@@ -213,19 +229,12 @@ func (e *env) cmdIntegrate(args []string) int {
 // another tip or digest is intake.ErrMoved and never goes on to Integrate,
 // and neither does a lead branch that is at the target already.
 func (e *env) requireOrdinary(src intake.Source, req intake.IntegrateRequest, pol *policy.Policy) error {
-	rev, err := intake.Inspect(e.ctx, src, req.Review)
-	var nff *intake.NotFastForwardError
+	rev, err := e.signedReview(src, req)
 	switch {
-	case errors.As(err, &nff):
-		return fmt.Errorf("%w: the sign-off is for tip %s: %w", intake.ErrMoved, req.SignOff.Tip, err)
 	case err != nil:
 		return err
 	case rev.Base == rev.Tip:
 		return intake.ErrNothingToIntegrate
-	case rev.Tip != req.SignOff.Tip:
-		return fmt.Errorf("%w: the sign-off is for tip %s and the lead branch is now at %s", intake.ErrMoved, req.SignOff.Tip, rev.Tip)
-	case rev.Digest() != req.SignOff.Digest:
-		return fmt.Errorf("%w: the sign-off is for review %s and the review under this policy is %s", intake.ErrMoved, req.SignOff.Digest, rev.Digest())
 	}
 	// A failed check that is final is refused as that, before the verdict:
 	// "needs-owner: no-pass" would send the reader to the owner's form, which
@@ -243,6 +252,73 @@ func (e *env) requireOrdinary(src intake.Source, req intake.IntegrateRequest, po
 		return refusalf("refused: %s; nothing was moved", verdictText(v))
 	}
 	return nil
+}
+
+// signedReview makes the review that intake.Integrate will make, and returns
+// it only when it is the one that was signed: the tip and the digest are the
+// typed ones. A review of another tip or digest is intake.ErrMoved. A lead
+// branch that is at the target already is returned as it is, with nothing to
+// sign: its caller decides what that means.
+func (e *env) signedReview(src intake.Source, req intake.IntegrateRequest) (*intake.Review, error) {
+	rev, err := intake.Inspect(e.ctx, src, req.Review)
+	var nff *intake.NotFastForwardError
+	switch {
+	case errors.As(err, &nff):
+		return nil, fmt.Errorf("%w: the sign-off is for tip %s: %w; nothing was moved", intake.ErrMoved, req.SignOff.Tip, err)
+	case err != nil:
+		return nil, err
+	case rev.Base == rev.Tip:
+		return rev, nil
+	case rev.Tip != req.SignOff.Tip:
+		return nil, fmt.Errorf("%w: the sign-off is for tip %s and the lead branch is now at %s; nothing was moved", intake.ErrMoved, req.SignOff.Tip, rev.Tip)
+	case rev.Digest() != req.SignOff.Digest:
+		// The tip is the signed one, so the branch did not move: the review
+		// differs because the path rules or the policy are not those of the
+		// review that was signed.
+		return nil, fmt.Errorf("%w: the sign-off is for review %s and the review of the same tip is now %s: the review differs although the tip is the same, because the upstream branch moved, or the --path-rule list or the --policy is not the one that review was given; nothing was moved",
+			intake.ErrMoved, req.SignOff.Digest, rev.Digest())
+	}
+	return rev, nil
+}
+
+// pathsOfDigests returns the paths to sign off: the paths that were typed,
+// then the flagged paths of the signed review that the digests name, each
+// once. The digests are looked up in the review that was signed, so it is made
+// here, from the request that Integrate gets. A digest that is no flagged
+// path's is refused, and it is named without a path: there is none to name.
+// Integrate reviews again and checks the sign-off itself.
+func (e *env) pathsOfDigests(src intake.Source, req intake.IntegrateRequest, digests []string) ([]string, error) {
+	rev, err := e.signedReview(src, req)
+	if err != nil {
+		return nil, err
+	}
+	if rev.Base == rev.Tip {
+		// Integrate says that there is nothing to integrate.
+		return req.SignOff.Paths, nil
+	}
+	byDigest := make(map[string]string, len(rev.Flagged))
+	for _, f := range rev.Flagged {
+		byDigest[pathDigest(f.Path)] = f.Path
+	}
+	paths := slices.Clone(req.SignOff.Paths)
+	for _, d := range digests {
+		p, ok := byDigest[d]
+		if !ok {
+			return nil, refusalf("refused: no flagged path of this review has the digest %s; nothing was moved", d)
+		}
+		if !slices.Contains(paths, p) {
+			paths = append(paths, p)
+		}
+	}
+	return paths, nil
+}
+
+// pathDigest is the digest that names a flagged path to integrate: the
+// SHA-256 of the raw bytes of the path, as 64 lower-case hex digits. It names
+// the path and not the change: --digest binds the sign-off to the change.
+func pathDigest(path string) string {
+	sum := sha256.Sum256([]byte(path))
+	return hex.EncodeToString(sum[:])
 }
 
 // warnRecorded says on standard error what is doubtful about a write that
@@ -272,7 +348,8 @@ func isDigest(s string) bool {
 }
 
 // printSignOffError says everything that is wrong with a sign-off, with the
-// exact arguments to add or to remove.
+// exact arguments to add; a path that was accepted and is not flagged is named
+// without one. A path is shown with every blank as \x20, as review shows it.
 func (e *env) printSignOffError(sg *intake.SignOffError) {
 	w := e.stderr
 	fmt.Fprintf(w, "%s integrate: refused: the sign-off is incomplete. Nothing was moved.\n", program)
@@ -291,10 +368,15 @@ func (e *env) printSignOffError(sg *intake.SignOffError) {
 			continue
 		}
 		seen[f.Path] = true
-		fmt.Fprintf(w, "%s- a flagged path is not accepted (%s): add %s\n", indent, f.Kind, acceptArg(f.Path))
+		// The path ends its own line, and the argument to paste is on the
+		// next, with no lead text on it.
+		fmt.Fprintf(w, "%s- a flagged path is not accepted (%s): %s\n", indent, f.Kind, leadtext.EscapeName(f.Path))
+		fmt.Fprintf(w, "%s%s%sadd %s\n", indent, indent, indent, acceptArg(f.Path))
 	}
 	for _, p := range sg.Unknown {
-		fmt.Fprintf(w, "%s- a path you accepted is not flagged in this review: remove %s\n", indent, acceptArg(p))
+		// Only a path that was typed gets here. It has no argument to copy:
+		// take it out of the arguments.
+		fmt.Fprintf(w, "%s- a path that was accepted is not flagged in this review: %s\n", indent, leadtext.EscapeName(p))
 	}
 	fmt.Fprintf(w, "Paths above are %s, shown escaped.\n", leadtext.Label)
 }

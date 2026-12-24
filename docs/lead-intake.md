@@ -513,8 +513,9 @@ It prints:
   under this policy", and the newest record decides only when no check failed
   (see below);
 - the section **Needs your sign-off**: each path that needs its own sign-off,
-  with the kind of each flag, its reason and the exact `--accept-path`
-  argument to type.
+  with the kind of each flag, its reason and the exact
+  `--accept-path-sha256` argument to paste (see [integrate](#integrate)). The
+  path is on a line of its own above it.
 
 `--diff` also prints the patch of the net change. The review has limits that
 are not options: 5000 commits, 20 000 paths and 16 MiB of patch.
@@ -716,11 +717,65 @@ typing arguments:
 - `--tip` and `--digest`, as `review` printed them. They bind the sign-off to
   the review you saw.
 - `--accept-change`, which accepts the change as a whole.
-- one `--accept-path` for each path under "Needs your sign-off", as printed.
+- each path under "Needs your sign-off", by the `--accept-path-sha256 HEX` that
+  `review` printed below it. You can also type a path yourself with
+  `--accept-path` and its escaped text.
 - the same `--path-rule` list you gave to `review`. The digest covers the
   flags, not the list: a list that flags a different set of paths changes the
   digest, and `integrate` refuses; a rule that flags nothing in this change
   goes unnoticed.
+
+**A path by its digest.** `--accept-path-sha256 HEX` accepts one flagged path
+by its digest: the SHA-256 of the raw bytes of the path, as 64 lower-case hex
+digits. It has no prefix and no domain string. Give it once for each path,
+alone or together with `--accept-path`. A path that both name counts once. A
+value that is not 64 lower-case hex digits is a usage error, and so is
+`--ordinary` with it.
+
+To check a digest by hand, run `printf %s 'PATH' | sha256sum`. Type the path
+yourself inside single quotes and never paste it: a path is lead text, and
+pasted into a shell line it would run as the lead chose. Use the check only for
+a path that `review` shows without a backslash and that holds no single quote.
+The escaped text of another path is not its raw bytes, and gives another
+digest.
+
+The reason for the digest is that nothing a lead wrote should stand on a line
+that you paste. A path is lead text. Escaping and quoting leave printable ASCII
+as it is, so a quoted path on the line to paste would still be text that the
+lead chose. `review` prints the escaped path on a line of its own, under a
+heading that carries the label, and below it the line to paste, which holds
+only bytes that the command made: `--accept-path-sha256` and the digest. The
+path is not in that line on purpose. You still have to read the path above it,
+because the digest is the path's name and says nothing about what the path is.
+It is a digest and not a number in the list: a number typed from an older
+listing, with a new tip and digest, could sign another path, and the digest
+names the path itself. It is the whole digest, because a lead chooses its paths
+and could search for two with the same short prefix.
+
+Every blank in a path is shown as `\x20`, in the line of the path and in the
+refusals that name it, and in the paths and link targets inside the reasons of
+the flags. A path then cannot end in blanks that nobody sees, and a row of a
+long path that the terminal wraps cannot look like a line of the command.
+`--accept-path` reads `\x20` as a blank, so it still takes the text as printed.
+
+The promise holds for the line that starts with "to accept it, add:". The
+terminal wraps long lines, and a wrapped row belongs to the line above it.
+Commit messages and other lead text elsewhere in the output can hold any words.
+Copy only from the section "Needs your sign-off", and only the flag and its 64
+hex digits.
+
+The digest names the path and not the change. What binds the sign-off to the
+change is `--digest`, as before. For that reason the command makes the review
+itself first, from the same request that it gives the integration, and looks
+the digests up among the flagged paths of that review. If its tip or digest is
+not the one you signed, it refuses as in step 2 (a review that moved), and
+the integration is not called: the digests would be looked up in another
+review than the one you signed. A lead branch that is at the upstream branch
+already goes on, and the integration says so. A digest that no flagged path of
+this review has is refused, with status 1 and the words "refused: no flagged
+path of this review has the digest HEX". The refusal names no path, because
+there is none. The integration then reviews again and checks the tip, the
+digest and the sign-off, as in steps 1 to 3.
 
 The command then does these things, in this order, and stops at the first that
 fails:
@@ -733,7 +788,10 @@ fails:
    moved, it refuses and names the old and new commit ids.
 3. The sign-off must be complete: the change accepted, every flagged path
    accepted, and no accepted path that is not flagged. It lists everything
-   wrong at once, with the exact arguments to add or to remove.
+   wrong at once. For a path that is not accepted it names the path, escaped,
+   at the end of its own line, and on the next line the argument to add. A path
+   that was accepted and is not flagged is named and has no argument: take it
+   out of what you typed.
 4. Under a policy, no check may have failed on the files of the tip (see
    below). The newest verification record for this project and this tip must
    be a clean pass. A pass whose output was cut, or that was stopped, is not clean.
@@ -771,15 +829,16 @@ before it computes its verdict: `needs-owner: no-pass` would send the reader
 to the owner's form, which refuses it too. In the owner's form the library
 refuses and the command prints the same words.
 
-- **The owner's form**, `--policy FILE` alone, wants the sign-off of step 3, one
-  `--accept-path` for each flagged path. The size of the change does not
-  matter.
+- **The owner's form**, `--policy FILE` alone, wants the sign-off of step 3,
+  each flagged path accepted by `--accept-path-sha256` or `--accept-path`. The
+  size of the change does not matter.
 - **The ordinary form**, `--policy FILE --ordinary`, takes only a change that
   the policy's verdict calls ordinary (see [review](#review)). Any other change
   is refused with the reasons, such as "refused: needs-owner: flagged 1,
   too-large 1; nothing was moved". There is no path to accept, so
-  `--accept-path` does not go with it. `--accept-change` is still needed, and a
-  tip or digest that is not the reviewed one is refused before the verdict.
+  `--accept-path` and `--accept-path-sha256` do not go with it.
+  `--accept-change` is still needed, and a tip or digest that is not the
+  reviewed one is refused before the verdict.
 
 The intake record holds the form (`ordinary` or `owner`) and the policy's
 digest, and the command prints both after the review digest.
@@ -926,7 +985,10 @@ shows it only through the `leadtext` package.
   variation selectors, line and paragraph separators, the braille blank,
   private use and unassigned code points. The escaping can be undone. For
   `--branch`, `--target` and `--accept-path`, you type a name as printed, and
-  the command unescapes it, so a name with odd bytes can be named exactly.
+  the command unescapes it, so a name with odd bytes can be named exactly. The
+  line that `review` prints for a path to accept is not like that: it holds the
+  flag `--accept-path-sha256` and a digest that the command made, and no text
+  of the lead.
 - **Bytes that are not UTF-8.** A commit message, name or path that is not
   valid UTF-8 is shown escaped and never crashes the command. A commit that
   declares an encoding other than UTF-8 is not shown at all: the review is
@@ -999,7 +1061,7 @@ Verification: no verification recorded for this tip
 Needs your sign-off (unverified lead data):
   path: Makefile
     exec-config: build entry point
-    to accept it, add: --accept-path 'Makefile'
+    to accept it, add: --accept-path-sha256 76ed074a9305c04054cdebb9e9aad2d818052b07091de1f20cad0bbac34ffb52
 To sign off the change as a whole, add: --accept-change
 To integrate, give integrate this tip and this digest: --tip 30205c78... --digest ea76d765...
 ```
@@ -1037,16 +1099,18 @@ says what to add:
 ```text
 $ ataniq-intake integrate ... --accept-change
 ataniq-intake integrate: refused: the sign-off is incomplete. Nothing was moved.
-  - a flagged path is not accepted (exec-config): add --accept-path 'Makefile'
+  - a flagged path is not accepted (exec-config): Makefile
+      add --accept-path-sha256 76ed074a9305c04054cdebb9e9aad2d818052b07091de1f20cad0bbac34ffb52
 Paths above are unverified lead data, shown escaped.
 ```
 
-The exit status is 1. Add the path:
+The exit status is 1. Paste the argument that it printed for the path:
 
 ```text
 $ ataniq-intake integrate --state /srv/ataniq-state --project myproject --role coder --branch feature \
     --target develop --tip 30205c78... --digest ea76d765... \
-    --accept-change --accept-path Makefile --records /srv/ataniq-records
+    --accept-change --accept-path-sha256 76ed074a9305c04054cdebb9e9aad2d818052b07091de1f20cad0bbac34ffb52 \
+    --records /srv/ataniq-records
 Integrated: the upstream branch moved, fast-forward only.
 Branches (unverified lead data):
   upstream branch: develop
