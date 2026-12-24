@@ -68,8 +68,8 @@ record is kept as `unit-NAME.show` beside the unit's output `unit-NAME.out`.
 | 2b | Accounting is not a filter | a unit with `IPAccounting=yes` only is refused (`IPAccounting is yes`) |
 | 2c | A parent slice's list | a unit under a slice with its own `IPAddressAllow` is refused (`the parent slice ... sets IPAddressAllow`) |
 | 2d | An interface filter | a unit with `RestrictNetworkInterfaces=lo` is refused |
-| 3a | The gate waits | systemd records the helper's unit's own check as exited with status 0 and the unit as active and running; 5 seconds later no `sftp` or `ssh` runs in its cgroup, before the byte, and sshd logs no connection |
-| 3b | A gate that times out | after the gate's 60 seconds without a byte, systemd-run returns, the unit is collected (`not-found`), and its output says `ah-fetch gate: closed, sftp not started` |
+| 3a | The gate waits | systemd records the helper's unit's own check as exited with status 0 and the unit as active and running; 5 seconds later no `sftp` or `ssh` runs in its cgroup, before the byte, and sshd logs no connection; a record that came with a failure of `systemctl show` is not yet, and an `sshd.log` that cannot be read fails the check (its evidence then says `sshd.log (could not be read)`) |
+| 3b | A gate that times out | after the gate's 60 seconds without a byte, systemd-run returns, the unit is collected (`not-found`), and its output says `ah-fetch gate: closed, sftp not started`, and sshd logs no connection; an `sshd.log` that cannot be read fails the check (its evidence then says `sshd.log (could not be read)`) |
 | 4a, 4b, 4c | Only the allowed address | from inside the helper's unit, a connect to sshd's port on 127.0.0.1, on ::1 and on the second address 192.0.2.20 fails with `Operation not permitted` (or times out), while sshd listens on each and logs no connection from them |
 | 4d | The allowed address | the helper's unit, its gate opened only after netproof passed, lists the export over sftp, and sshd logs `Accepted publickey for ah-releases from 192.0.2.10` |
 | 5a | The machine is clean | the unfilled test release's own no-AI check exits 0 (clean) or 1 (findings), never with an error, a crash or a signal, and finds nothing but its empty allowlists (`HIT` of kind unit, policy, port or nft); after any other exit status its output is not judged |
@@ -127,7 +127,7 @@ does: the release pins the ruleset's digest, and `ah-release baseline` takes
 the listing of `nft list ruleset` as an input. A fresh machine has none, and an
 empty ruleset stops step 5 at the baseline with `FAIL: input-empty an input
 file holds no entry: nft`; the script's preflight refuses, before it makes
-anything, when `nft list ruleset` prints nothing. Load a minimal default-deny
+anything, when `nft list ruleset` prints nothing or fails. Load a minimal default-deny
 ruleset first, for example, as root (`nft -f FILE`):
 
 ```

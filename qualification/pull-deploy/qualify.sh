@@ -339,8 +339,9 @@ PRE_OK="^ExecStartPre=\\{ path=$TOOL_DIR/sh ; argv\\[\\]=.* ; ignore_errors=no ;
 # wait_gate PROBE: waits until systemd's own record of the unit (systemctl
 # show, into UW/show, kept as evidence by end_unit) says ActiveState=active
 # and SubState=running and, with PROBE yes, holds one ExecStartPre record,
-# the unit's own check, that is PRE_OK; a field missing or unknown is "not
-# yet". Fails when the unit ended or after GATE_WAIT.
+# the unit's own check, that is PRE_OK; a field missing or unknown, or a
+# record that came with a failure of systemctl, is "not yet". Fails when the
+# unit ended or after GATE_WAIT.
 wait_gate() {
   if [ "$DRY" = 1 ]; then
     _w=''
@@ -350,8 +351,8 @@ wait_gate() {
   fi
   _i=0
   while :; do
-    systemctl show -p ActiveState -p SubState -p ExecStartPre "$UNAME.service" >"$UW/show" 2>/dev/null
-    has "$UW/show" '^ActiveState=active$' && has "$UW/show" '^SubState=running$' &&
+    systemctl show -p ActiveState -p SubState -p ExecStartPre "$UNAME.service" >"$UW/show" 2>/dev/null &&
+      has "$UW/show" '^ActiveState=active$' && has "$UW/show" '^SubState=running$' &&
       { [ "$1" != yes ] || { [ "$(grep -c '^ExecStartPre=' "$UW/show")" = 1 ] && has "$UW/show" "$PRE_OK"; }; } && return 0
     [ ! -s "$UW/unit.rc" ] && [ $((_i += 1)) -le $((GATE_WAIT * 2)) ] || return 1
     sleep 0.5
@@ -399,18 +400,24 @@ procs() {
     while read -r _p; do printf '%s %s\n' "$_p" "$(cat "/proc/$_p/comm" 2>/dev/null)"; done <"/sys/fs/cgroup$_cg/cgroup.procs"
   } >"$1" 2>&1
 }
-# conns: the count of connections sshd logged so far.
-conns() { if [ "$DRY" = 1 ]; then echo 0; else tr -d '\r' 2>/dev/null <"$RESULTS/sshd.log" | grep -c 'Connection from' || :; fi; }
+# conns: the count of connections sshd logged so far, or the word unreadable
+# when the log cannot be read (a log with no connection is 0, and valid).
+conns() {
+  if [ "$DRY" = 1 ]; then echo 0; return 0; fi
+  _cl=$(tr -d '\r' 2>/dev/null <"$RESULTS/sshd.log") || { echo unreadable; return 0; }
+  printf '%s\n' "$_cl" | grep -c 'Connection from' || :
+}
 
 # netproof FILE: the verb, as the helper runs it, on the current unit.
 netproof() { xo "$1" "$SWITCH" netproof "$UNAME.service" --allow "$ALLOW"; }
 
 # need_ruleset: the machine holds an nftables ruleset, as an authority host
 # does (the release pins its digest): an empty one stops step 5 at the
-# baseline (input-empty: an input file holds no entry: nft).
+# baseline (input-empty: an input file holds no entry: nft). A listing that
+# fails counts as none, whatever it printed first.
 need_ruleset() {
-  nft list ruleset 2>/dev/null | grep -q . ||
-    die "nft list ruleset prints nothing: load a default-deny ruleset first, as an authority host has one; see \"The scratch machine\" in qualification/pull-deploy/README.md"
+  _nl=$(nft list ruleset 2>/dev/null) && printf '%s\n' "$_nl" | grep -q . ||
+    die "nft list ruleset prints nothing or fails: load a default-deny ruleset first, as an authority host has one; see \"The scratch machine\" in qualification/pull-deploy/README.md"
 }
 
 preflight() {
@@ -546,9 +553,11 @@ step3() {
   [ "$DRY" = 1 ] || sleep 5
   procs "$RESULTS/3a-processes.txt"
   _c1=$(conns)
-  _ok=no
-  [ "$_wr" = 0 ] && has "$RESULTS/3a-processes.txt" '^[0-9]+ ' && ! has "$RESULTS/3a-processes.txt" '^[0-9]+ (sftp|ssh)$' && [ "$_c0" = "$_c1" ] && _ok=yes
-  judge 3a "the gate waits: no sftp before the byte" "systemd recorded the unit's own check as exited with status 0 and the unit as active and running, its processes (5 s after that) include no sftp or ssh, and sshd logged no new connection" "3a-processes.txt, unit-gate.show, sshd.log" "$_ok"
+  _ok=no _ev='3a-processes.txt, unit-gate.show, sshd.log'
+  # A count that is unreadable fails: two unreadable counts are not equal.
+  [ "$_c0" != unreadable ] && [ "$_c1" != unreadable ] || _ev="$_ev (could not be read)"
+  [ "$_wr" = 0 ] && has "$RESULTS/3a-processes.txt" '^[0-9]+ ' && ! has "$RESULTS/3a-processes.txt" '^[0-9]+ (sftp|ssh)$' && [ "$_c0" != unreadable ] && [ "$_c0" = "$_c1" ] && _ok=yes
+  judge 3a "the gate waits: no sftp before the byte" "systemd recorded the unit's own check as exited with status 0 and the unit as active and running, its processes (5 s after that) include no sftp or ssh, and sshd logged no new connection" "$_ev" "$_ok"
   say "    (no byte is sent: the gate's own limit of $GATE_WAIT s runs out)"
   wait_end $((GATE_WAIT + 30))
   _we=$?
@@ -556,9 +565,11 @@ step3() {
   _wg=$?
   [ "$DRY" = 1 ] || cp "$UW/unit.out" "$RESULTS/3b-unit.out" 2>>"$LOG"
   xo "$RESULTS/3b-unit-after.txt" systemctl show -p LoadState -p ActiveState "$UNAME.service"
-  _ok=no
-  [ "$_we" = 0 ] && [ "$_wg" = 0 ] && has "$RESULTS/3b-unit.out" 'ah-fetch gate: closed, sftp not started' && [ "$(conns)" = "$_c0" ] && _ok=yes
-  judge 3b "a gate that times out leaves no unit behind" "systemd-run returned within $((GATE_WAIT + 30)) s, the unit is not-found (collected), its output says ah-fetch gate: closed, sftp not started, and sshd logged no connection" "3b-unit.out, 3b-unit-after.txt" "$_ok"
+  _c2=$(conns)
+  _ok=no _ev='3b-unit.out, 3b-unit-after.txt, sshd.log'
+  [ "$_c0" != unreadable ] && [ "$_c2" != unreadable ] || _ev="$_ev (could not be read)"
+  [ "$_we" = 0 ] && [ "$_wg" = 0 ] && has "$RESULTS/3b-unit.out" 'ah-fetch gate: closed, sftp not started' && [ "$_c0" != unreadable ] && [ "$_c2" = "$_c0" ] && _ok=yes
+  judge 3b "a gate that times out leaves no unit behind" "systemd-run returned within $((GATE_WAIT + 30)) s, the unit is not-found (collected), its output says ah-fetch gate: closed, sftp not started, and sshd logged no connection" "$_ev" "$_ok"
   end_unit
 }
 
