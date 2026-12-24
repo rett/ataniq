@@ -607,7 +607,9 @@ func (f *sendFixture) keepJournal() {
 // was not recorded.
 func testSendLockLostOutcome(t *testing.T) {
 	// lockedThenLost leaves u1 uncertain and then s2, which the lock refused
-	// and whose outcome is lost.
+	// and whose outcome is lost: the running daemon's lock names s2. In the
+	// journal s2 is admitted with no outcome record at all, as the daemon's
+	// stop between its admission and its outcome leaves it.
 	lockedThenLost := func(t *testing.T) *sendFixture {
 		f := newSendFixture(t)
 		f.openWindow(deskcontrol.OpSend)
@@ -623,14 +625,14 @@ func testSendLockLostOutcome(t *testing.T) {
 		if n := len(f.holder.calls()); n != 1 {
 			t.Fatalf("%d holder requests, want 1", n)
 		}
+		if got := f.locks(); !reflect.DeepEqual(got, f.lockOf("s2")) {
+			t.Fatalf("locks %v, want s2", got)
+		}
 		return f
 	}
 
 	t.Run("Running", func(t *testing.T) {
 		f := lockedThenLost(t)
-		if got := f.locks(); !reflect.DeepEqual(got, f.lockOf("s2")) {
-			t.Fatalf("locks %v, want s2", got)
-		}
 		// A send that names u1 is refused; its recorded refusal leaves the
 		// lock on s2.
 		f.want("s3", "u1", resultNotDone, clientapi.SendUnsettled)
@@ -646,30 +648,6 @@ func testSendLockLostOutcome(t *testing.T) {
 
 	t.Run("Restart", func(t *testing.T) {
 		f := lockedThenLost(t)
-		f.restart()
-		if got := f.locks(); !reflect.DeepEqual(got, f.lockOf("s2")) {
-			t.Fatalf("locks after the restart %v, want s2", got)
-		}
-		f.openWindow(deskcontrol.OpSend)
-		f.want("r1", "u1", resultNotDone, clientapi.SendUnsettled)
-		if n := len(f.holder.calls()); n != 1 {
-			t.Fatalf("%d holder requests, want 1", n)
-		}
-		f.want("r2", "s2", resultDone, "")
-	})
-
-	// A send that the lock refused, admitted with no outcome record at all,
-	// as the daemon's stop between its admission and its outcome leaves it:
-	// the restart's lock names it.
-	t.Run("NoOutcomeRecord", func(t *testing.T) {
-		f := newSendFixture(t)
-		f.openWindow(deskcontrol.OpSend)
-		f.holder.set(true, func(string, string) (wire.Response, error) { return wire.Response{}, errors.New("lost") })
-		f.want("u1", "", resultUncertain, sendUnproven)
-		f.holder.set(true, injectSubmitted)
-		f.loseNextOutcome()
-		f.send("s2", "", "hello")
-		f.keepJournal()
 		before := f.kinds()
 		f.restart()
 		if c := f.command("s2"); c.State != controljournal.StateUncertain || c.Reason != controljournal.ReasonRestart {
@@ -681,6 +659,12 @@ func testSendLockLostOutcome(t *testing.T) {
 		if got := f.locks(); !reflect.DeepEqual(got, f.lockOf("s2")) {
 			t.Fatalf("locks after the restart %v, want s2", got)
 		}
+		f.openWindow(deskcontrol.OpSend)
+		f.want("r1", "u1", resultNotDone, clientapi.SendUnsettled)
+		if n := len(f.holder.calls()); n != 1 {
+			t.Fatalf("%d holder requests, want 1", n)
+		}
+		f.want("r2", "s2", resultDone, "")
 	})
 }
 
