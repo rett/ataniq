@@ -518,6 +518,8 @@ func (s *deskScreen) wants(k missedKey, now time.Time) bool {
 		return s.pending.canCycle()
 	case 'r':
 		return s.pending.current().Op != ""
+	case 'p':
+		return v.Play
 	}
 	for _, b := range bindings {
 		if b.key == k.key && v.Ops.has(b.op) {
@@ -798,6 +800,9 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 				hints = append(hints, string(b.key)+" "+b.label)
 			}
 		}
+		if v.Play {
+			hints = append(hints, playHint) // last: it takes no room from a key that acts
+		}
 		if len(hints) > 0 {
 			help += "   " + strings.Join(hints, "   ")
 		}
@@ -820,10 +825,10 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 }
 
 // viewAt is deskState.viewAt for the screen, which also knows whether the
-// worker is waiting.
+// worker is waiting or submitting.
 func (s *deskScreen) viewAt(now time.Time) deskView {
 	in := s.deskState.viewInput(now)
-	in.Waiting = s.waiting != ""
+	in.Waiting, in.Submitting = s.waiting != "", s.submitting != nil
 	return deriveView(in)
 }
 
@@ -872,6 +877,10 @@ var bindings = []struct {
 	{'x', "stop", clientapi.OpLeadStop}, {'m', "message", clientapi.OpLeadSend}, {'b', "brake-stop", clientapi.OpBrakeStop},
 	{'c', "close window", clientapi.OpWindowClose}, {'L', "lock desk", clientapi.OpDeskLock},
 }
+
+// playHint is the footer's word on p, which is no binding: it asks the daemon for
+// nothing.
+const playHint = "p recording"
 
 // session keeps terminal hangup and quit responsive during a slow handshake,
 // directory read or start. The worker owns the connections and view lifetimes.

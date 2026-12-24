@@ -2085,6 +2085,7 @@ func TestDeskRefreshComparesEveryField(t *testing.T) {
 		"draftRow":       func(s *deskScreen) { s.draftRow.Launch = "x" },
 		"send":           func(s *deskScreen) { s.send.text = "x" },
 		"recording":      func(s *deskScreen) { s.recording.text = "x" },
+		"hasRecordings":  func(s *deskScreen) { s.hasRecordings = true },
 		"view":           func(s *deskScreen) { s.view = newView(nil, nil) },
 		"play":           func(s *deskScreen) { s.play = new(playback) }, // opened, or closed by a read
 		"viewError":      func(s *deskScreen) { s.viewError = "x" },

@@ -115,8 +115,16 @@ func reconnectDesk(ctx context.Context, dial func() (net.Conn, error)) (*clienta
 
 var errDeskDropped = errors.New("desk connection ended")
 
+// The notes on a recording.
+const (
+	playBusyNote        = "The last recording is still closing. Try again later."
+	playUnavailableNote = "Recording unavailable."
+	playClosedNote      = "Recording closed: the desk's state changed."
+)
+
 func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (net.Conn, error), views *Views, updates chan<- *deskScreen, keys <-chan deskKey, outcome *deskOutcome) error {
 	s := deskScreen{deskState: outcome.viewer()}
+	s.hasRecordings = views.recordings != nil
 	defer func() { outcome.pending = s.pending }()
 	var closeView func()
 	endView := func() {
@@ -128,6 +136,14 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 		s.viewError = ""
 	}
 	defer endView()
+	// endPlay closes the recording that is open, if any.
+	endPlay := func() {
+		if s.play != nil {
+			s.play.close()
+			s.play = nil
+		}
+	}
+	defer endPlay()
 	// shown is the screen last published, and nil once a screen that is not
 	// made from s has replaced it.
 	var shown *deskScreen
@@ -139,6 +155,14 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 		now := s.selection()
 		if old.Target != now.Target || old.Launch != now.Launch || !s.can(viewwire.OpViewOpen) {
 			endView()
+		}
+		// A recording hides the row, so it goes when the row is another lead's,
+		// may no longer be played, or something waits for the owner. After a
+		// read that failed the status is unknown, which ends it too. A new launch
+		// of the same lead does not.
+		if s.play != nil && (old.Target != now.Target || !s.viewAt(time.Now()).Play) {
+			endPlay()
+			s.note = playClosedNote
 		}
 		if err != nil {
 			return errors.Join(errReadFailed, err)
@@ -253,6 +277,14 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 			if k.screen != shown {
 				continue
 			}
+			// The second layer that keeps keys from a lead while a recording is
+			// shown. The terminal's loop, which is the first, sends only p.
+			if s.play != nil {
+				if k.key == 'p' {
+					endPlay()
+				}
+				continue
+			}
 			// The keyboard reader has applied the text to the compose
 			// screen's draft. Only its two keys come here.
 			if s.compose != nil {
@@ -328,6 +360,24 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 					return refreshError(err)
 				}
 				watch.poll(&s.deskState, views.now())
+				continue
+			}
+			if k.key == 'p' && s.viewAt(time.Now()).Play {
+				endView()
+				row, pane := s.row(), playPane(k.rows, k.cols)
+				play, err := views.recordings.openPlayback(playSinkFor(views, row.Target), row, pane.Rows, pane.Cols)
+				switch {
+				case errors.Is(err, errPlayBusy):
+					s.note = playBusyNote
+				case err != nil:
+					s.note = playUnavailableNote
+				default:
+					s.play = play
+					switch s.note {
+					case playBusyNote, playUnavailableNote, playClosedNote:
+						s.note = "" // no longer true when this recording closes
+					}
+				}
 				continue
 			}
 			for _, b := range bindings {

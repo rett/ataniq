@@ -73,6 +73,8 @@ type deskState struct {
 	// the last listing for them (see recordingWatch). The selection row shows
 	// it only while that lead and launch are selected.
 	recording recordingState
+	// hasRecordings is whether desk.conf names a recordings folder.
+	hasRecordings bool
 }
 
 // Screens derived from the same prompt share this cancellation flag. A new
@@ -113,7 +115,8 @@ func (s *deskScreen) unchanged(shown *deskScreen) bool {
 		s.lastTarget == shown.lastTarget && s.lastLaunch == shown.lastLaunch &&
 		s.confirm == shown.confirm && s.send == shown.send &&
 		s.draft == shown.draft && s.draftRow == shown.draftRow &&
-		s.note == shown.note && s.pending == shown.pending && s.recording == shown.recording
+		s.note == shown.note && s.pending == shown.pending && s.recording == shown.recording &&
+		s.hasRecordings == shown.hasRecordings
 }
 
 func sameStatus(a, b statusRead) bool {
@@ -202,7 +205,8 @@ func (s deskState) offered(op string) bool {
 	return slices.Contains(s.caps[s.operationTarget(op)], op)
 }
 
-// can reports whether the desk offers op now. deriveView decides.
+// can reports whether the desk offers op now. deriveView decides. It does not
+// know whether the screen waits, so only deskScreen.viewAt can say Play.
 func (s deskState) can(op string) bool { return s.viewAt(time.Now()).Ops.has(op) }
 
 func (s deskState) viewAt(now time.Time) deskView { return deriveView(s.viewInput(now)) }
@@ -235,6 +239,12 @@ func (s deskState) viewInput(now time.Time) viewInput {
 		StartID:        s.startCard,
 		StartEpoch:     s.startEpoch,
 		Card:           s.card,
+		Recordings:     s.hasRecordings,
+		Playable: row.Target != "" && row.Target == row.DirectoryTarget.ID() && row.LeadRole != "" &&
+			validRecordingProject(row.ProjectID),
+		Unresolved: s.pending.count != 0,
+		Prompt:     s.promptLive(),
+		Compose:    s.compose != nil,
 	}
 }
 
