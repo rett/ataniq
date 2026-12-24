@@ -2,6 +2,7 @@ package switcher
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -472,6 +473,32 @@ func TestUnitEnvSources(t *testing.T) {
 				t.Errorf("%d variables checked, want %d", checked, tc.checked)
 			}
 		})
+	}
+}
+
+// TestResolveHostRefusesEscapeOnTheRealRoot: a link that climbs above the
+// root is refused on the host's own root too, not only below a --root.
+func TestResolveHostRefusesEscapeOnTheRealRoot(t *testing.T) {
+	root, err := os.OpenRoot("/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	up := strings.Repeat("../", strings.Count(dir, "/"))
+	for name, target := range map[string]string{"top": up + "dev/null", "above": "../" + up + "dev/null"} {
+		if err := os.Symlink(target, filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := resolveHost(root, filepath.Join(dir, "top")); err != nil || got != devNull {
+		t.Errorf("a link that climbs to the root: %q, %v, want %q", got, err, devNull)
+	}
+	if got, err := resolveHost(root, filepath.Join(dir, "above")); !errors.Is(err, errHostEscape) {
+		t.Errorf("a link that climbs above the root: %q, %v, want %v", got, err, errHostEscape)
 	}
 }
 

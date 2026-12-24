@@ -19,8 +19,10 @@ import (
 // the walk is mirrored here): an absolute target starts again at the
 // root of the switch, and ".." stops at it. It differs from that walk in one
 // case, kept from its resolveStrict: a ".." in a link's target that would
-// climb above the root is refused, since such a link points outside the tree
-// of a --root test and the check cannot say where systemd would end.
+// climb above the root is refused. The rule holds for every root, the host's
+// own "/" too: there the kernel stops at "/", but a real system has no such
+// link for a good reason, and below a --root the check cannot say where
+// systemd would end.
 //
 // A path that ends at /dev/null is the empty file: systemd reads
 // EnvironmentFile=/dev/null as nothing and treats a drop-in linked to it as
