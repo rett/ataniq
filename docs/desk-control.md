@@ -1026,7 +1026,9 @@ restart.
 A `not-done` receipt with `unsettled` names, in its own `uncertain_id`, the
 message that the daemon waits for. No other receipt has this member, and
 neither has the same receipt read again: the journal does not keep it. The
-refusal settles nothing, and the launch stays locked.
+member is left out when that message has the refused command's own ID, which
+another desk can have used; the next refusal, of a send with a new ID, names
+it. The refusal settles nothing, and the launch stays locked.
 
 To recover a lost reply, send `lead.receipt` with `op` `lead.send` and the
 send's record as `command`: the same fields with `text_sha256`, the SHA-256 of
@@ -1111,10 +1113,13 @@ The result shows as a receipt of `lead.send`:
   itself.
 
 While a send to that launch is unresolved (its reply was lost, or it is
-uncertain), the next confirmation for the launch names its command ID and
-says that sending this one says you have looked at it. Only when you press
-`y` does the request name it in `uncertain_id`. A send that reaches the
-holder settles it, and the desk drops it. The result
+uncertain), the next confirmation for the launch names the command ID of the
+latest such send, unless the daemon has named another message, and says that
+sending this one says you have looked at it. Only when you press `y` does the
+request name it in `uncertain_id`. After a send that reaches the holder the
+desk drops only the message that its confirmation named. Other unresolved
+sends stay, and later confirmations name them, the latest first.
+The result
 `not sent: an earlier message's outcome is uncertain; look at it first`
 means that the daemon holds a send of the launch uncertain that this one did
 not name: look at the lead's view and the receipts first. An unresolved send
@@ -1130,11 +1135,15 @@ or brake-stop until one settles (see
 After `not sent: an earlier message's outcome is uncertain; look at it first`
 the next confirmation for the launch names the message that the daemon holds
 uncertain. It does so after a new login too, and when the desk's own latest
-unresolved send is another one. The message may be from another desk. Before
-you press `y`, look in the lead's view for the header line with that ID. The ID
-alone does not say whether the message arrived. The desk keeps one such ID: a
-refusal for another lead takes its place, and the next refusal for the first
-lead names its message again.
+unresolved send is another one. The message may be from another desk. The ID at
+the end of that result line is the refused message's own, and it is not in the
+lead's view. The uncertain message's ID is on the next confirmation, which
+hides the view. Note that ID and cancel with any key but `y`: the draft is
+kept. Look in the lead's view for the header line with that ID. Then open the
+draft again with `m`, press Ctrl-S and confirm with `y`. The ID alone does not
+say whether the message arrived. The desk keeps one such ID: a refusal for
+another lead takes its place, and the next refusal for the first lead names its
+message again.
 
 Three limits:
 

@@ -149,7 +149,8 @@ type managedSends struct {
 	// names that ID in UncertainID. The next admission of the same target
 	// at another launch drops it (dropEnded). A restart reads the same rule
 	// back from the journal (sendLocks). The receipt of a send that the lock
-	// refused names the ID, once its not-done outcome is recorded.
+	// refused names the ID, once its not-done outcome is recorded, unless it
+	// is that send's own.
 	locks map[sendLaunch]string
 	// spent holds the admission times of each principal's sends in the last
 	// minute, over all leads.
