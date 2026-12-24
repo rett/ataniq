@@ -510,8 +510,9 @@ func scanConfigs(name string, f *ast.File, testFields map[string]bool) (built in
 
 // TestServeAndConnectSetNoTestFields: the command's non-test source builds
 // each Config with the command's fields only and names no test field, and
-// main.go sets no function of deps that reaches a Config. A planted source
-// shows that the scan finds each form.
+// main.go sets no function of deps that reaches a Config, nor LoadPolicy, so
+// that the command reads a policy with policy.Load and its owner check. A
+// planted source shows that the scan finds each form.
 func TestServeAndConnectSetNoTestFields(t *testing.T) {
 	testFields := testFieldNames(t)
 
@@ -591,6 +592,11 @@ func planted(p *xc.Config) {
 	if !slices.Equal(hooks, []string{"ConnectTestFields"}) {
 		t.Fatalf("the fields of deps that reach a Config are %v, want ConnectTestFields alone", hooks)
 	}
+	// The field exists under this name: a rename must not empty the check.
+	if _, ok := reflect.TypeFor[deps]().FieldByName("LoadPolicy"); !ok {
+		t.Fatal("deps has no field LoadPolicy")
+	}
+	hooks = append(hooks, "LoadPolicy")
 	ast.Inspect(files["main.go"], func(n ast.Node) bool {
 		if id, ok := n.(*ast.Ident); ok && slices.Contains(hooks, id.Name) {
 			t.Errorf("main.go names %s", id.Name)

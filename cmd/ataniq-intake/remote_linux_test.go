@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net"
 	"os"
 	"os/exec"
@@ -19,6 +20,7 @@ import (
 
 	"ataniq/internal/exchange/exchangeserve"
 	"ataniq/internal/intake/policy"
+	"ataniq/internal/mirror"
 )
 
 // connectWord, as the first argument, makes the test binary the launcher:
@@ -136,6 +138,8 @@ type servingSide struct {
 	root, clone, sock string
 	maxSource         int64
 	served, gitErr    lockedBuffer
+	l                 *net.UnixListener
+	wg                sync.WaitGroup // the accept loop and every connection
 }
 
 func newServingSide(t *testing.T, w *world, maxSource int64) *servingSide {
@@ -157,16 +161,15 @@ func newServingSide(t *testing.T, w *world, maxSource int64) *servingSide {
 		t.Fatal(err)
 	}
 	s.sock = filepath.Join(dir, "s")
-	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: s.sock, Net: "unix"})
+	s.l, err = net.ListenUnix("unix", &net.UnixAddr{Name: s.sock, Net: "unix"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var wg sync.WaitGroup
-	wg.Add(1)
+	s.wg.Add(1)
 	go func() {
-		defer wg.Done()
+		defer s.wg.Done()
 		for {
-			c, err := l.AcceptUnix()
+			c, err := s.l.AcceptUnix()
 			if err != nil {
 				return
 			}
@@ -175,16 +178,25 @@ func newServingSide(t *testing.T, w *world, maxSource int64) *servingSide {
 			if err != nil {
 				continue
 			}
-			wg.Add(1)
+			s.wg.Add(1)
 			go func() {
-				defer wg.Done()
+				defer s.wg.Done()
 				defer f.Close()
 				exchangeserve.Run(s.config(), f, f, &s.served)
 			}()
 		}
 	}()
-	t.Cleanup(func() { l.Close(); wg.Wait(); os.RemoveAll(dir) })
+	t.Cleanup(func() { s.words(); os.RemoveAll(dir) })
 	return s
+}
+
+// words ends the serving side and returns what it wrote to its error stream.
+// The answer goes out on the socket before that line is written, so a caller
+// that has the answer must wait for the connection's goroutine.
+func (s *servingSide) words() string {
+	s.l.Close()
+	s.wg.Wait()
+	return s.served.String()
 }
 
 func (s *servingSide) config() exchangeserve.Config {
@@ -401,7 +413,7 @@ func TestFetchRemoteCollectsThroughTheSocket(t *testing.T) {
 
 	code, out, errb := w.remoteFetch(template, pol)
 	if code != exitOK {
-		t.Fatalf("exit %d\n%s\n%s\nserving side: %s\ngit-upload-pack: %s", code, out, errb, s.served.String(), s.gitErr.String())
+		t.Fatalf("exit %d\n%s\n%s\nserving side: %s\ngit-upload-pack: %s", code, out, errb, s.words(), s.gitErr.String())
 	}
 	for _, want := range []string{
 		"Fetched the branches of the lead \"lead\" into the mirror.",
@@ -418,7 +430,7 @@ func TestFetchRemoteCollectsThroughTheSocket(t *testing.T) {
 	if got := w.mirrorGit("rev-list", "--count", "refs/heads/main..refs/leads/lead/heads/main"); got != "1" {
 		t.Errorf("%s commits arrived, want 1", got)
 	}
-	if served := s.served.String(); !strings.Contains(served, "served pack project=proj role=lead source=") || strings.Contains(served, "refused") {
+	if served := s.words(); !strings.Contains(served, "served pack project=proj role=lead source=") || strings.Contains(served, "refused") {
 		t.Errorf("the serving side wrote %q", served)
 	}
 	if _, err := os.Stat(w.tree(testRole)); err == nil {
@@ -462,6 +474,95 @@ func TestFetchRemoteScreenRefusal(t *testing.T) {
 	}
 }
 
+// TestFetchRemoteScreensByThePolicy: each setting of the policy's screen
+// reaches the screen. One lead's work breaks one setting alone and would pass
+// the screen's defaults, which name no login name and no marker and allow a
+// file of 4 MiB and 2000 commits. The refusal is the kind and its count, and
+// neither the path nor the content.
+func TestFetchRemoteScreensByThePolicy(t *testing.T) {
+	const blob = 1000
+	for name, c := range map[string]struct {
+		screen  map[string]any // over the sample policy's screen
+		commits []map[string]string
+		want    string
+	}{
+		"a login name": {nil,
+			[]map[string]string{{"notes/sample-login/hidden-file": "words\n"}}, "login-name 1"},
+		"a marker": {nil,
+			[]map[string]string{{"hidden-file": "a line\nwith exchange-sample-marker in it\n"}}, "login-marker 1"},
+		"a file over max_blob_bytes": {map[string]any{"max_blob_bytes": blob},
+			[]map[string]string{{"hidden-file": strings.Repeat("x", blob+1), "at-the-limit": strings.Repeat("y", blob)}}, "large-file 1"},
+		"commits over max_commits": {map[string]any{"max_commits": 2},
+			[]map[string]string{{"hidden-file": "1\n"}, {"hidden-file": "2\n"}, {"hidden-file": "3\n"}}, "limit 1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := remoteWorld(t)
+			s := newServingSide(t, w, 1<<30)
+			s.base(t, w)
+			for _, files := range c.commits {
+				s.commit(t, w, "the lead's work", files)
+			}
+			template, data := w.remoteTemplate(s.sock)
+			p := samplePolicy(data)
+			for k, v := range c.screen {
+				p["screen"].(map[string]any)[k] = v
+			}
+			pol, _ := w.writePolicy(p)
+			before := w.refs()
+
+			code, out, errb := w.remoteFetch(template, pol)
+			if code != exitRefused || out != "" {
+				t.Fatalf("exit %d\n%s\n%s\nserving side: %s", code, out, errb, s.words())
+			}
+			if !strings.Contains(errb, "refused by the screen: "+c.want+"\n") {
+				t.Errorf("the refusal does not say %s alone:\n%s", c.want, errb)
+			}
+			for _, word := range []string{"hidden-file", "sample-login", "exchange-sample-marker"} {
+				if strings.Contains(errb, word) {
+					t.Errorf("the refusal holds %q:\n%s", word, errb)
+				}
+			}
+			if w.refs() != before {
+				t.Error("refs changed")
+			}
+		})
+	}
+}
+
+// TestPolicyLimits: without a flag each limit is the policy's; a lower flag
+// gives its own value and leaves the other three; a flag at the policy's
+// number is no error and one above it is a usage error.
+func TestPolicyLimits(t *testing.T) {
+	pf := policy.Fetch{MaxSource: 4000, MaxStaged: 3000, MaxMirror: 9000, Timeout: 10 * time.Minute}
+	all := mirror.FetchLimits{MaxSource: 4000, MaxStaged: 3000, MaxMirror: 9000, Timeout: 10 * time.Minute}
+	for name, c := range map[string]struct {
+		flags, want mirror.FetchLimits
+	}{
+		"no flag":          {mirror.FetchLimits{}, all},
+		"lower max-source": {mirror.FetchLimits{MaxSource: 11}, mirror.FetchLimits{MaxSource: 11, MaxStaged: 3000, MaxMirror: 9000, Timeout: 10 * time.Minute}},
+		"lower max-staged": {mirror.FetchLimits{MaxStaged: 12}, mirror.FetchLimits{MaxSource: 4000, MaxStaged: 12, MaxMirror: 9000, Timeout: 10 * time.Minute}},
+		"lower max-mirror": {mirror.FetchLimits{MaxMirror: 13}, mirror.FetchLimits{MaxSource: 4000, MaxStaged: 3000, MaxMirror: 13, Timeout: 10 * time.Minute}},
+		"lower timeout":    {mirror.FetchLimits{Timeout: time.Minute}, mirror.FetchLimits{MaxSource: 4000, MaxStaged: 3000, MaxMirror: 9000, Timeout: time.Minute}},
+		"at the policy's":  {all, all},
+	} {
+		got, err := policyLimits(pf, c.flags)
+		if err != nil || got != c.want {
+			t.Errorf("%s: %+v, %v, want %+v", name, got, err, c.want)
+		}
+	}
+	for name, flags := range map[string]mirror.FetchLimits{
+		"max-source": {MaxSource: 4001},
+		"max-staged": {MaxStaged: 3001},
+		"max-mirror": {MaxMirror: 9001},
+		"timeout":    {Timeout: 10*time.Minute + 1},
+	} {
+		var ue *usageError
+		if got, err := policyLimits(pf, flags); !errors.As(err, &ue) || got != (mirror.FetchLimits{}) {
+			t.Errorf("%s above the policy's: %+v, %v, want a usage error", name, got, err)
+		}
+	}
+}
+
 // TestFetchRemoteMeasureRefusalShowsTheCode: a measure that the serving side
 // refuses shows the code; a measure that fails otherwise stays a failure,
 // with its text escaped.
@@ -481,8 +582,8 @@ func TestFetchRemoteMeasureRefusalShowsTheCode(t *testing.T) {
 		if w.refs() != before {
 			t.Error("refs changed")
 		}
-		if !strings.Contains(s.served.String(), "refused source-size") {
-			t.Errorf("the serving side wrote %q", s.served.String())
+		if !strings.Contains(s.words(), "refused source-size") {
+			t.Errorf("the serving side wrote %q", s.words())
 		}
 	})
 
