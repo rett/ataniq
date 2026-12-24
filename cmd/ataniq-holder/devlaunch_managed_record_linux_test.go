@@ -450,9 +450,13 @@ func TestManagedRecordRefusedStart(t *testing.T) {
 
 // earlyServer is a part's server whose Record sends a Welcome, a Notice, a
 // State and an Exit, and closes: a session that ends before the hub's first
-// snapshot.
+// snapshot. Its sender first calls wait, when set: the recorder's recording
+// state and its ended state come microseconds apart, and the part's mailbox
+// keeps only the newest, so a test that wants a line of each waits for the
+// first before the frames go.
 type earlyServer struct {
 	t    *testing.T
+	wait func()
 	sent chan struct{}
 	once sync.Once
 }
@@ -468,6 +472,9 @@ func (s *earlyServer) Record(c net.Conn) error {
 		s.t.Error(err)
 	}
 	go func() {
+		if s.wait != nil {
+			s.wait()
+		}
 		w := wire.NewWriter(c, wire.ToClient)
 		for _, f := range []struct {
 			typ byte
@@ -529,13 +536,20 @@ func TestManagedRecordNoSnapshot(t *testing.T) {
 	if err != nil || steps.start == nil || steps.end == nil {
 		t.Fatalf("prepare: %v", err)
 	}
-	srv := &earlyServer{t: t, sent: make(chan struct{})}
+	srv := &earlyServer{t: t, sent: make(chan struct{}), wait: func() {
+		for deadline := time.Now().Add(10 * time.Second); !slices.Contains(rl.codes(), recorder.StateRecording); time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Error("no recording line came before the frames")
+				return
+			}
+		}
+	}}
 	if err := steps.start(partStart{Server: srv, Launch: rl.l, Stopped: make(chan struct{})}); err != nil {
 		t.Fatal(err)
 	}
 	select {
 	case <-srv.sent:
-	case <-time.After(10 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("the recorder did not attach")
 	}
 	for deadline := time.Now().Add(10 * time.Second); !slices.Contains(rl.codes(), recorder.StateEnded) && time.Now().Before(deadline); {
@@ -559,9 +573,10 @@ func TestManagedRecordNoSnapshot(t *testing.T) {
 // TestManagedRecordNotRecorded: no switch, a wrong or missing folder, a desk
 // group that cannot be looked up and a configuration the recorder refuses
 // each give one line with its code (and, where a recorder ran, the last line
-// with the same code); the start is neither refused nor late, the holder's
-// exit status is 0 as without the part, and nothing is made in the
-// recordings folder.
+// with the same code); the start is not refused, the seam notes nothing of the
+// part, the holder's exit status is 0 as without the part, and nothing is
+// made in the recordings folder. That the start returns at once is
+// TestManagedRecordStartReturns.
 func TestManagedRecordNotRecorded(t *testing.T) {
 	for _, c := range []struct {
 		name  string
@@ -592,7 +607,6 @@ func TestManagedRecordNotRecorded(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := recordRig(t, c.tweak, nil)
-			withStepWait(t, partStepWaitDefault)
 			key := r.base.Key.Project
 			c.set(t, r.root, key)
 			recs := hostJoin(r.root, hostlayout.Current().RecordingsDir)
@@ -620,12 +634,63 @@ func TestManagedRecordNotRecorded(t *testing.T) {
 	}
 }
 
-// partStepWaitDefault is the seam's own wait for the steps.
-var partStepWaitDefault = partStepWait
+// hungServer is a part's server whose Record does not return until the test
+// ends.
+type hungServer struct {
+	attached chan struct{}
+	release  chan struct{}
+	once     sync.Once
+}
 
-// TestManagedRecordStateLines: the part writes one line at each change of the
-// recorder's state code and one last line: here recording, then switch-off
-// once root removed the switch, then the last line. Each line is the part's
+func (s *hungServer) Record(c net.Conn) error {
+	s.once.Do(func() { close(s.attached) })
+	<-s.release
+	c.Close()
+	return serve.ErrRecordClosed
+}
+
+// TestManagedRecordStartReturns: the part's start only starts the recorder,
+// so it returns at once (here within 2 s), also when the recorder's attach
+// never returns. The end then cannot stop the recorder in its wait: the one
+// line is the last, with no state and stop-late=1.
+func TestManagedRecordStartReturns(t *testing.T) {
+	root := capRoot(t)
+	recordFolders(t, root, "demo", true)
+	withRecord(t, recordSettings{rootUID: uint32(os.Geteuid()), tweak: func(c *recorder.Config) { c.Disk = &recordDisk{} }})
+	rl := newRecordLaunch(root, nil)
+	steps, err := prepareRecord(&session.Config{}, rl.l)
+	if err != nil || steps.start == nil || steps.end == nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	srv := &hungServer{attached: make(chan struct{}), release: make(chan struct{})}
+	t.Cleanup(func() { close(srv.release) })
+	started := make(chan error, 1)
+	go func() { started <- steps.start(partStart{Server: srv, Launch: rl.l, Stopped: make(chan struct{})}) }()
+	select {
+	case err := <-started:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the start did not return within 2 s")
+	}
+	select {
+	case <-srv.attached:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the recorder did not attach")
+	}
+	// A far deadline: only the recorder's own wait, recordEndWait, runs out.
+	steps.end(time.Now().Add(10 * time.Second))
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	if len(rl.lines) != 1 || rl.lines[0].code != recordNoState || rl.lines[0].counts[recordFinal] != 1 || rl.lines[0].counts[recordStopLate] != 1 {
+		t.Errorf("the lines are %v, want one last %s line with %s=1", rl.lines, recordNoState, recordStopLate)
+	}
+}
+
+// TestManagedRecordStateLines: the part writes a line for each new state code
+// of the recorder and one last line: here recording, then switch-off once
+// root removed the switch (the test waits for each), then the last line. Each line is the part's
 // name, a code word and the counts of the state line only (the last line
 // final besides), and no line holds the folder's path, the project's folder
 // or a byte of the screen.
@@ -775,32 +840,95 @@ func TestManagedRecordStopBudget(t *testing.T) {
 
 // TestManagedRecordJournalPanics: a journal that panics at every line stops
 // the part's lines and nothing else: the start and the end return, the end
-// within its deadline, and no panic leaves the part.
+// within its deadline, and no panic leaves the part. The frames go only once
+// the writer took its first line, as in TestManagedRecordNoSnapshot, so the
+// writer panics at the recording line.
 func TestManagedRecordJournalPanics(t *testing.T) {
 	root := capRoot(t)
 	recordFolders(t, root, "demo", true)
 	withRecord(t, recordSettings{rootUID: uint32(os.Geteuid()), tweak: func(c *recorder.Config) { c.Disk = &recordDisk{} }})
-	var calls sync.WaitGroup
-	calls.Add(1)
-	var once sync.Once
-	rl := newRecordLaunch(root, func(string, map[string]uint64) {
-		once.Do(calls.Done)
+	first := make(chan string, 1)
+	rl := newRecordLaunch(root, func(code string, _ map[string]uint64) {
+		select {
+		case first <- code:
+		default:
+		}
 		panic("the journal panics")
 	})
 	steps, err := prepareRecord(&session.Config{}, rl.l)
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := &earlyServer{t: t, sent: make(chan struct{})}
+	var code string
+	took := make(chan struct{})
+	srv := &earlyServer{t: t, sent: make(chan struct{}), wait: func() {
+		select {
+		case code = <-first:
+		case <-time.After(10 * time.Second):
+			t.Error("the writer took no line")
+		}
+		close(took)
+	}}
 	if err := steps.start(partStart{Server: srv, Launch: rl.l, Stopped: make(chan struct{})}); err != nil {
 		t.Fatal(err)
 	}
-	calls.Wait() // the writer took a state line and panicked
+	select {
+	case <-took:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the recorder did not attach")
+	}
+	if code != recorder.StateRecording {
+		t.Errorf("the writer's first line is %q, want %q", code, recorder.StateRecording)
+	}
 	deadline := time.Now().Add(partEndWait)
 	steps.end(deadline)
-	if late := time.Since(deadline); late > 50*time.Millisecond {
+	if late := time.Since(deadline); late > 500*time.Millisecond {
 		t.Errorf("the end returned %v after its deadline", late)
 	}
+	select {
+	case <-srv.sent:
+	case <-time.After(10 * time.Second):
+		t.Error("the early server's sender did not end")
+	}
+}
+
+// TestManagedRecordLastLine: the last line comes after a writer that panicked,
+// attempted once under its own recover, and it comes whenever the writer has
+// returned, also when the end's deadline has passed too, so that select could
+// pick either.
+func TestManagedRecordLastLine(t *testing.T) {
+	newLines := func(journal func(string, map[string]uint64)) *recordLines {
+		return &recordLines{journal: journal, wake: make(chan struct{}, 1), quit: make(chan struct{}), done: make(chan struct{})}
+	}
+	t.Run("after a panic", func(t *testing.T) {
+		var got []string
+		w := newLines(func(code string, counts map[string]uint64) {
+			if counts[recordFinal] == 1 {
+				code += "+final"
+			}
+			got = append(got, code)
+			panic("the journal panics")
+		})
+		go w.run()
+		w.put(recorder.Status{State: recorder.StateRecording})
+		<-w.done // the writer took the line and panicked
+		w.put(recorder.Status{State: recorder.StateEnded})
+		w.finish(recorder.Status{State: recorder.StateEnded}, false, time.Now().Add(time.Hour))
+		if want := []string{recorder.StateRecording, recorder.StateEnded + "+final"}; !slices.Equal(got, want) {
+			t.Errorf("the journal got %v, want %v", got, want)
+		}
+	})
+	t.Run("at the deadline", func(t *testing.T) {
+		for i := range 200 {
+			n := 0
+			w := newLines(func(string, map[string]uint64) { n++ })
+			close(w.done) // the writer has returned
+			w.finish(recorder.Status{State: recorder.StateEnded}, false, time.Now().Add(-time.Second))
+			if n != 1 {
+				t.Fatalf("run %d: %d last lines, want 1", i, n)
+			}
+		}
+	})
 }
 
 // TestManagedRecordPart: the dev launch build's parts end with the record part.

@@ -618,15 +618,18 @@ it takes no ticket and no viewer slot, so the owner can view the lead at the
 same time. Everything the recorder is given comes from what the start
 verified: the two folders of the layout, the record's project key, role,
 epoch and launch intent, the holder's own uid, root's uid and the desk
-group's gid, which the part looks up before the session starts. A refused
+group's gid, which the part looks up before the session starts. The lookup
+reads the group database. If it is late, the part is dropped with the event
+line `prepare-late` only, and no journal line of the part follows. A refused
 start records nothing, makes no file and writes no line of the part.
 
 The part writes the recorder's state to the holder's journal, not to the
-event log, because an ordinary close removes the launch folder: one line at
-each change of the state code and one last line after the end, as
-`ataniq-holder: part-record: ended attaches=1 bytes=1784
-bytes-per-hour=1784 ... final=1 ...`. The last line alone carries `final=1`,
-and no state line follows it. The code is the recorder's state (`recording`,
+event log, because an ordinary close removes the launch folder: state lines
+and one last line after the end, as `ataniq-holder: part-record: ended
+attaches=1 bytes=1784 bytes-per-hour=1784 ... final=1 ...`. A state line is
+written for the newest state code when it differs from the last one written.
+A code that is replaced before the part's writer runs is not written. The
+last line alone carries `final=1`, and no state line follows it. The code is the recorder's state (`recording`,
 `switch-off`, `period-over`, `folder`, `start-file`, `low-space`,
 `disk-full`, `disk-hung`, `disk-failed`, `not-attached` or `ended`) or one
 of the part's own: `desk-group` (the desk group cannot be looked up) and
@@ -641,8 +644,12 @@ lines are `recording` and `ended`. Nothing the recorder meets refuses or
 delays a start or changes the exit status. At the end the part stops the
 recorder within 200 ms, inside the parts' 250 ms, and a hung disk costs the
 segment's tail, never the stop. A recorder that has not stopped in time adds
-`stop-late=1` to the last line. A panic in the writing of the lines stops
-the part's lines and nothing else.
+`stop-late=1` to the last line. After such a late stop the last line's code
+is the recorder's state at the end, which may never have been written as a
+state line. A panic in the writing of the state lines is recovered and ends
+them; the last line is still attempted once, under its own recover. The
+recorder's own goroutines recover no panic, so a panic there would end the
+holder. That is a known rest.
 
 Exactly one recorder may use a project's folder at a time: the recorder
 requires it, and so does the desk's rule that a newer header of another

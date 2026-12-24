@@ -20,10 +20,12 @@ package main
 // from a field a lead can write: the two folders of the build's layout below
 // the root, the record's project key, role, role epoch and launch intent, the
 // holder's own uid, root's uid and the gid of the layout's desk group. The
-// group is looked up in the part's prepare, which touches no file and writes
-// no line; every line of the part is written by its start, after the release,
-// or by its end, so a refused start writes no line of the part and makes no
-// file.
+// group is looked up in the part's prepare, which reads the group database
+// and writes no line and makes no file. A prepare that is late (the seam's
+// prepare wait) drops the part with the seam's event line prepare-late only:
+// no journal line of the part follows. Every line of the part is written by
+// its start, after the release, or by its end, so a refused start writes no
+// line of the part and makes no file.
 //
 // The part never refuses or delays a start and never changes the exit status.
 // A desk group that cannot be looked up (desk-group) and a configuration the
@@ -36,23 +38,31 @@ package main
 //
 // The recorder's state goes to the holder's journal (partLaunch.Journal), not
 // to the event log, which lives in the launch folder and goes at an ordinary
-// close: one line at each change of the state code, and one last line after
-// the end with the count final=1, each the code and the recorder's counts
-// only (recordCounts), never a path, a recorded byte or a text of the screen.
-// A state that is empty, before the recorder's first check returned, is
-// written as no-state. The recorder calls its OnState from its own goroutine,
-// which must not wait, so OnState only puts the newest state into a mailbox of
-// one slot, and one goroutine of the part writes the state lines
-// (recordLines). The end stops that goroutine before it writes the last line,
-// so no state line follows the last. OnState and the goroutine each recover a
-// panic: it stops the part's lines, never the lead.
+// close: state lines, and one last line after the end with the count final=1,
+// each the code and the recorder's counts only (recordCounts), never a path,
+// a recorded byte or a text of the screen. A state that is empty, before the
+// recorder's first check returned, is written as no-state. The recorder calls
+// its OnState from its own goroutine, which must not wait, so OnState only
+// puts the newest state into a mailbox of one slot, and one goroutine of the
+// part writes the state lines (recordLines): a line for the newest state code
+// when it differs from the last one written. A code that is replaced before
+// the writer runs is not written. The end stops that goroutine before it
+// writes the last line, so no state line follows the last.
+//
+// OnState and the goroutine each recover a panic. A recovered panic of the
+// writer ends the state lines; the last line is still attempted once, under
+// its own recover. A panic of the part never ends the lead. The recorder's own
+// goroutines recover no panic: a panic there would end the holder. That is a
+// known rest.
 //
 // The end stops the recorder with the smaller of recordEndWait and the time
 // left to the seam's deadline: the recorder closes its connection at once, so
 // the hub never waits for it, and a hung file operation is left behind and
 // costs the segment's tail, never the stop. Then the last line carries the
 // final counts, so a run that ends shows its bytes per hour; a recorder that
-// had not stopped in time adds stop-late=1.
+// had not stopped in time adds stop-late=1. After such a late stop the last
+// line's code is the recorder's state at the end, which may never have been
+// written as a state line.
 //
 // One recorder per project folder: package recorder requires that exactly one
 // recorder use a project's folder at a time, and the desk's rule that a newer
@@ -149,8 +159,8 @@ type recordPart struct {
 	lines *recordLines
 }
 
-// prepareRecord looks up the desk group and keeps the result. It touches no
-// file and writes no line.
+// prepareRecord looks up the desk group and keeps the result. It reads the
+// group database, makes no file and writes no line.
 func prepareRecord(_ *session.Config, l partLaunch) (partSteps, error) {
 	p := &recordPart{set: recordConfig}
 	gid, err := lookupDeskGroup(l.Layout.DeskGroup)
@@ -268,9 +278,10 @@ func recordCode(s recorder.Status) string {
 	return s.State
 }
 
-// recordLines writes the part's state lines from one goroutine, a line at
-// each change of the state code, until the end stops it; the end then writes
-// the last line.
+// recordLines writes the part's state lines from one goroutine until the end
+// stops it: a line for the newest state code when it differs from the last
+// one written, so a code replaced before the writer runs is not written. The
+// end then writes the last line.
 type recordLines struct {
 	journal func(code string, counts map[string]uint64)
 	wake    chan struct{} // one slot: a state waits
@@ -324,7 +335,8 @@ func (w *recordLines) run() {
 
 // finish stops the writer, waits for it at most until the deadline, and then
 // writes the last line with s, unless the writer had not returned by then: a
-// state line must never follow the last. A panic in the line is recovered.
+// state line must never follow the last. A writer that returned as the
+// deadline came still gets its last line. A panic in the line is recovered.
 func (w *recordLines) finish(s recorder.Status, late bool, deadline time.Time) {
 	close(w.quit)
 	t := time.NewTimer(time.Until(deadline))
@@ -332,7 +344,12 @@ func (w *recordLines) finish(s recorder.Status, late bool, deadline time.Time) {
 	select {
 	case <-w.done:
 	case <-t.C:
-		return
+		// Both may be ready, and select picks one at random.
+		select {
+		case <-w.done:
+		default:
+			return
+		}
 	}
 	defer func() { _ = recover() }()
 	w.journal(recordCode(s), recordCounts(s, true, late))
