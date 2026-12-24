@@ -32,9 +32,13 @@ const (
 // closed or that waits out its time the kernel can report the number 0,
 // which then names no account, and where the client's socket is gone its
 // lookup can answer a socket of another account that listens on the
-// client's port. The socket must also be an IPv4 one: a client that reached
-// the proxy through an IPv6 socket, over the IPv4-mapped form of the
-// address, is refused.
+// client's port.
+//
+// Two live clients are refused as well: one that reached the proxy through
+// an IPv6 socket, over the IPv4-mapped form of the address, and one that
+// bound its socket to a device, which the lookup does not find. So a client
+// on this host can choose to have no account, and whoever sets a limit by
+// account must give a connection without one no place.
 //
 // The number is read once, when the connection was accepted. It is of the
 // account that opened the socket; that account can pass the descriptor on to
@@ -123,7 +127,7 @@ func callerRequest(client, proxy netip.AddrPort) []byte {
 	b = append(b, syscall.AF_INET, syscall.IPPROTO_TCP, 0, 0)
 	b = binary.NativeEndian.AppendUint32(b, ^uint32(0)) // every state
 	b = appendIdentity(b, client, proxy)
-	b = binary.NativeEndian.AppendUint32(b, 0)             // any interface
+	b = binary.NativeEndian.AppendUint32(b, 0)             // finds a socket bound to no device
 	return binary.NativeEndian.AppendUint64(b, ^uint64(0)) // no cookies
 }
 
