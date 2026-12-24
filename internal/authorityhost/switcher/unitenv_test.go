@@ -1412,6 +1412,38 @@ func TestUnitEnvAfterPackageStep(t *testing.T) {
 	})
 }
 
+// TestUnitEnvDropinFolderListingBreaksOff: the entries a listing gave before it
+// broke off are not taken for all of them.
+func TestUnitEnvDropinFolderListingBreaksOff(t *testing.T) {
+	e := active(t)
+	dir := e.release(rel3, "2026-11-01")
+	e.write(filepath.Join(dir, "etc/systemd/system/app.service"), "[Service]\nEnvironment=A=1\n"+needsA, 0o644)
+	e.sums(dir)
+	e.write(filepath.Join(e.root, afterDir, "a.conf"), "[Service]\n", 0o644)
+	e.write(filepath.Join(e.root, afterDir, "z.conf"), "[Service]\nEnvironment=\n", 0o644)
+	read := readHostDir
+	t.Cleanup(func() { readHostDir = read })
+	readHostDir = func(f *os.File) ([]fs.DirEntry, error) {
+		ents, err := read(f)
+		if err != nil {
+			return nil, err
+		}
+		return ents[:1], &fs.PathError{Op: "readdirent", Path: f.Name(), Err: syscall.EIO}
+	}
+	if code := e.switchTo(rel3); code != ExitFailed {
+		t.Fatalf("exit %d, want %d\n%s", code, ExitFailed, e.last)
+	}
+	for _, w := range []string{"step 1/9 verify: FAILED: " + CodeUnitEnv, "unit app.service: drop-in folder /" + afterDir + " cannot be read: readdirent /" + afterDir + ": ", "input/output error", "correct or remove it"} {
+		if !strings.Contains(e.last, w) {
+			t.Errorf("the refusal lacks %q:\n%s", w, e.last)
+		}
+	}
+	if len(e.runner.calls) != 0 {
+		t.Errorf("the refusal ran commands: %v", e.runner.calls)
+	}
+	e.unchanged("releases/"+rel2, "verify")
+}
+
 // TestUnitEnvUnreadableDropinTarget: a drop-in link whose target exists but
 // may not be read is refused, not passed over as a dangling one.
 func TestUnitEnvUnreadableDropinTarget(t *testing.T) {

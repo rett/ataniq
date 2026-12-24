@@ -1011,6 +1011,10 @@ func globHost(v *hostView, p string) ([]string, error) {
 	return slices.Compact(out), nil
 }
 
+// readHostDir reads the entries of an open folder of the host; a variable so
+// that a test can make the listing break off.
+var readHostDir = func(f *os.File) ([]fs.DirEntry, error) { return f.ReadDir(-1) }
+
 // listHostDir returns the entries of the folder abs of the host, with those
 // the switch makes there and without those it removes. A folder that does not exist, or is none, has no
 // entries.
@@ -1023,7 +1027,7 @@ func listHostDir(v *hostView, abs string) ([]hostEntry, error) {
 		return nil, err
 	}
 	defer f.Close()
-	dir, err := f.ReadDir(-1)
+	dir, err := readHostDir(f)
 	if err != nil {
 		return nil, hostErr(rel, err)
 	}
