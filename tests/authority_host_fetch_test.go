@@ -172,6 +172,16 @@ for a; do [ "$prev" != --counter-jump ] || j=$a; prev=$a; done
 case $1 in stage | --dry | --from)
   [ ! -f "$CTL/jump" ] || [ "$j" = "$(cat "$CTL/jump")" ] || { printf '%s: FAILED: counter-jump\n' "$1"; exit 1; } ;;
 esac
+# flood VERB: when ctl/flood names VERB, waits until the stub of cat has gone
+# (ctl/vis-gone), then writes more than a pipe holds; a write that fails
+# leaves ctl/flood-broken, one that was all written ctl/flood-done.
+flood() {
+  w=''; [ ! -f "$CTL/flood" ] || read -r w <"$CTL/flood"
+  [ "$w" = "$1" ] || return 0
+  i=0; while [ ! -f "$CTL/vis-gone" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+  i=0; while [ "$i" -lt 400 ]; do printf '%0512d\n' 0 || { : >"$CTL/flood-broken"; exit 3; }; i=$((i + 1)); done
+  : >"$CTL/flood-done"
+}
 case $1 in
   netproof)
     if [ -f "$CTL/netproof-fail" ]; then printf 'netproof: REFUSED: no program attached\033[2J\nresult: no proof\n'; exit 1; fi
@@ -188,7 +198,7 @@ case $1 in
     printf '%s\necho RAN >>%s\n' '@SHEBANG@' "'@CALLS@'" >"$d/bin/run-me"; chmod 755 "$d/bin/run-me"
     printf 'stage: summary of %s\033[31m red\n' "$2"
     exit 0 ;;
-  status) echo "status: nothing owed"; exit 0 ;;
+  status) echo "status: nothing owed"; flood status; exit 0 ;;
   --dry)
     printf 'dry-sig %s\n' "$([ -f "$3/SHA256SUMS.sig" ] && echo yes || echo no)" >>'@CALLS@'
     # dry-die: the step dies before it writes its status, as when the
@@ -203,6 +213,7 @@ case $1 in
       : >"$CTL/switch-survived"
     fi
     printf '\033[2Jswitch noise\n'
+    flood --from
     exit "$(cat "$CTL/switch-rc" 2>/dev/null || echo 0)" ;;
 esac
 exit 2
@@ -1315,7 +1326,7 @@ if [ $# = 1 ] && [ "$1" = -v ]; then
   n=0; [ ! -f "$CTL/vis-n" ] || read -r n <"$CTL/vis-n"
   n=$((n + 1)); echo "$n" >"$CTL/vis-n"
   k=0; [ ! -f "$CTL/vis-fail" ] || read -r k <"$CTL/vis-fail"
-  if [ "$n" = "$k" ]; then IFS= read -r l; printf '%s\n' "$l" | '@REAL@' -v; exit 1; fi
+  if [ "$n" = "$k" ]; then IFS= read -r l; printf '%s\n' "$l" | '@REAL@' -v; : >"$CTL/vis-gone"; exit 1; fi
 fi
 exec '@REAL@' "$@"
 `
@@ -1364,9 +1375,20 @@ exec '@REAL@' "$@"
 		}
 
 		// The switch and the status: the result of the switch is the command's.
-		for _, fail := range []int{3, 4} {
+		// After the failing cat has gone, the command writes more than a pipe
+		// holds (over 64 KiB): vis reads its input to the end, so no write
+		// fails (a broken pipe included) and the result stays the command's.
+		for _, c := range []struct {
+			fail  int
+			flood string
+		}{{3, "--from"}, {4, "status"}} {
+			fail := c.fail
 			f = newFix(fail, "")
+			f.ctlSet("flood", c.flood+"\n")
 			out, code = f.run("yes\n", "--local", f.local, ahfID)
+			if f.exists(filepath.Join(f.ctl, "flood-broken")) || !f.exists(filepath.Join(f.ctl, "flood-done")) {
+				t.Errorf("call %d of cat -v failed: a write of %s failed or did not end (the helper stopped reading)", fail, c.flood)
+			}
 			if code != 0 || !strings.Contains(f.log(), " switched\n") {
 				t.Errorf("call %d of cat -v failed: exit %d, log %q:\n%s", fail, code, f.log(), out)
 			}
