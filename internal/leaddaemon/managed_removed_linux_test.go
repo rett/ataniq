@@ -74,15 +74,6 @@ func removedMark(h *DirectoryHandler, closing func(leadrole.Role) bool, projects
 	h.setRemovedPorts(func(project string) bool { return set[project] }, closing)
 }
 
-func removedCoordinator(t *testing.T, project, feature string) leadrole.Role {
-	t.Helper()
-	role, err := leadrole.Coordinator(project, feature)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return role
-}
-
 // removedRows reads the rows of the fixture's two projects, which must be
 // there whatever is marked.
 func removedRows(t *testing.T, h *DirectoryHandler, f *directoryFixture) (rows []clientapi.DirectoryRow, alpha, beta bool) {
@@ -145,14 +136,14 @@ func TestDirectoryRemovedAtRestOnly(t *testing.T) {
 	for _, manager := range []leadregistry.Manager{leadregistry.ManagerAtaniq, leadregistry.ManagerTmux} {
 		for _, c := range removedCases() {
 			h, f := newRemovedFixture(t)
-			co := leadregistry.Entry{Role: removedCoordinator(t, "alpha", "feature"), Manager: manager, Epoch: 7}
+			co := leadregistry.Entry{Role: coordinator(t, "alpha", "feature"), Manager: manager, Epoch: 7}
 			c.set(&co, "alpha")
 			f.entries = append(f.entries, co)
 			if _, alpha, beta := removedRows(t, h, f.directoryFixture); alpha != c.rest || beta {
 				t.Errorf("coordinator of %q %+v: alpha removed %t, beta removed %t", manager, c, alpha, beta)
 			}
 			// Another project's coordinator is of no concern.
-			f.entries[len(f.entries)-1].Role = removedCoordinator(t, "beta", "feature")
+			f.entries[len(f.entries)-1].Role = coordinator(t, "beta", "feature")
 			if _, alpha, beta := removedRows(t, h, f.directoryFixture); !alpha || beta {
 				t.Errorf("beta's coordinator %+v: alpha removed %t, beta removed %t", c, alpha, beta)
 			}
@@ -171,7 +162,7 @@ func TestDirectoryRemovedNeverDropsARow(t *testing.T) {
 	for _, c := range removedCases() {
 		h, f := newRemovedFixture(t)
 		c.set(f.entry(t, "alpha"), "alpha")
-		co := leadregistry.Entry{Role: removedCoordinator(t, "beta", "feature"), Manager: leadregistry.ManagerAtaniq, Epoch: 7}
+		co := leadregistry.Entry{Role: coordinator(t, "beta", "feature"), Manager: leadregistry.ManagerAtaniq, Epoch: 7}
 		c.set(&co, "beta")
 		f.entries = append(f.entries, co)
 		removedMark(h, nil)
@@ -207,8 +198,8 @@ func TestDirectoryRemovedOpenDispatch(t *testing.T) {
 	}{
 		"none":                    {want: true},
 		"the lead's":              {open: []leadregistry.DispatchEntry{entry(mrRole(t, "alpha"))}},
-		"a coordinator's":         {open: []leadregistry.DispatchEntry{entry(removedCoordinator(t, "alpha", "feature"))}},
-		"another project's":       {open: []leadregistry.DispatchEntry{entry(mrRole(t, "beta")), entry(removedCoordinator(t, "beta", "feature"))}, want: true},
+		"a coordinator's":         {open: []leadregistry.DispatchEntry{entry(coordinator(t, "alpha", "feature"))}},
+		"another project's":       {open: []leadregistry.DispatchEntry{entry(mrRole(t, "beta")), entry(coordinator(t, "beta", "feature"))}, want: true},
 		"another's and its own":   {open: []leadregistry.DispatchEntry{entry(mrRole(t, "beta")), entry(mrRole(t, "alpha"))}},
 		"a read that fails":       {err: errors.New("fixture: no reading")},
 		"entries beside an error": {open: []leadregistry.DispatchEntry{entry(mrRole(t, "beta"))}, err: errors.New("fixture: no reading")},
@@ -237,7 +228,7 @@ func TestDirectoryRemovedOpenDispatch(t *testing.T) {
 }
 
 func TestDirectoryRemovedClosing(t *testing.T) {
-	co := removedCoordinator(t, "alpha", "feature")
+	co := coordinator(t, "alpha", "feature")
 	for name, c := range map[string]struct {
 		closing func(leadrole.Role) bool
 		want    bool
@@ -247,10 +238,10 @@ func TestDirectoryRemovedClosing(t *testing.T) {
 		"the lead":              {func(r leadrole.Role) bool { return r == mrRole(t, "alpha") }, false},
 		"a coordinator":         {func(r leadrole.Role) bool { return r == co }, false},
 		"another project's":     {func(r leadrole.Role) bool { return r.Project() == "beta" }, true},
-		"a role with no launch": {func(r leadrole.Role) bool { return r == removedCoordinator(t, "alpha", "unlisted") }, true},
+		"a role with no launch": {func(r leadrole.Role) bool { return r == coordinator(t, "alpha", "unlisted") }, true},
 	} {
 		h, f := newRemovedFixture(t)
-		for _, role := range []leadrole.Role{co, removedCoordinator(t, "beta", "feature")} {
+		for _, role := range []leadrole.Role{co, coordinator(t, "beta", "feature")} {
 			f.entries = append(f.entries, leadregistry.Entry{Role: role, Manager: leadregistry.ManagerAtaniq,
 				Shown: leadregistry.Shown{State: leadregistry.StateDesired}})
 		}
