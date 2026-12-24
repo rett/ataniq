@@ -496,8 +496,10 @@ type Config struct {
 	// StartSpent records timing for a start request before it is granted.
 	// Called under the mutex. A failure refuses the request.
 	StartSpent func() error
-	// Ops is the set of operations a window may allow in the phase that is
-	// built. Empty means stop and start (phase 1).
+	// Ops is the set of operations a window may allow, as the caller
+	// composed the desk. Empty means stop and start alone, with no send and
+	// no interrupt; this is the desk's own set and not an activation
+	// waiver's phase.
 	Ops []Op
 	// LaunchSupersedes says whether a launch that [Desk.LaunchChanged] reports
 	// replaces the one a window holds, which is false for a launch that is

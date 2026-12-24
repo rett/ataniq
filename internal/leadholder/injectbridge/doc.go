@@ -1,7 +1,8 @@
-//go:build linux && ataniq_canary
+//go:build linux && (ataniq_canary || ataniq_devlaunch)
 
 // Package injectbridge joins the holder's session to the injection library.
-// It is compiled in canary mode only.
+// It is compiled only with the canary tag or the dev launch tag, never in a
+// release build.
 //
 // The library (package inject) delivers one message through three interfaces
 // it asks its holder to implement: Session, Locked and View. The holder's

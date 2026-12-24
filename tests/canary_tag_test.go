@@ -67,7 +67,7 @@ var canaryAllowedTestFiles = []string{
 
 // canaryWholePaths hold packages that have no file outside the tag: an untagged
 // build cannot import them, and every Go file in them, tests included, carries
-// the tag.
+// the tag (or, in canarySharedPaths, the constraint shared with the dev build).
 var canaryWholePaths = []string{
 	"internal/leadcanary/",
 	"internal/leadholder/injectbridge/",
@@ -77,6 +77,14 @@ var canaryWholePaths = []string{
 	"internal/leadchat/",
 	"cmd/ataniq-canary/",
 	"cmd/ataniq-canary-standin/",
+}
+
+// canarySharedPaths are the packages of canaryWholePaths that the dev launch
+// build may hold too. Every Go file in them has exactly the constraint
+// devLaunchSharedExpr, so no build without either tag holds them.
+var canarySharedPaths = []string{
+	"internal/leadholder/injectbridge/",
+	"internal/leadholder/screenrec/",
 }
 
 // canaryRequiredFiles are single files outside the wholly tagged packages that
@@ -224,9 +232,13 @@ func exprNamesTag(e constraint.Expr) bool {
 
 // buildsWithoutTag reports whether the file would be built with every other
 // tag set and the canary tag not.
-func buildsWithoutTag(exprs []constraint.Expr) bool {
+func buildsWithoutTag(exprs []constraint.Expr) bool { return buildsWithout(exprs, canaryTag) }
+
+// buildsWithout reports whether the file would be built with every other tag
+// set and none of tags.
+func buildsWithout(exprs []constraint.Expr, tags ...string) bool {
 	for _, e := range exprs {
-		if !e.Eval(func(tag string) bool { return tag != canaryTag }) {
+		if !e.Eval(func(tag string) bool { return !slices.Contains(tags, tag) }) {
 			return false
 		}
 	}
@@ -275,7 +287,8 @@ func inGoSkippedDir(p string) bool {
 // Go file of a wholly tagged package, and each file of canaryRequiredFiles
 // that is in the tree, carries a go:build line that needs the tag, that is, is
 // not built without it. A plus build line alone does not satisfy the second
-// rule.
+// rule. A file of canarySharedPaths has the constraint shared with the dev
+// launch build, to the letter.
 func checkCanaryPlacement(fsys fs.FS) []string {
 	var problems []string
 	err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
@@ -313,6 +326,10 @@ func checkCanaryPlacement(fsys fs.FS) []string {
 			problems = append(problems, fmt.Sprintf("%s: the build constraint names %s outside the allowed paths", p, canaryTag))
 		case named && !(hasGoBuild && slices.ContainsFunc(applied, exprNamesTag)):
 			problems = append(problems, fmt.Sprintf("%s: %s is named, but not in a go:build line that the go command applies", p, canaryTag))
+		case underAnyPath(p, canarySharedPaths):
+			if rule := devLaunchExactRule(applied, hasGoBuild, devLaunchSharedExpr); rule != "" {
+				problems = append(problems, fmt.Sprintf("%s: a file of a package shared with the dev launch build %s", p, rule))
+			}
 		case underAnyPath(p, canaryWholePaths) && (!hasGoBuild || !named || buildsWithoutTag(applied)):
 			problems = append(problems, fmt.Sprintf("%s: a file of a wholly tagged package does not require %s", p, canaryTag))
 		case slices.Contains(canaryRequiredFiles, p) && (!hasGoBuild || !named || buildsWithoutTag(applied)):
@@ -666,12 +683,35 @@ func canaryLibraryOnly() []string {
 // namesCanaryOnly reports whether the import path is, or is below, one of the
 // packages of canaryLibraryOnly.
 func namesCanaryOnly(module, importPath string) bool {
-	for _, p := range canaryLibraryOnly() {
-		if pathIsOrUnder(importPath, module+"/"+p) {
-			return true
-		}
+	return namesPackageOf(module, importPath, canaryLibraryOnly())
+}
+
+// namesPackageOf reports whether the import path is, or is below, one of pkgs,
+// which are paths below the module.
+func namesPackageOf(module, importPath string, pkgs []string) bool {
+	return slices.ContainsFunc(pkgs, func(p string) bool { return pathIsOrUnder(importPath, module+"/"+p) })
+}
+
+// canarySharedImporters are the folders, besides those of canarySharedPaths,
+// whose files may import the packages of canarySharedPaths when they need the
+// canary or the dev launch tag: the holder's own. Each is exact: a subfolder is
+// another package and is not allowed.
+var canarySharedImporters = []string{"cmd/ataniq-holder"}
+
+// canaryRefusedImports returns the packages of canaryLibraryOnly that the file
+// at path p with these constraints may not import: all of them, but the ones of
+// canarySharedPaths when the file needs the canary or the dev launch tag, as
+// those packages do, and lies in a folder of canarySharedImporters or of
+// canarySharedPaths. A dev file of the daemon, the launcher or any other
+// command or library is refused the bridge and the recorder.
+func canaryRefusedImports(p string, applied []constraint.Expr) []string {
+	refused := canaryLibraryOnly()
+	dir := path.Dir(p)
+	if buildsWithout(applied, canaryTag, devLaunchTag) ||
+		!slices.Contains(canarySharedImporters, dir) && !slices.Contains(canarySharedPaths, dir+"/") {
+		return refused
 	}
-	return false
+	return slices.DeleteFunc(refused, func(p string) bool { return slices.Contains(canarySharedPaths, p+"/") })
 }
 
 // canaryWaiverIdents are the names that carry the canary slice's waiver of
@@ -697,7 +737,10 @@ const canaryWaiverText = "assertion 10 waived"
 // set, as buildsWithoutTag reads them, so a file that needs only the owner
 // channel's tag is read too) in every folder ./... reaches, and refuses:
 //
-//   - an import of a package of canaryLibraryOnly, in any file, tests included.
+//   - an import of a package of canaryLibraryOnly, in any file, tests included
+//     (a file of the holder or of the shared packages that needs the dev
+//     launch tag may import the packages that build shares:
+//     canaryRefusedImports).
 //     Check (3) reads the dependencies of the commands, and a library that no
 //     command reaches would pass it; this reads every file.
 //   - a go:linkname line that names such a package: the symbol is reached with
@@ -732,10 +775,11 @@ func checkCanaryUntaggedSource(fsys fs.FS, module string) []string {
 		if err != nil {
 			return err
 		}
-		if _, applied, _, _ := headerConstraintsGo(string(data)); !buildsWithoutTag(applied) {
+		_, applied, _, _ := headerConstraintsGo(string(data))
+		if !buildsWithoutTag(applied) {
 			return nil
 		}
-		problems = append(problems, canaryUntaggedFileProblems(p, data, module)...)
+		problems = append(problems, canaryUntaggedFileProblems(p, data, module, canaryRefusedImports(p, applied))...)
 		return nil
 	})
 	if err != nil {
@@ -745,8 +789,8 @@ func checkCanaryUntaggedSource(fsys fs.FS, module string) []string {
 }
 
 // canaryUntaggedFileProblems reads one file that a build without the tag
-// compiles, for checkCanaryUntaggedSource.
-func canaryUntaggedFileProblems(p string, data []byte, module string) []string {
+// compiles, for checkCanaryUntaggedSource. The file may not reach refused.
+func canaryUntaggedFileProblems(p string, data []byte, module string, refused []string) []string {
 	file, err := parser.ParseFile(token.NewFileSet(), p, data, parser.ParseComments|parser.SkipObjectResolution)
 	if err != nil {
 		return []string{fmt.Sprintf("%s: not read, so not checked: %v", p, err)}
@@ -754,13 +798,13 @@ func canaryUntaggedFileProblems(p string, data []byte, module string) []string {
 	var problems []string
 	for _, imp := range file.Imports {
 		ip, err := strconv.Unquote(imp.Path.Value)
-		if err == nil && namesCanaryOnly(module, ip) {
+		if err == nil && namesPackageOf(module, ip, refused) {
 			problems = append(problems, fmt.Sprintf("%s: imports %s, which needs %s, in a build without it", p, ip, canaryTag))
 		}
 	}
 	for _, group := range file.Comments {
 		for _, c := range group.List {
-			if strings.HasPrefix(c.Text, "//go:linkname ") && slices.ContainsFunc(canaryLibraryOnly(), func(only string) bool {
+			if strings.HasPrefix(c.Text, "//go:linkname ") && slices.ContainsFunc(refused, func(only string) bool {
 				return strings.Contains(c.Text, module+"/"+only)
 			}) {
 				problems = append(problems, fmt.Sprintf("%s: a go:linkname reaches a package that needs %s: %s", p, canaryTag, c.Text))
@@ -872,6 +916,57 @@ func checkCanaryImportGraph(module, listing string) []string {
 			}
 			problems = append(problems, fmt.Sprintf("%s imports %s, which needs %s (%s): %s", pkg, imp, canaryTag, where, strings.Join(chain, " -> ")))
 		}
+	}
+	return problems
+}
+
+// canaryClosureFormat is the listing of check (9): an import path, "|", and the
+// Go files the build selects, space separated.
+const canaryClosureFormat = `{{.ImportPath}}|{{join .GoFiles " "}}`
+
+// The files of the control server's inject handler: the one of the canary and
+// the dev launch build, and the one of every other build, which has no
+// deliverer.
+const (
+	injectOnFile  = "inject_canary_linux.go"
+	injectOffFile = "inject_off_linux.go"
+)
+
+// injectFiles returns the names of a list of Go files that start with inject_.
+func injectFiles(goFiles string) []string {
+	return slices.DeleteFunc(strings.Fields(goFiles), func(name string) bool { return !strings.HasPrefix(name, "inject_") })
+}
+
+// checkCanaryHolderRelease is check (9): the release holder holds none of the
+// injection code. Its listing (go list -deps of cmd/ataniq-holder with no tag,
+// canaryClosureFormat) names no package of canaryLibraryOnly and none of the
+// injection library, and the control server is built with injectOffFile as its
+// one inject file. Check (3) reads the packages of every command; this reads
+// the files too, as the handler shares its package with release code.
+func checkCanaryHolderRelease(module, listing string) []string {
+	var problems []string
+	served := false
+	for _, line := range strings.Split(listing, "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		pkg, files, ok := strings.Cut(line, "|")
+		if !ok {
+			problems = append(problems, fmt.Sprintf("unreadable listing line %q", line))
+			continue
+		}
+		if namesCanaryOnly(module, pkg) || pathIsOrUnder(pkg, module+"/internal/inject") {
+			problems = append(problems, fmt.Sprintf("the release holder holds %s", pkg))
+		}
+		if pkg == module+"/internal/leadholder/serve" {
+			served = true
+			if got := injectFiles(files); !slices.Equal(got, []string{injectOffFile}) {
+				problems = append(problems, fmt.Sprintf("the release holder's control server is built with the inject files %q, want only %s", got, injectOffFile))
+			}
+		}
+	}
+	if !served {
+		problems = append(problems, "the release holder's listing does not name the control server")
 	}
 	return problems
 }
@@ -1550,7 +1645,7 @@ func reportCanaryProblems(t *testing.T, problems []string) {
 	}
 }
 
-// TestCanaryTag holds the eight checks of the build tag on the repository.
+// TestCanaryTag holds the nine checks of the build tag on the repository.
 func TestCanaryTag(t *testing.T) {
 	dir := root(t)
 	repo := os.DirFS(dir)
@@ -1614,6 +1709,20 @@ func TestCanaryTag(t *testing.T) {
 	t.Run("8_managed_files", func(t *testing.T) {
 		reportCanaryProblems(t, checkCanaryManagedFiles(repo))
 	})
+
+	t.Run("9_holder_release_closure", func(t *testing.T) {
+		module := strings.TrimSpace(canaryGoList(t, false, nil, "-m"))
+		listing := canaryGoList(t, false, []string{"-deps", "-f", canaryClosureFormat}, "./cmd/ataniq-holder")
+		reportCanaryProblems(t, checkCanaryHolderRelease(module, listing))
+		// Each of the two tags swaps the handler, so the check above looks for
+		// the file that holds it.
+		for _, tag := range []string{canaryTag, devLaunchTag} {
+			files := goListOnce(t, []string{"list", "-tags", tag, "-f", `{{join .GoFiles " "}}`, "./internal/leadholder/serve/"})
+			if got := injectFiles(files); !slices.Equal(got, []string{injectOnFile}) {
+				t.Errorf("with %s the control server is built with the inject files %q, want only %s", tag, got, injectOnFile)
+			}
+		}
+	})
 }
 
 func goSource(header string) *fstest.MapFile {
@@ -1626,6 +1735,7 @@ const (
 	hdrTagged  = "//go:build linux && ataniq_canary"
 	hdrNegated = "//go:build linux && !ataniq_canary"
 	hdrPlain   = "//go:build linux"
+	hdrShared  = "//go:build " + devLaunchSharedExpr
 	// The old style lines, alone or after a go:build line.
 	hdrPlusTagged = "// +build linux,ataniq_canary"
 	hdrPlusPlain  = "// +build linux"
@@ -1649,7 +1759,8 @@ func TestCanaryTagPlacementCheck(t *testing.T) {
 			"internal/leadcanary/a.go":                  goSource(hdrTagged),
 			"internal/leadcanary/sub/a_test.go":         goSource(hdrTagged),
 			"internal/leadholder/sandboxstart/a.go":     goSource(hdrTagged),
-			"internal/leadholder/injectbridge/a.go":     goSource(hdrTagged),
+			"internal/leadholder/injectbridge/a.go":     goSource(hdrShared),
+			"internal/leadholder/screenrec/a_test.go":   goSource(hdrShared),
 			"internal/leadholder/canaryroot/a.go":       goSource(hdrTagged),
 			"cmd/ataniq-canary/main.go":                 goSource(hdrTagged),
 			"cmd/ataniq-canary-standin/main.go":         goSource(hdrTagged),
@@ -1688,6 +1799,23 @@ func TestCanaryTagPlacementCheck(t *testing.T) {
 		{"a negated file in a wholly tagged package", fstest.MapFS{
 			"internal/leadholder/injectbridge/a.go": goSource(hdrNegated),
 		}, []string{"internal/leadholder/injectbridge/a.go"}},
+		{"a package shared with the dev launch build has the shared constraint alone", fstest.MapFS{
+			"internal/leadholder/injectbridge/a.go":      goSource(hdrTagged),
+			"internal/leadholder/injectbridge/b_test.go": goSource("//go:build linux && ataniq_canary && ataniq_devlaunch"),
+			"internal/leadholder/injectbridge/c.go":      goSource("//go:build ataniq_canary || ataniq_devlaunch"),
+			"internal/leadholder/injectbridge/d.go":      goSource("//go:build linux && ataniq_devlaunch"),
+			"internal/leadholder/screenrec/a.go":         goSource(hdrShared + " || darwin"),
+			"internal/leadholder/screenrec/b.go":         goSource("//go:build linux && (ataniq_canary || ataniq_devlaunch || ataniq_ownerchannel)"),
+			"internal/leadholder/screenrec/c_test.go":    goSource(hdrPlain),
+			"internal/leadholder/screenrec/d.go":         goSource(hdrShared),
+		}, []string{"internal/leadholder/injectbridge/a.go", "internal/leadholder/injectbridge/b_test.go",
+			"internal/leadholder/injectbridge/c.go", "internal/leadholder/injectbridge/d.go", "internal/leadholder/screenrec/a.go",
+			"internal/leadholder/screenrec/b.go", "internal/leadholder/screenrec/c_test.go"}},
+		{"a file that must need the canary tag may not have the shared constraint", fstest.MapFS{
+			"internal/leadcanary/a.go":            goSource(hdrShared),
+			"internal/leadholder/canaryroot/a.go": goSource(hdrShared),
+			"internal/mirror/import.go":           goSource(hdrShared),
+		}, []string{"internal/leadcanary/a.go", "internal/leadholder/canaryroot/a.go", "internal/mirror/import.go"}},
 		{"a constraint that does not require the tag", fstest.MapFS{
 			"internal/leadholder/canaryroot/a.go": goSource("//go:build linux || ataniq_canary"),
 		}, []string{"internal/leadholder/canaryroot/a.go"}},
@@ -2040,7 +2168,7 @@ func canaryCorrectTree() map[string]string {
 		"internal/leadholder/sandboxstart/a_test.go":       hdrPlain + "\n\npackage x\n",
 		"internal/leadholder/sandboxstart/canary_linux.go": tagged,
 		"internal/leadholder/sandboxstart/canary_off.go":   hdrNegated + "\n\npackage x\n",
-		"internal/leadholder/injectbridge/a.go":            tagged,
+		"internal/leadholder/injectbridge/a.go":            hdrShared + "\n\npackage x\n",
 		"cmd/ataniq-canary/main.go":                        tagged,
 		"cmd/ataniq-canary-standin/main.go":                tagged,
 		"cmd/ataniq-canary-standin/main_test.go":           tagged,
@@ -2825,6 +2953,11 @@ func TestCanaryTagForbiddenListsAgree(t *testing.T) {
 	if got := canaryLibraryOnly(); len(got) != len(forbidden) {
 		t.Errorf("canaryLibraryOnly is %v, want the packages of canaryForbiddenDeps", got)
 	}
+	for _, p := range canarySharedPaths {
+		if !slices.Contains(canaryWholePaths, p) {
+			t.Errorf("canarySharedPaths names %s, which is not in canaryWholePaths", p)
+		}
+	}
 }
 
 // goText is the text of a Go file: its constraint lines, a package clause and a body.
@@ -2840,6 +2973,7 @@ func TestCanaryTagUntaggedSourceCheck(t *testing.T) {
 	imp := func(pkg string) string { return "import _ \"" + m + "/" + pkg + "\"\n" }
 	const hdrOwner = "//go:build linux && ataniq_ownerchannel"
 	const hdrNotCanary = "//go:build !ataniq_canary"
+	const hdrDev = "//go:build linux && ataniq_devlaunch"
 	for _, tc := range []struct {
 		name  string
 		files fstest.MapFS
@@ -2894,6 +3028,30 @@ func TestCanaryTagUntaggedSourceCheck(t *testing.T) {
 			"internal/a/a.go": goText(hdrOwner, imp("internal/leadcanary")),
 			"internal/b/b.go": goText(hdrNotCanary, imp("internal/leadcanary")),
 		}, []string{"internal/a/a.go", "internal/b/b.go"}},
+		// A file that forbids the dev launch tag is not read here, as it is not
+		// built with every other tag set (see buildsWithoutTag); check (7) and
+		// the compiler refuse its import in a release build.
+		{"a dev file of the holder may reach what that build shares, and nothing else", fstest.MapFS{
+			"cmd/ataniq-holder/devlaunch_linux.go":     goText(hdrDev, imp("internal/leadholder/injectbridge")+imp("internal/leadholder/screenrec")),
+			"cmd/ataniq-holder/devlaunch_x_test.go":    goText(hdrDev, imp("internal/leadholder/injectbridge")),
+			"cmd/ataniq-holder/sub/devlaunch_linux.go": goText(hdrDev, imp("internal/leadholder/injectbridge")),
+			"cmd/ataniqd/devlaunch_linux.go":           goText(hdrDev, imp("internal/leadholder/injectbridge")),
+			"internal/launcher/devlaunch_linux.go":     goText(hdrDev, imp("internal/leadholder/injectbridge")),
+			"cmd/ataniq-render/devlaunch_linux.go":     goText(hdrDev, imp("internal/leadholder/screenrec")),
+			"internal/a/a.go":                          goText(hdrDev, imp("internal/leadholder/injectbridge")),
+			"internal/b/b.go":                          goText(hdrDev, imp("internal/leadcanary")),
+			"cmd/ataniq-holder/devlaunch_y_linux.go":   goText(hdrDev, imp("internal/leadcanary")),
+			"internal/c/c.go":                          goText(hdrPlain, imp("internal/leadholder/screenrec")),
+			"internal/d/d.go":                          goText("//go:build linux && (ataniq_devlaunch || ataniq_ownerchannel)", imp("internal/leadholder/screenrec")),
+			"internal/leadholder/screenrec/a.go":       goText(hdrShared, imp("internal/leadholder/injectbridge")),
+			"internal/leadholder/screenrec/l.go":       goText(hdrShared, "import _ \"unsafe\"\n\n//go:linkname f "+m+"/internal/leadholder/injectbridge.F\nfunc f()\n"),
+			"internal/leadholder/injectbridge/a.go":    goText(hdrShared, imp("internal/leadholder/canaryroot")),
+			"internal/leadholder/injectbridge/l.go":    goText(hdrShared, "import _ \"unsafe\"\n\n//go:linkname f "+m+"/internal/leadchat.F\nfunc f()\n"),
+			"internal/leadholder/injectbridge/a_x.go":  goText(hdrShared, "var s = x.WaiverText\n"),
+		}, []string{"cmd/ataniq-holder/sub/devlaunch_linux.go", "cmd/ataniqd/devlaunch_linux.go", "internal/launcher/devlaunch_linux.go",
+			"cmd/ataniq-render/devlaunch_linux.go", "internal/a/a.go", "internal/b/b.go", "cmd/ataniq-holder/devlaunch_y_linux.go",
+			"internal/c/c.go", "internal/d/d.go", "internal/leadholder/injectbridge/a.go",
+			"internal/leadholder/injectbridge/l.go", "internal/leadholder/injectbridge/a_x.go"}},
 		{"a linkname to a package", fstest.MapFS{
 			"internal/a/a.go": goText(hdrPlain, "import _ \"unsafe\"\n\n//go:linkname f "+m+"/internal/leadcanary.F\nfunc f()\n"),
 			"internal/b/b.go": goText(hdrPlain, "import _ \"unsafe\"\n\n//go:linkname g "+m+"/internal/leadrole.G\nfunc g()\n"),
@@ -2982,6 +3140,40 @@ func TestCanaryTagImportGraphCheck(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := checkCanaryImportGraph(m, tc.listing); !slices.Equal(got, tc.want) {
+				t.Fatalf("%q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCanaryTagHolderReleaseCheck(t *testing.T) {
+	const m = "example.test/m"
+	line := func(pkg string, files ...string) string { return pkg + "|" + strings.Join(files, " ") + "\n" }
+	serve := func(files ...string) string { return line(m+"/internal/leadholder/serve", files...) }
+	good := line("fmt", "print.go") + line(m+"/internal/leadholder/session", "session_linux.go") +
+		serve("control_linux.go", injectOffFile, "serve_linux.go") + line(m+"/cmd/ataniq-holder", "main_linux.go")
+	const noServer = "does not name the control server"
+	for _, tc := range []struct {
+		name    string
+		listing string
+		want    []string // a substring of each problem, in order
+	}{
+		{"a release holder", good, nil},
+		{"the bridge", good + line(m+"/internal/leadholder/injectbridge", "bridge.go"), []string{"holds " + m + "/internal/leadholder/injectbridge"}},
+		{"the recorder", good + line(m+"/internal/leadholder/screenrec", "recorder.go"), []string{"holds " + m + "/internal/leadholder/screenrec"}},
+		{"the injection library", good + line(m+"/internal/inject", "fence.go") + line(m+"/internal/inject/screen", "screen.go"),
+			[]string{"holds " + m + "/internal/inject", "holds " + m + "/internal/inject/screen"}},
+		{"a similar name", good + line(m+"/internal/injector", "a.go") + line(m+"/internal/leadholder/screenrecord", "a.go"), nil},
+		{"the handler of the tagged builds", serve("control_linux.go", injectOnFile), []string{injectOnFile}},
+		{"both handlers", serve(injectOnFile, injectOffFile), []string{injectOnFile}},
+		{"no handler", serve("control_linux.go"), []string{"want only " + injectOffFile}},
+		{"one more inject file", serve("inject_extra_linux.go", injectOffFile), []string{"inject_extra_linux.go"}},
+		{"no control server", line(m+"/cmd/ataniq-holder", "main_linux.go"), []string{noServer}},
+		{"nothing", "", []string{noServer}},
+		{"an unreadable line", good + "garbage\n", []string{"unreadable listing line"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := checkCanaryHolderRelease(m, tc.listing); !slices.EqualFunc(got, tc.want, strings.Contains) {
 				t.Fatalf("%q, want %q", got, tc.want)
 			}
 		})

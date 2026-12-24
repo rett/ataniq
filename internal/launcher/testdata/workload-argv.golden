@@ -2,5 +2,7 @@
 --managed-start
 --hook-dir
 @HOOKDIR@
+--recordings
+@RECORDINGS@
 --inputs
 @SANDBOX_INPUTS@/@ROLE@.json

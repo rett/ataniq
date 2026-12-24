@@ -139,12 +139,13 @@
 // The control socket's inject operation is the only way to the injection, and
 // the attach socket has none. What the service does with it depends on the
 // build. A release build answers disabled and never looks at the request's
-// text. A build with the ataniq_canary tag answers disabled too, unless
-// [Config] was given a Deliverer (the gate): with one, a request for this
-// epoch with a message id and a text is delivered, one at a time (a second
-// request while one runs is busy), within [InjectTimeout], and answered ok with
-// the deliverer's result, or with uncertain, died, unknown when the deliverer
-// panics, outlasts the time or returns a result the wire cannot carry. So a
+// text. A build with the ataniq_canary or the ataniq_devlaunch tag answers
+// disabled too, unless [Config] was given a Deliverer (the gate): with one, a
+// request for this epoch with a message id and a text is delivered, one at a
+// time (a second request while one runs is busy), within [InjectTimeout], and
+// answered ok with the deliverer's result, or with uncertain, died, unknown
+// when the deliverer panics, outlasts the time or returns a result the wire
+// cannot carry. So a
 // refusal of inject always means that nothing was written. A deliverer that
 // outlasts the time keeps the gate shut until it returns. The two inject events
 // carry the message id, the command id and the SHA-256 of the text, never the
@@ -328,7 +329,8 @@ type Config struct {
 	afterTicketTake func()
 
 	// InjectConfig is the injection's seam: empty in a release build, and in
-	// a build with the ataniq_canary tag the deliverer that opens the gate.
+	// a build with the ataniq_canary or the ataniq_devlaunch tag the
+	// deliverer that opens the gate.
 	InjectConfig
 
 	// TicketLifetime is how long a registered ticket stays valid.
@@ -360,7 +362,8 @@ type Config struct {
 	// connection themselves.
 	NoticeWait time.Duration
 	// PollInterval is how often the lifetime facts are read while clients
-	// are attached.
+	// are attached. With only the holder's own recorder attached they are
+	// read at the recorder's slower wakes instead (record_linux.go).
 	PollInterval time.Duration
 	// QueueBytes bounds a client's output queue; the default is [QueueBytes].
 	QueueBytes int

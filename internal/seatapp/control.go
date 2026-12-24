@@ -224,6 +224,17 @@ type ControlWindowCard struct {
 	Held int
 }
 
+// AllowsSend reports whether the window's operations list send. The card
+// then says in plain words what a send may do and that it approves nothing.
+func (w ControlWindowCard) AllowsSend() bool {
+	for _, op := range w.Ops {
+		if op == "send" {
+			return true
+		}
+	}
+	return false
+}
+
 // ControlQueued is the sends one lead has queued.
 type ControlQueued struct {
 	Project, Role, Authority string

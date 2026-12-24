@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -175,7 +176,7 @@ func TestDeskWindowGrantEvidence(t *testing.T) {
 					(m["approved_card_id"] != nil && (s.ApprovedCardID != approved || s.GrantExpiresAt == nil || s.GrantExpiresAt.Format(time.RFC3339) != expires)) {
 					t.Fatalf("status = %+v, %v", s, err)
 				}
-			} else if !errors.Is(err, ErrBadResponse) || s != (DeskWindowStatus{}) {
+			} else if !errors.Is(err, ErrBadResponse) || !reflect.DeepEqual(s, DeskWindowStatus{}) {
 				t.Fatalf("accepted contradictory status %s", raw)
 			}
 		})

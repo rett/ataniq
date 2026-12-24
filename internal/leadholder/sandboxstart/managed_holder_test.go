@@ -140,7 +140,7 @@ func TestCheckReadyRefusesAnOpenPin(t *testing.T) {
 		t.Fatal(err)
 	}
 	canary := &assert.Canary{TCP: "127.0.0.1:40123", Abstract: "sample"}
-	h := &holder{cfg: r.hcfg, pin: pin, pl: r.expected(), canary: canary, holderPaths: managedHolderPaths(r.hcfg.LaunchFolder, r.hook, pin)}
+	h := &holder{cfg: r.hcfg, pin: pin, pl: r.expected(), canary: canary, holderPaths: managedHolderPaths(r.hcfg.LaunchFolder, r.hook, "", pin)}
 	h.ready = r.honestReady(startwire.Start{HolderFacts: startwire.HolderFacts{Canary: startwire.Canary{TCP: canary.TCP, Abstract: canary.Abstract}}})
 	if err := h.checkReady(); err != nil {
 		t.Fatalf("the honest pair: %v", err)

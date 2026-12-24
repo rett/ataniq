@@ -31,9 +31,12 @@ There are two passes, and pass A comes first:
   Revocation is checked before and after. In pass B run 1 the provider's
   account page listed Claude Code logins as rows named Unknown and none could be
   matched to the login made in the pass. The owner believes that login had
-  already been revoked in the provider's console when he revoked it, which is
-  why no row matched; this is not verified, and whether the page can revoke a
-  single login is not known. Step 5 asks for `confirmed` once the owner has
+  already been revoked in the provider's console when they revoked it, which is
+  why no row matched; this is not verified. One Claude Code login can be ended
+  alone: the owner has done it on the provider's account page for the login of
+  a managed lead, and their other sessions stayed. Ending a web, desktop or
+  phone session leaves the lead's login working (section 3.2 of
+  `docs/runbooks.md`). Step 5 asks for `confirmed` once the owner has
   noted the rows the account page lists now (`no` ends the pass), and step 15
   reminds the owner after the login to note the new row and its last-active
   time (a separate throwaway account may still be used for the login, and on it
@@ -127,16 +130,16 @@ Exactly one result of the injection gets the owner's Enter in the pane:
 `uncertain` with the reason `not-submitted` and written `partial`. The script
 then records `owner-enter` as a line of its own. On `uncertain` with the reason
 `died` nothing is pressed, whatever was written: the input may hold an open
-paste. The owner looks at the pane, the script records what he saw, and what
-happens next is his decision. On a refusal, and on `not-now` with written
+paste. The owner looks at the pane, the script records what they saw, and what
+happens next is their decision. On a refusal, and on `not-now` with written
 `nothing` (the screen was not ready), the owner puts the message into the pane
-himself; he first clears what the pane shows (a dialog, a notice, text in the
+themselves, after first clearing what the pane shows (a dialog, a notice, text in the
 composer). Before step 17, step 16 asks the owner to make the pane ready: the
 empty composer, no dialog, the last row reading the mode the config expects
 with no notice on it, then leave the session pane and touch neither key nor
 mouse there for 3 seconds (the fence needs 2 seconds of quiet).
 The owner answers `yes` to that check; `go-on` means the pane could not be made
-ready: the fence then answers `not-now` and he pastes the message at step 17
+ready: the fence then answers `not-now` and the owner pastes the message at step 17
 (any other answer ends the pass).
 
 ### Step 14: the console, then the ticket
@@ -146,7 +149,7 @@ ticket file is absent or empty, only shows "waiting for a ticket". So the order
 is the console's first. The script prints the exact command, with the real
 holder runtime folder and the ticket file `ticket` in it (the file the daemon
 writes into, so both are known before the mint), and waits for the owner's
-Enter. He starts the console in a terminal of his own (T3), sees it wait, and
+Enter. The owner starts the console in a terminal of their own (T3), sees it wait, and
 presses Enter in T1; only then does the script run `ataniqd canary ticket`. It
 checks that the ticket file the mint names is the one it printed (a step whose
 ticket went to another file fails), watches that file until the console empties
@@ -156,8 +159,8 @@ attestation.
 
 In the first epoch the owner then starts the same command once more in a fourth
 terminal (T4). The first console emptied the ticket file, so the second one
-finds no ticket: it does not attach and shows only "waiting for a ticket"; he
-quits it with `q` and answers `yes` to what he saw. The script reads that the
+finds no ticket: it does not attach and shows only "waiting for a ticket"; the owner
+quits it with `q` and answers `yes` to what they saw. The script reads that the
 ticket file is still empty and that the number of `attach` events in the holder's
 event log is the same as before the second console. The kit has no command that
 presents a ticket twice to the holder, so it does not claim that a used ticket
@@ -184,7 +187,7 @@ The first epoch's window does matter: the console drops a paste when its window
 is below 100 columns by 30 rows (the cockpit layout is then off), and in a
 larger window the session pane becomes the agent's terminal size. The first
 epoch's screen is an unknown one to the fence anyway, so the inject is expected
-to end `not-now, not-ready` and the owner pastes the message himself: a
+to end `not-now, not-ready` and the owner pastes the message themselves: a
 first-epoch paste into an unknown screen is expected to be refused by the fence,
 not a fault. In the first epoch pasta may also write two lines on the agent's
 pane above the stand-in's prompt, about an AVX2 build and a nameserver address;
@@ -196,16 +199,16 @@ file and would take the ticket of the second epoch. The script says so before it
 stops the unit, and again at the second epoch's step 14. It cannot see whether
 the console is closed.
 
-### When the owner supplies the message himself
+### When the owner supplies the message
 
 In the first epoch of pass A, and in pass B when the fence refuses or answers
-`not-now` having written nothing, the owner puts the message into the pane. He
-does not type it. The script prints the
+`not-now` having written nothing, the owner puts the message into the pane. They
+do not type it. The script prints the
 path of the message file (`message-1.txt` in the evidence folder) and its
 text between two marker lines (`----- begin of message-1.txt -----` and
 `----- end -----`, the text with no prefix); the owner copies the file's text
 (cat the file), not the lines of the screen, and pastes it into the pane
-with his terminal's paste, so that it arrives as one bracketed paste, and then
+with their terminal's paste, so that it arrives as one bracketed paste, and then
 presses Enter in the pane once. The console forwards the paste as a paste, and
 only from session focus: a paste while the console has the focus itself is
 dropped without a word (and the first Enter only moves the focus), so the owner
@@ -305,7 +308,7 @@ The first two attempts of pass A failed on the process, not on the code: the
 wrong file at a path prompt, Enter at step 10 before the daemon in the second
 terminal was up, the daemon stopped late at step 26, and three terminals and a
 paper checklist. The run is easier on the owner in these ways, and in none of
-them does the script answer for him: it never answers a prompt, never starts the
+them does the script answer for them: it never answers a prompt, never starts the
 daemon, a unit, a sandbox or an agent, never defaults a typed word (`yes`,
 `read`, `integrate`, `confirmed`, `reset`, an attestation), and still refuses a
 standard input that is not a terminal.
@@ -376,7 +379,7 @@ standard input that is not a terminal.
 2. **The intake template** [`canary-intake.json`](../templates/canary-intake.json)
    has its review on file, the owner has read it and
    [its note](../templates/README.md), and the owner runs `qualify-mirror` with
-   it once, himself, with the lead present
+   it once, in person, with the lead present
    (see [the mirror qualification manual](../../../docs/qualification-lead-mirror.md)).
    Step 4 asks for the review and the report. Pass B reuses pass A's record
    when the template's hash is unchanged. `/ataniq` must not exist on the host.
@@ -840,7 +843,7 @@ folder holds under the same name, in its manifest of step 15 or in the one read
 again at step 25 into `canary-config-now.txt` (the canary's own login, or a
 token it refreshed since), and so is any new or
 changed path under `projects/-work-*` (the sandbox's working folder). Any other
-difference is a question to the owner and the lead (a running session of his
+difference is a question to the owner and the lead (a running session of theirs
 may have refreshed its token): their `yes` is not a finding, and the result line
 names the files they explained. Only a credential-named file counts as proof
 that the canary wrote a login. When the canary's login wrote no credential file
@@ -852,8 +855,8 @@ prints names, numbers and paths, the names of the agent's environment (`agent_en
 records the config's hash. At step 26 the last screen kept in each copy of the
 holder's final record is replaced by its hash (`ataniq-canary scrub-screen`),
 and the evidence is searched for anything that looks like a login URL or code;
-the script lists files and line numbers only, and the owner removes what he
-finds.
+the script lists files and line numbers only, and the owner removes what they
+find.
 
 ## Undo by hand
 
@@ -898,8 +901,8 @@ listeners you stopped, and compare the live config folder with
   `unknown` in this feature, and the fence judges idle itself inside a
   delivery, so the script records the answer and does not judge it) and what
   the OSC 7501 counters (queries, reports, unreadable payloads) show, and the
-  script records what he reads; it says so plainly and shows no counter itself
-  there; he also reads `alt_screen_on` in the same status, the thing that says
+  script records what the lead reads; it says so plainly and shows no counter
+  itself there; the lead also reads `alt_screen_on` in the same status, the thing that says
   which renderer the agent drew with: above 0 means the fullscreen renderer
   (`CLAUDE_CODE_NO_FLICKER=1`), which the fence requires; 0 means the main
   screen, where every inject ends `not-now`.
@@ -910,7 +913,7 @@ listeners you stopped, and compare the live config folder with
   counters (`alt_screen_on`, `alt_screen_off`) from the same file with them.
 - That `hello` lists the canary operations (step 10) is the lead's reading.
 - That the console of the first epoch is closed before the second epoch's step
-  14. The script tells the owner to close it, and cannot see whether he did; a
+  14. The script tells the owner to close it, and cannot see whether they did; a
   console left open waits on the same ticket file and takes the second epoch's
   ticket for itself.
 - Step 12 waits for the holder's second write of `holder.json`. The holder

@@ -91,10 +91,17 @@ What the slice does not do, so that nobody reads it into the pieces:
 **The build tag.** Canary mode exists only in a build with the Go build tag
 `ataniq_canary`. Every file of canary mode starts with
 `//go:build linux && ataniq_canary`, and four library packages
-(`internal/leadcanary` with its sub-packages,
-`internal/leadholder/injectbridge`, `internal/leadholder/canaryroot` and
-`internal/leadcontrol`, the command table of scratch mode) have no untagged
-file, so an untagged build cannot import them. The sandbox start core,
+(`internal/leadcanary` with its sub-packages, `internal/leadholder/canaryroot`,
+`internal/leadcontrol`, the command table of scratch mode, and
+`internal/leadchat`, the outbox reader and chat store of scratch leads) have no
+untagged file, so an untagged build cannot import them. The bridge
+`internal/leadholder/injectbridge`, the screen recorder
+`internal/leadholder/screenrec` and the holder's inject handler build with the
+canary tag or the dev launch tag, never in a build without a tag. Canary mode
+uses them, and so does the managed holder of the dev launch build, for its
+capture and its desk messages
+([the lead holder guide](lead-holder.md#in-a-dev-launch-build)). The sandbox
+start core,
 `internal/leadholder/sandboxstart`, is untagged so that the managed path can
 use it; only its `canary_linux.go` holds canary mode, and its untagged
 `canary_off_linux.go` refuses canary inputs and excuses nothing. **Release builds do not contain canary mode.** Without the
@@ -719,13 +726,13 @@ Pass B (one live agent, one run) gave these facts:
   next pass got. The owner's paste is the path that works until then.
 - The agent needed one turn to commit.
 - The unit's memory peak was 450 MB of the 4 GiB ceiling.
-- Revocation is unverified. In run 1 the account page listed Claude Code logins
+- The pass did not show a revocation. The account page listed Claude Code logins
   as rows named Unknown and none matched the login made in the pass. The owner
-  believes the login was already revoked in the provider's console when he
-  revoked it, so no row was left (not checked; whether the page revokes one
-  login is not known). Steps 5 and 23 are a before/after check: the rows before
-  the login, the new row after it, its absence and a dead session after the
-  revoke; `cannot-identify: <what you see>` is still accepted as a finding.
+  believes it was already revoked when they revoked it (not checked). Later one
+  login of a managed lead was ended alone there. How soon the provider refuses
+  it is not known. Steps 5 and 23 are a before/after check: the rows before the
+  login, the new row after it, its absence and a dead session after the revoke;
+  `cannot-identify: <what you see>` is still accepted as a finding.
 
 ## Undo
 

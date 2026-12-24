@@ -293,6 +293,36 @@ type Status struct {
 	Counters      map[string]uint64 `json:"counters"`
 	Facts         Facts             `json:"facts"`
 	Start         *StartStatus      `json:"start,omitempty"`
+	// TakesMessages says that the holder delivers a message to its lead
+	// ([OpInject]): the daemon offers the desk's send for the lead only while
+	// it is true. The member is additive and optional: it is written only
+	// when true, so a status without it is the bytes an earlier build wrote
+	// and means no, and a present false or null is refused on decode. An
+	// older holder never writes it.
+	TakesMessages bool `json:"takes_messages,omitempty"`
+}
+
+// checkTakesMessages refuses what the decoded struct cannot show of the
+// takes_messages member of a response's status: a present false or null, each
+// of which decodes as an absent member.
+func checkTakesMessages(payload []byte) error {
+	var top map[string]json.RawMessage
+	if json.Unmarshal(payload, &top) != nil {
+		return nil
+	}
+	var status map[string]json.RawMessage
+	if json.Unmarshal(top["status"], &status) != nil {
+		return nil
+	}
+	raw, ok := status["takes_messages"]
+	if !ok {
+		return nil
+	}
+	var v *bool
+	if json.Unmarshal(raw, &v) != nil || v == nil || !*v {
+		return invalidf("takes_messages is present and not true")
+	}
+	return nil
 }
 
 func (s *Status) validate() error {
@@ -415,6 +445,9 @@ func DecodeResponse(payload []byte) (Response, error) {
 	}
 	if err == nil {
 		err = checkStartMembers(payload)
+	}
+	if err == nil {
+		err = checkTakesMessages(payload)
 	}
 	return pick(r, err)
 }
