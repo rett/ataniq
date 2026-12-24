@@ -787,8 +787,9 @@ func (l *shLexer) procSubst() bool {
 	return !l.fish && !(l.cond && l.bad) && (strings.HasPrefix(l.s[l.i:], "<(") || strings.HasPrefix(l.s[l.i:], ">("))
 }
 
-// condEnd matches a ]] that may be the word that ends a conditional.
-var condEnd = regexp.MustCompile(`[\s;&|()<>]\]\]([\s;&|()<>\\]|$)`)
+// condEnd matches a ]] that may be the word that ends a conditional, also one
+// with a continued line in it.
+var condEnd = regexp.MustCompile(`[\s;&|()<>]\](\\\n)*\]([\s;&|()<>\\]|$)`)
 
 // bodies skips the here-documents whose operator was on the line just
 // ended. The shell expands one whose delimiter is not quoted: an assigning

@@ -423,6 +423,8 @@ func TestShellProcessSubstitutionInAConditional(t *testing.T) {
 		{"a >( not closed before the ]]", "[[ a == [>(] ]]" + after, "SEAT_API_KEY bad"},
 		{"not closed, right before the ]]", "[[ a == <( ]]" + after, "SEAT_API_KEY bad"},
 		{"not closed, before a ]] and an operator", "[[ a == <( b ]]&& x" + after, "SEAT_API_KEY bad"},
+		{"not closed before a ]] on two lines", "[[ a == [<(] ]\\\n]" + after, "SEAT_API_KEY bad"},
+		{"with a ]] in it", "[[ -r <([[ a ]] && b) ]]\nexport SEAT_API_KEY=v\n", "SEAT_API_KEY bad"},
 		{"not closed at all", "[[ a == <( b ]]\nexport SEAT_API_KEY=v\n", "SEAT_API_KEY bad"},
 		{"not closed, in a second conditional", "[[ a == <( b ]]\n[[ a == <( b ]]" + after, "SEAT_API_KEY bad"},
 		{"many that are not closed", strings.Repeat("[[ a == <( <( b ]]\n", 1<<15) + "export SEAT_API_KEY=v\n", "SEAT_API_KEY bad"},

@@ -1984,6 +1984,9 @@ It prints one line per hit and the exit status:
       (`"${X:-it's}"`): `env-syntax`; put the text in a variable of its own;
     - a word behind `>!`, `>>!` or `>&!` (`cmd >! file`), which shells read
       differently: `env-syntax`; leave the `!` out;
+    - a `<(...)` or `>(...)` in a `[[ ... ]]` that is not closed before the `]]`,
+      or that holds a `]]` itself: `env-syntax`; run the command before the
+      conditional;
     - a here-document inside `<(...)` or `>(...)`: `env-syntax`. One inside
       `$(...)` or an array can make a clean file `env-syntax` when it holds an
       apostrophe (`it's`): take the apostrophe out, or move the text to a file
@@ -2292,8 +2295,9 @@ link above the last component does not change the ID and is not refused.
   `HIT incomplete env-syntax <file>`, and a `[[ ... ]]` conditional
   is one expression up to its `]]` (a parenthesis of a regular
   expression in it starts no command), and a command right after the `]]` is
-  read. A `<(` or `>(` in it that is not closed before the `]]` is `HIT
-  incomplete env-syntax <file>`, and the lines after it are read. A word `NAME=value` among the
+  read. A `<(` or `>(` in it that is not closed before the `]]`, or that holds a
+  `]]` itself, is `HIT incomplete env-syntax <file>`, and the lines after it are
+  read. A word `NAME=value` among the
   arguments of any other command counts too, whatever the command is
   (`nohup env NAME=value cmd`, `$cmd NAME=value`, and so `echo NAME=value`);
   only the words of `alias`, of sh's `set` and of a `for` list, and those after
