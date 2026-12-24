@@ -186,8 +186,8 @@ func TestScrolledRowsAreWhatTheyWere(t *testing.T) {
 			write([]byte(pair))
 			check(i, fmt.Sprintf("%q", pair))
 			if rng.IntN(6) == 0 && a.Quiescent() {
-				// A repeat marks the lines it fills only while no scrollback
-				// keeps lines, and the lines keep the mark afterwards.
+				// The lines that a repeat fills keep their marks when the
+				// scrollback comes back, and go to it later.
 				a.SetScrollbackSize(0)
 				c.SetScrollbackSize(0)
 				write([]byte("z\x1b[300b"))
@@ -250,16 +250,20 @@ func TestScrollbackListIsTheNewestLines(t *testing.T) {
 				}
 			default:
 				c, width := cells[rng.IntN(len(cells))], 1+rng.IntN(3)
-				what = fmt.Sprintf("pushMarked(%q, %d)", c.Content, width)
+				counts := []int{1, 1, 1, 0, 2, 3, size - 1, size, size + 1, 2 * size}
+				count := counts[rng.IntN(len(counts))]
+				what = fmt.Sprintf("pushMarked(%q, %d, %d)", c.Content, width, count)
 				line := make(uv.Line, width)
 				for x := range line {
 					line[x] = *c
 				}
-				if size > 0 && got.Len() == size {
+				if size > 0 && count > 0 && got.Len() == size {
 					full[size]++
 				}
-				got.pushMarked(c, width)
-				refPush(want, line)
+				got.pushMarked(c, width, count)
+				for range count {
+					refPush(want, line)
+				}
 			}
 			if d := keptRowsDiff(got.Lines(), want.Lines()); d != "" {
 				t.Fatalf("seed %d step %d, %s, size %d: %s", seed, step, what, size, d)
@@ -352,6 +356,14 @@ func TestScrollReadsNoMarkedLine(t *testing.T) {
 		if s.stale != h {
 			t.Errorf("%s: %d stale lines, want %d", save.name, s.stale, h)
 		}
+		// A line that was written is marked stale again, so the count above
+		// cannot tell: the cells must still be the blank ones the screen had.
+		for y, line := range s.buf.Lines {
+			if x := slices.IndexFunc(line, func(c uv.Cell) bool { return c != uv.EmptyCell }); x >= 0 {
+				t.Errorf("%s: cell %d,%d is %#v, want the blank cell: the line was written", save.name, x, y, line[x])
+				break
+			}
+		}
 		rows := e.Scrollback().Lines()
 		if len(rows) != h {
 			t.Errorf("%s: %d rows were kept, want %d", save.name, len(rows), h)
@@ -418,14 +430,18 @@ func TestFullScrollbackMovesFewRows(t *testing.T) {
 	}
 	moves := 0
 	for i := range more {
-		second := &s.lines[1]
+		first, second := &s.lines[0], &s.lines[1]
 		if i%2 == 0 {
 			s.Push(line)
 		} else {
-			s.pushMarked(&blankFill, 1)
+			s.pushMarked(&blankFill, 1, 1)
 		}
 		if &s.lines[0] != second {
 			moves++
+		}
+		// The line that was dropped is not kept by the array.
+		if *first != nil {
+			t.Fatalf("line %d: the entry of the line that was dropped still holds it", i)
 		}
 	}
 	t.Logf("the list moved %d times for %d lines", moves, more)
@@ -434,5 +450,25 @@ func TestFullScrollbackMovesFewRows(t *testing.T) {
 	}
 	if limit := more * 8 / size; moves > limit {
 		t.Errorf("the list moved %d times for %d lines, want at most %d", moves, more, limit)
+	}
+
+	// A push of as many lines as the scrollback holds drops all of them, and the
+	// list starts again where it is: at most once does it start at another
+	// entry (when the array of a list that was shifted has no room, which is not
+	// the case here), and not 100 times, one for each push, as when the lines
+	// are added one after another or the list always starts later.
+	changes := 0
+	for range 100 {
+		first := &s.lines[0]
+		s.pushMarked(&blankFill, 1, size)
+		if s.Len() != size {
+			t.Fatalf("the scrollback holds %d lines after a push of %d, want %d", s.Len(), size, size)
+		}
+		if &s.lines[0] != first {
+			changes++
+		}
+	}
+	if changes > 1 {
+		t.Errorf("the list started at another entry %d times in 100 pushes of %d lines, want at most 1", changes, size)
 	}
 }

@@ -215,17 +215,17 @@ Patches, applied in this order to the files of the module as released:
    (the cursor column and the last line depend on the count), is gone.
    The bulk needs a printable ASCII character (it is, for a repeat after
    output), no hyperlink on the pen (a refused link counts down the table's
-   wait on every print), no scrollback (the lines that scroll off would have to
-   be kept), and with autowrap on a cursor inside a scroll region as wide as the
-   screen. In any other state a count over two lines and two characters is cut
-   to it: the screen then holds what a repeat of exactly that many gives, which
-   is not what a terminal that printed two billion characters would show. That
-   is the documented difference, and `Counters().RepeatsCut` counts every
-   repeat that was not printed one character at a time, bulk or cut. The
-   cost of a repeat is a few screens whatever the count: a repeat that fills
-   the screen of 500 by 200 cells writes all of its 11 MB of cells, which takes
-   about a millisecond, and 64 KiB of the longest repeat (5041 repeats of 13
-   bytes) took 4.8 s of CPU on a busy machine (a load of 15 on 8 cores). The
+   wait on every print), until patch 18 no scrollback (the lines that scroll off
+   have to be kept), and with autowrap on a cursor inside a scroll region as
+   wide as the screen. In any other state a count over two lines and two
+   characters is cut to it: the screen then holds what a repeat of exactly that
+   many gives, which is not what a terminal that printed two billion characters
+   would show. That is the documented difference, and `Counters().RepeatsCut`
+   counts every repeat that was not printed one character at a time, bulk or
+   cut. The cost of a repeat is a few screens whatever the count: a repeat that
+   fills the screen of 500 by 200 cells writes all of its 11 MB of cells, which
+   takes about a millisecond, and 64 KiB of the longest repeat (5041 repeats of
+   13 bytes) took 4.8 s of CPU on a busy machine (a load of 15 on 8 cores). The
    first version took 17 ms for the first repeat of that size and 0.25 s for
    each one after it with the cursor at the bottom (25 s for 1000 bytes), so
    64 KiB of them would have taken half an hour. A repeat is bounded by the
@@ -440,6 +440,59 @@ Patches, applied in this order to the files of the module as released:
    the old way on random streams, and bound the work and not the time: no cell
    of a marked line is read or written, rows with a background share one line,
    and a full scrollback seldom moves its list.
+18. `vt: do a long repeat in bulk with a scrollback` (`csi_cursor.go`,
+   `scrollback.go`, `screen.go`, `blank.go`, `emulator.go`, `safe_emulator.go`,
+   `terminal.go`, `loops_test.go`, `scrollback_rows_test.go`). Patch 12 did a
+   repeat of more than two lines and two characters (`CSI n b`) in bulk only on
+   a screen without a scrollback. With one it cut the count, so the same
+   output left another screen when a scrollback was set.
+
+   Now a scrollback does not matter to how a repeat is done: the screen, the
+   cursor, the touched lines and the counters are the same with one and
+   without. The bulk also gives the scrollback every row that typing the
+   character n times would leave in it, and no other:
+   - The lines that are in the scroll region when the cursor's line, the last
+     of the region, is full go first, from the top, as many of them as scroll
+     off.
+   - Then comes one row full of the character for each scroll more.
+   - Of all these rows, and of those it held before, the scrollback holds the
+     newest, as many as its size. The older ones are dropped, as they are when
+     text scrolls. So a repeat of two billion leaves a scrollback full of rows
+     of the character.
+   - The rows are full rows of the cell, but a row of plain blanks has no
+     cells, as before. The alternate screen keeps none.
+
+   What stays cut is what patch 12 cuts for another reason (a pen under a link,
+   a region narrower than the screen, a cursor outside the region): the screen
+   and the rows are those of two lines and two characters typed.
+
+   The rows full of the character come from the mark (patch 17) and share one
+   row of cells. `pushMarked` takes a count and adds at most as many entries as
+   the scrollback holds, in one step, so the work of a repeat is bounded by the
+   screen and by the size of the scrollback, and not by n. No line that a repeat
+   fills is written for the scrollback. Measured on the largest screen (500 by
+   200, full of text, scrollback of 2001 lines, a machine with a load of 6 to 8
+   on 8 cores, the middle of three runs), 64 KiB of each; before, the repeat was
+   cut to two lines:
+
+   | sequence | before | after | without a scrollback |
+   | --- | --- | --- | --- |
+   | `ESC[2147483646b` | 1.1 s | 0.7 s | 0.4 s |
+   | `x ESC[99999b y ESC[99999b` | 1.4 s | 0.9 s | 0.6 s |
+   | `x ESC[2147483646b y ESC[2147483646b` | 0.9 s | 0.6 s | 0.4 s |
+   | `ESC[999999b ESC[2J` | 1.2 s | 1.0 s | 0.4 s |
+   | `ESC[1002b` (two lines and two characters, which is typed) | 1.9 s | 1.9 s | 1.5 s |
+   | `ESC[?69h ESC[2;499s ESC[200S ESC[1;500s x ESC[99999b` | 0.3 s | 3.3 s | 3.2 s |
+
+   The last row is not a cost of the scrollback. The erase in a region narrower
+   than the screen writes every line that the repeat filled, as it does without
+   a scrollback. The cut had hidden it, because it filled only two lines.
+
+   The tests compare the state and the rows with the character typed, and for
+   counts that nothing can type the state with that of a screen without a
+   scrollback. They bound the work by the allocations and by the lines
+   written, for repeats and for `CSI 2 J` on a screen of text, and not by the
+   time. `Screen.flushRows`, which nothing called since patch 17, is gone.
 
 The patches were not part of v0.1.0 (the version copied); later releases were
 not checked when this copy was made.
