@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -782,6 +783,62 @@ func TestStopMutesStateLines(t *testing.T) {
 	}
 	r.rec.setState(StateNotAttached)
 	close(release)
+	select {
+	case <-r.rec.done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the loop did not end after its state line returned")
+	}
+	select {
+	case s := <-calls:
+		t.Fatalf("a state line after Stop: %q", s)
+	default:
+	}
+}
+
+// Stop mutes the state lines when it is called, not when it returns: a state
+// change made while Stop waits is not delivered, so no state line begins after
+// Stop was called. A mute stored only as Stop returns lets that change through.
+func TestStopMutesWhileItWaits(t *testing.T) {
+	r := newRig(t, Limits{})
+	release := make(chan struct{})
+	var once sync.Once
+	calls := make(chan string, 8)
+	r.cfg.OnState = func(s Status) {
+		calls <- s.State
+		if s.State == StateSwitchOff {
+			<-release
+		}
+	}
+	must(t, os.Remove(r.switchF))
+	r.start()
+	t.Cleanup(func() { once.Do(func() { close(release) }) })
+	if s := <-calls; s != StateSwitchOff {
+		t.Fatalf("first state line %q", s)
+	}
+	// The loop is inside the blocked line, which began before Stop. Stop's
+	// budget is a timer of the rig's clock that nothing moves, so Stop waits
+	// until the test moves it; its timer shows that Stop is waiting.
+	const budget = 3 * time.Hour
+	stopped := make(chan bool, 1)
+	go func() { stopped <- r.rec.Stop(budget) }()
+	r.eventually("Stop waiting", func() bool { return r.clk.pending(budget) == 1 })
+	// A change made now, as the loop makes it, is not delivered.
+	r.rec.setState(StateNotAttached)
+	select {
+	case s := <-calls:
+		t.Fatalf("a state line began while Stop waited: %q", s)
+	default:
+	}
+	r.clk.advance(budget)
+	select {
+	case ended := <-stopped:
+		if ended {
+			t.Fatal("Stop reports the loop ended while its state line blocks")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Stop did not return")
+	}
+	once.Do(func() { close(release) })
 	select {
 	case <-r.rec.done:
 	case <-time.After(10 * time.Second):
