@@ -24,10 +24,12 @@ import (
 // a variable nothing sets to the empty word and starts the program all the
 // same, so a host whose environment file predates the unit (the unit asks
 // for SEAT_GATE_ARGS, the file still holds SEAT_GATE) fails only when the
-// program exits with a usage error, after the switch stopped the services.
+// program exits with a usage error, after the switch stopped the services. A
+// unit whose required environment file does not exist is not started at all.
 // The check reads the new release's units and the files they name, as the
 // switch will leave them on the host (see hostView), before anything is
-// stopped, and refuses the switch for a variable nothing sets. After a package
+// stopped, and refuses the switch for a variable nothing sets and for a
+// required environment file that does not exist. After a package
 // step, which may have changed those files, it runs again before a link moves:
 // a refusal there comes with the decision services stopped and decisions
 // inhibited (see checkUnitEnv).
@@ -61,12 +63,14 @@ import (
 //   - An EnvironmentFile= whose path begins with "-" is optional: when it is
 //     missing, or cannot be resolved or read for any reason (a folder, a
 //     relative path, a link that leaves the root, a permission), it sets
-//     nothing and is not itself refused, as systemd ignores it. A required
-//     file that is missing sets nothing too; the check names it among the
-//     reasons.
+//     nothing and is not itself refused, as systemd ignores it.
+//   - A required file that does not exist, or a required glob that matches
+//     no file, is refused by itself, also in a unit whose command lines refer
+//     to no variable: systemd would not start the unit. It sets nothing, so
+//     the check names it among the reasons of a variable nothing sets too.
 //   - A file the check cannot resolve (a specifier other than %%) cannot
 //     be read: for that unit the check refuses no missing variable and
-//     says so.
+//     says so. Of a required file it says so in every unit.
 //
 // The check reads names and whether a value is empty; it never prints or
 // keeps a value. The host drop-ins read are those of every folder systemd
@@ -413,6 +417,7 @@ type envDrop struct {
 type envFileRef struct {
 	path     string
 	optional bool
+	origin   envOrigin // the unit file or drop-in of the line
 }
 
 // unitModel is what the check reads of one unit.
@@ -526,7 +531,7 @@ func (u *unitModel) apply(origin envOrigin, text string) {
 			if rest, ok := strings.CutPrefix(p, "-"); ok {
 				p, optional = rest, true
 			}
-			u.files = append(u.files, envFileRef{path: p, optional: optional})
+			u.files = append(u.files, envFileRef{path: p, optional: optional, origin: origin})
 		case execKeys[key]:
 			if value == "" {
 				u.byKey[key] = nil
@@ -761,8 +766,9 @@ func checkDangling(unit string, links map[string]envOrigin, host, release map[st
 }
 
 // unitEnvProblems reads every unit of rel and returns, per problem, a line
-// naming the unit, the variable and the file; and the number of variables
-// that were checked. notes are what could not be checked.
+// naming the unit, the variable or the required file that does not exist, and
+// what to correct; and the number of variables that were checked. notes are
+// what could not be checked.
 func (s *Switcher) unitEnvProblems(rel *release) (problems, notes []string, checked int, err error) {
 	v, err := newHostView(s.cfg.Root, rel)
 	if err != nil {
@@ -779,9 +785,6 @@ func (s *Switcher) unitEnvProblems(rel *release) (problems, notes []string, chec
 			u.apply(t.origin, t.text)
 		}
 		refs, key := u.references()
-		if len(refs) == 0 {
-			continue
-		}
 		vars := map[string]envSource{}
 		// The order of systemd's environment: the names PassEnvironment=
 		// takes, then Environment=, then the files.
@@ -793,11 +796,19 @@ func (s *Switcher) unitEnvProblems(rel *release) (problems, notes []string, chec
 			dropinHint = "take a release that sets it"
 		}
 		unresolved := false
+		absent := map[string]bool{} // the required paths a problem names
 		for _, ref := range u.files {
+			if ref.optional && len(refs) == 0 {
+				continue // nothing depends on it
+			}
 			p, ok := expandPath(ref.path)
 			if !ok {
 				unresolved = true
-				notes = append(notes, fmt.Sprintf("unit %s: EnvironmentFile= %s uses a specifier the switch does not resolve; the variables it may set are not checked", q(name), q(ref.path)))
+				unchecked := "whether it exists and the variables it may set"
+				if ref.optional {
+					unchecked = "the variables it may set"
+				}
+				notes = append(notes, fmt.Sprintf("unit %s: EnvironmentFile= %s uses a specifier the switch does not resolve; %s are not checked", q(name), q(ref.path), unchecked))
 				continue
 			}
 			files, err := globHost(v, p)
@@ -812,8 +823,12 @@ func (s *Switcher) unitEnvProblems(rel *release) (problems, notes []string, chec
 			if len(files) == 0 {
 				if ref.optional {
 					look.optMissing = append(look.optMissing, v.hostOrigin(p))
-				} else {
-					look.missing = append(look.missing, v.hostOrigin(p))
+					continue
+				}
+				look.missing = append(look.missing, v.hostOrigin(p))
+				if c := path.Clean(p); !absent[c] {
+					absent[c] = true
+					problems = append(problems, fmt.Sprintf("unit %s: %s", q(name), missingFile(v, p, ref.origin)))
 				}
 				continue
 			}
@@ -854,6 +869,43 @@ func (s *Switcher) unitEnvProblems(rel *release) (problems, notes []string, chec
 		}
 	}
 	return problems, notes, checked, nil
+}
+
+// missingFile says, for a message, that the path p, which a required
+// EnvironmentFile= line of origin names, names no file of the host, and what to
+// do. That depends on the place of p, for a glob on that of the folder before
+// its first wildcard: the owner creates a file outside BaseDir only, another
+// release can ship one that the new release lacks, and none brings a file
+// elsewhere in BaseDir. A link outside BaseDir that leads there, and a line in
+// a drop-in of the host that is in no release, are the owner's to correct.
+func missingFile(v *hostView, p string, origin envOrigin) string {
+	named, fault := path.Clean(p), "does not exist"
+	if i := strings.IndexAny(named, "*?["); i >= 0 {
+		named, fault = path.Dir(named[:i]+"*"), "matches no file"
+	}
+	at := v.hostOrigin(named)
+	owned := origin.host && !strings.HasPrefix(origin.place, hostAbs(path.Dir(v.dir))+"/")
+	var ways []string
+	if at.place == "" {
+		ways = append(ways, "create it")
+		if owned {
+			ways = append(ways, "take the line out of that drop-in")
+		}
+	} else {
+		if !inBase(hostClean(at.link)) {
+			ways = append(ways, "correct the link that leads there")
+		}
+		if strings.HasPrefix(at.place+"/", hostAbs(v.dir)+"/") {
+			ways = append(ways, "take a release that ships it")
+		}
+		if owned {
+			ways = append(ways, "correct the line")
+		}
+		if len(ways) == 0 {
+			ways = append(ways, "take a release that names another path")
+		}
+	}
+	return fmt.Sprintf("%s, which EnvironmentFile= of %s requires, %s, so systemd would not start the unit: %s", v.hostOrigin(p), origin, fault, strings.Join(ways, " or "))
 }
 
 // linksDropins reports whether a drop-in folder of the host for the unit name
@@ -1049,17 +1101,17 @@ func listHostDir(v *hostView, abs string) ([]hostEntry, error) {
 }
 
 // checkUnitEnv is the unit environment check of a forward switch to rel: it
-// refuses a release one of whose units refers to a variable nothing sets. It
-// runs in step 1, before anything is stopped or changed, and in step 3 after a
+// refuses a release one of whose units refers to a variable nothing sets, or
+// requires an environment file that does not exist. It runs in step 1, before anything is stopped or changed, and in step 3 after a
 // package step, whose packages may have changed what the units read. That
 // second call, which it knows by a.t, comes when the transaction has begun:
 // its refusal stops the decision services and says what the owner does next.
 // On a rollback the old release is going back to a host that may have moved
-// on, and an unset variable only makes the health check say so: it prints what
-// it found as a warning and goes on, in both steps. What it could not check (a
-// note: an EnvironmentFile= whose specifier it does not resolve, so the
-// variables are not checked) a switch prints and goes on with, and a stage
-// refuses with CodeUnitEnv.
+// on, and an unset variable or a missing file only makes the health check say
+// so: it prints what it found as a warning and goes on, in both steps. What it
+// could not check (a note: an EnvironmentFile= whose specifier it does not
+// resolve, so neither the file nor the variables are checked) a switch prints
+// and goes on with, and a stage refuses with CodeUnitEnv.
 func (s *Switcher) checkUnitEnv(a *attempt, rel *release) error {
 	n, end := 1, "nothing was stopped or changed: correct what is named here and switch again"
 	if a.t != nil {
