@@ -168,7 +168,7 @@ KIND_TABLE='1|finding|DeskOwnerMissing|the desk owner account does not exist. Cr
 18|finding|DeskSocketFolderNotRootOwned|the desk folder in the instance'\''s runtime folder is missing, is a link, or is not owned by root, so a desk account could replace the socket. Make it a folder of root.
 19|finding|DeskSocketFolderGroup|the desk folder in the instance'\''s runtime folder has a group other than the desk group. Give it the desk group.
 20|finding|DeskSocketFolderMode|the desk folder in the instance'\''s runtime folder has a mode other than 0750. Make it 0750.
-21|finding|DeskSocketNotFromManager|the desk socket is not made by the system manager as this layout says: the socket is not owned by root with the desk group and mode 0660, or the socket unit is missing or does not set its listen path, user, group, mode and descriptor name as the layout says (once each), or names a service other than the daemon'\''s or accepts connections one by one, or a drop-in that reaches the unit (in its own folder, in the folder of the units whose names start with ataniqd-, or in the folder of all socket units), a shadowing copy of the unit, a link that gives the unit a second name (an alias), or a folder for the drop-ins of all socket units that is on another filesystem, which the check does not search, stands in a unit path. Fix the unit as root, and have the system manager make the socket again.
+21|finding|DeskSocketNotFromManager|the desk socket is not made by the system manager as this layout says: the socket is not owned by root with the desk group and mode 0660, or the socket unit is missing, stands below a folder that is a link, is not root'\''s or can be written by others (the check reads no unit through a link), or does not set its listen path, user, group, mode and descriptor name as the layout says (once each), or names a service other than the daemon'\''s or accepts connections one by one, or a drop-in that reaches the unit (in its own folder, in the folder of the units whose names start with ataniqd-, or in the folder of all socket units), a shadowing copy of the unit, a link that gives the unit a second name (an alias), or a folder for the drop-ins of all socket units that is on another filesystem, which the check does not search, stands in a unit path. Fix the unit as root, make the folders above it real folders of root that others cannot write, and have the system manager make the socket again.
 22|finding|DesksMapWorldReadable|the desk map can be read by others (the old rule was root:root 0644; the layout is now group ataniqd, mode 0640). Make it 0640 with the daemon'\''s group.
 23|finding|DesksMapMode|the desk map is missing, is a link or not a regular file, is not owned by root, has a group other than the daemon'\''s, can be written by its group or others, has a set-id or sticky bit, has a mode other than 0640, or stands below a folder that is not root'\''s or that others can write. Make it a regular file of root, the daemon'\''s group, mode 0640.
 24|finding|DesksMapGrammar|the desk map breaks the grammar the daemon reads: printable ASCII only, every line ending in a line feed, at most 16 KiB and 64 entries, each line empty, a comment or exactly a user number, an account, desk: and a name, and owner, with single spaces, and at least one entry, with no user number, account or name twice. The daemon would refuse the whole file. Make the file as the line it names says.
@@ -572,10 +572,14 @@ rec_deskconf() {
   '
 }
 
-# rec_sockunit prints the [Socket] lines of the desk socket unit.
+# rec_sockunit prints the [Socket] lines of the desk socket unit. It reads
+# nothing, and prints no record, when the unit is a link or when /etc/systemd or
+# /etc/systemd/system is a link: the check does not read a file as root through
+# a link, and the judge refuses such a unit by its stat records.
 rec_sockunit() {
   su_f=$RT/etc/systemd/system/ataniqd-desk.socket
   [ -f "$su_f" ] && ! [ -L "$su_f" ] || return 0
+  ! [ -L "$RT/etc/systemd/system" ] && ! [ -L "$RT/etc/systemd" ] || return 0
   if ! [ -r "$su_f" ]; then
     say "badline sockunit -"
     return 0
@@ -1445,9 +1449,14 @@ judge_files() {
       }
       if (gone(SOCKUNIT)) finding("DeskSocketNotFromManager", SOCKUNIT " is missing")
       else if (here(SOCKUNIT)) {
+        # A unit below a folder that is a link, or that is not owned by root or
+        # that others can write, is one that somebody else can replace after
+        # the check; the collector did not read it through a link.
+        r = upper(SOCKUNIT)
+        if (r != "") finding("DeskSocketNotFromManager", SOCKUNIT ": " r)
         if (sk[SOCKUNIT] != "f") finding("DeskSocketNotFromManager", SOCKUNIT " is " kindname(sk[SOCKUNIT]) ", not a regular file")
         else if (su[SOCKUNIT] != 0 || gw(sm[SOCKUNIT]) || ow(sm[SOCKUNIT])) finding("DeskSocketNotFromManager", SOCKUNIT " is not root-owned, or can be written by its group or by others (uid " su[SOCKUNIT] ", mode " sm[SOCKUNIT] ")")
-        else {
+        else if (r == "") {
           if (instok) sockcount("ListenStream", INSTRUN "/" inst "/desk/desk.sock")
           sockcount("SocketUser", "root")
           sockcount("SocketGroup", DESKG)

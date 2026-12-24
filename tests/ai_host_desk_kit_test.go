@@ -63,7 +63,7 @@ var deskKitCases = []deskKitCase{
 	{"DeskSocketFolderNotRootOwned", "DeskSocketFolderNotRootOwned", false, []string{"desk-socket-folder-not-root-owned", "desk-socket-folder-link"}},
 	{"DeskSocketFolderGroup", "DeskSocketFolderGroup", false, []string{"desk-socket-folder-group"}},
 	{"DeskSocketFolderMode", "DeskSocketFolderMode", false, []string{"desk-socket-folder-mode"}},
-	{"DeskSocketNotFromManager", "DeskSocketNotFromManager", false, []string{"desk-socket-mode", "desk-socket-unit-missing", "desk-socket-unit-options", "desk-socket-unit-twice", "desk-socket-dropin", "desk-socket-shadow-copy", "desk-socket-prefix-dropin", "desk-socket-type-dropin", "desk-socket-unit-service", "desk-socket-unit-accept", "desk-socket-alias", "desk-socket-type-folder-mount"}},
+	{"DeskSocketNotFromManager", "DeskSocketNotFromManager", false, []string{"desk-socket-mode", "desk-socket-unit-missing", "desk-socket-unit-options", "desk-socket-unit-twice", "desk-socket-dropin", "desk-socket-shadow-copy", "desk-socket-prefix-dropin", "desk-socket-type-dropin", "desk-socket-unit-service", "desk-socket-unit-accept", "desk-socket-alias", "desk-socket-type-folder-mount", "desk-socket-unit-folder-link", "desk-socket-unit-folder-writable"}},
 	{"DesksMapWorldReadable", "DesksMapWorldReadable", false, []string{"desks-map-world-readable", "desks-map-n4-mode"}},
 	{"DesksMapMode", "DesksMapMode", false, []string{"desks-map-root-group", "desks-map-link", "desks-map-group-writable"}},
 	{"DesksMapGrammar", "DesksMapGrammar", false, []string{"desks-map-grammar", "desks-map-no-entry", "desks-map-no-final-lf"}},
@@ -284,6 +284,7 @@ func TestDeskKit(t *testing.T) {
 	t.Run("KeyLinesAreParsedAsSshdDoes", deskKitKeyLinesAreParsedAsSshdDoes)
 	t.Run("KeyFileLinkIsNotRead", deskKitKeyFileLinkIsNotRead)
 	t.Run("SocketUnitIsReadAsSystemdReadsIt", deskKitSocketUnitIsReadAsSystemdReadsIt)
+	t.Run("SocketUnitFolderLinkIsNotRead", deskKitSocketUnitFolderLinkIsNotRead)
 	t.Run("SocketDropInFolders", deskKitSocketDropInFolders)
 	t.Run("SocketTypeFolderOnAnotherFilesystem", deskKitSocketTypeFolderOnAnotherFilesystem)
 	t.Run("HomeFolderOnAnotherFilesystem", deskKitHomeFolderOnAnotherFilesystem)
@@ -1792,6 +1793,65 @@ func deskKitSocketUnitIsReadAsSystemdReadsIt(t *testing.T) {
 		report, code := deskKitJudge(t, out)
 		if code != 3 || !strings.Contains(report, "\nstop: UnparsedLine: the check could not read or parse sockunit (line ") {
 			t.Errorf("%s: exit %d, want a stop\n%s", tc.name, code, report)
+		}
+	}
+}
+
+// The collector opens the socket unit as root and lists its lines, so it never
+// does that through a link at /etc/systemd or /etc/systemd/system: it has no
+// sockunit record then, and no badline for the unit, and a value the unit holds
+// is nowhere in its output. The unit's own stat and unit records stay, and the
+// folder's stat record says it is a link. The judge refuses a unit below a
+// folder that is a link, is not root's or that others can write, with one
+// finding that names the folder, and does not judge the lines of such a unit.
+func deskKitSocketUnitFolderLinkIsNotRead(t *testing.T) {
+	deskKitUnprivileged(t)
+	const unit = "/etc/systemd/system/ataniqd-desk.socket"
+	const planted = "/planted/open-by-the-test.sock"
+	for _, folder := range []string{"/etc/systemd/system", "/etc/systemd"} {
+		rel := strings.TrimPrefix(folder, "/")
+		tr := deskKitNewTree(t)
+		deskKitFill(tr)
+		deskKitFileAt(tr, "etc/systemd/system/ataniqd-desk.socket", "[Socket]\nListenStream="+planted+"\nthis is not a key line\n", 0o644)
+		if err := os.Rename(deskKitPath(tr, rel), deskKitPath(tr, "elsewhere")); err != nil {
+			t.Fatal(err)
+		}
+		deskKitLinkAt(tr, deskKitPath(tr, "elsewhere"), rel)
+		out, lines := deskKitListing(t, tr)
+		if !slices.ContainsFunc(lines, func(l string) bool { return strings.HasPrefix(l, "stat l ") && strings.HasSuffix(l, " "+folder) }) {
+			t.Errorf("%s as a link: the listing has no stat record of the link\n%s", folder, out)
+		}
+		if !slices.Contains(lines, "unit f "+unit) {
+			t.Errorf("%s as a link: the listing lacks the unit's own record", folder)
+		}
+		if got := deskKitLines(out, "sockunit ", "badline sockunit"); len(got) != 0 {
+			t.Errorf("%s as a link: the unit was read: %q", folder, got)
+		}
+		if strings.Contains(out, planted) {
+			t.Errorf("%s as a link: a value of the unit is in the output", folder)
+		}
+	}
+	// Judged in the clean listing (the tree's folders are the test user's) with
+	// the folder's record replaced and the unit's lines taken out, as the
+	// collector lists none: one finding that names the folder.
+	clean := deskKitCleanHost(t)
+	for _, folder := range []string{"/etc/systemd/system", "/etc/systemd"} {
+		was := "stat d 0 0 755 " + folder + "\n"
+		if strings.Count(clean, was) != 1 {
+			t.Fatalf("the clean listing lacks the record %q once", was)
+		}
+		for _, tc := range []struct{ name, rec, reason string }{
+			{"a link", "stat l 0 0 777 " + folder, folder + " is a link, not a folder"},
+			{"a folder of uid 986", "stat d 986 986 755 " + folder, folder + " is owned by uid 986, not by root"},
+			{"a folder with mode 777", "stat d 0 0 777 " + folder, folder + " is writable by its group or by others (mode 777)"},
+		} {
+			listing := deskKitSplice(strings.Replace(clean, was, tc.rec+"\n", 1), []string{"sockunit"}, nil)
+			report, code := deskKitJudge(t, listing)
+			findings := deskKitLines(report, "finding: ", "stop: ")
+			want := "finding: DeskSocketNotFromManager: " + unit + ": " + tc.reason
+			if code != 1 || !slices.Equal(findings, []string{want}) {
+				t.Errorf("%s as %s: exit %d, findings %q, want one, %q", folder, tc.name, code, findings, want)
+			}
 		}
 	}
 }
