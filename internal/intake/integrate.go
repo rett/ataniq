@@ -176,7 +176,9 @@ type IntegrateRequest struct {
 //     either is final. Then the newest verification record for this project
 //     and tip must be a clean pass, else [ErrNotVerified]. It is read from
 //     req.Verifications if that is set, and a pass in req.Store then counts
-//     for nothing. A record that cannot be read stops the integration.
+//     for nothing. A verification record that cannot be read stops the
+//     integration, in each store that is looked in: without req.PolicyDigest
+//     those in req.Store are not opened when req.Verifications is set.
 //     Without req.PlanDigest any
 //     passing record for the project and the tip counts, whatever gates it
 //     ran; with it, the newest record must have that plan, else

@@ -367,15 +367,18 @@ func TestIntegrateReadsChecksFromTheSecondStore(t *testing.T) {
 
 // TestIntegrateFailureInEitherStoreIsFinal: under a policy a failed check in
 // either store is final, whatever passed later in both. With passes alone the
-// same change is integrated.
+// same change is integrated. A record in Store that does not decode could be
+// such a failure, so it stops the integration although both stores have a pass.
 func TestIntegrateFailureInEitherStoreIsFinal(t *testing.T) {
 	for name, c := range map[string]struct {
 		inStore, inVerifications bool
+		malformed                bool // Store has a record that does not decode
 		want                     error
 	}{
-		"in Store":         {inStore: true, want: ErrCheckFailed},
-		"in Verifications": {inVerifications: true, want: ErrCheckFailed},
-		"in neither":       {},
+		"in Store":                       {inStore: true, want: ErrCheckFailed},
+		"in Verifications":               {inVerifications: true, want: ErrCheckFailed},
+		"in neither":                     {},
+		"in a malformed record of Store": {malformed: true, want: ErrStore},
 	} {
 		t.Run(name, func(t *testing.T) {
 			one, r := policyRig(t, "docs/a.md")
@@ -396,8 +399,12 @@ func TestIntegrateFailureInEitherStoreIsFinal(t *testing.T) {
 				}
 				return
 			}
-			if err := g.refuse(name, req); !errors.Is(err, c.want) || errors.Is(err, ErrNotVerified) {
-				t.Errorf("%v, want %v", err, c.want)
+			word := ""
+			if c.malformed {
+				word = writeRecord(t, g.dir, "20300101T000000.000000000Z", "verification", "{broken")
+			}
+			if err := g.refuse(name, req); !errors.Is(err, c.want) || errors.Is(err, ErrNotVerified) || !strings.Contains(err.Error(), word) {
+				t.Errorf("%v, want %v that names %q", err, c.want, word)
 			}
 		})
 	}
