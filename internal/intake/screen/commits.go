@@ -3,7 +3,6 @@ package screen
 import (
 	"bytes"
 	"context"
-	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -88,7 +87,11 @@ type parents struct{ all, distinct int }
 
 // readCommits reads the raw objects of commits with one "cat-file --batch"
 // run, searches each whole object for the markers and reads its parents from
-// its header. The bytes count against Config.MaxScanBytes.
+// its header. The content is read by the size in the header of each object,
+// as it arrives, and none is held but the header lines. A commit object over
+// Config.MaxBlobBytes is the kind large-file and is not searched (its bytes
+// pass through, for its parents). All bytes count against
+// Config.MaxScanBytes; more is the kind limit, and the check stops.
 func (r *run) readCommits(ctx context.Context, commits []string) (map[string]parents, error) {
 	var in strings.Builder
 	for _, id := range commits {
@@ -96,15 +99,25 @@ func (r *run) readCommits(ctx context.Context, commits []string) (map[string]par
 	}
 	heads := make([]commitHead, len(commits))
 	scan := markerScan{s: r.s}
+	large := false
 	b := &batchReader{
 		want: commits,
 		typ:  "commit",
+		object: func(_ int, size int64) error {
+			large = size > r.s.cfg.MaxBlobBytes
+			if large {
+				r.found[KindLargeFile]++
+			}
+			return nil
+		},
 		content: func(i int, p []byte) error {
 			r.scanned += int64(len(p))
 			if r.scanned > r.s.cfg.MaxScanBytes {
-				return errStop
+				return r.limit()
 			}
-			scan.write(p)
+			if !large {
+				scan.write(p)
+			}
 			return heads[i].write(p)
 		},
 		end: func(i int) error {
@@ -117,9 +130,6 @@ func (r *run) readCommits(ctx context.Context, commits []string) (map[string]par
 	}
 	maxOut := r.s.cfg.MaxScanBytes - r.scanned + int64(len(commits))*(maxBatchHeader+2)
 	err := r.git(ctx, []string{"cat-file", "--batch"}, strings.NewReader(in.String()), maxOut, b)
-	if errors.Is(err, errStop) {
-		return nil, r.limit()
-	}
 	if err != nil {
 		return nil, err
 	}

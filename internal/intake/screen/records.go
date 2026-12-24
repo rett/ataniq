@@ -3,7 +3,6 @@ package screen
 import (
 	"bytes"
 	"context"
-	"errors"
 	"strconv"
 	"strings"
 
@@ -186,10 +185,7 @@ func (r *run) changes(ctx context.Context, commits []string, par map[string]pare
 	err := r.git(ctx, []string{
 		"diff-tree", "--stdin", "-m", "-r", "-z", "--raw", "--no-renames", "--root", "--full-index",
 	}, strings.NewReader(in.String()), maxOut, rr)
-	switch {
-	case errors.Is(err, errOutput):
-		return nil, r.limit()
-	case err != nil:
+	if err != nil {
 		return nil, err
 	}
 	if err := rr.finish(); err != nil {

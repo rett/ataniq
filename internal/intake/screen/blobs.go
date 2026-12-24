@@ -2,7 +2,6 @@ package screen
 
 import (
 	"context"
-	"errors"
 	"strings"
 )
 
@@ -100,12 +99,9 @@ func (r *run) readBlobs(ctx context.Context, files []fileUse) error {
 		},
 	}
 	maxOut := total + int64(len(scan))*(maxBatchHeader+2)
+	// The reader checks each size against the one read before, so output
+	// over the cap cannot come from objects of the sizes given.
 	err = r.git(ctx, []string{"cat-file", "--batch"}, strings.NewReader(in.String()), maxOut, b)
-	if errors.Is(err, errOutput) {
-		// The sizes were read before; more output means the objects
-		// changed under the check.
-		return &gitError{sub: "cat-file", how: "wrote more than the sizes it gave", cause: errOutput}
-	}
 	if err != nil {
 		return err
 	}

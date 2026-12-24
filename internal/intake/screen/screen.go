@@ -43,9 +43,6 @@ const (
 	maxElement = 255
 	// maxPath is the longest path accepted.
 	maxPath = 4096
-	// maxCheckTime bounds one Check when the context has no earlier
-	// deadline.
-	maxCheckTime = 30 * time.Minute
 )
 
 // Config holds the limits of a [Screen] and what it searches for.
@@ -56,7 +53,9 @@ type Config struct {
 	// all, counted before the records of a merge that equal a parent are
 	// dropped.
 	MaxRecords int
-	// MaxBlobBytes is the largest file object accepted.
+	// MaxBlobBytes is the largest file object accepted, and the largest
+	// commit object searched for the markers. A larger one is the kind
+	// large-file, and its content is not searched.
 	MaxBlobBytes int64
 	// MaxScanBytes is the most content the screen reads: the commit objects
 	// and, when there are markers, the file objects it searches. It also
@@ -68,6 +67,10 @@ type Config struct {
 	// Markers are the byte strings that no commit, file, path or ref name
 	// may hold.
 	Markers [][]byte
+	// Timeout bounds one Check, all its git runs together: each run gets
+	// the time that is left. The context of the call bounds it too. A check
+	// that runs out of time is an error, not a refusal.
+	Timeout time.Duration
 }
 
 // Defaults returns the default limits, with no login name and no marker.
@@ -77,6 +80,7 @@ func Defaults() Config {
 		MaxRecords:   80000,
 		MaxBlobBytes: 4 << 20,
 		MaxScanBytes: 1 << 30,
+		Timeout:      120 * time.Second,
 	}
 }
 
@@ -89,13 +93,16 @@ type Screen struct {
 	keep int
 }
 
-// New checks c and returns a Screen for it. It refuses a limit below 1, more
-// than 64 markers or login names, a marker shorter than 8 bytes, and a login
-// name that is empty or holds a slash or a NUL byte. Its errors name no
-// marker and no name.
+// New checks c and returns a Screen for it. It refuses a limit below 1, a
+// Timeout that is not positive, more than 64 markers or login names, a
+// marker shorter than 8 bytes, and a login name that is empty or holds a
+// slash or a NUL byte. Its errors name no marker and no name.
 func New(c Config) (*Screen, error) {
 	if c.MaxCommits < 1 || c.MaxRecords < 1 || c.MaxBlobBytes < 1 || c.MaxScanBytes < 1 {
 		return nil, errors.New("screen: a limit is below 1")
+	}
+	if c.Timeout <= 0 {
+		return nil, errors.New("screen: the time limit is not positive")
 	}
 	if len(c.Markers) > maxListed {
 		return nil, errors.New("screen: more than " + strconv.Itoa(maxListed) + " markers")
@@ -177,7 +184,7 @@ func (s *Screen) Check(ctx context.Context, git gitenv.Git, gitDir string, refNa
 			return errors.New("screen: a tip or a known commit is not a full object id")
 		}
 	}
-	ctx, cancel := context.WithTimeout(ctx, maxCheckTime)
+	ctx, cancel := context.WithTimeout(ctx, s.cfg.Timeout)
 	defer cancel()
 	r := &run{s: s, gitExe: git, gitDir: gitDir, found: findings{}}
 	for _, name := range refNames {

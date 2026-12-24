@@ -19,9 +19,6 @@ const (
 	smallOutput = 16 << 10
 )
 
-// errOutput is returned by [run.git] when git wrote more than the output cap.
-var errOutput = errors.New("screen: the output of git is over its cap")
-
 // errBadOutput is the error of a sink that cannot read what git wrote.
 var errBadOutput = errors.New("screen: unexpected output of git")
 
@@ -41,8 +38,9 @@ func (e *gitError) Unwrap() error { return e.cause }
 
 // git runs one git subcommand (args[0]) in the repository. Standard output
 // goes to sink, which bounds and reads it as it arrives, and maxOut caps it.
-// errStop from sink comes back as it is, and output over maxOut as errOutput;
-// every other error is a [*gitError].
+// errStop from sink comes back as it is. Output over maxOut is the kind
+// limit: it is counted, and errStop comes back. Every other error is a
+// [*gitError]. The run gets the time that is left of the check's deadline.
 func (r *run) git(ctx context.Context, args []string, stdin io.Reader, maxOut int64, sink io.Writer) error {
 	sub := args[0]
 	c := gitenv.Cmd{GitDir: r.gitDir, Args: args}
@@ -50,7 +48,7 @@ func (r *run) git(ctx context.Context, args []string, stdin io.Reader, maxOut in
 	if err != nil {
 		return &gitError{sub: sub, how: "was refused by the git wrapper"}
 	}
-	left := maxCheckTime
+	left := r.s.cfg.Timeout
 	if dl, ok := ctx.Deadline(); ok {
 		left = time.Until(dl)
 	}
@@ -81,7 +79,7 @@ func (r *run) git(ctx context.Context, args []string, stdin io.Reader, maxOut in
 	case errors.As(err, &ee):
 		return &gitError{sub: sub, how: "failed with status " + strconv.Itoa(ee.Exit)}
 	case errors.Is(err, boundedexec.ErrOutputLimit):
-		return errOutput
+		return r.limit()
 	case ctx.Err() != nil:
 		return &gitError{sub: sub, how: "was stopped: the check is out of time or cancelled", cause: ctx.Err()}
 	case errors.Is(err, boundedexec.ErrTimeout):

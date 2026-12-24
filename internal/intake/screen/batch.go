@@ -19,8 +19,10 @@ type batchReader struct {
 	want  []string
 	sizes []int64
 	typ   string
-	// content gets each piece of the content of object i; end is called
-	// after its last piece. Either may stop the run with an error.
+	// object, when set, gets the size of object i from its header, before
+	// any of its content; content gets each piece of the content; end is
+	// called after its last piece. Each may stop the run with an error.
+	object  func(i int, size int64) error
 	content func(i int, p []byte) error
 	end     func(i int) error
 
@@ -57,6 +59,11 @@ func (b *batchReader) Write(p []byte) (int, error) {
 			size, err := b.header()
 			if err != nil {
 				return 0, err
+			}
+			if b.object != nil {
+				if err := b.object(b.i, size); err != nil {
+					return 0, err
+				}
 			}
 			b.head, b.left = b.head[:0], size
 			b.state = inContent

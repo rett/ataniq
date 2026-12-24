@@ -36,7 +36,8 @@
 //     removing its trailing dots and blanks;
 //   - login-name: an element that is one of the configured login names;
 //   - large-file: a file object over the limit of one file, judged by its
-//     size before any of its content is read;
+//     size before any of its content is read; a commit object over that
+//     limit is large-file too and is not searched;
 //   - login-marker: a marker in the content of a file object, in a path, in
 //     a commit object or in a ref name.
 //
@@ -50,11 +51,22 @@
 // content, also not an error about a failed git run, because an agent reads
 // the refusal and a lead chose those bytes. A limit is the kind "limit": too
 // many commits, change records or bytes to read, or file entries that hold
-// too many bytes in all. The last counts the size of a file at each record
-// that names it, so one object at many paths counts at each, as a checkout
-// would write it at each. Once a limit on commits, records or the commit
-// objects is reached the screen stops, so the counts are those found until
-// then.
+// too many bytes in all, or a git run that wrote more than its output cap.
+// The entries count the size of a file at each record that names it, so one
+// object at many paths counts at each, as a checkout would write it at each.
+// Once a limit on commits, records, output or the commit objects is reached
+// the screen stops, so the counts are those found until then. A check that
+// runs out of Config.Timeout, or whose context ends, is an error and no
+// refusal.
+//
+// # How it runs git
+//
+// Five git runs at most, whatever the number of commits: rev-list, cat-file
+// --batch of the commits, diff-tree --stdin, cat-file --batch-check and
+// cat-file --batch of the files. Every list of ids goes on standard input.
+// Each run has the time left of the check and a cap on its output, and its
+// output is read as it arrives: content by the size in the header of each
+// object, never by lines, and none of it held.
 //
 // # What it cannot find
 //

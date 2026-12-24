@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestScreenCleanHistoryPasses: plain files, an executable file, a merge
@@ -197,14 +198,16 @@ func TestScreenRefusesNames(t *testing.T) {
 }
 
 // TestScreenRefusesALargeFile: a file of MaxBlobBytes plus one byte is the
-// kind large-file; one of exactly MaxBlobBytes passes.
+// kind large-file; one of exactly MaxBlobBytes passes. A commit object over
+// MaxBlobBytes is large-file too, and is not searched for the markers; its
+// parents are still read.
 func TestScreenRefusesALargeFile(t *testing.T) {
 	c := testConfig()
-	c.MaxBlobBytes = 64
+	c.MaxBlobBytes = 1024
 	for _, tc := range []struct {
 		size int
 		bad  bool
-	}{{64, false}, {65, true}} {
+	}{{1024, false}, {1025, true}} {
 		l := newLab(t)
 		l.put("README.md", "read me\n")
 		base := l.commit("root\n")
@@ -217,6 +220,30 @@ func TestScreenRefusesALargeFile(t *testing.T) {
 			want(t, err)
 		}
 	}
+
+	t.Run("a commit object", func(t *testing.T) {
+		l := newLab(t)
+		l.put("README.md", "read me\n")
+		base := l.commit("root\n")
+		tree := l.tree(l.files)
+		// The header of a commit on this tree and parent has a fixed size:
+		// the dates keep their number of digits.
+		head := l.size(l.commitTree(tree, "x", base)) - 1
+		body := func(n int64) string { return sampleMarker + strings.Repeat("m", int(n)-len(sampleMarker)) }
+		exact := l.commitTree(tree, body(c.MaxBlobBytes-head), base)
+		if l.size(exact) != c.MaxBlobBytes {
+			t.Fatalf("commit of %d bytes", l.size(exact))
+		}
+		want(t, l.check(c, nil, []string{exact}, []string{base}), KindLoginMarker, 1)
+		over := l.commitTree(tree, body(c.MaxBlobBytes-head+1), base)
+		want(t, l.check(c, nil, []string{over}, []string{base}), KindLargeFile, 1)
+		// A link in a side branch, brought in by a large merge, is judged in
+		// its own commit and not again: the merge's parents were read.
+		l.link("src/shortcut", "../README.md")
+		side := l.commit("a link\n", base)
+		merge := l.commitTree(l.tree(l.files), strings.Repeat("m", int(c.MaxBlobBytes)), over, side)
+		want(t, l.check(c, nil, []string{merge}, []string{base}), KindLargeFile, 2, KindLink, 1)
+	})
 }
 
 // TestScreenRefusesALoginName: an element that is a configured login name,
@@ -329,7 +356,7 @@ func TestScreenRefusalNamesNoPathOrContent(t *testing.T) {
 	l.link("src/link-path", "../README.md")
 	l.gitlink("vendor/module-path")
 	l.put("src/odd\x01name.txt", "content\n")
-	l.put("src/large-path.bin", strings.Repeat("x", 100))
+	l.put("src/large-path.bin", strings.Repeat("x", 1000))
 	l.put("src/"+name, "content\n")
 	l.put("src/marker-path.txt", "text "+sampleMarker+" text\n")
 	l.put("src/zz-budget-a.txt", strings.Repeat("a", 60))
@@ -337,11 +364,20 @@ func TestScreenRefusalNamesNoPathOrContent(t *testing.T) {
 	tip := l.commit("add everything\n")
 
 	c := testConfig()
-	c.MaxBlobBytes = 99
+	c.MaxBlobBytes = 999
 	c.LoginNames = []string{name}
-	// The commit and the small files fit, the second budget file not.
-	c.MaxScanBytes = l.size(tip) + int64(len("content\n")) + l.size(l.files["src/marker-path.txt"].id) +
-		l.size(l.files["src/zz-budget-a.txt"].id) + 10
+	// The commit and the files it reads fit, the sizes of all new entries
+	// (the large file's among them) not.
+	var entries int64
+	for p, e := range l.files {
+		if p != "README.md" && p != "src/link-path" && p != "vendor/module-path" {
+			entries += l.size(e.id)
+		}
+	}
+	c.MaxScanBytes = entries - 1
+	if l.size(tip) > c.MaxBlobBytes || l.size(tip)+entries-1000 > c.MaxScanBytes {
+		t.Fatalf("the fixture's commit is %d bytes; the case needs it smaller", l.size(tip))
+	}
 	refs := []string{"refs/heads/" + sampleMarker}
 	err := l.check(c, refs, []string{tip}, []string{base})
 	want(t, err, KindLimit, 1, KindLink, 1, KindSubmodule, 1, KindName, 1, KindLargeFile, 1,
@@ -489,6 +525,47 @@ func TestScreenLimits(t *testing.T) {
 		c.MaxScanBytes = 499
 		want(t, l.check(c, nil, []string{next}, []string{tip}))
 	})
+	t.Run("output cap", func(t *testing.T) {
+		// Four records are within MaxRecords, but their paths of 4 000
+		// bytes take the output of diff-tree over its cap of 16 KiB (at
+		// least, and 1 KiB a record): the kind limit, not an error.
+		l := newLab(t)
+		l.put("README.md", "read me\n")
+		base := l.commit("root\n")
+		for _, p := range []string{"a", "b", "c", "d"} {
+			l.put(p+longPath(3999), "content\n")
+		}
+		tip := l.commit("long paths\n")
+		c := testConfig()
+		c.MaxRecords = 4
+		want(t, l.check(c, nil, []string{tip}, []string{base}), KindLimit, 1)
+		c.MaxRecords = 16
+		want(t, l.check(c, nil, []string{tip}, []string{base}))
+	})
+	t.Run("time", func(t *testing.T) {
+		// A check that runs out of time is an error, which names nothing
+		// of the repository.
+		l := newLab(t)
+		l.put("README.md", "read me\n")
+		tip := l.commit("root\n")
+		c := testConfig()
+		c.Timeout = time.Nanosecond
+		err := l.check(c, nil, []string{tip}, nil)
+		var r *Refusal
+		if err == nil || errors.As(err, &r) || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("want a time error, got %v", err)
+		}
+		noneOf(t, err.Error(), []string{l.dir, tip, tip[:7]})
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		s, nerr := New(testConfig())
+		if nerr != nil {
+			t.Fatal(nerr)
+		}
+		if err := s.Check(ctx, l.git, l.dir, nil, []string{tip}, nil); !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled: %v", err)
+		}
+	})
 }
 
 // TestScreenKnownCommitsAreNotJudgedAgain: a link in a commit reachable from
@@ -527,7 +604,8 @@ func TestScreenKnownCommitsAreNotJudgedAgain(t *testing.T) {
 // the marker or the name; Defaults holds no marker and no name.
 func TestScreenConfigRules(t *testing.T) {
 	d := Defaults()
-	if d.MaxCommits != 2000 || d.MaxRecords != 80000 || d.MaxBlobBytes != 4<<20 || d.MaxScanBytes != 1<<30 {
+	if d.MaxCommits != 2000 || d.MaxRecords != 80000 || d.MaxBlobBytes != 4<<20 || d.MaxScanBytes != 1<<30 ||
+		d.Timeout != 120*time.Second {
 		t.Errorf("defaults: %+v", d)
 	}
 	if d.Markers != nil || d.LoginNames != nil {
@@ -557,6 +635,8 @@ func TestScreenConfigRules(t *testing.T) {
 		"MaxBlobBytes 0": func(c *Config) { c.MaxBlobBytes = 0 },
 		"MaxScanBytes 0": func(c *Config) { c.MaxScanBytes = 0 },
 		"negative":       func(c *Config) { c.MaxCommits = -1 },
+		"Timeout 0":      func(c *Config) { c.Timeout = 0 },
+		"Timeout < 0":    func(c *Config) { c.Timeout = -time.Second },
 		"a short marker": func(c *Config) { c.Markers = markers([]string{sampleMarker, short}) },
 		"an empty name":  func(c *Config) { c.LoginNames = []string{""} },
 		"a slash":        func(c *Config) { c.LoginNames = []string{"name/slash"} },
