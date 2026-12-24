@@ -1,0 +1,1 @@
+refused: exchange --collector is not lower-case letters, digits and hyphens, starting with a letter

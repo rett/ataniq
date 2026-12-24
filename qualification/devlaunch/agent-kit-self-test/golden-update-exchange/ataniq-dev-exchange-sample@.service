@@ -1,0 +1,26 @@
+# Made by agent-kit.sh --collector: serves the tree of the project sample to one connection.
+[Service]
+User=ataniq-dev-w01
+Group=1201
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+ExecStart=/usr/bin/bwrap --die-with-parent --new-session --clearenv --unshare-user --unshare-ipc --unshare-pid --unshare-net --unshare-uts --unshare-cgroup --disable-userns --assert-userns-disabled --cap-drop ALL --hostname ataniq-exchange --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 --dev /dev --ro-bind /srv/ataniq-dev/sample/state/leads/lead/tree /ataniq/clone/sample --chdir / /usr/lib/ataniq-devlaunch/ataniq-intake serve --project sample --role lead --clone /ataniq/clone/sample --max-source 268435456
+# The second layer: never loosened by hand.
+TemporaryFileSystem=/srv/ataniq-dev/sample:ro
+BindReadOnlyPaths=/srv/ataniq-dev/sample/state/leads/lead/tree
+PrivateNetwork=yes
+IPAddressDeny=any
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=yes
+KeyringMode=private
+UMask=0077
+RuntimeMaxSec=660
+MemoryMax=1G
+MemorySwapMax=0
+TasksMax=64
+KillMode=control-group
+CollectMode=inactive-or-failed
+# The end of the second layer: never loosened by hand.

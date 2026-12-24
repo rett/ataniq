@@ -190,7 +190,7 @@ func (a dlakAgent) who() [][2]string {
 }
 
 // dlakCodes are the refusal codes the README lists.
-var dlakCodes = strings.Fields("root names usage projects project capture memory workspace upstream branch provider-host revision tool standin out production-host no-dev-config no-dev-libdir no-probe provisioned sample agent agent-file model task budget pack start not-provisioned stamp installed")
+var dlakCodes = strings.Fields("root names usage projects project capture memory exchange workspace upstream branch provider-host revision tool standin out production-host no-dev-config no-dev-libdir no-probe provisioned sample agent agent-file model task budget pack start not-provisioned stamp installed")
 
 func dlakRead(t *testing.T, rel string) []byte {
 	t.Helper()
@@ -2616,7 +2616,7 @@ func dlakDocSafeModes(t *testing.T) {
 	requirePhrases(t, row, "Tests write only samples by `--self-test`.",
 		"Lead alone runs `--write` or `--update` unprivileged on the scratch machine only, never on the authority host or the AI host, into a new folder outside the checkout",
 		"It refuses production markers and missing dev folders or probe",
-		"It runs no printed step, agent, `git`, `runuser`, `install` or managed-path executable, installs no file and writes or starts no unit",
+		"It runs no printed step, agent, `git`, `runuser`, `install` or managed-path executable, installs no file and starts no unit",
 		"`--update` steps write nothing in the workspace.",
 		"No agent types a printed `owner` or `root, owner` step.",
 		"Outside the sandbox none reads anything below a signed-in workspace's state folder or runs the installed agent.",
@@ -3132,9 +3132,9 @@ func dlakReadmeSection(t *testing.T) {
 	}
 	for _, mode := range []string{"agent-kit.sh --dry", "agent-kit.sh --self-test", "--self-test case DIR", "--self-test write ROOT OUT",
 		"agent-kit.sh --write OUT --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH] [--standin PATH]",
-		"`--agent standin` or `--agent claude`", "--self-test write ROOT OUT [standin|claude|claude-memory]",
+		"`--agent standin` or `--agent claude`", "--self-test write ROOT OUT [standin|claude|claude-memory|exchange|claude-exchange]",
 		"agent-kit.sh --write OUT --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH]",
-		"agent-kit.sh --self-test update ROOT OUT fresh|continue",
+		"agent-kit.sh --self-test update ROOT OUT fresh|continue [exchange]",
 		"agent-kit.sh --update OUT --start fresh|continue --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --provider-host NAME [--revision N] [--pasta PATH] [--bwrap PATH]"} {
 		if !strings.Contains(section, mode) {
 			t.Errorf("the section does not name the mode %s", mode)
@@ -3760,7 +3760,7 @@ func dlakUpdateStampOwner(t *testing.T) {
 		t.Error("the live write and update do not run with SAMPLE=0")
 	}
 	var sets []string
-	for _, f := range []string{"sample_root", "st_golden", "st_golden_capture", "st_golden_memory", "st_golden_update", "st_bad_one"} {
+	for _, f := range []string{"sample_root", "st_golden", "st_golden_capture", "st_golden_memory", "st_golden_exchange", "st_golden_update", "st_bad_one"} {
 		sets = append(sets, regexp.MustCompile(`SAMPLE=1`).FindAllString(dlakFunc(script, f), -1)...)
 	}
 	if n := strings.Count(script, "SAMPLE=1"); n != len(sets) || n == 0 {
@@ -7254,5 +7254,827 @@ func dlakSeedGuide(t *testing.T) {
 	}
 	if strings.Contains(header, "prints no step for them yet") {
 		t.Error("the kit's header still says that the kit prints no step for the memory files")
+	}
+}
+
+// The exchange of a project (--collector NAME, for --write and --update and for
+// both agents): the two unit files of the socket through which the account NAME
+// collects the lead's commits, and the five steps that install, start, check and
+// remove them.
+
+const (
+	dlakXGolden    = dlakSamples + "/golden-exchange"
+	dlakXUpdate    = dlakSamples + "/golden-update-exchange"
+	dlakXCollector = "sample-collector"
+	dlakXSocket    = "ataniq-dev-exchange-sample.socket"
+	dlakXService   = "ataniq-dev-exchange-sample@.service"
+	dlakXUnits     = "/etc/systemd/system/"
+	dlakXSock      = "/run/ataniq-devlaunch-exchange/sample/lead.sock"
+	dlakXKeep      = "The socket stays on between collections, as long as the workspace exists."
+	dlakXExists    = " When the workspace exists already, type only the exchange steps."
+	dlakXDiffers   = ": if a value differs, remove both files and stop."
+	dlakXCompare   = ": compare with the files at develop."
+)
+
+// dlakXWho are the five steps and who types each, in the kit's one table.
+var dlakXWho = [][2]string{
+	{"exchange-units", "root, lead"}, {"exchange-policy", "root, owner"}, {"exchange-on", "root, lead"},
+	{"exchange-check", "root, lead"}, {"exchange-off", "root, lead"},
+}
+
+// dlakXRun is one sample run with the exchange: its words after OUT, "update" for
+// the update path, the golden folder of its base and the folder with its units.
+type dlakXRun struct {
+	name   string
+	update bool
+	words  []string
+	base   func(t *testing.T, file string) string
+	units  string
+	agent  dlakAgent
+}
+
+func dlakXRuns() []dlakXRun {
+	return []dlakXRun{
+		{"exchange", false, []string{"exchange"}, dlakStandin.golden, dlakXGolden, dlakStandin},
+		{"claude-exchange", false, []string{"claude-exchange"}, dlakClaude.golden, dlakXGolden, dlakClaude},
+		{"update fresh", true, []string{"fresh", "exchange"}, dlakUpdates[0].golden, dlakXUpdate, dlakClaude},
+		{"update continue", true, []string{"continue", "exchange"}, dlakUpdates[1].golden, dlakXUpdate, dlakClaude},
+	}
+}
+
+// run runs the sample with the kit of a tree ("" for the repository's) and
+// returns OUT and the output, in which OUT stands for its path.
+func (x dlakXRun) run(t *testing.T, tree string) (out, text string) {
+	t.Helper()
+	script, mode := "", "write"
+	if tree != "" {
+		script = filepath.Join(tree, dlakScript)
+	}
+	r := dlakRoot(t, "", dlakRootOpts{})
+	if x.update {
+		mode = "update"
+		r, _ = dlakUpdateRoot(t, dlakRootOpts{}, dlakRead(t, dlakSamples+"/golden-claude/lead.json"))
+	}
+	out = filepath.Join(r, "out")
+	p := dlakQuiet(t)
+	text, code := dlakRun(t, dlakRunOpts{script: script, plain: p}, append([]string{"--self-test", mode, r, out}, x.words...)...)
+	if code != 0 || !strings.HasSuffix(text, mode+": ok\n") {
+		t.Fatalf("the sample %s exited %d:\n%s", x.name, code, text)
+	}
+	p.noStubCalled(t, x.name)
+	p.onlyUsed(t, x.name, strings.Fields(dlakQuoted(t, string(dlakRead(t, dlakScript)), "TOOLS"))...)
+	return out, strings.ReplaceAll(text, out, "OUT")
+}
+
+// dlakXOut reads a file of OUT, with OUT for its path.
+func dlakXOut(t *testing.T, out, name string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(out, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.ReplaceAll(string(b), out, "OUT")
+}
+
+// dlakXSteps are the exchange steps of a STEPS text.
+func dlakXSteps(t *testing.T, text string) []dlakStep {
+	t.Helper()
+	_, tail, ok := strings.Cut(text, "\nstep exchange-units ")
+	if !ok {
+		t.Fatal("the text has no step exchange-units")
+	}
+	return dlakSteps("step exchange-units " + tail)
+}
+
+func TestDevLaunchAgentKitExchangeUnits(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		f    func(*testing.T)
+	}{
+		{"RenderedFilesAreTheGoldens", dlakXFiles},
+		{"SocketUnit", dlakXSocketUnit},
+		{"ServiceUnit", dlakXServiceUnit},
+		{"NamesAndPaths", dlakXNames},
+		{"LongestProject", dlakXLongest},
+	} {
+		t.Run(c.name, c.f)
+	}
+}
+
+// dlakXFiles: each sample run writes the two units of its golden and, beside them
+// and their lines in SHA256SUMS, the files of the run without the option.
+func dlakXFiles(t *testing.T) {
+	dlakUnprivileged(t)
+	for _, x := range dlakXRuns() {
+		out, text := x.run(t, "")
+		var lines string
+		for _, f := range []string{dlakXSocket, dlakXService} {
+			got := dlakXOut(t, out, f)
+			if got != string(dlakRead(t, x.units+"/"+f)) || got != string(dlakRead(t, dlakXGolden+"/"+f)) {
+				t.Errorf("%s: OUT/%s is not the golden:\n%s", x.name, f, got)
+			}
+			if info, err := os.Lstat(filepath.Join(out, f)); err != nil || info.Mode() != 0o600 {
+				t.Errorf("%s: OUT/%s is not a regular file of mode 0600: %v %v", x.name, f, info, err)
+			}
+			lines += dlakSha([]byte(got)) + "  " + f + "\n"
+			if !strings.Contains(text, "wrote "+f+" sha256 "+dlakSha([]byte(got))+"\n") {
+				t.Errorf("%s: the output does not name %s with its SHA-256", x.name, f)
+			}
+		}
+		files := x.agent.goldenFiles(t)
+		for _, f := range files {
+			if f == x.agent.exe {
+				continue
+			}
+			if dlakXOut(t, out, f) != x.base(t, f) {
+				t.Errorf("%s: OUT/%s is not the one without the option", x.name, f)
+			}
+		}
+		sums := x.base(t, "SHA256SUMS")
+		at := strings.LastIndex(strings.TrimSuffix(sums, "\n"), "\n") + 1 // the agent's line is the last
+		if got := dlakXOut(t, out, "SHA256SUMS"); got != sums[:at]+lines+sums[at:] {
+			t.Errorf("%s: SHA256SUMS is\n%s", x.name, got)
+		}
+		files = append(files, dlakXSocket, dlakXService, "SHA256SUMS", "STEPS")
+		for rel, v := range dlakSnapshot(t, out) {
+			if !strings.HasPrefix(v, "d") && !slices.Contains(files, rel) {
+				t.Errorf("%s: OUT holds %s", x.name, rel)
+			}
+		}
+	}
+	for _, dir := range []string{dlakXGolden, dlakXUpdate} {
+		var names []string
+		ents, err := os.ReadDir(filepath.Join(root(t), dir))
+		for _, e := range ents {
+			names = append(names, e.Name())
+		}
+		if want := []string{"SHA256SUMS", "STEPS", dlakXSocket, dlakXService}; err != nil || !slices.Equal(names, want) {
+			t.Errorf("%s holds %v (%v), want %v", dir, names, err, want)
+		}
+	}
+	// The self-test compares them, and sees a stray file and a changed unit.
+	out, code := dlakRun(t, dlakRunOpts{plain: dlakQuiet(t)}, "--self-test")
+	for _, w := range []string{"golden-exchange " + dlakXSocket, "golden-exchange " + dlakXService, "golden-exchange STEPS", "golden-exchange SHA256SUMS",
+		"golden-update-exchange " + dlakXSocket, "golden-update-exchange " + dlakXService, "golden-update-exchange STEPS", "golden-update-exchange SHA256SUMS",
+		"steps-exchange: the 21 ids of K_WHO, in order", "steps-claude-exchange: the 32 ids of K_CLAUDE_WHO, in order",
+		"steps-exchange: the service's view is listed for a stand-in only", "steps-claude-exchange: the service's view is listed for a stand-in only"} {
+		if code != 0 || !strings.Contains(out, "self-test: ok "+w+"\n") {
+			t.Errorf("the self-test exited %d and does not say %q", code, w)
+		}
+	}
+	tree := dlakTree(t)
+	dlakWrite(t, filepath.Join(tree, dlakXUpdate, "stray"), "x\n")
+	unit := filepath.Join(tree, dlakXGolden, dlakXService)
+	dlakWrite(t, unit, strings.Replace(string(dlakRead(t, dlakXGolden+"/"+dlakXService)), "RuntimeMaxSec=660\n", "", 1))
+	out, code = dlakRun(t, dlakRunOpts{script: filepath.Join(tree, dlakScript), plain: dlakQuiet(t)}, "--self-test")
+	for _, w := range []string{"golden-exchange " + dlakXService + ": differs from its golden", "golden-update-exchange holds another file than the two units, SHA256SUMS and STEPS"} {
+		if code != 1 || !strings.Contains(out, "\nFAIL "+w+"\n") {
+			t.Errorf("the self-test of the changed tree exited %d and does not say %q", code, w)
+		}
+	}
+}
+
+func dlakXSocketUnit(t *testing.T) {
+	const want = `# Made by agent-kit.sh --collector: the exchange socket of the project sample.
+[Socket]
+ListenStream=` + dlakXSock + `
+SocketUser=` + dlakXCollector + `
+SocketGroup=root
+SocketMode=0600
+DirectoryMode=0755
+Accept=yes
+MaxConnections=2
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target
+`
+	if got := string(dlakRead(t, dlakXGolden+"/"+dlakXSocket)); got != want {
+		t.Errorf("the socket unit is\n%s\nwant\n%s", got, want)
+	}
+	// The path is the one the intake's template connects to.
+	template := string(dlakRead(t, "qualification/exchange/exchange-intake.json"))
+	path := strings.NewReplacer(dlakSample, "{project}", "lead.sock", "{role}.sock").Replace(dlakXSock)
+	if !strings.Contains(template, `"--socket", "`+path+`"`) {
+		t.Errorf("exchange-intake.json does not connect to %s", path)
+	}
+}
+
+// dlakXView are the bubblewrap words of the service's view: the canary
+// template's serve words up to --chdir /, with the stated differences only.
+func dlakXView(t *testing.T) []string {
+	t.Helper()
+	var template struct {
+		Serve struct {
+			UploadPack []string `json:"upload_pack"`
+		}
+	}
+	if err := json.Unmarshal(dlakRead(t, "qualification/canary/templates/canary-intake.json"), &template); err != nil {
+		t.Fatal(err)
+	}
+	words := template.Serve.UploadPack
+	end := slices.Index(words, "--chdir") + 2
+	if end < 2 || end > len(words) || words[end-1] != "/" {
+		t.Fatalf("the canary's serve words have no --chdir /: %q", words)
+	}
+	// What the view leaves out is the two --setenv pairs and the program.
+	if left := words[end:]; !slices.Equal(left, []string{"--setenv", "PATH", "/usr/bin:/bin", "--setenv", "GIT_CONFIG_NOSYSTEM", "1", "/usr/bin/git-upload-pack"}) {
+		t.Fatalf("after --chdir / the canary's serve words are %q", left)
+	}
+	view := slices.Clone(words[:end])
+	host := slices.Index(view, "--hostname") + 1
+	if host < 1 || view[host] != "ataniq-canary-sandbox" {
+		t.Fatalf("the canary's serve words name no host: %q", view)
+	}
+	view[host] = "ataniq-exchange"
+	for i, w := range view {
+		view[i] = strings.NewReplacer("{tree}", dlakSampleVals.ws+"/state/leads/lead/tree", "{project}", dlakSample).Replace(w)
+	}
+	return view
+}
+
+// dlakXSecond are the lines of the service's second layer, these and no others.
+var dlakXSecond = []string{
+	"TemporaryFileSystem=/srv/ataniq-dev/sample:ro",
+	"BindReadOnlyPaths=/srv/ataniq-dev/sample/state/leads/lead/tree",
+	"PrivateNetwork=yes",
+	"IPAddressDeny=any",
+	"RestrictAddressFamilies=AF_UNIX AF_NETLINK",
+	"NoNewPrivileges=yes",
+	"ProtectSystem=strict",
+	"PrivateTmp=yes",
+	"KeyringMode=private",
+	"UMask=0077",
+	"RuntimeMaxSec=660",
+	"MemoryMax=1G",
+	"MemorySwapMax=0",
+	"TasksMax=64",
+	"KillMode=control-group",
+	"CollectMode=inactive-or-failed",
+}
+
+func dlakXServiceUnit(t *testing.T) {
+	v := dlakSampleVals
+	unit := string(dlakRead(t, dlakXGolden+"/"+dlakXService))
+	first, rest, ok := strings.Cut(unit, "\n# The second layer: never loosened by hand.\n")
+	second, last, ok2 := strings.Cut(rest, "\n# The end of the second layer: never loosened by hand.\n")
+	if !ok || !ok2 || last != "" {
+		t.Fatalf("the service does not end with the second layer between its two comment lines:\n%s", unit)
+	}
+	exec := append(dlakXView(t), "/usr/lib/ataniq-devlaunch/ataniq-intake", "serve", "--project", v.project, "--role", "lead",
+		"--clone", "/ataniq/clone/"+v.project, "--max-source", "268435456")
+	want := []string{
+		"# Made by agent-kit.sh --collector: serves the tree of the project sample to one connection.",
+		"[Service]", "User=" + v.wu, "Group=" + v.gid,
+		"StandardInput=socket", "StandardOutput=socket", "StandardError=journal",
+		"ExecStart=" + strings.Join(exec, " "),
+	}
+	if got := strings.Split(first, "\n"); !slices.Equal(got, want) {
+		t.Errorf("above the second layer the service is\n%s\nwant\n%s", first, strings.Join(want, "\n"))
+	}
+	if got := strings.Split(second, "\n"); !slices.Equal(got, dlakXSecond) {
+		t.Errorf("the second layer is\n%s\nwant\n%s", second, strings.Join(dlakXSecond, "\n"))
+	}
+	// A git-upload-pack that waits on a FIFO of the lead's never sees a closed
+	// connection: nothing but this line ends it.
+	if strings.Count(unit, "\nRuntimeMaxSec=660\n") != 1 {
+		t.Error("the service has no line RuntimeMaxSec=660")
+	}
+	// serve is the installed intake, by the name the deploy kit gives it.
+	if !strings.Contains(string(dlakRead(t, "qualification/devlaunch/deploy.sh")), "\nK_INTAKE_EXE=ataniq-intake # kit\n") {
+		t.Error("the deploy kit does not install ataniq-intake under that name")
+	}
+}
+
+// dlakXNames: no unit name starts with the managed prefix, by which the renewal
+// and the deploy guard list the leads' units.
+func dlakXNames(t *testing.T) {
+	script := string(dlakRead(t, dlakScript))
+	prefix := dlakLLines(t, script)["L_UNIT_PREFIX"][0]
+	named := map[string]bool{}
+	for _, dir := range []string{dlakXGolden, dlakXUpdate} {
+		for _, s := range dlakXSteps(t, string(dlakRead(t, dir+"/STEPS"))) {
+			for _, n := range regexp.MustCompile(`[a-z0-9@-]+\.(?:socket|service)\b`).FindAllString(s.text+"\n"+strings.Join(s.cmds, "\n"), -1) {
+				named[n] = true
+			}
+			if strings.Contains(strings.Join(s.cmds, "\n"), prefix) {
+				t.Errorf("the step %s names the managed prefix %s", s.id, prefix)
+			}
+		}
+	}
+	if want := map[string]bool{dlakXSocket: true, dlakXService: true}; !maps.Equal(named, want) {
+		t.Errorf("the exchange steps name the units %v, want %v", named, want)
+	}
+	for n := range named {
+		if prefix == "" || strings.HasPrefix(n, prefix) {
+			t.Errorf("the unit %s starts with the managed prefix %q", n, prefix)
+		}
+	}
+	g := regexp.MustCompile(`(?m)^K_EXCHANGE_UNIT=(\S+) # `).FindStringSubmatch(script)
+	if g == nil || strings.HasPrefix(g[1], prefix) || strings.HasPrefix(prefix, g[1]) {
+		t.Errorf("the kit's unit name %q and the managed prefix %q are not apart", g, prefix)
+	}
+	if !strings.Contains(string(dlakRead(t, "qualification/devlaunch/seat-kit.sh")), "\nK_UNITS="+strings.TrimSuffix(dlakXUnits, "/")+" # kit\n") {
+		t.Error("the seat kit's system unit folder is another")
+	}
+}
+
+// dlakXLongest: a project name of the full 63 bytes gives a socket path that an
+// address can hold, and another bubblewrap path is the unit's too.
+func dlakXLongest(t *testing.T) {
+	dlakUnprivileged(t)
+	project := "p" + strings.Repeat("0-", 30) + "zz"
+	if len(project) != 63 {
+		t.Fatalf("a name of %d bytes", len(project))
+	}
+	tree := dlakTree(t)
+	projects := strings.Replace(string(dlakRead(t, dlakSamples+"/sample/projects")), "project=sample ", "project="+project+" ", 1)
+	dlakWrite(t, filepath.Join(tree, dlakSamples, "sample/projects"), projects)
+	args := strings.Replace(string(dlakRead(t, dlakSamples+"/sample/args")), "--project\nsample\n", "--project\n"+project+"\n", 1)
+	dlakWrite(t, filepath.Join(tree, dlakSamples, "sample/args"), strings.Replace(args, "/usr/bin/bwrap", "/usr/bin/pasta", 1))
+	out, _ := dlakXRuns()[0].run(t, tree)
+	path, _, _ := strings.Cut(strings.SplitN(dlakXOut(t, out, "ataniq-dev-exchange-"+project+".socket"), "\nListenStream=", 2)[1], "\n")
+	if want := "/run/ataniq-devlaunch-exchange/" + project + "/lead.sock"; path != want || len(path) > 107 {
+		t.Errorf("the socket path is %q, %d bytes, want %q and at most 107", path, len(path), want)
+	}
+	if unit := dlakXOut(t, out, "ataniq-dev-exchange-"+project+"@.service"); !strings.Contains(unit, "\nExecStart=/usr/bin/pasta --die-with-parent ") {
+		t.Errorf("the service does not start the file --bwrap names:\n%s", unit)
+	}
+}
+
+func TestDevLaunchAgentKitExchangeSteps(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		f    func(*testing.T)
+	}{
+		{"PlacesAndActors", dlakXPlaces},
+		{"Commands", dlakXCommands},
+		{"DigestsAreLiterals", dlakXDigests},
+		{"Words", dlakXWords},
+		{"Guide", dlakXGuide},
+	} {
+		t.Run(c.name, c.f)
+	}
+}
+
+// dlakXPlaces: the five steps come after all others, which stay as they are, and
+// one table says who types them.
+func dlakXPlaces(t *testing.T) {
+	dlakUnprivileged(t)
+	script := string(dlakRead(t, dlakScript))
+	var table [][2]string
+	for _, l := range dlakBlock(script, "K_EXCHANGE_WHO") {
+		id, who, _ := strings.Cut(l, " ")
+		table = append(table, [2]string{id, who})
+	}
+	if !slices.Equal(table, dlakXWho) {
+		t.Errorf("K_EXCHANGE_WHO is %v, want %v", table, dlakXWho)
+	}
+	for _, other := range []string{"K_WHO", "K_CLAUDE_WHO", "K_UPDATE_WHO"} {
+		if strings.Contains(strings.Join(dlakBlock(script, other), "\n"), "exchange") {
+			t.Errorf("%s names an exchange step too", other)
+		}
+	}
+	for _, x := range dlakXRuns() {
+		out, text := x.run(t, "")
+		steps := dlakXOut(t, out, "STEPS")
+		if !strings.Contains(text, steps) {
+			t.Errorf("%s: the output does not print the steps", x.name)
+		}
+		var got [][2]string
+		for _, s := range dlakXSteps(t, steps) {
+			got = append(got, [2]string{s.id, s.who})
+		}
+		if !slices.Equal(got, dlakXWho) {
+			t.Errorf("%s: the exchange steps are %v, want %v", x.name, got, dlakXWho)
+		}
+		// Without them STEPS is the one without the option, but for the stand-in's
+		// sentence on a workspace that exists.
+		before, _, _ := strings.Cut(steps, "step exchange-units ")
+		if n := strings.Count(steps, dlakXExists); (n == 1) != (x.name == "exchange") || n > 1 {
+			t.Errorf("%s: STEPS says %d times to type only the exchange steps", x.name, n)
+		}
+		if strings.Replace(before, dlakXExists, "", 1) != x.base(t, "STEPS") {
+			t.Errorf("%s: the other steps are not those without the option", x.name)
+		}
+	}
+	for _, g := range []string{dlakXGolden, dlakXUpdate} {
+		x := dlakXRuns()[0]
+		if g == dlakXUpdate {
+			x = dlakXRuns()[2]
+		}
+		out, _ := x.run(t, "")
+		if dlakXOut(t, out, "STEPS") != string(dlakRead(t, g+"/STEPS")) {
+			t.Errorf("%s: STEPS is not the golden", x.name)
+		}
+	}
+}
+
+// dlakXWant are the commands of the exchange steps of the sample; the last two of
+// exchange-check are the stand-in's.
+func dlakXWant(t *testing.T) map[string][]string {
+	t.Helper()
+	const dir = "/etc/ataniq-devlaunch/exchange"
+	try := func(user string) string {
+		return "runuser -u " + user + " -- env -i PATH=/usr/bin:/bin /usr/lib/ataniq-devlaunch/ataniq-intake connect --socket " + dlakXSock + ` --project sample --role lead --measure; echo "status $?"`
+	}
+	view := dlakW(dlakSampleVals) + " " + strings.Join(dlakXView(t), " ")
+	return map[string][]string{
+		"exchange-units": {
+			"install -T -o root -g root -m 0644 OUT/" + dlakXSocket + " " + dlakXUnits + dlakXSocket,
+			"install -T -o root -g root -m 0644 OUT/" + dlakXService + " " + dlakXUnits + dlakXService,
+			"sha256sum -- " + dlakXUnits + dlakXSocket + " " + dlakXUnits + dlakXService,
+			"systemctl daemon-reload",
+		},
+		"exchange-policy": {
+			"install -d -o root -g root -m 0755 " + dir,
+			"install -T -o root -g root -m 0644 CHECKOUT/policy.json " + dir + "/sample.policy.json",
+			"install -T -o root -g root -m 0644 CHECKOUT/template.json " + dir + "/sample.intake.json",
+			"sha256sum -- " + dir + "/sample.policy.json " + dir + "/sample.intake.json",
+		},
+		"exchange-on": {"systemctl enable --now " + dlakXSocket},
+		"exchange-check": {
+			"systemctl is-enabled " + dlakXSocket,
+			"systemctl is-active " + dlakXSocket,
+			"stat -c '%U:%G %a %F' -- " + dlakXSock,
+			try("ataniq-dev-h01"),
+			try(dlakSampleVals.wu),
+			view + " /usr/bin/ls -1A / /ataniq /ataniq/clone",
+			view + ` /usr/bin/ls /proc; echo "status $?"`,
+		},
+		"exchange-off": {
+			"systemctl disable --now " + dlakXSocket,
+			"rm -- " + dlakXUnits + dlakXSocket + " " + dlakXUnits + dlakXService,
+			"systemctl daemon-reload",
+		},
+	}
+}
+
+func dlakXCommands(t *testing.T) {
+	for dir, standin := range map[string]bool{dlakXGolden: true, dlakXUpdate: false} {
+		for _, s := range dlakXSteps(t, string(dlakRead(t, dir+"/STEPS"))) {
+			want := dlakXWant(t)[s.id]
+			if s.id == "exchange-check" && !standin {
+				want = want[:5]
+			}
+			if !slices.Equal(s.cmds, want) {
+				t.Errorf("%s: the commands of %s are\n%s\nwant\n%s", dir, s.id, strings.Join(s.cmds, "\n"), strings.Join(want, "\n"))
+			}
+		}
+	}
+}
+
+// dlakXDigests: the values that a step compares are literals of its own text: the
+// SHA-256 of the two source files, which the output prints too, and of the two
+// rendered units. They follow the files, in a copied tree with other sources.
+func dlakXDigests(t *testing.T) {
+	dlakUnprivileged(t)
+	const dir = "/etc/ataniq-devlaunch/exchange/sample."
+	check := func(what, tree, text string) {
+		t.Helper()
+		sha := func(rel string) string {
+			b, err := os.ReadFile(filepath.Join(tree, rel))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return dlakSha(b)
+		}
+		policy, template := sha(dlakSamples+"/sample-exchange/policy.json"), sha(dlakSamples+"/sample-exchange/template.json")
+		if policy == template {
+			t.Fatal("the two sample files are the same")
+		}
+		if want := "\nexchange policy CHECKOUT/policy.json sha256 " + policy + "\nexchange template CHECKOUT/template.json sha256 " + template + "\ncompare with the files at develop\n"; !strings.Contains(text, want) {
+			t.Errorf("%s: the output does not print %q", what, want)
+		}
+		steps := dlakXSteps(t, text)
+		// First what the kit read, to compare with develop, then, after the
+		// sha256sum of the copies, the same two values.
+		read, installed, ok := strings.Cut(dlakStepByID(steps, "exchange-policy").text, "The last command is the sha256sum of the two installed copies.")
+		if want := "the policy CHECKOUT/policy.json with the SHA-256 " + policy + " and the template CHECKOUT/template.json with the SHA-256 " + template + dlakXCompare; !ok || !strings.Contains(read, want) {
+			t.Errorf("%s: before the sha256sum the text of exchange-policy does not say %q: %s", what, want, read)
+		}
+		if want := " It must print " + policy + " for " + dir + "policy.json and " + template + " for " + dir + "intake.json" + dlakXDiffers; !strings.HasPrefix(installed, want) {
+			t.Errorf("%s: after the sha256sum the text of exchange-policy does not say %q: %s", what, want, installed)
+		}
+		socket, service := sha(dlakXGolden+"/"+dlakXSocket), sha(dlakXGolden+"/"+dlakXService)
+		_, installed, ok = strings.Cut(dlakStepByID(steps, "exchange-units").text, "The third command is the sha256sum of the two installed files.")
+		if want := " It must print " + socket + " for " + dlakXUnits + dlakXSocket + " and " + service + " for " + dlakXUnits + dlakXService + ", the SHA-256 that the kit computed of the files it rendered" + dlakXDiffers; !ok || !strings.HasPrefix(installed, want) {
+			t.Errorf("%s: after the sha256sum the text of exchange-units does not say %q: %s", what, want, installed)
+		}
+		if !strings.HasSuffix(installed, " Type the fourth command, the reload, only when both values are the same.") {
+			t.Errorf("%s: exchange-units does not hold the reload back: %s", what, installed)
+		}
+		// No command reads an expected value from a file.
+		for _, s := range steps {
+			for _, c := range s.cmds {
+				if strings.Contains(c, "SHA256SUMS") || strings.Contains(c, "--check") {
+					t.Errorf("%s: the step %s takes a value from a file: %s", what, s.id, c)
+				}
+			}
+		}
+	}
+	for _, x := range dlakXRuns() {
+		_, text := x.run(t, "")
+		check(x.name, root(t), text)
+	}
+	tree := dlakTree(t)
+	dlakWrite(t, filepath.Join(tree, dlakSamples, "sample-exchange/policy.json"), "{\"sample\": \"another policy\"}\n")
+	_, text := dlakXRuns()[0].run(t, tree)
+	check("another policy", tree, text)
+	// In a live run the steps name the two options' own files, by the values that
+	// were hashed.
+	judge := dlakFunc(string(dlakRead(t, dlakScript)), "judge_exchange")
+	for _, line := range []string{"S_XPOLICY=$A_XPOLICY X_POLICY_SHA=$_xsha\n", "S_XTEMPLATE=$A_XTEMPLATE X_TEMPLATE_SHA=$_xsha\n"} {
+		if strings.Count(judge, line) != 1 {
+			t.Errorf("judge_exchange does not hold %q", line)
+		}
+	}
+}
+
+// dlakXWords: what the texts must say, and the one line that a refused try
+// prints, held to the command that prints it.
+func dlakXWords(t *testing.T) {
+	script := string(dlakRead(t, dlakScript))
+	if got := dlakQuoted(t, script, "K_EXCHANGE_KEEP"); got != dlakXKeep || strings.Count(script, dlakXKeep) != 1 {
+		t.Errorf("the kit's sentence on the socket between collections is %q, once in the kit, want %q", got, dlakXKeep)
+	}
+	connect := string(dlakRead(t, "internal/exchange/exchangeconnect/connect.go"))
+	if !strings.Contains(connect, `"ataniq-intake connect: refused: %s\n"`) || dlakGoConst(t, "internal/exchange/exchangewire/wire.go", "CodeConnect") != "connect" {
+		t.Error("ataniq-intake connect prints another line for a refused connection")
+	}
+	for _, dir := range []string{dlakXGolden, dlakXUpdate} {
+		steps := dlakXSteps(t, string(dlakRead(t, dir+"/STEPS")))
+		for id, phrases := range map[string][]string{
+			"exchange-units":  {"This step starts nothing.", "check the installed copies, and only then reload the unit manager"},
+			"exchange-policy": {"root's with mode 0644", "from the checkout this kit was run from", "on a difference install nothing", "The checkout is the lead's", "No agent types this step."},
+			"exchange-on":     {"only after exchange-units and exchange-policy passed", "It starts no lead and no service instance", dlakXKeep},
+			"exchange-check": {"The first command must print enabled and the second active.", "The third must print " + dlakXCollector + ":root 600 socket.",
+				"the project's holder account ataniq-dev-h01", "the workload account ataniq-dev-w01", "The expected result of both is refused",
+				"exactly the line ataniq-intake connect: refused: connect, and then status 1.", "A socket that is off gives the same line", "On anything else do exchange-off, stop and report."},
+			"exchange-off": {"stop and disable the socket unit, remove the two unit files and reload the unit manager.", dlakXKeep, "before the workspace is removed", "after 660 seconds at the latest"},
+		} {
+			for _, p := range phrases {
+				if text := dlakStepByID(steps, id).text; !strings.Contains(text, p) {
+					t.Errorf("%s: the step %s does not say %q: %s", dir, id, p, text)
+				}
+			}
+		}
+	}
+	check := dlakStepByID(dlakXSteps(t, string(dlakRead(t, dlakXGolden+"/STEPS"))), "exchange-check").text
+	for _, p := range []string{"under /: the names ataniq, bin, dev, lib, lib64 and usr, under /ataniq: the name clone, and under /ataniq/clone: the name sample.",
+		"/usr/bin/ls: cannot access '/proc': No such file or directory, and then status 2."} {
+		if !strings.Contains(check, p) {
+			t.Errorf("exchange-check does not say %q: %s", p, check)
+		}
+	}
+}
+
+func dlakXGuide(t *testing.T) {
+	_, section, ok := strings.Cut(string(dlakRead(t, dlakReadme)), "\n### The exchange units\n")
+	if !ok {
+		t.Fatal("the README has no part ### The exchange units")
+	}
+	section, refusals, _ := strings.Cut(section, "\n### Refusals and exit codes\n")
+	var listed [][2]string
+	for _, g := range regexp.MustCompile("(?m)^[0-9]\\. `([a-z-]+)` \\(([a-z, ]+)\\): ").FindAllStringSubmatch(section, -1) {
+		listed = append(listed, [2]string{g[1], g[2]})
+	}
+	if !slices.Equal(listed, dlakXWho) {
+		t.Errorf("the README lists the steps %v, want %v", listed, dlakXWho)
+	}
+	flat := strings.Join(strings.Fields(section), " ")
+	for _, want := range []string{"`ataniq-dev-exchange-PROJECT.socket`", "`ataniq-dev-exchange-PROJECT@.service`", "What the view holds: ", "What it does not hold: ",
+		"Nobody loosens a line of the second layer by hand on the host.", "correct it by a reviewed change of the kit", "`RuntimeMaxSec=660` is needed",
+		"it gets no part of the managed leads' network limit, `provider-only/1`", "`exchange-check` shows the view only for a stand-in workspace.",
+		"`ataniq-intake connect: refused: connect`", dlakXKeep, "the removal: stops and disables the socket unit",
+		"`--write` still refuses a lead that has its stamp"} {
+		if !strings.Contains(flat, want) {
+			t.Errorf("the README's exchange part does not say: %s", want)
+		}
+	}
+	if !strings.Contains(refusals, "\n- `exchange`: ") {
+		t.Error("the list of the refusals has no line of the code exchange")
+	}
+	const options = "[--collector NAME --exchange-policy FILE --exchange-template FILE]"
+	readme := string(dlakRead(t, dlakReadme))
+	header, _, _ := strings.Cut(string(dlakRead(t, dlakScript)), "\nLC_ALL=C\n")
+	for what, text := range map[string]string{"the README": readme, "the kit's header": header} {
+		if !strings.Contains(text, options) {
+			t.Errorf("%s does not name %s", what, options)
+		}
+	}
+	frag := string(dlakRead(t, "changelog.d/added-agent-kit-exchange-units.md"))
+	for _, want := range []string{"`--collector NAME`", "`--exchange-policy FILE`", "`--exchange-template FILE`", "`exchange-policy`"} {
+		if !strings.Contains(frag, want) {
+			t.Errorf("the fragment does not name %s", want)
+		}
+	}
+}
+
+// TestDevLaunchAgentKitExchangeRefusals: each rule of the three options, refused
+// by a live run at its first step, before it reads the host or makes OUT, and by
+// a case of the self-test.
+func TestDevLaunchAgentKitExchangeRefusals(t *testing.T) {
+	dlakUnprivileged(t)
+	const (
+		rule    = "exchange --collector is not lower-case letters, digits and hyphens, starting with a letter"
+		prefix  = "exchange --collector has the prefix of the leads' holder or workload accounts"
+		service = "exchange --collector is a dev service account of the names file"
+		plain   = " is not an absolute clean path of letters, digits and . _ + - /"
+		outside = " is not the physical path of a file in the checkout of this kit"
+		file    = " is not a readable, non-empty regular file (a link is refused)"
+		both    = "usage --exchange-policy and --exchange-template are required with --collector"
+		without = "usage --collector is required with --exchange-policy and --exchange-template"
+	)
+	tree := dlakTree(t)
+	kit := filepath.Join(tree, dlakScript)
+	policy, template := filepath.Join(tree, "qualification/exchange/sample.policy.json"), filepath.Join(tree, "qualification/exchange/sample.json")
+	dlakMkdir(t, filepath.Dir(policy))
+	dlakWrite(t, policy, "{}\n")
+	dlakWrite(t, template, "{ }\n")
+	in := func(name string) string { return filepath.Join(tree, name) }
+	dlakWrite(t, in("empty"), "")
+	dlakWrite(t, in("locked"), "x\n")
+	dlakChmod(t, in("locked"), 0)
+	dlakLink(t, policy, in("link"))
+	dlakLink(t, filepath.Dir(policy), in("way"))
+	beside := filepath.Join(t.TempDir(), "policy.json")
+	dlakWrite(t, beside, "{}\n")
+	live := func(extra ...string) []string {
+		return dlakLiveArgs(t, append([]string{"--provider-host", "host.sample"}, extra...)...)
+	}
+	all := func(name, policy, template string) []string {
+		return live("--collector", name, "--exchange-policy", policy, "--exchange-template", template)
+	}
+	refused := func(want string, args ...string) {
+		t.Helper()
+		dlakWriteRefusedBy(t, kit, false, "refused: "+want+"\n", args...)
+	}
+	for name, want := range map[string]string{
+		"Sample": rule, "sample collector": rule, "sample_collector": rule, "sample.c": rule, "-sample": rule, "0": rule, "1000": rule, "0sample": rule,
+		"sample\n": rule, "sample%u": rule, "root": "exchange --collector is root",
+		"ataniq-dev-h01": prefix, "ataniq-dev-w01": prefix, "ataniq-dev-w": prefix, "ataniq-dev-helper": prefix,
+	} {
+		refused(want, all(name, policy, template)...)
+	}
+	accounts := 0
+	for k, v := range dlakNameMap(t) {
+		if strings.HasSuffix(k, "_USER") {
+			accounts++
+			refused(service, all(v, policy, template)...)
+		}
+	}
+	if accounts < 7 {
+		t.Errorf("the names file has %d accounts", accounts)
+	}
+	good := all(dlakXCollector, policy, template)
+	for _, o := range []string{"--collector", "--exchange-policy", "--exchange-template"} {
+		refused("usage "+o+" is given twice", append(slices.Clone(good), o, "sample")...)
+	}
+	refused(both, live("--collector", dlakXCollector)...)
+	refused(both, live("--collector", dlakXCollector, "--exchange-policy", policy)...)
+	refused(both, live("--collector", dlakXCollector, "--exchange-template", template)...)
+	refused(without, live("--exchange-policy", policy)...)
+	refused(without, live("--exchange-policy", policy, "--exchange-template", template)...)
+	for path, want := range map[string]string{
+		"policy.json": plain, tree + "/a b": plain, tree + "/a'b": plain, tree + "/a%b": plain, tree + "/a;b": plain, tree + "/a$b": plain, tree + "/": plain,
+		tree + "/qualification/../empty": plain,
+		beside:                           outside, "/policy.json": outside, in("way/sample.policy.json"): outside, in("missing/policy.json"): outside, tree + "-policy.json": outside,
+		in("missing"): file, in("empty"): file, in("locked"): file, in("link"): file, in("qualification"): file,
+	} {
+		refused("exchange --exchange-policy"+want, all(dlakXCollector, path, template)...)
+		refused("exchange --exchange-template"+want, all(dlakXCollector, policy, path)...)
+	}
+	// The older rules hold with --collector as without it.
+	upper := slices.Clone(good)
+	upper[slices.Index(upper, dlakSample)] = "Sample"
+	refused("project --project does not start with a lower-case letter", upper...)
+	line := strings.Split(string(dlakRead(t, dlakSamples+"/sample/projects")), "\n")[0] + "\n"
+	projects := filepath.Join(t.TempDir(), "projects")
+	const workspace = "workspace is not an absolute clean path of letters, digits and . _ + - /"
+	for char, want := range map[string]string{
+		" ": "projects LINE 1: the members are not the seven of a project, one blank apart",
+		"%": workspace, "$": workspace, ";": workspace, `"`: workspace, "'": workspace, `\`: workspace, ":": workspace,
+	} {
+		dlakWrite(t, projects, strings.Replace(line, "/srv/ataniq-dev/sample", "/srv/ataniq-dev/sam"+char+"ple", 1))
+		args := slices.Clone(good)
+		args[slices.Index(args, "--projects")+1] = projects
+		refused(want, args...)
+	}
+	// The update mode judges the same rules, and --dry takes none of the options.
+	dlakUpdateRefused(t, "refused: exchange --collector is root\n", dlakUpdateLive(t, "--agent", "claude", "--start", "fresh", "--collector", "root")...)
+	dlakUpdateRefused(t, "refused: "+both+"\n", dlakUpdateLive(t, "--agent", "claude", "--start", "fresh", "--collector", dlakXCollector)...)
+	for _, args := range [][]string{{"--dry", "--collector", dlakXCollector}, {"--dry", "--agent", "claude", "--collector", dlakXCollector}} {
+		if out, code := dlakRun(t, dlakRunOpts{plain: dlakQuiet(t)}, args...); code != 2 || !strings.HasPrefix(out, "refused: usage ") {
+			t.Errorf("%q: exit %d, %q", args, code, out)
+		}
+	}
+	r := dlakRoot(t, "", dlakRootOpts{})
+	for _, words := range [][]string{{"write", r, filepath.Join(r, "out"), "exchanges"}, {"update", r, filepath.Join(r, "out"), "fresh", "claude"}} {
+		if out, code := dlakRun(t, dlakRunOpts{plain: dlakQuiet(t)}, append([]string{"--self-test"}, words...)...); code != 2 || !strings.HasPrefix(out, "refused: usage ") {
+			t.Errorf("%q: exit %d, %q", words, code, out)
+		}
+	}
+	// Good options pass a live run's first step, with the memory options too: with
+	// a changed pack the refusal is the pack's, which comes last there.
+	dlakWrite(t, filepath.Join(tree, dlakPack+"guard-hook"), "#!/bin/sh\nexit 0\n")
+	claude := append(slices.Clone(good), "--agent", "claude", "--model", "sample-model-1", "--budget", "sample", "--agent-file", "/srv/sample/claude",
+		"--task", filepath.Join(root(t), dlakSamples, "sample-claude/task"))
+	memory := filepath.Join(root(t), dlakMemSample)
+	for _, extra := range [][]string{nil, {"--memory-dir", memory + "/memory", "--memory-list", memory + "/memory.list"}} {
+		dlakWriteRefusedBy(t, kit, false, "refused: pack guard-hook ", append(slices.Clone(claude), extra...)...)
+	}
+	// Each refusal that the self-test can show has a case of its own.
+	for name, want := range map[string]string{
+		"exchange-collector-twice": "usage --collector is given twice", "exchange-collector-upper": rule, "exchange-collector-blank": rule,
+		"exchange-collector-number": rule, "exchange-collector-leading-hyphen": rule, "exchange-collector-root": "exchange --collector is root",
+		"exchange-collector-holder-prefix": prefix, "exchange-collector-workload-prefix": prefix, "exchange-collector-service-account": service,
+		"exchange-policy-in-self-test":                  "usage --exchange-policy is the self-test's own: the sample files stand in for it",
+		"exchange-template-in-self-test":                "usage --exchange-template is the self-test's own: the sample files stand in for it",
+		"exchange-project-upper-still-refused":          "project --project does not start with a lower-case letter",
+		"exchange-workspace-with-blank-still-refused":   "projects LINE 1: the members are not the seven of a project, one blank apart",
+		"exchange-workspace-with-percent-still-refused": workspace,
+	} {
+		dir := dlakSamples + "/bad/" + name
+		if got := string(dlakRead(t, dir+"/expected.txt")); got != "refused: "+want+"\n" || !strings.Contains(string(dlakRead(t, dir+"/args")), "\n--collector\n") {
+			t.Errorf("the case %s expects %q, want %q with --collector", name, got, want)
+		}
+		if out, code := dlakRun(t, dlakRunOpts{plain: dlakQuiet(t)}, "--self-test", "case", filepath.Join(root(t), dir)); code != 0 || out != "self-test: ok bad "+name+"\n" {
+			t.Errorf("the case %s: exit %d, %q", name, code, out)
+		}
+	}
+}
+
+// TestDevLaunchAgentKitExchangeNoViewForALogin: a workspace that holds a login is
+// looked at by no one, so exchange-check prints the listing of the service's view
+// for a stand-in only, and otherwise says why it does not.
+func TestDevLaunchAgentKitExchangeNoViewForALogin(t *testing.T) {
+	dlakUnprivileged(t)
+	for _, x := range dlakXRuns() {
+		out, _ := x.run(t, "")
+		steps := dlakXSteps(t, dlakXOut(t, out, "STEPS"))
+		check := dlakStepByID(steps, "exchange-check")
+		if x.agent == dlakStandin {
+			if len(check.cmds) != 7 || !strings.Contains(check.cmds[5], "/usr/bin/bwrap ") || !strings.Contains(check.cmds[5], "/usr/bin/ls -1A / /ataniq /ataniq/clone") {
+				t.Errorf("%s: exchange-check does not list the view: %q", x.name, check.cmds)
+			}
+			continue
+		}
+		if len(check.cmds) != 5 || !strings.Contains(check.text, "a workspace that holds a login is looked at by no one") {
+			t.Errorf("%s: exchange-check has %d commands or does not say why it prints no listing: %s", x.name, len(check.cmds), check.text)
+		}
+		for _, s := range steps {
+			text := s.text + "\n" + strings.Join(s.cmds, "\n")
+			for _, bad := range []string{"bwrap", "/usr/bin/ls", "/proc", dlakSampleVals.ws, "state/", "--ro-bind"} {
+				if strings.Contains(text, bad) {
+					t.Errorf("%s: the step %s names %q: %s", x.name, s.id, bad, text)
+				}
+			}
+		}
+	}
+}
+
+// TestDevLaunchAgentKitExchangeOffByDefault: without --collector every output is
+// the golden of the kit without the option, and none names the exchange.
+func TestDevLaunchAgentKitExchangeOffByDefault(t *testing.T) {
+	dlakUnprivileged(t)
+	type run struct {
+		what   string
+		words  []string
+		update bool
+		golden func(t *testing.T, name string) string
+	}
+	runs := []run{{"the stand-in", []string{"standin"}, false, dlakStandin.golden}, {"the Claude lead", []string{"claude"}, false, dlakClaude.golden}}
+	for _, u := range dlakUpdates[:2] {
+		runs = append(runs, run{"the update " + u.form, []string{u.start}, true, u.golden})
+	}
+	for i, c := range runs {
+		agent := dlakClaude
+		if i == 0 {
+			agent = dlakStandin
+		}
+		out, text := dlakXRun{name: c.what, update: c.update, words: c.words}.run(t, "")
+		files := append(agent.goldenFiles(t), "SHA256SUMS", "STEPS")
+		for _, f := range files {
+			if f == agent.exe {
+				continue
+			}
+			if dlakXOut(t, out, f) != c.golden(t, f) {
+				t.Errorf("%s: OUT/%s is not its golden", c.what, f)
+			}
+		}
+		for rel, v := range dlakSnapshot(t, out) {
+			if !strings.HasPrefix(v, "d") && !slices.Contains(files, rel) {
+				t.Errorf("%s: OUT holds %s", c.what, rel)
+			}
+		}
+		if strings.Contains(text, "exchange") {
+			t.Errorf("%s: the output names the exchange", c.what)
+		}
+	}
+	for _, a := range dlakAgents {
+		if out, code := dlakRun(t, dlakRunOpts{plain: dlakQuiet(t)}, "--dry", "--agent", a.name); code != 0 || strings.Contains(out, "exchange") {
+			t.Errorf("--dry --agent %s: exit %d, or it names the exchange", a.name, code)
+		}
 	}
 }
