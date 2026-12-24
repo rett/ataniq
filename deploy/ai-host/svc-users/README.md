@@ -147,7 +147,7 @@ with `#` are ignored):
 | `digest HEX NAME` | the SHA-256 of each regular file of `/usr/lib/ataniq` |
 | `pinned HEX NAME`, `pinbad N` | each line of the digest file, and a line that is not in `sha256sum` form |
 | `instkey KEY VALUE` | the `authority` and `incarnation` lines of the instance file |
-| `unit KIND PATH [-> TARGET]` | each `ataniq*` entry, each link to an `ataniq-m2-` name, and a `socket.d` directly in a search path when it is a link, in the system unit search paths |
+| `unit KIND PATH [-> TARGET]` | each `ataniq*` entry, each link to an `ataniq-m2-` name, a `socket.d` directly in a search path when it is a link, and each link directly in a search path whose name ends in `.socket` and whose target holds `ataniqd-desk.socket` or `ataniq-launcher.socket` (a second name of the unit, not resolved or opened), in the system unit search paths |
 | `globaldropin PATH` | each file under a `service.d` folder there, and each `*.conf` file or link, except a link to `/dev/null`, under a `socket.d` folder directly in a search path |
 | `sockunit KEY VALUE` | the `[Socket]` lines of `ataniqd-desk.socket`, read as systemd reads them: blanks at either end of a line are stripped (an indented `ListenStream` or a tab-indented `SocketMode` is listed, and judged), blank lines and lines starting with `#` or `;` are skipped, a key starts with a letter and holds letters, digits, dashes and underscores, and an empty value is `-`; a unit that is a link is not read, and only its `unit l` record shows it; a line of that section that is not `KEY=VALUE` or ends in a backslash, and a section header that is not closed, is a `badline sockunit N` (a stop) |
 | `polkit SHA256 SYSTEMD1 ATANIQ PATH` | each polkit rule file, with whether it mentions `org.freedesktop.systemd1` and `ataniq` |
@@ -384,6 +384,14 @@ folder directly in a search path (`/run/systemd/transient` too), an
 not work out whether the same name in another folder would replace it.
 A `socket.d` lower than the search path is no drop-in folder.
 
+A link whose own name ends in `.socket`, directly in a search path, and whose
+target has `ataniqd-desk.socket` or `ataniq-launcher.socket` as one of its
+parts is a second name (an alias) of the unit: systemd applies the drop-ins of
+that name to the unit too. The alias is the finding, with or without a drop-in
+folder and masked or not, since the layout has no second name and the check does
+not work out which link wins. A link of that kind in a `.wants`, `.requires` or
+`.upholds` folder is no alias.
+
 Polkit: the check reads each file of `/etc/polkit-1/rules.d`,
 `/usr/share/polkit-1/rules.d`, `/usr/local/share/polkit-1/rules.d` and
 `/etc/polkit-1/localauthority`, and records its SHA-256 and whether it mentions
@@ -590,7 +598,8 @@ link, so root makes a unit that is a link a regular file. The same finding names
 a drop-in folder (`ataniqd-desk.socket.d`, `ataniq-launcher.socket.d`) in a unit
 path, a prefix drop-in folder (`ataniqd-.socket.d`, `ataniq-.socket.d`, empty or
 not), a drop-in in a `socket.d` folder, which applies to every socket unit, a
-`socket.d` that is a link, and a copy or a link of either socket unit in a path systemd reads before
+`socket.d` that is a link, a second name (an alias) of either socket unit, and a
+copy or a link of either socket unit in a path systemd reads before
 `/etc/systemd/system` (`system.control`, `transient`, `generator.early`): any of
 them can change what the unit sets, and the check reads only the unit in
 `/etc/systemd/system`. Fix the unit as root, and have the system

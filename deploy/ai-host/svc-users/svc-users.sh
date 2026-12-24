@@ -176,7 +176,7 @@ KIND_TABLE='1|finding|DuplicateUID|a service account has the same user number as
 35|finding|GateSocketMode|the gate socket of the home is not a socket with mode 0660 and group ataniq-homegate. Check the setgid bit of its folder first, then have the home make the socket again.
 36|finding|BrokerSocketMode|the broker socket of the launcher is not a socket of root with group ataniq-launch and mode 0660. Check its folder and the unit ataniq-launcher.socket, and have the system manager make the socket again.
 37|finding|AdminSocketMode|the root admin socket is not a socket of root:root with mode 0600. Check its unit, and have the system manager make the socket again.
-38|finding|DeskSocketNotFromManager|the desk socket is not made by the system manager as this layout says: the socket is not owned by root with group ataniq-desk and mode 0660, or a drop-in or a drop-in folder that reaches ataniqd-desk.socket or ataniq-launcher.socket (in its own folder, in the folder of the units whose names start with ataniqd- or ataniq-, or in the folder of all socket units) or a shadowing copy of either stands in a unit path, or the unit ataniqd-desk.socket is missing, is a link (the check reads no unit through a link) or does not set ListenStream to the desk path, SocketUser to root, SocketGroup to ataniq-desk, SocketMode to 0660 and FileDescriptorName to ataniq-desk. Fix the unit as root, as a regular file where it is a link, and have the system manager make the socket again.
+38|finding|DeskSocketNotFromManager|the desk socket is not made by the system manager as this layout says: the socket is not owned by root with group ataniq-desk and mode 0660, or a drop-in or a drop-in folder that reaches ataniqd-desk.socket or ataniq-launcher.socket (in its own folder, in the folder of the units whose names start with ataniqd- or ataniq-, or in the folder of all socket units), a link that gives either a second name (an alias) or a shadowing copy of either stands in a unit path, or the unit ataniqd-desk.socket is missing, is a link (the check reads no unit through a link) or does not set ListenStream to the desk path, SocketUser to root, SocketGroup to ataniq-desk, SocketMode to 0660 and FileDescriptorName to ataniq-desk. Fix the unit as root, as a regular file where it is a link, and have the system manager make the socket again.
 39|finding|LaunchFolderNotRootOwned|a launch folder is not as the launcher makes it: the folder is root:root 0755, launch.record, start.definition and peer are regular files, root-owned 0440 with a holder group, ctl belongs to a holder with group ataniqd and mode 2750, state belongs to a holder with its own group and mode 0700, and the hook folder belongs to a holder with its workload group and mode 2750. Nothing of a launch is the holder to replace: stop the launch, and have root retire its folders.
 40|finding|UnexpectedLaunchEntry|an entry under holder or hook, or in a launch folder, is none the launcher makes. Look at it as root, and remove it.
 41|finding|M2UnitFileOnDisk|a unit file, or a drop-in folder, named ataniq-m2-... stands in a system unit search path (or among the transient units, and is not one the launcher made). The launcher starts these names only as transient units it makes itself, so a file on disk gives another way to start one. Read it as root, and remove it.
@@ -554,18 +554,23 @@ rec_instkey() {
 
 # rec_units prints the unit records and the global drop-in records of the system
 # unit search paths (see the listing's description). The unit records are the
-# entries named ataniq* and the links to ataniq-m2- names, to two levels, and
+# entries named ataniq* and the links to ataniq-m2- names, to two levels;
 # socket.d directly in a search path when it is a link, which find does not
-# follow. The global drop-in records are the files and links under service.d
+# follow; and each link directly in a search path whose name ends in .socket and
+# whose target has ataniqd-desk.socket or ataniq-launcher.socket in it: that can
+# be a second name (an alias) of the unit. The target is neither resolved nor
+# opened. A link of that kind lower down (in a wants folder) is no alias and
+# gives no record unless its name starts with ataniq or its target names
+# ataniq-m2-, as before. The global drop-in records are the files and links under service.d
 # (not in /run/systemd/transient), and the *.conf files and links, except a link
 # to /dev/null, under the folder socket.d directly in a search path (also in
 # /run/systemd/transient): systemd applies that folder to every socket unit,
 # the desk socket and the launcher's included. A socket.d lower down is no
 # drop-in folder and gives no record. A search path that is itself a link is
 # searched through it, as systemd does: that is what the /. after it is for, and
-# no record holds it. Two search paths that are one folder (a link) are read once. In /run/systemd/transient it leaves out the launcher's
-# own units, regular files named exactly
-# ataniq-m2-<32 hex>-holder.service or -workload.service.
+# no record holds it. Two search paths that are one folder (a link) are read once.
+# In /run/systemd/transient it leaves out the launcher's own units, regular files
+# named exactly ataniq-m2-<32 hex>-holder.service or -workload.service.
 rec_units() {
   ru_seen=
   for ru_d in /etc/systemd/system /etc/systemd/system.control /etc/systemd/system.attached \
@@ -581,7 +586,8 @@ rec_units() {
     ru_t=0
     [ "$ru_d" != /run/systemd/transient ] || ru_t=1
     tf_find "$ru_d/." 2 \( -name 'ataniq*' -o \( -type l -lname '*ataniq-m2-*' \) -o \( -name socket.d -type l \) \
-      -o \( -path '*/socket.d/*.conf' \( -type f -o -type l \) \) \) | RU_D=$ru_d RU_T=$ru_t awk -F'\t' '
+      -o \( -path '*/socket.d/*.conf' \( -type f -o -type l \) \) \
+      -o \( -name '*.socket' -type l \( -lname '*ataniqd-desk.socket*' -o -lname '*ataniq-launcher.socket*' \) \) \) | RU_D=$ru_d RU_T=$ru_t awk -F'\t' '
       function own(r,   h) {
         if (substr(r, 1, 10) != "ataniq-m2-") return 0
         h = substr(r, 11, 32)
@@ -598,7 +604,11 @@ rec_units() {
         b = $2; sub(/^.*\//, "", b)
         # What the search lists as before: an ataniq* name, or a link to an ataniq-m2- name.
         old = substr(b, 1, 6) == "ataniq" || (k == "l" && index($3, "ataniq-m2-") > 0)
-        if (!old && !($2 == "socket.d" && k == "l")) next
+        # A link of the search path whose name ends in .socket and whose target holds
+        # one of the two unit names can be a second name of the unit; lower down
+        # (a wants folder) it is none.
+        alias = k == "l" && index($2, "/") == 0 && b ~ /\.socket$/ && (index($3, "ataniqd-desk.socket") > 0 || index($3, "ataniq-launcher.socket") > 0)
+        if (!old && !alias && !($2 == "socket.d" && k == "l")) next
         if (ENVIRON["RU_T"] == "1" && k == "f" && index($2, "/") == 0 && own($2)) next
         if (k == "l") print "unit l " ENVIRON["RU_D"] "/" $2 " -> " $3
         else print "unit " k " " ENVIRON["RU_D"] "/" $2
@@ -1277,6 +1287,17 @@ judge_units() {
         # is empty, and a socket.d that is a link holds what cannot be judged.
         if (b == "ataniqd-.socket.d" || b == "ataniq-.socket.d") { finding("DeskSocketNotFromManager", upath[i] " is a drop-in folder of every socket unit whose name starts with " substr(b, 1, length(b) - 9) ", which could change what the " (b == "ataniqd-.socket.d" ? "desk" : "launcher") " socket sets"); continue }
         if (b == "socket.d" && ukind[i] == "l") finding("DeskSocketNotFromManager", upath[i] " is a link, and the check reads nothing through a link: the drop-ins of every socket unit in it cannot be judged")
+        # A link named *.socket directly in a search path (not in a wants folder)
+        # whose target has one of the two unit names as one of its parts can be a
+        # second name of the unit: systemd applies the drop-ins of that name to
+        # the unit too. The alias is the finding, masked or not, with or without
+        # a drop-in folder: the layout has no second name, and which link wins is
+        # not worked out. The rules below still run.
+        dir = upath[i]; sub(/\/[^\/]*$/, "", dir)
+        if (ukind[i] == "l" && ends(b, ".socket") && !ends(dir, ".wants") && !ends(dir, ".requires") && !ends(dir, ".upholds")) {
+          nm[1] = "ataniqd-desk.socket"; nm[2] = "ataniq-launcher.socket"
+          for (j = 1; j <= 2; j++) if (b != nm[j] && index("/" utarget[i] "/", "/" nm[j] "/") > 0) finding("DeskSocketNotFromManager", upath[i] " is a second name (an alias) of " nm[j] ": systemd applies the drop-ins of that name to the unit too")
+        }
         sb =ends(b, ".socket.d") ? substr(b, 1, length(b) - 2) : b
         if (sb == "ataniqd-desk.socket" || sb == "ataniq-launcher.socket") {
           dir = upath[i]; sub(/\/[^\/]*$/, "", dir)

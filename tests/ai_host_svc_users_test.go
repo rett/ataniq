@@ -80,7 +80,7 @@ var svcUsersCases = []svcUsersCase{
 	{"GateSocketMode", "GateSocketMode", false, []string{"gate-socket-mode"}},
 	{"BrokerSocketMode", "BrokerSocketMode", false, []string{"broker-socket-mode"}},
 	{"AdminSocketMode", "AdminSocketMode", false, []string{"admin-socket-mode"}},
-	{"DeskSocketNotFromManager", "DeskSocketNotFromManager", false, []string{"desk-socket-not-from-manager", "desk-socket-unit-missing", "desk-socket-unit-link", "desk-socket-unit-wrong-mode", "desk-socket-unit-indented-listen", "desk-socket-unit-tab-indented-mode", "desk-socket-unit-listen-elsewhere", "desk-socket-unit-no-descriptor-name", "desk-socket-dropin", "desk-socket-shadow-copy", "desk-socket-prefix-dropin", "launcher-socket-prefix-dropin", "socket-type-dropin"}},
+	{"DeskSocketNotFromManager", "DeskSocketNotFromManager", false, []string{"desk-socket-not-from-manager", "desk-socket-unit-missing", "desk-socket-unit-link", "desk-socket-unit-wrong-mode", "desk-socket-unit-indented-listen", "desk-socket-unit-tab-indented-mode", "desk-socket-unit-listen-elsewhere", "desk-socket-unit-no-descriptor-name", "desk-socket-dropin", "desk-socket-shadow-copy", "desk-socket-prefix-dropin", "launcher-socket-prefix-dropin", "socket-type-dropin", "desk-socket-alias", "launcher-socket-alias"}},
 	{"LaunchFolderNotRootOwned", "LaunchFolderNotRootOwned", false, []string{"launch-folder-not-root-owned", "launch-record-wrong-mode", "launch-definition-wrong-mode", "launch-record-not-holder-group", "launch-ctl-not-setgid", "launch-ctl-not-holder-owned", "launch-state-wrong-mode", "launch-hook-wrong-group"}},
 	{"UnexpectedLaunchEntry", "UnexpectedLaunchEntry", false, []string{"unexpected-launch-entry", "unexpected-hook-entry", "unexpected-launch-file"}},
 	{"SecondInstanceStops", "SecondInstanceStops", true, []string{"second-instance"}},
@@ -282,6 +282,7 @@ func TestAiHostSvcUsers(t *testing.T) {
 	t.Run("SocketUnitIsReadAsSystemdReadsIt", svcUsersSocketUnitIsReadAsSystemdReadsIt)
 	t.Run("SocketUnitLinkIsNotRead", svcUsersSocketUnitLinkIsNotRead)
 	t.Run("SocketDropInFolders", svcUsersSocketDropInFolders)
+	t.Run("SocketAliases", svcUsersSocketAliases)
 	t.Run("LinkedUnitPathIsSearched", svcUsersLinkedUnitPathIsSearched)
 	t.Run("TreeRefusesFilesystemRoot", svcUsersTreeRefusesFilesystemRoot)
 	t.Run("SelfTestWritesNothing", svcUsersSelfTestWritesNothing)
@@ -1470,6 +1471,103 @@ func svcUsersSocketDropInFolders(t *testing.T) {
 			t.Errorf("exit %d, want 0 and the note\n%s", code, report)
 		}
 	})
+}
+
+// A link named *.socket directly in a search path, with one of the two socket
+// units as a part of its target, can be a second name of the unit: systemd
+// applies the drop-ins of that name to the unit too. The listing has a record
+// for it and the judges report it, in any search path; a link in a wants folder
+// is none, and neither is one named otherwise or to a name that only ends so.
+func svcUsersSocketAliases(t *testing.T) {
+	svcUsersUnprivileged(t)
+	const finding = "finding: DeskSocketNotFromManager: "
+	const tail = ": systemd applies the drop-ins of that name to the unit too"
+	const desk, launcher = "ataniqd-desk.socket", "ataniq-launcher.socket"
+	for _, tc := range []struct {
+		name  string
+		link  [][2]string // target, path
+		want  []string    // the records
+		found []string    // the findings
+	}{
+		{"an alias of the desk socket in each of three paths", [][2]string{
+			{"/etc/systemd/system/" + desk, "etc/systemd/system/other.socket"},
+			{"/etc/systemd/system/" + desk, "usr/lib/systemd/system/other.socket"},
+			{"/etc/systemd/system/" + desk, "run/systemd/transient/other.socket"},
+		}, []string{
+			"unit l /etc/systemd/system/other.socket -> /etc/systemd/system/" + desk,
+			"unit l /usr/lib/systemd/system/other.socket -> /etc/systemd/system/" + desk,
+			"unit l /run/systemd/transient/other.socket -> /etc/systemd/system/" + desk,
+		}, []string{
+			finding + "/etc/systemd/system/other.socket is a second name (an alias) of " + desk + tail,
+			finding + "/usr/lib/systemd/system/other.socket is a second name (an alias) of " + desk + tail,
+			finding + "/run/systemd/transient/other.socket is a second name (an alias) of " + desk + tail,
+		}},
+		{"an alias of the launcher socket in each of three paths", [][2]string{
+			{"/etc/systemd/system/" + launcher, "etc/systemd/system/other.socket"},
+			{"/etc/systemd/system/" + launcher, "usr/lib/systemd/system/other.socket"},
+			{"/etc/systemd/system/" + launcher, "run/systemd/transient/other.socket"},
+		}, []string{
+			"unit l /etc/systemd/system/other.socket -> /etc/systemd/system/" + launcher,
+			"unit l /usr/lib/systemd/system/other.socket -> /etc/systemd/system/" + launcher,
+			"unit l /run/systemd/transient/other.socket -> /etc/systemd/system/" + launcher,
+		}, []string{
+			finding + "/etc/systemd/system/other.socket is a second name (an alias) of " + launcher + tail,
+			finding + "/usr/lib/systemd/system/other.socket is a second name (an alias) of " + launcher + tail,
+			finding + "/run/systemd/transient/other.socket is a second name (an alias) of " + launcher + tail,
+		}},
+		{"a relative target, and one with /. at its end", [][2]string{
+			{desk, "etc/systemd/system/a.socket"},
+			{"../system/" + desk + "/.", "etc/systemd/system/b.socket"},
+		}, []string{
+			"unit l /etc/systemd/system/a.socket -> " + desk,
+			"unit l /etc/systemd/system/b.socket -> ../system/" + desk + "/.",
+		}, []string{
+			finding + "/etc/systemd/system/a.socket is a second name (an alias) of " + desk + tail,
+			finding + "/etc/systemd/system/b.socket is a second name (an alias) of " + desk + tail,
+		}},
+		{"an alias named ataniq-x.socket", [][2]string{{"/etc/systemd/system/" + desk, "etc/systemd/system/ataniq-x.socket"}},
+			[]string{"unit l /etc/systemd/system/ataniq-x.socket -> /etc/systemd/system/" + desk},
+			[]string{finding + "/etc/systemd/system/ataniq-x.socket is a second name (an alias) of " + desk + tail}},
+		{"the launcher socket as a link to the desk socket", [][2]string{{desk, "usr/lib/systemd/system/" + launcher}},
+			[]string{"unit l /usr/lib/systemd/system/" + launcher + " -> " + desk},
+			[]string{finding + "/usr/lib/systemd/system/" + launcher + " is a second name (an alias) of " + desk + tail}},
+		{"links that are no alias", [][2]string{
+			{"../" + desk, "etc/systemd/system/sub.wants/other.socket"},
+			{"../" + desk, "etc/systemd/system/sub.wants/ataniq-x.socket"},
+			{"/etc/systemd/system/" + desk, "etc/systemd/system/other.service"},
+			{"/nowhere/x" + desk, "etc/systemd/system/other.socket"},
+		}, []string{
+			"unit l /etc/systemd/system/sub.wants/ataniq-x.socket -> ../" + desk,
+			"unit l /etc/systemd/system/other.socket -> /nowhere/x" + desk,
+		}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := newSvcUsersTree(t)
+			for _, l := range tc.link {
+				tr.link(l[0], l[1])
+			}
+			_, lines := svcUsersListing(t, tr)
+			got := svcUsersTreeRecords(lines)
+			slices.Sort(got)
+			want := slices.Clone(tc.want)
+			slices.Sort(want)
+			if !slices.Equal(got, want) {
+				t.Errorf("records\n got  %q\n want %q", got, want)
+			}
+			report, code := svcUsersUnitsJudged(t, lines)
+			wantCode := 0
+			if len(tc.found) > 0 {
+				wantCode = 1
+			}
+			gotF := svcUsersLines(report, "finding: ", "stop: ")
+			slices.Sort(gotF)
+			wantF := slices.Clone(tc.found)
+			slices.Sort(wantF)
+			if code != wantCode || !slices.Equal(gotF, wantF) {
+				t.Errorf("exit %d, want %d, and the findings\n got  %q\n want %q", code, wantCode, gotF, wantF)
+			}
+		})
+	}
 }
 
 // Systemd searches a unit path that is itself a link, and so does the listing:
