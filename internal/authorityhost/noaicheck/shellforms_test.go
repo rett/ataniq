@@ -83,6 +83,105 @@ func TestShellCommandBehindARedirection(t *testing.T) {
 	})
 }
 
+// Where a written name is a finding, one the check cannot know makes the file
+// incomplete, and so does an option that may be any; near forms that set
+// nothing, or nothing that outlives a function, are clean.
+func TestShellNameTheCheckCannotKnow(t *testing.T) {
+	checkShellForms(t, bashFile, []shellForm{
+		{"export of a brace list", "export A{B,C}=v\n", "bad"},
+		{"export of a built name", "export A_$n=v\n", "bad"},
+		{"export of an expansion with a = in it", "export \"${n:-a=b}\"\n", "bad"},
+		{"export of a name that is too long", "export " + strings.Repeat("A", maxNameLen+1) + "=v\n", "bad"},
+		{"export of a subscript", "export SEAT_API_KEY[0]=v\n", "SEAT_API_KEY"},
+		{"export of a computed subscript", "export SEAT_API_KEY[$i]=v\n", "SEAT_API_KEY"},
+		{"declare of an expansion", "declare \"$n=v\"\n", "bad"},
+		{"typeset of an expansion", "typeset \"$n\"\n", "bad"},
+		{"readonly of an expansion", "readonly \"$n=v\"\n", "bad"},
+		{"readonly -p of an expansion", "readonly -p \"$n=v\"\n", "bad"},
+		{"export -p of an expansion", "export -p \"$n=v\"\n", "bad"},
+		{"declare -p with a value", "declare -p \"$n=v\"\n", "bad"},
+		{"declare -fx of an expansion", "declare -fx \"$n\"\n", "bad"},
+		{"declare -f after the options", "declare a -f \"$n\"\n", "bad"},
+		{"declare of an option that is an expansion", "declare -$x \"$n\"\n", "bad"},
+		{"a function's declare -g", "f() { declare -g \"$n\"; }\n", "bad"},
+		{"a function's local -g", "f() { local -g \"$n=v\"; }\n", "bad"},
+		{"a function's local -x", "f() { local -x \"$n\"; }\n", "bad"},
+		{"a function's readonly", "f() { readonly \"$n\"; }\n", "bad"},
+		{"a function's readonly -p", "f() { readonly -p \"$n\"; }\n", "bad"},
+		{"a function's declare of an option", "f() { declare $x SEAT_API_KEY=v; }\n", "bad"},
+		{"a function's declare of a quoted option", "f() { declare \"$x\" SEAT_API_KEY=v; }\n", "bad"},
+		{"a function's declare of a built option", "f() { declare -$x SEAT_API_KEY=v; }\n", "bad"},
+		{"a function's typeset of a built option", "f() { typeset +$x A=v; }\n", "bad"},
+		{"a function's option with a = in the expansion", "f() { declare ${x:-a=b} SEAT_API_KEY=v; }\n", "bad"},
+		{"set of a built -o", "set -o$opt\n", "bad"},
+		{"set of a built option", "set -$x\n", "bad"},
+		{"set of a built +option", "set +$x\n", "bad"},
+		{"set of an expansion", "set $x\n", "bad"},
+		{"set of a quoted expansion", "set \"$x\"\n", "bad"},
+		{"set of an expansion after an option", "set -e $x\n", "bad"},
+		{"env of a built name", "env \"$n=v\" cmd\n", "bad"},
+		{"env of a built name after a known one", "env A=1 \"$n\"=v cmd\n", "bad"},
+		{"env of a quoted name", "env \"SEAT_API_KEY=v\" cmd\n", "SEAT_API_KEY"},
+		{"an assignment to the variable another one names", ": \"${!n:=v}\"\n", "bad"},
+		{"the same by =", ": ${!n=v}\n", "bad"},
+		{"the same with a subscript", ": ${!n[0]:=v}\n", "bad"},
+		{"the same by a zsh flag", ": ${(P)n::=v}\n", "bad"},
+		{"zsh flags with no end", ": ${(j:" + strings.Repeat("x", maxNameLen) + ":)n::=v}\n", "bad"},
+		{"an assigning expansion with a subscript", ": ${SEAT_API_KEY[0]:=v}\n", "SEAT_API_KEY"},
+		{"one with a nested subscript", ": ${SEAT_API_KEY[${a[0]}]:=v}\n", "SEAT_API_KEY"},
+		{"one with a subscript that is too long", ": ${SEAT_API_KEY[" + strings.Repeat("1", maxNameLen) + "]:=v}\n", "SEAT_API_KEY"},
+		{"zsh's splitting before the name", ": ${=SEAT_API_KEY:=v}\n", "SEAT_API_KEY"},
+		{"zsh's ^ and ~ before the name", ": ${^SEAT_API_KEY:=v} ${~~SEAT_AUTH_TOKEN::=v}\n", "SEAT_API_KEY SEAT_AUTH_TOKEN"},
+
+		{"env of the arguments", "env \"$@\"\n", ""},
+		{"env of an option with a value", "env --chdir=$d A=$x cmd\n", ""},
+		{"export of a function", "export -f my-func\n", ""},
+		{"export -p", "export -p\n", ""},
+		{"zsh's typeset -T", "typeset -T A a :\n", ""},
+		{"zsh's typeset -F", "typeset -F 2 x\n", ""},
+		{"an indirect use", "echo ${!n:-x} ${!a[@]} ${!p*}\n", ""},
+		{"zsh flags of a use", "echo ${(j.:.)path} ${(%):-%N}\n", ""},
+		{"a subscript of a use", "echo ${a[0]} ${a[0]:-b=c} ${a[$i]}\n", ""},
+		{"a function's local", "f() { local \"$1\" \"$2\"; local $x; }\n", ""},
+		{"a function's declare", "f() { declare -a \"$n=v\"; }\n", ""},
+		{"a function's declare after --", "f() { declare -- \"$n\"; }\n", ""},
+		{"a function's declare after a name", "f() { declare a \"$n\"; }\n", ""},
+		{"a function's declare -F and -p", "f() { declare -F \"$1\"; declare -p $x; typeset -gf \"$1\"; }\n", ""},
+		{"declare -F", "declare -F \"$1\"\n", ""},
+		{"typeset -f", "typeset -f $x\n", ""},
+		{"readonly -f", "readonly -f \"$x\"\n", ""},
+		{"declare -p", "declare -p \"$x\"\n", ""},
+		{"declare of a subscript", "declare -a arr[3]\n", ""},
+		{"set of parameters after --", "set -- $x\n", ""},
+		{"set of a word and an expansion", "set a $x\n", ""},
+		{"set of a word that holds an expansion", "set a$x -o \"$y\"\n", ""},
+	})
+	checkShellForms(t, cshFile, []shellForm{
+		{"csh setenv of an expansion", "setenv $n v\n", "bad"},
+		{"csh setenv of a built name", "setenv A_${n} v\n", "bad"},
+		{"csh setenv of a value", "setenv PATH ${PATH}:/x\n", ""},
+		{"csh set of a command's output", "set X=`cmd`\n", ""},
+	})
+	checkShellForms(t, fishFile, []shellForm{
+		{"fish set of an expansion", "set $n v\n", "bad"},
+		{"fish set -gx of a built name", "set -gx A_$n v\n", "bad"},
+		{"fish set of a command's output", "set (cmd) v\n", "bad"},
+		{"fish set -gx of a command's output", "set -gx (cmd)\n", "bad"},
+		{"fish set of a name that a command ends", "set -gx A_(cmd) v\n", "bad"},
+		{"fish export of an expansion", "export $n\n", "bad"},
+		{"fish export of a command's output", "export (cmd)\n", "bad"},
+		{"fish export of a name that a command ends", "export A_(cmd)=v\n", "bad"},
+		{"fish set of an element", "set -gx SEAT_API_KEY[1] v\n", "SEAT_API_KEY"},
+		{"fish set in a command substitution", "echo (set -gx SEAT_API_KEY v)\n", "SEAT_API_KEY"},
+
+		{"fish set -q of an expansion", "set -q $n\nset -q (cmd)\n", ""},
+		{"fish set -e of an expansion", "set -e $n\nset -e PATH[(cmd)]\n", ""},
+		{"fish set of a value", "set PATH $PATH $d\n", ""},
+		{"fish set of a command's output as a value", "set A (cmd)\nset A x(cmd)\n", ""},
+		{"fish export of a command's output as a value", "export A=(cmd)\nexport A=x(cmd)/y\n", ""},
+	})
+}
+
 // What a command prints is no file of the host: a source of it cannot be
 // resolved.
 func TestShellSourceOfNoFile(t *testing.T) {

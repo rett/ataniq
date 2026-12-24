@@ -1935,10 +1935,15 @@ It prints one line per hit and the exit status:
       `release-syntax` for a Caddyfile;
     - a brace list (`{a,b}`, `x{1..3}`) in a sourced path: `env-source`;
     - a source of what a command prints (`. <(cmd)`): `env-source`;
-    - an option named by an expansion (`set -o $opt`, `set +o "$opt"`):
+    - an option that is an expansion or holds one (`set -o $opt`, `set $x`,
+      `set -$x`, and in a function `declare $x`): `env-syntax`; write
+      `set -- $x` for a parameter;
+    - a variable whose name is an expansion or holds one, or a brace list
+      (`export "$n"`, `declare "$n=v"`, `export A{B,C}=v`, `env "$n=v" cmd`,
+      csh's `setenv $n v`, fish's `set $n v` and `set (cmd) v`):
       `env-syntax`;
-    - an exported variable named by an expansion (`declare -x "$n=v"`, and
-      `typeset`, `readonly` and `local` with `-x`): `env-syntax`.
+    - an assigning expansion that sets the variable another one names
+      (`${!n:=v}`, zsh's `${(P)n::=v}`): `env-syntax`.
 
     A file that sets `ZDOTDIR`, an assigning expansion such as
     `${ZDOTDIR:=...}` included, is `env-syntax` too: take the setting out and
@@ -2230,7 +2235,8 @@ link above the last component does not change the ID and is not refused.
   a `.fish` file, `set` (a query, `set -q`, and an erasure, `set -e`, set
   nothing; a command after `and`, `or`, `not` or `begin` is read), and the
   name an assigning expansion sets (`${NAME=...}`, `${NAME:=...}`, zsh's `${NAME::=...}`), also in double
-  quotes; comments, single-quoted text, other values, substitutions and
+  quotes, with a subscript (`${NAME[0]:=...}`) and behind zsh's `=`, `^` and
+  `~` (`${=NAME:=...}`); comments, single-quoted text, other values, substitutions and
   here-documents are never read for names, and a `[[ ... ]]` conditional
   is one expression up to its `]]` (a parenthesis of a regular
   expression in it starts no command). A command behind `builtin` or
@@ -2246,11 +2252,15 @@ link above the last component does not change the ID and is not refused.
   sets the login's variable or one every program the function starts
   sees, so each name it assigns counts, and so does each name a
   `readonly` in a function assigns (it is global). An `export` keeps
-  counting everywhere, and one whose name is an expansion cannot be
-  parsed; nor can a `declare`, `typeset` or `readonly` with `-x`, or a
-  `local -x` in a function, whose name is an expansion. Without `-x` such a
-  declaration is passed over (`-g` alone and `+x` included), and so is a
-  `local` outside a function.
+  counting everywhere. Where a written name would be a finding, a name the
+  check cannot know (one that holds an expansion or a brace list, or is longer
+  than 128 bytes) is `HIT incomplete env-syntax <file>`: of `export`,
+  `setenv`, fish's `set` and `env NAME=value`, of a `declare`, `typeset` or
+  `readonly` outside a function, with `-x` or without, and of a global or
+  exported declaration in one. So is an option of `set`, or of a `declare`,
+  `typeset` or `readonly` in a function, that starts with an expansion or
+  holds one. A word with no `=` after `declare -f`, `-F` or `-p` sets nothing
+  and is passed over, and so is a `local` outside a function.
 
   The startup files are read as one scan: the system's
   (`/etc/environment`, `/etc/profile`, `/etc/bash.bashrc`, the zsh system
@@ -2304,14 +2314,14 @@ link above the last component does not change the ID and is not refused.
   `/etc/environment`, `environment.d` and the files `EnvironmentFile=`
   names are `KEY=VALUE` lines; `~/.pam_environment` is read by its first
   word. What the check cannot parse (an unclosed quote or substitution, a
-  here-document that never ends, an `export` or a declaration with `-x` whose
-  name is an expansion, another specifier, a line that is not `KEY=VALUE`) is
+  here-document that never ends, a name or an option the check cannot know
+  (see above), another specifier, a line that is not `KEY=VALUE`) is
   `HIT incomplete env-syntax <file>`; so is a profile that changes what a
   glob matches or runs a command the check does not read: `shopt`, `setopt`,
   `unsetopt` or `set -o` naming an option with `glob` in its name (`dotglob`,
   `globdots`, `extglob`, `extendedglob`, `nocaseglob`; not `nullglob` or
-  `failglob`) or an expansion (for `set`, only as the word right after `-o`,
-  `+o` or a group such as `-eo`), an assignment to `GLOBIGNORE`, a `(` right
+  `failglob`) or an expansion (for `set`, only where an option or the name
+  after `-o`, `+o` or a group such as `-eo` stands), an assignment to `GLOBIGNORE`, a `(` right
   after a sourced path (zsh's glob qualifier `*(D)`, bash's `!(x)`), and
   `eval` with an argument. The check matches a glob as the shell does with
   none of these set, so a profile that sets one is not read as it would run.

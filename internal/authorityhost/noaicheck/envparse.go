@@ -648,25 +648,42 @@ func splitSystemd(v string) ([]string, bool) {
 // shWord is one shell word: lit is its text with quotes removed and
 // escapes applied, expansions kept as written; exp says it holds an
 // expansion ($..., `...`, <(...)) outside single quotes, at expAt in lit;
+// eq is where its first '=' outside an expansion is in lit, -1 for none;
 // assign is NAME when the word is an assignment NAME=... or NAME+=...
 // written plainly (no quote or expansion before the '=').
 type shWord struct {
 	lit    string
 	exp    bool
 	expAt  int
+	eq     int
 	assign string
 }
 
-// name is the variable an argument of export (declare, typeset, readonly,
-// local) names: the text before its first '=', after quote removal, and
-// whether it is known (no expansion in it).
+// name is the variable an argument of a command that sets variables names:
+// the text before its first '=', after quote removal and without a
+// subscript (N of N[0]=v), and whether the check knows it. It does not when
+// the text holds an expansion, a character the shell may expand to another
+// text (A{B,C}=v sets AB and AC), or is longer than any name the check
+// reports: where a written name would be a hit, such a word makes the file
+// bad. A known text that is no valid name names no variable in any shell (the
+// function of export -f my-func, the 2 of typeset -F 2 x).
 func (w shWord) name() (string, bool) {
 	n := w.lit
-	if i := strings.IndexByte(n, '='); i >= 0 {
-		n = n[:i]
+	if w.eq >= 0 {
+		n = n[:w.eq]
 	}
 	n = strings.TrimSuffix(n, "+")
-	return n, !w.exp || w.expAt > len(n)
+	if i := strings.IndexByte(n, '['); i >= 0 && strings.HasSuffix(n, "]") {
+		n = n[:i]
+	}
+	return n, (!w.exp || w.expAt >= len(n)) && !strings.ContainsAny(n, "{[*?~") && len(n) <= maxNameLen
+}
+
+// mayBeOption reports whether the word, where a command takes its options,
+// may be any of them: it starts with an expansion, or with a - or a + and
+// holds one.
+func (w shWord) mayBeOption() bool {
+	return w.exp && (w.expAt == 0 || w.lit[0] == '-' || w.lit[0] == '+')
 }
 
 type shLexer struct {
@@ -779,12 +796,23 @@ func (l *shLexer) bodies() {
 // for is no file the check can read.
 func (l *shLexer) word() shWord {
 	var lit strings.Builder
-	w := shWord{expAt: -1}
+	w := shWord{expAt: -1, eq: -1}
 	plain := true
-	mark := func() {
+	text := 0 // where the text after the last expansion starts in lit
+	findEq := func() {
+		if w.eq < 0 {
+			if j := strings.IndexByte(lit.String()[text:], '='); j >= 0 {
+				w.eq = text + j
+			}
+		}
+	}
+	// mark notes the expansion whose n bytes are written to lit next.
+	mark := func(n int) {
+		findEq()
 		if !w.exp {
 			w.exp, w.expAt = true, lit.Len()
 		}
+		text = lit.Len() + n
 	}
 	for l.i < len(l.s) {
 		c := l.s[l.i]
@@ -798,9 +826,9 @@ func (l *shLexer) word() shWord {
 			}
 			if l.procSubst() {
 				plain = false
-				mark()
 				start := l.i
 				l.i = l.group(l.i+1, '(', ')')
+				mark(l.i - start)
 				lit.WriteString(l.s[start:l.i])
 				continue
 			}
@@ -832,9 +860,9 @@ func (l *shLexer) word() shWord {
 			l.i = l.dquote(l.i+1, &lit, mark)
 		case '$', '`':
 			plain = false
-			mark()
 			start := l.i
 			l.i = l.expansion(l.i)
+			mark(l.i - start)
 			lit.WriteString(l.s[start:l.i])
 		case '=':
 			if plain && w.assign == "" {
@@ -851,13 +879,15 @@ func (l *shLexer) word() shWord {
 			l.i++
 		}
 	}
+	findEq()
 	w.lit = lit.String()
 	return w
 }
 
 // dquote reads a double-quoted string from i (after the quote) into lit
-// and returns the position after the closing quote.
-func (l *shLexer) dquote(i int, lit *strings.Builder, mark func()) int {
+// and returns the position after the closing quote. mark is called before
+// each expansion is written, with its length.
+func (l *shLexer) dquote(i int, lit *strings.Builder, mark func(n int)) int {
 	for i < len(l.s) {
 		switch c := l.s[i]; c {
 		case '"':
@@ -877,9 +907,9 @@ func (l *shLexer) dquote(i int, lit *strings.Builder, mark func()) int {
 				i++
 			}
 		case '$', '`':
-			mark()
 			start := i
 			i = l.expansion(i)
+			mark(i - start)
 			lit.WriteString(l.s[start:i])
 		default:
 			lit.WriteByte(c)
@@ -912,9 +942,7 @@ func (l *shLexer) expansion(i int) int {
 	case '(':
 		return l.group(i+1, '(', ')')
 	case '{':
-		if n := assigningName(l.s[i+2:]); n != "" {
-			l.assigned(n)
-		}
+		l.assigns(l.s[i+2:])
 		return l.group(i+1, '{', '}')
 	case '\'':
 		for j := i + 2; j < len(l.s); j++ {
@@ -931,20 +959,83 @@ func (l *shLexer) expansion(i int) int {
 	return i + 1
 }
 
+// assigns records the variable an expansion sets, given the text after its
+// "${"; one it sets under a name the check cannot know makes the file bad.
+func (l *shLexer) assigns(s string) {
+	switch n, unknown := assigningName(s); {
+	case unknown:
+		l.bad = true
+	case n != "":
+		l.assigned(n)
+	}
+}
+
 // assigningName returns the variable an expansion sets, given the text after
-// its "${": NAME of ${NAME=...}, ${NAME:=...} and zsh's ${NAME::=...}; ""
-// for any other expansion.
-func assigningName(s string) string {
+// its "${": NAME of ${NAME=...}, ${NAME:=...} and zsh's ${NAME::=...}, also
+// with a subscript (${NAME[0]:=...}) and behind zsh's =, ^ and ~
+// (${=NAME:=...}); "" for any other expansion. unknown says that it sets one
+// the check cannot know: behind a ! (${!n:=...}) or zsh's flags
+// (${(P)n::=...}) another variable may hold the name.
+//
+// The end of the flags or of a subscript is looked for in the next
+// maxNameLen bytes only, so that a text of many "${a[" is read in linear
+// time. Without it the expansion counts as one that sets: a subscript's as one
+// of NAME, which is a finding only when the name is one, and the flags' as
+// one of an unknown name (no shell expands flags without an end).
+func assigningName(s string) (name string, unknown bool) {
 	j := 0
+	switch {
+	case strings.HasPrefix(s, "!"):
+		j, unknown = 1, true
+	case strings.HasPrefix(s, "("):
+		end := strings.IndexByte(s[:min(len(s), maxNameLen)], ')')
+		if end < 0 {
+			return "", true
+		}
+		j, unknown = end+1, true
+	}
+	for j < len(s) && strings.IndexByte("=^~", s[j]) >= 0 {
+		j++
+	}
+	start := j
 	for j < len(s) && ident(s[j]) {
 		j++
 	}
+	if name = s[start:j]; name == "" {
+		return "", false
+	}
+	sets := false
+	if j < len(s) && s[j] == '[' {
+		n := subscript(s[j:min(len(s), j+maxNameLen)])
+		j, sets = j+n, n == 0
+	}
 	for _, op := range []string{"=", ":=", "::="} {
-		if strings.HasPrefix(s[j:], op) {
-			return s[:j]
+		sets = sets || strings.HasPrefix(s[j:], op)
+	}
+	switch {
+	case !sets:
+		return "", false
+	case unknown:
+		return "", true
+	}
+	return name, false
+}
+
+// subscript returns the length of the subscript [...] s starts with, over
+// the brackets in it, or 0 when its end is not in s.
+func subscript(s string) int {
+	depth := 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '[':
+			depth++
+		case ']':
+			if depth--; depth == 0 {
+				return i + 1
+			}
 		}
 	}
-	return ""
+	return 0
 }
 
 // group skips from the opening byte at i to its matching close, over
@@ -973,7 +1064,7 @@ func (l *shLexer) group(i int, open, close byte) int {
 			continue
 		case c == '"':
 			var sink strings.Builder
-			i = l.dquote(i+1, &sink, func() {})
+			i = l.dquote(i+1, &sink, func(int) {})
 			continue
 		case c == '`' || (c == '$' && i+1 < len(l.s) && (l.s[i+1] == '(' || l.s[i+1] == '{')):
 			i = l.expansion(i)
@@ -1049,11 +1140,21 @@ type forList struct {
 // sets the login's variable, and an exported one reaches every program the
 // function starts); then each name they assign is kept. readonly in a
 // function sets a global, so each name it assigns is kept too. A local
-// outside a function (an error in bash) is passed over, and so is a
-// declare, typeset, readonly or local whose name is an expansion, unless
-// -x exports it. An export, or a declaration with -x, whose name is an
-// expansion, an unclosed quote or substitution, or a here-document that
-// never ends is syntax the check cannot parse.
+// outside a function (an error in bash) is passed over. An unclosed quote or
+// substitution, or a here-document that never ends, is syntax the check
+// cannot parse.
+//
+// Where a written name would be kept, a name the check cannot know (see
+// shWord.name) is syntax it cannot parse too: one that export, setenv, fish's
+// set, env (before a '=') or a declaration sets, the last in a function only
+// when it is global or exported. A declare outside a function needs no -x for
+// it, since a written declare NAME=v is kept without one. After the options
+// -f, -F and -p, which show something or name a function, a word with no '='
+// is passed over; but bash ignores the -p of readonly and export when a name
+// follows, and sets the name. A word that may be any option (see
+// mayBeOption) of set, or of a declaration in a function, is such syntax as
+// well, but not local's: what that sets ends with the function, and packaged
+// completion functions use local "$1" "$2".
 //
 // A command that changes what a glob matches (shopt, setopt, unsetopt and
 // set -o or +o with an option of changesGlob, an assignment to GLOBIGNORE),
@@ -1107,7 +1208,7 @@ func parseShell(r *envParse, data string, fish bool, funcs map[string]bool, m *p
 		argFuncDecl
 		argEval    // eval: what it runs is not read
 		argGlobOpt // shopt, setopt, unsetopt: an option that changes a glob
-		argSetOpt  // set (not fish's): the same, an expansion bad only as the name after -o (see setAt)
+		argSetOpt  // set (not fish's): the same, an expansion bad only where an option or its name may stand (see setAt)
 	)
 	const (
 		setOption = iota // the next word of set may be an option
@@ -1115,8 +1216,12 @@ func parseShell(r *envParse, data string, fish bool, funcs map[string]bool, m *p
 		setRest          // it is a positional parameter, and so are the ones after it
 	)
 	cmdPos, args, redirect, here, strip := true, argNone, false, false, false
+	decl := ""         // the command of an argExport, argDeclare or argFuncDecl
 	declFlag := false  // a function's declaration is global or exported (argFuncDecl)
 	declX := false     // a declaration has -x (argDeclare, argFuncDecl)
+	declShow := false  // it has an option that shows something or names a function
+	optEnd := false    // its options are over
+	valueEnd := -1     // where the last NAME=value of an export ends
 	setAt := setOption // what the next word of a set is (argSetOpt)
 	cond := false      // in a [[ ... ]] conditional
 	prefix := ""       // the "builtin" or "command" read before the command word
@@ -1127,7 +1232,7 @@ func parseShell(r *envParse, data string, fish bool, funcs map[string]bool, m *p
 		if n == "GLOBIGNORE" {
 			r.bad = true // bash then matches dot files, and not the ones it names
 		}
-		eq := strings.IndexByte(w.lit, '=')
+		eq := w.eq
 		if eq < 0 {
 			return
 		}
@@ -1196,7 +1301,10 @@ loop:
 			case "<", ">", ">>", "<&", ">&", "<>", ">|", "&>", "<<<":
 				redirect = true
 			case "(":
-				if hdr == 1 {
+				if fish && (args == argFirst || args == argSetenv || (args == argExport && l.i-1 != valueEnd)) {
+					r.bad = true // a command substitution gives the name, or a part of it
+				}
+				if hdr == 1 && !fish { // fish has no NAME ( )
 					hdr = 2
 					continue
 				}
@@ -1267,7 +1375,8 @@ loop:
 				continue
 			}
 			cmdPos, args = false, argNone
-			declX, setAt = false, setOption
+			decl, declFlag, declX, declShow, optEnd = w.lit, false, false, false, false
+			setAt = setOption
 			if w.exp {
 				continue
 			}
@@ -1292,7 +1401,7 @@ loop:
 			case "declare", "typeset":
 				args = argDeclare
 				if fn() != "" {
-					args, declFlag = argFuncDecl, false
+					args = argFuncDecl
 				}
 			case "readonly":
 				args = argDeclare
@@ -1302,7 +1411,7 @@ loop:
 			case "local":
 				args = argIgnore
 				if fn() != "" {
-					args, declFlag = argFuncDecl, false
+					args = argFuncDecl
 				}
 			case "env":
 				args = argEnv
@@ -1327,43 +1436,47 @@ loop:
 			continue
 		}
 		switch args {
-		case argExport, argDeclare:
+		case argExport, argDeclare, argFuncDecl:
 			if !w.exp && (strings.HasPrefix(w.lit, "-") || strings.HasPrefix(w.lit, "+")) {
-				if w.lit[0] == '-' && strings.Contains(w.lit, "x") {
-					declX = true
+				// +x takes a flag away: only a - gives one.
+				if w.lit[0] == '-' {
+					declX = declX || strings.Contains(w.lit, "x")
+					declFlag = declFlag || strings.ContainsAny(w.lit, "gx")
 				}
+				if w.lit[0] == '-' && !optEnd {
+					switch decl {
+					case "declare", "typeset":
+						declShow = declShow || strings.ContainsAny(w.lit, "fFp")
+					case "readonly":
+						declShow = declShow || strings.ContainsAny(w.lit, "fF")
+					}
+				}
+				optEnd = optEnd || w.lit == "--"
 				continue
 			}
+			option := !optEnd && w.mayBeOption()
+			optEnd = !option
+			shows := declShow && !declX && w.eq < 0
 			n, known := w.name()
+			inFunc := args == argFuncDecl
 			switch {
-			case known:
+			case known && (!inFunc || (declFlag && w.eq >= 0)):
 				set(n, w, fn())
-			case args == argExport || declX:
+			case shows:
+			case !known && (!inFunc || declFlag), option && w.eq < 0 && decl != "local":
 				r.bad = true
 			}
-		case argFuncDecl:
-			if !w.exp && strings.HasPrefix(w.lit, "+") {
-				continue // +x takes a flag away
-			}
-			if !w.exp && strings.HasPrefix(w.lit, "-") {
-				if strings.ContainsAny(w.lit[1:], "gx") {
-					declFlag = true
-				}
-				if strings.Contains(w.lit, "x") {
-					declX = true
-				}
-				continue
-			}
-			n, known := w.name()
-			switch {
-			case known && declFlag && strings.Contains(w.lit, "="):
-				set(n, w, fn())
-			case !known && declX:
-				r.bad = true
+			if w.eq >= 0 {
+				valueEnd = l.i
 			}
 		case argEnv:
-			if w.assign != "" {
-				r.add(w.assign)
+			if w.eq < 0 {
+				continue
+			}
+			if n, known := w.name(); known {
+				r.add(n)
+			} else {
+				r.bad = true
 			}
 		case argFirst, argSetenv:
 			if !w.exp && strings.HasPrefix(w.lit, "-") {
@@ -1372,8 +1485,13 @@ loop:
 				}
 				continue
 			}
-			if !w.exp {
-				r.add(w.lit)
+			if n, known := w.name(); known {
+				r.add(n)
+			} else {
+				r.bad = true
+			}
+			if fish && l.i < len(l.s) && l.s[l.i] == '(' {
+				r.bad = true // the name goes on with what a command prints
 			}
 			if args == argSetenv && !w.exp && w.lit == "PATH" {
 				args = argSetenvPath
@@ -1400,18 +1518,19 @@ loop:
 			r.bad = true // a command the check does not read, which can set anything
 			args = argNone
 		case argGlobOpt, argSetOpt:
-			if (w.exp && (args == argGlobOpt || setAt == setName)) || changesGlob(w.lit) {
+			option := setAt == setOption && w.mayBeOption()
+			if (w.exp && (args == argGlobOpt || setAt == setName)) || option || changesGlob(w.lit) {
 				r.bad = true
 			}
 			// Where a set is in its words: its options come first, up to a
-			// "--" or a word that is none. An expansion may be an option.
+			// "--" or a word that is none.
 			flag := !w.exp && len(w.lit) > 1 && (w.lit[0] == '-' || w.lit[0] == '+')
 			switch {
 			case setAt == setRest || w.lit == "--":
 				setAt = setRest
 			case flag && strings.Contains(w.lit, "o"):
 				setAt = setName
-			case flag || w.exp || setAt == setName:
+			case flag || option || setAt == setName:
 				setAt = setOption
 			default:
 				setAt = setRest
