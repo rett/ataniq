@@ -6,6 +6,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -137,4 +139,201 @@ func TestInitReaders(t *testing.T) {
 		}
 		isEmpty(t, "after a failed init", w.state)
 	})
+}
+
+// own is the number of the account that runs the test, as a flag's value.
+func own() string { return strconv.Itoa(os.Geteuid()) }
+
+// readerCommands are complete arguments of the subcommands that take
+// --state-owner, for the lead's branch feature.
+func (w *world) readerCommands() map[string][]string {
+	return map[string][]string{
+		"branches": nil,
+		"review":   {"--role", testRole, "--branch", "feature", "--target", "main", "--diff", "--records", w.records},
+		"verify":   w.verifyArgs(testRole, "feature", "test -f feature.txt"),
+	}
+}
+
+// collected is a world for readers whose mirror holds a lead's branch
+// "feature", one commit ahead of main, fetched by the owner of the state. It
+// returns the tip too.
+func collected(t *testing.T) (*world, string) {
+	t.Helper()
+	w := newReadersWorld(t)
+	w.mustOK(w.sub("init", "--readers"))
+	w.lead(testRole)
+	w.branch(testRole, "feature")
+	w.write(testRole, map[string]string{"feature.txt": "feature\n", "Makefile": "all:\n"})
+	tip := w.commit(testRole, "add a feature")
+	w.fetch(testRole)
+	return w, tip
+}
+
+// durationLine is the one line of verify that differs between two runs.
+var durationLine = regexp.MustCompile(`(?m)^Duration: .*$`)
+
+// TestReadersOfTheState: branches, review and verify with --state-owner give
+// the output and the status that they give without it, and need no write
+// permission in the state root.
+func TestReadersOfTheState(t *testing.T) {
+	w, tip := collected(t)
+
+	// The owner of a file can take its own write permission away, so this one
+	// account stands for a reader, who has none. (It proves nothing for root.)
+	folders := map[string]fs.FileMode{}
+	err := filepath.WalkDir(w.state, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && d.IsDir() {
+			folders[p] = modeOf(t, p)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		for p, mode := range folders {
+			_ = os.Chmod(p, mode)
+		}
+	})
+	for p, mode := range folders {
+		setMode(t, p, mode&^0o222)
+	}
+
+	type call struct {
+		name string
+		args []string
+		code int
+		want string
+	}
+	verified := w.readerCommands()
+	for _, c := range []call{
+		{"branches", verified["branches"], exitOK, "  lead  feature  " + tip},
+		{"verify", verified["verify"], exitOK, "\nOutcome: pass\n"},
+		{"verify", w.verifyArgs(testRole, "feature", "echo sample; exit 3"), exitRefused, "\nOutcome: fail\n"},
+		{"review", verified["review"], exitOK, "\nTip: " + tip + "\n"},
+	} {
+		code, out, errb := w.sub(c.name, c.args...)
+		if code != c.code || !strings.Contains(out, c.want) || errb != "" {
+			t.Fatalf("%s without the flag: exit %d, want %d and %q\n%s\n%s", c.name, code, c.code, c.want, out, errb)
+		}
+		rcode, rout, rerrb := w.sub(c.name, append([]string{"--state-owner", own()}, c.args...)...)
+		if rcode != code || rerrb != errb {
+			t.Errorf("%s with --state-owner: exit %d, want %d\n%s", c.name, rcode, code, rerrb)
+		}
+		if got, want := durationLine.ReplaceAllString(rout, ""), durationLine.ReplaceAllString(out, ""); got != want {
+			t.Errorf("%s with --state-owner printed\n%s\nwant\n%s", c.name, got, want)
+		}
+	}
+}
+
+// TestStateOwnerWrongAccount: a state root of another account than the named
+// one is refused, and nothing is started. The control is the same call with
+// the right number.
+func TestStateOwnerWrongAccount(t *testing.T) {
+	w, _ := collected(t)
+	fr := &fakeRunner{}
+	w.runner = fr
+	w.loads = nil
+	wrong := strconv.Itoa(os.Geteuid() + 1)
+	for name, args := range w.readerCommands() {
+		code, out, errb := w.sub(name, append([]string{"--state-owner", wrong}, args...)...)
+		if code != exitUsage || out != "" || !strings.Contains(errb, "must belong to the account that --state-owner names") {
+			t.Errorf("%s: exit %d\n%s\n%s", name, code, out, errb)
+		}
+	}
+	if fr.calls != 0 || len(w.loads) != 0 || len(w.planner.VerifyRequests()) != 0 {
+		t.Errorf("a refused state root: %d runs, templates %v", fr.calls, w.loads)
+	}
+	isEmpty(t, "records", w.records)
+	isEmpty(t, "work", w.work)
+
+	w.sub("verify", append([]string{"--state-owner", own()}, w.readerCommands()["verify"]...)...)
+	if fr.calls != 1 {
+		t.Errorf("the control made %d runs, want 1", fr.calls)
+	}
+}
+
+// TestStateOwnerWantsClosedFolders: with --state-owner the state root and the
+// mirror must give others nothing and their group no write, and a mirror that
+// is missing or refused does not send the reader to init. The mirror's case
+// also shows that the flag reaches the opening of the mirror: without it a
+// mirror that others can read is accepted.
+func TestStateOwnerWantsClosedFolders(t *testing.T) {
+	w, _ := collected(t)
+	branches := func(args ...string) (int, string, string) { return w.sub("branches", args...) }
+
+	for _, mode := range []fs.FileMode{0o755, 0o751, 0o770} {
+		setMode(t, w.state, os.ModeSetgid|mode)
+		if code, out, errb := branches("--state-owner", own()); code != exitUsage || out != "" || !strings.Contains(errb, "--state: ") {
+			t.Errorf("a state root of mode %v: exit %d\n%s\n%s", mode, code, out, errb)
+		}
+	}
+	setMode(t, w.state, readersMode)
+
+	refused := func(what string) {
+		t.Helper()
+		code, out, errb := branches("--state-owner", own())
+		if code != exitRefused || out != "" || !strings.Contains(errb, "only the account that --state-owner names") || strings.Contains(errb, "init' first") {
+			t.Errorf("%s: exit %d\n%s\n%s", what, code, out, errb)
+		}
+	}
+	setMode(t, w.mirrorPath(), os.ModeSetgid|0o755)
+	w.mustOK(branches())
+	refused("a mirror that others can read")
+	setMode(t, w.mirrorPath(), readersMode)
+	w.mustOK(branches("--state-owner", own()))
+	if err := os.Rename(w.mirrorPath(), filepath.Join(w.other, "gone")); err != nil {
+		t.Fatal(err)
+	}
+	refused("a missing mirror")
+}
+
+// TestStateOwnerIsNotForWriters: the subcommands that write into the state do
+// not know --state-owner, also with the caller's own number, and change
+// nothing.
+func TestStateOwnerIsNotForWriters(t *testing.T) {
+	w, tip := collected(t)
+	w.loads = nil
+	before := w.refs()
+	for name, args := range map[string][]string{
+		"init":  {"--readers"},
+		"fetch": {"--role", testRole, "--sandbox", w.template()},
+		"integrate": w.integrateArgs(testRole, "feature", "main",
+			reviewOut{tip: tip, digest: strings.Repeat("a", 64)}),
+	} {
+		code, out, errb := w.sub(name, append([]string{"--state-owner", own()}, args...)...)
+		if code != exitUsage || out != "" || !strings.Contains(errb, "not defined: -state-owner") {
+			t.Errorf("%s: exit %d\n%s\n%s", name, code, out, errb)
+		}
+	}
+	if len(w.loads) != 0 || w.refs() != before {
+		t.Error("a refused writer loaded a template or moved a ref")
+	}
+}
+
+// TestAccountNumber: an account is a number in one form only. Any other value
+// is a usage error, an empty one too: it does not fall back to the caller's
+// own account, whose state root this is.
+func TestAccountNumber(t *testing.T) {
+	w, _ := collected(t)
+	for _, v := range []string{"", "-1", "+1", "01", "00", "4294967295", "4294967296", "99999999999999999999",
+		" 1", "1 ", "1_0", "0x1", "1.0", "\u0661", "owner", "0" + own()} {
+		if n, err := parseAccount(v); err == nil {
+			t.Errorf("parseAccount(%q) = %d", v, n)
+		}
+		for name, args := range w.readerCommands() {
+			for _, flag := range [][]string{{"--state-owner", v}, {"--state-owner=" + v}} {
+				code, out, errb := w.sub(name, append(flag, args...)...)
+				if code != exitUsage || out != "" || !strings.Contains(errb, "not the number of an account") {
+					t.Errorf("%s %q: exit %d\n%s\n%s", name, flag, code, out, errb)
+				}
+			}
+		}
+	}
+	for v, want := range map[string]uint32{"0": 0, "1": 1, "1000": 1000, "4294967294": 4294967294} {
+		if n, err := parseAccount(v); err != nil || n != want {
+			t.Errorf("parseAccount(%q) = %d, %v", v, n, err)
+		}
+	}
+	w.mustOK(w.sub("branches", "--state-owner", own()))
 }

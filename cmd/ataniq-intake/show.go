@@ -137,6 +137,7 @@ func classify(err error) int {
 		errors.Is(err, mirror.ErrRefused),
 		errors.Is(err, mirror.ErrFetchTimeout),
 		errors.Is(err, mirror.ErrNotMirror),
+		errors.Is(err, mirror.ErrReadOnly),
 		errors.Is(err, mirror.ErrNoRef),
 		errors.Is(err, mirror.ErrTooManyRefs),
 		errors.Is(err, intake.ErrNoRef),

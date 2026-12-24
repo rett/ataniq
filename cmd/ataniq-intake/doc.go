@@ -60,6 +60,13 @@
 // it, and the mirror and the records belong to the account that runs it: the
 // ordinary form guards against a slip or a misled caller, and is no fence.
 //
+// With --state-owner, branches, review and verify read the state root and the
+// mirror of another account, named by its number, and write neither. A second
+// account can read only a mirror that init --readers made. The records and the
+// work folder stay the caller's own. fetch, integrate and init write into the
+// state and do not have the flag. Without it the state belongs to the caller,
+// as above.
+//
 // Before the sign-off, review shows the gates of the verification records of
 // the tip when it is given the records folder, and after an integration the
 // gates of the verification that allowed it are shown, so that the owner sees

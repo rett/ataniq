@@ -2,10 +2,12 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 
 	"ataniq/internal/exchange/safefs"
@@ -43,6 +45,40 @@ func ownerUID(fi fs.FileInfo) (uint32, bool) {
 	return uint32(f.Uint()), true
 }
 
+// maxAccount is the highest number of an account. The one above it is what the
+// system calls take for "no account".
+const maxAccount = 1<<32 - 2
+
+// parseAccount reads the number of an account: decimal digits, with no sign
+// and no leading zero. A name is refused, so that no name service decides who
+// is trusted.
+func parseAccount(v string) (uint32, error) {
+	n, err := strconv.ParseUint(v, 10, 32)
+	if err != nil || n > maxAccount || strconv.FormatUint(n, 10) != v {
+		return 0, fmt.Errorf("not the number of an account (decimal digits, no sign, no leading zero, at most %d)", uint32(maxAccount))
+	}
+	return uint32(n), nil
+}
+
+// accountFlag is a flag that names an account by its number. Whether it was
+// given decides, never its value: an empty value is an error, and no value
+// stands for the caller's own account.
+type accountFlag struct {
+	given bool
+	uid   uint32
+}
+
+func (a *accountFlag) String() string { return "" }
+
+func (a *accountFlag) Set(v string) error {
+	uid, err := parseAccount(v)
+	if err != nil {
+		return err
+	}
+	a.given, a.uid = true, uid
+	return nil
+}
+
 // openFolder opens the folder at p without following a symlink in the last
 // name and returns what the open handle says about it.
 func openFolder(flagName, p string) (fs.FileInfo, error) {
@@ -69,7 +105,8 @@ func openFolder(flagName, p string) (fs.FileInfo, error) {
 
 // checkState checks the state root: a real folder that the caller owns and
 // that nobody else can write. For init --readers it must also hand its group
-// down, by the setgid bit, and be closed to others.
+// down, by the setgid bit, and be closed to others. With --state-owner it must
+// belong to the named account in place of the caller, and be closed to others.
 func checkState(c common) error {
 	if err := absClean("state", c.state); err != nil {
 		return err
@@ -78,7 +115,15 @@ func checkState(c common) error {
 	if err != nil {
 		return err
 	}
-	if uid, ok := ownerUID(fi); !ok || int(uid) != os.Geteuid() {
+	uid, ok := ownerUID(fi)
+	if c.owner.given {
+		if !ok || uid != c.owner.uid {
+			return usagef("--state: the folder must belong to the account that --state-owner names")
+		}
+		if fi.Mode().Perm()&0o007 != 0 {
+			return usagef("--state: with --state-owner the folder must give others nothing")
+		}
+	} else if !ok || int(uid) != os.Geteuid() {
 		return usagef("--state: the folder must belong to the calling user")
 	}
 	if fi.Mode().Perm()&0o022 != 0 {

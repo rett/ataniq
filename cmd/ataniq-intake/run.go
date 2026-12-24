@@ -175,12 +175,19 @@ type common struct {
 	// readers is init --readers: the state root must be one whose group may
 	// read it, as root prepares it.
 	readers bool
+	// owner is --state-owner, which only the subcommands that read have: the
+	// state root and the mirror belong to that account and are read only.
+	owner accountFlag
 }
 
 func (c *common) bind(fs *flag.FlagSet) {
 	fs.StringVar(&c.state, "state", "", "")
 	fs.StringVar(&c.project, "project", "", "")
 }
+
+// bindOwner adds --state-owner. A subcommand that writes into the state must
+// not call it: there the flag is unknown.
+func (c *common) bindOwner(fs *flag.FlagSet) { fs.Var(&c.owner, "state-owner", "") }
 
 // parse parses the arguments of a subcommand. When done is true the caller
 // returns code at once: for -h the usage is printed and the code is 0, for an

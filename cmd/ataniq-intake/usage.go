@@ -66,7 +66,8 @@ nothing. The template must not be in the state root.
 Folders: --records and --work must be absolute, must exist, and must not be
 the state root or inside it. verify also refuses --records and --work when they
 are the same folder or one is inside the other, with symlinks resolved. --state
-must be a real folder that you own.
+must be a real folder that you own. branches, review and verify can read the
+state of another account instead, named by its number: --state-owner UID.
 
 Exit status: 0 success (also with a warning on standard error); 1 a refusal you
 can act on (sign-off incomplete, not verified, a failed check that is final,
@@ -217,13 +218,22 @@ listing: when standard output itself cannot be written. A whole listing ends
 with the line "Listed: ...".
 `,
 	"branches": `Usage: ataniq-intake branches --state DIR --project NAME [--role ROLE]
+                              [--state-owner UID]
 
 List the lead branches (role, branch, commit) and the upstream branches of the
 mirror. Names from a lead are printed escaped.
+
+  --state-owner UID  read the state of another account. UID is the number of
+                     the account: decimal digits, no sign, no leading zero, at
+                     most 4294967294; a name or an empty value is a usage
+                     error. The state root and the mirror must belong to it,
+                     must not be writable by their group and must give others
+                     nothing. They are only read. You trust that account: it
+                     can change the mirror at any time.
 `,
 	"review": `Usage: ataniq-intake review --state DIR --project NAME --role ROLE --branch BRANCH
                            --target TARGET [--path-rule PATTERN]... [--diff]
-                           [--records DIR] [--policy FILE]
+                           [--records DIR] [--policy FILE] [--state-owner UID]
 
 Review the lead branch ROLE/BRANCH against the upstream branch TARGET. Nothing
 is checked out. It prints the base and tip commit ids, the review digest, the
@@ -257,6 +267,8 @@ lead has to commit the branch again.
                       file are flagged as exec-config, an odd path as odd-path,
                       and the digest covers the policy. A policy that cannot be
                       read, or is for another project or role, is refused.
+  --state-owner UID   read the state of another account, named by its number
+                      (see 'branches -h'). The records folder stays yours.
 
 Under a policy the review also prints the policy's digest and a verdict:
 "Verdict: ordinary", or "Verdict: needs-owner: " and each reason that applies
@@ -289,6 +301,7 @@ named exactly.
 	"verify": `Usage: ataniq-intake verify --state DIR --project NAME --role ROLE --branch BRANCH
                            {--gate NAME=COMMAND... | --policy FILE} --sandbox FILE
                            --records DIR --work DIR [--timeout D] [--tip ID]
+                           [--state-owner UID]
 
 Run the gates on the tip of the lead branch in the verification sandbox of the
 template FILE, in a scratch clone taken from the mirror. Each COMMAND is run
@@ -315,6 +328,9 @@ folder and the outcome and the tail of the output are printed, escaped.
                        "refused: tip-moved: the branch is at ID", before
                        anything starts. Any other form of the id is a usage
                        error.
+  --state-owner UID    read the state of another account, named by its number
+                       (see 'branches -h'). The records folder and the work
+                       folder stay yours.
 
 Under a policy a failed check is final for its tree: a run that ended by itself
 with a status other than 0 after a gate had begun. The command prints one more

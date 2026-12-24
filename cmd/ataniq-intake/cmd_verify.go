@@ -42,6 +42,7 @@ func (e *env) cmdVerify(args []string) int {
 	fs := flagSet("verify")
 	var c common
 	c.bind(fs)
+	c.bindOwner(fs)
 	var (
 		role, branch, sandbox, records, work, policyPath, tip string
 		gates                                                 listFlag
