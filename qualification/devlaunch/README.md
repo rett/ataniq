@@ -1402,10 +1402,10 @@ What to know before a Claude lead's first start:
 agent-kit.sh --dry
 agent-kit.sh --self-test
 agent-kit.sh --self-test case DIR
-agent-kit.sh --self-test write ROOT OUT [standin|claude]
+agent-kit.sh --self-test write ROOT OUT [standin|claude|claude-memory]
 agent-kit.sh --self-test update ROOT OUT fresh|continue
 agent-kit.sh --write OUT --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH] [--standin PATH]
-agent-kit.sh --write OUT --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH] [--capture-disposable PROJECT]
+agent-kit.sh --write OUT --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH] [--capture-disposable PROJECT] [--memory-dir DIR --memory-list FILE]
 agent-kit.sh --update OUT --start fresh|continue --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --provider-host NAME [--revision N] [--pasta PATH] [--bwrap PATH]
 ```
 
@@ -1425,7 +1425,8 @@ agent-kit.sh --update OUT --start fresh|continue --agent claude --agent-file PAT
   `bad/`; it writes nothing. `--self-test case DIR` runs one case folder from
   anywhere. `--self-test write ROOT OUT` is the code of `--write` over a
   sample root, with the sample's arguments and the reserved provider host, for
-  the stand-in or the agent named after `OUT`:
+  the stand-in or the agent named after `OUT`, or with `claude-memory` for the
+  Claude lead with the sample's memory files:
   `ROOT` must hold the regular file `.devlaunch-agent-kit-sample`, and `OUT`
   lies below it. `--self-test update ROOT OUT fresh|continue` is the code of
   `--update` in the same way, with the arguments of `sample-update/args`, over a
@@ -1435,12 +1436,13 @@ agent-kit.sh --update OUT --start fresh|continue --agent claude --agent-file PAT
   first mode's `golden-claude/lead.json`, and `golden-update-version` over
   `sample-update/lead.json`, which names another client version.
 - With `--write`, in order and with nothing made before the last check passed:
-  the arguments, the projects file, the task and the pack's files are judged
-  first (a refusal there reads nothing else of the host); then `OUT`; then the
-  host, with the hash of a Claude lead's agent last; then `OUT` is made (mode
-  0700), the agent is copied into it (mode 0600) and hashed there, and the
-  files, `SHA256SUMS` (in the form `sha256sum -c` takes, in the order of the
-  table below) and `STEPS` are written, each mode 0600.
+  the arguments, the projects file, the task, the memory list with its files and
+  the pack's files are judged first (a refusal there reads nothing else of the
+  host); then `OUT`; then the host, with the hash of a Claude lead's agent last;
+  then `OUT` is made (mode 0700), the agent is copied into it (mode 0600) and
+  hashed there, the memory files are copied and hashed there in the same way,
+  and the files, `SHA256SUMS` (in the form `sha256sum -c` takes, in the order of
+  the table below) and `STEPS` are written, each mode 0600.
 
 ### The arguments
 
@@ -1523,6 +1525,37 @@ the hand-over would then give the copy. The
 self-test's sample with the option, `sample-claude-capture/args`, renders
 `golden-claude-capture/STEPS`, that folder's one file.
 
+`--memory-dir DIR` and `--memory-list FILE` are for `--write` with
+`--agent claude` only, both or neither. They seed a new lead's project memory:
+the kit copies the files that the list names, and no other file of `DIR`. The
+stand-in refuses them because a trial lead gets nothing real, and the update mode
+refuses them because the memory is seeded once: from then on it is the lead's
+own. `--dry` takes no such option. With them the kit prints the two steps of
+[The memory seed](#the-memory-seed).
+
+- `--memory-dir DIR`: an absolute clean path to a folder, not a link, that is not
+  the workspace and does not lie below it. Both the path as given and its
+  physical path are compared with the workspace's own path, which the kit takes
+  as the projects file writes it and does not resolve.
+- `--memory-list FILE`: an absolute clean path, not in the workspace either, to a
+  regular file, not a link, of at most 16 KiB of printable ASCII and LF, every
+  line ending in LF. Each line is the name of one file directly in `DIR`: at most
+  128 names, none twice, each at most 100 bytes of letters, digits and `. _ -`,
+  starting with a letter or a digit and ending in `.md`. There is no blank line,
+  no comment and no subfolder, so that the digest covers exactly what is copied.
+  `MEMORY.md` must be among the names: it is the index the client reads first, and
+  without it the others are never found.
+- Each file is a readable regular file, not a link, of 1 byte to 64 KiB, and all
+  of them together are at most 1 MiB. A file holds no ASCII control byte but LF
+  and tab (no CR, no DEL). Text that is not ASCII is allowed, and the check does
+  not cover it: C1 controls, bidirectional and zero-width characters pass. Read
+  a note with a viewer that shows them, for example `cat -v`.
+
+A refusal (`memory`) of a line or of its file names the line's number and never
+the name. The self-test's sample with the options, `sample-claude-memory/`,
+renders `golden-claude-memory/memory.sha256` and `golden-claude-memory/STEPS`,
+that folder's two files; every other file is `golden-claude`'s.
+
 ### The files
 
 Each file is rendered whole or not at all. In `OUT` each is mode 0600 and
@@ -1563,6 +1596,23 @@ hook has its own folder, so the stand-in's is never replaced:
 | `guard-hook` | `/usr/lib/ataniq-devlaunch-agents/qargi-claude-2.1.351/guard-hook` | `root:root` 0555 |
 | `claude` | `/usr/lib/ataniq-devlaunch-agents/claude-2.1.351/claude` | `root:root` 0555 |
 
+With `--memory-dir` and `--memory-list`, `OUT` also holds these two, which no row
+above lists:
+
+- `OUT/memory`, mode 0700: the copies of the listed files, each mode 0600.
+- `OUT/memory.sha256`, mode 0600: one line `HEX  NAME` for each copy, in the
+  order of the list, as `sha256sum` prints them. The hashes are those of the
+  copies. The SHA-256 of this file itself is the digest the owner is shown, and
+  the kit prints it as `wrote memory.sha256 sha256 HEX`. It covers the names,
+  their order and the bytes.
+
+`SHA256SUMS` does not list them: it holds what the `check` step finds installed.
+The kit prints the names and the hashes and never a word of a file's content.
+`STEPS` holds the digest of the list and no name and no word of a note. `OUT`
+then holds private notes.
+Remove `OUT/memory` after the lead's first start, and at once after a write that
+failed: `OUT` is kept as evidence then and still holds the notes.
+
 The holder hashes the agent and the settings at each start. It does not hash the
 guard hook: only the `check` step compares that.
 
@@ -1580,10 +1630,11 @@ inputs (`PROJECT`, `lead.d`, `lead.d/git-identity` and the empty
 folder with the agent's folder, the guard hook's and `tools` (all `root:root` 0755),
 `tools/pasta` (`root:root` 0555), the lock `lead.lock` (`root`, the workload
 user's group, 0640, empty) and the stamp `lead.provisioned` (`root:root` 0644,
-empty). `OUT` holds no secret but a copy of the agent, and it stays out of
-the repository: the kit refuses an `OUT` that lies in its checkout, that
-exists, or whose parent is not an existing folder. The inputs and their
-sources are public on the host (N7 4.1).
+empty). `OUT` holds no secret but a copy of the agent and, with the memory
+options, the private notes in `OUT/memory`, and it stays out of the repository:
+the kit refuses an `OUT` that lies in its checkout, that exists, or whose parent
+is not an existing folder. The inputs and their sources are public on the host
+(N7 4.1).
 
 ### The gate peers entry of a lead
 
@@ -1630,7 +1681,9 @@ Both profiles print the sixteen steps of this table. The Claude lead's prints
 eleven more, five before the stamp and six after the start: see
 [The owner's sign-in](#the-owners-sign-in). With `--capture-disposable` it
 prints four more: `capture-on` before the stamp, and `capture-export`,
-`capture-hand-over` and `capture-off` after the start. The recording steps and
+`capture-hand-over` and `capture-off` after the start. With `--memory-dir` and
+`--memory-list` it prints two more, `memory-list` and `memory-seed`, after
+`trust`: see [The memory seed](#the-memory-seed). The recording steps and
 the capture steps are in
 [Recordings and the capture](#recordings-and-the-capture).
 
@@ -1692,7 +1745,8 @@ reads no path in a lead's workspace.
 
 `owner` is the owner alone, with no command on the host. `root, owner` is a root
 step that only the owner types, on every host, in their own terminal. No agent
-types either, the lead included. The lead types `off-check` and `trust`.
+types either, the lead included. The lead types `off-check` and `trust`, and with
+the memory options also `memory-list` and `memory-seed`.
 
 **From the sign-in until the workspace is gone, no agent, the lead included,
 opens, searches, copies or archives the config folder or anything else below the
@@ -1950,6 +2004,59 @@ Nobody has yet observed these on this version:
   `renew-swap` and `renew-call-off` stop at any name but `.credentials.json`,
   `.claude.json` and `backups`, and then the fresh folder stays until the kit
   knows that name.
+
+### The memory seed
+
+A new Claude lead can start with the project memory that `--memory-dir` and
+`--memory-list` name. Of an earlier lead's files it gets these notes only: no
+credential, no setting, no hook and no conversation. A trial lead gets nothing
+real. The notes are copied once, before the sign-in, and never back: no step
+copies anything out of a lead's workspace.
+
+The kit prints two steps for it, right after `trust` and before `account`.
+`off-check` comes first because it must find only the two mount points in the
+config folder. Once the owner has signed in, no agent touches that folder, so
+the seed is not typed after `sign-in`.
+
+1. `memory-list` (lead): the lead shows the owner `OUT/memory.sha256`, one line
+   with the hash and the name of each file, and its SHA-256, the digest that the
+   text of the step names. The digest covers the names, their order and the
+   bytes. The owner looks at the names and gives their word for this digest.
+   Without it nothing is copied. The kit cannot tell what a note says, so whoever
+   chose the list has read every file.
+2. `memory-seed` (root, lead): on the scratch machine the lead types it, logged;
+   on every other host it is the owner's hand, as root. The first command holds
+   the list and the copies in `OUT` to the digest. The second makes the folder
+   `projects/-work-PROJECT/memory` in the config folder and fails when `projects`
+   exists. The third writes each file as the workload user with mode 0600, never
+   over a file that is there, and stops at the first one that fails with a line
+   that starts with `stop:`. Its exit status is 0 even then, so read what it
+   prints. The fourth holds the files in place to the same digest and prints
+   `the memory is seeded`. The fifth lists the names: those of the list and no
+   other.
+
+Root reads the list and the copies from `OUT` again after the first command has
+checked them, so nothing may write to `OUT` between the first command and the
+fourth.
+
+If the second command says at the first try that `projects` exists, the folder is
+not new: remove nothing, stop and report. If the step stops half way, and only
+before the sign-in, remove what it made with the `rm` command that its text
+writes out, and type it again from the first command. After a good seed the step
+is not typed again. A second run overwrites no note. Its second command fails,
+and whoever types it stops there, because going on could bring back a note that
+the lead has removed.
+
+`sign-in-check` then also shows the folder `projects`. A renewal leaves the notes
+alone, because it moves only the login file. So does the update mode, which takes
+neither option and writes nothing into the workspace. From the first start on the
+notes are the lead's own. Remove `OUT/memory` after that start.
+
+The place is what this client is expected to use for a tree at `/work/PROJECT`.
+Nobody has confirmed it for this build. The first start has to show that the
+lead knows what `MEMORY.md` says, and that it writes new notes beside it and not
+into another folder. Ask the lead at its window. The rule of the sign-in holds:
+nobody opens the config folder to look.
 
 ### Recordings and the capture
 
@@ -2224,6 +2331,8 @@ A refusal prints `refused: CODE DETAIL` before anything was made:
   with `--update` or for the stand-in, the checkout's `AGENTS.md` does not
   hold the agent rule on recordings, or the kit runs as the project's holder
   or workload account;
+- `memory`: a rule of `--memory-dir`, of `--memory-list`, of the list or of a
+  file it names, or the options are given with `--update` or for the stand-in;
 - `workspace`, `upstream`, `branch`, `provider-host`, `revision`, `tool`,
   `standin`, `agent`, `model`, `task` and `budget`: the rule of that argument or
   file;

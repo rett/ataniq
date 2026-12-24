@@ -1,0 +1,1 @@
+refused: usage --memory-list is the self-test's own: the sample files stand in for it
