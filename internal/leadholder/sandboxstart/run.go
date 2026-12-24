@@ -35,7 +35,7 @@
 //	check-bind-sources  every source walked to without a link (rule G1)
 //	launch            the plan's argument vector, through the Launcher
 //	read-report       the probe's one report line
-//	outside-checks    the outside half of the assertions, the judgement, the waiver
+//	outside-checks    the outside half of the assertions, the judgement (with a waiver only in a build with the ataniq_canary tag)
 //	stop              only after a failure: the child is stopped and reaped
 //	report-trailing   nothing followed the report line
 //	cleanup           the canary, the FIFO and its folder, the bound folder
@@ -69,11 +69,12 @@
 //
 // Built with the tag (canary_linux.go), canary mode adds the root check and
 // the layout-role rule to modeGate, and its judgement excuses assertion 10
-// when it was not checked, and nothing else: any other result that is failed,
-// not checked or missing, a failed assertion 10 and a missing or doubled one
-// refuse the start. Started then says the waiver was applied and carries the
-// waiver's text (canaryroot.WaiverText). With canary false the tagged build
-// judges as the untagged one does.
+// when it was not checked because no store was given, and nothing else: a store
+// whose lookup fails, any other result that is failed, not checked or missing,
+// a failed assertion 10 and a missing or doubled one refuse the start. Started
+// then says the waiver was applied and carries the waiver's text
+// (canaryroot.WaiverText). With canary false the tagged build judges as the
+// untagged one does.
 //
 // # Assertion 9
 //
@@ -228,7 +229,8 @@ type Options struct {
 	// for the start's runtime, version and profile digest. It is the holder's
 	// trust input, not an effect of the host. Without it assertion 10 is not
 	// checked and the start is refused at outside-checks, unless the canary
-	// waiver of a build with the ataniq_canary tag excuses it.
+	// waiver of a build with the ataniq_canary tag excuses it. With a store
+	// that waiver never applies, also when the lookup fails.
 	Records assert.QualificationRecords
 	// Release is the release seam of release.go. The scratch sequence has no
 	// release channel, so a seam given to Run or RunWith refuses the start
@@ -884,7 +886,12 @@ func (a *attempt) outsideChecks() error {
 	})
 	full := a.report.With(results...)
 	a.results = full.Results
-	waiver, problems := modeJudge(full, a.spec, a.in)
+	// The canary waiver covers a start for which there is no record store. A
+	// store that was given and gave no answer also leaves assertion 10 not
+	// checked, so the judgement is told of canary mode only without one.
+	in := a.in
+	in.Canary = in.Canary && a.opts.Records == nil
+	waiver, problems := modeJudge(full, a.spec, in)
 	if len(problems) > 0 {
 		return fmt.Errorf("the report does not allow a start: %s", strings.Join(problems, "; "))
 	}

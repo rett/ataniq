@@ -24,14 +24,20 @@ package main
 // and writes no line and makes no file. A prepare that is late (the seam's
 // prepare wait) drops the part with the seam's event line prepare-late only:
 // no journal line of the part follows. Every line of the part is written by
-// its start, after the release, or by its end, so a refused start writes no
-// line of the part and makes no file.
+// its start, after the release, or by its end, and the end writes none when
+// the start step was never called, so a refused start writes no line of the
+// part and makes no file.
 //
 // The part never refuses or delays a start and never changes the exit status.
 // A desk group that cannot be looked up (desk-group) and a configuration the
 // recorder refuses (config) mean not recorded, with one journal line and no
-// recorder; a wrong folder, a switch that is off or used up, a full or hung
-// disk and the rest of the recorder's states are its own state codes. A
+// recorder. A start that was called but did not start the recorder, because
+// the seam judged it not successful or the end came first, means not recorded
+// too, with the line not-started: nothing else that outlives the launch folder
+// would tell it. At most one of these three lines is written for a launch
+// (recordPart.own), it has no counts and is not a last line, and nothing waits
+// for it. A wrong folder, a switch that is off or used up, a full or hung disk
+// and the rest of the recorder's states are its own state codes. A
 // session that ends before the hub's first snapshot leaves no segment and is
 // no failure: the recorder drops every frame before the first snapshot, so
 // the lines are snapshot-wait and ended only. A hub that gives no snapshot
@@ -101,6 +107,10 @@ const (
 	// recordConfigWord: the recorder refused its configuration; nothing is
 	// recorded.
 	recordConfigWord = "config"
+	// recordNotStarted: the start step was called but did not start the
+	// recorder, because the seam judged the start not successful, as late, or
+	// the end came first; nothing is recorded.
+	recordNotStarted = "not-started"
 	// recordNoState is the code of a line of a recorder without a state yet:
 	// its first check has not returned.
 	recordNoState = "no-state"
@@ -152,36 +162,42 @@ type recordPart struct {
 	set     recordSettings
 	gid     uint32
 	noGroup bool // the desk group could not be looked up
+	// journal is the part's partLaunch.Journal, for the part's own lines.
+	journal func(code string, counts map[string]uint64)
 
 	// mu guards the fields below. It is held only to read or set them and to
 	// start the recorder, which only starts its goroutines, never across a
-	// call that can block: so a start the seam left running late either
-	// started the recorder before the end set ended, and the end then stops
-	// it, or sees ended and starts nothing.
-	mu    sync.Mutex
-	ended bool
-	rec   *recorder.Recorder
-	lines *recordLines
+	// call that can block, nor across a journal line: so a start the seam left
+	// running late either started the recorder before the end set ended, and
+	// the end then stops it, or sees ended and starts nothing.
+	mu     sync.Mutex
+	called bool // the start step was called
+	ended  bool
+	told   bool // one of the part's own lines was taken (own)
+	rec    *recorder.Recorder
+	lines  *recordLines
 }
 
 // prepareRecord looks up the desk group and keeps the result. It reads the
 // group database, makes no file and writes no line.
 func prepareRecord(_ *session.Config, l partLaunch) (partSteps, error) {
-	p := &recordPart{set: recordConfig}
+	p := &recordPart{set: recordConfig, journal: l.Journal}
 	gid, err := lookupDeskGroup(l.Layout.DeskGroup)
 	p.gid, p.noGroup = gid, err != nil
 	return partSteps{start: p.start, end: p.end}, nil
 }
 
 // start makes and starts the recorder, unless the end has run or the seam
-// judged the start not successful.
+// judged the start not successful: then it starts nothing and writes the line
+// not-started, unless the launch has its one own line already.
 func (p *recordPart) start(st partStart) error {
-	if p.hasEnded() {
+	if p.call() {
+		p.own(recordNotStarted)
 		return nil
 	}
 	l := st.Launch
 	if p.noGroup {
-		l.Journal(recordDeskGroup, nil)
+		p.own(recordDeskGroup)
 		return nil
 	}
 	lines := &recordLines{journal: l.Journal, wake: make(chan struct{}, 1), quit: make(chan struct{}), done: make(chan struct{})}
@@ -203,10 +219,11 @@ func (p *recordPart) start(st partStart) error {
 	rec, err := recorder.New(cfg)
 	if err != nil {
 		// The error names the field, never a value; it is not written.
-		l.Journal(recordConfigWord, nil)
+		p.own(recordConfigWord)
 		return nil
 	}
 	if !p.begin(rec, lines, st.Stopped) {
+		p.own(recordNotStarted)
 		return nil
 	}
 	if p.set.started != nil {
@@ -215,15 +232,34 @@ func (p *recordPart) start(st partStart) error {
 	return nil
 }
 
-// hasEnded says the end has run.
-func (p *recordPart) hasEnded() bool {
+// call notes that the start step was called, and says whether the end has run.
+func (p *recordPart) call() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.called = true
 	return p.ended
 }
 
+// own writes one of the part's own lines (desk-group, config or not-started),
+// without counts, unless one was taken before: a launch has at most one of
+// them. Who writes is decided under mu, and the line is written outside it, so
+// a start and an end that run together never wait for each other's line. A
+// panic in the line is recovered.
+func (p *recordPart) own(code string) {
+	p.mu.Lock()
+	told := p.told
+	p.told = true
+	p.mu.Unlock()
+	if told {
+		return
+	}
+	defer func() { _ = recover() }()
+	p.journal(code, nil)
+}
+
 // begin starts rec and its line writer, unless the end has run or stopped is
-// closed. It reports whether it started them.
+// closed. It reports whether it started them. It writes no line: when it
+// started nothing, the start writes not-started.
 func (p *recordPart) begin(rec *recorder.Recorder, lines *recordLines, stopped <-chan struct{}) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -244,13 +280,19 @@ func (p *recordPart) begin(rec *recorder.Recorder, lines *recordLines, stopped <
 // end stops the recorder within the smaller of recordEndWait and the time
 // left to the deadline, stops the writer of the state lines, waiting for it
 // at most until the deadline, and then writes the last line itself. A start
-// that has not started the recorder by then starts nothing.
+// that has not started the recorder by then starts nothing. When that start
+// was called, the end writes the line not-started, unless the launch has its
+// one own line already, and does not wait for the start. When it was never
+// called, as after a refused start, the end writes nothing.
 func (p *recordPart) end(deadline time.Time) {
 	p.mu.Lock()
 	p.ended = true
-	rec, lines := p.rec, p.lines
+	called, rec, lines := p.called, p.rec, p.lines
 	p.mu.Unlock()
 	if rec == nil {
+		if called {
+			p.own(recordNotStarted)
+		}
 		return
 	}
 	wait := recordEndWait

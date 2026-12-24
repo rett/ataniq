@@ -303,7 +303,8 @@ new files. ID is the release's id and is typed by the owner. `stage` takes only
   release. A stage that passed stays, to be signed and switched from; the
   switch's own `--from` imports it into `releases/<id>` as new files. Only the
   owner's `ah-fetch --drop ID` and `ah-fetch --clean` remove a kept stage; a
-  stage that fails removes its own copy.
+  stage that fails removes its own copy. `ah-switch status` names each
+  release that has a stage there.
 - **The checks, on the copy only.** Folders and regular files with one link
   each (a link, device, fifo, socket or hard link is `bad-entry`); the path
   rules (`bad-name`); every name and sum of `SHA256SUMS`; no
@@ -366,6 +367,10 @@ new files. ID is the release's id and is typed by the owner. `stage` takes only
   `HEX` is refused with `builder-digest-mismatch`, before anything is signed.
   An equal one means the archive is what the tagged source builds, so every
   change is expected.
+  The stage looks at `--from` again before it opens it: when it finds no
+  regular file there any more, it fails with `file-changed`. A swap between
+  that look and the opening fails it too, with `file-changed`,
+  `release-not-folder` (a link) or `read-failed`.
 - **The summary and the digests.** One screen, every value quoted: the id, the
   counter, the commit, the build host's class, the Go version, the package
   snapshot, the components, the number of files, the services and the number
@@ -396,7 +401,8 @@ The failure codes of a stage and of the archive:
 
 Any other code of "Failure cases" applies to the copy too (`sums-mismatch`,
 `file-not-listed`, `file-missing`, `manifest-mismatch`, `list-invalid`,
-`unit-env-missing`, `too-many-entries`, `too-large`, `file-too-large`).
+`unit-env-missing`, `too-many-entries`, `too-large`, `file-too-large`,
+`file-changed`).
 
 ### The release archive
 
@@ -582,11 +588,23 @@ ah-switch [--root DIR] [--dry] ack --txn ID[,ID...] --asked WORDS
   still to resume, `outcome owed, not final (...)` and no `ack` command,
   since settling it may still change the outcome owed under the same
   transaction and `ack` is refused until then), the owner's last
-  acknowledgement, and the last outcome from `deploy.json`. It takes the
-  lock shared, so what it prints is
+  acknowledgement, the kept stages, and the last outcome from
+  `deploy.json`. It takes the lock shared, so what it prints is
   one state between two switches: while a switch runs it exits 3, and
-  while it reads, a switch is refused with exit 3. It prints all of it or
-  nothing, and it changes nothing.
+  while it reads, a switch is refused with exit 3. It changes nothing, and
+  it prints all of it or nothing, but for two parts that cost only their own
+  line: a host stop list that cannot be used (`host stop list: CODE: ...; a
+  switch is refused until it is usable`) and a stage folder that cannot be
+  opened, trusted or read (`kept stages: cannot be read: CODE: ...`).
+
+  Each release with a stage in `/var/lib/authority-host/stage/` has one line,
+  however many stages it has: `kept stage: ID: ah-fetch --resume ID goes on
+  with a kept one, ah-fetch --drop ID removes it`. A name there that is not of
+  the form `<id>.<16 hex digits>` is no stage and is not shown. The line says
+  that a stage is there, not that it passed: a stage takes the lock shared
+  too, so one that is still being made is listed, and so is the one just
+  switched to in the status that `ah-fetch` prints after its switch, before
+  it removes that stage as it ends.
 - `boot` qualifies `current` again after a reboot, with decisions
   inhibited meanwhile, and lifts only the inhibit it wrote itself; it takes
   only `--root` and `--allow-exec`. See "Boot requalification" under "The
@@ -641,19 +659,22 @@ are stopped and decisions stay inhibited, see step 4).
    `ExecStart=` (and `ExecStartPre=`, `ExecStartPost=`, `ExecReload=`,
    `ExecStop=`, `ExecStopPost=` and `ExecCondition=`) lines refer to
    (see the rules below for what systemd expands), and the `Environment=`
-   lines, `PassEnvironment=` names and `EnvironmentFile=` files the unit and its drop-ins (the
-   release's and the host's own, see the rules below) name, read as they
-   are on the host, below `--root`. systemd expands a variable
+   lines, `PassEnvironment=` names and `EnvironmentFile=` files the unit and
+   its drop-ins (those of the host, see the rules below) name, read as the
+   switch will leave them on the host, below `--root`. systemd expands a variable
    nothing sets to nothing and starts the program all the same, so a host
    whose `seat.env` predates its unit (it still holds `SEAT_GATE` where the
    unit takes `SEAT_GATE_ARGS`) would fail only when the program exits
-   with a usage error, after the switch has stopped the services. The
-   check refuses that before anything is stopped or moved: `step 1/9 verify:
-   FAILED: unit-env-missing: unit ataniq-seat.service: ExecStart refers to
-   $SEAT_GATE_ARGS, which nothing sets: ...`, naming the unit, the variable
-   and the file to fix. With `--from` the refused release is not imported,
-   so the same command runs again once the file is fixed, and a dry run
-   refuses the same way. The rules:
+   with a usage error, after the switch has stopped the services. A unit
+   that requires an environment file which does not exist would not start at
+   all. The check refuses both before anything is stopped or moved:
+   `step 1/9 verify: FAILED: unit-env-missing: unit ataniq-seat.service:
+   ExecStart refers to $SEAT_GATE_ARGS, which nothing sets: ...`, naming the unit, the variable
+   and what to correct: a file of the host, a drop-in or link of the host to
+   change or remove, or that it takes a release that sets the variable. With
+   `--from` the refused release is not imported, so the same command runs
+   again once the host is corrected, and a dry run refuses the same way. The
+   check runs a second time in step 3, after a package step. The rules:
    - A variable is set when an `Environment=` line, a `PassEnvironment=`
      name or a line of an environment file gives it a value; the files are
      read in the order listed, a later one overriding an earlier one and
@@ -662,19 +683,39 @@ are stopped and decisions stay inhibited, see step 4).
      `PassEnvironment=` or `EnvironmentFile=` line drops what came before it
      in its own list only: an empty `Environment=` keeps the
      `PassEnvironment=` names, and an empty `PassEnvironment=` keeps what
-     `Environment=` gave.
+     `Environment=` gave. A refusal names the file whose empty line dropped
+     the variable or the environment files.
      The check reads names and whether a value is empty, never a value, and
      prints no value.
-   - The host's drop-ins are those systemd applies to the unit: the `*.conf`
+   - The drop-ins are those systemd applies to the unit: the host's `*.conf`
      files of `UNIT.d`, of the prefix folders (`ataniq-.service.d` for
      `ataniq-seat.service`) and of the type's `service.d`, each in
      `/etc/systemd/system`, `/run/systemd/system`,
      `/usr/local/lib/systemd/system`, `/usr/lib/systemd/system` and
      `/lib/systemd/system`. A file of the same name in an earlier folder
      (the unit's own before the prefix and the type, `/etc` before `/run`
-     before `/usr`) hides the later one, and a file of the host replaces a
-     release drop-in of the same name; the files are applied in the order of
-     their names.
+     before `/usr`) hides the later one; the files are applied in the order of
+     their names. A folder that does not exist, a link to nothing and a path
+     that is no folder hold no drop-in. A folder that cannot be read (a loop
+     of links, a link that climbs above the root, a permission, a listing that
+     breaks off) is refused, naming the unit, the folder and the reason, since
+     it may hold a drop-in that changes the unit: correct or remove it.
+   - A drop-in that the release ships
+     (`etc/systemd/system/UNIT.d/NAME.conf`) counts only when a link of the
+     host leads to it. systemd looks for drop-ins in the folders above, not
+     beside the target of a unit's link. Link the file, or the whole folder
+     `UNIT.d`, once:
+     `ln -s /opt/authority-host/current/etc/systemd/system/UNIT.d/NAME.conf
+     /etc/systemd/system/UNIT.d/NAME.conf`. For a link of the file, make the
+     folder `/etc/systemd/system/UNIT.d` first when it is missing. The link can
+     be made before the switch, while it still leads to nothing: the check reads
+     `current` as the switch will leave it, and the no-AI check passes over a
+     drop-in link that dangles until then. A drop-in to which no link leads
+     sets, drops, requires and hides nothing, and is not refused by itself. When
+     it would set a missing variable, the message names it and, when that link
+     alone would set the variable, the link to make. It does the same for a
+     variable that the unit or a drop-in sets empty, when the link would give it
+     a value.
    - The check does not read the environment of the manager itself:
      `DefaultEnvironment=` of `system.conf` and its drop-ins and what
      `systemctl set-environment` set are state of the running manager. A
@@ -686,10 +727,32 @@ are stopped and decisions stay inhibited, see step 4).
      followed as systemd follows it, one component at a time inside `--root`:
      an absolute target starts again at the root, and `..` stops at it. A
      drop-in linked to `/dev/null` is masked: it sets nothing and hides a
-     drop-in of the release with the same name, and an `EnvironmentFile=`
+     drop-in of the same name in a later folder, and an `EnvironmentFile=`
      that ends at `/dev/null` is an empty file. A link whose target climbs
-     above the root (only possible with `--root`), or a loop of links, is
+     above the root, on the host's own root `/` too, or a loop of links, is
      refused as unreadable, naming the path.
+   - `/opt/authority-host` is read as the switch will leave it: `current`
+     leads to the new release, `previous` to the release that is live now (on a
+     first switch it stays as it is), and `releases/ID` holds the new release,
+     also when `--from` has not imported it yet. So a drop-in, a folder of
+     drop-ins or an environment file that the host links through `current` is
+     that of the new release, never that of the live one, and the check says
+     the same of a release before the switch and after it. A message names such
+     a path of the host with the place it leads to, `/etc/x.env (after the
+     switch /opt/authority-host/releases/ID/etc/x.env)`: the live release may
+     hold another file there. A file of a release is never the owner's to edit
+     or create. The message says to remove the link, to set the variable in a
+     drop-in of the host, or to take a release that sets it. When a folder is
+     linked, the link to remove is that of the folder: the paths behind it are
+     files of the live release today, so nothing is removed or added there.
+   - A drop-in of the host that is a link to a target that does not exist is
+     passed over when no other drop-in of the host with the same name says
+     anything: there is none, or it is empty or masked. Beside a drop-in of the
+     same name with text, in a later folder of the host, the check
+     cannot say which of the two systemd uses. It refuses and names both
+     files: remove the link or restore its target. A link into
+     `/opt/authority-host` follows the same rule when its target does not exist
+     after the switch. The remedy is then to remove the link.
    - A variable that is defined but empty (`NAME=` or `NAME=""`) is refused,
      as one that is missing is: the program gets nothing either way. A unit
      declares a variable it takes optionally with a comment line of its
@@ -701,13 +764,29 @@ are stopped and decisions stay inhibited, see step 4).
    - An `EnvironmentFile=` whose path begins with `-` is optional: when it
      is missing, or cannot be resolved or read for any reason (a folder, a
      relative path, a link that leaves the root, a permission), it sets
-     nothing and is not refused by itself, as systemd ignores it. A required
-     one that is missing sets nothing too, and the message names it; a
-     required one that cannot be read is refused as unreadable. A glob may
-     stand in any component of the path (`/etc/app*/x.env`) and is matched
-     on the host; a wildcard does not match a name that begins with a dot,
-     nor a folder. A path with a specifier other than `%%` cannot be
-     resolved: the check says so and refuses no variable of that unit.
+     nothing and is not refused by itself, as systemd ignores it. The path of
+     a required one must be absolute, or it is refused. A required one that
+     cannot be read is refused as unreadable, and the variables of that unit
+     are judged once it can be read. A required one that does not exist, or a
+     required glob that matches no file, is refused by itself, also in a unit
+     whose command lines refer to no variable, because systemd would not start
+     the unit: `unit UNIT: /etc/x.env, which EnvironmentFile= of FILE
+     requires, does not exist, so systemd would not start the unit: create
+     it`. When no variable is missing, an empty file is enough to start the
+     unit. For a path that leads into `/opt/authority-host`, with no wildcard
+     before the link that leads there, the message names a link or a drop-in
+     line of the host to correct or says which release it takes. It never says
+     to create that file. A glob may stand in any component of the path
+     (`/etc/app*/x.env`) and is matched on the host; a wildcard does not match
+     a name that begins with a dot, nor a folder. A path with a specifier other
+     than `%%` cannot be resolved, nor can a glob that the switch does not read
+     as systemd does: a negated bracket (`[!a]`, `[^a]`), a character class
+     (`[[:digit:]]`) or an unclosed `[`. The check says so. It refuses no
+     variable of that unit that is missing or empty before that path is read,
+     since the file may set it, but it still refuses one that an environment
+     file read later sets empty. It says so of a required path in a unit without
+     a variable too, since it cannot tell whether the file exists. A stage then
+     fails, and a switch goes on, unless it refuses something else.
    - An environment file is read as systemd reads it: blank lines and lines
      starting with `#` or `;` are skipped, a line is `NAME=VALUE`, and a
      value may be quoted (across lines) with `'` or `"` when the quote
@@ -724,7 +803,9 @@ are stopped and decisions stay inhibited, see step 4).
      source, and `$$` is a literal dollar sign.
    - A rollback is never refused for it: the old release goes back to a host
      that may have moved on, so what the check finds is printed as
-     `unit environment: WARNING: ...` and the rollback goes on.
+     `unit environment: WARNING: ...` and the rollback goes on, in step 3 too.
+     `current` is then read as the release that is gone back to, and `previous`
+     as the one that is live now.
 2. **counter**: the counter must be above the highest ever attempted
    (`highest-counter`) and above every counter the host shows besides it:
    the releases `current` and `previous` point at, the counter of the last
@@ -789,6 +870,17 @@ are stopped and decisions stay inhibited, see step 4).
    then `done`), and on success the new snapshot is what `deploy.json`
    records from then on, even when a later step fails.
 
+   After the step the unit environment check of step 1 runs again, before
+   anything else: the packages may have installed a drop-in, an environment
+   file or the target of a dangling link, and nothing says before the step what
+   it will write. A refusal is `step 3/9 packages: FAILED: unit-env-missing:
+   ...`. `current` was not moved and no counter was used, but the new packages
+   are installed, so it ends as every failure after a package step does (step
+   4): the decision services are stopped and decisions stay inhibited. Correct
+   what the message names, acknowledge the outcome owed and switch to the same
+   release again without `--from`; the package step does not run again. A dry
+   run cannot see what the packages change, and says so.
+
    A step that exits with a failure, or is interrupted, may have changed
    some packages: the host's package state is then **unknown**.
    `deploy.json` says `package_state: unknown` with the two ends of the step
@@ -824,10 +916,11 @@ are stopped and decisions stay inhibited, see step 4).
    `bin/ah-noaicheck --phase pre --root ROOT --release DIR --require-policy`,
    and must exit 0 within 5 minutes: before the package step when there is
    one (a failure then changes nothing), and before the validators on the
-   host as it now is. A failure of the second, or of a validator, after a
-   package step ran is a failure of a host that changed and that nothing
-   qualified since: the transaction stops the decision services (the
-   stopping phase, below), decisions stay inhibited, and it exits 1. This
+   host as it now is. A failure of the second, of a validator, or of the unit
+   environment check of step 3, after a package step ran is a failure of a host
+   that changed and that nothing qualified since: the transaction stops the
+   decision services (the stopping phase, below), decisions stay inhibited, and
+   it exits 1. This
    phase scans the release's own files (the units under its `etc/systemd`
    and the environment names they set) and the host's AI binaries and
    credentials, but not the listening ports and the firewall digest: those
@@ -1651,6 +1744,7 @@ see its messages. The text of a broken state file is not repeated either.
 | The snapshot changes and there is no package step | Refused at packages; `current` unchanged |
 | A static release while the package state is unknown, or on a host with a `current` and no recorded snapshot (`deploy.json` lost) | Refused at packages before anything begins (`package-state-unknown`, `package-step-failed`); nothing runs, the state stays as it was |
 | Package step fails | Failed at packages; `current` unchanged; the decision services are stopped and decisions stay inhibited; the package state is unknown, and every switch is refused until `recover --package-state` or a switch to the same new snapshot runs the step to the end (a release with a package step of its own; a static release is refused) |
+| A unit's environment lacks a variable or a required file after the package step (`unit-env-missing`) | Failed at packages; `current` unchanged and no counter used; the new packages are installed and their snapshot is recorded; the decision services are stopped and decisions stay inhibited |
 | No-AI check fails before the package step (phase pre) | Refused at noaicheck (`noaicheck-failed`, `run it by hand to see its hits`: the switch never prints the checker's `HIT` lines); nothing ran, nothing began |
 | No-AI check (phase pre) or a validator fails after the package step | Failed at noaicheck or validate; `current` unchanged; the decision services are stopped and decisions stay inhibited |
 | No-AI check fails before activation, with no package step | Refused at noaicheck; no validator runs |
@@ -1865,8 +1959,23 @@ It prints one line per hit and the exit status:
     `HIT unreadable ...`: the check could not read or resolve what the file
     names. Change the file (a plain `PATH` or a literal path in place of a
     built one, an `eval` or a glob option taken out, a file made readable), or
-    remove it, and run the check again. A package whose profile cannot be read
-    by the check is not installed on this host.
+    remove it, and run the check again. The check does not read these forms as
+    the shell may, so write the literal name in their place:
+    - a glob with a negated bracket (`[!a]`, `[^a]`) or a class in a bracket
+      (`[[:alpha:]]`): `env-source` for a profile, `env-syntax` for a unit,
+      `release-syntax` for a Caddyfile;
+    - a brace list (`{a,b}`, `x{1..3}`) in a sourced path: `env-source`;
+    - an option named by an expansion (`set -o $opt`, `set +o "$opt"`):
+      `env-syntax`;
+    - an exported variable named by an expansion (`declare -x "$n=v"`, and
+      `typeset`, `readonly` and `local` with `-x`): `env-syntax`.
+
+    A file that sets `ZDOTDIR`, an assigning expansion such as
+    `${ZDOTDIR:=...}` included, is `env-syntax` too: take the setting out and
+    keep zsh's startup files in the home.
+
+    A package whose profile needs such a form, or cannot be read by the check
+    for another reason, is not installed on this host: remove it.
   - `HIT incomplete budget`, `depth`, `input`, `proc`, `env-file`, `env-xdg`,
     `caddy-import`, `caddy-import-depth`, `packages`, `nft`, a `HIT policy`:
     fix what it names (a tree too wide or deep, a missing file or listing) and
@@ -1953,7 +2062,12 @@ This run covers the check only, not the reload list and the health check that
     owner-local `EnvironmentFile=` (the shipped Caddyfile imports the
     owner's `/etc/authority-host/seat/site.caddy`); a bare name with a dot
     or a glob character, in an imported file, is a file beside it; a bare
-    name without them is a snippet's name and is passed over. The imported
+    name without them, in an imported file, is a file of that name beside
+    it when there is one (Caddy reads it when there is no snippet of that
+    name; the check does not find out whether there is one, so a file a
+    snippet hides is read too), and a snippet's name, passed over, when
+    there is none; in the release's own Caddyfile it is a snippet's name
+    and is passed over. The imported
     file gets the same scan as the release's own (a `{env.NAME}` or
     `{$NAME}` named like a provider key is a `HIT env` naming that file),
     and a second one: a `reverse_proxy` upstream (its operands, and the
@@ -1962,8 +2076,9 @@ This run covers the check only, not the reload list and the health check that
     placeholder stands for or a `dynamic` line finds at run time, is
     `HIT proxy <file> outbound-target`, never the target's text. Its own
     imports are followed in turn, down to 8 levels. An imported file that
-    is not there is `HIT incomplete caddy-import <path>`, a placeholder
-    or a relative path with a separator in an `import`, is incomplete too
+    is not there is `HIT incomplete caddy-import <path>`, a placeholder,
+    a relative path with a separator, or a glob with a negated bracket or a
+    class in a bracket in an `import` is incomplete too
     (`release-syntax <file>`), a file past 8 levels is `HIT incomplete
     caddy-import-depth <file>`, and one that cannot be read is `HIT unreadable`: the
     import is a pass only when the file was read. The release's own files
@@ -2037,6 +2152,16 @@ links inside it are resolved within it. `--release` names the release
 folder whose `share/` holds the lists (and, in `pre` and `post`, whose
 `etc/` is read); by default it is the folder above the program's own
 `bin/`, so the new release's copy checks against the new release's lists.
+Give the release folder itself, `/opt/authority-host/releases/ID`, never a
+link to it such as `current`: the check takes the release's path on the
+host from the last component of `--release` and expects the units to name
+it, so a link would be judged as a release called `current`. A `--release`
+that is a link (`current`, `current/` and `current/.` too), in the check
+and in `ports`, is a usage error, exit status 2 and one line on standard
+error, never a finding or a clean run; it is not resolved for you, since
+the release must not change between two reads. Type
+`--release "$(readlink -f /opt/authority-host/current)"` in its place. A
+link above the last component does not change the ID and is not refused.
 
 ### What it detects
 
@@ -2132,11 +2257,16 @@ folder whose `share/` holds the lists (and, in `pre` and `post`, whose
   Each file is read in its own syntax. A shell profile is read as shell
   words: an assignment at the start of a command, the names `export`,
   `declare`, `typeset`, `readonly` and `env` set, `setenv` (csh) and, in
-  a `.fish` file, `set`; comments, quoted values, substitutions and
+  a `.fish` file, `set` (a query, `set -q`, and an erasure, `set -e`, set
+  nothing; a command after `and`, `or`, `not` or `begin` is read), and the
+  name an assigning expansion sets (`${NAME=...}`, `${NAME:=...}`, zsh's `${NAME::=...}`), also in double
+  quotes; comments, single-quoted text, other values, substitutions and
   here-documents are never read for names, and a `[[ ... ]]` conditional
   is one expression up to its `]]` (a parenthesis of a regular
-  expression in it starts no command). A function body
-  (`NAME() { ... }`, `function NAME { ... }`) is followed by its braces:
+  expression in it starts no command). A command behind `builtin` or
+  `command` (`command -p` and `--` included) is read as if it stood alone;
+  `command -v` and `command -V` only look one up and set nothing. A function
+  body (`NAME() { ... }`, `function NAME { ... }`) is followed by its braces:
   a plain `local`, `declare` or `typeset` in it is the function's own
   variable and is passed over, but one with a global or export flag
   (`declare -g`, `declare -x`, `declare -gx`, `typeset -x`, `local -x`)
@@ -2144,8 +2274,10 @@ folder whose `share/` holds the lists (and, in `pre` and `post`, whose
   sees, so each name it assigns counts, and so does each name a
   `readonly` in a function assigns (it is global). An `export` keeps
   counting everywhere, and one whose name is an expansion cannot be
-  parsed. A `local` outside a function and a `declare`, `typeset` or
-  `readonly` whose name is an expansion are passed over.
+  parsed; nor can a `declare`, `typeset` or `readonly` with `-x`, or a
+  `local -x` in a function, whose name is an expansion. Without `-x` such a
+  declaration is passed over (`-g` alone and `+x` included), and so is a
+  `local` outside a function.
 
   The startup files are read as one scan: the system's
   (`/etc/environment`, `/etc/profile`, `/etc/bash.bashrc`, the zsh system
@@ -2163,6 +2295,11 @@ folder whose `share/` holds the lists (and, in `pre` and `post`, whose
   matched only by a pattern that begins with an explicit dot (`.*.conf`), never
   by `*`, `?` or a bracket (a profile that sets an option, `GLOBIGNORE` or a
   qualifier that changes that is `HIT incomplete env-syntax`, see below).
+  Two forms of a path are not resolved, because the check and the shell may
+  read them differently: a glob with a negated bracket (`[!a]`, `[^a]`) or
+  with a class in a bracket (`[[:alpha:]]`, `[[.a.]]`, `[[=a=]]`), and a brace
+  list (`{a,b}`, `x{1..3}`), a quoted one, which the shell reads literally,
+  included. Each is `HIT incomplete env-source <file>`.
   `$XDG_CONFIG_HOME` stands for the home's `.config` and for every folder
   a startup file gives `XDG_CONFIG_HOME` (`export XDG_CONFIG_HOME=...`,
   `XDG_CONFIG_HOME=...` in an environment file), resolved like a source's
@@ -2186,23 +2323,33 @@ folder whose `share/` holds the lists (and, in `pre` and `post`, whose
   keys (systemd's quoting) and `EnvironmentFile=` (quoted or not, a
   leading `-` for an optional file, the specifiers above, a glob in the
   last component matched within the root, a name that begins with a dot only
-  by a pattern that begins with an explicit dot). A required file that is not
-  there, or a required glob that matches nothing, is
+  by a pattern that begins with an explicit dot; a glob with a negated bracket
+  or a class in a bracket is `HIT incomplete env-syntax <unit>`). A required
+  file that is not there, or a required glob that matches nothing, is
   `HIT incomplete env-file <path>`: systemd would not start the unit,
   and the check cannot know what the file would set once it is there.
   `/etc/environment`, `environment.d` and the files `EnvironmentFile=`
   names are `KEY=VALUE` lines; `~/.pam_environment` is read by its first
   word. What the check cannot parse (an unclosed quote or substitution, a
-  here-document that never ends, an `export` whose name is an expansion,
-  another specifier, a line that is not `KEY=VALUE`) is
+  here-document that never ends, an `export` or a declaration with `-x` whose
+  name is an expansion, another specifier, a line that is not `KEY=VALUE`) is
   `HIT incomplete env-syntax <file>`; so is a profile that changes what a
   glob matches or runs a command the check does not read: `shopt`, `setopt`,
   `unsetopt` or `set -o` naming an option with `glob` in its name (`dotglob`,
   `globdots`, `extglob`, `extendedglob`, `nocaseglob`; not `nullglob` or
-  `failglob`) or an expansion, an assignment to `GLOBIGNORE`, a `(` right
+  `failglob`) or an expansion (for `set`, only as the word right after `-o`,
+  `+o` or a group such as `-eo`), an assignment to `GLOBIGNORE`, a `(` right
   after a sourced path (zsh's glob qualifier `*(D)`, bash's `!(x)`), and
   `eval` with an argument. The check matches a glob as the shell does with
   none of these set, so a profile that sets one is not read as it would run.
+  A file that sets or passes on `ZDOTDIR` is `HIT incomplete env-syntax
+  <file>` too: zsh then reads its startup files from another folder, where the
+  check does not look. That is an environment file, `.pam_environment` or a
+  unit that names it, and a profile that sets it by an assignment, `export` or
+  a declaration, `env`, `setenv`, fish's `set` or an assigning expansion
+  (`${ZDOTDIR=...}`, `${ZDOTDIR:=...}`, zsh's `${ZDOTDIR::=...}`). A `read
+  ZDOTDIR` and a `printf -v ZDOTDIR` are not found. An `unset ZDOTDIR` and a
+  plain use (`$ZDOTDIR`, `${ZDOTDIR:-...}`) are no hit.
 - `process`: a running process whose name or executable is named like an
   executable of `ai-names.list`. A process that ends while it is read (its
   `/proc` folder is gone) and a kernel thread are passed over. Only a
@@ -3103,9 +3250,9 @@ release or in this repository.
    This host's Caddy needs nothing: its write timeout is 30 seconds, above
    the hold, and so is the seat's own server's.
 
-Without `seat.env` the no-AI check reports `HIT incomplete env-file
-/etc/authority-host/seat/seat.env` and the switch stops at step 4 before
-anything changes; without `site.caddy` the validator `caddy validate`
+Without `seat.env` a stage fails, and the switch stops at step 1 before
+anything changes: the unit environment check names the file
+(`unit-env-missing`). Without `site.caddy` the validator `caddy validate`
 fails at step 5, before anything changes, and so does `test -L` without the
 unit's link of step 5. The no-AI check reads
 `seat.env` as any environment file of a unit: a variable named like a
@@ -3378,9 +3525,9 @@ repository.
    ```
    The subject is the contact by which a push service may reach the
    operator, a `mailto:` or `https:` value of the owner's own; the example
-   address is a placeholder. Without the file the no-AI check reports
-   `HIT incomplete env-file` and the switch stops at step 4 before anything
-   changes.
+   address is a placeholder. Without the file a stage fails, and the switch
+   stops at step 1 before anything changes: the unit environment check names
+   the file (`unit-env-missing`).
 4. The notifier's egress, in a drop-in of its own,
    `/etc/systemd/system/ataniq-seat-notify.service.d/egress.conf`:
    ```

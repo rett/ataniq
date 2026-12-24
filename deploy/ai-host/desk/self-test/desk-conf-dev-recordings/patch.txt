@@ -1,0 +1,1 @@
++ deskconf 4 recordings=/var/lib/ataniq-devlaunch-recordings

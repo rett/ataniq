@@ -8,6 +8,7 @@ do, and each step names the one that holds the detail.
 It describes only what exists today: scratch leads, the console's leads view,
 `ataniqd run --scratch`, `ataniq-canary scratch-init` and `scratch-clean`, the
 canary run kit's owner-only scripts, the install kit of the managed layout (section 7),
+sending from the managed desk of a dev launch build (section 2.7),
 and the dev agent kit's renewal of a managed Claude lead's login (section 3.4). Everything here is provisional and
 unqualified, and it all runs on throwaway repositories (see [the scratch leads
 guide](scratch-leads.md)). **A step that depends on something that is not built
@@ -387,6 +388,28 @@ lead leaves the epoch's one message **spent**.
   provisioned: that is the wrong tool (see section 6). If it fails, go to
   section 6.
 
+### 2.7 The desk does not offer `m`
+
+This part is about the managed desk, not the console's leads view.
+
+- You see: a managed lead runs and its control window is open, but the desk's
+  footer has no `m message`, and `m` does nothing.
+- It proves: one of three things. Unresolved commands withhold `m`: six messages,
+  or one stop, start or brake-stop. Or the window is from before the lead started,
+  so it holds only stop and start. Or the daemon offers no sending for this lead.
+- Do: first look at the footer. If it shows `n pending` or `r receipt`, the desk
+  has unresolved commands. Press `n` to show each ID and `r` to read its receipt.
+  Once enough of them are settled, the footer shows `m message` again. If it
+  shows neither, or if fewer commands than those are left and `m` is still
+  missing, press `c` and `y` to close the window. Press `w` to ask for a new one.
+  Read the seat card before you approve it. If it says that the desk may send
+  messages, approve it: the footer then shows `m message`.
+- If it does not work: if the card says nothing about messages, the daemon offers
+  no sending, and another window will not help. Only a daemon of the dev launch
+  build with a phase 2 waiver offers it, and only for a lead whose holder takes
+  messages (see
+  [when send is offered](desk-control.md#when-send-is-offered)).
+
 ## 3. A revoked or expired agent login
 
 This section covers a live agent logged in inside a lead's sandbox. The stand-in
@@ -581,6 +604,19 @@ one. Never use `pkill`, `killall`, `pkill -f` or a pattern of any kind.
 
 Do not delete `<state root>` or `<runtime root>` to finish. They are not in the
 way, and deleting them while a lead runs breaks what the lead has bound.
+
+### 4.6 A managed lead that does not end
+
+The steps above are for scratch leads. A managed lead is stopped at the desk (see
+[managed lead stops](desk-control.md#managed-lead-stops)). Two cases need the
+owner as root. Each has its own runbook in the lead daemon guide, and neither has
+been run on a host:
+
+- The daemon cannot be started and a lead must end:
+  [ending the managed leads while the daemon is down](lead-daemon.md#ending-the-managed-leads-of-one-instance-while-the-daemon-is-down).
+- The daemon runs, and after a stop its status shows the lead `unknown` with the
+  reason `unbound-unit`:
+  [ending a unit that does not match its launch](lead-daemon.md#ending-a-unit-that-does-not-match-its-launch).
 
 ## 5. The planned handoff and cutover, and the rollback
 

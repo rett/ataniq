@@ -344,9 +344,13 @@ func mentionsDeciding(js string) bool {
 }
 
 // checkProblemLinks holds problem pages to their own inventory: the way back,
-// and a same-document GET only when the failed read can be retried.
+// and a same-document GET only when the failed read can be retried. The skip
+// link and the main navigation of a page with a live session, which
+// checkProblemNav holds, are taken out first; any other link is a finding.
 func checkProblemLinks(t *testing.T, page string, retry bool) {
 	t.Helper()
+	page = strings.Replace(page, skipLink, "", 1)
+	page = strings.Replace(page, navOf(page), "", 1)
 	allowed := []string{"a#back"}
 	if retry {
 		allowed = append(allowed, "a#retry")

@@ -119,7 +119,7 @@ options, the type, no `no-touch-required`, and no key on two accounts.
 
 - **The account and its groups (N4 section 5.1, N2 section 4.1).** The desk
   owner account exists. Each desk account (every account whose name starts
-  with the desk prefix) has the desk binary as its login shell, the password
+  with the desk prefix and is longer than it) has the desk binary as its login shell, the password
   field `*` (or a locked `!` when sshd uses PAM for it), a user number of its
   own (no service account's, no other account's), its own group as its
   primary group, membership of the desk group, and no other group: not the
@@ -136,15 +136,27 @@ options, the type, no `no-touch-required`, and no key on two accounts.
   mode 0750; the desk socket, when it is there, is root's with the desk group
   and mode 0660, and it is made by the system manager: the socket unit is
   there, root's, and sets its listen path, user, group, mode and descriptor name
-  once each as the layout says, with no drop-in folder and no copy in a folder
-  systemd reads first. The desk map is a regular file `root:ataniqd` 0640 (N4's
+  once each as the layout says; it hands its connections to the daemon (a
+  `Service=` it gives is `ataniqd.service`, an `Accept=` it gives is `no`; with no
+  `Service=` systemd pairs `ataniqd-desk.socket` with `ataniqd-desk.service`, not
+  with `ataniqd.service`, and the kit does not judge that, see Limits); and
+  no unit path has a drop-in for it in one of the three folders the kit looks
+  for (its own `ataniqd-desk.socket.d`; `ataniqd-.socket.d`, which systemd
+  applies to every socket unit whose name starts with `ataniqd-`; and
+  `socket.d`, which it applies to every socket unit, and which must be on the
+  filesystem of its unit path, as the kit does not search a mount), nor a copy
+  in a folder systemd reads first, nor a link that gives the unit a second name
+  (an alias), whose drop-ins systemd would apply to it too. The desk map is a
+  regular file `root:ataniqd` 0640 (N4's
   older `root:root` 0644 is refused, as readable by others), in folders only
   root can write, and its text is what the daemon reads; each of its lines
   names a desk account with that account's user number, and the desk owner is
   `desk:owner`. `desk.conf` is a regular file `root:root` 0644, in folders only
-  root can write, its text is what the desk binary reads, and it names this
-  instance's desk socket and the daemon's user number, never a socket under the
-  dev launch run folders.
+  root can write, its text is what the desk binary reads, with no byte that is
+  not printable ASCII, a tab, a carriage return or a line feed, and it names
+  this instance's desk socket and the daemon's user number, never a socket under
+  the dev launch run folders and never the dev launch's recordings folder or one
+  below it.
 - **sshd's effective settings (N4 sections 5.2 and 5.4).** For each desk account
   the check asks sshd for its effective settings (`sshd -T -C`, its read-only
   test mode, with the account as the user and a documentation address, which the
@@ -170,8 +182,9 @@ options, the type, no `no-touch-required`, and no key on two accounts.
   keys may not have arrived. Run the check again after the hardware-key sitting,
   when no such note may remain.
 - **The end of the session (N4 section 5.1 step 6 and section 5.4).** From the
-  settings of the login manager (`logind.conf` and its drop-ins, in the order
-  systemd applies them) each desk account's processes are killed at the end of
+  settings of the login manager (the main file `logind.conf`, which is the first
+  that exists in `/etc/systemd`, `/run/systemd`, `/usr/local/lib/systemd` and
+  `/usr/lib/systemd`, and its drop-ins, in the order systemd applies them) each desk account's processes are killed at the end of
   its session: the account is not in `KillExcludeUsers`, and either
   `KillOnlyUsers` lists it, or it is empty and `KillUserProcesses` is `yes`;
   and `RemoveIPC` is `yes` (it is by default). No desk account lingers. The
@@ -195,23 +208,23 @@ with `#` are ignored):
 |---|---|
 | `instance INST16` | the one instance file of the launcher, by its name without `.conf`; `instance none` or `instance many` when there is not exactly one |
 | `passwd NAME:UID:GID:SHELL` | every line of `/etc/passwd`, without the comment and the home folder |
-| `deskhome ACCOUNT PATH` | the home folder of each desk account (a home with an at sign or a plus sign in it is a `badname`, a stop: the listing writes an at sign as a plus sign, so the two could not be told apart) |
+| `deskhome ACCOUNT PATH` | the home folder of each desk account, never that of an account that only a line of the desk map names: that account has its other records, but no record of its home or of what is below it (a home with an at sign or a plus sign in it is a `badname`, a stop: the listing writes an at sign as a plus sign, so the two could not be told apart) |
 | `pwclass ACCOUNT CLASS` | the class of a desk account's password field: `star` (`*`), `bang` (`!`, `!!` or `!*`), `empty`, `hash` (anything else, a locked hash `!$...` too), `missing` (no entry) or `unreadable` (no readable shadow file) |
 | `group NAME:GID:MEMBERS` | every line of `/etc/group` |
 | `stat KIND UID GID MODE PATH` | KIND `d`, `f`, `l` (link, never followed), `s` (socket) or `o`; MODE octal with the special bits, from `stat -c %a`; `missing - - - PATH` or `unreadable - - - PATH` when the path cannot be read; for the desk map, `desk.conf`, the desk socket folder and socket, the state folders, each key file, the socket unit, each desk home and every entry below it (at any depth, on one filesystem), the unit of each desk account's user service manager (its record ends with `-> TARGET` when it is a link), and every folder above each of them. An at sign in a path is written as a plus sign |
 | `deskmapsize BYTES`, `deskmapeof lf`, `nolf` or `empty`, `deskmapbad COUNT` | the size of the desk map, whether its last byte is a line feed, and how many of its bytes are neither a line feed nor printable ASCII |
 | `deskmap N TEXT` | line N of the desk map, a comment line as `#` alone (a link, or a file that is not regular, is not read) |
-| `deskconfsize BYTES`, `deskconf N TEXT` | the size of `desk.conf`, and its lines the same way (tabs and carriage returns kept, as the desk binary trims them) |
+| `deskconfsize BYTES`, `deskconfbad COUNT`, `deskconf N TEXT` | the size of `desk.conf`, how many of its bytes are neither printable ASCII nor a tab, a carriage return or a line feed, and its lines the same way as the desk map's (tabs and carriage returns kept, as the desk binary trims them) |
 | `sshdmatch PATH N TEXT` | line N of `/etc/ssh/sshd_config` or of a `sshd_config.d/*.conf` file whose first word is `Match` (in any case), with its blanks folded |
 | `sshd ACCOUNT KEY VALUE` | (no record holds an at sign: in these values, and in a key line's options and type, it is written as a plus sign) each key of sshd's effective settings for the account that the check keeps (all others are dropped: host keys, ciphers, listen addresses): `forcecommand`, `authenticationmethods`, `pubkeyauthoptions`, `pubkeyacceptedalgorithms`, `authorizedkeyscommand`, `authorizedkeyscommanduser`, `authorizedprincipalsfile`, `authorizedprincipalscommand`, `trustedusercakeys`, `acceptenv`, `permituserenvironment`, `strictmodes`, `maxsessions`, `disableforwarding`, `clientaliveinterval`, `clientalivecountmax`, `usepam`, `authorizedkeysfile`, `permittunnel`, `permituserrc`; `sshd ACCOUNT unavailable` when sshd failed or printed nothing |
 | `keyline ACCOUNT N OPTIONS TYPE BLOBSHA` | each key line of the account's key file: the options as written (`-` for none, a blank inside a quoted value shown as `?`), the key type, and the SHA-256 of the key's text; never the key and never its comment. `keybad ACCOUNT N` for a line that cannot be split |
-| `logind ORDER PATH KEY VALUE` | each assignment of `KillUserProcesses`, `KillOnlyUsers`, `KillExcludeUsers` and `RemoveIPC` in the `[Login]` section of `/etc/systemd/logind.conf` and of the `logind.conf.d/*.conf` drop-ins of `/etc/systemd`, `/run/systemd`, `/usr/local/lib/systemd` and `/usr/lib/systemd`, numbered in the order systemd applies them (the main file first; drop-ins by file name across the folders, a name in an earlier folder hiding the same name in a later one). In a list, every user name that is not a desk or service account is `-`, and an empty value is `(empty)` |
+| `logind ORDER PATH KEY VALUE` | each assignment of `KillUserProcesses`, `KillOnlyUsers`, `KillExcludeUsers` and `RemoveIPC` in the `[Login]` section of the main file and of the `logind.conf.d/*.conf` drop-ins of `/etc/systemd`, `/run/systemd`, `/usr/local/lib/systemd` and `/usr/lib/systemd` (the main file is the first `logind.conf` of those four places; an entry of any type counts, so an empty file, or a link to the null device, hides the later ones), numbered in the order systemd applies them (the main file first; drop-ins by file name across the folders, a name in an earlier folder hiding the same name in a later one). In a list, every user name that is not a desk or service account is `-`, and an empty value is `(empty)` |
 | `linger ACCOUNT` | each desk account that has a file in `/var/lib/systemd/linger` |
 | `crondeny`, `cronallow`, `atdeny`, `atallow ACCOUNT yes`, `no`, `nofile` or `unreadable` | whether the desk account is a whole line of that file (`nofile`: an allow file that is not there); no other name of those files is printed |
 | `yama N` or `yama missing` | `/proc/sys/kernel/yama/ptrace_scope` |
 | `sysctl ORDER PATH VALUE` | each assignment of `kernel.yama.ptrace_scope` in `/etc/sysctl.d`, `/run/sysctl.d`, `/usr/local/lib/sysctl.d` and `/usr/lib/sysctl.d` (by file name across them, an earlier folder hiding a file of the same name) and then in `/etc/sysctl.conf` |
 | `sockunit KEY VALUE` | the `[Socket]` lines of the socket unit, read as systemd reads them (leading blanks stripped; blank and comment lines skipped; an empty value as `-`); a line of that section the check cannot read as `KEY=VALUE`, or that ends in a backslash, is a `badline sockunit N`, a stop |
-| `unit KIND PATH` or `unit l PATH -> TARGET` | each entry named like the socket unit, or like its drop-in folder, in the system unit search paths, two levels down |
+| `unit KIND PATH` or `unit l PATH -> TARGET` | each entry named like the socket unit, like its drop-in folder or like the prefix folder `ataniqd-.socket.d`, in the system unit search paths, two levels down; and, of a folder `socket.d` that lies directly in a search path, each `*.conf` file or link, or `socket.d` itself when it is a link (never followed) or on another filesystem than its search path (kind `d`, not entered); and each link directly in a search path whose name ends in `.socket` (not the unit's own) and whose target contains `ataniqd-desk.socket` (it is a finding only when that is one of the target's parts; the target is not resolved or opened). Any other `socket.d` with no `*.conf` gives no record |
 | `badname PATH`, `badline WHAT N` | something the collector could not list safely or parse: a stop |
 
 ## What the kit refuses
@@ -315,6 +328,14 @@ named), the case of `self-test/` that trips it, and the kind it prints:
 94. [N4 5.1] the last setting of Yama's scope below 2 (case `yama-sysctl-below-two`: `YamaNotPersistent`)
 95. [N4 5.4] a desk home that the listing has no stat record of (case `home-not-listed`: `HomeWritable`)
 96. [N4 5.4] a key file that the listing has no stat record of (case `key-file-not-listed`: `KeyFileWritable`)
+97. [N2 4.2] a drop-in folder of every socket unit whose name starts with ataniqd- (case `desk-socket-prefix-dropin`: `DeskSocketNotFromManager`)
+98. [N2 4.2] a drop-in of every socket unit of the host (case `desk-socket-type-dropin`: `DeskSocketNotFromManager`)
+99. [N2 4.2] the socket unit that names a service other than the daemon's (case `desk-socket-unit-service`: `DeskSocketNotFromManager`)
+100. [N2 4.2] the socket unit that accepts connections one by one (case `desk-socket-unit-accept`: `DeskSocketNotFromManager`)
+101. [N4 1.4] desk.conf with a byte that is not printable ASCII, a tab, a carriage return or a line feed (case `desk-conf-non-ascii`: `DeskConfGrammar`)
+102. [dev 4.3] desk.conf that names the recordings folder of the dev launch (case `desk-conf-dev-recordings`: `DeskConfDevSocket`)
+103. [N2 4.2] a link that gives the socket unit a second name (case `desk-socket-alias`: `DeskSocketNotFromManager`)
+104. [N2 4.2] a folder for the drop-ins of all socket units on another filesystem than its unit path (case `desk-socket-type-folder-mount`: `DeskSocketNotFromManager`)
 
 ## When the kit stops
 
@@ -426,10 +447,29 @@ and mode 0660; or the socket unit is missing, is not a regular file of root that
 others cannot write, or does not set `ListenStream` to the desk socket's path,
 `SocketUser` to root, `SocketGroup` to the desk group, `SocketMode` to 0660 and
 `FileDescriptorName` to the descriptor name, once each (and no other way to
-listen); or a drop-in folder of the unit, or a copy or a link of it in a folder
-systemd reads before `/etc/systemd/system`, stands in a unit path. Fix the unit
-as root, and have the system manager make the socket again. An absent socket is
-only a note: it appears when the unit first listens.
+listen); or it gives a `Service` other than the daemon's unit, or an `Accept`
+other than no, so that another service, or one of its own for each connection,
+would get the desk (either may be left out, and an empty value is refused; with
+no `Service`, systemd pairs the socket with `ataniqd-desk.service`, not with the
+daemon, which the kit does not judge, see Limits); or a
+drop-in for the unit, or a copy or a link of it in a folder systemd reads before
+`/etc/systemd/system`, stands in a unit path. The kit looks for three drop-in
+folders: the unit's own (`ataniqd-desk.socket.d`) and the one of every socket
+unit whose name starts with `ataniqd-` (`ataniqd-.socket.d`), both refused even
+when empty, and the one of all socket units (`socket.d`), refused for each
+`.conf` in it that is not a link to the null device, when it is itself a link,
+and when it is on another filesystem than its unit path (the check does not go
+into a mount, so its files cannot be judged; an empty one is refused too, and a
+bind mount of the same filesystem is searched like a folder). The owner removes
+the mount or puts the folder on the filesystem of its unit path. A link in a
+unit path whose name ends in `.socket` and whose target has
+`ataniqd-desk.socket` as one of its parts (a second name, or alias, of the
+unit, which gets the drop-ins of that name too) is refused with or without a
+folder for them: the layout has no second name, and the kit does not work out
+which link wins or follow the target. Remove the link that gives the second
+name. A link in a wants folder, such as `sockets.target.wants/ataniqd-desk.socket`,
+is no alias and stays. Fix the unit as root, and have the system manager make
+the socket again. An absent socket is only a note: it appears when the unit first listens.
 
 **22. DesksMapWorldReadable.** The desk map can be read by others. N4's older
 rule (`root:root`, mode 0644) is refused: the layout is group of the daemon, mode
@@ -450,10 +490,13 @@ and no user number, account or name twice. The finding names the first line that
 breaks it. Correct that line.
 
 **25. DesksMapAccountMismatch.** A line of the desk map names an account that is
-not in `/etc/passwd` or does not start with the desk prefix, or gives an account
-a user number other than its own; or a desk account has no line; or the line of
-the desk owner is not `desk:owner`. Make the map and the accounts agree. (When
-the map breaks the grammar, only that is reported, until it is fixed.)
+not in `/etc/passwd`, does not start with the desk prefix or is that prefix
+alone, or gives an account a user number other than its own; or a desk account
+has no line; or the line of the desk owner is not `desk:owner`. Make the map and
+the accounts agree. The kit judges an account that a line names as a desk
+account, but does not list or judge its home when its name is not a desk
+account's. (When the map breaks the grammar, only that is reported, until it is
+fixed.)
 
 **26. DeskConfMode.** `desk.conf` is missing, is a link or not a regular file, is
 not exactly `root:root` with mode 0644 (the desk binary runs as the desk account
@@ -467,11 +510,16 @@ optional key `recordings` at most once and nothing else, a socket that is an abs
 empty, `.` or `..` element and no trailing slash, a `recordings` path that is
 absolute and clean (no empty, `.` or `..` element, no trailing slash, not the
 root alone), a `uid` that is a positive number that fits 32 bits, at most 4 KiB.
-The finding names the reason. Correct the file.
+The kit also refuses a byte that is not printable ASCII, a tab, a carriage
+return or a line feed, anywhere in the file, in a comment too, where the desk
+accepts it. The finding names the reason, never the byte. Correct the file.
 
 **28. DeskConfDevSocket.** `desk.conf` names a socket under the dev launch run
-folders: residue of a dev launch on a production host. Remove what the dev
-launch left, and write `desk.conf` again with this instance's socket.
+folders, or its `recordings` line names the dev launch's recordings folder or one
+below it: residue of a dev launch on a production host. The finding on the
+`recordings` line names the dev launch's folder, not the line's value. Remove
+what the dev launch left, and write `desk.conf` again with this instance's
+socket, and with this layout's recordings folder or no `recordings` line.
 
 **29. DeskConfTarget.** `desk.conf` does not name this instance's desk socket, or
 a user number other than the daemon's. Write it again with the socket path the
@@ -634,17 +682,43 @@ configuration, and run the check again.
 
 - The kit's rule for the login manager is to verify against the installed
   systemd (`systemd-analyze cat-config systemd/logind.conf`, and logind's source
-  for that version). It reads `/etc/systemd/logind.conf` as the main file, and
-  the four `logind.conf.d` folders, only.
+  for that version). As the main file the kit reads the first `logind.conf` of
+  `/etc/systemd`, `/run/systemd`, `/usr/local/lib/systemd` and
+  `/usr/lib/systemd`; the installed systemd may read only the one of
+  `/etc/systemd`, so always make that comparison. Beside the main file the kit
+  reads the four `logind.conf.d` folders, only.
+- The kit does not work out that a link to the null device in the `socket.d` of
+  one unit path hides the file of the same name in the `socket.d` of a later
+  one: it reports that file, which can only make it refuse more.
+- The kit refuses a link that gives the desk socket's unit a second name (an
+  alias), and does not search for the drop-in folders of that name: the refusal
+  covers them. It refuses such a link whether or not another unit path masks it
+  or its target lies outside the unit paths (systemd then takes it as a unit of
+  its own): it does not work out which link wins.
+- Two search paths with the same device and inode are read once, under the
+  first. If one is a bind mount of the other and a `socket.d` is mounted below
+  the second alone, the kit does not see it. That layout needs root.
 - The sudo rules of a desk account are AP14's check (`deploy/ai-host/ap14-level1.sh`),
   not this kit's. The trust root and the digest of the desk binary are the
   service-user kit's (`deploy/ai-host/svc-users`). Whether sshd needs the desk
   binary in `/etc/shells` (if `pam_shells` is on) is for the sitting to verify,
   as N4 section 5.1 says.
+- The kit neither lists nor judges a unit named `ataniqd-desk.service`, which
+  systemd pairs with the desk socket's unit when that has no `Service=`. So an
+  absent `Service=` is accepted and not judged, though the socket would then not
+  hand its connections to the daemon. `deploy/ai-host/svc-users/install.sh`
+  always writes `Service=` with the daemon's unit of its names file, which is
+  `ataniqd.service` with the release names.
 - The kit needs a POSIX `awk`; it was tested with GNU awk only.
 - A control character, or a byte that is not ASCII, in a file the kit reads shows
-  as `?` in the listing. For `desk.conf` that can only make the kit refuse more
-  than the desk binary does, never less.
+  as `?` in the listing. In `desk.conf` the kit counts every byte that is not
+  printable ASCII, a tab, a carriage return or a line feed, and refuses the file
+  when there is one. The desk refuses a NUL in the path of the socket or of the
+  recordings and accepts any other such byte there. It accepts each of them in
+  a comment, and trims those that it takes for a blank (a form feed, a vertical
+  tab, some blanks that are not ASCII) at the ends of a line, a key and a
+  value. So the kit may refuse a file that the desk accepts, never accept a file
+  whose text the desk refuses.
 
 ## Exit status
 
