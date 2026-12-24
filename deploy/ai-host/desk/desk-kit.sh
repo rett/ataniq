@@ -166,7 +166,7 @@ KIND_TABLE='1|finding|DeskOwnerMissing|the desk owner account does not exist. Cr
 18|finding|DeskSocketFolderNotRootOwned|the desk folder in the instance'\''s runtime folder is missing, is a link, or is not owned by root, so a desk account could replace the socket. Make it a folder of root.
 19|finding|DeskSocketFolderGroup|the desk folder in the instance'\''s runtime folder has a group other than the desk group. Give it the desk group.
 20|finding|DeskSocketFolderMode|the desk folder in the instance'\''s runtime folder has a mode other than 0750. Make it 0750.
-21|finding|DeskSocketNotFromManager|the desk socket is not made by the system manager as this layout says: the socket is not owned by root with the desk group and mode 0660, or the socket unit is missing or does not set its listen path, user, group, mode and descriptor name as the layout says (once each), or a drop-in folder or a shadowing copy of the unit stands in a unit path. Fix the unit as root, and have the system manager make the socket again.
+21|finding|DeskSocketNotFromManager|the desk socket is not made by the system manager as this layout says: the socket is not owned by root with the desk group and mode 0660, or the socket unit is missing or does not set its listen path, user, group, mode and descriptor name as the layout says (once each), or a drop-in that reaches the unit (in its own folder, in the folder of the units whose names start with ataniqd-, or in the folder of all socket units) or a shadowing copy of the unit stands in a unit path. Fix the unit as root, and have the system manager make the socket again.
 22|finding|DesksMapWorldReadable|the desk map can be read by others (the old rule was root:root 0644; the layout is now group ataniqd, mode 0640). Make it 0640 with the daemon'\''s group.
 23|finding|DesksMapMode|the desk map is missing, is a link or not a regular file, is not owned by root, has a group other than the daemon'\''s, can be written by its group or others, has a set-id or sticky bit, has a mode other than 0640, or stands below a folder that is not root'\''s or that others can write. Make it a regular file of root, the daemon'\''s group, mode 0640.
 24|finding|DesksMapGrammar|the desk map breaks the grammar the daemon reads: printable ASCII only, every line ending in a line feed, at most 16 KiB and 64 entries, each line empty, a comment or exactly a user number, an account, desk: and a name, and owner, with single spaces, and at least one entry, with no user number, account or name twice. The daemon would refuse the whole file. Make the file as the line it names says.
@@ -564,10 +564,14 @@ rec_sockunit() {
   ' "$su_f"
 }
 
-# rec_units prints the entries named ataniqd-desk.socket or ataniqd-desk.socket.d
-# in the system unit search paths, down to two levels (a folder of links to
-# units, such as a wants folder, included). Two search paths that are one folder
-# (a link) are read once.
+# rec_units prints the entries of the system unit search paths that make or
+# change the desk socket unit: those named ataniqd-desk.socket,
+# ataniqd-desk.socket.d or ataniqd-.socket.d (the drop-in folder of every socket
+# unit whose name starts with ataniqd-), down to two levels (a folder of links to
+# units, such as a wants folder, included); and, of the folder socket.d directly
+# in a search path (the drop-in folder of every socket unit), each *.conf file or
+# link, or socket.d itself when it is a link, which find does not follow. Two
+# search paths that are one folder (a link) are read once.
 rec_units() {
   ru_seen=
   for ru_d in /etc/systemd/system /etc/systemd/system.control /etc/systemd/system.attached \
@@ -580,8 +584,12 @@ rec_units() {
       *" $ru_id "*) continue ;;
     esac
     ru_seen="$ru_seen $ru_id"
-    tf_find "$ru_d" 2 \( -name ataniqd-desk.socket -o -name ataniqd-desk.socket.d \) | RU_D=$ru_d awk -F'\t' '
+    tf_find "$ru_d" 2 \( -name ataniqd-desk.socket -o -name ataniqd-desk.socket.d -o -name ataniqd-.socket.d \
+      -o -name socket.d -type l -o -path '*/socket.d/*.conf' \( -type f -o -type l \) \) | RU_D=$ru_d awk -F'\t' '
       /^badname / || /^badline / { print; next }
+      # A socket.d that is not directly in the search path is no drop-in folder.
+      $2 ~ /\/socket\.d$/ { next }
+      $2 ~ /\.conf$/ && $2 !~ /^socket\.d\// { next }
       {
         k = $1
         if (k != "d" && k != "f" && k != "l" && k != "s") k = "o"
@@ -1368,9 +1376,16 @@ judge_files() {
       else if (unlisted(SOCKUNIT)) finding("DeskSocketNotFromManager", SOCKUNIT " is not in the listing, so it cannot be judged")
       for (i = 1; i <= nu; i++) {
         b = base(upath[i])
+        dir = upath[i]; sub(/\/[^\/]*$/, "", dir)
+        if (b == "ataniqd-.socket.d") { finding("DeskSocketNotFromManager", upath[i] " is a drop-in folder of every socket unit whose name starts with ataniqd-, which could change what ataniqd-desk.socket sets"); continue }
+        if (b == "socket.d" && ukind[i] == "l") { finding("DeskSocketNotFromManager", upath[i] " is a link, and the check does not follow links: the drop-ins of every socket unit in it cannot be judged"); continue }
+        if (base(dir) == "socket.d" && ends(b, ".conf")) {
+          # A link to the null device sets nothing.
+          if (ukind[i] != "l" || utarget[i] != "/dev/null") finding("DeskSocketNotFromManager", upath[i] " is a drop-in of every socket unit of the host, which could change what ataniqd-desk.socket sets")
+          continue
+        }
         sb = ends(b, ".socket.d") ? substr(b, 1, length(b) - 2) : b
         if (sb != "ataniqd-desk.socket") continue
-        dir = upath[i]; sub(/\/[^\/]*$/, "", dir)
         if (sb != b) finding("DeskSocketNotFromManager", upath[i] " is a drop-in folder of " sb ", which could change what the unit sets")
         else if (dir == "/etc/systemd/system.control" || dir == "/run/systemd/system.control" || dir == "/run/systemd/transient" || dir == "/run/systemd/generator.early" || (dir == "/etc/systemd/system" && ukind[i] != "f")) finding("DeskSocketNotFromManager", upath[i] " is a copy or a link of " sb " that systemd reads before " SOCKUNIT)
       }
