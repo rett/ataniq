@@ -65,10 +65,12 @@
 // exclusively and without following a link, mode 0640, synced and closed, and
 // then hard-linked to period-start, which fails when period-start exists:
 // then the existing one is read and judged as above, and never replaced. The
-// temporary name is unlinked after the link. A temporary name left by a crash,
-// a link or a file of another owner included, is unlinked before the write and
-// the write is done again; it is never a period-start, a segment or a failure.
-// An age rule that removes old files in the folder must leave period-start
+// temporary name is unlinked after the link. A file or a link left there, by a
+// crash or otherwise and whoever owns it, is unlinked before the write; it is
+// never a period-start, a segment or a failure. A folder there cannot be
+// unlinked: the recording stops with start-file until the folder is removed.
+// Any other failure of that unlink is a disk failure, as for every other file
+// operation. An age rule that removes old files in the folder must leave period-start
 // and period-start.tmp alone, or it starts a new period.
 //
 // The recorder reads the switch before each segment and once a minute while it

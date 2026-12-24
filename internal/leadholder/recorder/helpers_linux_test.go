@@ -111,6 +111,9 @@ type fakeDisk struct {
 	// fails with segErr; 0 is none.
 	segFailAt int
 	segErr    error
+	// removeErr is the error of the unlink of a path, by path; the unlink
+	// does not happen while one is set.
+	removeErr map[string]error
 	uid       map[string]uint32
 	gid       map[string]uint32
 }
@@ -145,6 +148,16 @@ func (d *fakeDisk) Free(string) (uint64, uint64, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.free, d.total, nil
+}
+
+func (d *fakeDisk) Remove(path string) error {
+	d.mu.Lock()
+	err := d.removeErr[path]
+	d.mu.Unlock()
+	if err != nil {
+		return &fs.PathError{Op: "unlink", Path: path, Err: err}
+	}
+	return d.OSDisk.Remove(path)
 }
 
 func (d *fakeDisk) Create(path string, perm fs.FileMode) (File, error) {

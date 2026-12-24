@@ -38,7 +38,9 @@ const (
 	// or wrong.
 	StateFolder = "folder"
 	// StateStartFile: the project's period-start file is malformed, wrongly
-	// owned or a link, or could not be written.
+	// owned, a link or unreadable, or the temporary name period-start.tmp is
+	// a folder or is taken again while the file is written. Another failure
+	// of the write is a disk failure.
 	StateStartFile = "start-file"
 	// StateLowSpace: the file system has less free space than the floor.
 	StateLowSpace = "low-space"
@@ -1009,9 +1011,11 @@ func (r *Recorder) readStart() (time.Time, string) {
 // StartTempName (exclusively, without following a link, mode 0640), synced
 // and closed, and then linked to period-start, which fails when period-start
 // exists: then that one is read and judged as the check does, and never
-// replaced. A temporary name left by a crash, whatever it is, is unlinked
-// first (unlink never follows a link), so it never redirects the write and
-// never counts as a failure.
+// replaced. A temporary name left by a crash is unlinked first (unlink never
+// follows a link), so a file or a link there never redirects the write and
+// never counts as a failure. A folder there cannot be unlinked: that stops the
+// recording with start-file until it is removed. Any other failure of the
+// unlink is a disk failure, as every other failed file operation.
 func (r *Recorder) writeStart(start time.Time) (time.Time, string) {
 	path := filepath.Join(r.project, StartFileName)
 	tmp := filepath.Join(r.project, StartTempName)
@@ -1019,8 +1023,11 @@ func (r *Recorder) writeStart(start time.Time) (time.Time, string) {
 	var code string
 	err := r.do(func() error {
 		if err := r.disk.Remove(tmp); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			code = StateStartFile // a folder, or a name the holder may not remove
-			return nil
+			if r.isFolder(tmp, err) {
+				code = StateStartFile
+				return nil
+			}
+			return err
 		}
 		f, err := r.disk.Create(tmp, filePerm)
 		if errors.Is(err, fs.ErrExist) {
@@ -1061,6 +1068,20 @@ func (r *Recorder) writeStart(start time.Time) (time.Time, string) {
 		return time.Time{}, errCode(err)
 	}
 	return period, code
+}
+
+// isFolder reports whether err, the error of removing path, says that path is
+// a folder: EISDIR, or EPERM where the system answers so for a folder (the
+// folder is then looked at). It runs in the worker.
+func (r *Recorder) isFolder(path string, err error) bool {
+	switch {
+	case errors.Is(err, syscall.EISDIR):
+		return true
+	case errors.Is(err, syscall.EPERM):
+		fi, lerr := r.disk.Lstat(path)
+		return lerr == nil && fi.Mode.IsDir()
+	}
+	return false
 }
 
 // enforceCap removes the oldest segments of the project's folder until they

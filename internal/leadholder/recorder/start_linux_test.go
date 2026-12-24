@@ -3,6 +3,7 @@ package recorder
 import (
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -139,4 +140,103 @@ func TestPlantedTemporaryName(t *testing.T) {
 			t.Fatalf("period-start made: %v", err)
 		}
 	})
+}
+
+// Only a name that cannot be unlinked because it is a folder (EISDIR, or EPERM
+// for a folder) stops writeStart with start-file. Every other failure of the
+// unlink is a disk failure, and the temporary name is left as it is.
+func TestTemporaryNameUnlinkFailure(t *testing.T) {
+	file := func(r *rig, tmp string) { must(r.t, os.WriteFile(tmp, []byte("2026-03-0"), 0o640)) }
+	folder := func(r *rig, tmp string) { must(r.t, os.Mkdir(tmp, 0o700)) }
+	cases := []struct {
+		name  string
+		plant func(r *rig, tmp string)
+		errno error
+		want  string
+	}{
+		{"eisdir", folder, syscall.EISDIR, StateStartFile},
+		{"eperm-folder", folder, syscall.EPERM, StateStartFile},
+		{"eperm-file", file, syscall.EPERM, StateDiskFailed},
+		{"eperm-link", func(r *rig, tmp string) { must(r.t, os.Symlink(r.root, tmp)) }, syscall.EPERM, StateDiskFailed},
+		{"eio", file, syscall.EIO, StateDiskFailed},
+		{"erofs", file, syscall.EROFS, StateDiskFailed},
+		{"eacces", file, syscall.EACCES, StateDiskFailed},
+		{"enospc", file, syscall.ENOSPC, StateDiskFull},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t, Limits{})
+			tmp := filepath.Join(r.project, StartTempName)
+			tc.plant(r, tmp)
+			r.disk.set(func(d *fakeDisk) { d.removeErr = map[string]error{tmp: tc.errno} })
+			rec := r.worker()
+			period, code := rec.writeStart(r.clk.Now())
+			if !period.IsZero() || code != tc.want {
+				t.Fatalf("writeStart: %v, %q; want the zero time, %q", period, code, tc.want)
+			}
+			if _, err := os.Lstat(filepath.Join(r.project, StartFileName)); !os.IsNotExist(err) {
+				t.Fatalf("period-start made: %v", err)
+			}
+			if _, err := os.Lstat(tmp); err != nil {
+				t.Fatalf("the temporary name is gone: %v", err)
+			}
+		})
+	}
+}
+
+// In a running recorder a folder at the temporary name is the state
+// start-file and no failure; any other failure of the unlink is disk-failed
+// and counted in Failures. Both are tried again once a minute and record when
+// the cause is gone.
+func TestTemporaryNameBlocksTheRecording(t *testing.T) {
+	cases := []struct {
+		name     string
+		plant    func(r *rig, tmp string)
+		clear    func(r *rig, tmp string)
+		want     string
+		failures uint64
+	}{
+		{"folder",
+			func(r *rig, tmp string) { must(r.t, os.Mkdir(tmp, 0o700)) },
+			func(r *rig, tmp string) { must(r.t, os.Remove(tmp)) },
+			StateStartFile, 0},
+		{"eio",
+			func(r *rig, tmp string) {
+				r.disk.set(func(d *fakeDisk) { d.removeErr = map[string]error{tmp: syscall.EIO} })
+			},
+			func(r *rig, tmp string) { r.disk.set(func(d *fakeDisk) { d.removeErr = nil }) },
+			StateDiskFailed, 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t, Limits{})
+			tmp := filepath.Join(r.project, StartTempName)
+			tc.plant(r, tmp)
+			r.start()
+			c := r.conn()
+			c.welcome()
+			c.snapshot(0, size100x30)
+			r.waitState(tc.want)
+			r.eventually("the connection closed", c.closed)
+			r.idle()
+			if st := r.rec.Status(); st.Failures != tc.failures || st.Segments != 0 {
+				t.Fatalf("status %+v", st)
+			}
+			if _, err := os.Lstat(filepath.Join(r.project, StartFileName)); !os.IsNotExist(err) {
+				t.Fatalf("period-start made: %v", err)
+			}
+			tc.clear(r, tmp)
+			r.clk.advance(time.Minute)
+			c2 := r.conn()
+			c2.welcome()
+			c2.snapshot(0, size100x30)
+			r.eventually("the snapshot", func() bool { return r.rec.Status().Records == 3 })
+			if st := r.rec.Status(); st.Failures != tc.failures || st.State != StateRecording || st.Segments != 1 {
+				t.Fatalf("status %+v", st)
+			}
+			if _, err := os.Stat(filepath.Join(r.project, StartFileName)); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
 }
