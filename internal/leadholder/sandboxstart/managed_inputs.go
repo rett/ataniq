@@ -74,8 +74,10 @@ func JudgeManaged(m managedprovision.Managed, raw []byte, t unitid.Tuple) (Manag
 	return mi, nil
 }
 
-// managedPolicy is the network policy of every managed start.
-const managedPolicy = sandboxnet.PolicyDropLocal
+// managedPolicy is the network policy of every managed start. It follows the
+// managed policy: the switch of managed starts to another policy changes
+// sandboxnet.ManagedPolicy alone, and this line with it.
+const managedPolicy = sandboxnet.ManagedPolicy
 
 // checkEgress holds what the start card says of the network to the policy: the
 // owner approves those words, so they must be true of the start. The other

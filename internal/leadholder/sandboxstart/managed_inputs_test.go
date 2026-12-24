@@ -89,7 +89,7 @@ func TestManagedInputsJudge(t *testing.T) {
 		}
 	})
 	// policyCard is the golden with a card whose egress is the policy's.
-	policy, err := sandboxnet.LookupPolicy(sandboxnet.PolicyDropLocal)
+	policy, err := sandboxnet.LookupPolicy(sandboxnet.ManagedPolicy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,13 +116,13 @@ func TestManagedInputsJudge(t *testing.T) {
 				t.Errorf("%s: %v", name, err)
 				continue
 			}
-			if mi.Inputs.Network != sandboxnet.PolicyDropLocal {
+			if mi.Inputs.Network != sandboxnet.ManagedPolicy {
 				t.Errorf("%s: the network policy is %q", name, mi.Inputs.Network)
 			}
 			// Both halves take the profile from managedPin, which knows no
 			// other policy.
 			pin, err := managedPin(mi.Inputs)
-			if err != nil || pin.Network != sandboxnet.PolicyDropLocal {
+			if err != nil || pin.Network != sandboxnet.ManagedPolicy {
 				t.Errorf("%s: managedPin gives %q, %v", name, pin.Network, err)
 			}
 			for _, other := range []sandboxnet.PolicyName{"", sandboxnet.PolicyOpen, "drop-local/2"} {
@@ -176,7 +176,7 @@ func TestManagedInputsJudge(t *testing.T) {
 	})
 	t.Run("NoFileNamesThePolicy", func(t *testing.T) {
 		for _, key := range []string{"network", "Network", "network_policy", "policy"} {
-			m := editInner(t, gm, func(o map[string]any) { o[key] = string(sandboxnet.PolicyDropLocal) })
+			m := editInner(t, gm, func(o map[string]any) { o[key] = string(sandboxnet.ManagedPolicy) })
 			refused(t, m, "inputs")
 			if _, err := parseInputs(m.Inputs); err == nil || !strings.Contains(err.Error(), "unknown key") {
 				t.Errorf("%s: %v, want an unknown key", key, err)
