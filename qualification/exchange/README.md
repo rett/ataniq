@@ -127,6 +127,18 @@ Its format is package `internal/intake/policy`'s. This folder holds two.
   the entries that are not ordinary. A new changelog fragment or a new guide
   on the list does not change it; a change of the border does, and so shows
   in review.
+- **The confinement code:** a managed lead that works on this repository edits
+  the code that confines it, so no path of that code may be on the ordinary
+  list, now or after a later widening. `TestRepoPolicyConfinementIsNeverOrdinary`
+  reads the raw `ordinary` list of `ataniq.policy.json` and holds that no
+  pattern can match a path below one of the folders in `confinementFolders`
+  (`policy_test.go`), the lists of the folders of the limits, the approval and
+  host layout, the intake and the commands that run them, plus the folders
+  planned for the network limit's proxy and the request channel. An
+  `owner_first` rule does not excuse a pattern, since it could be taken back.
+  Each folder must exist, and a new package of the confinement is added to the
+  list in the change that makes it. `TestConfinementReach` tests the function
+  that decides a pattern's reach against the intake's own matcher.
 - **Guides that are rules:** an agent reads a guide that
   [`AGENTS.md`](../../AGENTS.md) links as a rule of what it may run, and
   [`docs/lead-intake.md`](../../docs/lead-intake.md) is the manual of the
