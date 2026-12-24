@@ -1946,13 +1946,14 @@ It prints one line per hit and the exit status:
       csh's `setenv $n v`, fish's `set $n v` and `set (cmd) v`):
       `env-syntax`;
     - an assigning expansion that sets the variable another one names
-      (`${!n:=v}`, zsh's `${(P)n::=v}`): `env-syntax`;
+      (`${!n:=v}`), or that has any of zsh's flags (`${(P)n::=v}`,
+      `${(U)n::=v}`): `env-syntax`; write the assignment plainly (`n=v`);
     - a `'` in a `${...}` inside double quotes that shells read differently
       (`"${X:-it's}"`): `env-syntax`; put the text in a variable of its own;
     - a here-document inside `<(...)` or `>(...)`: `env-syntax`. One inside
-      `$(...)` or an array makes a clean file `env-syntax` when it holds an odd
-      number of apostrophes (`it's`): take the apostrophe out, or move the text
-      to a file of its own.
+      `$(...)` or an array can make a clean file `env-syntax` when it holds an
+      apostrophe (`it's`): take the apostrophe out, or move the text to a file
+      of its own.
 
     A file that sets `ZDOTDIR`, an assigning expansion such as
     `${ZDOTDIR:=...}` included, is `env-syntax` too: take the setting out and
@@ -2247,9 +2248,11 @@ link above the last component does not change the ID and is not refused.
   name an assigning expansion sets (`${NAME=...}`, `${NAME:=...}`, zsh's `${NAME::=...}`), also in double
   quotes, with a subscript (`${NAME[0]:=...}`) and behind zsh's `=`, `^` and
   `~` (`${=NAME:=...}`), in backquotes and in a here-document whose delimiter
-  is not quoted; comments, single-quoted text, other values, and the commands
+  is not quoted; comments, other values, and the commands
   in a substitution or a here-document are never read for names (but for the
-  command in fish's `(cmd)`, which is read as one). In a `${...}`
+  command in fish's `(cmd)`, which is read as one), and single-quoted text is
+  not searched for expansions (but a quoted word `'NAME=value'` among the
+  arguments of a command counts, see below). In a `${...}`
   inside double quotes shells differ on a `'`: one whose text up to the next
   `'` holds a `}`, `"`, `$` or a backquote, or ends in a backslash, is
   `HIT incomplete env-syntax <file>`, and a `[[ ... ]]` conditional
@@ -2258,12 +2261,14 @@ link above the last component does not change the ID and is not refused.
   read. A word `NAME=value` among the
   arguments of any other command counts too, whatever the command is
   (`nohup env NAME=value cmd`, `$cmd NAME=value`, and so `echo NAME=value`);
-  only those of `alias` do not. A command behind `builtin`, `command`, `exec`,
+  only the words of `alias`, of sh's `set` and of a `for` list, and those after
+  a sourced path, do not. A command behind `builtin`, `command`, `exec`,
   `time` or zsh's `noglob`, `nocorrect` and `-` (`command -p` and `--`
   included) is read as if it stood alone;
   `command -v` and `command -V` only look one up and set nothing. A
   redirection before or between the words of a command (`2>/dev/null export
-  NAME=value`, `{fd}>file`, zsh's and csh's `>! file`) is passed over with its descriptor and its target,
+  NAME=value`, `{fd}>file`, zsh's and csh's `>! file`) is passed over with its
+  descriptor and its target,
   and a process substitution (`<(cmd)`) is one word, whose commands are not
   read. A function
   body (`NAME() { ... }`, `function NAME { ... }`) is followed by its braces:
