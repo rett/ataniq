@@ -128,7 +128,7 @@ func (e *env) cmdReview(args []string) int {
 		// Without the records there is no failure to see, as there is no
 		// pass.
 		if store != nil {
-			if _, failed, found, err = e.finalFailure(src, store, c.project, pol.Digest(), rev.Tip); err != nil {
+			if _, failed, found, err = e.finalFailure(src, c.project, pol.Digest(), rev.Tip, store); err != nil {
 				return e.fail("review", err)
 			}
 		}

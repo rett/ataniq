@@ -175,6 +175,8 @@ func TestUsageErrors(t *testing.T) {
 		"review records owner":   {"review", "--state", s, "--project", p, "--role", testRole, "--branch", "main", "--target", "main", "--records-owner", "0"},
 		"classify records owner": {"classify", "--policy", "x", "--records-owner", "0"},
 		"verify records owner":   {"verify", "--state", s, "--project", p, "--role", testRole, "--branch", "main", "--gate", "a=true", "--sandbox", "x", "--records", w.records, "--work", w.work, "--records-owner", "0"},
+		"checks without owner":   {"integrate", "--state", s, "--project", p, "--role", testRole, "--branch", "main", "--target", "main", "--tip", strings.Repeat("a", 40), "--digest", strings.Repeat("a", 64), "--accept-change", "--records", w.records, "--verifications", w.other},
+		"owner without checks":   {"integrate", "--state", s, "--project", p, "--role", testRole, "--branch", "main", "--target", "main", "--tip", strings.Repeat("a", 40), "--digest", strings.Repeat("a", 64), "--accept-change", "--records", w.records, "--verifications-owner", "0"},
 		"fetch with readers":     {"fetch", "--state", s, "--project", p, "--role", testRole, "--sandbox", "x", "--readers"},
 	}
 	names := make([]string, 0, len(cases))

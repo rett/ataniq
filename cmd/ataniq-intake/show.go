@@ -75,6 +75,9 @@ func utc(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 // in the owner's records and are shown escaped.
 const gatesHeading = "Gates that the pass stands for (your records, shown escaped):"
 
+// gatesOfHeading is gatesHeading for a pass in the records of another account.
+const gatesOfHeading = "Gates that the pass stands for (records of the account %d, shown escaped):"
+
 // maxGateBytes cuts the command of a gate in the output.
 const maxGateBytes = 400
 

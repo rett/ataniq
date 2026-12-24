@@ -23,9 +23,10 @@ func (e *env) cmdIntegrate(args []string) int {
 	var c common
 	c.bind(fs)
 	var (
-		role, branch, target, tip, digest, records, policyPath string
-		acceptChange, ordinary                                 bool
-		acceptPaths, rules                                     listFlag
+		role, branch, target, tip, digest, records, policyPath, verifications string
+		acceptChange, ordinary                                                bool
+		acceptPaths, rules                                                    listFlag
+		verificationsOwner                                                    accountFlag
 	)
 	fs.StringVar(&role, "role", "", "")
 	fs.StringVar(&branch, "branch", "", "")
@@ -36,6 +37,8 @@ func (e *env) cmdIntegrate(args []string) int {
 	fs.Var(&acceptPaths, "accept-path", "")
 	fs.Var(&rules, "path-rule", "")
 	fs.StringVar(&records, "records", "", "")
+	fs.StringVar(&verifications, "verifications", "", "")
+	fs.Var(&verificationsOwner, "verifications-owner", "")
 	fs.StringVar(&policyPath, "policy", "", "")
 	fs.BoolVar(&ordinary, "ordinary", false, "")
 	if code, done := e.parse("integrate", fs, args); done {
@@ -68,6 +71,8 @@ func (e *env) cmdIntegrate(args []string) int {
 		return e.fail("integrate", usagef("--path-rule does not go with --policy: the rules are the policy's"))
 	case ordinary && given["accept-path"]:
 		return e.fail("integrate", usagef("--accept-path does not go with --ordinary: an ordinary change has no path to accept"))
+	case given["verifications"] != verificationsOwner.given:
+		return e.fail("integrate", usagef("--verifications DIR and --verifications-owner UID go together: the records folder of the account that checks, and its number"))
 	}
 	if err := need("tip", tip, "digest", digest, "records", records); err != nil {
 		return e.fail("integrate", err)
@@ -96,6 +101,14 @@ func (e *env) cmdIntegrate(args []string) int {
 	}
 	if err := owned("records", records, c.state); err != nil {
 		return e.fail("integrate", err)
+	}
+	if verificationsOwner.given {
+		if err := owned("verifications", verifications, c.state); err != nil {
+			return e.fail("integrate", err)
+		}
+		if err := different("verifications", verifications, "records", records); err != nil {
+			return e.fail("integrate", err)
+		}
 	}
 	req := intake.IntegrateRequest{
 		Project: c.project,
@@ -127,6 +140,16 @@ func (e *env) cmdIntegrate(args []string) int {
 	}
 	defer store.Close()
 	req.Store = store
+	gates := gatesHeading
+	if verificationsOwner.given {
+		checks, err := openRecords(verifications, verificationsOwner)
+		if err != nil {
+			return e.fail("integrate", fmt.Errorf("--verifications: %w", err))
+		}
+		defer checks.Close()
+		req.Verifications = checks
+		gates = fmt.Sprintf(gatesOfHeading, verificationsOwner.uid)
+	}
 
 	src := sourceOf(e, m)
 	var rec intake.IntakeRecord
@@ -142,11 +165,11 @@ func (e *env) cmdIntegrate(args []string) int {
 	)
 	switch {
 	case err == nil:
-		e.printIntegrated(rec, role, b, t, m.Path())
+		e.printIntegrated(rec, role, b, t, m.Path(), gates)
 		return exitOK
 	case errors.As(err, &re):
 		// The branch moved and the record is missing. The owner must know.
-		e.printIntegrated(re.Record, role, b, t, m.Path())
+		e.printIntegrated(re.Record, role, b, t, m.Path(), gates)
 		fmt.Fprintf(e.stderr, "%s integrate: the upstream branch moved, but its intake record was not written. Keep this output: it is the record.\n", program)
 		return e.fail("integrate", err)
 	case errors.Is(err, intake.ErrCheckFailed):
@@ -154,9 +177,13 @@ func (e *env) cmdIntegrate(args []string) int {
 		// its own words, as the ordinary form does.
 		var cf *checkFailedError
 		if !errors.As(err, &cf) {
-			err = e.integrateCheckFailed(src, store, c.project, req.PolicyDigest, tip)
+			err = e.integrateCheckFailed(src, req)
 		}
 		return e.fail("integrate", err)
+	case errors.Is(err, intake.ErrNotVerified) && req.Verifications != nil:
+		// Not the error itself: its hint sends the caller to verify, and a
+		// pass in the caller's own records does not count here.
+		return e.fail("integrate", refusalf("%v; with --verifications only a pass in the records of the account that --verifications-owner names counts", err))
 	case errors.As(err, &sg):
 		e.printSignOffError(sg)
 		return exitRefused
@@ -172,7 +199,7 @@ func (e *env) cmdIntegrate(args []string) int {
 	case rec.Tip != "" && (errors.Is(err, intake.ErrRecovered) || errors.Is(err, intake.ErrNotSynced)):
 		// The branch moved and the record is written: a success with a
 		// warning.
-		e.printIntegrated(rec, role, b, t, m.Path())
+		e.printIntegrated(rec, role, b, t, m.Path(), gates)
 		e.warnRecorded(err)
 		return exitOK
 	}
@@ -203,12 +230,12 @@ func (e *env) requireOrdinary(src intake.Source, req intake.IntegrateRequest, po
 	// A failed check that is final is refused as that, before the verdict:
 	// "needs-owner: no-pass" would send the reader to the owner's form, which
 	// refuses it too.
-	if _, failed, found, err := e.finalFailure(src, req.Store, req.Project, req.PolicyDigest, rev.Tip); err != nil {
+	if _, failed, found, err := e.finalFailure(src, req.Project, req.PolicyDigest, rev.Tip, checkStores(req)...); err != nil {
 		return err
 	} else if found {
 		return checkFailed(failed, "nothing was moved")
 	}
-	v, err := e.policyVerdict(src, rev, pol, req.Store, false)
+	v, err := e.policyVerdict(src, rev, pol, checkStores(req)[0], false)
 	if err != nil {
 		return err
 	}
@@ -272,8 +299,9 @@ func (e *env) printSignOffError(sg *intake.SignOffError) {
 	fmt.Fprintf(w, "Paths above are %s, shown escaped.\n", leadtext.Label)
 }
 
-// printIntegrated prints what an integration did.
-func (e *env) printIntegrated(rec intake.IntakeRecord, role, branch, target, mirrorPath string) {
+// printIntegrated prints what an integration did. gates is the heading of the
+// gates, which says whose records the pass is in.
+func (e *env) printIntegrated(rec intake.IntakeRecord, role, branch, target, mirrorPath, gates string) {
 	p := &printer{w: e.stdout}
 	p.f("Integrated: the upstream branch moved, fast-forward only.")
 	p.f("%s", heading("Branches"))
@@ -288,7 +316,7 @@ func (e *env) printIntegrated(rec intake.IntakeRecord, role, branch, target, mir
 		p.f("Policy digest: %s", rec.PolicyDigest)
 	}
 	p.f("Verification: a pass of %s, plan digest %s, output sha256 %s", utc(rec.Verification.Started), rec.Verification.PlanDigest, rec.Verification.OutputSHA256)
-	p.f("%s", gatesHeading)
+	p.f("%s", gates)
 	printGates(p, indent, rec.Verification.Gates)
 	if len(rec.SignedPaths) > 0 {
 		p.f("%s", heading("Signed paths"))

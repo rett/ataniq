@@ -163,7 +163,7 @@ func (e *env) cmdVerify(args []string) int {
 			failed intake.VerificationRecord
 			found  bool
 		)
-		if tree, failed, found, err = e.finalFailure(sourceOf(e, m), store, c.project, policyDigest, ref.ID); err != nil {
+		if tree, failed, found, err = e.finalFailure(sourceOf(e, m), c.project, policyDigest, ref.ID, store); err != nil {
 			return e.fail("verify", err)
 		}
 		if found {

@@ -237,6 +237,24 @@ func separate(recordsFlag, records, workFlag, work string) error {
 	return nil
 }
 
+// different refuses two flags that name the same folder. It compares the
+// folders and not their names, so that no symlink or second mount hides it.
+// Both paths must exist.
+func different(aFlag, a, bFlag, b string) error {
+	fa, err := os.Stat(a)
+	if err != nil {
+		return usagef("--%s: cannot read the folder: %v", aFlag, err)
+	}
+	fb, err := os.Stat(b)
+	if err != nil {
+		return usagef("--%s: cannot read the folder: %v", bFlag, err)
+	}
+	if os.SameFile(fa, fb) {
+		return usagef("--%s and --%s must be two folders", aFlag, bFlag)
+	}
+	return nil
+}
+
 // notInState refuses a path that is the state root or inside it. The path
 // must exist.
 func notInState(flagName, p, state string) error {

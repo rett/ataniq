@@ -69,8 +69,9 @@ are the same folder or one is inside the other, with symlinks resolved. --state
 must be a real folder that you own. branches, review and verify can read the
 state of another account instead, named by its number: --state-owner UID. The
 records folder is yours alone, with mode 0700. verify can write one that a group
-may read (--records-readers), and review and classify can read such a folder of
-another account (--records-owner UID).
+may read (--records-readers), and review, classify and integrate can read such a
+folder of another account (--records-owner UID; for integrate --verifications DIR
+with --verifications-owner UID).
 
 Exit status: 0 success (also with a warning on standard error); 1 a refusal you
 can act on (sign-off incomplete, not verified, a failed check that is final,
@@ -370,6 +371,7 @@ Exit status 0 only for a pass. A pass is evidence, not proof.
 	"integrate": `Usage: ataniq-intake integrate --state DIR --project NAME --role ROLE --branch BRANCH
                               --target TARGET --tip ID --digest DIGEST --accept-change
                               [--accept-path PATH]... [--path-rule PATTERN]... --records DIR
+                              [--verifications DIR --verifications-owner UID]
                               [--policy FILE [--ordinary]]
 
 Move the upstream branch TARGET to the tip of the lead branch, fast-forward
@@ -382,7 +384,18 @@ only, in the mirror. Your working checkout is not touched.
   --accept-path PATH  you accept one flagged path, as 'review' printed it;
                       one for each path under "Needs your sign-off"
   --path-rule PATTERN the same list that you gave to review
-  --records DIR       your records folder (required)
+  --records DIR       your records folder, mode 0700 (required). The intake
+                      record is written there.
+  --verifications DIR read the verification records from this folder of another
+                      account, not from --records. It has mode 02750, is only
+                      read, and must be another folder than --records and
+                      outside the state root. A pass counts from here alone, and
+                      it is the word of that account. Under a policy a failed
+                      check counts from here and from --records.
+  --verifications-owner UID
+                      the number of the account that the folder belongs to,
+                      written as for --state-owner (see 'branches -h'). It goes
+                      with --verifications, and neither goes alone.
   --policy FILE       integrate under the project's intake policy, owned by
                       root: the one that review and verify were given. A target
                       that it does not allow is refused before anything else,

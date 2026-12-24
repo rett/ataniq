@@ -78,6 +78,132 @@ func TestVerifyRecordsForReaders(t *testing.T) {
 	isEmpty(t, "the other records folder", w.records)
 }
 
+// from are the flags with which integrate takes the checks from the folder.
+func from(dir string) []string {
+	return []string{"--verifications", dir, "--verifications-owner", own()}
+}
+
+// TestReadersFlow: one account collects and integrates, and another, which
+// does not own the state, checks: init and fetch by the first, verify into the
+// shared folder and review from it by the second, integrate by the first. The
+// branch moves, the intake record is in the first one's own folder, and the
+// shared folder gets no file.
+func TestReadersFlow(t *testing.T) {
+	w, tip := collected(t)
+	shared := w.sharedRecords()
+	reader := []string{"--state-owner", own()}
+
+	w.mustOK(w.sub("verify", append(append(w.verifyArgs(testRole, "feature", "test -f feature.txt"), reader...), "--records", shared, "--records-readers")...))
+	checks := listed(t, shared)
+	if !strings.Contains(checks, "-verification-") {
+		t.Fatalf("the shared folder holds %q", checks)
+	}
+	isEmpty(t, "after verify, the first one's records", w.records)
+
+	r := w.review(testRole, "feature", "main", append(reader, "--records", shared, "--records-owner", own())...)
+	if r.tip != tip || !strings.Contains(r.text, "\n  pass of ") {
+		t.Errorf("the review from the shared folder:\n%s", r.text)
+	}
+
+	args := append(w.integrateArgs(testRole, "feature", "main", r, "Makefile"), from(shared)...)
+	before := w.refs()
+	for name, extra := range map[string][]string{
+		"a wrong account":             {"--verifications-owner", wrongOwner()},
+		"a folder that is not shared": {"--verifications", w.work},
+	} {
+		code, out, errb := w.sub("integrate", append(args[:len(args):len(args)], extra...)...)
+		if code != exitFailed || out != "" || !strings.Contains(errb, "integrate: --verifications: ") || w.refs() != before {
+			t.Errorf("%s: exit %d\n%s\n%s", name, code, out, errb)
+		}
+	}
+	isEmpty(t, "after the refusals, the first one's records", w.records)
+
+	out := w.mustOK(w.sub("integrate", args...))
+	checkOwnLines(t, "integrate --verifications", out)
+	if want := "\nGates that the pass stands for (records of the account " + own() + ", shown escaped):\n  gate check: test -f feature.txt\n"; !strings.Contains(out, want) {
+		t.Errorf("the output lacks %q:\n%s", want, out)
+	}
+	if got := refLines(w.refs())["refs/heads/main"]; got != tip {
+		t.Errorf("main is at %s, want %s", got, tip)
+	}
+	if got := listed(t, w.records); !strings.Contains(got, "-intake-") || strings.Contains(got, "\n") {
+		t.Errorf("the first one's records are %q, want one intake record", got)
+	}
+	if got := listed(t, shared); got != checks {
+		t.Errorf("integrate changed the shared folder:\n%s\nwas:\n%s", got, checks)
+	}
+}
+
+// integrateForms are the two forms of integrate under a policy, as flags.
+var integrateForms = map[string][]string{"the owner's form": nil, "the ordinary form": {"--ordinary"}}
+
+// TestIntegrateFailureInOwnRecordsIsFinal: with --verifications a failed check
+// is final in whichever of the two folders it is, though the other holds a
+// pass, and both forms refuse it as they do without the flag.
+func TestIntegrateFailureInOwnRecordsIsFinal(t *testing.T) {
+	for _, failedIn := range []string{"own", "shared"} {
+		t.Run(failedIn, func(t *testing.T) {
+			s := newPolicyScene(t)
+			shared := s.sharedRecords()
+			tip := s.change(map[string]string{"docs/a.md": "a\n"})
+			intoShared := []string{"--records", shared, "--records-readers"}
+			fail, pass := []string(nil), intoShared
+			if failedIn == "shared" {
+				fail, pass = pass, fail
+			}
+			s.fails()
+			s.mustFail(s.verifyPolicy(fail...))
+			s.passes()
+			s.mustOK(s.verifyPolicy(pass...))
+			records, checks := listed(t, s.records), listed(t, shared)
+
+			r := s.reviewPolicy()
+			for form, extra := range integrateForms {
+				code, out, errb := s.sub("integrate", s.signedArgs(r, append(from(shared), extra...)...)...)
+				if code != exitRefused || out != "" || !strings.HasPrefix(errb, "ataniq-intake integrate: refused: check-failed-final: a check of the policy failed on commit "+tip+" (run started at ") {
+					t.Errorf("%s: exit %d\n%s\n%s", form, code, out, errb)
+				}
+				s.unmoved(form)
+			}
+			if listed(t, s.records) != records || listed(t, shared) != checks {
+				t.Error("a refusal wrote a record")
+			}
+		})
+	}
+}
+
+// TestIntegratePassFromVerificationsAlone: with --verifications a pass in the
+// caller's own records counts for nothing, in both forms, and the advice does
+// not send the caller to a verify of their own. A pass in the named folder
+// integrates in both.
+func TestIntegratePassFromVerificationsAlone(t *testing.T) {
+	for form, extra := range integrateForms {
+		t.Run(strings.ReplaceAll(form, " ", "-"), func(t *testing.T) {
+			s := newPolicyScene(t)
+			shared := s.sharedRecords()
+			tip := s.change(map[string]string{"docs/a.md": "a\n"})
+			s.mustOK(s.verifyPolicy())
+			args := s.signedArgs(s.reviewPolicy(), append(from(shared), extra...)...)
+
+			code, out, errb := s.sub("integrate", args...)
+			want := "only a pass in the records of the account that --verifications-owner names counts"
+			if extra != nil {
+				want = "refused: needs-owner: no-pass 1; nothing was moved"
+			}
+			if code != exitRefused || out != "" || !strings.Contains(errb, want) || strings.Contains(errb, "Run 'ataniq-intake verify'") {
+				t.Errorf("a pass in my own records: exit %d, want %q\n%s\n%s", code, want, out, errb)
+			}
+			s.unmoved(form)
+
+			s.mustOK(s.verifyPolicy("--records", shared, "--records-readers"))
+			s.mustOK(s.sub("integrate", args...))
+			if got := s.target(); got != tip {
+				t.Errorf("the target is at %s, want %s", got, tip)
+			}
+		})
+	}
+}
+
 // TestReaderRecordsFlagUsage: each misuse of the flags for the records of
 // another account is a usage error that names the flag, and an empty value
 // never means the caller's own account.
@@ -87,6 +213,13 @@ func TestReaderRecordsFlagUsage(t *testing.T) {
 	review := []string{"review", "--state", w.state, "--project", testProject, "--role", testRole, "--branch", "feature", "--target", "main"}
 	classify := []string{"classify", "--policy", "x"}
 	verify := append([]string{"verify", "--state", w.state, "--project", testProject}, w.verifyArgs(testRole, "feature", "true")...)
+	integrate := append([]string{"integrate", "--state", w.state, "--project", testProject},
+		w.integrateArgs(testRole, "feature", "main", reviewOut{tip: strings.Repeat("a", 40), digest: strings.Repeat("a", 64)})...)
+	shared := w.sharedRecords()
+	link := filepath.Join(w.other, "link")
+	if err := os.Symlink(filepath.Dir(w.records), link); err != nil {
+		t.Fatal(err)
+	}
 	type usageCase struct {
 		name string
 		args []string
@@ -100,11 +233,20 @@ func TestReaderRecordsFlagUsage(t *testing.T) {
 		{"classify, two owners", with(classify, "--records", w.records, "--records-owner", own(), "--records-owner", own()), "records-owner"},
 		{"verify, an owner", with(verify, "--records-owner", own()), "not defined: -records-owner"},
 		{"review, the switch of verify", with(review, "--records", w.records, "--records-readers"), "not defined: -records-readers"},
+		{"integrate, a folder without its owner", with(integrate, "--verifications", shared), "go together"},
+		{"integrate, an owner without a folder", with(integrate, "--verifications-owner", own()), "go together"},
+		{"integrate, an empty folder without its owner", with(integrate, "--verifications", ""), "go together"},
+		{"integrate, an empty folder", with(integrate, "--verifications", "", "--verifications-owner", own()), "--verifications is required"},
+		{"integrate, a folder in the state", with(integrate, from(filepath.Dir(w.mirrorPath()))...), "--verifications must not be the state root or inside it"},
+		{"integrate, one folder twice", with(integrate, from(w.records)...), "--verifications and --records must be two folders"},
+		{"integrate, one folder twice, by a symlink", with(integrate, from(filepath.Join(link, "records"))...), "--verifications and --records must be two folders"},
+		{"integrate, an owner of the records", with(integrate, "--records-owner", own()), "not defined: -records-owner"},
 	}
 	for _, bad := range []string{"", "-1", "+1", "01", "4294967295", "owner"} {
 		cases = append(cases,
 			usageCase{"review, the number " + quote(bad), with(review, "--records", w.records, "--records-owner", bad), "not the number of an account"},
-			usageCase{"classify, the number " + quote(bad), with(classify, "--records", w.records, "--records-owner", bad), "not the number of an account"})
+			usageCase{"classify, the number " + quote(bad), with(classify, "--records", w.records, "--records-owner", bad), "not the number of an account"},
+			usageCase{"integrate, the number " + quote(bad), with(integrate, "--verifications", shared, "--verifications-owner", bad), "not the number of an account"})
 	}
 	for _, tc := range cases {
 		code, out, errb := w.run(tc.args...)

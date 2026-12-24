@@ -742,13 +742,14 @@ fails:
    below.) `review --records` shows the
    gates of the records before you sign off, and `integrate` prints the gates
    of the pass it used after the move. Read them; the command cannot judge
-   them.
+   them. With `--verifications DIR --verifications-owner UID` the records are
+   those of another account (see [the shared records](#the-shared-records)).
 5. The upstream branch moves to the tip with one compare-and-swap of
    `git update-ref` in the mirror, expecting the branch to be at the base the
    review saw. It is fast-forward only. The command never deletes a ref, never
    forces, and writes no ref but the target.
-6. An intake record is written to the records folder, with the digest, the
-   signed paths and the verification record that allowed the move.
+6. An intake record is written to the folder of `--records`, with the digest,
+   the signed paths and the verification record that allowed the move.
 
 **Under a policy.** `integrate --policy FILE` has two forms. Both take the
 policy that `review` and `verify` were given, and `--path-rule` does not go
@@ -1127,15 +1128,16 @@ record hold it.
     starts anew.
   - The records folder is where the failure is remembered. A folder that was
     moved or emptied forgets it, and so does the use of another one.
-  - The records belong to the account that runs the command, so this is a rule
-    that keeps a slip or a retry from passing a failed tree. It is no fence
-    against that account.
+  - The records belong to the account that runs the command, or to the one that
+    it names, so this is a rule that keeps a slip or a retry from passing a
+    failed tree. It is no fence against the account that owns the records.
 
 What the forms do not do: the command cannot tell who typed it, and the mirror
-and the records belong to the account that runs it. That account can name the
-owner's form, move a branch without the command, or write a record. The
-ordinary form keeps an agent from integrating an owner-first change by a slip
-or by being misled. It is not a fence against an agent that means to pass it.
+and the intake records belong to the account that runs it. That account can name
+the owner's form, move a branch without the command, write a record, or name
+another folder of checks. The ordinary form keeps an agent from integrating an
+owner-first change by a slip or by being misled. It is not a fence against an
+agent that means to pass it.
 The fence is the merge listing below, read before a merge into `develop`, and
 the owner's own merge.
 
@@ -1217,6 +1219,7 @@ These flags name another account, or let one in:
 | `--state-owner UID` | `branches`, `review`, `verify` | The state root and the mirror belong to this account. |
 | `--records-readers` | `verify` | A group may read your records folder. |
 | `--records-owner UID` | `review`, `classify` | The folder of `--records` belongs to this account. |
+| `--verifications DIR` with `--verifications-owner UID` | `integrate` | The verification records are in this folder, which belongs to this account. |
 
 `branches`, `review` and `verify` take `--state-owner UID`. The state root and
 the mirror must then belong to the account with that number, must not be
@@ -1293,6 +1296,24 @@ is root's work.
   So only accounts that are trusted not to do that belong in the group.
 - **Whose word it is.** The records are the word of the account that you name.
   It can write any record, and it can remove one, also that of a failure.
+
+`integrate` takes the verification records of the checking account with
+`--verifications DIR --verifications-owner UID`. Neither flag goes alone. DIR
+must be outside the state root and must not be the folder of `--records`, also
+not under another name, and it is only read. The `--records` folder stays the
+caller's own, with mode 0700, and the intake record goes there.
+
+- **A pass** counts from DIR alone. One in the caller's own records counts for
+  nothing.
+- **A failed check** that is final under a policy counts from both folders, also
+  when the other one holds a pass: the caller's own records can be from a time
+  when one account did everything. `review` reads one folder only, so it does not
+  show a failure that is in the other, and `integrate` still refuses it.
+- **Without a policy** only the newest record in DIR decides, and a later failed
+  run in the caller's own records withdraws nothing.
+
+After the move the command names the account in the heading of the gates. The
+intake record holds the verification record, and not whose folder it came from.
 
 `integrate` writes its intake records only into a folder of mode 0700, which no
 other account can read. So a folder that a checking account shares holds no intake
