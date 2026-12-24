@@ -47,7 +47,11 @@ func listen(t *testing.T, handle func(c *net.UnixConn, hello string)) *server {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The accept loop counts itself, so that Wait cannot return while a
+	// connection it accepted has not been counted yet.
+	s.wg.Add(1)
 	go func() {
+		defer s.wg.Done()
 		for {
 			c, err := l.AcceptUnix()
 			if err != nil {

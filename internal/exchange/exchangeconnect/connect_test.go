@@ -80,6 +80,35 @@ func TestConnectSocketChecks(t *testing.T) {
 		t.Errorf("the listener saw %d connections, want only the control's", n)
 	}
 
+	t.Run("a relative path to the real socket", func(t *testing.T) {
+		t.Chdir(filepath.Dir(s.path))
+		if fi, err := os.Lstat("s"); err != nil || fi.Mode().Type() != os.ModeSocket {
+			t.Fatalf("the relative path does not reach the socket: %v", err)
+		}
+		if got := launch(testConfig("s", true), nil); got.status != 1 || got.stderr != refusal(exchangewire.CodeSocket) {
+			t.Errorf("%+v", got)
+		}
+	})
+	t.Run("a path over 107 bytes to a real socket in a private folder", func(t *testing.T) {
+		deep := filepath.Join(shortDir(t), strings.Repeat("d", 110))
+		if err := os.Mkdir(deep, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		// Bound by a relative name: the absolute path does not fit an address.
+		t.Chdir(deep)
+		l, err := net.Listen("unix", "s")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close()
+		path := filepath.Join(deep, "s")
+		if fi, err := os.Lstat(path); err != nil || fi.Mode().Type() != os.ModeSocket || len(path) <= 107 {
+			t.Fatalf("the long path (%d bytes) is not a socket: %v", len(path), err)
+		}
+		if got := launch(testConfig(path, true), nil); got.status != 1 || got.stderr != refusal(exchangewire.CodeSocket) {
+			t.Errorf("%+v", got)
+		}
+	})
 	t.Run("a socket nobody listens on", func(t *testing.T) {
 		path := filepath.Join(shortDir(t), "s")
 		l, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})

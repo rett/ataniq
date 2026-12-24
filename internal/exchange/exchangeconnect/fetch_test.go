@@ -143,8 +143,12 @@ func newExchange(t *testing.T, g gitenv.Git) *exchange {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The accept loop counts itself, so that Wait cannot return while a
+	// connection it accepted has not been counted yet.
 	var wg sync.WaitGroup
+	wg.Add(1)
 	go func() {
+		defer wg.Done()
 		for {
 			c, err := l.AcceptUnix()
 			if err != nil {
@@ -356,6 +360,15 @@ func clearMarks(t *testing.T, dir string) {
 // through the final step's own settings, and it leaves its mark. A partial
 // clone whose promisor remote is an ext:: command, with an object missing,
 // starts nothing either.
+//
+// Of the planted settings, only uploadpack.packObjectsHook names a program
+// that git-upload-pack could start here, and git reads it from protected
+// configuration only. core.fsmonitor, core.alternateRefsCommand and
+// core.sshCommand cannot be reached in this setup at all: upload-pack reads
+// no index, the clone may have no alternate (clonecheck), and upload-pack
+// opens no ssh connection. They are planted so that a later git that reads
+// them is caught; the overrides of the final step that stop them anyway are
+// held by TestServePackStartIsFixed.
 func TestHostileCloneConfigRunsNothing(t *testing.T) {
 	g := findGit(t)
 	x := newExchange(t, g)

@@ -4,8 +4,9 @@
 //
 // [Run] checks the socket, connects, checks the listener's account, sends
 // the hello of exchangewire and reads one answer line. A measure prints the
-// size of the answer and ends. A pack relays git's stream both ways and
-// parses nothing of it.
+// size of the answer and ends. A pack relays git's stream both ways, parses
+// nothing of it, and returns as soon as the stream from the socket has
+// ended, without waiting for the end of standard input.
 //
 // # The checks, in order
 //
