@@ -735,16 +735,27 @@ func TestLeadReadyPromotionTriesAgainWhileTheRoleIsBusy(t *testing.T) {
 	secondDone := make(chan struct{})
 	// The holder can answer while the first start still holds the role's lock:
 	// the hook makes the second one only once the first has returned.
+	//
+	// ended is closed when the test function returns, by a failure too: the
+	// ready hook then makes no second start, and the act hook lets go of the
+	// one it holds, so nothing is left waiting with the role's lock.
 	started := make(chan struct{})
-	begin := sync.OnceFunc(func() { close(started) })
-	defer begin()
+	ended := make(chan struct{})
+	defer close(ended)
 	leadReadyHook = func(stage string) {
 		hookOnce.Do(func() {
-			<-started
+			select {
+			case <-started:
+			case <-ended:
+				return
+			}
 			leadActHook = func(op string) {
 				if op == "start" {
 					close(held)
-					<-release
+					select {
+					case <-release:
+					case <-ended:
+					}
 				}
 			}
 			go func() {
@@ -759,7 +770,7 @@ func TestLeadReadyPromotionTriesAgainWhileTheRoleIsBusy(t *testing.T) {
 		})
 	}
 	l.upWith("alpha", h)
-	begin()
+	close(started)
 	select {
 	case <-held:
 	case <-time.After(10 * time.Second):

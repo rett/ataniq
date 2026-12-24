@@ -478,6 +478,357 @@ func TestReconnectAfterRestart(t *testing.T) {
 	})
 }
 
+// handPolled is an enrolled home whose witness has stopped. A test plays every
+// later poll by hand and so chooses what becomes of the request it takes. It
+// lives in a synctest bubble.
+type handPolled struct {
+	*fixture
+	e     *Endpoint
+	r     Remote
+	l     net.Listener
+	c     cp.Client
+	state cp.State
+}
+
+func newHandPolled(t *testing.T) *handPolled {
+	t.Helper()
+	f := newFixture(t, "witness")
+	home := identity(t, "home")
+	p := &handPolled{fixture: f, e: endpointFor(t, home, f.id, f)}
+	listener := make(chan net.Listener, 1)
+	p.r = serveNetwork(t, "pipe", func(l net.Listener) error { listener <- l; return p.e.Serve(l) })
+	p.l = <-listener
+	p.r.ServerPin = home.Fingerprint()
+	stop := startPolling(t, f.s, p.r, memoryWitness{f.w})
+	p.state = f.enroll(t, f.w.Administration())
+	var err error
+	p.c, err = p.e.Connect(t.Context(), f.slot, f.home, f.session)
+	must(t, err)
+	stop()
+	return p
+}
+
+// poll sends one poll and returns the bytes of the request it was given, or
+// nil when the home was idle. With no answer it plays a stale witness: it
+// takes the request and closes the connection.
+func (p *handPolled) poll(t *testing.T, answer pollReply) []byte {
+	t.Helper()
+	synctest.Wait() // for the home to finish the last poll and offer its call
+	var request []byte
+	_, err := p.s.pollOnce(t.Context(), transport{Remote: p.r, tls: clientTLS(p.r.ServerPin, p.id)}, func(ctx context.Context, conn *tls.Conn, m frame.Message) error {
+		var err error
+		if request, err = m.Marshal(); err == nil && answer != nil {
+			_ = answer(ctx, conn, m)
+		}
+		return err
+	})
+	must(t, err)
+	synctest.Wait()
+	return request
+}
+
+// answer is what a running witness does with a request.
+func (p *handPolled) answer(ctx context.Context, conn *tls.Conn, m frame.Message) error {
+	w := memoryWitness{p.w}
+	return p.s.reply(ctx, conn, w, nil, w, m)
+}
+
+// call starts a call of the home and gives its error when it returns.
+func call(f func() error) <-chan error {
+	done := make(chan error, 1)
+	go func() { done <- f() }()
+	return done
+}
+func (p *handPolled) read(ctx context.Context, receipt cp.ID) <-chan error {
+	return call(func() error {
+		_, err := p.c.Read(ctx, cp.ReadRequest{Slot: p.slot, Challenge: cp.ID{3}, ReceiptID: receipt})
+		return err
+	})
+}
+func waiting(t *testing.T, done <-chan error) {
+	t.Helper()
+	synctest.Wait()
+	select {
+	case err := <-done:
+		t.Fatalf("the call returned: %v", err)
+	default:
+	}
+}
+
+// returned gives the error of a call that has returned by now. To receive from
+// done would let the bubble's clock run on to the deadline of a call that was
+// offered again.
+func returned(t *testing.T, done <-chan error) error {
+	t.Helper()
+	synctest.Wait()
+	select {
+	case err := <-done:
+		return err
+	default:
+		t.Fatal("the call still waits for a poll")
+		return nil
+	}
+}
+
+// finalRead checks a read that ended with no view: its error is the plain
+// ErrUnavailable, and the home offers it to no further poll.
+func (p *handPolled) finalRead(t *testing.T, done <-chan error) {
+	t.Helper()
+	err := returned(t, done)
+	if !errors.Is(err, cp.ErrUnavailable) {
+		t.Fatalf("want ErrUnavailable, got %v", err)
+	}
+	if errors.As(err, new(unanswered)) {
+		t.Fatal("the marker left the queue")
+	}
+	if p.poll(t, nil) != nil {
+		t.Fatal("the read was offered again")
+	}
+}
+
+func TestReadSurvivesAStalePoll(t *testing.T) {
+	halfFrame := func(_ context.Context, conn *tls.Conn, _ frame.Message) error {
+		_, err := conn.Write([]byte{0, 0, 0, 9, 2})
+		return err
+	}
+	for _, tc := range []struct {
+		name  string
+		stale pollReply
+		start func(*testing.T, *handPolled) <-chan error
+	}{
+		{"current read", nil, func(t *testing.T, p *handPolled) <-chan error { return p.read(t.Context(), cp.ID{}) }},
+		{"recovery read", nil, func(t *testing.T, p *handPolled) <-chan error { return p.read(t.Context(), cp.ID{1}) }},
+		{"grant check", nil, func(t *testing.T, p *handPolled) <-chan error {
+			return call(func() error { _, err := p.e.Connect(t.Context(), p.slot, p.home, p.session); return err })
+		}},
+		{"half a frame", halfFrame, func(t *testing.T, p *handPolled) <-chan error { return p.read(t.Context(), cp.ID{}) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := newHandPolled(t)
+				done := tc.start(t, p)
+				if p.poll(t, tc.stale) == nil {
+					t.Fatal("the stale poll got no request")
+				}
+				waiting(t, done)
+				restarted, err := NewServer(p.id, p.pin, p.r, p.slot)
+				must(t, err)
+				startPolling(t, restarted, p.r, memoryWitness{p.w})
+				must(t, <-done)
+			})
+		})
+	}
+}
+
+func TestReadGivesUpAfterTwoStalePolls(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newHandPolled(t)
+		done := p.read(t.Context(), cp.ID{})
+		first := p.poll(t, nil)
+		waiting(t, done)
+		second := p.poll(t, nil)
+		if first == nil || !bytes.Equal(first, second) {
+			t.Fatalf("the second offer changed the request:\n%x\n%x", first, second)
+		}
+		p.finalRead(t, done)
+	})
+}
+
+func TestMutationIsNotOfferedAgain(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(context.Context, *handPolled) error
+	}{
+		{"claim", func(ctx context.Context, p *handPolled) error {
+			_, err := p.c.Claim(ctx, cp.Claim{Mutation: cp.Mutation{ID: cp.ID{2}, Expected: p.state}, NewSessionPublicKey: public(p.session)})
+			return err
+		}},
+		{"settle on the recovery lane", func(ctx context.Context, p *handPolled) error {
+			_, err := p.c.Settle(ctx, 1, p.slot, cp.ID{2})
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := newHandPolled(t)
+				done := call(func() error { return tc.mutate(t.Context(), p) })
+				if p.poll(t, nil) == nil {
+					t.Fatal("the stale poll got no request")
+				}
+				if err := returned(t, done); !errors.Is(err, cp.ErrUnknownOutcome) {
+					t.Fatalf("mutation given to a stale poll: %v", err)
+				}
+				if p.poll(t, nil) != nil {
+					t.Fatal("the mutation was offered again")
+				}
+			})
+		})
+	}
+	// The queue checks the kind itself, whatever a result says.
+	t.Run("marked result", func(t *testing.T) {
+		kinds := 0
+		for k := frame.Kind(1); k <= frame.AnchorStatus; k++ {
+			if !k.Mutation() {
+				continue
+			}
+			kinds++
+			q := requestQueue{calls: make(chan pendingCall), closed: make(chan struct{})}
+			done := call(func() error { _, err := q.exchange(t.Context(), k, nil, false); return err })
+			(<-q.calls).result <- callResult{err: unanswered{cp.ErrUnknownOutcome}}
+			select {
+			case err := <-done:
+				if err != cp.ErrUnknownOutcome {
+					t.Fatalf("kind %d: %v", k, err)
+				}
+			case <-q.calls:
+				t.Fatalf("kind %d was offered again", k)
+			}
+		}
+		if kinds == 0 {
+			t.Fatal("no mutation kind was tried")
+		}
+	})
+}
+
+func TestAnsweredReadIsNotOfferedAgain(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		answer func(*testing.T, *handPolled) pollReply
+	}{
+		{"signed failure", func(_ *testing.T, p *handPolled) pollReply {
+			for p.s.limits.allow(false, ordinary) {
+			}
+			return p.answer
+		}},
+		{"unsigned failure", func(*testing.T, *handPolled) pollReply {
+			return func(_ context.Context, conn *tls.Conn, _ frame.Message) error {
+				return frame.New(frame.Failure, []byte("unavailable"), nil).WriteToStream(conn)
+			}
+		}},
+		{"another kind", func(*testing.T, *handPolled) pollReply {
+			return func(_ context.Context, conn *tls.Conn, _ frame.Message) error {
+				return frame.New(frame.Receipt, nil, nil).WriteToStream(conn)
+			}
+		}},
+		{"no valid frame", func(*testing.T, *handPolled) pollReply {
+			return func(_ context.Context, conn *tls.Conn, _ frame.Message) error {
+				_, err := conn.Write([]byte{0, 0, 0, 2, 1, byte(frame.View)})
+				return err
+			}
+		}},
+		{"first frame and a close", func(t *testing.T, p *handPolled) pollReply {
+			return func(ctx context.Context, conn *tls.Conn, m frame.Message) error {
+				w := memoryWitness{p.w}
+				replies, err := p.s.dispatch(ctx, w, nil, w, m)
+				if err != nil {
+					t.Errorf("dispatch: %v", err)
+					return err
+				}
+				return replies[0].WriteToStream(conn)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := newHandPolled(t)
+				done := p.read(t.Context(), cp.ID{})
+				if p.poll(t, tc.answer(t, p)) == nil {
+					t.Fatal("the poll got no request")
+				}
+				p.finalRead(t, done)
+			})
+		})
+	}
+}
+
+func TestReadCancelledWhileOfferedAgain(t *testing.T) {
+	cancelled := func(t *testing.T, p *handPolled, done <-chan error, start time.Time) {
+		t.Helper()
+		err := <-done
+		if !errors.Is(err, context.Canceled) || !errors.Is(err, cp.ErrUnavailable) {
+			t.Fatalf("cancelled read: %v", err)
+		}
+		if waited := time.Since(start); waited != 0 {
+			t.Fatalf("the cancelled read returned after %v", waited)
+		}
+		if p.poll(t, nil) != nil {
+			t.Fatal("the cancelled read was offered again")
+		}
+	}
+	t.Run("second wait", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			p := newHandPolled(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			done := p.read(ctx, cp.ID{})
+			p.poll(t, nil)
+			waiting(t, done)
+			start := time.Now()
+			cancel()
+			cancelled(t, p, done, start)
+		})
+	})
+	t.Run("first exchange", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			p := newHandPolled(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			done := p.read(ctx, cp.ID{})
+			start := time.Now()
+			p.poll(t, func(context.Context, *tls.Conn, frame.Message) error {
+				cancel()
+				synctest.Wait()
+				return nil
+			})
+			cancelled(t, p, done, start)
+		})
+	})
+}
+
+func TestServeEndsWhileReadIsOfferedAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newHandPolled(t)
+		done := p.read(t.Context(), cp.ID{})
+		p.poll(t, nil)
+		waiting(t, done)
+		start := time.Now()
+		p.l.Close()
+		if err := <-done; !errors.Is(err, cp.ErrUnavailable) {
+			t.Fatalf("read after the listener closed: %v", err)
+		}
+		if waited := time.Since(start); waited != 0 {
+			t.Fatalf("the read returned %v after the listener closed", waited)
+		}
+	})
+}
+
+func TestReadOfferedAgainKeepsItsLane(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newHandPolled(t)
+		done := p.read(t.Context(), cp.ID{})
+		first := p.poll(t, nil)
+		waiting(t, done)
+		if err := <-p.read(t.Context(), cp.ID{}); !errors.Is(err, cp.ErrBusy) {
+			t.Fatalf("a second call of the lane: %v", err)
+		}
+		recovered := p.read(t.Context(), cp.ID{1})
+		if request := p.poll(t, p.answer); request == nil || bytes.Equal(request, first) {
+			t.Fatal("the recovery read was not served first")
+		}
+		must(t, <-recovered)
+		waiting(t, done)
+		if request := p.poll(t, p.answer); !bytes.Equal(request, first) {
+			t.Fatal("the read was not offered again after the recovery read")
+		}
+		must(t, <-done)
+		next := p.read(t.Context(), cp.ID{})
+		if p.poll(t, p.answer) == nil {
+			t.Fatal("the lane was not released")
+		}
+		must(t, <-next)
+	})
+}
+
 func TestEscapedIdentifiersFit(t *testing.T) {
 	f := newFixture(t, strings.Repeat("<", assignment.MaxReferenceBytes))
 	e := f.serve(t)

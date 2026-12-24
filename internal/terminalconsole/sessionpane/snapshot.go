@@ -50,6 +50,25 @@ func (p *Pane) appendSnapshot(dst []byte, limit int) ([]byte, error) {
 	if !p.emu.Quiescent() {
 		return dst, ErrNotQuiescent
 	}
+	return p.encodeLocked(dst, limit)
+}
+
+// AppendStill appends the same bytes as AppendSnapshot, but in every state of
+// the parser: a still picture of the screen as it stands. A pane restored from
+// it shows this screen. The output that follows must not be written to that
+// pane: a sequence, string or character that is half received here is not
+// carried, so the rest of it would be taken for something else. A pane that
+// is to follow the output needs AppendSnapshot at a quiet point. The errors
+// are those of AppendSnapshot without ErrNotQuiescent.
+func (p *Pane) AppendStill(dst []byte) ([]byte, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.encodeLocked(dst, MaxSnapshotBytes)
+}
+
+// encodeLocked appends the encoded state to dst, whatever the parser's state
+// is. p.mu is held.
+func (p *Pane) encodeLocked(dst []byte, limit int) ([]byte, error) {
 	st := p.emu.State()
 	e := &encoder{b: dst, start: len(dst), limit: limit}
 	if err := e.encodeState(&st, p.title); err != nil {

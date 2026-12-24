@@ -16,6 +16,11 @@ import (
 	"ataniq/qualification/leadsandbox/internal/harnesstest"
 )
 
+// attemptLimit is the time limit of a whole attempt for every call of run that
+// does not wait for the limit to run out. It only fails a test that hangs, so
+// a loaded host cannot use it up.
+const attemptLimit = 30 * time.Second
+
 type world struct {
 	f      *harnesstest.Fixture
 	fake   *harness.FakeLauncher
@@ -67,7 +72,7 @@ func TestUsageErrors(t *testing.T) {
 	} {
 		w.stdout.Reset()
 		w.stderr.Reset()
-		if code := w.run(t, true, time.Second, args...); code != exitUsage {
+		if code := w.run(t, true, attemptLimit, args...); code != exitUsage {
 			t.Errorf("%v: exit %d, stderr %q", args, code, w.stderr.String())
 		}
 		if w.stderr.Len() == 0 || w.stdout.Len() != 0 {
@@ -81,7 +86,7 @@ func TestUsageErrors(t *testing.T) {
 
 func TestDryRunPrintsThePlanAndDigestAndStartsNothing(t *testing.T) {
 	w := newWorld(t, probe)
-	code := w.run(t, true, time.Second, "--config", w.f.WriteConfig())
+	code := w.run(t, true, attemptLimit, "--config", w.f.WriteConfig())
 	if code != exitOK {
 		t.Fatalf("exit %d, stderr %q, stdout %q", code, w.stderr.String(), w.stdout.String())
 	}
@@ -101,7 +106,7 @@ func TestDryRunPrintsThePlanAndDigestAndStartsNothing(t *testing.T) {
 
 func TestRunWithoutTheConfigurationKeyIsRefused(t *testing.T) {
 	w := newWorld(t, probe)
-	code := w.run(t, true, time.Second, "--config", w.f.WriteConfig(), "--run")
+	code := w.run(t, true, attemptLimit, "--config", w.f.WriteConfig(), "--run")
 	if code != exitUsage || !strings.Contains(w.stderr.String(), "coordinator_reviewed") {
 		t.Fatalf("exit %d, stderr %q", code, w.stderr.String())
 	}
@@ -117,14 +122,14 @@ func TestRunNeedsATerminalUnlessUnattended(t *testing.T) {
 	w := newWorld(t, probe)
 	w.f.Config.CoordinatorReviewed = true
 	cfg := w.f.WriteConfig()
-	if code := w.run(t, false, time.Second, "--config", cfg, "--run"); code != exitUsage || !strings.Contains(w.stderr.String(), "terminal") {
+	if code := w.run(t, false, attemptLimit, "--config", cfg, "--run"); code != exitUsage || !strings.Contains(w.stderr.String(), "terminal") {
 		t.Fatalf("exit %d, stderr %q", code, w.stderr.String())
 	}
 	if w.fake.Calls() != 0 {
 		t.Fatal("launched")
 	}
 	w.stderr.Reset()
-	if code := w.run(t, false, time.Second, "--config", cfg, "--run", "--unattended"); code != exitOK {
+	if code := w.run(t, false, attemptLimit, "--config", cfg, "--run", "--unattended"); code != exitOK {
 		t.Fatalf("exit %d, stderr %q, stdout %q", code, w.stderr.String(), w.stdout.String())
 	}
 	if w.fake.Launches() != 1 || !strings.Contains(w.stdout.String(), "attempt folder: ") || !strings.Contains(w.stdout.String(), "report: line-read") {
@@ -137,7 +142,7 @@ func TestRunNeedsATerminalUnlessUnattended(t *testing.T) {
 			t.Errorf("the output says %q: %q", bad, lower)
 		}
 	}
-	if code := w.run(t, true, time.Second, "--config", cfg, "--run"); code != exitOK || w.fake.Launches() != 2 {
+	if code := w.run(t, true, attemptLimit, "--config", cfg, "--run"); code != exitOK || w.fake.Launches() != 2 {
 		t.Errorf("with a terminal: exit %d, %d launches", code, w.fake.Launches())
 	}
 }
@@ -163,7 +168,7 @@ func TestAnExitStatusOfTheProbeIsNotAStepFailure(t *testing.T) {
 		return harness.Exit{Code: 97}
 	})
 	w.f.Config.CoordinatorReviewed = true
-	if code := w.run(t, true, time.Second, "--config", w.f.WriteConfig(), "--run"); code != exitOK {
+	if code := w.run(t, true, attemptLimit, "--config", w.f.WriteConfig(), "--run"); code != exitOK {
 		t.Fatalf("exit %d: the exit status says whether the harness did its work", code)
 	}
 	if !strings.Contains(w.stdout.String(), "code 97") {

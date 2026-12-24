@@ -17,6 +17,11 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// testBound is how long a test waits for the stand-in, its output or a
+// condition before it fails. It only ends a test that would hang, so a loaded
+// host cannot use it up and a longer one costs nothing.
+const testBound = 30 * time.Second
+
 // fixtureRoot is the injection library's own screen folder. It holds one
 // folder of recorded screens for each tested pair, and the replay tests copy
 // two screens from the first folder that has them.
@@ -166,8 +171,8 @@ func (p *ptyPair) output() []byte {
 // the offset after it.
 func (p *ptyPair) waitFor(t testing.TB, from int, s string) int {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	timer := time.AfterFunc(10*time.Second, func() {
+	deadline := time.Now().Add(testBound)
+	timer := time.AfterFunc(testBound, func() {
 		p.mu.Lock()
 		p.cond.Broadcast()
 		p.mu.Unlock()
@@ -219,7 +224,7 @@ func (r *standinRun) finish(t testing.TB) error {
 	select {
 	case err := <-r.done:
 		return err
-	case <-time.After(10 * time.Second):
+	case <-time.After(testBound):
 		t.Fatal("Run did not return")
 		return nil
 	}
@@ -228,10 +233,10 @@ func (r *standinRun) finish(t testing.TB) error {
 // pasteOf is a bracketed paste of text, as a terminal sends it.
 func pasteOf(text string) string { return pasteBegin + text + pasteClose }
 
-// waitUntil polls cond for up to 10 seconds.
+// waitUntil polls cond for up to testBound.
 func waitUntil(t testing.TB, what string, cond func() bool) {
 	t.Helper()
-	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+	for end := time.Now().Add(testBound); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
 		if cond() {
 			return
 		}

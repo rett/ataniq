@@ -355,6 +355,7 @@ func (h *deskOperations) start(ctx context.Context, p clientapi.Principal, conn 
 		// the drive could not prove its outcome and reports no launch.
 		h.m.desk.EndStart(adm)
 		h.m.grantLaunchChanged(g, res.Launch)
+		h.m.logf("%s", formatResult(g, res))
 		done <- h.finish(adm, out)
 	}()
 	select {

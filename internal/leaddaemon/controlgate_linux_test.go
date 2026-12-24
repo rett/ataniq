@@ -273,7 +273,14 @@ func newCGRig(t *testing.T) *cgRig {
 	t.Cleanup(func() { keys.Close() })
 	r.keys = keys
 	r.keyDir = dir
-	auth, err := seatauth.New(seatauth.Config{Keys: keys, Now: func() (time.Time, time.Time) { n := r.clk.now(); return n, n }})
+	auth, err := seatauth.New(seatauth.Config{Keys: keys, Now: func() (time.Time, time.Time) { n := r.clk.now(); return n, n },
+		// As the managed daemon sets it: Notice alone, into its log.
+		Notice: func(line string) {
+			r.mu.Lock()
+			r.logs = append(r.logs, "seat: "+SafeText(line))
+			r.mu.Unlock()
+		},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1242,5 +1249,71 @@ func TestSeatActNeedsLiveCredential(t *testing.T) {
 	}
 	if _, code := r.act("lock", cgOwner, 0); code != "" || !r.desk.State(cgOwner).Locked || len(r.acts) != 1 || r.acts[0].SeatKeyID != r.cred {
 		t.Fatalf("owner act: %s, journal %+v", code, r.acts)
+	}
+}
+
+// login logs in at the gate with the rig's phone, as the pinned seat.
+func (r *cgRig) login() ownerwire.SeatLoginResult {
+	r.t.Helper()
+	peer := seatgate.Peer{Fingerprint: r.seatID.Fingerprint()}
+	out, err := r.h.Handle(context.Background(), peer, ownerwire.OpSeatLoginChallenge, nil)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	ch, err := ownerwire.DecodeSeatLoginChallengeResult(out)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	params, err := ownerwire.EncodeSeatLoginParams(ownerwire.SeatLoginParams{ChallengeID: ch.ChallengeID, Assertion: cgSign(r.t, r.phone, ch.Challenge)})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if out, err = r.h.Handle(context.Background(), peer, ownerwire.OpSeatLogin, params); err != nil {
+		r.t.Fatalf("login: %v", err)
+	}
+	res, err := ownerwire.DecodeSeatLoginResult(out)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return res
+}
+
+// A login and a control decision whose passkey reports a sign counter that did
+// not grow each write one line to the daemon's log, and each is answered as one
+// whose counter grew, which writes none.
+func TestManagedGateWritesTheCounterNotice(t *testing.T) {
+	r := newCGRig(t)
+	r.seatUp()
+	seatLines := func() []string {
+		return slices.DeleteFunc(r.logLines(), func(line string) bool { return !strings.HasPrefix(line, "seat: ") })
+	}
+	use := func(p deskcontrol.Principal, target deskcontrol.Target, lines int) {
+		t.Helper()
+		before := len(seatLines())
+		if got := r.login(); got.Credential != r.cred {
+			t.Fatalf("the login answers credential %s, want %s", got.Credential, r.cred)
+		}
+		if got := len(seatLines()) - before; got != lines {
+			t.Fatalf("the login wrote %d lines, want %d: %q", got, lines, seatLines())
+		}
+		conn, _ := r.connect(p)
+		_, ref := r.raise(p, conn, target)
+		before = len(seatLines())
+		out, code := r.decideCard(ref.ID, "approve")
+		if code != "" || out.State != "approved" || out.Line != "window opened for 1 lead" {
+			t.Fatalf("the decision: %+v, %s", out, code)
+		}
+		if got := len(seatLines()) - before; got != lines {
+			t.Fatalf("the decision wrote %d lines, want %d: %q", got, lines, seatLines())
+		}
+	}
+	r.phone.CounterStep = 1
+	use(cgOwner, "tools", 0)
+	r.phone.CounterStep = 0
+	use(cgOther, "web", 1)
+	for _, line := range seatLines() {
+		if !strings.Contains(line, "may have been copied") || !strings.Contains(line, r.cred) {
+			t.Errorf("the line %q does not tell of a copy of %s", line, r.cred)
+		}
 	}
 }

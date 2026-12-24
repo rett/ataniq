@@ -1,6 +1,7 @@
 package switcher
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -8,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -24,10 +26,15 @@ import (
 // a variable nothing sets to the empty word and starts the program all the
 // same, so a host whose environment file predates the unit (the unit asks
 // for SEAT_GATE_ARGS, the file still holds SEAT_GATE) fails only when the
-// program exits with a usage error, after the switch stopped the services.
-// The check reads the new release's units and the files they name, as they
-// are on the host, before anything is stopped, and refuses the switch for
-// a variable nothing sets.
+// program exits with a usage error, after the switch stopped the services. A
+// unit whose required environment file does not exist is not started at all.
+// The check reads the new release's units and the files they name, as the
+// switch will leave them on the host (see hostView), before anything is
+// stopped, and refuses the switch for a variable nothing sets and for a
+// required environment file that does not exist. After a package
+// step, which may have changed those files, it runs again before a link moves:
+// a refusal there comes with the decision services stopped and decisions
+// inhibited (see checkUnitEnv).
 //
 // Which variable is "set":
 //
@@ -58,18 +65,31 @@ import (
 //   - An EnvironmentFile= whose path begins with "-" is optional: when it is
 //     missing, or cannot be resolved or read for any reason (a folder, a
 //     relative path, a link that leaves the root, a permission), it sets
-//     nothing and is not itself refused, as systemd ignores it. A required
-//     file that is missing sets nothing too; the check names it among the
-//     reasons.
-//   - A file the check cannot resolve (a specifier other than %%) cannot
-//     be read: for that unit the check refuses no missing variable and
-//     says so.
+//     nothing and is not itself refused, as systemd ignores it.
+//   - A required file that does not exist, or a required glob that matches
+//     no file, is refused by itself, also in a unit whose command lines refer
+//     to no variable: systemd would not start the unit. It sets nothing, so
+//     the check names it among the reasons of a variable nothing sets too.
+//   - A required file that exists but cannot be read is refused by itself
+//     too. The variables of that unit are judged once it can be read; the
+//     other units are judged all the same.
+//   - The path of a required file must be absolute. A relative one is
+//     refused by itself, and nothing is looked for.
+//   - A file the check cannot resolve (a specifier other than %%, or a glob
+//     that path.Match does not read as systemd does, see oddGlob) cannot
+//     be read, and the check says so. The file may set any variable that is
+//     missing or empty before it, so none of those is refused; one that a
+//     file read after it sets empty is. Of a required file the check says so
+//     in every unit.
 //
 // The check reads names and whether a value is empty; it never prints or
-// keeps a value. The host drop-ins read are those of every folder systemd
-// reads for the unit (see hostDropinDirs). Host paths are resolved below
-// the switch's root, so in the test mode of --root the files are those of
-// the sandbox root.
+// keeps a value. The drop-ins read are those of every folder of the host that
+// systemd reads for the unit (see hostDropinDirs). systemd does not look beside
+// the target of a unit's link, so a drop-in the release ships counts only as the
+// drop-in of the host whose link leads to it. One that no link leads to is
+// neither applied nor refused; the check names it among the reasons when it
+// would set a variable that is missing or empty. Host paths are resolved below the switch's root, so
+// in the test mode of --root the files are those of the sandbox root.
 
 // OptionalEnvComment is the key of the comment line with which a unit
 // declares variables it takes optionally.
@@ -324,17 +344,93 @@ func skipLine(data string, i int) int {
 	return len(data)
 }
 
+// envOrigin is a file the check read or looked for, for a message.
+type envOrigin struct {
+	path string // as written: a path of the host, or one inside the release
+	host bool
+	// place is where a path of the host leads after the switch when that is
+	// in BaseDir (see hostView.place), and empty otherwise.
+	place string
+	// link is the link of the host by which path leads there, path itself or
+	// a folder on its way (see hostView.linkIn), and linkTo where it leads.
+	link, linkTo string
+	// shipped is set for a drop-in of the host that is, by a link, a drop-in
+	// the release ships for the unit. The release means it to apply.
+	shipped bool
+}
+
+// hostOrigin is the envOrigin of the path p of the host.
+func (v *hostView) hostOrigin(p string) envOrigin {
+	o := envOrigin{path: p, host: true}
+	if path.IsAbs(p) {
+		o.place = v.place(p)
+	}
+	if o.place != "" {
+		o.link = v.linkIn(p)
+		o.linkTo = v.place(o.link)
+	}
+	return o
+}
+
+// inRelease reports whether o is no file for the owner to change: a file of
+// the release, or one of the host that leads into BaseDir.
+func (o envOrigin) inRelease() bool { return !o.host || o.place != "" }
+
+// String names o in a message: a file of the release with those words, and one
+// of the host that leads into BaseDir with the place it leads to. The live
+// release may hold another file at that path today.
+func (o envOrigin) String() string {
+	switch {
+	case !o.host:
+		return q(o.path) + " of the release"
+	case o.place != "" && o.place != o.path:
+		return fmt.Sprintf("%s (after the switch %s)", q(o.path), q(o.place))
+	}
+	return q(o.path)
+}
+
+// removable reports whether o is a drop-in of the host that the owner may be
+// told to change or remove.
+func (o envOrigin) removable() bool { return o.host && !o.shipped }
+
+// removal says what the owner does with the removable drop-in o. In a folder
+// that is linked into BaseDir path is a file of the live release today, so the
+// link is named and never what is behind it.
+func (o envOrigin) removal() string {
+	if o.place != "" {
+		return fmt.Sprintf("remove the link that leads from %s to %s", q(o.link), q(o.linkTo))
+	}
+	return "change or remove " + q(o.path)
+}
+
+// readError is the text of err, an error of reading a file or folder of the
+// host. Its path is quoted by itself: a long one never cuts the reason off.
+func readError(err error) string {
+	if pe, ok := errors.AsType[*fs.PathError](err); ok {
+		return fmt.Sprintf("%s %s: %s", pe.Op, q(pe.Path), q(pe.Err.Error()))
+	}
+	return q(err.Error())
+}
+
 // envSource is where a variable was set, for a message.
 type envSource struct {
-	origin string // a file of the release or host, or "PassEnvironment="
+	origin envOrigin
 	empty  bool
+	file   bool // by an environment file, which overrides every drop-in
+}
+
+// envDrop is an empty Environment=, PassEnvironment= or EnvironmentFile= line
+// that dropped what came before it.
+type envDrop struct {
+	key    string
+	origin envOrigin
 }
 
 // envFileRef is one EnvironmentFile= line.
 type envFileRef struct {
 	path     string
 	optional bool
-	origin   string
+	origin   envOrigin // the unit file or drop-in of the line
 }
 
 // unitModel is what the check reads of one unit.
@@ -345,15 +441,49 @@ type unitModel struct {
 	files    []envFileRef
 	byKey    map[string][]string // Exec key -> its command lines
 	optional map[string]bool
+	// dropped is, for a variable an empty line took a value from and no later
+	// line named again, that line; filesDropped is the last empty
+	// EnvironmentFile= line that dropped a file. namedBy is the files with an
+	// Environment= or PassEnvironment= line that names a variable.
+	dropped      map[string]envDrop
+	filesDropped *envDrop
+	namedBy      map[string][]envOrigin
 }
 
 func newUnitModel(name string) *unitModel {
-	return &unitModel{name: name, env: map[string]envSource{}, pass: map[string]envSource{}, byKey: map[string][]string{}, optional: map[string]bool{}}
+	return &unitModel{name: name, env: map[string]envSource{}, pass: map[string]envSource{}, byKey: map[string][]string{}, optional: map[string]bool{},
+		dropped: map[string]envDrop{}, namedBy: map[string][]envOrigin{}}
+}
+
+// set records in list, which is u.env or u.pass, where the variable name was
+// set.
+func (u *unitModel) set(list map[string]envSource, name string, src envSource) {
+	list[name] = src
+	delete(u.dropped, name)
+	u.namedBy[name] = append(u.namedBy[name], src.origin)
+}
+
+// drop empties list, which is u.env or u.pass, for the empty line by.
+func (u *unitModel) drop(list map[string]envSource, by envDrop) {
+	for name, src := range list {
+		if !src.empty {
+			u.dropped[name] = by
+		}
+	}
+	clear(list)
+}
+
+// environment returns where each variable was set, in the order of systemd's
+// environment: the names PassEnvironment= takes, then Environment=.
+func (u *unitModel) environment() map[string]envSource {
+	vars := maps.Clone(u.pass)
+	maps.Copy(vars, u.env)
+	return vars
 }
 
 // apply reads the text of the unit file or drop-in from origin into the
 // model, in systemd's order: a later line overrides or, when empty, resets.
-func (u *unitModel) apply(origin, text string) {
+func (u *unitModel) apply(origin envOrigin, text string) {
 	text = noaicheck.JoinUnitContinuations(text)
 	section := ""
 	for raw := range strings.Lines(text) {
@@ -385,29 +515,32 @@ func (u *unitModel) apply(origin, text string) {
 		switch {
 		case key == "Environment":
 			if value == "" {
-				u.env = map[string]envSource{}
+				u.drop(u.env, envDrop{key: key, origin: origin})
 				continue
 			}
 			for _, w := range splitWords(value) {
 				name, val, ok := strings.Cut(w, "=")
 				if ok && envName(name) {
-					u.env[name] = envSource{origin: origin, empty: val == ""}
+					u.set(u.env, name, envSource{origin: origin, empty: val == ""})
 				}
 			}
 		case key == "PassEnvironment":
 			// A list of its own: an empty line resets it alone, and an empty
 			// Environment= does not reset it.
 			if value == "" {
-				u.pass = map[string]envSource{}
+				u.drop(u.pass, envDrop{key: key, origin: origin})
 				continue
 			}
 			for _, w := range splitWords(value) {
 				if envName(w) {
-					u.pass[w] = envSource{origin: "PassEnvironment= of " + origin}
+					u.set(u.pass, w, envSource{origin: origin})
 				}
 			}
 		case key == "EnvironmentFile":
 			if value == "" {
+				if len(u.files) > 0 {
+					u.filesDropped = &envDrop{key: key, origin: origin}
+				}
 				u.files = nil
 				continue
 			}
@@ -454,38 +587,26 @@ func (u *unitModel) references() ([]string, map[string]string) {
 	return names, by
 }
 
-// hostFile reads the regular file abs of the host, below the switch's root,
-// of at most maxEnvSource bytes. A link on the way is followed as systemd
+// hostFile reads the regular file abs of the host, as the view v shows it, of
+// at most maxEnvSource bytes. A link on the way is followed as systemd
 // follows it (see resolveHost); a path that ends at /dev/null reads as an
 // empty file.
-func hostFile(r *os.Root, abs string) ([]byte, error) {
-	rel, err := resolveHost(r, abs)
+func hostFile(v *hostView, abs string) ([]byte, error) {
+	rel, err := resolveHost(v, abs)
 	if err != nil {
 		return nil, err
 	}
 	if rel == devNull {
 		return nil, nil
 	}
-	if fi, err := r.Lstat(rel); err != nil {
-		return nil, err
-	} else if !fi.Mode().IsRegular() {
-		return nil, errors.New("not a regular file")
-	}
-	f, err := r.Open(rel)
+	f, err := v.open(rel, false)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, errors.New("not a regular file")
-	}
 	data, err := io.ReadAll(io.LimitReader(f, maxEnvSource+1))
 	if err != nil {
-		return nil, err
+		return nil, hostErr(rel, err)
 	}
 	if len(data) > maxEnvSource {
 		return nil, errors.New("too large")
@@ -512,6 +633,26 @@ func expandPath(p string) (string, bool) {
 		i++
 	}
 	return b.String(), true
+}
+
+// oddBracket matches a bracket of a glob that path.Match does not read as
+// glob(3) does: a negated one ([!a], which path.Match reads literally, and
+// [^a]), and one with a class, a collating symbol or an equivalence class
+// ([[:alpha:]], [[.a.]], [[=a=]]). It is the rule of the no-AI check, which
+// reads the same lines in step 4 (oddBracket in noaicheck, private to it).
+var oddBracket = regexp.MustCompile(`\[[!^:]|\[[^]]*\[[:.=]`)
+
+// oddGlob reports whether a component of the path p is a glob that path.Match
+// refuses, such as one with an unclosed "[", or may read otherwise than
+// systemd (see oddBracket). What it names is not known then.
+func oddGlob(p string) bool {
+	return slices.ContainsFunc(strings.Split(path.Clean(p), "/"), func(c string) bool {
+		if !strings.ContainsAny(c, "*?[") {
+			return false
+		}
+		_, err := path.Match(c, "")
+		return err != nil || oddBracket.MatchString(c)
+	})
 }
 
 // dropinRoots are the folders of the host in which systemd looks for the
@@ -550,181 +691,485 @@ func hostDropinDirs(name string) []string {
 	return dirs
 }
 
-// unitFileTexts returns the texts of unit name in systemd's order: the
-// release's unit files, then its drop-ins and the host's, by file name, a
-// host drop-in replacing a release drop-in of the same name. origin names
-// each as a path of the release or of the host.
-type unitText struct{ origin, text string }
+// unitText is the text of a unit file or drop-in and where it was read.
+type unitText struct {
+	origin envOrigin
+	text   string
+}
 
-func (s *Switcher) unitTexts(rel *release, hostRoot *os.Root, name string) ([]unitText, error) {
-	var texts []unitText
-	dropins := map[string]unitText{}
+// unlinkedDropin is a drop-in the release ships for a unit to which no drop-in
+// of the host leads: systemd does not read it.
+type unlinkedDropin struct {
+	unitText
+	why  string // why systemd does not read it, for a message
+	link string // what to do so that it does; "" when no link would do
+	// What read finds: the variables it sets, whether it names environment
+	// files, and the variables that have a value once it is linked.
+	sets       map[string]envSource
+	namesFiles bool
+	gives      map[string]bool
+}
+
+// read parses the drop-in d, once by itself and, when it gives a variable a
+// value, once more as linked under its own name beside texts, the texts of the
+// unit in systemd's order: a later drop-in may drop the variable again.
+func (d *unlinkedDropin) read(texts []unitText) {
+	own := newUnitModel("")
+	own.apply(d.origin, d.text)
+	d.sets, d.namesFiles, d.gives = own.environment(), len(own.files) > 0, map[string]bool{}
+	valued := false
+	for _, src := range d.sets {
+		valued = valued || !src.empty
+	}
+	if !valued {
+		return
+	}
+	name := path.Base(d.origin.path)
+	at := slices.IndexFunc(texts, func(t unitText) bool { return t.origin.host && path.Base(t.origin.path) > name })
+	if at < 0 {
+		at = len(texts)
+	}
+	m := newUnitModel("")
+	for _, t := range slices.Insert(slices.Clone(texts), at, d.unitText) {
+		m.apply(t.origin, t.text)
+	}
+	linked := m.environment()
+	for n := range d.sets {
+		if src, set := linked[n]; set && !src.empty {
+			d.gives[n] = true
+		}
+	}
+}
+
+// unitTexts returns the texts systemd reads for the unit name, in its order:
+// the release's unit files, then the drop-ins of the host as the view v shows
+// it, by file name. The release's own drop-ins are among them only where a link
+// of the host leads to one; the others are returned in unlinked.
+func (s *Switcher) unitTexts(rel *release, v *hostView, name string) (texts []unitText, unlinked []unlinkedDropin, err error) {
+	var shipped []unitText // the release's drop-ins
 	for _, p := range rel.unitFiles[name] {
 		data, err := readFileIn(rel.root, p, maxEnvSource)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
+		text := unitText{origin: envOrigin{path: p}, text: string(data)}
 		if strings.HasSuffix(p, ".conf") {
-			dropins[path.Base(p)] = unitText{origin: p, text: string(data)}
+			shipped = append(shipped, text)
 			continue
 		}
-		texts = append(texts, unitText{origin: p, text: string(data)})
+		texts = append(texts, text)
 	}
-	if hostRoot != nil {
-		// A drop-in of the same name in an earlier folder hides the later
-		// ones, and one of the host replaces one of the release.
-		host := map[string]unitText{}
-		for _, dir := range hostDropinDirs(name) {
-			f, err := openHostDir(hostRoot, dir)
-			if err != nil {
+	// The drop-ins of the host by file name: one of the same name in an
+	// earlier folder hides the later ones.
+	host := map[string]unitText{}
+	// The first dangling link of each name (see checkDangling).
+	dangling := map[string]envOrigin{}
+	for _, dir := range hostDropinDirs(name) {
+		// A folder that is not there holds no drop-in. One that cannot be
+		// read may hold one that changes the unit.
+		ents, err := listHostDir(v, dir)
+		if err != nil {
+			origin, remedy := v.hostOrigin(hostAbs(dir)), "correct or remove it"
+			if origin.inRelease() {
+				remedy = origin.removal()
+			}
+			return nil, nil, failf(CodeUnitEnv, "unit %s: drop-in folder %s cannot be read: %s; %s", q(name), origin, readError(err), remedy)
+		}
+		for _, e := range ents {
+			if !strings.HasSuffix(e.name, ".conf") || e.typ.IsDir() {
 				continue
 			}
-			ents, _ := f.ReadDir(-1)
-			f.Close()
-			for _, e := range ents {
-				if !strings.HasSuffix(e.Name(), ".conf") || e.IsDir() {
-					continue
-				}
-				if _, hidden := host[e.Name()]; hidden {
-					continue
-				}
-				abs := "/" + path.Join(dir, e.Name())
-				data, err := hostFile(hostRoot, abs)
-				if err != nil {
-					return nil, failf(CodeUnitEnv, "unit %s: drop-in %s cannot be read: %s", q(name), q(abs), q(err.Error()))
-				}
-				host[e.Name()] = unitText{origin: abs, text: string(data)}
+			if _, hidden := host[e.name]; hidden {
+				continue
 			}
+			origin := v.hostOrigin(hostAbs(path.Join(dir, e.name)))
+			data, err := hostFile(v, origin.path)
+			if isDangling(e.typ, err) {
+				if _, seen := dangling[e.name]; !seen {
+					dangling[e.name] = origin
+				}
+				continue
+			}
+			if err != nil {
+				return nil, nil, failf(CodeUnitEnv, "unit %s: drop-in %s cannot be read: %s", q(name), origin, readError(err))
+			}
+			origin.shipped = slices.ContainsFunc(shipped, func(d unitText) bool { return origin.place == v.shippedAt(d) })
+			host[e.name] = unitText{origin: origin, text: string(data)}
 		}
-		maps.Copy(dropins, host)
 	}
-	names := make([]string, 0, len(dropins))
-	for n := range dropins {
-		names = append(names, n)
+	if err := checkDangling(name, dangling, host); err != nil {
+		return nil, nil, err
 	}
-	sort.Strings(names)
-	for _, n := range names {
-		texts = append(texts, dropins[n])
+	for _, n := range slices.Sorted(maps.Keys(host)) {
+		texts = append(texts, host[n])
 	}
-	return texts, nil
+	for _, d := range shipped {
+		if !slices.ContainsFunc(texts, func(t unitText) bool { return t.origin.place == v.shippedAt(d) }) {
+			unlinked = append(unlinked, v.unlinked(name, d, host, dangling))
+		}
+	}
+	return texts, unlinked, nil
+}
+
+// shippedAt returns the path of the host at which the file d of the release
+// lies after the switch: the place of a link that leads to it.
+func (v *hostView) shippedAt(d unitText) string { return hostAbs(path.Join(v.dir, d.origin.path)) }
+
+// unlinked describes d, a drop-in the release ships for unit to which none of
+// the drop-ins host of the host leads. links are the host's dangling links, by
+// name; one in a folder of a prefix or of the type is not offered, since other
+// units read it too. The owner makes no link in a folder that is one of the
+// release.
+func (v *hostView) unlinked(unit string, d unitText, host map[string]unitText, links map[string]envOrigin) unlinkedDropin {
+	name := path.Base(d.origin.path)
+	if h, ok := host[name]; ok {
+		return unlinkedDropin{unitText: d, why: fmt.Sprintf("%s of the host has its name", h.origin)}
+	}
+	u := unlinkedDropin{unitText: d, why: "no link of the host leads to it, so systemd does not read it"}
+	target := q(hostAbs(path.Join(BaseDir, "current", d.origin.path)))
+	dir := hostAbs(path.Join(dropinRoots[0], unit+".d"))
+	if l, ok := links[name]; ok && path.Base(path.Dir(l.path)) == unit+".d" {
+		u.link = fmt.Sprintf("make the link %s lead to %s", q(l.path), target)
+	} else if v.place(dir) == "" {
+		u.link = fmt.Sprintf("link %s to %s", q(path.Join(dir, name)), target)
+	}
+	return u
+}
+
+// isDangling reports whether err, the error of reading a folder's entry of
+// type typ, says that the entry is a link to nothing. A regular file that
+// does not exist vanished after the folder was listed, and is no such link.
+func isDangling(typ fs.FileMode, err error) bool {
+	return typ&fs.ModeSymlink != 0 && errors.Is(err, fs.ErrNotExist)
+}
+
+// checkDangling refuses a drop-in link of the host to a target that does not
+// exist, unless it cannot matter. links holds the first such link of each file
+// name and host the drop-ins of the host. systemd may pass over the link and
+// use the next drop-in of that name, or let the link hide it, and the switch
+// cannot say which. Both readings give the same text when the host has no such
+// drop-in or it is empty; only then is the link passed over. A drop-in of that
+// name in the release does not matter: no link leads to it, so systemd reads
+// it in neither case. A link that leads into BaseDir follows the same rule: the
+// view shows that folder as the switch leaves it, so what is missing there is
+// missing after the switch too.
+func checkDangling(unit string, links map[string]envOrigin, host map[string]unitText) error {
+	for _, n := range slices.Sorted(maps.Keys(links)) {
+		if other := host[n]; other.text != "" {
+			missing, remedy := "does not exist", "remove the link or restore its target"
+			if links[n].inRelease() {
+				missing, remedy = "does not exist after the switch", "remove the link"
+			}
+			return failf(CodeUnitEnv, "unit %s: the target of the drop-in link %s %s, and the switch cannot say which of the two systemd uses, the link or the drop-in %s of the host; %s", q(unit), links[n], missing, other.origin, remedy)
+		}
+	}
+	return nil
+}
+
+// envProblems is what the check refuses, a line each. It holds the first max
+// lines, all of them when max is 0, and counts the others in more: their text
+// is never made.
+type envProblems struct {
+	max   int
+	lines []string
+	more  int
+}
+
+func (p *envProblems) add(line func() string) {
+	if p.max > 0 && len(p.lines) >= p.max {
+		p.more++
+		return
+	}
+	p.lines = append(p.lines, line())
 }
 
 // unitEnvProblems reads every unit of rel and returns, per problem, a line
-// naming the unit, the variable and the file; and the number of variables
-// that were checked. notes are what could not be checked.
-func (s *Switcher) unitEnvProblems(rel *release) (problems, notes []string, checked int, err error) {
-	hostRoot, err := os.OpenRoot(s.cfg.Root)
+// naming the unit, the variable or the required file that does not exist or
+// cannot be read, and what to correct; and the number of variables that were checked. notes are
+// what could not be checked. No more than max problems get their line, and with
+// 0 all do.
+func (s *Switcher) unitEnvProblems(rel *release, max int) (problems envProblems, notes []string, checked int, err error) {
+	problems.max = max
+	v, err := newHostView(s.cfg.Root, rel)
 	if err != nil {
-		return nil, nil, 0, err
+		return envProblems{}, nil, 0, err
 	}
-	defer hostRoot.Close()
+	defer v.Close()
 	for _, name := range rel.units {
-		texts, err := s.unitTexts(rel, hostRoot, name)
+		texts, unlinked, err := s.unitTexts(rel, v, name)
 		if err != nil {
-			return nil, nil, 0, err
+			return envProblems{}, nil, 0, err
 		}
 		u := newUnitModel(name)
 		for _, t := range texts {
 			u.apply(t.origin, t.text)
 		}
 		refs, key := u.references()
-		if len(refs) == 0 {
-			continue
+		vars := u.environment() // and then the files, which come last
+		var look envLook
+		dropinHint := "set it in a drop-in of the host or take a release that sets it"
+		if v.linksDropins(name) {
+			dropinHint = "take a release that sets it"
 		}
-		vars := map[string]envSource{}
-		// The order of systemd's environment: the names PassEnvironment=
-		// takes, then Environment=, then the files.
-		maps.Copy(vars, u.pass)
-		maps.Copy(vars, u.env)
-		var read, missing, optMissing, optUnread []string
 		unresolved := false
+		unread := false            // what a required file sets is not known
+		named := map[string]bool{} // the required paths a problem names
+		refuse := func(p string, line func() string) {
+			if c := path.Clean(p); !named[c] {
+				named[c] = true
+				problems.add(func() string { return fmt.Sprintf("unit %s: %s", q(name), line()) })
+			}
+		}
 		for _, ref := range u.files {
+			if ref.optional && len(refs) == 0 {
+				continue // nothing depends on it
+			}
 			p, ok := expandPath(ref.path)
+			odd := "a specifier the switch does not resolve"
+			if ok && path.IsAbs(p) && oddGlob(p) {
+				ok, odd = false, "a pattern the switch does not read as systemd does"
+			}
 			if !ok {
 				unresolved = true
-				notes = append(notes, fmt.Sprintf("unit %s: EnvironmentFile= %s uses a specifier the switch does not resolve; the variables it may set are not checked", q(name), q(ref.path)))
+				// It may give those a value; one read later has the last word.
+				maps.DeleteFunc(vars, func(_ string, src envSource) bool { return src.empty })
+				unchecked := "whether it exists and the variables it may set"
+				if ref.optional {
+					unchecked = "the variables it may set"
+				}
+				notes = append(notes, fmt.Sprintf("unit %s: EnvironmentFile= %s uses %s; %s are not checked", q(name), q(ref.path), odd, unchecked))
 				continue
 			}
-			files, err := globHost(hostRoot, p)
+			if !ref.optional && !path.IsAbs(p) {
+				unread = true
+				refuse(p, func() string {
+					remedy := "take a release that names an absolute path"
+					if v.owned(ref.origin) {
+						remedy = "correct the line"
+					}
+					return fmt.Sprintf("%s, which EnvironmentFile= of %s names, is not absolute, and the path must be absolute: %s", q(p), ref.origin, remedy)
+				})
+				continue
+			}
+			files, err := globHost(v, p)
 			if err != nil {
 				// systemd ignores every error of a "-" file: it sets nothing.
 				if ref.optional {
-					optUnread = append(optUnread, p)
+					look.optUnread = append(look.optUnread, v.hostOrigin(p))
 					continue
 				}
-				return nil, nil, 0, failf(CodeUnitEnv, "unit %s: %s cannot be read: %s", q(name), q(p), q(err.Error()))
+				unread = true
+				refuse(p, func() string { return fmt.Sprintf("%s cannot be read: %s", v.hostOrigin(p), readError(err)) })
+				continue
 			}
 			if len(files) == 0 {
 				if ref.optional {
-					optMissing = append(optMissing, p)
-				} else {
-					missing = append(missing, p)
+					look.optMissing = append(look.optMissing, v.hostOrigin(p))
+					continue
 				}
+				look.missing = append(look.missing, v.hostOrigin(p))
+				refuse(p, func() string { return missingFile(v, p, ref.origin) })
 				continue
 			}
 			for _, f := range files {
-				data, err := hostFile(hostRoot, f)
+				origin := v.hostOrigin(f)
+				data, err := hostFile(v, f)
 				if err != nil {
 					if ref.optional {
-						optUnread = append(optUnread, f)
+						look.optUnread = append(look.optUnread, origin)
 						continue
 					}
-					return nil, nil, 0, failf(CodeUnitEnv, "unit %s: %s cannot be read: %s", q(name), q(f), q(err.Error()))
+					unread = true
+					refuse(f, func() string { return fmt.Sprintf("%s cannot be read: %s", origin, readError(err)) })
+					continue
 				}
-				read = append(read, f)
+				look.read = append(look.read, origin)
 				for _, a := range parseEnvFileAssigns(string(data)) {
-					vars[a.name] = envSource{origin: f, empty: a.empty}
+					vars[a.name] = envSource{origin: origin, empty: a.empty, file: true}
 				}
 			}
 		}
+		if unread {
+			continue // it may set or empty any of them
+		}
+		var lacking []string // the variables without a value
 		for _, n := range refs {
 			if systemdVariable(n) || u.optional[n] {
 				continue
 			}
-			checked++
 			src, set := vars[n]
-			switch {
-			case set && !src.empty:
-			case set:
-				problems = append(problems, fmt.Sprintf("unit %s: %s refers to $%s, which %s sets empty; give it a value", q(name), key[n], n, q(src.origin)))
-			case unresolved:
-			default:
-				problems = append(problems, fmt.Sprintf("unit %s: %s refers to $%s, which nothing sets: %s", q(name), key[n], n, whereLooked(n, read, missing, optMissing, optUnread)))
+			if !set && unresolved {
+				continue // the note says that it is not checked
 			}
+			checked++
+			if src.empty || !set {
+				lacking = append(lacking, n)
+			}
+		}
+		if len(lacking) > 0 {
+			for i := range unlinked {
+				unlinked[i].read(texts)
+			}
+		}
+		for _, n := range lacking {
+			problems.add(func() string {
+				refers := fmt.Sprintf("unit %s: %s refers to $%s, which ", q(name), key[n], n)
+				src, set := vars[n]
+				if !set {
+					return refers + "nothing sets: " + whereLooked(n, u, texts, unlinked, look, dropinHint)
+				}
+				remedy := "give it a value"
+				if src.origin.inRelease() {
+					remedy = "take a release that gives it a value"
+				}
+				parts := []string{fmt.Sprintf("%s sets empty", src.origin)}
+				link := ""
+				for _, d := range unlinked {
+					if src.file || !d.gives[n] {
+						continue // its link would not help
+					}
+					parts = append(parts, fmt.Sprintf("%s sets it, but %s", d.origin, d.why))
+					link = cmp.Or(link, d.link)
+				}
+				return refers + strings.Join(parts, ", and ") + "; " + cmp.Or(link, remedy)
+			})
 		}
 	}
 	return problems, notes, checked, nil
 }
 
+// missingFile says, for a message, that the path p, which a required
+// EnvironmentFile= line of origin names, names no file of the host, and what to
+// do. That depends on the place of p, for a glob on that of the folder before
+// its first wildcard: the owner creates a file outside BaseDir only, another
+// release can ship one that the new release lacks, and none brings a file
+// elsewhere in BaseDir. A link outside BaseDir that leads there, and a line in
+// a drop-in of the host that is in no release, are the owner's to correct.
+func missingFile(v *hostView, p string, origin envOrigin) string {
+	named, fault := path.Clean(p), "does not exist"
+	if i := strings.IndexAny(named, "*?["); i >= 0 {
+		named, fault = path.Dir(named[:i]+"*"), "matches no file"
+	}
+	at := v.hostOrigin(named)
+	owned := v.owned(origin)
+	var ways []string
+	if at.place == "" {
+		ways = append(ways, "create it")
+		if owned {
+			ways = append(ways, "take the line out of that drop-in")
+		}
+	} else {
+		if !inBase(hostClean(at.link)) {
+			ways = append(ways, "correct the link that leads there")
+		}
+		if strings.HasPrefix(at.place+"/", hostAbs(v.dir)+"/") {
+			ways = append(ways, "take a release that ships it")
+		}
+		if owned {
+			ways = append(ways, "correct the line")
+		}
+		if len(ways) == 0 {
+			ways = append(ways, "take a release that names another path")
+		}
+	}
+	return fmt.Sprintf("%s, which EnvironmentFile= of %s requires, %s, so systemd would not start the unit: %s", v.hostOrigin(p), origin, fault, strings.Join(ways, " or "))
+}
+
+// owned reports whether o is a drop-in of the host that lies in no release, so
+// that its lines are the owner's to correct.
+func (v *hostView) owned(o envOrigin) bool {
+	return o.host && !strings.HasPrefix(o.place, hostAbs(path.Dir(v.dir))+"/")
+}
+
+// linksDropins reports whether a drop-in folder of the host for the unit name
+// leads into BaseDir. A drop-in the owner adds there would be written into the
+// live release.
+func (v *hostView) linksDropins(name string) bool {
+	return slices.ContainsFunc(hostDropinDirs(name), func(dir string) bool { return v.place(dir) != "" })
+}
+
+// envLook is the environment files the check looked for, for one unit.
+type envLook struct {
+	read       []envOrigin
+	missing    []envOrigin // required files that do not exist
+	optMissing []envOrigin
+	optUnread  []envOrigin
+}
+
 // whereLooked says, for a message, why nothing sets the variable n and what
-// to do: no Environment= line gives it, each environment file the unit
-// names either lacks its line or does not exist, and the manager's own
-// environment is not read.
-func whereLooked(n string, read, missing, optMissing, optUnread []string) string {
+// to do: no Environment= line gives it or an empty one dropped it, each
+// environment file the unit names either lacks its line or does not exist,
+// and the manager's own environment is not read. A drop-in of the host that
+// leads into BaseDir is named too, since the live release may hold one there
+// that sets the variable, and so is a drop-in of the release that systemd does
+// not read, when it sets the variable or names environment files. texts is what
+// u was read from, unlinked those drop-ins (each after its read), and otherwise
+// what to do when no file of the host is at fault.
+func whereLooked(n string, u *unitModel, texts []unitText, unlinked []unlinkedDropin, look envLook, otherwise string) string {
 	parts := []string{"no Environment= line of the unit gives it"}
-	for _, f := range read {
-		parts = append(parts, fmt.Sprintf("%s has no %s line", q(f), n))
+	named := slices.Clone(u.namedBy[n])
+	drop, dropped := u.dropped[n]
+	if dropped {
+		parts[0] = fmt.Sprintf("an empty %s= line of %s drops it", drop.key, drop.origin)
+		named = append(named, drop.origin)
 	}
-	for _, f := range missing {
-		parts = append(parts, fmt.Sprintf("%s, which the unit requires, does not exist", q(f)))
+	if d := u.filesDropped; d != nil {
+		parts = append(parts, fmt.Sprintf("an empty %s= line of %s drops the files named before it", d.key, d.origin))
+		named = append(named, d.origin)
 	}
-	for _, f := range optMissing {
-		parts = append(parts, fmt.Sprintf("%s, which the unit reads if it exists, does not exist", q(f)))
+	for _, t := range texts {
+		if o := t.origin; o.host && o.place != "" && !slices.Contains(named, o) {
+			parts = append(parts, fmt.Sprintf("the drop-in %s does not set it", o))
+		}
 	}
-	for _, f := range optUnread {
-		parts = append(parts, fmt.Sprintf("%s, which the unit reads if it can, cannot be read", q(f)))
+	link := "" // the link that makes systemd read a drop-in that sets n
+	for _, d := range unlinked {
+		does := ""
+		if _, sets := d.sets[n]; sets {
+			does = "sets it"
+		} else if d.namesFiles {
+			does = "names environment files"
+		} else {
+			continue
+		}
+		parts = append(parts, fmt.Sprintf("%s %s, but %s", d.origin, does, d.why))
+		if link == "" && d.gives[n] {
+			link = d.link
+		}
+	}
+	for _, f := range look.read {
+		parts = append(parts, fmt.Sprintf("%s has no %s line", f, n))
+	}
+	for _, f := range look.missing {
+		parts = append(parts, fmt.Sprintf("%s, which the unit requires, does not exist", f))
+	}
+	for _, f := range look.optMissing {
+		parts = append(parts, fmt.Sprintf("%s, which the unit reads if it exists, does not exist", f))
+	}
+	for _, f := range look.optUnread {
+		parts = append(parts, fmt.Sprintf("%s, which the unit reads if it can, cannot be read", f))
 	}
 	// systemd's own environment is a source the check does not read: say so,
 	// so that an owner who set the variable there knows where to look.
 	parts = append(parts, "the environment of the manager (DefaultEnvironment=, systemctl set-environment) is not read")
-	hint := ""
-	switch {
-	case len(read) > 0:
-		hint = fmt.Sprintf("; add %s=... to %s", n, q(read[len(read)-1]))
+
+	// The hint never sends the owner to a file of a release.
+	lacks := slices.DeleteFunc(slices.Clone(look.read), envOrigin.inRelease)
+	missing := slices.DeleteFunc(slices.Clone(look.missing), envOrigin.inRelease)
+	hint := otherwise
+	switch d := u.filesDropped; {
+	case dropped && drop.origin.removable():
+		hint = drop.origin.removal()
+	case d != nil && len(u.files) == 0 && d.origin.removable():
+		hint = d.origin.removal()
+	case link != "":
+		hint = link
+	case len(lacks) > 0:
+		hint = fmt.Sprintf("add %s=... to %s", n, lacks[len(lacks)-1])
 	case len(missing) > 0:
-		hint = fmt.Sprintf("; create %s with the line %s=...", q(missing[0]), n)
+		hint = fmt.Sprintf("create %s with the line %s=...", missing[0], n)
 	}
-	return strings.Join(parts, ", and ") + hint
+	return strings.Join(parts, ", and ") + "; " + hint
 }
 
 func quoteAll(ss []string) string {
@@ -736,21 +1181,27 @@ func quoteAll(ss []string) string {
 }
 
 // openHostDir opens the folder abs of the host (a path with or without its
-// leading slash), following the links on the way as resolveHost does.
-func openHostDir(r *os.Root, abs string) (*os.File, error) {
-	rel, err := resolveHost(r, abs)
+// leading slash), following the links on the way as resolveHost does, and
+// returns the path that gave too. What is no folder is ENOTDIR.
+func openHostDir(v *hostView, abs string) (*os.File, string, error) {
+	rel, err := resolveHost(v, abs)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return r.Open(rel)
+	if rel == devNull {
+		return nil, "", hostErr(rel, syscall.ENOTDIR)
+	}
+	f, err := v.open(rel, true)
+	return f, rel, err
 }
 
 // globHost returns the files of the host an EnvironmentFile= path names: the
 // file itself, or the regular files a glob matches. Every component of the
 // path may hold a glob (* ? [), as systemd's does: a wildcard does not match
-// a name that begins with a dot unless the pattern does. A missing file or
+// a name that begins with a dot unless the pattern does. The caller has asked
+// oddGlob, so that path.Match reads each of them. A missing file or
 // folder is no file; a literal path that is a folder is an error.
-func globHost(r *os.Root, p string) ([]string, error) {
+func globHost(v *hostView, p string) ([]string, error) {
 	if !path.IsAbs(p) {
 		return nil, errors.New("not an absolute path")
 	}
@@ -769,16 +1220,16 @@ func globHost(r *os.Root, p string) ([]string, error) {
 		globbed = true
 		var next []string
 		for _, dir := range cands {
-			names, err := listHostDir(r, dir)
+			ents, err := listHostDir(v, dir)
 			if err != nil {
 				return nil, err
 			}
-			for _, n := range names {
-				if strings.HasPrefix(n, ".") && !strings.HasPrefix(c, ".") {
+			for _, e := range ents {
+				if strings.HasPrefix(e.name, ".") && !strings.HasPrefix(c, ".") {
 					continue
 				}
-				if ok, _ := path.Match(c, n); ok {
-					next = append(next, path.Join(dir, n))
+				if ok, _ := path.Match(c, e.name); ok {
+					next = append(next, path.Join(dir, e.name))
 				}
 			}
 		}
@@ -786,10 +1237,10 @@ func globHost(r *os.Root, p string) ([]string, error) {
 	}
 	var out []string
 	for _, f := range cands {
-		rel, err := resolveHost(r, f)
+		rel, err := resolveHost(v, f)
 		if err == nil && rel != devNull {
 			var info fs.FileInfo
-			if info, err = r.Lstat(rel); err == nil && info.IsDir() {
+			if info, err = v.lstat(rel); err == nil && info.IsDir() {
 				if globbed {
 					continue
 				}
@@ -808,10 +1259,15 @@ func globHost(r *os.Root, p string) ([]string, error) {
 	return slices.Compact(out), nil
 }
 
-// listHostDir returns the names in the folder abs of the host. A folder that
-// does not exist, or is none, has no names.
-func listHostDir(r *os.Root, abs string) ([]string, error) {
-	f, err := openHostDir(r, abs)
+// readHostDir reads the entries of an open folder of the host; a variable so
+// that a test can make the listing break off.
+var readHostDir = func(f *os.File) ([]fs.DirEntry, error) { return f.ReadDir(-1) }
+
+// listHostDir returns the entries of the folder abs of the host, with those
+// the switch makes there and without those it removes. A folder that does not exist, or is none, has no
+// entries.
+func listHostDir(v *hostView, abs string) ([]hostEntry, error) {
+	f, rel, err := openHostDir(v, abs)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
 			return nil, nil
@@ -819,69 +1275,93 @@ func listHostDir(r *os.Root, abs string) ([]string, error) {
 		return nil, err
 	}
 	defer f.Close()
-	ents, err := f.ReadDir(-1)
+	dir, err := readHostDir(f)
 	if err != nil {
-		if errors.Is(err, syscall.ENOTDIR) {
-			return nil, nil
+		return nil, hostErr(rel, err)
+	}
+	var ents []hostEntry
+	for _, e := range dir {
+		if !v.removes(path.Join(rel, e.Name())) {
+			ents = append(ents, hostEntry{name: e.Name(), typ: e.Type()})
 		}
-		return nil, err
 	}
-	names := make([]string, len(ents))
-	for i, e := range ents {
-		names[i] = e.Name()
+	for _, m := range v.madeIn(rel) {
+		if !slices.ContainsFunc(ents, func(e hostEntry) bool { return e.name == m.name }) {
+			ents = append(ents, m)
+		}
 	}
-	return names, nil
+	return ents, nil
 }
 
 // checkUnitEnv is the unit environment check of a forward switch to rel: it
-// refuses, before anything is stopped or changed, a release one of whose
-// units refers to a variable nothing sets. On a rollback the old release is
-// going back to a host that may have moved on, and an unset variable only
-// makes the health check say so: it prints what it found as a warning and
-// goes on. What it could not check (a note: an EnvironmentFile= whose
-// specifier it does not resolve, so the variables are not checked) a switch
-// prints and goes on with, and a stage refuses with CodeUnitEnv.
+// refuses a release one of whose units refers to a variable nothing sets, or
+// requires an environment file that does not exist or cannot be read. It runs
+// in step 1, before anything is stopped or changed, and in step 3 after a
+// package step, whose packages may have changed what the units read. That
+// second call, which it knows by a.t, comes when the transaction has begun:
+// its refusal stops the decision services and says what the owner does next.
+// On a rollback the old release is going back to a host that may have moved
+// on, and an unset variable or a missing file only makes the health check say
+// so: it prints what it found as a warning and goes on, in both steps. What it
+// could not check (a note: an EnvironmentFile= whose specifier or glob it does
+// not resolve, so neither the file nor the variables are checked) a switch prints
+// and goes on with, and a stage refuses with CodeUnitEnv.
 func (s *Switcher) checkUnitEnv(a *attempt, rel *release) error {
-	problems, notes, checked, err := s.unitEnvProblems(rel)
+	n, end := 1, "nothing was stopped or changed: correct what is named here and switch again"
+	if a.t != nil {
+		n, end = 3, "current was not moved, but the packages were changed: correct what is named here, acknowledge the outcome owed and switch again without --from"
+	}
+	shown := maxEnvProblems
+	if a.rec.Rollback {
+		shown = 0 // a warning for each
+	}
+	problems, notes, checked, err := s.unitEnvProblems(rel, shown)
 	if err != nil {
 		if a.rec.Rollback {
-			s.step(1, "unit environment: not checked: %s", describe(err))
+			s.step(n, "unit environment: not checked: %s", describe(err))
 			return nil
+		}
+		if a.t != nil {
+			code, detail := codeOf(err)
+			return failf(code, "%s; %s", detail, end)
 		}
 		return err
 	}
-	for _, n := range notes {
-		s.step(1, "unit environment: %s", n)
+	for _, note := range notes {
+		s.step(n, "unit environment: %s", note)
 	}
-	if len(problems) == 0 {
+	if len(problems.lines) == 0 {
 		if s.staging && len(notes) > 0 {
 			// A stage comes before the owner's signature, and a step that
 			// is incomplete stops before it: a check the stage could not
 			// finish fails it. A switch prints the note and goes on.
-			return failf(CodeUnitEnv, "the unit environment could not be checked whole: %s; nothing is kept or signed: give every EnvironmentFile= of the units a path the switch resolves, and stage again", boundedList(notes))
+			return failf(CodeUnitEnv, "the unit environment could not be checked whole: %s; nothing is kept or signed: give every EnvironmentFile= of the units a path the switch resolves, and stage again", boundedList(notes, 0))
 		}
 		if checked > 0 {
-			s.step(1, "unit environment: %d variable(s) of the units' command lines are set", checked)
+			s.step(n, "unit environment: %d variable(s) of the units' command lines are set", checked)
 		}
 		return nil
 	}
 	if a.rec.Rollback {
-		for _, p := range problems {
-			s.step(1, "unit environment: WARNING: %s", p)
+		for _, p := range problems.lines {
+			s.step(n, "unit environment: WARNING: %s", p)
 		}
 		return nil
 	}
-	return failf(CodeUnitEnv, "%s; nothing was stopped or changed: fix the file on the host and switch again", boundedList(problems))
+	return failf(CodeUnitEnv, "%s; %s", boundedList(problems.lines, problems.more), end)
 }
 
 // boundedList joins the lines of a refusal with "; ", at most maxEnvProblems
-// of them, and says how many more there are.
-func boundedList(lines []string) string {
-	shown := lines
-	more := ""
-	if len(shown) > maxEnvProblems {
-		more = fmt.Sprintf("; and %d more", len(shown)-maxEnvProblems)
-		shown = shown[:maxEnvProblems]
+// of them, and says how many more there are: those left out and the more that
+// have no line.
+func boundedList(lines []string, more int) string {
+	if len(lines) > maxEnvProblems {
+		more += len(lines) - maxEnvProblems
+		lines = lines[:maxEnvProblems]
 	}
-	return strings.Join(shown, "; ") + more
+	list := strings.Join(lines, "; ")
+	if more > 0 {
+		list += fmt.Sprintf("; and %d more", more)
+	}
+	return list
 }

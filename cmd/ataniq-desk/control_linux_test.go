@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -23,6 +24,7 @@ import (
 	"ataniq/internal/clientapi"
 	"ataniq/internal/leadholder/wire"
 	"ataniq/internal/terminalconsole/deskgrid"
+	"ataniq/internal/terminalconsole/leadctl/desk"
 	"ataniq/internal/viewwire"
 	"golang.org/x/sys/unix"
 )
@@ -101,6 +103,13 @@ type controlFixture struct {
 	lateExpiry      bool
 	replyWallOffset time.Duration // simulated wall offset when the peer forms a pending reply
 	windowLifetime  time.Duration
+	// steady, when set, makes two reads of a world that did not change the
+	// same to the desk, as they are with the daemon: the status counts its
+	// deadlines from this time, each reply with another jitter of under a
+	// millisecond. Unset, every hello differs from the last in a capability
+	// that no row has. So every refresh publishes a screen, and a test can wait
+	// for the next one (see controlWorker.next) without changing the world.
+	steady time.Time
 	// others are rows of other leads that the directory keeps showing.
 	others []clientapi.DirectoryRow
 	// Extra leads have independent offers and status. By default a row
@@ -292,6 +301,10 @@ func (f *controlFixture) resultLocked(r clientapi.Request) any {
 		}
 		return clientapi.ErrorBody{Code: code, Message: "operation refused"}
 	}
+	from := time.Now() // what the deadlines of a status count from
+	if !f.steady.IsZero() {
+		from = f.steady.Add(time.Duration(len(f.requests)%1000) * time.Microsecond)
+	}
 	ops := []string{"view.open", "window.status", "lead.brake-stop", "window.close", "desk.lock"}
 	if !f.locked && f.epoch == 0 {
 		ops = append(ops, "window.request")
@@ -327,6 +340,9 @@ func (f *controlFixture) resultLocked(r clientapi.Request) any {
 		caps := clientapi.TargetCapabilities{dir: {"directory.list", "window.close", "desk.lock"}, f.row.Target: ops}
 		if f.directoryOps != nil {
 			caps[dir] = f.directoryOps
+		}
+		if f.steady.IsZero() {
+			caps["refresh"] = []string{fmt.Sprintf("refresh-%d", len(f.requests))}
 		}
 		for _, o := range f.others {
 			caps[o.Target] = append([]string{}, f.otherOps...)
@@ -411,17 +427,17 @@ func (f *controlFixture) resultLocked(r clientapi.Request) any {
 					}
 				}
 			}
-			status["expires_at"] = time.Now().Add(f.windowLifetime)
+			status["expires_at"] = from.Add(f.windowLifetime)
 		}
 		if f.approved && epoch != 0 && row.Target == f.row.Target {
-			status["approved_card_id"], status["grant_expires_at"] = startID, time.Now().Add(f.grantLifetime)
+			status["approved_card_id"], status["grant_expires_at"] = startID, from.Add(f.grantLifetime)
 		}
 		if pending != "" {
 			code := "K7Q-4MZ"
 			if strings.HasPrefix(f.pending, "cc-") {
 				code = "R2D-9XK"
 			}
-			status["short_code"], status["pending_expires_at"] = code, time.Now().UTC().Add(f.replyWallOffset+time.Minute)
+			status["short_code"], status["pending_expires_at"] = code, from.UTC().Add(f.replyWallOffset+time.Minute)
 			if f.lateExpiry {
 				status["pending_expires_at"] = time.Now().UTC().Add(-time.Second)
 			}
@@ -1955,4 +1971,231 @@ func TestDeskHolderRefusal(t *testing.T) {
 			t.Errorf("display for %q %q = %q, want %q", tc.result, tc.reason, got, tc.shown)
 		}
 	}
+}
+
+// change makes the nth change that a value can have: one for each field, and
+// for a pointer unset and then each change of what it points to. It returns the
+// name of what it changed, or "" when the value has fewer changes.
+func change(t *testing.T, name string, v reflect.Value, n *int) string {
+	t.Helper()
+	at, isTime := v.Interface().(time.Time)
+	if v.Kind() == reflect.Struct && !isTime {
+		for i := range v.NumField() {
+			if changed := change(t, name+"."+v.Type().Field(i).Name, v.Field(i), n); changed != "" {
+				return changed
+			}
+		}
+		return ""
+	}
+	if v.Kind() == reflect.Pointer && v.IsNil() {
+		t.Fatalf("%s is unset in the test's screen, so its changes are not tested", name)
+	}
+	if *n > 0 {
+		*n--
+		if v.Kind() == reflect.Pointer {
+			return change(t, name, v.Elem(), n)
+		}
+		return ""
+	}
+	switch v.Kind() {
+	case reflect.Struct:
+		v.Set(reflect.ValueOf(at.Add(2 * time.Second)))
+	case reflect.Pointer:
+		v.SetZero()
+		return name + " unset"
+	case reflect.String:
+		v.SetString(v.String() + "x")
+	case reflect.Bool:
+		v.SetBool(!v.Bool())
+	case reflect.Int, reflect.Int64:
+		v.SetInt(v.Int() + 1)
+	case reflect.Uint8, reflect.Uint64:
+		v.SetUint(v.Uint() + 1)
+	case reflect.Slice:
+		v.Set(reflect.Append(v, reflect.New(v.Type().Elem()).Elem()))
+	default:
+		t.Fatalf("no case for %s, a %s: add one here and to the comparison", name, v.Type())
+	}
+	return name
+}
+
+// A periodic read that changed anything has to publish a screen, or a key would
+// act on something the user did not see. Every field of the worker's screen
+// needs a case, and a new field without one fails here.
+func TestDeskRefreshComparesEveryField(t *testing.T) {
+	base := time.Now()
+	view, compose, generation := newView(nil, nil), newComposeSession(desk.Draft{}), &confirmationGeneration{rootExpires: base}
+	// Two calls share only the three pointers that are compared as such.
+	full := func() *deskScreen {
+		in := func(d time.Duration) *time.Time { return new(base.Add(d)) }
+		row := func(target string) clientapi.DirectoryRow {
+			return clientapi.DirectoryRow{Target: target, Launch: &clientapi.DirectoryLaunch{Epoch: 1, Intent: "i"}, Coordinators: new(2), DialogWaiting: new(true)}
+		}
+		s := &deskScreen{view: view, viewError: "error"}
+		s.rows = []clientapi.DirectoryRow{row("a"), row("b")}
+		s.caps = clientapi.TargetCapabilities{"a": {clientapi.OpWindowStatus}, "b": {}}
+		s.status = statusRead{Outcome: readOK, DeskWindowStatus: clientapi.DeskWindowStatus{
+			WindowLaunch: new("launch"), Coordinators: new(2), DialogWaiting: new(true), OfferedOps: []string{"stop"},
+			ExpiresAt: in(time.Minute), GrantExpiresAt: in(time.Hour), PendingExpiresAt: in(2 * time.Hour), PendingRemaining: new(time.Minute),
+		}}
+		s.root = clientapi.DeskStopStatus{Epoch: 1, ExpiresAt: base, Coordinators: new(2)}
+		s.card = clientapi.DeskCard{ID: "card", Expires: base}
+		s.requestExpires = base
+		s.compose, s.generation = compose, generation
+		return s
+	}
+	check := func(name string, change func(*deskScreen), same bool) {
+		t.Helper()
+		shown, now := full(), full()
+		change(now)
+		if now.unchanged(shown) != same || shown.unchanged(now) != same {
+			t.Errorf("%s: want unchanged %v", name, same)
+		}
+	}
+	check("nothing", func(*deskScreen) {}, true)
+	if full().unchanged(nil) {
+		t.Error("unchanged from no screen")
+	}
+
+	cases := map[string]func(*deskScreen){
+		"rows":           func(s *deskScreen) { s.rows = s.rows[:1] },
+		"index":          func(s *deskScreen) { s.index++ },
+		"caps":           func(s *deskScreen) { s.caps["a"] = append(s.caps["a"], clientapi.OpLeadStop) },
+		"status":         func(s *deskScreen) { s.status = statusRead{} },
+		"root":           func(s *deskScreen) { s.root = clientapi.DeskStopStatus{} },
+		"requestID":      func(s *deskScreen) { s.requestID = "x" },
+		"card":           func(s *deskScreen) { s.card = clientapi.DeskCard{} },
+		"startCard":      func(s *deskScreen) { s.startCard = "x" },
+		"confirm":        func(s *deskScreen) { s.confirm.CardID = "x" },
+		"generation":     func(s *deskScreen) { s.generation = &confirmationGeneration{rootExpires: base} }, // another prompt
+		"note":           func(s *deskScreen) { s.note = "x" },
+		"pending":        func(s *deskScreen) { s.pending.items[7].result = "x" },
+		"requestTarget":  func(s *deskScreen) { s.requestTarget = "x" },
+		"requestLaunch":  func(s *deskScreen) { s.requestLaunch = "x" },
+		"requestExpires": func(s *deskScreen) { s.requestExpires = base.Add(1) },
+		"requestCode":    func(s *deskScreen) { s.requestCode = "x" },
+		"opened":         func(s *deskScreen) { s.opened = true },
+		"startTarget":    func(s *deskScreen) { s.startTarget = "x" },
+		"startLaunch":    func(s *deskScreen) { s.startLaunch = "x" },
+		"startEpoch":     func(s *deskScreen) { s.startEpoch++ },
+		"lastTarget":     func(s *deskScreen) { s.lastTarget = "x" },
+		"lastLaunch":     func(s *deskScreen) { s.lastLaunch = "x" },
+		"compose":        func(s *deskScreen) { s.compose = newComposeSession(desk.Draft{}) },
+		"draft":          func(s *deskScreen) { s.draft, _ = s.draft.Apply(desk.Type("x")) },
+		"draftRow":       func(s *deskScreen) { s.draftRow.Launch = "x" },
+		"send":           func(s *deskScreen) { s.send.text = "x" },
+		"recording":      func(s *deskScreen) { s.recording.text = "x" },
+		"view":           func(s *deskScreen) { s.view = newView(nil, nil) },
+		"viewError":      func(s *deskScreen) { s.viewError = "x" },
+		"waiting":        func(s *deskScreen) { s.waiting = "x" },
+	}
+	// deskState is walked itself. The worker's own state never has the others.
+	leftOut := []string{"deskState", "submitting", "missed"}
+	for _, typ := range []reflect.Type{reflect.TypeFor[deskScreen](), reflect.TypeFor[deskState]()} {
+		for i := range typ.NumField() {
+			name := typ.Field(i).Name
+			if slices.Contains(leftOut, name) {
+				continue
+			}
+			if cases[name] == nil {
+				t.Errorf("no case for the field %s of %s: compare it in unchanged", name, typ)
+				continue
+			}
+			check(name, cases[name], false)
+		}
+	}
+	// Each field of what the daemon sends, also behind a pointer.
+	for name, part := range map[string]func(*deskScreen) any{
+		"status": func(s *deskScreen) any { return &s.status },
+		"row":    func(s *deskScreen) any { return &s.rows[1] },
+		"root":   func(s *deskScreen) any { return &s.root },
+		"card":   func(s *deskScreen) any { return &s.card },
+	} {
+		for i := 0; ; i++ {
+			var changed string
+			nth := func(s *deskScreen) {
+				n := i
+				changed = change(t, name, reflect.ValueOf(part(s)).Elem(), &n)
+			}
+			if nth(full()); changed == "" {
+				break
+			}
+			// Only the time left of a pending request is left out.
+			check(changed, nth, strings.Contains(changed, ".PendingRemaining"))
+		}
+	}
+
+	for name, deadline := range map[string]func(*deskScreen) *time.Time{
+		"window expiry":  func(s *deskScreen) *time.Time { return s.status.ExpiresAt },
+		"grant expiry":   func(s *deskScreen) *time.Time { return s.status.GrantExpiresAt },
+		"pending expiry": func(s *deskScreen) *time.Time { return s.status.PendingExpiresAt },
+		"card expiry":    func(s *deskScreen) *time.Time { return &s.card.Expires },
+	} {
+		for by, same := range map[time.Duration]bool{time.Millisecond: true, time.Second: false, 2 * time.Second: false} {
+			check(fmt.Sprintf("%s by %v", name, by), func(s *deskScreen) { *deadline(s) = deadline(s).Add(by) }, same)
+		}
+	}
+	check("card expiry unset", func(s *deskScreen) { s.card.Expires = time.Time{} }, false)
+	check("root expiry by 1 ns", func(s *deskScreen) { s.root.ExpiresAt = base.Add(1) }, false)
+	check("the same times in another zone", func(s *deskScreen) {
+		s.root.ExpiresAt, s.requestExpires, s.card.Expires = base.UTC(), base.UTC(), base.UTC()
+	}, true)
+
+	// The worker compares with the published screen, not with its last read.
+	t.Run("small steps add up", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			f := newControlPeer(t)
+			f.steady = time.Now()
+			w := f.worker()
+			w.press('w')
+			f.approveWorkerWindow(w)
+			shown := *w.screen.status.ExpiresAt
+			for range 20 {
+				f.mu.Lock()
+				f.windowLifetime += 100 * time.Millisecond
+				f.mu.Unlock()
+				select {
+				case s := <-w.updates:
+					if moved := s.status.ExpiresAt.Sub(shown); moved < time.Second {
+						t.Errorf("published at a difference of %v", moved)
+					}
+					return
+				case <-time.After(2 * time.Second): // one refresh
+				}
+			}
+			t.Error("a deadline moved by 2 s in small steps, and no screen was published")
+		})
+	})
+}
+
+// The refresh looks at the recordings before it compares. A listing that is
+// late at the tick makes the state unknown in the poll itself, and that very
+// refresh publishes it.
+func TestDeskRefreshPublishesLateRecording(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newControlPeer(t)
+		f.steady = time.Now()
+		src := newRecordings("/nonexistent", 0)
+		src.read = func(string, clientapi.DirectoryLaunch, time.Time) string { return recordingOn }
+		f.tuneViews = func(v *Views) { v.recordings = src }
+		w := f.worker()
+		w.next() // the first listing
+		w.next() // the first refresh, which publishes once more
+		if got := w.screen.recordingText(); got != recordingOn {
+			t.Fatalf("recording state %q, want %q", got, recordingOn)
+		}
+		synctest.Wait()
+		// A listing of an earlier connection runs, past its deadline.
+		src.mu.Lock()
+		src.since = time.Now().Add(-2 * recordingDeadline)
+		src.mu.Unlock()
+		start := time.Now()
+		w.next()
+		if got := w.screen.recordingText(); got != recordingUnknown {
+			t.Errorf("recording state %q, want %q", got, recordingUnknown)
+		}
+		if after := time.Since(start); after > f.views.refreshEvery {
+			t.Errorf("published after %v, not by the next refresh", after)
+		}
+	})
 }

@@ -483,6 +483,70 @@ func TestManagedInjectNotSendable(t *testing.T) {
 	})
 }
 
+// TestManagedInjectCheckOrder: the part's checks run in one order, card,
+// arguments, tracker, status-report hook, send table, and the one journal
+// line is the word of the first that refused. Each case fails two
+// neighbouring checks at once, so that only the order tells which word the
+// line carries, and the table takes the key of the unchanged launch in every
+// case but the last two, where the real table, which has no row, refuses it.
+// A swap of two checks fails the case of that pair. The words are compared
+// with the code's constants, and each case writes exactly one line.
+func TestManagedInjectCheckOrder(t *testing.T) {
+	tracker := &osc7501.Tracker{}
+	hook := injectbridge.Hook(tracker, nil)
+	other := session.OSCHook{Cmd: fakePartOSC, Fn: func([]byte) ([]byte, bool) { return nil, false }}
+	for _, c := range []struct {
+		name    string
+		edit    func(m *managedprovision.Managed)
+		hooks   []session.OSCHook
+		noTrack bool
+		real    bool // the real send table, which refuses the key
+		want    string
+	}{
+		{name: "no card and bad arguments: card", edit: func(m *managedprovision.Managed) {
+			m.Card = nil
+			m.Agent.Argv = m.Agent.Argv[:1]
+		}, hooks: []session.OSCHook{hook}, want: injectNoCard},
+		{name: "bad arguments and no tracker: arguments", edit: func(m *managedprovision.Managed) {
+			m.Agent.Argv = m.Agent.Argv[:1]
+		}, hooks: []session.OSCHook{hook}, noTrack: true, want: injectBadArgv},
+		{name: "no tracker and no status-report hook: tracker", hooks: []session.OSCHook{other}, noTrack: true, want: injectNoTracker},
+		{name: "two hooks and a table that refuses the key: hooks", hooks: []session.OSCHook{hook, hook}, real: true, want: injectBadHooks},
+		{name: "the table alone: table", hooks: []session.OSCHook{hook}, real: true, want: injectNotInTable},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			m := injManaged(t)
+			if c.edit != nil {
+				c.edit(&m)
+			}
+			raw, err := managedprovision.Encode(m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			l, _, codes := injLaunchRaw(m, raw)
+			if !c.real {
+				_, want := injLaunch(t, injManaged(t))
+				injWithSendable(t, want)
+			}
+			tr := tracker
+			if c.noTrack {
+				tr = nil
+			}
+			ic, start := injPrepared(t, l, tr, c.hooks)
+			if ic.Deliverer != nil || ic.TakesMessages != nil {
+				t.Error("a refused launch gave the service a deliverer or a status answer")
+			}
+			if start == nil {
+				t.Fatal("the part has no start step, which writes its journal line")
+			}
+			injStarted(t, l, start, false)
+			if got := codes.got(); !slices.Equal(got, []string{c.want}) {
+				t.Errorf("the part's journal lines are %q, want the one line %q", got, c.want)
+			}
+		})
+	}
+}
+
 // TestManagedInjectJournalLine: in a full run whose holder's standard error is
 // a journal socket, a refused start writes no line of the inject part, so the
 // line never takes the room of the refusal line, and a started one writes

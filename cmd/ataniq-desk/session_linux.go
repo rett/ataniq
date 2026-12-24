@@ -81,9 +81,9 @@ type keyMsg struct {
 	prompt     *confirmationGeneration // prompt that data was typed at, if any; a quit read cancelled it
 }
 
-// missedKey is a key that was read and then dropped, because the worker was
-// busy with a refresh or a new screen had been painted. It never acts on a
-// later screen. Until one comes, the worker can still take a key that waits.
+// missedKey is a key that was read and not taken, because the worker was busy
+// with a refresh or a new screen had been painted. It never acts on a later
+// screen. Until it is retired, the worker can still take a key that waits.
 type missedKey struct {
 	key        byte
 	prompt     *confirmationGeneration // the prompt it was typed at, if any
@@ -437,27 +437,61 @@ func bar(dst []byte, row, cols int, text string) []byte {
 	return deskgrid.Draw(dst, deskgrid.Rect{Row: row, Col: 1, Rows: 1, Cols: cols}, &deskgrid.Grid{Rows: [][]deskgrid.Cell{cells}})
 }
 
-// Each published screen belongs to one reading of one connection. A key for
-// a superseded screen cannot act on a new selection or survive a reconnect.
+// Each published screen belongs to one reading of one connection, and to the
+// later ones that changed nothing (see unchanged). A key for a superseded
+// screen cannot act on a new selection or survive a reconnect.
 type deskScreen struct {
 	deskState
 	view       *View
 	viewError  string // fixed broker text for this selection, independent of command receipts
 	waiting    string
 	submitting chan uint64 // receives the resize revision after the verified paint and flush
-	missed     bool        // a key for this screen was dropped; only the terminal loop's copy sets it
+	missed     keyNote     // the footer's word on a key typed at this screen; only the terminal loop's copy sets it
+}
+
+// keyNote is what the footer says about a key that the worker has not taken.
+type keyNote uint8
+
+const (
+	noKeyNote keyNote = iota
+	// keyMissed: a key was dropped and can no longer act, and no key waits that
+	// could.
+	keyMissed
+	// keyWaits: a key waits and can still act, because the worker has not taken
+	// a key of this screen yet. It hides a keyMissed for another key until the
+	// worker takes the one that waits.
+	keyWaits
+)
+
+// words is the note that goes before a footer's help.
+func (n keyNote) words() string {
+	if n == keyWaits {
+		return waitsNote
+	}
+	return missedNote
+}
+
+// atPrompt is the whole footer of a prompt that has no room for words ahead of
+// its keys.
+func (n keyNote) atPrompt() string {
+	if n == keyWaits {
+		return waitsPromptNote
+	}
+	return missedPromptNote
 }
 
 const (
 	// missedNote fits the narrowest screen, 24 columns.
 	missedNote = "Key missed. Press again."
-	// missedPromptNote is the whole footer of a prompt that has no room for
-	// missedNote ahead of its keys. It is shorter than any confirmation line.
+	waitsNote  = "Key waits."
+	// The footer of a prompt without room for the note ahead of its keys. Both
+	// are shorter than any confirmation line.
 	missedPromptNote = "Missed. y again, other key cancels"
+	waitsPromptNote  = "Waits. Other key cancels"
 )
 
-// wants reports whether k, which was dropped, would mean something if it were
-// pressed again on this screen. A key that was typed at another prompt, or
+// wants reports whether k, which waits or was dropped, would mean something if it
+// were pressed now on this screen. A key that was typed at another prompt, or
 // before the prompt was shown, does not: the user has to read the prompt first.
 func (s *deskScreen) wants(k missedKey, now time.Time) bool {
 	switch {
@@ -737,7 +771,7 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 			help = "Enlarge terminal to confirm"
 		}
 	} else if s.compose != nil {
-		line, help = s.compose.status(), composeHelpFor(cols)
+		line, help = s.compose.status(), s.compose.footer(cols, s.missed)
 	} else {
 		if pending.Op != "" {
 			line = s.note
@@ -764,14 +798,12 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 	if s.submitting != nil {
 		help = "q quit"
 	}
-	if s.missed {
+	if s.missed != noKeyNote && s.compose == nil {
 		// In the footer it hides no receipt, code or confirmation.
-		withNote := missedNote + "   " + help
+		withNote := s.missed.words() + "   " + help
 		switch {
 		case s.promptLive() && len(withNote) > cols:
-			help = missedPromptNote // the way to cancel stays visible
-		case s.compose != nil && s.submitting == nil:
-			help = composeMissedFor(cols) // the way to leave stays visible
+			help = s.missed.atPrompt() // the way to cancel stays visible
 		default:
 			help = withNote
 		}
@@ -881,9 +913,12 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 	var painted *deskScreen
 	var paintedPrompt inputPrompt
 	var changed <-chan struct{}
-	var held deskKey           // a key the worker was not yet waiting for
-	var heldAt uint64          // the paint that held was typed at
-	var deliver chan<- deskKey // actions while held waits, otherwise nil
+	var held deskKey                       // a key the worker was not yet waiting for
+	var heldAt uint64                      // the paint that held was typed at
+	var heldDraft desk.Draft               // the compose screen's draft that held was typed at
+	var heldPrompt *confirmationGeneration // the prompt that held was typed at, if any
+	var deliver chan<- deskKey             // actions while held waits, otherwise nil
+	waiting := func() missedKey { return missedKey{held.key, heldPrompt, heldAt} }
 	ticks := t.ticks
 	if ticks == nil {
 		tick := time.NewTicker(time.Second)
@@ -900,12 +935,14 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 			return nil, false
 		}
 	}
-	// missed is the dropped key that the footer tells the user about, until the
+	// missed is the key that the footer calls missed once no key waits: a dropped
+	// one, or the one that waits, in case it is retired. It lasts until the
 	// worker takes a key or this one would mean nothing. taken is the last key
 	// the worker took, at the paint takenAt. The same key again is only a repeat
 	// while the worker acts on that, and also later if it was typed at that paint,
 	// before its result was shown: pressed once more, a v would close its view.
 	var missed missedKey
+	var lost missedKey // a later key, dropped while held waited; missed once held is taken
 	var taken deskKey
 	var takenAt uint64
 	drop := func(k missedKey) bool {
@@ -915,6 +952,27 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 		}
 		missed = k
 		return true
+	}
+	// retire drops the key that waits, for good, if it can no longer act. A new
+	// screen retires it. A key typed at a prompt also goes with that prompt and
+	// with a resize. A cancel (key 0) stays: it wakes the worker, which then clears
+	// the dismissed prompt. On the compose screen it goes when the draft changes:
+	// the reader puts text in the draft before its message comes here.
+	retire := func(prompt inputPrompt) {
+		if deliver == nil {
+			return
+		}
+		gone := held.screen != s
+		if heldPrompt != nil && held.key != 0 {
+			gone = gone || heldPrompt.cancelled.Load() || held.resize != prompt.resize
+		}
+		if !gone && s.compose != nil {
+			draft, _, _ := s.compose.state()
+			gone = draft != heldDraft
+		}
+		if gone {
+			deliver = nil
+		}
 	}
 	for {
 		resize := t.resize.Load()
@@ -938,13 +996,29 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 			prompt = inputPrompt{compose: s.compose}
 		}
 		// Only y is wanted at a prompt, and it cancels one that does not fit.
-		if !s.wants(missed, now) || (prompt.generation != nil && !prompt.fits) {
+		fits := prompt.generation == nil || prompt.fits
+		if missed.key != 0 && !(fits && s.wants(missed, now)) {
 			missed = missedKey{}
+			// The note can have been for a later key, dropped while held waited.
+			// Then held gets it back, also if this screen retires held now.
+			if fits && deliver != nil {
+				drop(waiting())
+			}
 		}
+		// Retire before the paint, so that a key that the footer calls missed can
+		// never act, and one that it says waits still can.
+		retire(prompt)
 		// The note is no part of the published screen or of its prompt, so it
 		// neither flushes input nor starts a new wait.
 		frame := *s
-		frame.missed = missed.key != 0
+		switch {
+		// Once the worker has taken a key of this screen, it publishes a new one,
+		// so a key held after that cannot act.
+		case deliver != nil && taken.screen != s && fits && s.wants(waiting(), now):
+			frame.missed = keyWaits
+		case missed.key != 0:
+			frame.missed = keyMissed
+		}
 		if _, err := out.Write(frame.paint(rows, cols, now)); err != nil {
 			return nil
 		}
@@ -988,18 +1062,28 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 		if prompt.generation != nil && prompt.resize != t.resize.Load() {
 			continue // the flush observed another resize during this paint
 		}
-		// This is the loop's own rule and is not complete by itself. Without a live
-		// prompt prompt.resize is 0, so the y of a dismissed prompt can still reach
-		// the worker, and so can one with a resize notice pending. The worker refuses
-		// it: by its current screen, promptLive and the resize of the verified paint.
-		if deliver != nil && (held.screen != s || held.resize != prompt.resize) {
-			deliver = nil // a new screen, or a resize at a prompt, retires the key that waits
+		// Look again after the paint, and for a resize still pending. The reader can
+		// have ended the prompt or changed the draft meanwhile. Its message then
+		// follows and repaints, so no paint is due here: one could flush the cancel
+		// that has to reach the worker. A signal or a cancellation can still come
+		// after this look, so the worker refuses such a key too: by its current
+		// screen, promptLive and the resize of the verified paint.
+		retire(prompt)
+		if deliver != nil && heldPrompt != nil && held.key != 0 {
+			if sig, pending := pendingSignal(); pending {
+				if sig != syscall.SIGWINCH {
+					return nil
+				}
+				t.resize.Add(1)
+				deliver = nil
+				continue
+			}
 		}
 		select {
 		case deliver <- held:
 			deliver = nil
 			if held.key != 0 {
-				taken, takenAt, missed = held, heldAt, missedKey{}
+				taken, takenAt, missed = held, heldAt, lost
 			}
 		case <-dwell:
 		case sig := <-sigs:
@@ -1052,20 +1136,41 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 				key = 0 // this key cancels the prompt; it cannot open another
 			}
 			if s.compose != nil && key != keyReview && key != keyComposeClose {
-				continue // the reader put any text in the draft: paint it
+				// The reader put any text in the draft: paint it. A key that
+				// waits must not change the screen under someone who types on.
+				deliver = nil
+				continue
 			}
 			if deskFrameFits(rows, cols) {
 				action := deskKey{s, key, rows, cols, prompt.resize}
-				deliver = nil // a key that gets this far replaces one that still waits
+				typed := missedKey{key, k.prompt, k.generation}
+				if deliver == nil || !s.wants(waiting(), time.Now()) {
+					lost = missedKey{}
+				} else if key != held.key {
+					// Another key does not replace one that waits and would do
+					// something: after a j, an x would act on the row that the j
+					// was to leave. A key 0 without a prompt is such another key.
+					if drop(typed) {
+						lost = typed
+					}
+					continue
+				}
+				// Only the same key again takes the place of such a key. Any key
+				// takes that of one that would do nothing, such as a y whose prompt
+				// a cancel (key 0) has just ended.
+				deliver = nil
 				select {
 				case actions <- action:
 					if key != 0 {
-						taken, takenAt, missed = action, k.generation, missedKey{}
+						taken, takenAt, missed = action, k.generation, lost
 					}
 				default:
 					// The worker is reading, acts on an earlier key, or does not wait yet.
-					held, heldAt, deliver = action, k.generation, actions
-					drop(missedKey{key, k.prompt, k.generation})
+					held, heldAt, heldPrompt, deliver = action, k.generation, prompt.generation, actions
+					if s.compose != nil {
+						heldDraft, _, _ = s.compose.state()
+					}
+					drop(typed)
 				}
 			}
 		case s = <-updates:

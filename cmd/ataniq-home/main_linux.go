@@ -297,6 +297,9 @@ func execute(env *managedEnv, cmd command, out, diag io.Writer, uid int) error {
 		return err
 	}
 	if cmd.check {
+		if err := checkBinding(c, pair); err != nil {
+			return err
+		}
 		_, err = fmt.Fprintln(out, "home check ok")
 		return err
 	}
