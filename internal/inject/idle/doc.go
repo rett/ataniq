@@ -28,6 +28,10 @@
 //     recorded dialog, is on the alternate screen, and the recognisers read
 //     dialog marks before they look at the screen kind, so the screen kind is
 //     checked here.
+//   - An open background task, known from the reports that carry a task id
+//     (osc7501.Status.OpenTasks), gives working, whatever the session's own
+//     report says and also under claude's paste footer. A blocked task gives
+//     working too: that is the task's state, not the session's.
 //   - A background task, a working line on screen or a busy title is not
 //     idle.
 //   - The state is idle only when every signal required for the runtime says
@@ -49,9 +53,9 @@
 // shows neither the working line nor the shell count and no mode, so the
 // state comes from the report: without an idle or done report it is unknown.
 // That idle sets Classification.ReportOnly. It rests on the report alone and
-// does not rule out a background task: only the fence's check after its own
-// paste may accept it, and every other consumer (status, notices, the check
-// before a paste) must treat ReportOnly as not idle.
+// does not rule out a background task that no report showed: only the fence's
+// check after its own paste may accept it, and every other consumer (status,
+// notices, the check before a paste) must treat ReportOnly as not idle.
 //
 // The state does not say whether the composer is empty. Classification.
 // ComposerEmpty is copied from the screen reading and is separate: a composer
@@ -62,5 +66,5 @@
 // nothing, keeps no state and never panics on any input; a Classifier is safe
 // for concurrent use. It does not write to any agent, decide delivery or
 // persist anything. Titles, screens and reports are text the agent controls,
-// so the only text copied into a Signal is a fixed word or a bounded token.
+// so the only text copied into a Signal is a fixed word or a few bounded tokens.
 package idle

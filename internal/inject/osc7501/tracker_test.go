@@ -1,6 +1,10 @@
 package osc7501
 
 import (
+	"fmt"
+	"reflect"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -68,7 +72,7 @@ func TestTrackerStatus(t *testing.T) {
 	var tr Tracker
 	t0 := time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
 
-	if st := tr.Status(); st != (Status{}) {
+	if st := tr.Status(); !reflect.DeepEqual(st, Status{}) {
 		t.Fatalf("a new tracker has Status %+v", st)
 	}
 
@@ -104,6 +108,183 @@ func TestTrackerStatus(t *testing.T) {
 	}
 }
 
+// taskRun returns the three payloads recorded from the client that reports its
+// tasks: one opens a task, one closes it, and one is the session's.
+func taskRun(t *testing.T) (taskOpens, taskCloses, session string) {
+	t.Helper()
+	for _, l := range recorded(t) {
+		if !slices.Contains(strings.Split(l.source, ","), untabledRun) {
+			continue
+		}
+		switch {
+		case l.want.ID == "":
+			session = l.payload
+		case l.want.State == StateWorking:
+			taskOpens = l.payload
+		case l.want.State == StateClear:
+			taskCloses = l.payload
+		}
+	}
+	if taskOpens == "" || taskCloses == "" || session == "" {
+		t.Fatalf("recorded payloads of the task run: opens %q, closes %q, session %q", taskOpens, taskCloses, session)
+	}
+	return taskOpens, taskCloses, session
+}
+
+// observe gives the tracker a payload that must be a valid report.
+func observe(t *testing.T, tr *Tracker, payload string, at time.Time) {
+	t.Helper()
+	if got := tr.Observe([]byte(payload), at); got != EventReport {
+		t.Fatalf("%q: event %v, want a report", payload, got)
+	}
+}
+
+// A report with a task id says nothing about the session: its last report, the
+// time of it, Has and Stale stay as they were, in the recorded order, before
+// any report of the session and after an unreadable payload.
+func TestTaskReportKeepsSessionState(t *testing.T) {
+	taskOpens, taskCloses, session := taskRun(t)
+	t0 := time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
+	at := func(s int) time.Time { return t0.Add(time.Duration(s) * time.Second) }
+	want := func(tr *Tracker, step string, want Status) {
+		t.Helper()
+		if got := tr.Status(); !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: Status = %+v, want %+v", step, got, want)
+		}
+		if r, when, has := tr.Last(); r != want.Report || !when.Equal(want.At) || has != want.Has {
+			t.Fatalf("%s: Last = %+v %v %v, want %+v", step, r, when, has, want)
+		}
+	}
+	rep, err := Parse([]byte(session))
+	if err != nil || rep.State != StateDone {
+		t.Fatalf("the session's payload: %+v, %v", rep, err)
+	}
+	ids := []string{"b5en3r2bz"}
+
+	var tr Tracker
+	observe(t, &tr, taskOpens, at(1))
+	want(&tr, "a task opens before any report of the session", Status{OpenTasks: 1, TaskIDs: ids})
+	observe(t, &tr, taskCloses, at(2))
+	want(&tr, "it closes", Status{})
+
+	observe(t, &tr, session, at(3))
+	want(&tr, "the session reports", Status{Report: rep, At: at(3), Has: true})
+	observe(t, &tr, taskOpens, at(4))
+	want(&tr, "a task opens", Status{Report: rep, At: at(3), Has: true, OpenTasks: 1, TaskIDs: ids})
+	observe(t, &tr, session, at(5))
+	want(&tr, "the session is done and the task runs on", Status{Report: rep, At: at(5), Has: true, OpenTasks: 1, TaskIDs: ids})
+	observe(t, &tr, taskCloses, at(6))
+	want(&tr, "the task closes", Status{Report: rep, At: at(5), Has: true})
+
+	if got := tr.Observe([]byte("state=sleeping"), at(7)); got != EventInvalid {
+		t.Fatalf("event %v", got)
+	}
+	observe(t, &tr, taskOpens, at(8))
+	want(&tr, "a task opens after an unreadable payload", Status{Report: rep, At: at(5), Has: true, Stale: true, OpenTasks: 1, TaskIDs: ids})
+	observe(t, &tr, taskCloses, at(9))
+	want(&tr, "it closes after an unreadable payload", Status{Report: rep, At: at(5), Has: true, Stale: true})
+	if inv, ok := tr.LastInvalid(); !ok || !inv.Equal(at(7)) {
+		t.Fatalf("LastInvalid = %v %v", inv, ok)
+	}
+	observe(t, &tr, session, at(10))
+	want(&tr, "the session reports again", Status{Report: rep, At: at(10), Has: true})
+	if c := (Counts{Reports: 9, Invalid: 1}); tr.Counts() != c {
+		t.Fatalf("Counts = %+v, want %+v", tr.Counts(), c)
+	}
+}
+
+// Working, blocked and error open a task, done, idle and clear close it. A
+// repeat and a close of an unknown id change nothing, and no report of the
+// session closes a task.
+func TestTaskStatesOpenAndClose(t *testing.T) {
+	now := time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
+	open := func(tr *Tracker, step string, want ...string) {
+		t.Helper()
+		if st := tr.Status(); st.OpenTasks != len(want) || !slices.Equal(st.TaskIDs, want) || st.TaskOverflow {
+			t.Errorf("%s: Status = %+v, want the open tasks %q", step, st, want)
+		}
+	}
+	opens := map[State]bool{
+		StateWorking: true, StateBlocked: true, StateError: true,
+		StateDone: false, StateIdle: false, StateClear: false,
+	}
+	for state, opened := range opens {
+		task := "state=" + string(state) + ":id=t2"
+		var fresh, running Tracker
+		observe(t, &fresh, task, now)
+		observe(t, &running, "state=working:id=t2", now)
+		observe(t, &running, "state=working:app=any-app:id=t1", now)
+		observe(t, &running, task, now)
+		if opened {
+			open(&fresh, string(state)+" of an unknown id", "t2")
+			open(&running, string(state)+" of an open id", "t1", "t2")
+			observe(t, &fresh, task, now)
+			open(&fresh, string(state)+" again", "t2")
+			observe(t, &fresh, "state=clear:id=t2", now)
+			open(&fresh, string(state)+" once, then one close")
+		} else {
+			open(&fresh, string(state)+" of an unknown id")
+			open(&running, string(state)+" of an open id", "t1")
+		}
+
+		// The session's own report of the same state leaves the task open.
+		observe(t, &running, "state="+string(state), now)
+		if !slices.Contains(running.Status().TaskIDs, "t1") {
+			t.Errorf("a session report %s closed the task: %+v", state, running.Status())
+		}
+	}
+}
+
+// The set of open tasks is bounded, an open that does not fit is never
+// forgotten, and what Status returns is the caller's own.
+func TestTaskSetIsBounded(t *testing.T) {
+	now := time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
+	id := func(i int) string { return fmt.Sprintf("t%02d", i) }
+	var tr Tracker
+	var want []string
+	for i := range 32 {
+		// Backwards, so that the order of the ids is not that of arrival.
+		observe(t, &tr, "state=working:id="+id(31-i), now)
+		want = append(want, id(i))
+	}
+	full := tr.Status()
+	if full.OpenTasks != 32 || !slices.Equal(full.TaskIDs, want) || full.TaskOverflow {
+		t.Fatalf("32 open tasks: %+v", full)
+	}
+	full.TaskIDs[0] = "changed"
+	if st := tr.Status(); !slices.Equal(st.TaskIDs, want) {
+		t.Fatalf("a caller changed the tracker through a Status: %q", st.TaskIDs)
+	}
+
+	// An id that no parser rule allows is no task, and no report at all.
+	for _, bad := range []string{"", "a b", "a.b", "a\x1b", "é", strings.Repeat("a", 65)} {
+		var hostile Tracker
+		if got := hostile.Observe([]byte("state=working:id="+bad), now); got != EventInvalid {
+			t.Errorf("id %q: event %v, want invalid", bad, got)
+		}
+		if st := hostile.Status(); !reflect.DeepEqual(st, Status{Stale: true}) {
+			t.Errorf("id %q: Status = %+v", bad, st)
+		}
+	}
+
+	observe(t, &tr, "state=working:id="+id(0), now)
+	if tr.Status().TaskOverflow {
+		t.Fatal("a repeated open of a full set set the mark")
+	}
+	observe(t, &tr, "state=working:id=one-more", now)
+	if st := tr.Status(); st.OpenTasks != 32 || !slices.Equal(st.TaskIDs, want) || !st.TaskOverflow {
+		t.Fatalf("33 open tasks: %+v", st)
+	}
+	observe(t, &tr, "state=clear:id=one-more", now)
+	for _, id := range want {
+		observe(t, &tr, "state=clear:id="+id, now)
+	}
+	observe(t, &tr, "state=clear", now)
+	if st := tr.Status(); st.OpenTasks != 1 || len(st.TaskIDs) != 0 || !st.TaskOverflow {
+		t.Fatalf("every id closed after an overflow: %+v, want the mark and one open task", st)
+	}
+}
+
 func TestEventString(t *testing.T) {
 	for e, want := range map[Event]string{EventQuery: "query", EventReport: "report", EventInvalid: "invalid", Event(99): "invalid"} {
 		if e.String() != want {
@@ -116,7 +297,7 @@ func TestTrackerConcurrent(t *testing.T) {
 	var tr Tracker
 	now := time.Now()
 	var wg sync.WaitGroup
-	payloads := []string{"?", "state=idle:app=codex", "bogus", "state=clear"}
+	payloads := []string{"?", "state=idle:app=codex", "bogus", "state=working:id=t1"}
 	for g := 0; g < 8; g++ {
 		wg.Add(1)
 		go func() {
@@ -124,6 +305,7 @@ func TestTrackerConcurrent(t *testing.T) {
 			for i := 0; i < 200; i++ {
 				tr.Observe([]byte(payloads[i%len(payloads)]), now)
 				tr.Last()
+				tr.Status()
 				tr.LastInvalid()
 				tr.Counts()
 			}

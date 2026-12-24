@@ -1,6 +1,7 @@
 package idle
 
 import (
+	"strconv"
 	"strings"
 
 	"ataniq/internal/inject/osc7501"
@@ -29,12 +30,20 @@ const (
 	SourceProcess = "process"
 )
 
-// maxDetail bounds the text copied from outside into a Signal.
-const maxDetail = 64
+const (
+	// maxDetail bounds the text copied from outside into a Signal.
+	maxDetail = 64
+	// maxTaskIDs is the most ids of open tasks the report signal names.
+	maxTaskIDs = 3
+	// maxReportDetail bounds the whole Detail of the report signal. A reading
+	// of package inject cuts a Detail there.
+	maxReportDetail = maxDetail + 80
+)
 
 // Input is what the holder knows about one session at one moment.
 type Input struct {
-	// Report is the last OSC 7501 status of the agent.
+	// Report is the last OSC 7501 status of the agent, its open background
+	// tasks included.
 	Report osc7501.Status
 	// Screen is the snapshot of the agent's screen. Its Title is the window
 	// title.
@@ -56,8 +65,9 @@ type Signal struct {
 	Source string
 	// Says is a short fixed word for what the source said.
 	Says string
-	// Detail adds the particulars. It holds fixed text and at most a short
-	// token of the agent's own.
+	// Detail adds the particulars. It holds fixed text and at most a few short
+	// tokens of the agent's own (its app, the ids of open tasks), never a
+	// task's title or msg.
 	Detail string
 }
 
@@ -73,11 +83,12 @@ type Classification struct {
 	// ReportOnly is true when the state is idle and the screen could not
 	// show the working state or the shell count (claude's collapsed-paste
 	// footer, Screen.StateHidden), so the idle rests on the OSC 7501 report
-	// alone. This idle does not rule out a background task. Only the fence's
-	// check after its own paste may accept it, as a caller that saw idle
-	// with no background task and no paste marker before the paste. Every
-	// other consumer (the status, the notices, the check before a paste)
-	// must treat a classification with ReportOnly as not idle.
+	// alone. This idle does not rule out a background task that no report
+	// with a task id showed. Only the fence's check after its own paste may
+	// accept it, as a caller that saw idle with no background task and no
+	// paste marker before the paste. Every other consumer (the status, the
+	// notices, the check before a paste) must treat a classification with
+	// ReportOnly as not idle.
 	ReportOnly bool
 	// Screen is what the recogniser read.
 	Screen screen.Reading
@@ -189,6 +200,48 @@ func (r report) says(states ...osc7501.State) bool {
 	return false
 }
 
+// taskOpen reports whether a background task of the agent is open, or may be
+// because more were open than the tracker follows.
+func taskOpen(st osc7501.Status) bool {
+	return st.OpenTasks > 0 || st.TaskOverflow
+}
+
+// withTasks adds the open tasks to the detail of the report signal: their
+// number and the first few ids, as many as fit maxReportDetail.
+func withTasks(detail string, st osc7501.Status) string {
+	if !taskOpen(st) {
+		return detail
+	}
+	if detail != "" {
+		detail += "; "
+	}
+	n := max(st.OpenTasks, 1)
+	if st.TaskOverflow {
+		detail += "at least "
+	}
+	detail += strconv.Itoa(n) + " open task"
+	if n > 1 {
+		detail += "s"
+	}
+	out, sep := detail, ": "
+	for i, id := range st.TaskIDs {
+		if i == maxTaskIDs {
+			break
+		}
+		detail += sep + clip(id)
+		sep = ", "
+		next := detail
+		if more := n - i - 1; more > 0 {
+			next += " and " + strconv.Itoa(more) + " more"
+		}
+		if len(next) > maxReportDetail {
+			break
+		}
+		out = next
+	}
+	return out
+}
+
 // Classify joins the report, the title and the screen of one session into a
 // classification. It never panics and keeps no state.
 func (c Classifier) Classify(in Input) Classification {
@@ -231,6 +284,12 @@ func (c Classifier) decide(in Input, scr screen.Reading, tit title.Reading, rep 
 	}
 	if !onScreen(in, scr) {
 		return StateUnknown
+	}
+	// A task that still runs can open a prompt, whatever the session's report
+	// and the screen say. The task's own state is not the session's, so an
+	// open task that is blocked is working too.
+	if taskOpen(in.Report) {
+		return StateWorking
 	}
 	switch c.runtime {
 	case "codex":
@@ -286,7 +345,8 @@ func decideClaude(in Input, scr screen.Reading, tit title.Reading, rep report) S
 	}
 	if claudePasteHidden(scr) {
 		// The state is not shown on screen: it comes from the report, and a
-		// background task is not observed (Classification.ReportOnly).
+		// background task without a report of its own is not observed
+		// (Classification.ReportOnly).
 		if !rep.says(osc7501.StateIdle, osc7501.StateDone) {
 			return StateUnknown
 		}
@@ -320,6 +380,7 @@ func (c Classifier) signals(in Input, scr screen.Reading, tit title.Reading, rep
 		rs.Says = string(rep.state)
 		rs.Detail = "app " + rep.app
 	}
+	rs.Detail = withTasks(rs.Detail, in.Report)
 	out = append(out, rs)
 
 	ts := Signal{Source: SourceTitle, Says: "no mark"}

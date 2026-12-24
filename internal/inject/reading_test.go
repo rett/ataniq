@@ -91,6 +91,36 @@ func TestReadingStringPutsTheShapeAfterTheFailedList(t *testing.T) {
 	}
 }
 
+// A full set of open tasks with the longest ids: the reading keeps the whole
+// detail of the report signal, and the condition that decided the result, the
+// first that failed, stays inside the first 512 bytes, the wire's cut (a
+// literal, as below).
+func TestReadingKeepsTheOpenTasks(t *testing.T) {
+	tested := idle.Tested()[0]
+	cl, ok := idle.Lookup(tested.Runtime, tested.Version)
+	if !ok {
+		t.Fatal("no classifier")
+	}
+	var tr osc7501.Tracker
+	tr.Observe([]byte("state=blocked:app="+tested.App), time.Time{})
+	for i := range osc7501.MaxTasks + 1 {
+		tr.Observe([]byte("state=working:id="+strings.Repeat("t", osc7501.MaxToken-2)+string(rune('A'+i/26))+string(rune('A'+i%26))), time.Time{})
+	}
+	snap := screen.Snapshot{Text: "x", Cols: 120, Rows: 120, CursorX: 100, CursorY: 100}
+	st := tr.Status()
+	c := cl.Classify(idle.Input{Report: st, Screen: snap})
+	r := newReading(stubView{}, snap, c, st, "")
+	if got := r.Signals[0]; got != c.Signals[0] || !strings.Contains(got.Detail, "at least 32 open tasks") || !strings.HasSuffix(got.Detail, "AA and 31 more") {
+		t.Errorf("the reading's report signal %+v, want the whole of %+v", got, c.Signals[0])
+	}
+	r.fail("blocked")
+	r.fail("composer not empty")
+	line := Result{Outcome: OutcomeBlocked, Written: WrittenNothing, Detail: "blocked", Before: r}.Readings()
+	if !strings.Contains(line[:min(len(line), 512)], ", failed: blocked, ") {
+		t.Errorf("the condition that decided the result is past the wire's cut: %q", line)
+	}
+}
+
 // The line of an unknown screen on a live claude, the one the wire carries in
 // its first 512 bytes (SanitizeDetail), fits with room to spare, also with
 // three-digit sizes. The bound is the wire's, written as a literal: the test

@@ -34,6 +34,8 @@ func checkProperty(t testing.TB, runtime string, in Input, cl Classification, wh
 		t.Errorf("%s: idle but ended", where)
 	case st.Stale:
 		t.Errorf("%s: idle with a stale report", where)
+	case st.OpenTasks > 0 || st.TaskOverflow:
+		t.Errorf("%s: idle with an open task: %d, overflow %v", where, st.OpenTasks, st.TaskOverflow)
 	case st.Has && st.Report.App != app:
 		t.Errorf("%s: idle with a report from app %q", where, st.Report.App)
 	case st.Has && (st.Report.State == osc7501.StateBlocked || st.Report.State == osc7501.StateWorking ||
@@ -68,10 +70,12 @@ func checkProperty(t testing.TB, runtime string, in Input, cl Classification, wh
 }
 
 // mutate builds an input from a random choice. It is used by the random test
-// and by the fuzz test.
+// and by the fuzz test. A quarter of the inputs have an open task; the expected
+// mode is manual, that of most fixtures, more often than another, so that
+// enough of the rest are idle.
 func mutate(all []recorded, fixture, repKind, repState, titleKind, flags uint8, ttl string) (recorded, Input) {
 	rec := all[int(fixture)%len(all)]
-	in := Input{Screen: rec.snap, ExpectedMode: []string{"manual", "auto", "", "other"}[int(flags>>4)%4]}
+	in := Input{Screen: rec.snap, ExpectedMode: []string{"manual", "auto", "", "other", "manual"}[int(flags>>4)%5]}
 	states := []osc7501.State{
 		osc7501.StateIdle, osc7501.StateWorking, osc7501.StateDone, osc7501.StateBlocked,
 		osc7501.StateError, osc7501.StateClear, "", "bogus",
@@ -86,6 +90,12 @@ func mutate(all []recorded, fixture, repKind, repState, titleKind, flags uint8, 
 		}
 	}
 	in.Report.Stale = flags&1 != 0 && repKind%7 == 0 || flags&1 != 0 && flags&2 != 0
+	switch (repState >> 3) % 8 { // the bits that do not choose the state
+	case 1:
+		in.Report.OpenTasks, in.Report.TaskIDs = 1, []string{"t1"}
+	case 2:
+		in.Report.TaskOverflow = true
+	}
 	if flags&4 != 0 {
 		in.Screen.AltScreen = !in.Screen.AltScreen
 	}
@@ -113,6 +123,7 @@ func TestPropertyRandom(t *testing.T) {
 		}
 		checkProperty(t, rec.runtime, in, cl, rec.runtime+"/"+rec.name)
 	}
+	t.Logf("%d of 20000 random inputs were idle", idle)
 	if idle < 100 {
 		t.Errorf("only %d of 20000 random inputs were idle: the property is not exercised", idle)
 	}
