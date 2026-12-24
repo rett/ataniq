@@ -719,22 +719,29 @@ func TestPullQualifGateChecksNeedAReadableLog(t *testing.T) {
 		{"a connection arrives", with("sshd.log", conn), arrives, map[string]string{"3a": "FAIL", "3b": "FAIL"}, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			out := pqJudge(t, c.files, stubs+c.extra+"step3")
-			for id, verdict := range c.want {
-				var line string
-				for _, l := range strings.Split(out, "\n") {
-					if strings.HasPrefix(l, "PASS "+id+":") || strings.HasPrefix(l, "FAIL "+id+":") {
-						line = l
+			const mark = "==summary==\n"
+			out := pqJudge(t, c.files, stubs+c.extra+"step3\necho "+mark+"cat \"$RESULTS/summary.txt\"")
+			terminal, summary, ok := strings.Cut(out, mark)
+			if !ok {
+				t.Fatalf("no summary.txt follows the run:\n%s", out)
+			}
+			for where, text := range map[string]string{"the terminal": terminal, "summary.txt": summary} {
+				for id, verdict := range c.want {
+					var line string
+					for _, l := range strings.Split(text, "\n") {
+						if strings.HasPrefix(l, "PASS "+id+":") || strings.HasPrefix(l, "FAIL "+id+":") {
+							line = l
+						}
 					}
-				}
-				if !strings.HasPrefix(line, verdict+" "+id+":") {
-					t.Errorf("want %s %s:\n%s", verdict, id, out)
-				}
-				if strings.Contains(line, unreadable) != c.bad {
-					t.Errorf("%s: the evidence should say %q: %t:\n%s", id, unreadable, c.bad, line)
-				}
-				if !strings.Contains(line, "sshd.log") && id == "3b" {
-					t.Errorf("3b does not name sshd.log in its evidence:\n%s", line)
+					if !strings.HasPrefix(line, verdict+" "+id+":") {
+						t.Errorf("%s: want %s %s:\n%s", where, verdict, id, text)
+					}
+					if strings.Contains(line, unreadable) != c.bad {
+						t.Errorf("%s: %s: the evidence should say %q: %t:\n%s", where, id, unreadable, c.bad, line)
+					}
+					if !strings.Contains(line, "sshd.log") && id == "3b" {
+						t.Errorf("%s: 3b does not name sshd.log in its evidence:\n%s", where, line)
+					}
 				}
 			}
 		})
