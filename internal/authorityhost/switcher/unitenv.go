@@ -73,10 +73,13 @@ import (
 //     says so. Of a required file it says so in every unit.
 //
 // The check reads names and whether a value is empty; it never prints or
-// keeps a value. The host drop-ins read are those of every folder systemd
-// reads for the unit (see hostDropinDirs). Host paths are resolved below
-// the switch's root, so in the test mode of --root the files are those of
-// the sandbox root.
+// keeps a value. The drop-ins read are those of every folder of the host that
+// systemd reads for the unit (see hostDropinDirs). systemd does not look beside
+// the target of a unit's link, so a drop-in the release ships counts only as the
+// drop-in of the host whose link leads to it. One that no link leads to is
+// neither applied nor refused; the check names it among the reasons when it
+// would set the variable. Host paths are resolved below the switch's root, so
+// in the test mode of --root the files are those of the sandbox root.
 
 // OptionalEnvComment is the key of the comment line with which a unit
 // declares variables it takes optionally.
@@ -341,9 +344,8 @@ type envOrigin struct {
 	// link is the link of the host by which path leads there, path itself or
 	// a folder on its way (see hostView.linkIn), and linkTo where it leads.
 	link, linkTo string
-	// shipped is set for a drop-in of the host that is, by a link, the
-	// release's own drop-in of that name: without the link the check counts
-	// that one all the same.
+	// shipped is set for a drop-in of the host that is, by a link, a drop-in
+	// the release ships for the unit. The release means it to apply.
 	shipped bool
 }
 
@@ -377,8 +379,8 @@ func (o envOrigin) String() string {
 	return q(o.path)
 }
 
-// removable reports whether o is a drop-in of the host that no longer counts
-// once the owner changes or removes it.
+// removable reports whether o is a drop-in of the host that the owner may be
+// told to change or remove.
 func (o envOrigin) removable() bool { return o.host && !o.shipped }
 
 // removal says what the owner does with the removable drop-in o. In a folder
@@ -458,6 +460,14 @@ func (u *unitModel) drop(list map[string]envSource, by envDrop) {
 		}
 	}
 	clear(list)
+}
+
+// environment returns where each variable was set, in the order of systemd's
+// environment: the names PassEnvironment= takes, then Environment=.
+func (u *unitModel) environment() map[string]envSource {
+	vars := maps.Clone(u.pass)
+	maps.Copy(vars, u.env)
+	return vars
 }
 
 // apply reads the text of the unit file or drop-in from origin into the
@@ -656,26 +666,51 @@ type unitText struct {
 	text   string
 }
 
-// unitTexts returns the texts of unit name in systemd's order: the release's
-// unit files, then its drop-ins and those of the host as the view v shows it,
-// by file name, a host drop-in replacing a release drop-in of the same name.
-func (s *Switcher) unitTexts(rel *release, v *hostView, name string) ([]unitText, error) {
-	var texts []unitText
-	dropins := map[string]unitText{}
+// unlinkedDropin is a drop-in the release ships for a unit to which no drop-in
+// of the host leads: systemd does not read it.
+type unlinkedDropin struct {
+	unitText
+	why  string // why systemd does not read it, for a message
+	link string // what to do so that it does; "" when no link would do
+}
+
+// gives reports whether the variable n is set to a value once the drop-in d is
+// linked under its own name beside texts, the texts of the unit in systemd's
+// order: a later drop-in may drop it again.
+func (d unlinkedDropin) gives(n string, texts []unitText) bool {
+	name := path.Base(d.origin.path)
+	at := slices.IndexFunc(texts, func(t unitText) bool { return t.origin.host && path.Base(t.origin.path) > name })
+	if at < 0 {
+		at = len(texts)
+	}
+	m := newUnitModel("")
+	for _, t := range slices.Insert(slices.Clone(texts), at, d.unitText) {
+		m.apply(t.origin, t.text)
+	}
+	src, set := m.environment()[n]
+	return set && !src.empty
+}
+
+// unitTexts returns the texts systemd reads for the unit name, in its order:
+// the release's unit files, then the drop-ins of the host as the view v shows
+// it, by file name. The release's own drop-ins are among them only where a link
+// of the host leads to one; the others are returned in unlinked.
+func (s *Switcher) unitTexts(rel *release, v *hostView, name string) (texts []unitText, unlinked []unlinkedDropin, err error) {
+	var shipped []unitText // the release's drop-ins
 	for _, p := range rel.unitFiles[name] {
 		data, err := readFileIn(rel.root, p, maxEnvSource)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		text := unitText{origin: envOrigin{path: p}, text: string(data)}
 		if strings.HasSuffix(p, ".conf") {
-			dropins[path.Base(p)] = text
+			shipped = append(shipped, text)
 			continue
 		}
 		texts = append(texts, text)
 	}
-	// A drop-in of the same name in an earlier folder hides the later ones,
-	// and one of the host replaces one of the release.
+	// The drop-ins of the host by file name: one of the same name in an
+	// earlier folder hides the later ones.
 	host := map[string]unitText{}
 	// The first dangling link of each name (see checkDangling).
 	dangling := map[string]envOrigin{}
@@ -688,7 +723,7 @@ func (s *Switcher) unitTexts(rel *release, v *hostView, name string) ([]unitText
 			if origin.inRelease() {
 				remedy = origin.removal()
 			}
-			return nil, failf(CodeUnitEnv, "unit %s: drop-in folder %s cannot be read: %s; %s", q(name), origin, readError(err), remedy)
+			return nil, nil, failf(CodeUnitEnv, "unit %s: drop-in folder %s cannot be read: %s; %s", q(name), origin, readError(err), remedy)
 		}
 		for _, e := range ents {
 			if !strings.HasSuffix(e.name, ".conf") || e.typ.IsDir() {
@@ -706,27 +741,47 @@ func (s *Switcher) unitTexts(rel *release, v *hostView, name string) ([]unitText
 				continue
 			}
 			if err != nil {
-				return nil, failf(CodeUnitEnv, "unit %s: drop-in %s cannot be read: %s", q(name), origin, readError(err))
+				return nil, nil, failf(CodeUnitEnv, "unit %s: drop-in %s cannot be read: %s", q(name), origin, readError(err))
 			}
-			if own, ok := dropins[e.name]; ok {
-				origin.shipped = origin.place == hostAbs(path.Join(v.dir, own.origin.path))
-			}
+			origin.shipped = slices.ContainsFunc(shipped, func(d unitText) bool { return origin.place == v.shippedAt(d) })
 			host[e.name] = unitText{origin: origin, text: string(data)}
 		}
 	}
-	if err := checkDangling(name, dangling, host, dropins); err != nil {
-		return nil, err
+	if err := checkDangling(name, dangling, host); err != nil {
+		return nil, nil, err
 	}
-	maps.Copy(dropins, host)
-	names := make([]string, 0, len(dropins))
-	for n := range dropins {
-		names = append(names, n)
+	for _, n := range slices.Sorted(maps.Keys(host)) {
+		texts = append(texts, host[n])
 	}
-	sort.Strings(names)
-	for _, n := range names {
-		texts = append(texts, dropins[n])
+	for _, d := range shipped {
+		if !slices.ContainsFunc(texts, func(t unitText) bool { return t.origin.place == v.shippedAt(d) }) {
+			unlinked = append(unlinked, v.unlinked(name, d, host, dangling))
+		}
 	}
-	return texts, nil
+	return texts, unlinked, nil
+}
+
+// shippedAt returns the path of the host at which the file d of the release
+// lies after the switch: the place of a link that leads to it.
+func (v *hostView) shippedAt(d unitText) string { return hostAbs(path.Join(v.dir, d.origin.path)) }
+
+// unlinked describes d, a drop-in the release ships for unit to which none of
+// the drop-ins host of the host leads. links are the host's dangling links, by
+// name. The owner makes no link in a folder that is one of the release.
+func (v *hostView) unlinked(unit string, d unitText, host map[string]unitText, links map[string]envOrigin) unlinkedDropin {
+	name := path.Base(d.origin.path)
+	if h, ok := host[name]; ok {
+		return unlinkedDropin{unitText: d, why: fmt.Sprintf("%s of the host has its name", h.origin)}
+	}
+	u := unlinkedDropin{unitText: d, why: "no link of the host leads to it, so systemd does not read it"}
+	target := q(hostAbs(path.Join(BaseDir, "current", d.origin.path)))
+	dir := hostAbs(path.Join(dropinRoots[0], unit+".d"))
+	if l, ok := links[name]; ok {
+		u.link = fmt.Sprintf("make the link %s lead to %s", q(l.path), target)
+	} else if v.place(dir) == "" {
+		u.link = fmt.Sprintf("link %s to %s", q(path.Join(dir, name)), target)
+	}
+	return u
 }
 
 // isDangling reports whether err, the error of reading a folder's entry of
@@ -737,29 +792,23 @@ func isDangling(typ fs.FileMode, err error) bool {
 }
 
 // checkDangling refuses a drop-in link of the host to a target that does not
-// exist, unless it cannot matter. links holds the first such link of each
-// file name, host the drop-ins of the host and release those of the release.
-// systemd may pass over the link and use the next drop-in of that name, or
-// let the link hide it, and the switch cannot say which. Both readings give
-// the same text when there is no such drop-in or it is empty; only then is
-// the link passed over. A drop-in of the host replaces the release's, so if
-// there is one, it alone counts. A link that leads into BaseDir follows the
-// same rule: the view shows that folder as the switch leaves it, so what is
-// missing there is missing after the switch too.
-func checkDangling(unit string, links map[string]envOrigin, host, release map[string]unitText) error {
+// exist, unless it cannot matter. links holds the first such link of each file
+// name and host the drop-ins of the host. systemd may pass over the link and
+// use the next drop-in of that name, or let the link hide it, and the switch
+// cannot say which. Both readings give the same text when the host has no such
+// drop-in or it is empty; only then is the link passed over. A drop-in of that
+// name in the release does not matter: no link leads to it, so systemd reads
+// it in neither case. A link that leads into BaseDir follows the same rule: the
+// view shows that folder as the switch leaves it, so what is missing there is
+// missing after the switch too.
+func checkDangling(unit string, links map[string]envOrigin, host map[string]unitText) error {
 	for _, n := range slices.Sorted(maps.Keys(links)) {
-		whose := " of the host"
-		other, found := host[n]
-		if !found {
-			whose = "" // a file of the release is named as one
-			other = release[n]
-		}
-		if other.text != "" {
+		if other := host[n]; other.text != "" {
 			missing, remedy := "does not exist", "remove the link or restore its target"
 			if links[n].inRelease() {
 				missing, remedy = "does not exist after the switch", "remove the link"
 			}
-			return failf(CodeUnitEnv, "unit %s: the target of the drop-in link %s %s, and the switch cannot say which of the two systemd uses, the link or the drop-in %s%s; %s", q(unit), links[n], missing, other.origin, whose, remedy)
+			return failf(CodeUnitEnv, "unit %s: the target of the drop-in link %s %s, and the switch cannot say which of the two systemd uses, the link or the drop-in %s of the host; %s", q(unit), links[n], missing, other.origin, remedy)
 		}
 	}
 	return nil
@@ -776,7 +825,7 @@ func (s *Switcher) unitEnvProblems(rel *release) (problems, notes []string, chec
 	}
 	defer v.Close()
 	for _, name := range rel.units {
-		texts, err := s.unitTexts(rel, v, name)
+		texts, unlinked, err := s.unitTexts(rel, v, name)
 		if err != nil {
 			return nil, nil, 0, err
 		}
@@ -785,11 +834,7 @@ func (s *Switcher) unitEnvProblems(rel *release) (problems, notes []string, chec
 			u.apply(t.origin, t.text)
 		}
 		refs, key := u.references()
-		vars := map[string]envSource{}
-		// The order of systemd's environment: the names PassEnvironment=
-		// takes, then Environment=, then the files.
-		maps.Copy(vars, u.pass)
-		maps.Copy(vars, u.env)
+		vars := u.environment() // and then the files, which come last
 		var look envLook
 		dropinHint := "set it in a drop-in of the host or take a release that sets it"
 		if v.linksDropins(name) {
@@ -864,7 +909,7 @@ func (s *Switcher) unitEnvProblems(rel *release) (problems, notes []string, chec
 				problems = append(problems, fmt.Sprintf("unit %s: %s refers to $%s, which %s sets empty; %s", q(name), key[n], n, src.origin, remedy))
 			case unresolved:
 			default:
-				problems = append(problems, fmt.Sprintf("unit %s: %s refers to $%s, which nothing sets: %s", q(name), key[n], n, whereLooked(n, u, texts, look, dropinHint)))
+				problems = append(problems, fmt.Sprintf("unit %s: %s refers to $%s, which nothing sets: %s", q(name), key[n], n, whereLooked(n, u, texts, unlinked, look, dropinHint)))
 			}
 		}
 	}
@@ -928,9 +973,11 @@ type envLook struct {
 // environment file the unit names either lacks its line or does not exist,
 // and the manager's own environment is not read. A drop-in of the host that
 // leads into BaseDir is named too, since the live release may hold one there
-// that sets the variable. texts is what u was read from, and otherwise what to
-// do when no file of the host is at fault.
-func whereLooked(n string, u *unitModel, texts []unitText, look envLook, otherwise string) string {
+// that sets the variable, and so is a drop-in of the release that systemd does
+// not read, when it sets the variable or names environment files. texts is what
+// u was read from, unlinked those drop-ins, and otherwise what to do when no
+// file of the host is at fault.
+func whereLooked(n string, u *unitModel, texts []unitText, unlinked []unlinkedDropin, look envLook, otherwise string) string {
 	parts := []string{"no Environment= line of the unit gives it"}
 	named := slices.Clone(u.namedBy[n])
 	drop, dropped := u.dropped[n]
@@ -945,6 +992,23 @@ func whereLooked(n string, u *unitModel, texts []unitText, look envLook, otherwi
 	for _, t := range texts {
 		if o := t.origin; o.host && o.place != "" && !slices.Contains(named, o) {
 			parts = append(parts, fmt.Sprintf("the drop-in %s does not set it", o))
+		}
+	}
+	link := "" // the link that makes systemd read a drop-in that sets n
+	for _, d := range unlinked {
+		m := newUnitModel(u.name)
+		m.apply(d.origin, d.text)
+		does := ""
+		if _, sets := m.environment()[n]; sets {
+			does = "sets it"
+		} else if len(m.files) > 0 {
+			does = "names environment files"
+		} else {
+			continue
+		}
+		parts = append(parts, fmt.Sprintf("%s %s, but %s", d.origin, does, d.why))
+		if link == "" && d.gives(n, texts) {
+			link = d.link
 		}
 	}
 	for _, f := range look.read {
@@ -972,6 +1036,8 @@ func whereLooked(n string, u *unitModel, texts []unitText, look envLook, otherwi
 		hint = drop.origin.removal()
 	case d != nil && len(u.files) == 0 && d.origin.removable():
 		hint = d.origin.removal()
+	case link != "":
+		hint = link
 	case len(lacks) > 0:
 		hint = fmt.Sprintf("add %s=... to %s", n, lacks[len(lacks)-1])
 	case len(missing) > 0:

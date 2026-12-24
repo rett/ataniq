@@ -659,8 +659,8 @@ are stopped and decisions stay inhibited, see step 4).
    `ExecStart=` (and `ExecStartPre=`, `ExecStartPost=`, `ExecReload=`,
    `ExecStop=`, `ExecStopPost=` and `ExecCondition=`) lines refer to
    (see the rules below for what systemd expands), and the `Environment=`
-   lines, `PassEnvironment=` names and `EnvironmentFile=` files the unit and its drop-ins (the
-   release's and the host's own, see the rules below) name, read as the
+   lines, `PassEnvironment=` names and `EnvironmentFile=` files the unit and
+   its drop-ins (those of the host, see the rules below) name, read as the
    switch will leave them on the host, below `--root`. systemd expands a variable
    nothing sets to nothing and starts the program all the same, so a host
    whose `seat.env` predates its unit (it still holds `SEAT_GATE` where the
@@ -687,20 +687,31 @@ are stopped and decisions stay inhibited, see step 4).
      the variable or the environment files.
      The check reads names and whether a value is empty, never a value, and
      prints no value.
-   - The host's drop-ins are those systemd applies to the unit: the `*.conf`
+   - The drop-ins are those systemd applies to the unit: the host's `*.conf`
      files of `UNIT.d`, of the prefix folders (`ataniq-.service.d` for
      `ataniq-seat.service`) and of the type's `service.d`, each in
      `/etc/systemd/system`, `/run/systemd/system`,
      `/usr/local/lib/systemd/system`, `/usr/lib/systemd/system` and
      `/lib/systemd/system`. A file of the same name in an earlier folder
      (the unit's own before the prefix and the type, `/etc` before `/run`
-     before `/usr`) hides the later one, and a file of the host replaces a
-     release drop-in of the same name; the files are applied in the order of
+     before `/usr`) hides the later one; the files are applied in the order of
      their names. A folder that does not exist, a link to nothing and a path
      that is no folder hold no drop-in. A folder that cannot be read (a loop
      of links, a link that climbs above the root, a permission, a listing that
      breaks off) is refused, naming the unit, the folder and the reason, since
      it may hold a drop-in that changes the unit: correct or remove it.
+   - A drop-in that the release ships
+     (`etc/systemd/system/UNIT.d/NAME.conf`) counts only when a link of the
+     host leads to it. systemd looks for drop-ins in the folders above, not
+     beside the target of a unit's link. Link the file, or the whole folder
+     `UNIT.d`, once:
+     `ln -s /opt/authority-host/current/etc/systemd/system/UNIT.d/NAME.conf
+     /etc/systemd/system/UNIT.d/NAME.conf`. The link can be made before the
+     switch, while it still leads to nothing: the check reads `current` as the
+     switch will leave it, and the no-AI check passes over a drop-in link that
+     dangles until then. A drop-in to which no link leads sets, drops,
+     requires and hides nothing, and is not refused by itself. When it would
+     set a missing variable, the message names it and the link to make.
    - The check does not read the environment of the manager itself:
      `DefaultEnvironment=` of `system.conf` and its drop-ins and what
      `systemctl set-environment` set are state of the running manager. A
@@ -712,7 +723,7 @@ are stopped and decisions stay inhibited, see step 4).
      followed as systemd follows it, one component at a time inside `--root`:
      an absolute target starts again at the root, and `..` stops at it. A
      drop-in linked to `/dev/null` is masked: it sets nothing and hides a
-     drop-in of the release with the same name, and an `EnvironmentFile=`
+     drop-in of the same name in a later folder, and an `EnvironmentFile=`
      that ends at `/dev/null` is an empty file. A link whose target climbs
      above the root, on the host's own root `/` too, or a loop of links, is
      refused as unreadable, naming the path.
@@ -731,9 +742,9 @@ are stopped and decisions stay inhibited, see step 4).
      linked, the link to remove is that of the folder: the paths behind it are
      files of the live release today, so nothing is removed or added there.
    - A drop-in of the host that is a link to a target that does not exist is
-     passed over when no other drop-in of the same name says anything: there
-     is none, or it is empty or masked. Beside a drop-in of the same name with
-     text, in a later folder of the host or else in the release, the check
+     passed over when no other drop-in of the host with the same name says
+     anything: there is none, or it is empty or masked. Beside a drop-in of the
+     same name with text, in a later folder of the host, the check
      cannot say which of the two systemd uses. It refuses and names both
      files: remove the link or restore its target. A link into
      `/opt/authority-host` follows the same rule when its target does not exist
