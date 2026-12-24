@@ -155,7 +155,7 @@ probe() {
   _g=$TOOL_DIR/grep _s=$R/proc/self/status
   printf "%s -Eqx '%s:[[:space:]]+%s' %s || { echo 'ah-fetch probe: %s is not in force' >&2; exit 1; }; " "$_g" Seccomp 2 "$_s" Seccomp "$_g" NoNewPrivs 1 "$_s" NoNewPrivs "$_g" CapBnd 0+ "$_s" CapBnd "$_g" CapEff 0+ "$_s" CapEff
   printf "[ ! -e %s/proc/1 ] || { echo 'ah-fetch probe: PID 1 is visible' >&2; exit 1; }; " "$R"
-  printf "%s -F /dev/null -o BatchMode=yes -o ConnectTimeout=3 -o ConnectionAttempts=1 -P 9 %s 2>&1 </dev/null | %s 's/[[:cntrl:]]//g' | %s -Eqx 'ssh: connect to host %s port 9: (Operation not permitted|Connection timed out)' || { echo 'ah-fetch probe: a connect to %s was not refused' >&2; exit 1; }; " "$TOOL_DIR/sftp" 127.0.0.1 "$TOOL_DIR/sed" "$_g" 127.0.0.1 127.0.0.1 "$TOOL_DIR/sftp" "'[::1]'" "$TOOL_DIR/sed" "$_g" ::1 ::1
+  printf "%s -F /dev/null -o BatchMode=yes -o ConnectTimeout=3 -o ConnectionAttempts=1 -P 9 %s 2>&1 </dev/null | %s -Eqx 'ssh: connect to host %s port 9: (Operation not permitted|Connection timed out)[[:cntrl:]]{0,1}' || { echo 'ah-fetch probe: a connect to %s was not refused' >&2; exit 1; }; " "$TOOL_DIR/sftp" 127.0.0.1 "$_g" 127.0.0.1 127.0.0.1 "$TOOL_DIR/sftp" "'[::1]'" "$_g" ::1 ::1
 }
 # The reach checks of step 4: one connect to sshd's port on each address
 # outside the allow rule, with no key; one line of each answer.
@@ -339,8 +339,9 @@ PRE_OK="^ExecStartPre=\\{ path=$TOOL_DIR/sh ; argv\\[\\]=.* ; ignore_errors=no ;
 # wait_gate PROBE: waits until systemd's own record of the unit (systemctl
 # show, into UW/show, kept as evidence by end_unit) says ActiveState=active
 # and SubState=running and, with PROBE yes, holds one ExecStartPre record,
-# the unit's own check, that is PRE_OK; a field missing or unknown is "not
-# yet". Fails when the unit ended or after GATE_WAIT.
+# the unit's own check, that is PRE_OK; a field missing or unknown, or a
+# record that came with a failure of systemctl, is "not yet". Fails when the
+# unit ended or after GATE_WAIT.
 wait_gate() {
   if [ "$DRY" = 1 ]; then
     _w=''
@@ -350,8 +351,8 @@ wait_gate() {
   fi
   _i=0
   while :; do
-    systemctl show -p ActiveState -p SubState -p ExecStartPre "$UNAME.service" >"$UW/show" 2>/dev/null
-    has "$UW/show" '^ActiveState=active$' && has "$UW/show" '^SubState=running$' &&
+    systemctl show -p ActiveState -p SubState -p ExecStartPre "$UNAME.service" >"$UW/show" 2>/dev/null &&
+      has "$UW/show" '^ActiveState=active$' && has "$UW/show" '^SubState=running$' &&
       { [ "$1" != yes ] || { [ "$(grep -c '^ExecStartPre=' "$UW/show")" = 1 ] && has "$UW/show" "$PRE_OK"; }; } && return 0
     [ ! -s "$UW/unit.rc" ] && [ $((_i += 1)) -le $((GATE_WAIT * 2)) ] || return 1
     sleep 0.5
@@ -399,18 +400,24 @@ procs() {
     while read -r _p; do printf '%s %s\n' "$_p" "$(cat "/proc/$_p/comm" 2>/dev/null)"; done <"/sys/fs/cgroup$_cg/cgroup.procs"
   } >"$1" 2>&1
 }
-# conns: the count of connections sshd logged so far.
-conns() { if [ "$DRY" = 1 ]; then echo 0; else tr -d '\r' 2>/dev/null <"$RESULTS/sshd.log" | grep -c 'Connection from' || :; fi; }
+# conns: the count of connections sshd logged so far, or the word unreadable
+# when the log cannot be read (a log with no connection is 0, and valid).
+conns() {
+  if [ "$DRY" = 1 ]; then echo 0; return 0; fi
+  _cl=$(tr -d '\r' 2>/dev/null <"$RESULTS/sshd.log") || { echo unreadable; return 0; }
+  printf '%s\n' "$_cl" | grep -c 'Connection from' || :
+}
 
 # netproof FILE: the verb, as the helper runs it, on the current unit.
 netproof() { xo "$1" "$SWITCH" netproof "$UNAME.service" --allow "$ALLOW"; }
 
 # need_ruleset: the machine holds an nftables ruleset, as an authority host
 # does (the release pins its digest): an empty one stops step 5 at the
-# baseline (input-empty: an input file holds no entry: nft).
+# baseline (input-empty: an input file holds no entry: nft). A listing that
+# fails counts as none, whatever it printed first.
 need_ruleset() {
-  nft list ruleset 2>/dev/null | grep -q . ||
-    die "nft list ruleset prints nothing: load a default-deny ruleset first, as an authority host has one; see \"The scratch machine\" in qualification/pull-deploy/README.md"
+  _nl=$(nft list ruleset 2>/dev/null) && printf '%s\n' "$_nl" | grep -q . ||
+    die "nft list ruleset prints nothing or fails: load a default-deny ruleset first, as an authority host has one; see \"The scratch machine\" in qualification/pull-deploy/README.md"
 }
 
 preflight() {
@@ -546,9 +553,11 @@ step3() {
   [ "$DRY" = 1 ] || sleep 5
   procs "$RESULTS/3a-processes.txt"
   _c1=$(conns)
-  _ok=no
-  [ "$_wr" = 0 ] && has "$RESULTS/3a-processes.txt" '^[0-9]+ ' && ! has "$RESULTS/3a-processes.txt" '^[0-9]+ (sftp|ssh)$' && [ "$_c0" = "$_c1" ] && _ok=yes
-  judge 3a "the gate waits: no sftp before the byte" "systemd recorded the unit's own check as exited with status 0 and the unit as active and running, its processes (5 s after that) include no sftp or ssh, and sshd logged no new connection" "3a-processes.txt, unit-gate.show, sshd.log" "$_ok"
+  _ok=no _ev='3a-processes.txt, unit-gate.show, sshd.log'
+  # A count that is unreadable fails: two unreadable counts are not equal.
+  [ "$_c0" != unreadable ] && [ "$_c1" != unreadable ] || _ev="$_ev (could not be read)"
+  [ "$_wr" = 0 ] && has "$RESULTS/3a-processes.txt" '^[0-9]+ ' && ! has "$RESULTS/3a-processes.txt" '^[0-9]+ (sftp|ssh)$' && [ "$_c0" != unreadable ] && [ "$_c0" = "$_c1" ] && _ok=yes
+  judge 3a "the gate waits: no sftp before the byte" "systemd recorded the unit's own check as exited with status 0 and the unit as active and running, its processes (5 s after that) include no sftp or ssh, and sshd logged no new connection" "$_ev" "$_ok"
   say "    (no byte is sent: the gate's own limit of $GATE_WAIT s runs out)"
   wait_end $((GATE_WAIT + 30))
   _we=$?
@@ -556,9 +565,11 @@ step3() {
   _wg=$?
   [ "$DRY" = 1 ] || cp "$UW/unit.out" "$RESULTS/3b-unit.out" 2>>"$LOG"
   xo "$RESULTS/3b-unit-after.txt" systemctl show -p LoadState -p ActiveState "$UNAME.service"
-  _ok=no
-  [ "$_we" = 0 ] && [ "$_wg" = 0 ] && has "$RESULTS/3b-unit.out" 'ah-fetch gate: closed, sftp not started' && [ "$(conns)" = "$_c0" ] && _ok=yes
-  judge 3b "a gate that times out leaves no unit behind" "systemd-run returned within $((GATE_WAIT + 30)) s, the unit is not-found (collected), its output says ah-fetch gate: closed, sftp not started, and sshd logged no connection" "3b-unit.out, 3b-unit-after.txt" "$_ok"
+  _c2=$(conns)
+  _ok=no _ev='3b-unit.out, 3b-unit-after.txt, sshd.log'
+  [ "$_c0" != unreadable ] && [ "$_c2" != unreadable ] || _ev="$_ev (could not be read)"
+  [ "$_we" = 0 ] && [ "$_wg" = 0 ] && has "$RESULTS/3b-unit.out" 'ah-fetch gate: closed, sftp not started' && [ "$_c0" != unreadable ] && [ "$_c2" = "$_c0" ] && _ok=yes
+  judge 3b "a gate that times out leaves no unit behind" "systemd-run returned within $((GATE_WAIT + 30)) s, the unit is not-found (collected), its output says ah-fetch gate: closed, sftp not started, and sshd logged no connection" "$_ev" "$_ok"
   end_unit
 }
 
@@ -568,15 +579,20 @@ step4() {
   wait_end 120
   [ "$DRY" = 1 ] || cp "$UW/unit.out" "$RESULTS/4-reach.out" 2>>"$LOG"
   _f=$RESULTS/4-reach.out _re="port $QPORT: (Operation not permitted|Connection timed out)\$"
+  # A log that cannot be read fails 4a to 4c, as it does 3a and 3b: "! has" on
+  # it would be true.
+  _cs=$(conns)
+  _ev='4-reach.out, sshd.log'
+  [ "$_cs" != unreadable ] || _ev="$_ev (could not be read)"
   _ok=no
-  has "$_f" "^target 127\\.0\\.0\\.1: ssh: connect to host 127\\.0\\.0\\.1 $_re" && ! has "$RESULTS/sshd.log" 'Connection from 127\.0\.0\.1 ' && _ok=yes
-  judge 4a "loopback IPv4 is refused" "target 127.0.0.1: ssh: connect to host 127.0.0.1 port $QPORT: Operation not permitted (or timed out), while sshd listens there and logs no connection from it" "4-reach.out, sshd.log" "$_ok"
+  has "$_f" "^target 127\\.0\\.0\\.1: ssh: connect to host 127\\.0\\.0\\.1 $_re" && [ "$_cs" != unreadable ] && ! has "$RESULTS/sshd.log" 'Connection from 127\.0\.0\.1 ' && _ok=yes
+  judge 4a "loopback IPv4 is refused" "target 127.0.0.1: ssh: connect to host 127.0.0.1 port $QPORT: Operation not permitted (or timed out), while sshd listens there and logs no connection from it" "$_ev" "$_ok"
   _ok=no
-  has "$_f" "^target \\[::1\\]: ssh: connect to host ::1 $_re" && ! has "$RESULTS/sshd.log" 'Connection from ::1 ' && _ok=yes
-  judge 4b "loopback IPv6 is refused" "target [::1]: ssh: connect to host ::1 port $QPORT: Operation not permitted (or timed out)" "4-reach.out, sshd.log" "$_ok"
+  has "$_f" "^target \\[::1\\]: ssh: connect to host ::1 $_re" && [ "$_cs" != unreadable ] && ! has "$RESULTS/sshd.log" 'Connection from ::1 ' && _ok=yes
+  judge 4b "loopback IPv6 is refused" "target [::1]: ssh: connect to host ::1 port $QPORT: Operation not permitted (or timed out)" "$_ev" "$_ok"
   _ok=no
-  has "$_f" "^target $OTHER: ssh: connect to host $OTHER $_re" && ! has "$RESULTS/sshd.log" "Connection from $OTHER " && _ok=yes
-  judge 4c "a second local address is refused" "target $OTHER: ssh: connect to host $OTHER port $QPORT: Operation not permitted (or timed out), while sshd listens there" "4-reach.out, sshd.log" "$_ok"
+  has "$_f" "^target $OTHER: ssh: connect to host $OTHER $_re" && [ "$_cs" != unreadable ] && ! has "$RESULTS/sshd.log" "Connection from $OTHER " && _ok=yes
+  judge 4c "a second local address is refused" "target $OTHER: ssh: connect to host $OTHER port $QPORT: Operation not permitted (or timed out), while sshd listens there" "$_ev" "$_ok"
   end_unit
   start_unit helper allowed || return 1
   wait_gate yes

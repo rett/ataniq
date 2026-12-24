@@ -1,0 +1,4 @@
+finding: DeskSocketNotFromManager: /usr/lib/systemd/system/socket.d is on another filesystem than its unit path, and the check does not look into it: the drop-ins of every socket unit in it cannot be judged
+findings: 1; stops: 0
+result: findings remain: fix them by hand, then run --check again (judged: account, files, sshd, keys, session, kernel)
+exit: 1

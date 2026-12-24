@@ -260,6 +260,10 @@ func TestSendBoundsRequestTime(t *testing.T) {
 	f := newFakeService(t, key, func(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
+			// A handler that returns without writing makes the server send
+			// status 200, and the client may take that over its own
+			// deadline. Never answer a request that was given up.
+			panic(http.ErrAbortHandler)
 		case <-release:
 		}
 	})

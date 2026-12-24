@@ -101,7 +101,7 @@
 </ul>{{else}}<p>No leads are listed.</p>{{end}}
 {{end}}
 
-{{/* The banner every page behind a session shows while a control window is open: the seat's own acts, which only reduce what the desk can do. */}}
+{{/* The banner every page behind a session but a problem page shows while a control window is open: the seat's own acts, which only reduce what the desk can do. */}}
 {{define "control-banner"}}{{if .Windows}}<section id="control-banner" class="banner flag" aria-labelledby="control-banner-h">
 <h2 id="control-banner-h">Desk control is open</h2>
 {{range .Windows}}<p>Desk control open since {{when .Opened}} for {{num .Leads}} {{if eq .Leads 1}}lead{{else}}leads{{end}} · {{num .Operations}} {{if eq .Operations 1}}operation{{else}}operations{{end}} <span class="meta">(reported by the AI host)</span>. Desk {{text .Principal maxName}}.</p>

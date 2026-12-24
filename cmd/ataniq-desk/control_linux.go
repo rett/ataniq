@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -79,6 +80,87 @@ type deskState struct {
 type confirmationGeneration struct {
 	cancelled   atomic.Bool
 	rootExpires time.Time // nonzero only for a Stop reviewed under root authority
+}
+
+// unchanged reports whether s, the worker's state after a periodic read, still
+// is what the published screen shown lets the user see and act on. A key typed
+// at shown then acts after that read. So every field counts unless the reason
+// for leaving it out is here, and a field in doubt counts: a false report of a
+// change only costs a key press. shown is the screen that was published, never
+// the last read, so that small differences cannot add up unseen.
+//
+// Other goroutines write behind view, generation and compose, so these are
+// compared by pointer only and nothing here may follow them. The rootExpires of
+// a generation never changes once a screen has it.
+//
+// submitting and missed are left out: the worker's own state never has them.
+func (s *deskScreen) unchanged(shown *deskScreen) bool {
+	return shown != nil &&
+		s.view == shown.view && s.generation == shown.generation && s.compose == shown.compose &&
+		s.viewError == shown.viewError && s.waiting == shown.waiting &&
+		// The rows and capabilities hold plain values and pointers to them.
+		reflect.DeepEqual(s.rows, shown.rows) && s.index == shown.index &&
+		reflect.DeepEqual(s.caps, shown.caps) &&
+		sameStatus(s.status, shown.status) && sameRoot(s.root, shown.root) && sameCard(s.card, shown.card) &&
+		s.requestID == shown.requestID && s.requestCode == shown.requestCode && s.opened == shown.opened &&
+		s.requestTarget == shown.requestTarget && s.requestLaunch == shown.requestLaunch &&
+		// This one is exact although it can move a little at each read while a
+		// window request waits. The desk then publishes more often than it has
+		// to, which is safe.
+		s.requestExpires.Equal(shown.requestExpires) &&
+		s.startCard == shown.startCard && s.startEpoch == shown.startEpoch &&
+		s.startTarget == shown.startTarget && s.startLaunch == shown.startLaunch &&
+		s.lastTarget == shown.lastTarget && s.lastLaunch == shown.lastLaunch &&
+		s.confirm == shown.confirm && s.send == shown.send &&
+		s.draft == shown.draft && s.draftRow == shown.draftRow &&
+		s.note == shown.note && s.pending == shown.pending && s.recording == shown.recording
+}
+
+func sameStatus(a, b statusRead) bool {
+	if !sameDeadlineAt(a.ExpiresAt, b.ExpiresAt) || !sameDeadlineAt(a.GrantExpiresAt, b.GrantExpiresAt) ||
+		!sameDeadlineAt(a.PendingExpiresAt, b.PendingExpiresAt) {
+		return false
+	}
+	for _, st := range []*statusRead{&a, &b} {
+		st.ExpiresAt, st.GrantExpiresAt, st.PendingExpiresAt = nil, nil, nil // compared above
+		// The time left falls at every read and is not painted. Its deadline
+		// is PendingExpiresAt.
+		st.PendingRemaining = nil
+	}
+	return reflect.DeepEqual(a, b)
+}
+
+// sameRoot takes the deadline exactly: the daemon keeps it stable between
+// reads, and canSubmit compares it exactly.
+func sameRoot(a, b clientapi.DeskStopStatus) bool {
+	if !a.ExpiresAt.Equal(b.ExpiresAt) {
+		return false
+	}
+	a.ExpiresAt, b.ExpiresAt = time.Time{}, time.Time{}
+	return reflect.DeepEqual(a, b)
+}
+
+func sameCard(a, b clientapi.DeskCard) bool {
+	if !sameDeadline(a.Expires, b.Expires) {
+		return false
+	}
+	a.Expires, b.Expires = time.Time{}, time.Time{}
+	return a == b
+}
+
+// sameDeadline allows for the daemon, which puts the deadlines of a window, a
+// grant and a pending card on the wall clock again for every reply: they differ
+// by a tiny amount although nothing moved. No countdown is painted, and the
+// worker acts on the deadline it read last, never on the published one.
+func sameDeadline(a, b time.Time) bool {
+	return a.IsZero() == b.IsZero() && a.Sub(b).Abs() < time.Second
+}
+
+func sameDeadlineAt(a, b *time.Time) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return sameDeadline(*a, *b)
 }
 
 func (s deskState) confirmationLine() string {

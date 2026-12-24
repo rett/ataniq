@@ -96,11 +96,15 @@ func records(t *testing.T, dir string) []Record {
 	return out
 }
 
-// event returns a valid desk event of the kind for Journal.Event.
+// event returns a valid desk event of the kind for Journal.Event. A break-glass
+// event holds the operation stop only, as a new record must; sample holds the
+// three operations of an older line.
 func event(kind Kind, seq uint64) Record {
 	r := sample(kind, 0)
 	r.At = time.Time{}
-	if kind != KindBreakGlass {
+	if kind == KindBreakGlass {
+		r.Ops = []Op{OpStop}
+	} else {
 		r.DeskSeq = seq
 	}
 	return r
@@ -583,5 +587,91 @@ func init() {
 		if _, err := Create(dir, bad); err == nil {
 			t.Fatal("Create with a short random reader")
 		}
+	})
+}
+
+// A break-glass window holds stop only, so the journal writes no new
+// break-glass record that names anything else. A line an older journal holds
+// with send or interrupt is still read, and the journal takes appends after it.
+func TestBreakGlassRecordStopOnly(t *testing.T) {
+	opsOf := func(ops ...Op) Record {
+		r := event(KindBreakGlass, 0)
+		r.Ops = ops
+		return r
+	}
+	t.Run("a new record names stop and nothing else", func(t *testing.T) {
+		dir := newDir(t)
+		j := mustCreate(t, dir, testOpts())
+		before := fileBytes(t, dir)
+		for name, r := range map[string]Record{
+			"send":               opsOf(OpSend),
+			"interrupt":          opsOf(OpInterrupt),
+			"start":              opsOf(OpStart),
+			"stop with send":     opsOf(OpStop, OpSend),
+			"send with stop":     opsOf(OpSend, OpStop),
+			"stop and interrupt": opsOf(OpStop, OpInterrupt),
+			"the sample's three": sample(KindBreakGlass, 0),
+			"no operation":       opsOf(),
+		} {
+			if err := j.Event(r); !errors.Is(err, ErrInvalid) {
+				t.Fatalf("%s: %v", name, err)
+			}
+			if !bytes.Equal(fileBytes(t, dir), before) {
+				t.Fatalf("%s: the file changed", name)
+			}
+		}
+		// A refusal leaves the journal usable: the next event is written.
+		if err := j.Event(event(KindClosed, 1)); err != nil {
+			t.Fatalf("after the refusals: %v", err)
+		}
+		if err := j.Event(opsOf(OpStop)); err != nil {
+			t.Fatalf("stop alone: %v", err)
+		}
+		var got []Record
+		for _, r := range records(t, dir) {
+			if r.Kind == KindBreakGlass {
+				got = append(got, r)
+			}
+		}
+		if len(got) != 1 || !reflect.DeepEqual(got[0].Ops, []Op{OpStop}) {
+			t.Fatalf("break-glass records in the file: %+v", got)
+		}
+	})
+
+	t.Run("an older line with send and interrupt is still read", func(t *testing.T) {
+		dir := newDir(t)
+		o := testOpts()
+		j := mustCreate(t, dir, o)
+		if err := j.Close(); err != nil {
+			t.Fatal(err)
+		}
+		old := sample(KindBreakGlass, uint64(len(records(t, dir))+1))
+		if !reflect.DeepEqual(old.Ops, []Op{OpStop, OpSend, OpInterrupt}) {
+			t.Fatalf("the older sample names %v", old.Ops)
+		}
+		line, err := Encode(old)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, dir, append(fileBytes(t, dir), line...))
+		j = mustOpen(t, dir, o)
+		if err := j.Event(event(KindBreakGlass, 0)); err != nil {
+			t.Fatalf("a new event after the older line: %v", err)
+		}
+		if err := j.Close(); err != nil {
+			t.Fatal(err)
+		}
+		var ops [][]Op
+		for _, r := range records(t, dir) {
+			if r.Kind == KindBreakGlass {
+				ops = append(ops, r.Ops)
+			}
+		}
+		want := [][]Op{{OpStop, OpSend, OpInterrupt}, {OpStop}}
+		if !reflect.DeepEqual(ops, want) {
+			t.Fatalf("operations read back: %v, want %v", ops, want)
+		}
+		// The file opens again with both lines in it.
+		mustOpen(t, dir, o)
 	})
 }

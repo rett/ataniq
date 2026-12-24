@@ -125,6 +125,7 @@ func (f *devLaunchUnitProofFix) run(args ...string) (string, int) {
 	cmd.Env = []string{"PATH=" + f.stubs, "HOME=" + f.cwd, "LC_ALL=C", "TMPDIR=" + f.cwd}
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
+	cmd.WaitDelay = 5 * time.Second
 	if err := cmd.Start(); err != nil {
 		f.t.Fatal(err)
 	}
@@ -138,8 +139,9 @@ func (f *devLaunchUnitProofFix) run(args ...string) (string, int) {
 			f.t.Fatalf("unitproof.sh did not run: %v", err)
 		}
 		return out.String(), 0
-	case <-time.After(120 * time.Second):
+	case <-time.After(kitScriptPatience):
 		_ = cmd.Process.Kill()
+		<-done // the copying of the output has ended, so the buffer is quiet
 		f.t.Fatalf("unitproof.sh did not end:\n%s", out.String())
 	}
 	return "", -1

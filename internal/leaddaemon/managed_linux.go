@@ -1081,16 +1081,19 @@ func (m *managedDaemon) newDesk(journal *managedJournal) (*deskcontrol.Desk, err
 
 func slicesClone(d []ControlDeskName) []ControlDeskName { return append([]ControlDeskName(nil), d...) }
 
-// preflightFirst is the planner seam with the drive's preflight before it: a
-// refused preflight raises no card and asks nothing of the home or the
-// launcher, and the dev request answers it as any planner error.
+// preflightFirst is the planner seam with the drive's preflight before it. The
+// desk calls the planner for the card, when it sends the approved start and in
+// the last recheck before the bind, and the preflight runs at all three. A
+// refused preflight asks nothing of the home or the launcher; at the first call
+// it also raises no card. Its line is the planner's own refusal line, which is
+// true at each call. The dev request answers it as any planner error.
 func (m *managedDaemon) preflightFirst(plan func(project, role string) (StartPlan, error)) func(project, role string) (StartPlan, error) {
 	return func(project, role string) (StartPlan, error) {
 		if r, err := leadrole.Parse(project + "/" + role); err == nil {
 			if err := m.drive.Preflight(r); err != nil {
 				var dr *DriveRefusal
 				errors.As(err, &dr)
-				m.logf("managed start of %s: no card is asked for: %s", r, dr.Code)
+				m.logf("start plan of %s: refused %s", r, dr.Code)
 				return StartPlan{}, err
 			}
 		}

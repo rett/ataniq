@@ -8,7 +8,8 @@
 // The binding pins the root and the ledger by filesystem identifier and inode.
 // An ordinary directory copy changes the inodes. A btrfs snapshot keeps them,
 // but is another subvolume with another identifier. A reboot changes neither.
-// On xfs the identifier follows the block device number.
+// On some filesystems, for example xfs, vfat and f2fs, the identifier follows
+// the block device number.
 // An offline clone preserving those identities, the credentials and all
 // witness evidence cannot be distinguished locally. Likewise an equal ledger
 // head alone cannot expose a witness-only rollback of session history.

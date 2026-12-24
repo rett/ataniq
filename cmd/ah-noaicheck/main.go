@@ -72,7 +72,10 @@ normalised listing in FILE ("-" for stdin), the value of share/nft.digest.
                       and the digest
   --root DIR          check the tree beneath DIR instead of / (default /)
   --release DIR       the release folder whose share/ holds the lists
-                      (default: the folder above this program's bin/)
+                      (default: the folder above this program's bin/);
+                      releases/ID itself, never a link to it: the
+                      units are read as the files of releases/ID
+                      (readlink -f prints it)
   --require-policy    a release policy left unset is a hit ("HIT policy"):
                       an empty units.allow or ports.allow, or no
                       share/nft.digest; the switch always passes it. An
@@ -168,6 +171,19 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 		if *phase == noaicheck.PhasePre && *listingFile != "" {
 			return usageErr("--nft-listing is not read in the pre phase")
+		}
+	}
+	if *release != "" {
+		// The release's path on the host is taken from the last component
+		// of --release, so a link to it (current) would be read as another
+		// release: refuse it rather than resolve it, since the release must
+		// not change between two reads. Clean first: "current/" and
+		// "current/." name the link too. A link above the last component
+		// does not change the ID. Any other error is the lists' to report.
+		if fi, err := os.Lstat(filepath.Clean(*release)); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+			fmt.Fprintf(stderr, "ah-noaicheck: --release %s is a link; give the release folder itself, releases/ID (readlink -f prints it)\n",
+				noaicheck.Field(*release))
+			return exitError
 		}
 	}
 	if *release == "" {

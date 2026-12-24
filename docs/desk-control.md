@@ -278,6 +278,12 @@ now. The renderer restores the text, the cursor and the rest of the terminal's
 state from it, and later output goes on from there. A quiet lead needs no key
 press and no redraw.
 
+When the lead's output has stopped inside a control sequence, for example
+because the lead hangs, the desk shows the screen as it stands after about five
+seconds. The row says `live output` at first, and after 30 seconds
+`live output   no update for 30s or more`. The view goes on by itself when the
+output does.
+
 The selection row shows `waiting for screen` until the first snapshot is drawn,
 and then `live output`. If a view falls behind, the holder drops output and
 sends a new snapshot. The desk clears the pane at once and shows
@@ -289,7 +295,9 @@ back to `live output` at the next frame. Any frame counts. A healthy holder send
 a check about every five seconds, also when its lead is quiet, at the next quiet
 point of the terminal. So a quiet lead does not cause this text. It normally
 means that the holder, the daemon's relay or the connection has stalled. If it
-stays, detach and open the view again.
+stays, detach and open the view again. It can also mean that the lead's output
+has stopped inside a control sequence. Then opening the view again gives the
+same picture.
 
 Only the holder changes the size of the lead's terminal. The size of your window
 only changes how much of it the pane shows. A screen that is too wide is cut at
@@ -411,9 +419,10 @@ flushing input. While the prompt fits, the desk silently drops all keys during
 this initial wait, including quit and keys read across a resize. Before arming
 the prompt it also discards input still queued at the terminal.
 Afterward, `y` confirms and any other key cancels. A cancelling key works at any
-time, also while the desk refreshes its data. A `y` pressed during a refresh can
-be dropped. Then nothing is sent, the prompt stays, and you press `y` again (see
-the missed key note below).
+time, also while the desk refreshes its data. A `y` pressed during a refresh
+waits, with the note `Key waits.`, and confirms if the refresh changed nothing. If
+it changed anything, the `y` is dropped and nothing is sent. If the prompt is still
+there, press `y` again (see the notes on a key below).
 Over SSH the broker cannot observe when the client draws a frame.
 The broker samples the output size before and after each key read. If either
 sample differs from the painted size, it drops that `y`. If the full operation
@@ -439,10 +448,15 @@ finished writing. When a new screen or prompt is painted, the desk discards
 queued input, checking for an empty queue twice in succession. A cancellation
 in the flush still belongs to the preceding prompt. If continuous input prevents
 the flush from finishing, the desk cancels the confirmation and retries the flush. Type the key after its
-prompt appears. A key read just before the desk is ready for it waits, for that
-same screen only. A new screen or, at a prompt, a resize notice discards it. A
-later key takes its place, unless a resize, a newer paint or a terminal that is
-too small stops that key first. The desk re-reads the selection, count,
+prompt appears. A key read before the desk is ready for it waits, for that
+same screen only. A new screen discards it. A resize notice or the end of the
+prompt also discards a key that was typed at a prompt. Only the same key again
+or, at a prompt, a cancelling key takes the place of a key that waits and would do
+something, unless a resize, a newer paint or a terminal that is too small stops it
+first. Another key is dropped, an arrow key too: the first one acts, and an `x`
+typed after a `j` cannot act on the row that the `j` leaves. A waiting key that
+would do nothing on its screen gives its place to any key.
+The desk re-reads the selection, count,
 epoch and capabilities before submitting. It publishes the result of those
 reads and clears the confirmation before waiting for the receipt. Every read,
 including the one after a card request, closes a pane whose target, launch or
@@ -453,19 +467,46 @@ If the daemon refuses a directory list because its target changed, the
 desk clears the confirmation and refreshes on the same connection. It
 tries up to two fresh listings before ending the login on another refusal.
 
-The desk takes no key while it reads the directory and status again, about every
-two seconds, or while it still acts on an earlier key. A key that comes then, or
-that was typed at a screen the desk has replaced since, is dropped and never acts
-later. If that key would have done something, the footer starts with
-`Key missed. Press again.`: a `y` for the prompt that is still shown, or a key
-that the desk offers. The prompt stays as it is, and nothing was sent. Press the
-key again. At a prompt on a terminal narrower than 60 columns the footer is
-`Missed. y again, other key cancels`. On the compose screen the note comes
-before the shortest help that fits beside it, and on a terminal narrower than
-45 columns the footer is `Key missed. ^C quit`. The note goes when the desk takes a key,
-when the missed key would no longer do anything, or when the prompt no longer
-fits. A dropped key without a meaning shows nothing, nor does a repeat of a key
-that the desk has taken, typed before the desk showed the result. The keys
+A key typed while the desk reads the directory and status again, about every two
+seconds, waits for the end of the read. If nothing changed on the screen, or in
+what a key could act on, the key acts then. If anything changed, the desk shows
+a new screen and drops the key. A key typed while the desk acts on an earlier
+one is dropped too, because a new screen follows. A dropped key never acts
+later: a key acts only on the screen it was typed at. A window request that
+waits for the seat can count as a change at any read.
+
+The footer starts with a note on a key that would do something: a `y` for the
+prompt that is still shown, or a key that the desk offers.
+
+- `Key waits.` means that the desk has the key and can still act on it. Do
+  nothing: a read can take up to about five seconds, and when it ends the key
+  acts or is dropped. At a prompt, any other key cancels a `y` that waits.
+  Pressing the same key again is safe. The second takes the place of the first,
+  and the desk acts once. A key typed while the desk still acts on an earlier one
+  is dropped and never shows this note.
+- `Key missed. Press again.` means that a key was dropped. The desk sent nothing
+  for it, and it can no longer act. Press that key again.
+
+`Key waits.` goes when the desk takes the key. If you typed another key while the
+first one waited, the footer goes on saying `Key waits.` until the desk takes the
+first. It then says `Key missed.` for the other key, as long as that key would do
+something on the screen shown. If a new screen dropped both keys, the footer says
+`Key missed.` when either would do something there. On the compose
+screen, typing on drops a Ctrl-S or Ctrl-X that still waits, so that no review
+opens while you type. The text stays in the draft and the footer says
+`Key missed.`: press the key again when you are done.
+
+At a prompt without room for the note and the keys, the footer is
+`Waits. Other key cancels` below 46 columns and
+`Missed. y again, other key cancels` below 60. On the compose screen, except while
+a [paste](#writing-a-message-at-the-desk-m) is open, the note comes
+before the longest help that fits beside it. Where none fits, the footer is
+`Key waits. ^C quit` below 31 columns and `Key missed. ^C quit` below 45.
+`Key missed.` goes when the desk takes
+a key and no other was typed while that one waited, when the missed key would no
+longer do anything, or when the prompt no longer fits. A key without a
+meaning shows neither note, nor does a key that cancels a prompt, nor a repeat of a
+key that the desk has taken, typed before the desk showed the result. The keys
 dropped in the first 600 ms of a prompt or because of a resize show nothing
 either. One case differs: a `y` that the desk had already read when the terminal
 was resized shows the note if the prompt still fits, and the first 600 ms of the
@@ -507,9 +548,23 @@ sends alone never take the last two places. Those two places go to other
 commands. After one unresolved stop or start no further stop or start is
 offered, so the other place can go only to a brake-stop of another lead, and
 two brake-stops can take both. An unresolved send stays in the list, and
-counts toward the six, also after its lead was stopped and started again,
-until a receipt settles it or you leave the desk and log in again. At eight
-unresolved commands the broker offers no `s`, `x`, `m` or `b` until one
+counts toward the six, until a receipt or a later send to its launch settles it,
+until you leave the desk, or until the directory shows a newer launch of its lead.
+In that last case the launch of the send has ended. The desk drops the send and
+says so once, with its ID: `lead.send: arrival unknown, launch ended (ID)`. For
+several at once the note gives their number and names only the newest:
+`lead.send: arrival of 3 unknown, launch ended (ID)`. The desk's exit names them
+all, also when the note was never on the screen or did not fit on it. It stays
+unknown whether the message arrived. A stale row proves nothing, and a stop, start
+or brake-stop always stays. After the note `r` reads nothing until `n` shows one of
+the remaining IDs.
+While another note is on the screen, such as the result of a start, the desk does
+not replace it, and the sends stay in the list until a key clears that note. Press
+`n` at `n pending` for that. If the only command in the list is on the screen, `n`
+does nothing. Then `j` or `k` clears the note if the desk shows several leads, and
+so does `m` once a window for the new launch offers it. The drop follows at the
+next read.
+At eight unresolved commands the broker offers no `s`, `x`, `m` or `b` until one
 settles. You can still view,
 close or lock when offered.
 For example, to brake a different lead, select it with `j` or `k`, press
@@ -523,7 +578,9 @@ leaves the displayed ID alone. After a result settles, press `n` at
 
 On exit the broker discards the saved requests. After restoring the
 terminal it prints each unresolved operation and full local command ID,
-even after a failed reconnect. A dropped terminal can hide this diagnostic.
+even after a failed reconnect. Before them it prints each dropped send as
+`lead.send: arrival unknown, launch ended (ID)`, the oldest first. Of more than 32
+it prints the newest 32. A dropped terminal can hide this diagnostic.
 A new login cannot recover the saved requests. Keep the IDs for operator
 reconciliation. See [Recover a lost desk reply](desk-receipts.md).
 
@@ -863,11 +920,22 @@ a durable admitted record in the control journal. The daemon never sends a
 message again by itself: there is no retry, queue or timer. The expected turn
 of the admission is zero. A principal may have six sends admitted in any
 minute; this count starts again at a daemon restart. A refused, malformed or
-unoffered send writes nothing to the lead. The daemon takes one send at a
-time for all leads, so a holder that does not answer delays every other
-send: for up to the 300 ms of the question before the admission, and after
-the admission for up to the holder's 30-second control timeout plus the
-connect.
+unoffered send writes nothing to the lead.
+
+The daemon takes one send at a time for each lead. A holder that does not
+answer delays the other sends to that lead: for up to the 300 ms of the
+question before the admission, and after the admission for up to the holder's
+30-second control timeout plus the connect. Sends to other leads do not wait
+for it in the daemon. One desk connection still has its requests answered one
+at a time.
+
+A repeat of a command ID that arrives before that send's admission waits for
+that send's answer. It then gets the same receipt, or the command conflict
+when it names another lead or differs in another way. If the first send was
+refused before its admission, the repeat is taken as a new send. A repeat that
+arrives after the admission does not wait: while the send is in progress it is
+answered at once, `uncertain` with the reason `in-progress`, or with the
+command conflict.
 
 ### Refused before admission
 
@@ -933,8 +1001,9 @@ reasons:
 - `not-ready`: the lead is working, or its screen does not take a message. The
   desk keeps the text, and the same text may be sent again later.
 - `blocked`: the lead waits for an answer to a dialog.
-- `untested`: the lead's runtime and version are not in the holder's send
-  table.
+- `untested`: the lead's runtime and version are not in the table of tested
+  ones that the check before the write uses. The holder's send table is another
+  one: it decides whether sending is offered at all.
 - `text`: the holder cannot deliver this text, for example because it holds a
   line that looks like the header.
 - `disabled`: the lead's holder takes no messages.
@@ -967,6 +1036,12 @@ selected lead. The footer shows `m message` only while this desk's window is
 open on that lead's launch, its status offers send and the window holds send.
 At any other time `m` does nothing.
 
+Sending needs a control window opened after the lead started. A lead that does
+not run offers no send, so a window from before the start holds only stop and
+start. Close it with `c`, ask again with `w` and approve the new one. If `m` is
+still missing, see
+[the runbook](runbooks.md#27-the-desk-does-not-offer-m).
+
 The compose screen takes every key as text, except these:
 
 | Key | Action |
@@ -978,11 +1053,16 @@ The compose screen takes every key as text, except these:
 | Ctrl-C, Ctrl-D | Leave the desk. |
 
 A paste (bracketed by the terminal) is taken whole or refused whole, also
-when it holds a sequence. The line under the draft counts its bytes, up to
-3840, or says why the last input was refused. After `Character not allowed.`
-the screen lists the kinds the draft refuses: characters that draw nothing,
-controls such as tab and escape, format characters such as a bidirectional
-mark, line and paragraph separators, and spaces other than the plain space.
+when it holds a sequence. While a paste is open, every key goes into it, Ctrl-C
+included. The footer then says `Pasting: every key goes into the paste`, or only
+`Pasting` below 38 columns, in place of the keys and of the notes on a key. If
+the terminal never ends the paste, close the terminal: that ends it. An open paste
+goes on taking keys after the compose screen has closed, until its end arrives. The
+line under the draft counts its bytes, up to 3840, or says why the last input was
+refused. After `Character not allowed.` the screen lists the kinds the draft
+refuses: characters that draw nothing, controls such as tab and escape, format
+characters such as a bidirectional mark, line and paragraph separators, and spaces
+other than the plain space.
 The screen also says, above the draft, that nothing here can answer a prompt
 of the lead or approve anything. On a narrow screen that sentence wraps. On a
 low screen it takes only the rows that leave one for the draft's cursor, and
@@ -991,9 +1071,12 @@ its last row shown is cut at the edge.
 Ctrl-S shows the confirmation: the lead and the launch on the last line but
 one, and above it the whole text as the lead receives it, the header line with
 the send's new command ID first. A reversed cell starts each line of the text;
-a row without one continues the line above. If the text holds combining marks,
-which this screen does not draw, a line says how many. The whole text must
-fit on the screen. Otherwise the footer says `Enlarge terminal to confirm`.
+a row without one continues the line above. Spaces and other characters without a
+visible shape at the end of a line are reversed cells too, so you see what the
+line ends with. The editor does not mark them. East Asian characters of ambiguous
+width count as one cell, so a terminal that draws them wider can cut a long row at
+the edge. If the text holds combining marks, which this screen does not draw, a
+line says how many. The whole text must fit on the screen. Otherwise the footer says `Enlarge terminal to confirm`.
 A resize lays the text out again, and a key read across a resize cancels the
 prompt. Then `y` sends, with the same guard
 against an early, held or crossed key as a stop: the 600 ms wait, the input
@@ -1032,7 +1115,8 @@ means that the daemon holds a send of the launch uncertain that this one did
 not name: look at the lead's view and the receipts first. An unresolved send
 withholds no key by itself: `m` stays offered, and the next send names the
 uncertain one once you confirm. `m` is withheld once six sends are
-unresolved. Sending also waits while a start, stop or brake-stop is
+unresolved. Those of an ended launch leave the list by themselves, with a note.
+Sending also waits while a start, stop or brake-stop is
 unresolved. At eight
 unresolved commands, sends among them, the desk offers no stop, start, send
 or brake-stop until one settles (see

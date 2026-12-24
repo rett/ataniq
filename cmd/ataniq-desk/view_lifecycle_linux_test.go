@@ -134,6 +134,22 @@ func feed(t *testing.T, v *View, s string) {
 	}
 }
 
+// feedUntilLimit is a Feed that the test expects to be taken, unless the view
+// reached its own limit first. A test with a limit of a few milliseconds can be
+// paused between the arming of the limit and the write, and the view then ends
+// as it should: the write ends with the pipe's deadline, or with a closed pipe
+// when the timer was first. Any other error, or an end in another state, fails.
+func feedUntilLimit(t *testing.T, v *View, s string) {
+	t.Helper()
+	err := v.Feed([]byte(s))
+	if err == nil {
+		return
+	}
+	if ended := errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, io.ErrClosedPipe); !ended || v.State() != StateFailed {
+		t.Fatalf("%v (state %q, log %q)", err, v.State(), v.Log())
+	}
+}
+
 // feedBlocked starts a Feed of one frame that is larger than the pipe and
 // returns when it is being written. Its result comes on the channel.
 func (p *played) feedBlocked(t *testing.T) <-chan error {
@@ -411,7 +427,12 @@ func TestIdleViewHasNoLimit(t *testing.T) {
 	if armed || p.State() != StateRunning || p.Grid() == nil {
 		t.Fatalf("an idle view: timer %v, state %q", armed, p.State())
 	}
-	feed(t, p.View, "y") // an old deadline on the pipe would fail this
+	// An old deadline on the pipe would fail this. The new limit is long, so
+	// that a pause of the test after its arming cannot fail the write.
+	p.mu.Lock()
+	p.answerTimeout = time.Hour
+	p.mu.Unlock()
+	feed(t, p.View, "y")
 }
 
 // The renderer answers a resize, then takes a resize and a snapshot and answers
@@ -466,7 +487,7 @@ func TestSendFailureIsNotAPlainClose(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		limit time.Duration
-	}{{"write deadline", 100 * time.Millisecond}, {"write deadline alone", time.Hour}} {
+	}{{"write deadline", 500 * time.Millisecond}, {"write deadline alone", time.Hour}} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := play(t, time.Hour, tc.limit)
 			feed(t, p.View, "x")
@@ -509,7 +530,8 @@ func TestSendFailureIsNotAPlainClose(t *testing.T) {
 // A renderer that lies can answer an operation it has not read. That must not
 // leave the write of it without a limit.
 func TestAnswerBeforeReadKeepsTheLimit(t *testing.T) {
-	p := play(t, time.Hour, 100*time.Millisecond)
+	// The answer must come before the limit, also if the test is paused.
+	p := play(t, time.Hour, 500*time.Millisecond)
 	blocked := p.feedBlocked(t)
 	p.answer(t, 'A')
 	if err := writeResult(t, blocked); !errors.Is(err, os.ErrDeadlineExceeded) {
@@ -577,7 +599,7 @@ func TestFirstStartHasLongerLimit(t *testing.T) {
 	// The longer limit is one too.
 	p = play(t, limit, time.Hour)
 	began := time.Now()
-	feed(t, p.View, "x")
+	feedUntilLimit(t, p.View, "x") // paused after the arming, the write meets the limit
 	waitClosed(t, p.gone, "the limit of the first answer")
 	failed(t, p.View)
 	if d := time.Since(began); d < limit {
@@ -610,7 +632,9 @@ func TestCloseTwiceAndWithExpiry(t *testing.T) {
 	seen := map[string]int{}
 	for i := range 20 {
 		v := startTimed(t, "consume-no-grid", limit, limit)
-		feed(t, v, "x")
+		// The limit is 10 ms: a pause of the test can run it out before the
+		// write, and the view has then failed at its limit, as one case here.
+		feedUntilLimit(t, v, "x")
 		time.Sleep(time.Duration(i) * time.Millisecond) // before, at and after the limit
 		var closers sync.WaitGroup
 		for range 2 {
