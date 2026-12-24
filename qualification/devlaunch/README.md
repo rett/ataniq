@@ -1258,7 +1258,7 @@ and egress words, is the same.
 | Runtime version | `2.1.351` |
 | Folders on the host | its own for the agent and for the guard hook, in the second table of The files below |
 | Arguments | `--model=` with `--model`'s value, `--effort=medium`, `--permission-mode=acceptEdits`, `--strict-mcp-config` and a fixed prompt to do the task in the instructions |
-| Environment | `DISABLE_UPDATES`, `DISABLE_INSTALLATION_CHECKS`, `DISABLE_TELEMETRY`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` and `CLAUDE_CODE_NO_FLICKER`, each `1` |
+| Environment | `DISABLE_UPDATES`, `DISABLE_INSTALLATION_CHECKS`, `DISABLE_TELEMETRY`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL`, `DISABLE_ERROR_REPORTING` and `CLAUDE_CODE_NO_FLICKER`, each `1`, and `BUN_ENABLE_CRASH_REPORTING`, which is `0` |
 | Terminal | also `colorterm` `truecolor` and `lang` `C.UTF-8` |
 | Settings and guard hook | the pack's two files, copied byte for byte. Each must have the SHA-256 that `agent-kit-self-test/golden-claude/SHA256SUMS` holds for it |
 | Instructions | the text of `--task`, an empty line and the kit's fixed paragraph on messages from Ataniq |
@@ -1267,6 +1267,9 @@ and egress words, is the same.
 | Start card | the name `claude`, the build `2.1.351`, the permission mode `acceptEdits`, the class `accept-edits` and the budget of `--budget` |
 | Render gate | none: the inputs name no `sources.render_gate_dir` |
 | Profile digest | its own constant, held to the holder's by the same test |
+
+The switches in the environment bind the client's own features and are no
+control on a program the lead runs.
 
 The instructions of every lead, the stand-in's included, end with one fixed
 paragraph of the kit, `K_LEAD_MESSAGES`, after one empty line. No text of a
