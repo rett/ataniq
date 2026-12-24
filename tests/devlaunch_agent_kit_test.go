@@ -3085,7 +3085,8 @@ func dlakFixedValues(t *testing.T) {
 		// Under an egress proxy only the listed hosts are taken, and what the
 		// README said of the policy before it is false.
 		for _, want := range []string{"In a live write it must be one of the hosts in `internal/leadsandbox/sandboxnet/provider_hosts.go`, because the prepare step refuses any other.",
-			"The update mode prints no prepare step, so there only the holder refuses an unlisted host, after the card was approved: compare the name with that file before the `inputs` step."} {
+			"The update mode prints no prepare step, so there only the holder refuses an unlisted host, after the card was approved: compare the name with that file before the `inputs` step.",
+			"a misled lead can still pass it to either listed host, under any account or key, and nothing on the host can tell the difference (docs/lead-sandbox.md, What the limit does not do)."} {
 			if !strings.Contains(flat, want) {
 				t.Errorf("the README does not say: %s", want)
 			}

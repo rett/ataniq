@@ -1777,8 +1777,9 @@ Where the login lives: in the config folder
 `WORKSPACE/state/leads/lead/config/claude`, the workload user's, mode 0700. The
 folder's mode keeps other accounts out. Root and the lead's own programs can read
 the login. The network limit lets it reach only the provider's listed hosts; a
-misled lead can still pass it to the provider itself (docs/lead-sandbox.md, What
-the limit does not do).
+misled lead can still pass it to either listed host, under any account or key,
+and nothing on the host can tell the difference (docs/lead-sandbox.md, What the
+limit does not do).
 
 When the client may run on that folder:
 
