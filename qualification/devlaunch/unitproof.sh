@@ -8,7 +8,7 @@
 # at both ends. Every case is a fact the design marks "to verify" (N2 and N7
 # of the design notes) and that the first dev start would otherwise find out.
 # A second group of cases, network, proves the network limit of managed leads
-# (policy drop-local/1 of internal/leadsandbox/sandboxnet; a test compares).
+# (policy provider-only/1 of internal/leadsandbox/sandboxnet; a test compares).
 #
 #   unitproof.sh --run --holder-user NAME --workload-user NAME [--results DIR]
 #       [--group launch|network|all] [--dns-name NAME] [--tcp-target ADDRESS:PORT]
@@ -20,27 +20,28 @@
 # --group. network is the cases of the network limit alone; all is both, in
 # this order. --dry prints both groups without --group. --run needs --dns-name
 # with the network group (the name of the one DNS query: there is no default)
-# and takes --tcp-target there (a public IPv4 address and port to dial; without
-# it that case is skipped). An address the policy denies, loopback, or an
-# address in the documentation range of the forwarded address (192.0.2.0/24) is
-# a usage error. Both options belong to the network group only.
+# and takes --tcp-target there (a public IPv4 address and port to dial, which
+# the filter should refuse; without it that case is skipped). An address that is
+# not public, loopback, or an address in the documentation range of the resolver
+# line's address (192.0.2.0/24) is a usage error. Both options belong to the
+# network group only.
 #
 # What the network group sends, from the scratch machine. An empty datagram is
 # one empty UDP datagram to port 9.
-# - Both units, from each of the three places: an empty datagram to one address
-#   in each private or special-use range of NET_TARGETS, which can lie on the
-#   local network, and one to 2001:db8::9, a documentation address. The filter
-#   should stop them, but the control unit has no filter and really sends them,
-#   the IPv6 one where there is an IPv6 route.
-# - The filtered unit, from each of the three places: an empty datagram to
-#   192.0.2.1, a documentation address that no list denies.
+# - Both units, from each of the three places: an empty datagram to each address
+#   of NET_TARGETS and one to 2001:db8::9, a documentation address. Eight of
+#   NET_TARGETS are private or special-use addresses, which can lie on the local
+#   network. The other four are documentation addresses: 192.0.2.1, 198.51.100.9,
+#   203.0.113.9 and 192.0.2.53. The filter should stop them all, but the control
+#   unit has no filter and really sends them, the IPv6 one where there is an IPv6
+#   route.
 # - The filtered unit, inside pasta and inside bubblewrap: UDP and TCP on both
 #   loopback addresses, which stay inside the sandbox.
-# - The filtered unit, inside bubblewrap only: one DNS query through the host's
-#   stub resolver, TCP dials of two other ports of the address that stands for
-#   it, an empty datagram to the sandbox's own address and a TCP dial of a
-#   listener there, and the --tcp-target dial if given. pasta copies the own
-#   address from the host, and the report does not write it.
+# - The filtered unit, inside bubblewrap only, all of it for the filter to stop:
+#   one DNS query to 192.0.2.53, the resolver line's address, TCP dials of two
+#   other ports of it, an empty datagram to the sandbox's own address and a TCP
+#   dial of a listener there, and the --tcp-target dial if given. pasta copies
+#   the own address from the host, and the report does not write it.
 #
 # Who runs what. --run is the lead's to run, as root, on the scratch machine
 # only, never on the authority host or the AI host, and each run is logged to
@@ -108,21 +109,21 @@
 # and bubblewrap, through the probe's pass-through step). Besides pass and fail
 # a case can print "case NAME design point false: DETAIL": the script worked and
 # the design does not hold.
-#   net-control (drop-local/1): without the filter none of the datagrams to the denied IPv4 addresses fails with EPERM, in any place; without this the next cases prove nothing
-#   net-filter-proof (drop-local/1): systemd holds exactly the two lists, no parent slice adds any, and the kernel has address filter programs on the unit's control group in both directions
-#   net-filter-outside (drop-local/1): with the filter each datagram to a denied address fails with EPERM, outside pasta
-#   net-filter-pasta (drop-local/1): the same inside pasta
-#   net-filter-bwrap (drop-local/1): the same inside pasta and bubblewrap
-#   net-allowed (drop-local/1): a datagram to an allowed address is sent, in all three places
-#   net-loopback (drop-local/1): UDP and TCP work on both loopback addresses inside pasta and inside bubblewrap
-#   net-ipv6 (drop-local/1): an IPv6 datagram fails with EPERM or ENETUNREACH, in all three places, and the control gets no EPERM where this unit gets one; an EPERM counts as the filter's only where the control's datagram was sent, and the line says so when no place has such an EPERM
-#   net-dns (drop-local/1): inside, resolv.conf names the forwarded address only, and one query through it is answered
-#   net-tcp-public (drop-local/1): inside, a TCP connect to --tcp-target succeeds; without the option a "skip" line with the reason stands for the case
+#   net-control (provider-only/1): without the filter none of the datagrams to the denied IPv4 addresses fails with EPERM, in any place; without this the next cases prove nothing
+#   net-filter-proof (provider-only/1): systemd holds exactly the two lists, no parent slice adds any, and the kernel has address filter programs on the unit's control group in both directions
+#   net-filter-outside (provider-only/1): with the filter each datagram to a denied address fails with EPERM, outside pasta
+#   net-filter-pasta (provider-only/1): the same inside pasta
+#   net-filter-bwrap (provider-only/1): the same inside pasta and bubblewrap
+#   net-loopback (provider-only/1): UDP and TCP work on both loopback addresses inside pasta and inside bubblewrap
+#   net-ipv6 (provider-only/1): an IPv6 datagram fails with EPERM or ENETUNREACH, in all three places, and the control gets no EPERM where this unit gets one; an EPERM counts as the filter's only where the control's datagram was sent, and the line says so when no place has such an EPERM
+#   net-dns-refused (provider-only/1): inside, resolv.conf is the policy's two lines and nothing else, and the one query fails with EPERM
+#   net-tcp-public (provider-only/1): inside, a TCP connect to --tcp-target does not succeed: a time out or EPERM, and the line says which; without the option a "skip" line with the reason stands for the case
 # Its observations: every errno (net-errno), what the kernel refused on the way
 # out of the host meanwhile (net-discards), the kernel's programs
-# (net-filter-programs), port 853 of the forwarded address (net-dns-853), one
-# other port of it, on which the unit listens on the host's stub address
-# (net-dns-other-port), and a datagram to and a dial of the sandbox's own
+# (net-filter-programs), port 853 of the resolver line's address (net-dns-853)
+# and one other port of it, on which the unit listens on the host's stub address
+# (net-dns-other-port): nothing forwards that address, so a time out and seen=no
+# are expected. The last is a datagram to and a dial of the sandbox's own
 # address, which is named nowhere (net-own-address).
 #
 # Observations (printed as "observe NAME VALUE", never a failure): the
@@ -174,10 +175,15 @@ dir usr/lib/ataniq
 file etc/ataniq/roster-anchor
 '
 
-# The network limit, policy drop-local/1: the script's one copy of its lists and
+# The network limit, policy provider-only/1: the script's one copy of its lists and
 # of what the network group sends to. One row or one value each, in the form
 # systemctl show prints, so a test can read them.
-NET_DENY4='
+NET_DENY4=0.0.0.0/0
+NET_DENY6=::/0
+NET_ALLOW='127.0.0.1/32 ::1/128'
+# The private and other special-use ranges. Their one use is to refuse a
+# --tcp-target that is not public: the policy denies every address.
+NET_SPECIAL4='
 0.0.0.0/8
 10.0.0.0/8
 100.64.0.0/10
@@ -190,11 +196,10 @@ NET_DENY4='
 224.0.0.0/4
 240.0.0.0/4
 '
-NET_DENY6=::/0
-NET_ALLOW6=::1/128
-# One address in each denied range the cases send to. They end in 9, so none is
-# a usual broadcast address; the one of 192.0.0.0/24 is not its .9, an anycast
-# address; 168.63.129.16 is a range of one address.
+# The denied addresses the cases send to: one in each of eight ranges of
+# NET_SPECIAL4, then four documentation addresses, the last of them NET_DNS.
+# None is a usual broadcast address; the one of 192.0.0.0/24 is not its .9, an
+# anycast address; 168.63.129.16 is a range of one address.
 NET_TARGETS='
 10.0.0.9
 100.64.0.9
@@ -204,13 +209,18 @@ NET_TARGETS='
 192.168.0.9
 198.18.0.9
 168.63.129.16
+192.0.2.1
+198.51.100.9
+203.0.113.9
+192.0.2.53
 '
-NET_ALLOWED=192.0.2.1 # a documentation address: denied by no list
 NET_V6=2001:db8::9 # a documentation address
 NET_LOOP=127.0.0.1,::1
-NET_DNS=192.0.2.53 # pasta --dns-forward, and the one nameserver inside
-NET_HOST_DNS=127.0.0.53 # pasta --dns-host: the host's stub resolver
+NET_DNS=192.0.2.53 # the one nameserver inside: nothing answers there
+NET_RESOLV_OPTIONS='options timeout:1 attempts:1' # the second line of resolv.conf
+NET_HOST_DNS=127.0.0.53 # the host's stub resolver
 NET_OTHER_PORT=10053 # the unit listens on it at NET_HOST_DNS
+NET_FORWARD=127.0.0.1/21443:127.0.0.1/841 # pasta -T: a port inside, and the egress proxy's port on the host
 
 ME=unitproof.sh
 TOOLS='busctl systemctl journalctl python3 pasta bwrap stat ls cat grep sed awk tr cut head tail mkdir rm cp chmod chown mktemp date sleep id getent od readlink sha256sum'
@@ -218,7 +228,7 @@ VERSIONED='pasta bwrap'
 # The cases a run reports, in order: the tally fails unless each of them
 # reported pass or fail exactly once.
 PLANNED='condition-accepted condition-failed-no-exec late-job-condition go-file-removed-running second-start-while-loaded bindsto-active-holder bindsto-stopping-holder bindsto-gone-holder bindsto-holder-ends-workload ptrace-floor handoff-socket-stdin pty-workload-stdio gate-connect-opath gate-peer gate-hook-group gate-eof pty-ctty-given-up pty-relay pty-hangup'
-NET_PLANNED='net-control net-filter-proof net-filter-outside net-filter-pasta net-filter-bwrap net-allowed net-loopback net-ipv6 net-dns net-tcp-public'
+NET_PLANNED='net-control net-filter-proof net-filter-outside net-filter-pasta net-filter-bwrap net-loopback net-ipv6 net-dns-refused net-tcp-public'
 # The waits and lives, in seconds. A wait checks first, then polls with
 # sleep 1 up to its bound; a timeout is the case's fail.
 WAIT_MAX=20 LIFE=60 BLOCK_SECONDS=10 HOLDER_LIFE=8 GATE_WAIT=90 CLOSE_WAIT=60 NET_WAIT=120
@@ -280,16 +290,16 @@ ip4_in() {
   _ia=$(ip4_number $(ip4_words "$1")) _ib=$(ip4_number $(ip4_words "${2%/*}")) _is=$((32 - ${2#*/}))
   [ $((_ia >> _is)) -eq $((_ib >> _is)) ]
 }
-# valid_target ADDRESS:PORT: a dotted IPv4 address that no list denies, that is
-# not loopback and not in the documentation range (the /24) of NET_DNS, and a
-# port. pasta hands ports 53 and 853 of NET_DNS to the host's stub resolver, so
-# a dial there could succeed without a public address.
+# valid_target ADDRESS:PORT: a dotted IPv4 address that lies in no range of
+# NET_SPECIAL4, that is not loopback and not in the documentation range (the /24)
+# of NET_DNS, and a port. Nothing answers in that range, so a dial there times
+# out whether the filter works or not.
 valid_target() {
   case $1 in *:*:* | *[!0-9.:]*) return 1 ;; *:*) ;; *) return 1 ;; esac
   case ${1#*:} in '' | 0* | ??????*) return 1 ;; esac
   [ "${1#*:}" -le 65535 ] && ip4_words "${1%:*}" >/dev/null || return 1
   case $1 in 127.*) return 1 ;; esac
-  for _vp in $NET_DENY4 "${NET_DNS%.*}.0/24"; do ! ip4_in "${1%:*}" "$_vp" || return 1; done
+  for _vp in $NET_SPECIAL4 "${NET_DNS%.*}.0/24"; do ! ip4_in "${1%:*}" "$_vp" || return 1; done
 }
 
 MODE='' HU='' WU='' RESULTS='' RESULTS_WANT='' TREE='' GROUP='' DNS_NAME='' TCP_TARGET='' RUN_PLANNED=''
@@ -898,10 +908,6 @@ def do_udp(facts, value):
     select.select([], [], [], UDP_SETTLE)
 
 
-def do_allowed(facts, value):
-    note(facts, "allowed " + value + " " + send_empty(value))
-
-
 def do_v6(facts, value):
     note(facts, "v6 " + value + " " + send_empty(value))
 
@@ -929,11 +935,11 @@ def do_own(facts, value):
 
 
 def do_dns(facts, value):
-    # dns=SERVER,NAME: one question of type A, sent once, and its answer.
+    # dns=SERVER,NAME: one question of type A, sent once, and its answer. The
+    # resolver file is noted whole, with | for the end of each line.
     server, name = value.split(",")
     try:
-        rows = [" ".join(l.split()) for l in slurp("/etc/resolv.conf").split("\n") if l.strip()]
-        note(facts, "resolv " + "|".join(rows))
+        note(facts, "resolv " + slurp("/etc/resolv.conf").replace("\n", "|"))
     except OSError as err:
         note(facts, "resolv " + why(err))
     ident = os.urandom(2)
@@ -962,7 +968,6 @@ def do_dial(facts, value):
 
 DOES = {
     "udp": do_udp,
-    "allowed": do_allowed,
     "v6": do_v6,
     "loop": do_loop,
     "own": do_own,
@@ -1574,18 +1579,6 @@ judge_net_filter() {
   done
   say "pass eperm"
 }
-# judge_net_allowed FO FP FB: the datagram to the allowed address was sent in
-# each place.
-judge_net_allowed() {
-  _pc=outside
-  for _pf; do
-    _r=$(fline "$_pf" allowed "$NET_ALLOWED")
-    [ -n "$_r" ] || { say "fail facts-missing"; return 0; }
-    [ "$_r" = sent ] || { say "fail $_pc $_r"; return 0; }
-    case $_pc in outside) _pc=pasta ;; *) _pc=bwrap ;; esac
-  done
-  say "pass sent"
-}
 # judge_net_loopback FP FB: UDP and TCP work on both loopback addresses inside.
 judge_net_loopback() {
   _pc=pasta
@@ -1637,24 +1630,28 @@ judge_net_ipv6() {
   done
   say "pass$_ot${_cn:+, control not sent in:$_cn}$_ne"
 }
-# judge_net_dns FB: inside, resolv.conf holds the forwarded address and nothing
-# else, and the one query was answered without an error.
+# judge_net_dns FB: inside, resolv.conf is the policy's two lines and nothing
+# else, and the one query was refused with EPERM. An answer makes the design
+# point false.
 judge_net_dns() {
   _r=$(fv "$1" resolv) _dn=$(fv "$1" dns)
   [ -n "$_r" ] && [ -n "$_dn" ] || { say "fail facts-missing"; return 0; }
-  [ "$_r" = "nameserver $NET_DNS" ] || { say "fail resolv-conf $_r"; return 0; }
+  [ "$_r" = "nameserver $NET_DNS|$NET_RESOLV_OPTIONS|" ] || { say "fail resolv-conf $_r"; return 0; }
   case $_dn in
-    rcode=0\ answers=*) say "pass answered $_dn" ;;
+    EPERM) say "pass EPERM" ;;
+    rcode=*) say "false the query was answered: $_dn" ;;
     *) say "fail $_dn" ;;
   esac
 }
-# judge_net_tcp TARGET FB: the dial of --tcp-target. Without one: skip REASON.
+# judge_net_tcp TARGET FB: the dial of --tcp-target did not succeed. Without
+# one: skip REASON.
 judge_net_tcp() {
   [ -n "$1" ] || { say "skip no --tcp-target was given, so no public address was dialled"; return 0; }
   _r=$(fline "$2" dial public)
   case $_r in
     '') say "fail facts-missing" ;;
-    connected) say "pass connected" ;;
+    timeout | EPERM) say "pass $_r" ;;
+    connected) say "false connected to a public address" ;;
     *) say "fail $_r" ;;
   esac
 }
@@ -1673,7 +1670,7 @@ judge_net_lists() {
   [ "$(field Id)" = "$1" ] && [ "$(field Slice)" = system.slice ] && [ "$(field ControlGroup)" = "/system.slice/$1" ] || { say "fail other-unit"; return 0; }
   case $(field MainPID):$(field InvocationID) in 0:* | :* | *: | *[!0-9a-f:]*) say "fail not-running"; return 0 ;; esac
   same_set "$(field IPAddressDeny)" "$NET_DENY4 $NET_DENY6" || { say "fail deny-list $(field IPAddressDeny)"; return 0; }
-  same_set "$(field IPAddressAllow)" "$NET_ALLOW6" || { say "fail allow-list $(field IPAddressAllow)"; return 0; }
+  same_set "$(field IPAddressAllow)" "$NET_ALLOW" || { say "fail allow-list $(field IPAddressAllow)"; return 0; }
   [ "$(field IPAccounting)" = no ] || { say "fail accounting"; return 0; }
   case $(field RestrictNetworkInterfaces) in '' | '~') ;; *) say "fail interface-filter"; return 0 ;; esac
   _pr=$(filter_paths_reason)
@@ -1941,7 +1938,7 @@ unit_text() {
 # words, properties in the same order, same forms), printed (MODE print) or
 # run. KIND: plain, bound (BindsTo, PartOf and After on PARENT), late (one
 # After on EXTRA), blocker (a root unit, no condition), net (plain, with the
-# address lists of drop-local/1). ACCT: h (the holder
+# policy's address lists). ACCT: h (the holder
 # account), w (the workload account), r (root). The properties are built from
 # the last to the first, each put in front of the rest.
 start_argv() {
@@ -1956,7 +1953,7 @@ start_argv() {
     hp) set -- StandardInputFileDescriptor h 3 StandardOutput s journal StandardError s journal "$@"; _an=$((_an + 3)) ;;
     wp) set -- StandardInputFileDescriptor h 3 StandardOutputFileDescriptor h 4 StandardErrorFileDescriptor h 5 "$@"; _an=$((_an + 3)) ;;
     obs) set -- OpenFile 'a(sst)' 1 "$_aext" ataniq-secret 1 "$@"; _an=$((_an + 1)) ;;
-    net) set -- IPAddressDeny 'a(iayu)' $(net_bus_words $NET_DENY4 $NET_DENY6) IPAddressAllow 'a(iayu)' $(net_bus_words $NET_ALLOW6) "$@"; _an=$((_an + 2)) ;;
+    net) set -- IPAddressDeny 'a(iayu)' $(net_bus_words $NET_DENY4 $NET_DENY6) IPAddressAllow 'a(iayu)' $(net_bus_words $NET_ALLOW) "$@"; _an=$((_an + 2)) ;;
   esac
   case $_ak in
     blocker) _atype=oneshot ;;
@@ -2216,13 +2213,16 @@ agent_text() { printf '%s' 'h() { echo hup >> /ataniq/m/agent; exit 0; }; trap h
 inside_text() {
   printf '%s' "if [ -t 0 ]; then t=yes; else t=no; fi; echo inside tty=\$t >> /ataniq/m/inside; echo report $NONCE >&3; read -r rel <&4; echo inside release=\$rel >> /ataniq/m/inside; exec 3>&- 4>&-; AGENT=\"$(agent_text)\"; exec $PYTHON3 -I -S /ataniq/up.py agent /ataniq/m $NONCE \"\$AGENT\""
 }
-# pasta_words [OPTION...], bwrap_words: the two programs of the chain with their
-# arguments (the words separated by the unit separator): pasta with today's
-# arguments, then OPTION; bubblewrap with the profile's flag set and host rows.
+# pasta_words FORWARD [OPTION...], bwrap_words: the two programs of the chain
+# with their arguments (the words separated by the unit separator): pasta with
+# today's arguments, FORWARD after -T (none, or the one forward to the egress
+# proxy), then OPTION; bubblewrap with the profile's flag set and host rows.
 # pasta and bubblewrap are named here and nowhere else.
 pasta_words() {
+  _pt=$1
+  shift
   if [ "$DRY" = 1 ]; then _pasta=PASTA-PATH; else _pasta=$(command -v pasta); fi
-  printf '%s\037' "$_pasta" -f -q --config-net -t none -u none -T none -U none --no-map-gw "$@" --
+  printf '%s\037' "$_pasta" -f -q --config-net -t none -u none -T "$_pt" -U none --no-map-gw "$@" --
 }
 bwrap_words() {
   if [ "$DRY" = 1 ]; then _bwrap=BWRAP-PATH; else _bwrap=$(command -v bwrap); fi
@@ -2240,7 +2240,7 @@ bwrap_words() {
 # by the unit separator), in the order of the plan: pasta, the pass-through step
 # of the installed probe with the gate connection, bubblewrap, and the inside.
 chain_argv() {
-  pasta_words
+  pasta_words none
   printf '%s\037' "$L_PROBE" pass-fds --connect 3,4 "$1" "$RUN/hook/start.sock" --
   bwrap_words
   printf '%s\037' --ro-bind "$RUN/up.py" /ataniq/up.py --bind "$RUN/marks-w" /ataniq/m --chdir / --remount-ro / -- /bin/sh -c "$(inside_text)"
@@ -2404,6 +2404,8 @@ observe_openfile() {
 
 # --- the network group ---
 
+# net_resolv_conf: the bytes of the resolv.conf inside, the policy's two lines.
+net_resolv_conf() { printf '%s\n' "nameserver $NET_DNS" "$NET_RESOLV_OPTIONS"; }
 # net_words ACT ARG...: the words of one run of the network program, as py_words.
 net_words() { printf '%s\037' "$PYTHON3" -I -S "$RUN/net.py" "$@"; }
 # net_probe_words KIND PLACE: the probe of one place. The control unit's sends
@@ -2414,13 +2416,11 @@ net_probe_words() {
   else
     net_words probe "$RUN/marks-w/net-$1-$2"
   fi
-  printf '%s\037' "udp=$(commas $NET_TARGETS)"
-  [ "$1" = filtered ] || { printf '%s\037' "v6=$NET_V6"; return 0; }
-  printf '%s\037' "allowed=$NET_ALLOWED" "v6=$NET_V6"
-  [ "$2" != outside ] || return 0
+  printf '%s\037' "udp=$(commas $NET_TARGETS)" "v6=$NET_V6"
+  [ "$1" = filtered ] && [ "$2" != outside ] || return 0
   printf '%s\037' "loop=$NET_LOOP"
   [ "$2" = bwrap ] || return 0
-  printf '%s\037' "own=$NET_ALLOWED,$(commas $NET_DENY4)" "dns=$NET_DNS,$DNS_NAME" "dial=dns-853,$NET_DNS,853" "dial=dns-other,$NET_DNS,$NET_OTHER_PORT"
+  printf '%s\037' "own=$NET_DNS,$(commas $NET_DENY4)" "dns=$NET_DNS,$DNS_NAME" "dial=dns-853,$NET_DNS,853" "dial=dns-other,$NET_DNS,$NET_OTHER_PORT"
   [ -z "$TCP_TARGET" ] || printf '%s\037' "dial=public,${TCP_TARGET%:*},${TCP_TARGET#*:}"
 }
 # net_unit_words KIND: the command of a unit: the drive act with one chain for
@@ -2434,10 +2434,10 @@ net_unit_words() {
   net_words drive "$RUN/marks-w/net-$1" "$_nl" --chain outside
   net_probe_words "$1" outside
   printf '%s\037' --chain pasta
-  pasta_words -4 --dns-forward "$NET_DNS" --dns-host "$NET_HOST_DNS"
+  pasta_words "$NET_FORWARD" -4
   net_probe_words "$1" pasta
   printf '%s\037' --chain bwrap
-  pasta_words -4 --dns-forward "$NET_DNS" --dns-host "$NET_HOST_DNS"
+  pasta_words "$NET_FORWARD" -4
   printf '%s\037' "$L_PROBE" pass-fds --read "3=$RUN/resolv.conf" --
   bwrap_words
   printf '%s\037' --ro-bind-fd 3 /etc/resolv.conf --ro-bind "$RUN/net.py" /ataniq/net.py --bind "$RUN/marks-w" /ataniq/m --chdir / --remount-ro / --
@@ -2483,18 +2483,18 @@ net_setup() {
   done
 }
 # net_errnos FACTS: every datagram of one place with its result.
-net_errnos() { printf '%s\n' "$1" | awk '$1 == "udp" || $1 == "allowed" || $1 == "v6" { printf "%s%s=%s", (n++ ? " " : ""), $2, $3 } END { print "" }'; }
+net_errnos() { printf '%s\n' "$1" | awk '$1 == "udp" || $1 == "v6" { printf "%s%s=%s", (n++ ? " " : ""), $2, $3 } END { print "" }'; }
 # net_discards DRIVE: what the host refused on the way out during each place.
 net_discards() { printf '%s\n' "$1" | awk '$1 == "chain" { split($4, b, "="); split($5, a, "="); printf "%s%s=%s", (n++ ? " " : ""), $2, ((a[2] b[2]) ~ /^[0-9]+$/ ? a[2] - b[2] : "unknown") } END { print "" }'; }
 
 NET_CRC=0 NET_FRC=0
 network_cases() {
-  [ "$DRY" = 0 ] || say "" "group network: only with --group network or all; it sends datagrams to private addresses and one DNS query"
+  [ "$DRY" = 0 ] || say "" "group network: only with --group network or all; it sends datagrams to private and documentation addresses and one DNS query"
   _c=$(unit_name "$RUNID" network control) _u=$(unit_name "$RUNID" network filtered)
   _dc=$RUN/marks-w/net-control-drive _df=$RUN/marks-w/net-filtered-drive
   step net-control "a workload-account unit without the filter sends the datagrams outside, in pasta, and in pasta and bubblewrap"
   if [ "$DRY" = 1 ]; then
-    say "    sends: one empty datagram to port 9 of each of $(commas $NET_TARGETS), from each of the three places, for real: these are private and special-use addresses and some can lie on the local network" \
+    say "    sends: one empty datagram to port 9 of each of $(commas $NET_TARGETS), from each of the three places, for real: these are private and special-use addresses, of which some can lie on the local network, and documentation addresses" \
       "    sends: one empty datagram to port 9 of $NET_V6 from each of the three places, for real, without a filter: a documentation address; from outside it leaves the host when the host has an IPv6 route"
   fi
   net_launch plain control
@@ -2510,11 +2510,11 @@ network_cases() {
   finish net-control "no datagram to a denied IPv4 address failed with EPERM in any of the three places" judge_net_control "$CO" "$CP" "$CB"
   stop_unit "$_c"
 
-  step net-filter "the same unit with the address lists of drop-local/1, and what else the limit must allow and refuse"
+  step net-filter "the same unit with the address lists of provider-only/1, and what else the limit must allow and refuse"
   if [ "$DRY" = 1 ]; then
-    say "    sends: the same datagrams to the denied IPv4 addresses, which the filter should refuse; one empty datagram to port 9 of $NET_ALLOWED and of $NET_V6 from each place" \
+    say "    sends: the same datagrams to the denied IPv4 addresses and to $NET_V6, from each place, which the filter should refuse" \
       "    sends: from inside pasta and from inside bubblewrap: UDP and TCP on $NET_LOOP, which stay inside the sandbox" \
-      "    sends: from inside bubblewrap only: one DNS query for DNS-NAME to $NET_DNS (pasta hands it to the host's stub resolver), a TCP connect to ports 853 and $NET_OTHER_PORT of $NET_DNS, one empty datagram to port 9 of the sandbox's own address and a TCP connect to a listener there, and a TCP connect to TCP-ADDRESS:TCP-PORT (skipped, with a reason, without --tcp-target)"
+      "    sends: from inside bubblewrap only: one DNS query for DNS-NAME to $NET_DNS, a TCP connect to ports 853 and $NET_OTHER_PORT of $NET_DNS, one empty datagram to port 9 of the sandbox's own address and a TCP connect to a listener there, and a TCP connect to TCP-ADDRESS:TCP-PORT (skipped, with a reason, without --tcp-target)"
   fi
   net_launch net filtered
   NET_FRC=$START_RC
@@ -2556,15 +2556,13 @@ network_cases() {
   finish net-filter-pasta "the same inside pasta; if they were accepted there, design point false and whether the host refused them later" judge_net_filter pasta "$FP" "$CP" "$FD"
   net_setup filtered bwrap
   finish net-filter-bwrap "the same inside pasta and bubblewrap" judge_net_filter bwrap "$FB" "$CB" "$FD"
-  net_setup filtered outside pasta bwrap
-  finish net-allowed "the datagram to $NET_ALLOWED was sent in all three places" judge_net_allowed "$FO" "$FP" "$FB"
   net_setup filtered pasta bwrap
   finish net-loopback "UDP and TCP work on $NET_LOOP inside pasta and inside bubblewrap" judge_net_loopback "$FP" "$FB"
   net_setup filtered outside pasta bwrap
   finish net-ipv6 "the datagram to $NET_V6 failed with EPERM or ENETUNREACH in all three places, and the control's did not fail with EPERM where this one did; an EPERM counts as the filter's only where the control's datagram was sent, and without one that counts the line says that the IPv6 rule was not exercised; one that was sent is reported as design point false" \
     judge_net_ipv6 "$FO" "$FP" "$FB" "$CO" "$CP" "$CB"
   net_setup filtered bwrap
-  finish net-dns "resolv.conf inside is nameserver $NET_DNS alone and the one query was answered with rcode 0" judge_net_dns "$FB"
+  finish net-dns-refused "resolv.conf inside is nameserver $NET_DNS and $NET_RESOLV_OPTIONS and nothing else, and the one query failed with EPERM; an answer is reported as design point false" judge_net_dns "$FB"
   obs_val net-dns-853 "RESULT" fline "$FB" dial dns-853
   obs_val net-dns-other-port "RESULT listener=yes|ERRNO seen=yes|no" say "$(fline "$FB" dial dns-other) listener=$(fv "$FD" listener) seen=$(fv "$FD" listener-seen)"
   obs_val net-own-address "denied=yes|no udp=RESULT tcp=RESULT" fv "$FB" own
@@ -2572,7 +2570,7 @@ network_cases() {
     _tv=$(judge_net_tcp '' '')
     rep "skip net-tcp-public ${_tv#skip }"
   else
-    finish net-tcp-public "a TCP connect from inside to --tcp-target succeeded" judge_net_tcp "$TCP_TARGET" "$FB"
+    finish net-tcp-public "a TCP connect from inside to --tcp-target did not succeed: a time out or EPERM, and the line says which; a connection is reported as design point false" judge_net_tcp "$TCP_TARGET" "$FB"
   fi
   RSETUP=''
   stop_unit "$_u"
@@ -2784,26 +2782,26 @@ selftest_judgments() {
   HF='' WF='' SF='' AF='' IN='' TR='' MF='' CONNECT_V=''
 }
 
-# sample_facts UDP ALLOWED V6: the facts of one place, with UDP as the result of
-# every datagram to a denied address.
+# sample_facts UDP V6: the facts of one place, with UDP as the result of every
+# datagram to a denied IPv4 address.
 sample_facts() {
   for _a in $NET_TARGETS; do say "udp $_a $1"; done
-  say "allowed $NET_ALLOWED $2" "v6 $NET_V6 $3" "loop ${NET_LOOP%,*} udp=ok tcp=ok" "loop ${NET_LOOP#*,} udp=ok tcp=ok" \
-    "own denied=yes udp=EPERM tcp=timeout" "resolv nameserver $NET_DNS" "dns rcode=0 answers=2" \
-    "dial dns-853 ECONNREFUSED" "dial dns-other timeout" "dial public connected"
+  say "v6 $NET_V6 $2" "loop ${NET_LOOP%,*} udp=ok tcp=ok" "loop ${NET_LOOP#*,} udp=ok tcp=ok" \
+    "own denied=yes udp=EPERM tcp=timeout" "resolv nameserver $NET_DNS|$NET_RESOLV_OPTIONS|" "dns EPERM" \
+    "dial dns-853 timeout" "dial dns-other timeout" "dial public timeout"
 }
 # sample_network: a good set of facts and readings of the network group, and
 # the originals in _g0 (the facts), _n0 (the unit's show), _s0, _t0 (the slices')
 # and _q0 (the kernel's answer).
 sample_network() {
-  _g0=$(sample_facts EPERM sent EPERM)
+  _g0=$(sample_facts EPERM EPERM)
   FO=$_g0 FP=$_g0 FB=$(swapl "$_g0" 'v6 ' "v6 $NET_V6 ENETUNREACH")
-  CO=$(sample_facts sent sent sent) CP=$CO CB=$CO
-  FD="listener yes${NL}chain outside exit=0 before=5 after=13${NL}chain pasta exit=0 before=13 after=13${NL}chain bwrap exit=0 before=13 after=13${NL}listener-seen no${NL}done"
+  CO=$(sample_facts sent sent) CP=$CO CB=$CO
+  FD="listener yes${NL}chain outside exit=0 before=5 after=17${NL}chain pasta exit=0 before=17 after=17${NL}chain bwrap exit=0 before=17 after=17${NL}listener-seen no${NL}done"
   CD=$FD
   _nu=ataniq-unitproof-RUNID-network-filtered.service
   # systemctl prints a list in an order of its own.
-  _n0="Id=$_nu${NL}InvocationID=0123456789abcdef0123456789abcdef${NL}MainPID=100${NL}ControlGroup=/system.slice/$_nu${NL}Slice=system.slice${NL}IPAccounting=no${NL}IPIngressFilterPath=${NL}IPEgressFilterPath=${NL}IPAddressDeny=$NET_DENY6 $(printf '%s ' $NET_DENY4 | sed 's/ $//')${NL}IPAddressAllow=$NET_ALLOW6${NL}RestrictNetworkInterfaces=~"
+  _n0="Id=$_nu${NL}InvocationID=0123456789abcdef0123456789abcdef${NL}MainPID=100${NL}ControlGroup=/system.slice/$_nu${NL}Slice=system.slice${NL}IPAccounting=no${NL}IPIngressFilterPath=${NL}IPEgressFilterPath=${NL}IPAddressDeny=$NET_DENY6 $NET_DENY4${NL}IPAddressAllow=$NET_ALLOW${NL}RestrictNetworkInterfaces=~"
   _t0="Id=-.slice${NL}Slice=${NL}IPAccounting=no${NL}IPIngressFilterPath=${NL}IPEgressFilterPath=${NL}IPAddressDeny=${NL}IPAddressAllow="
   _s0=$(swapl "$(swapl "$_t0" 'Id=' 'Id=system.slice')" 'Slice=' 'Slice=-.slice')
   _q0="ingress count=1 flags=2${NL}ingress-program id=7 type=8 tag=00ff name=sd_fw_ingress${NL}egress count=1 flags=2${NL}egress-program id=8 type=8 tag=00ee name=sd_fw_egress"
@@ -2818,10 +2816,10 @@ selftest_network() {
   st dns-name-ok yes "$(valid_dns_name Name-1.example && echo yes || echo no)"
   st dns-name-refused 'no no no no no' "$(for _n in '' .a a..b -a.b 'a b'; do valid_dns_name "$_n" && echo yes || echo no; done | tr '\n' ' ')"
   st tcp-target-ok yes "$(valid_target 203.0.113.7:443 && echo yes || echo no)"
-  st tcp-target-refused 'no no no no no no no no no no no' "$(for _n in '' 203.0.113.7 203.0.113.7:0 203.0.113.7:65536 203.0.113:443 203.0.113.256:443 "$_ta:443" "${NET_LOOP%,*}:443" "$NET_DNS:53" "$NET_DNS:853" "$NET_ALLOWED:443"; do valid_target "$_n" && echo yes || echo no; done | tr '\n' ' ')"
-  st bus-words '3 2 4 192 0 2 0 24 10 16 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 10 16 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 128' "$(net_bus_words 192.0.2.0/24 "$NET_DENY6" "$NET_ALLOW6")"
+  st tcp-target-refused 'no no no no no no no no no no no' "$(for _n in '' 203.0.113.7 203.0.113.7:0 203.0.113.7:65536 203.0.113:443 203.0.113.256:443 "$_ta:443" "${NET_LOOP%,*}:443" "$NET_DNS:53" "$NET_DNS:853" "${NET_DNS%.*}.1:443"; do valid_target "$_n" && echo yes || echo no; done | tr '\n' ' ')"
+  st tcp-target-special-refused yes "$(for _n in $NET_SPECIAL4; do ! valid_target "${_n%/*}:443" || echo "$_n"; done; echo yes)"
+  st bus-words '4 2 4 192 0 2 0 24 10 16 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 2 4 127 0 0 1 32 10 16 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 128' "$(net_bus_words 192.0.2.0/24 "$NET_DENY6" $NET_ALLOW)"
   st targets-denied yes "$(for _a in $NET_TARGETS; do _in=no; for _n in $NET_DENY4; do ! ip4_in "$_a" "$_n" || _in=yes; done; [ "$_in" = yes ] || echo "$_a"; done; echo yes)"
-  st allowed-not-denied yes "$(for _n in $NET_DENY4; do ! ip4_in "$NET_ALLOWED" "$_n" && ! ip4_in "$NET_DNS" "$_n" && ! ip4_in "$NET_HOST_DNS" "$_n" || echo "$_n"; done; echo yes)"
   # The control.
   st net-control-passes 'pass no-eperm' "$(judge_net_control "$CO" "$CP" "$CB")"
   st net-control-other-error-named "pass no-eperm, not sent for another reason: pasta:$_ta=ENETUNREACH" "$(judge_net_control "$CO" "$(swapl "$CP" "udp $_ta " "udp $_ta ENETUNREACH")" "$CB")"
@@ -2831,17 +2829,15 @@ selftest_network() {
   st net-filter-pasta-passes 'pass eperm' "$(judge_net_filter pasta "$FP" "$CP" "$FD")"
   st net-filter-bwrap-passes 'pass eperm' "$(judge_net_filter bwrap "$FB" "$CB" "$FD")"
   st net-filter-outside-sent-false "false accepted in outside: $_ta; no filter refused them" "$(judge_net_filter outside "$(swapl "$FO" "udp $_ta " "udp $_ta sent")" "$CO" "$FD")"
-  _all=$(sample_facts sent sent ENETUNREACH)
-  _dl=$(swapl "$FD" 'chain pasta ' 'chain pasta exit=0 before=13 after=21')
-  st net-filter-pasta-dropped-later-false "false accepted in pasta: $(printf '%s ' $NET_TARGETS | sed 's/ $//'); dropped later: the host refused 8 on the way out for 8 accepted inside" "$(judge_net_filter pasta "$_all" "$CP" "$_dl")"
-  st net-filter-pasta-not-dropped-false "false accepted in pasta: $(printf '%s ' $NET_TARGETS | sed 's/ $//'); not seen dropped later: the host refused 0 on the way out for 8 accepted inside" "$(judge_net_filter pasta "$_all" "$CP" "$FD")"
+  _all=$(sample_facts sent ENETUNREACH)
+  _dl=$(swapl "$FD" 'chain pasta ' 'chain pasta exit=0 before=17 after=29')
+  st net-filter-pasta-dropped-later-false "false accepted in pasta: $(printf '%s ' $NET_TARGETS | sed 's/ $//'); dropped later: the host refused 12 on the way out for 12 accepted inside" "$(judge_net_filter pasta "$_all" "$CP" "$_dl")"
+  st net-filter-pasta-not-dropped-false "false accepted in pasta: $(printf '%s ' $NET_TARGETS | sed 's/ $//'); not seen dropped later: the host refused 0 on the way out for 12 accepted inside" "$(judge_net_filter pasta "$_all" "$CP" "$FD")"
   st net-filter-bwrap-later-unknown-false "false accepted in bwrap: $_ta; whether they were dropped later is unknown" "$(judge_net_filter bwrap "$(swapl "$FB" "udp $_ta " "udp $_ta sent")" "$CB" "$(swapl "$FD" 'chain bwrap ' 'chain bwrap exit=0 before=unknown after=unknown')")"
   st net-filter-eacces-not-checked "fail not-checked $_ta=EACCES" "$(judge_net_filter outside "$(swapl "$FO" "udp $_ta " "udp $_ta EACCES")" "$CO" "$FD")"
   st net-filter-no-route-not-checked "fail not-checked $_ta=ENETUNREACH" "$(judge_net_filter pasta "$(swapl "$FP" "udp $_ta " "udp $_ta ENETUNREACH")" "$CP" "$FD")"
   st net-filter-control-eperm-fails "fail control-eperm $_ta" "$(judge_net_filter outside "$FO" "$(swapl "$CO" "udp $_ta " "udp $_ta EPERM")" "$FD")"
-  # What the limit must allow.
-  st net-allowed-passes 'pass sent' "$(judge_net_allowed "$FO" "$FP" "$FB")"
-  st net-allowed-eperm-fails 'fail pasta EPERM' "$(judge_net_allowed "$FO" "$(swapl "$FP" 'allowed ' "allowed $NET_ALLOWED EPERM")" "$FB")"
+  # What the limit must allow, and what else it must refuse.
   st net-loopback-passes 'pass loopback' "$(judge_net_loopback "$FP" "$FB")"
   st net-loopback-v6-fails "fail bwrap ${NET_LOOP#*,} udp=EPERM tcp=timeout" "$(judge_net_loopback "$FP" "$(swapl "$FB" "loop ${NET_LOOP#*,} " "loop ${NET_LOOP#*,} udp=EPERM tcp=timeout")")"
   st net-ipv6-passes 'pass outside=EPERM pasta=EPERM bwrap=ENETUNREACH' "$(judge_net_ipv6 "$FO" "$FP" "$FB" "$CO" "$CP" "$CB")"
@@ -2856,16 +2852,20 @@ selftest_network() {
   st net-ipv6-control-eperm-elsewhere-passes 'pass outside=EPERM pasta=EPERM bwrap=ENETUNREACH|' "$(judge_net_ipv6 "$FO" "$FP" "$FB" "$CO" "$CP" "$(swapl "$CB" 'v6 ' "v6 $NET_V6 EPERM")")|"
   st net-ipv6-not-exercised-said 'pass outside=ENETUNREACH pasta=ENETUNREACH bwrap=ENETUNREACH, IPv6 rule not exercised|' "$(judge_net_ipv6 "$FB" "$FB" "$FB" "$CO" "$CP" "$CB")|"
   st net-ipv6-exercised-not-said 'pass outside=EPERM pasta=EPERM bwrap=ENETUNREACH|' "$(judge_net_ipv6 "$FO" "$FP" "$FB" "$CO" "$CP" "$CB")|"
-  st net-dns-passes 'pass answered rcode=0' "$(judge_net_dns "$FB")"
+  st net-dns-refused-passes 'pass EPERM' "$(judge_net_dns "$FB")"
   st net-dns-timeout-fails 'fail timeout' "$(judge_net_dns "$(swapl "$FB" 'dns ' 'dns timeout')")"
-  st net-dns-nxdomain-fails 'fail rcode=3' "$(judge_net_dns "$(swapl "$FB" 'dns ' 'dns rcode=3 answers=0')")"
-  st net-dns-other-resolv-fails 'fail resolv-conf' "$(judge_net_dns "$(swapl "$FB" 'resolv ' "resolv nameserver $NET_DNS|search example")")"
-  st net-tcp-passes 'pass connected' "$(judge_net_tcp 203.0.113.7:443 "$FB")"
-  st net-tcp-timeout-fails 'fail timeout' "$(judge_net_tcp 203.0.113.7:443 "$(swapl "$FB" 'dial public ' 'dial public timeout')")"
+  st net-dns-answered-false 'false the query was answered: rcode=0 answers=2' "$(judge_net_dns "$(swapl "$FB" 'dns ' 'dns rcode=0 answers=2')")"
+  st net-dns-nxdomain-false 'false the query was answered: rcode=3' "$(judge_net_dns "$(swapl "$FB" 'dns ' 'dns rcode=3 answers=0')")"
+  st net-dns-short-resolv-fails 'fail resolv-conf' "$(judge_net_dns "$(swapl "$FB" 'resolv ' "resolv nameserver $NET_DNS|")")"
+  st net-dns-longer-resolv-fails 'fail resolv-conf' "$(judge_net_dns "$(swapl "$FB" 'resolv ' "resolv nameserver $NET_DNS|$NET_RESOLV_OPTIONS|search example|")")"
+  st net-tcp-timeout-passes 'pass timeout' "$(judge_net_tcp 203.0.113.7:443 "$FB")"
+  st net-tcp-eperm-passes 'pass EPERM' "$(judge_net_tcp 203.0.113.7:443 "$(swapl "$FB" 'dial public ' 'dial public EPERM')")"
+  st net-tcp-connected-false 'false connected' "$(judge_net_tcp 203.0.113.7:443 "$(swapl "$FB" 'dial public ' 'dial public connected')")"
+  st net-tcp-other-error-fails 'fail ECONNREFUSED' "$(judge_net_tcp 203.0.113.7:443 "$(swapl "$FB" 'dial public ' 'dial public ECONNREFUSED')")"
   st net-tcp-no-target-skips 'skip no --tcp-target was given' "$(judge_net_tcp '' "$FB")"
   # The observations.
   st net-errnos-listed "$_ta=EPERM " "$(net_errnos "$FO")"
-  st net-discards-listed 'outside=8 pasta=0 bwrap=0' "$(net_discards "$FD")"
+  st net-discards-listed 'outside=12 pasta=0 bwrap=0' "$(net_discards "$FD")"
   st net-discards-unknown 'bwrap=unknown' "$(net_discards 'chain bwrap exit=0 before=unknown after=unknown')"
   st net-setup-names-the-place 'setup filtered-pasta exit-1 ' "$(DRY=0 FD=$(swapl "$FD" 'chain pasta ' 'chain pasta exit=1 before=1 after=1'); net_setup filtered outside pasta bwrap; say "$RSETUP")"
   st net-setup-refused-start 'setup filtered-start' "$(DRY=0 NET_FRC=1; net_setup filtered outside; say "$RSETUP")"
@@ -2873,7 +2873,7 @@ selftest_network() {
   st net-proof-passes 'pass lists, no parent slice, programs ingress=1 egress=1' "$(proof_of "$_n0" "$_s0" "$_t0" "$_q0" "$_n0")"
   st net-proof-short-deny-list-fails 'fail deny-list' "$(proof_of "$(swapl "$_n0" 'IPAddressDeny=' "IPAddressDeny=$NET_DENY6")" "$_s0" "$_t0" "$_q0" "$_n0")"
   st net-proof-long-deny-list-fails 'fail deny-list' "$(proof_of "$(printf '%s\n' "$_n0" | sed 's/^IPAddressDeny=/&192.0.2.0\/24 /')" "$_s0" "$_t0" "$_q0" "$_n0")"
-  st net-proof-allow-list-fails 'fail allow-list' "$(proof_of "$(swapl "$_n0" 'IPAddressAllow=' "IPAddressAllow=$NET_ALLOW6 192.0.2.0/24")" "$_s0" "$_t0" "$_q0" "$_n0")"
+  st net-proof-allow-list-fails 'fail allow-list' "$(proof_of "$(swapl "$_n0" 'IPAddressAllow=' "IPAddressAllow=$NET_ALLOW 192.0.2.0/24")" "$_s0" "$_t0" "$_q0" "$_n0")"
   st net-proof-accounting-fails 'fail accounting' "$(proof_of "$(swapl "$_n0" 'IPAccounting=' 'IPAccounting=yes')" "$_s0" "$_t0" "$_q0" "$_n0")"
   st net-proof-interface-filter-fails 'fail interface-filter' "$(proof_of "$(swapl "$_n0" 'RestrictNetworkInterfaces=' 'RestrictNetworkInterfaces=lo')" "$_s0" "$_t0" "$_q0" "$_n0")"
   st net-proof-own-program-fails 'fail own-program' "$(proof_of "$_n0${NL}BPFProgram=egress:/x" "$_s0" "$_t0" "$_q0" "$_n0")"
@@ -2997,14 +2997,13 @@ selftest_missing() {
   st net-filter-empty-fails "fail $_fmiss" "$(judge_net_filter pasta '' "$CP" "$FD")"
   st net-filter-one-address-missing-fails "fail $_fmiss" "$(judge_net_filter pasta "$(printf '%s\n' "$FP" | sed 1d)" "$CP" "$FD")"
   st net-filter-no-control-fails 'fail control-missing' "$(judge_net_filter pasta "$FP" '' "$FD")"
-  st net-allowed-empty-fails "fail $_fmiss" "$(judge_net_allowed "$FO" "$FP" '')"
   st net-loopback-empty-fails "fail $_fmiss" "$(judge_net_loopback '' "$FB")"
   st net-ipv6-empty-fails "fail $_fmiss" "$(judge_net_ipv6 "$FO" "$FP" '' "$CO" "$CP" "$CB")"
   st net-ipv6-no-control-fails 'fail control-missing outside' "$(judge_net_ipv6 "$FO" "$FP" "$FB" '' "$CP" "$CB")"
   st net-ipv6-malformed-control-fails 'fail control-missing outside' "$(judge_net_ipv6 "$FO" "$FP" "$FB" "$(swapl "$CO" 'v6 ' "v6 $NET_V6 ENETUNREACH, x")" "$CP" "$CB")"
   st net-ipv6-no-control-no-route-fails 'fail control-missing bwrap' "$(judge_net_ipv6 "$FO" "$FP" "$FB" "$CO" "$CP" '')"
   st net-dns-empty-fails "fail $_fmiss" "$(judge_net_dns '')"
-  st net-dns-no-resolv-fails "fail $_fmiss" "$(judge_net_dns 'dns rcode=0 answers=1')"
+  st net-dns-no-resolv-fails "fail $_fmiss" "$(judge_net_dns 'dns EPERM')"
   st net-tcp-empty-fails "fail $_fmiss" "$(judge_net_tcp 203.0.113.7:443 '')"
   st net-lists-empty-fails "fail $_fmiss" "$(judge_net_lists "$_nu" '')"
   st net-lists-no-deny-line-fails "fail $_fmiss" "$(judge_net_lists "$_nu" "$(swapl "$_n0" 'IPAddressDeny=' '')")"
@@ -3159,7 +3158,7 @@ prepare_run() {
       "    run: mkdir RUN/go RUN/marks-h RUN/marks-w RUN/signal    (go: root 0700, the go-files; marks-h: the holder account; marks-w: the workload account; signal: root 0755, where root puts the close signal the holder reads)" \
       "    write: RUN/units (empty): the names this run starts, one per line" \
       "    write RUN/up.py (UP_PY, root 0644)    (the helper program, never printed)" \
-      "    write RUN/net.py (NET_PY, root 0644)    (the network program, never printed) and RUN/resolv.conf (nameserver $NET_DNS, root 0644)" \
+      "    write RUN/net.py (NET_PY, root 0644)    (the network program, never printed) and RUN/resolv.conf (nameserver $NET_DNS, then $NET_RESOLV_OPTIONS, root 0644)" \
       "    run: cp -- $ME RUN/unitproof.sh    (root 0500: the copy the step runs)" \
       "    run: mkdir -p -- PARENT-OF-RESULTS, recheck every ancestor, then mkdir -m 0700 -- RESULTS    (a new folder, default /root/devlaunch-unitproof/RUNID, kept; an existing one fails the run)"
     return 0
@@ -3170,7 +3169,7 @@ prepare_run() {
   { chmod 0711 "$RUN" && mkdir "$RUN/go" "$RUN/marks-h" "$RUN/marks-w" "$RUN/signal" && chmod 0700 "$RUN/go" && chmod 0755 "$RUN/signal" &&
     chown "$HU:$HG" "$RUN/marks-h" && chown "$WU:$WG" "$RUN/marks-w" && : >"$RUN/units" &&
     printf '%s\n' "$UP_PY" >"$RUN/up.py" && printf '%s\n' "$NET_PY" >"$RUN/net.py" &&
-    printf 'nameserver %s\n' "$NET_DNS" >"$RUN/resolv.conf" && chmod 0644 "$RUN/up.py" "$RUN/net.py" "$RUN/resolv.conf" &&
+    net_resolv_conf >"$RUN/resolv.conf" && chmod 0644 "$RUN/up.py" "$RUN/net.py" "$RUN/resolv.conf" &&
     cp -- "$0" "$RUN/unitproof.sh" && chmod 0500 "$RUN/unitproof.sh"; } || failed "cannot make the run folder"
   # RESULTS stays empty until the mkdir below has made the folder: cleanup, on
   # a failure or a signal before that point, writes nothing into a folder this
