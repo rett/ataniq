@@ -542,15 +542,9 @@ func TestTaskSignalIsBounded(t *testing.T) {
 	}
 	mark := tr.Status()
 
-	sessions := map[string]osc7501.Status{
-		"longest other app": status(osc7501.StateIdle, strings.Repeat("a", osc7501.MaxToken)),
-		"no known state":    garbledCC,
-	}
-	for name, st := range reportVariants("claude") {
-		if !taskOpen(st) {
-			sessions[name] = st
-		}
-	}
+	sessions := reportVariants("claude")
+	sessions["longest other app"] = status(osc7501.StateIdle, strings.Repeat("a", osc7501.MaxToken))
+	sessions["no known state"] = garbledCC
 	for name, st := range sessions {
 		plain := report(st)
 		for _, tasks := range []struct {

@@ -69,13 +69,30 @@ func checkProperty(t testing.TB, runtime string, in Input, cl Classification, wh
 	}
 }
 
+// checkTaskVeto classifies an input that came out idle again, once with an open
+// task and once with the tracker's mark alone: both must be working.
+func checkTaskVeto(t testing.TB, c Classifier, in Input, cl Classification, where string) {
+	t.Helper()
+	if cl.State != StateIdle {
+		return
+	}
+	task, mark := in, in
+	task.Report.OpenTasks, task.Report.TaskIDs = 1, []string{"t1"}
+	mark.Report.TaskOverflow = true
+	for name, in := range map[string]Input{"an open task": task, "the mark": mark} {
+		again := c.Classify(in)
+		if again.State != StateWorking || again.ReportOnly {
+			t.Errorf("%s with %s: state %q, ReportOnly %v, want working", where, name, again.State, again.ReportOnly)
+		}
+		checkProperty(t, c.Runtime(), in, again, where+" with "+name)
+	}
+}
+
 // mutate builds an input from a random choice. It is used by the random test
-// and by the fuzz test. A quarter of the inputs have an open task; the expected
-// mode is manual, that of most fixtures, more often than another, so that
-// enough of the rest are idle.
+// and by the fuzz test.
 func mutate(all []recorded, fixture, repKind, repState, titleKind, flags uint8, ttl string) (recorded, Input) {
 	rec := all[int(fixture)%len(all)]
-	in := Input{Screen: rec.snap, ExpectedMode: []string{"manual", "auto", "", "other", "manual"}[int(flags>>4)%5]}
+	in := Input{Screen: rec.snap, ExpectedMode: []string{"manual", "auto", "", "other"}[int(flags>>4)%4]}
 	states := []osc7501.State{
 		osc7501.StateIdle, osc7501.StateWorking, osc7501.StateDone, osc7501.StateBlocked,
 		osc7501.StateError, osc7501.StateClear, "", "bogus",
@@ -90,12 +107,6 @@ func mutate(all []recorded, fixture, repKind, repState, titleKind, flags uint8, 
 		}
 	}
 	in.Report.Stale = flags&1 != 0 && repKind%7 == 0 || flags&1 != 0 && flags&2 != 0
-	switch (repState >> 3) % 8 { // the bits that do not choose the state
-	case 1:
-		in.Report.OpenTasks, in.Report.TaskIDs = 1, []string{"t1"}
-	case 2:
-		in.Report.TaskOverflow = true
-	}
 	if flags&4 != 0 {
 		in.Screen.AltScreen = !in.Screen.AltScreen
 	}
@@ -117,11 +128,13 @@ func TestPropertyRandom(t *testing.T) {
 	for i := 0; i < 20000; i++ {
 		rec, in := mutate(all, uint8(rng.Intn(256)), uint8(rng.Intn(256)), uint8(rng.Intn(256)),
 			uint8(rng.Intn(256)), uint8(rng.Intn(256)), "x")
-		cl := lookup(t, rec.runtime, rec.version).Classify(in)
+		c := lookup(t, rec.runtime, rec.version)
+		cl := c.Classify(in)
 		if cl.State == StateIdle {
 			idle++
 		}
 		checkProperty(t, rec.runtime, in, cl, rec.runtime+"/"+rec.name)
+		checkTaskVeto(t, c, in, cl, rec.runtime+"/"+rec.name)
 	}
 	t.Logf("%d of 20000 random inputs were idle", idle)
 	if idle < 100 {
@@ -138,8 +151,10 @@ func FuzzClassify(f *testing.F) {
 	all := loadAll(f)
 	f.Fuzz(func(t *testing.T, fixture, repKind, repState, titleKind, flags uint8, ttl string) {
 		rec, in := mutate(all, fixture, repKind, repState, titleKind, flags, ttl)
-		cl := lookup(t, rec.runtime, rec.version).Classify(in)
+		c := lookup(t, rec.runtime, rec.version)
+		cl := c.Classify(in)
 		checkProperty(t, rec.runtime, in, cl, rec.runtime+"/"+rec.name)
+		checkTaskVeto(t, c, in, cl, rec.runtime+"/"+rec.name)
 	})
 }
 

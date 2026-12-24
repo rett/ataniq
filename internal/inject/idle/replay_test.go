@@ -173,12 +173,6 @@ func reportVariants(runtime string) map[string]osc7501.Status {
 		"stale-none": {Stale: true},
 		"other-app":  status(osc7501.StateIdle, "other"),
 		"other-blk":  status(osc7501.StateBlocked, "other"),
-		"none-task":  {OpenTasks: 1, TaskIDs: []string{"t1"}},
-	}
-	for name, st := range map[string]osc7501.State{"idle-task": osc7501.StateIdle, "blocked-task": osc7501.StateBlocked} {
-		s := status(st, app)
-		s.OpenTasks, s.TaskIDs = 1, []string{"t1"}
-		v[name] = s
 	}
 	for _, st := range []osc7501.State{
 		osc7501.StateIdle, osc7501.StateDone, osc7501.StateWorking,
@@ -219,6 +213,7 @@ func TestReplaySweep(t *testing.T) {
 					}
 				}
 				checkProperty(t, rec.runtime, in, cl, where)
+				checkTaskVeto(t, c, in, cl, where)
 			}
 		}
 	}
