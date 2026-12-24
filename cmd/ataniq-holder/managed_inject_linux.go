@@ -99,14 +99,17 @@ import (
 // The dev launch build's optional parts, in their one fixed order: the
 // capture first, because the inject part reads in its prepare the tracker
 // that the capture's prepare hands over, and the prepare steps run one after
-// the other in this order under one deadline; then the inject part; and the
-// record part (managed_record_linux.go) last, since it needs nothing of the
-// others, and its prepare, a group lookup that may be slow, so runs after
-// theirs and cannot take their time.
+// the other in this order under one deadline; then the inject part; then the
+// recent part (managed_recent_linux.go), which needs nothing of the others and
+// whose prepare does nothing slow; and the record part
+// (managed_record_linux.go) last, since it needs nothing of the others, and
+// its prepare, a group lookup that may be slow, so runs after theirs and
+// cannot take their time.
 func init() {
 	managedParts = append(managedParts,
 		managedPart{name: "capture", prepare: prepareCapture},
 		managedPart{name: "inject", prepare: prepareInject},
+		managedPart{name: "recent", prepare: prepareRecent},
 		managedPart{name: "record", prepare: prepareRecord},
 	)
 }
