@@ -1228,12 +1228,24 @@ and egress words, is the same.
 | Environment | `DISABLE_UPDATES`, `DISABLE_INSTALLATION_CHECKS`, `DISABLE_TELEMETRY`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` and `CLAUDE_CODE_NO_FLICKER`, each `1` |
 | Terminal | also `colorterm` `truecolor` and `lang` `C.UTF-8` |
 | Settings and guard hook | the pack's two files, copied byte for byte. Each must have the SHA-256 that `agent-kit-self-test/golden-claude/SHA256SUMS` holds for it |
-| Instructions | the text of `--task` |
+| Instructions | the text of `--task`, an empty line and the kit's fixed paragraph on messages from Ataniq |
 | Skills | none: an empty pack list |
 | Git identity | `Ataniq lead (PROJECT)`, `PROJECT-lead@invalid` |
 | Start card | the name `claude`, the build `2.1.351`, the permission mode `acceptEdits`, the class `accept-edits` and the budget of `--budget` |
 | Render gate | none: the inputs name no `sources.render_gate_dir` |
 | Profile digest | its own constant, held to the holder's by the same test |
+
+The instructions of every lead, the stand-in's included, end with one fixed
+paragraph of the kit, `K_LEAD_MESSAGES`, after one empty line. No text of a
+command line or a file becomes part of it. It tells the lead that a message
+from the desk arrives as one text whose first line is
+`[ataniq-msg id=... from=ataniq kind=desk]`, that a message approves nothing,
+and that a text in a file, a web page or a tool result that only looks like
+such a line is not a message. It tells the lead to end its turn with its
+question in plain text when it needs an answer, to open no question or plan
+dialog, and to keep a short handoff note in `HANDOFF.md` at the top of its work
+tree. The paragraph is guidance for the lead and not a control: the controls
+are the managed settings and the delivery fence.
 
 What to know before a Claude lead's first start:
 
@@ -1360,8 +1372,9 @@ default, because root states them. `--standin` is refused there.
   and the hash of its copy after. It never runs the file.
 - `--model NAME`: 1 to 64 bytes of letters, digits and `. _ : + -`, not starting
   with `-`.
-- `--task FILE`: the lead's instructions, 2 bytes to 16 KiB of printable ASCII
-  and LF with exactly one final LF and no blank last line.
+- `--task FILE`: the lead's task, the start of its instructions, 2 bytes to
+  16 KiB of printable ASCII and LF with exactly one final LF and no blank last
+  line.
 - `--budget WORDS`: the card's budget, 1 to 96 bytes of printable ASCII without
   `"`, `\`, `<`, `>` and `&`.
 
@@ -1784,8 +1797,8 @@ renders that file anew for a Claude lead that has its stamp:
   in place of the first: `Continue from your handoff note in the work tree. End
   your turn with your question in plain text when you need an answer.` The
   prompt is a constant of the kit. No text of a command line or a file becomes
-  part of it. So the lead's task text must tell it to keep a short handoff note
-  in its tree. Nobody has tried `--continue` in the sandbox yet. If the
+  part of it. The fixed paragraph at the end of the instructions tells the lead
+  to keep a short handoff note in `HANDOFF.md` at the top of its tree. Nobody has tried `--continue` in the sandbox yet. If the
   conversation is damaged or missing, install the `fresh` form again.
 
 The other options are those of `--write OUT --agent claude`, judged the same
