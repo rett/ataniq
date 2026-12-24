@@ -22,7 +22,9 @@
 // The proxy holds no credential and no key: it sees only the TLS bytes and
 // never logs headers, content or ClientHello bytes. It writes one journal
 // line through Config.Log per tunnel and per refusal, the refusal lines
-// limited to RefusalLinesPerMinute.
+// limited to RefusalLinesPerMinute. A refusal line names the CONNECT host;
+// it names no host for any other method, whose target can carry a path and
+// a query.
 //
 // One server serves every caller on its listener with one MaxConns limit,
 // so one lead can take every connection of the others. This is accepted for
@@ -394,7 +396,8 @@ func (s *Server) handle(ctx context.Context, ss *session) {
 	}
 	host := req.host
 	if code, reason := s.judge(req); code != 0 {
-		s.refuse(conn, br, code, reason, req.logHost(), true)
+		logHost, hasHost := req.logHost()
+		s.refuse(conn, br, code, reason, logHost, hasHost)
 		return
 	}
 	conn.SetReadDeadline(time.Time{})

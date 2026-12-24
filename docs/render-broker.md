@@ -591,11 +591,13 @@ refused-held count=K
 `no-hello` (no whole first record arrived within 10 seconds, as when a probe
 closes after the `200`), `sni-mismatch`, `ech`, `not-tls` or `shutdown`.
 `reason` is `method`, `not-listed`, `port`, `literal`, `malformed`,
-`oversized`, `header-time`, `dial` or `busy`. The host of a refusal is escaped
-to printable ASCII and cut to 64 bytes. The `malformed`, `oversized` and `busy`
-lines name none, nor does a `header-time` line that came before the request
-line. At most 10 refusal lines are written a minute. The rest are
-counted in one `refused-held` line when the minute ends.
+`oversized`, `header-time`, `dial` or `busy`. A refusal line names only the
+host of a CONNECT request, escaped to printable ASCII and cut to 64 bytes. A
+request with any other method names no host, since its target can carry a path
+and a query. The `malformed`, `oversized` and `busy` lines name none either,
+nor does a `header-time` line that came before the request line. At most 10
+refusal lines are written a minute. The rest are counted in one `refused-held`
+line when the minute ends.
 
 **Not wired yet.** The command does not yet read the provider-only network
 policy. It checks its running image and its account, and then refuses to serve

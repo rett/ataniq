@@ -396,8 +396,9 @@ func TestNoTotalCap(t *testing.T) {
 }
 
 func TestJournalHoldsNoContent(t *testing.T) {
-	h := start(t, nil)
-	marks := []string{"header-mark-7f3a", "payload-mark-91c2", "hello-mark-5d0e", "secret-mark-c4b8"}
+	h := start(t, func(c *Config) { c.HeaderTime = 300 * time.Millisecond })
+	marks := []string{"header-mark-7f3a", "payload-mark-91c2", "hello-mark-5d0e", "secret-mark-c4b8",
+		"path-mark-2b6d", "query-mark-e81f", "slow-path-mark-0a94", "slow-query-mark-77c3"}
 	hello := record(helloBody(helloSpec{names: []string{listed}, extra: []byte(marks[2])}))
 	c := h.dial()
 	io.WriteString(c, "CONNECT "+listed+":443 HTTP/1.1\r\nProxy-Authorization: Basic "+marks[0]+"\r\n\r\n")
@@ -423,9 +424,24 @@ func TestJournalHoldsNoContent(t *testing.T) {
 	// A hello that is refused carries a mark too.
 	_, r2, _ := h.connect(listed, record(helloBody(helloSpec{names: []string{"other.example.test"}, extra: []byte(marks[2])})))
 	expectClosed(t, r2)
+	h.log.wait(t, "tunnel host="+listed+" port=443 up=0 down=0 seconds=0 end=sni-mismatch")
+	// Another method's target carries a path and a query: neither the 405
+	// nor the 408 after its request line names it.
+	other := h.dial()
+	io.WriteString(other, "GET /"+marks[4]+"?q="+marks[5]+" HTTP/1.1\r\nHost: "+listed+"\r\n\r\n")
+	if got := readAnswer(t, bufio.NewReader(other)); got != refusal(405, "Method Not Allowed") {
+		t.Fatalf("answer %q", got)
+	}
+	h.log.wait(t, "refused reason=method")
+	slow := h.dial()
+	io.WriteString(slow, "POST /"+marks[6]+"?q="+marks[7]+" HTTP/1.1\r\nHost: ")
+	if got := readAnswer(t, bufio.NewReader(slow)); got != refusal(408, "Request Timeout") {
+		t.Fatalf("answer %q", got)
+	}
+	h.log.wait(t, "refused reason=header-time")
 	h.stop()
 	lines := h.log.all()
-	if len(lines) != 3 {
+	if len(lines) != 5 || lines[3] != "refused reason=method" || lines[4] != "refused reason=header-time" {
 		t.Fatalf("journal %q", lines)
 	}
 	for _, l := range lines {

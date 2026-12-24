@@ -17,13 +17,14 @@ type request struct {
 	literal    bool
 }
 
-// logHost is what a refusal line names: the CONNECT host, or the target of
-// another method.
-func (r request) logHost() string {
+// logHost is what a refusal line names: the CONNECT host. Any other method
+// names none, since its target can carry a path and a query, content the
+// client sent.
+func (r request) logHost() (string, bool) {
 	if r.method == "CONNECT" {
-		return r.host
+		return r.host, true
 	}
-	return r.target
+	return "", false
 }
 
 // parseError is a request refused before it is judged.
@@ -64,7 +65,7 @@ func readRequest(r *bufio.Reader, max int) (request, *parseError) {
 			if errors.As(err, &ne) && ne.Timeout() {
 				pe := &parseError{code: 408, reason: "header-time"}
 				if !first {
-					pe.host, pe.hasHost = req.logHost(), true
+					pe.host, pe.hasHost = req.logHost()
 				}
 				return request{}, pe
 			}
