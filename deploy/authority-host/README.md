@@ -2243,7 +2243,8 @@ link above the last component does not change the ID and is not refused.
   quotes, with a subscript (`${NAME[0]:=...}`) and behind zsh's `=`, `^` and
   `~` (`${=NAME:=...}`), in backquotes and in a here-document whose delimiter
   is not quoted; comments, single-quoted text, other values, and the commands
-  in a substitution or a here-document are never read for names. In a `${...}`
+  in a substitution or a here-document are never read for names (but for the
+  command in fish's `(cmd)`, which is read as one). In a `${...}`
   inside double quotes shells differ on a `'`: one whose text up to the next
   `'` holds a `}`, `"`, `$` or a backquote, or ends in a backslash, is
   `HIT incomplete env-syntax <file>`, and a `[[ ... ]]` conditional

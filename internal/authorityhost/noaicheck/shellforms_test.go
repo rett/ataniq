@@ -277,6 +277,24 @@ func TestShellAssigningExpansionWhereverItIsExpanded(t *testing.T) {
 	checkShellForms(t, "etc/systemd/system/app.service", []shellForm{{"GLOBIGNORE in a unit", "[Service]\nEnvironment=GLOBIGNORE=x\n", "bad"}})
 }
 
+// In a fish file "(cmd)" is a part of a command: what it runs is read as a
+// command, and the words after it are still those of the command around it.
+func TestShellFishCommandSubstitution(t *testing.T) {
+	checkShellForms(t, fishFile, []shellForm{
+		{"eval", "eval (cmd)\n", "bad"},
+		{"eval of a part", "eval x (cmd)\n", "bad"},
+		{"source", "source (cmd | psub)\n", "bad"},
+		{"a setting in it", "echo a (set -gx SEAT_API_KEY v)\n", "SEAT_API_KEY"},
+		{"env after one", "env (cmd) SEAT_API_KEY=v cmd\n", "SEAT_API_KEY"},
+		{"an argument after one", "cmd (cmd) SEAT_API_KEY=v\n", "SEAT_API_KEY"},
+		{"export after a value of one", "export A=x(cmd) SEAT_API_KEY=v\n", "SEAT_API_KEY"},
+		{"a command after one", "echo (cmd); set -gx SEAT_API_KEY v\n", "SEAT_API_KEY"},
+		{"a loop over one", "for f in /etc/x (cmd)\nsource $f\nend\n", "source"},
+
+		{"words that are commands after one", "echo (cmd) eval x\necho (cmd) set $n\necho a (cmd (cmd)) eval x\n", ""},
+	})
+}
+
 // What a command prints is no file of the host: a source of it cannot be
 // resolved.
 func TestShellSourceOfNoFile(t *testing.T) {

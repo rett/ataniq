@@ -10,6 +10,7 @@
   `exec`, `time`, `noglob`, `nocorrect` or `-` is read. An assigning expansion
   also counts in backquotes and in a here-document with an unquoted delimiter,
   every way to set `GLOBIGNORE` is `incomplete`, and a quote that shells read
-  differently (`"${X:-it's}"`) is `incomplete` and hides nothing after it. A
-  profile that uses such a form now fails the check, so run the boot check
-  after the update and before a reboot.
+  differently (`"${X:-it's}"`) is `incomplete` and hides nothing after it. In a
+  fish file the words after a `(cmd)` are read as part of the command around
+  it. A profile that uses such a form now fails the check, so run the boot
+  check after the update and before a reboot.

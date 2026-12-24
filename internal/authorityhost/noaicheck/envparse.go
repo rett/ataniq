@@ -1301,12 +1301,19 @@ func parseShell(r *envParse, data string, fish bool, funcs map[string]bool, m *p
 		setRest          // it is a positional parameter, and so are the ones after it
 	)
 	cmdPos, args, redirect, here, strip := true, argNone, false, false, false
-	decl := ""         // the command of an argExport, argDeclare or argFuncDecl
-	declFlag := false  // a function's declaration is global or exported (argFuncDecl)
-	declX := false     // a declaration has -x (argDeclare, argFuncDecl)
-	declShow := false  // it has an option that shows something or names a function
-	optEnd := false    // its options are over
-	valueEnd := -1     // where the last NAME=value of an export ends
+	decl := ""        // the command of an argExport, argDeclare or argFuncDecl
+	declFlag := false // a function's declaration is global or exported (argFuncDecl)
+	declX := false    // a declaration has -x (argDeclare, argFuncDecl)
+	declShow := false // it has an option that shows something or names a function
+	optEnd := false   // its options are over
+	valueEnd := -1    // where the last NAME=value of an export ends
+	// parens is the stack of fish's open command substitutions: what is read
+	// of the command around each, which goes on after it.
+	type outer struct {
+		cmdPos bool
+		args   int
+	}
+	var parens []outer
 	setAt := setOption // what the next word of a set is (argSetOpt)
 	cond := false      // in a [[ ... ]] conditional
 	prefix := ""       // the word of shPrefixes read before the command word
@@ -1383,15 +1390,31 @@ loop:
 			case "<", ">", ">>", "<&", ">&", "<>", ">|", "&>", "<<<":
 				redirect = true
 			case "(":
-				if fish && (args == argFirst || args == argSetenv || (args == argExport && l.i-1 != valueEnd)) {
-					r.bad = true // a command substitution gives the name, or a part of it
-				}
 				if hdr == 1 && !fish { // fish has no NAME ( )
 					hdr = 2
 					continue
 				}
 				hdr, pending = 0, false
 				endFor(false)
+				if fish {
+					// A command substitution: what it prints is a word, or a
+					// part of one.
+					after := args
+					switch args {
+					case argFirst, argSetenv, argEval, argSource:
+						r.bad = true // it gives the name, what is run or what is sourced
+						after = argNone
+					case argExport:
+						r.bad = r.bad || l.i-1 != valueEnd // but not in a value
+						after = argWord
+					case argForName, argForIn, argForList:
+						after = argNone // endFor gave the loop up
+					}
+					if !m.nest(len(parens) + 1) {
+						break loop
+					}
+					parens = append(parens, outer{cmdPos, after})
+				}
 				cmdPos, args = true, argNone
 			case ")":
 				if hdr == 2 {
@@ -1401,6 +1424,10 @@ loop:
 				hdr, pending = 0, false
 				endFor(false)
 				cmdPos, args = true, argNone
+				if n := len(parens); n > 0 {
+					cmdPos, args = parens[n-1].cmdPos, parens[n-1].args
+					parens = parens[:n-1]
+				}
 			case "\n":
 				hdr = 0
 				endFor(true)
