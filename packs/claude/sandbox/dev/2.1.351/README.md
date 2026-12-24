@@ -18,8 +18,8 @@ so a change to the template shows up there.
 
 ## What the lead may do without asking
 
-Nobody can type to this lead, so a call that would ask is denied
-(`permissions.denyInsteadOfPrompting`).
+Nobody answers this lead's prompts, and a desk message approves nothing, so a
+call that would ask is denied (`permissions.denyInsteadOfPrompting`).
 
 The mode `acceptEdits` accepts more than the `allow` list shows. The agent may
 also edit files and run `mkdir`, `touch`, `rm`, `rmdir`, `mv`, `cp` and `sed` in
