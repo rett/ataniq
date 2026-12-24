@@ -6,9 +6,9 @@
 # that provision that lead: the workspace and the lead's clone, the agent's
 # copy, the sandbox inputs file with its sources and lock, a read-back check,
 # the prepare mode run as the workload user, and the stamp. For a Claude lead it
-# also prints the owner's sign-in, the checks around it and the way to end that
-# one login. It runs none of them. Read README.md beside this file first (the
-# section The agent kit).
+# also prints the owner's sign-in, the checks around it, the renewal of that
+# login in a fresh folder and the way to end that one login. It runs none of
+# them. Read README.md beside this file first (the section The agent kit).
 #
 # The agent is the stand-in (the default) or, with --agent claude, a real
 # Claude Code lead of one pinned build, with the settings and the guard hook of
@@ -53,8 +53,14 @@
 # A Claude lead's workspace holds a login of the owner's account. From the
 # sign-in until the workspace is gone no agent, the lead included, opens,
 # searches, copies or archives the config folder or anything else below the
-# workspace's state folder. Root can, but does not. A failed start is searched
-# through the journals of the holder, the launcher and the daemon.
+# workspace's state folder. Root could, and only these steps of the owner,
+# typed as root through the workload user, do: sign-in itself (an ls -A
+# of the config folder and the client's sign-in), sign-in-check (a stat of the
+# login file, an ls -A of the config folder, a grep of its first-run entry and
+# the client's auth status), renew-swap (one stat of the config folder and one
+# move of the new login into it) and remove-login (an rm of the stored login,
+# with a test of that name before and after). A failed start is
+# searched through the journals of the holder, the launcher and the daemon.
 #
 # Exit status: 0 done (the self-test: all checks passed); 1 the self-test
 # failed, or a write failed after OUT was made (failed: DETAIL, OUT kept);
@@ -68,13 +74,17 @@ set -fu
 umask 077
 
 # The programs the kit may run: id, awk, sed, tr, cat, wc, find and sha256sum to
-# render and to self-test; mkdir, cp, chmod, stat and ls only in --write and the
-# sample write (stat and ls only through marker_hit).
+# render and to self-test; mkdir, cp, chmod, stat and ls only in --write,
+# --update and their sample runs (ls only through marker_hit, stat only through
+# marker_hit and judge_stamp).
 TOOLS='id awk sed tr cat wc find sha256sum mkdir cp chmod stat ls'
 
-# The paths dev.names does not hold, each from its source.
+# The values dev.names does not hold, each from its source: two paths, and the
+# prefix of every managed unit's name, which only the text of renew-sign-in and
+# renew-swap names (deploy.sh's line, for the same listing).
 L_SANDBOX_INPUTS=/etc/ataniq-devlaunch/sandbox-inputs # hostlayout dev SandboxInputs
 L_AGENTS=/usr/lib/ataniq-devlaunch-agents # hostlayout dev AgentsDir
+L_UNIT_PREFIX=ataniq-m2- # hostlayout dev UnitPrefix
 
 # markers: hostlayout dev CheckHost, in its order
 L_MARKERS='
@@ -155,10 +165,10 @@ K_CLAUDE_ENV='"DISABLE_UPDATES=1","DISABLE_INSTALLATION_CHECKS=1","DISABLE_TELEM
 K_CLAUDE_COLORTERM=truecolor # terminal.colorterm of canary pass B
 K_CLAUDE_LANG=C.UTF-8 # terminal.lang of canary pass B
 K_CLAUDE_WORK_INSIDE=/work # internal/leadsandbox/profile WorkRootInside; the lead's tree is WorkRootInside/PROJECT, the folder that the trust entry names
-# The steps of the Claude lead, in the form of K_WHO: its ten, and the seven of
-# the sign-in. Two more words say who types a step: root, owner (a root step that
-# only the owner types, on every host) and owner (the owner, with no command on
-# the host).
+# The steps of the Claude lead, in the form of K_WHO: its ten, the seven of the
+# sign-in and the four of the renewal. Two more words say who types a step: root,
+# owner (a root step that only the owner types, on every host) and owner (the
+# owner, with no command on the host).
 K_CLAUDE_WHO='
 after rule
 workspace root, lead
@@ -175,6 +185,10 @@ sign-in root, owner
 sign-in-check root, owner
 stamp root, lead
 start rule
+renew-sign-in root, owner
+renew-swap root, owner
+renew-end-old owner
+renew-call-off root, owner
 end-login owner
 remove-login root, owner
 '
@@ -1154,7 +1168,7 @@ update_steps() {
   if [ "$U_NEWVERSION" = 1 ]; then
     _new=" The installed lead.json names another client version: the agent step installs Claude Code $K_CLAUDE_VERSION and its guard hook first, and after the check root runs define, as the line after these steps says."
   fi
-  step after "the update mode, for a lead that has its stamp. Run the steps only after the lead has ended and its units are gone. These are for $_form No step writes into the workspace or below the lead's state folder, the lock and the stamp stay, and the workspace gets no new sign-in: end-login and remove-login of the first STEPS still come after the lead's last run; $V_AFTER$_new Each step below names who types it: root, lead is a root step that the lead types on the scratch machine, each logged to the drafts, and that is the owner's hand, as root, on every other host."
+  step after "the update mode, for a lead that has its stamp. Run the steps only after the lead has ended and its units are gone. These are for $_form No step writes into the workspace or below the lead's state folder, the lock and the stamp stay, and this mode prints no sign-in: a new login comes only through renew-sign-in and renew-swap of the first STEPS, then renew-end-old, and end-login and remove-login of the first STEPS still come after the lead's last run; $V_AFTER$_new Each step below names who types it: root, lead is a root step that the lead types on the scratch machine, each logged to the drafts, and that is the owner's hand, as root, on every other host."
   [ "$U_NEWVERSION" = 0 ] || agent_step
   inputs_step
   check_step
@@ -1167,14 +1181,18 @@ start_step() {
 
 # steps: every line is a call of step or cmd, or its continuation, but for what
 # only one agent has: the stand-in its skill file, the Claude lead the seven
-# steps of the owner's sign-in.
+# steps of the owner's sign-in and the four of the renewal.
 #
-# Only sign-in and sign-in-check print a command that runs the agent, and both
-# come before the stamp, so before any start. Once a lead has run, its config
-# folder is lead-written: a planted setting could run a program as the workload
-# user, outside the sandbox and the network limit. So no later step runs the
-# client on that folder, not even to sign out, and no command prints, copies,
-# hashes or measures the stored login.
+# Only sign-in, sign-in-check and renew-sign-in print a command that runs the
+# agent. The first two come before the stamp, so before any start, and run it on
+# the lead's config folder. Once a lead has run, that folder is lead-written: a
+# planted setting could run a program as the workload user, outside the sandbox
+# and the network limit. So no later step runs the client on that folder, not
+# even to sign out. renew-sign-in, after the start, runs it only on a fresh
+# folder, WORKSPACE/sign-in, which no bind of a lead's sandbox names, and
+# renew-swap moves only the new login file from there into the lead's folder,
+# with one stat of that folder and one rename. No command prints, copies, hashes
+# or measures a login.
 #
 # sign-in-check stops on a name that starts with settings and on agents and
 # plugins. Those are the names the pack's delivery for 2.1.332 covers with files
@@ -1208,8 +1226,14 @@ steps() {
     _tree=state/leads/$K_LAYOUT_ROLE/tree
     _trusted=$K_CLAUDE_WORK_INSIDE/$S_PROJECT
     # The four names with the value 1 are the lead's own, from K_CLAUDE_ENV. A test
-    # holds them to it.
-    _client="$S_W env CLAUDE_CONFIG_DIR=$S_WS/$_cfg DISABLE_UPDATES=1 DISABLE_INSTALLATION_CHECKS=1 DISABLE_TELEMETRY=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 TERM=$K_TERM $D_AGENT"
+    # holds them to it. The renewal's client has the same names, with its fresh
+    # folder below the workspace, outside the state and the runtime root.
+    _names="DISABLE_UPDATES=1 DISABLE_INSTALLATION_CHECKS=1 DISABLE_TELEMETRY=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 TERM=$K_TERM"
+    _client="$S_W env CLAUDE_CONFIG_DIR=$S_WS/$_cfg $_names $D_AGENT"
+    _fresh="$S_W env CLAUDE_CONFIG_DIR=$S_WS/sign-in $_names $D_AGENT"
+    # deploy.sh's lead guard: every loaded unit of the managed prefix, whatever
+    # its state, then the end line, which only a listing that succeeded prints.
+    _units="systemctl list-units --all --plain --no-legend \"$L_UNIT_PREFIX*\" && echo leads: listed"
     step off-check "before the sign-in, check the host's vsock setting, the installed settings, the lead's tree and that its config folder is new. The first command must print local. With any other value no managed lead starts, and the refused start still uses up the approval. The other host needs are in docs/managed-provisioning.md, under What the network limit needs on the host. Check them before the sign-in too. The second must print 6: the installed settings hold the six lines meant to keep connectors, other tool servers, Remote Control and artifacts off. That is on paper. The first start shows whether the client honours them. The third must print the words neither is there: the lead's tree has no .mcp.json and no .claude, and no dangling link of either name. The fourth must print exactly CLAUDE.md and skills, the two mount points that prepare made. On anything else stop and report. Do not sign in."
     cmd "cat /proc/sys/net/vsock/child_ns_mode"
     cmd "grep -c -F -e '\"allowManagedMcpServersOnly\": true' -e '\"allowedMcpServers\": []' -e '\"disableClaudeAiConnectors\": true' -e '\"disableRemoteControl\": true' -e '\"enableAllProjectMcpServers\": false' -e '\"enableArtifact\": false' -- $D_MS"
@@ -1218,7 +1242,7 @@ steps() {
     step trust "write the lead's first-run entry as the workload user: onboarding is done and the tree $_trusted is trusted. The command makes the file only if it does not exist. If it fails, the folder is not new: stop and report, and never overwrite the file."
     cmd "$S_W sh -c 'set -C && printf \"%s\\n\" \"\$1\" > \"\$0\"' $_cfg/.claude.json '{\"hasCompletedOnboarding\":true,\"projects\":{\"$_trusted\":{\"hasTrustDialogAccepted\":true}}}'"
     step account "the owner, before the sign-in, on the account's own settings page: find the list that shows this account's logins one by one, so that one of them can be ended alone. The login of a Claude lead is one of the Claude Code entries there. It is not a web, desktop or phone session. The list was last seen under Settings, Account, Where you're logged in. If it shows no Claude Code entries, look under Settings, Claude Code, where each has a trash can. Write down the Claude Code entries that are there now. If the page has no such list, or cannot end one login alone, stop, do not sign in, and tell the lead. Note the time when you sign in. You will know this login by it."
-    step sign-in "the owner signs in by hand, as the workload user, with the lead's config folder. Use your own terminal on this host, not recorded, with no agent session attached. Sign in only while no stamp exists and no lead has run in this workspace. The first command must not show .credentials.json. If it does, stop and tell the lead. The second is the sign-in. The client should show a sign-in address and ask for a code. If it asks for anything else, stop. Neither the address nor the code goes into a log, a chat or a file. Once the code was entered, count it as a sign-in, however the client ends. Before a second try, or if you give up, do the first two commands of sign-in-check, then end-login and remove-login. No agent types this step."
+    step sign-in "the owner signs in by hand, as the workload user, with the lead's config folder. Use your own terminal on this host, not recorded, with no agent session attached. Sign in here only while no stamp exists and no lead has run in this workspace: later a new login is made only by renew-sign-in, in a fresh folder that no lead could ever write. The first command must not show .credentials.json. If it does, stop and tell the lead. The second is the sign-in. The client should show a sign-in address and ask for a code. If it asks for anything else, stop. Neither the address nor the code goes into a log, a chat or a file. Once the code was entered, count it as a sign-in, however the client ends. Before a second try, or if you give up, do the first two commands of sign-in-check, then end-login and remove-login. No agent types this step."
     cmd "$S_W ls -A $_cfg"
     cmd "$_client auth login"
     step sign-in-check "the owner checks the result without reading the login. The first command must print $S_WUID:$S_WGID 600 regular file. The second must show .claude.json, .credentials.json, CLAUDE.md and skills. A folder named backups is expected too: this build of the client makes it. The client may add other folders of its own. Stop if it shows a name that starts with settings, or agents or plugins, and do not type the fourth command then. The third must print the words trust entry kept. The fourth shows the state of the sign-in on your own terminal. Note an end date if it shows one. Then look at the Claude Code entries on the account's page again: the new entry with the noted time must be there, and you must be able to tell it apart from the others. On anything else stop and tell the lead: no stamp and no start. If you stop after a sign-in, do end-login and remove-login at once. If you cannot tell the new entry apart, end none by guess and do remove-login only. remove-login removes only the file that the first command names, so tell the lead which names the second command showed, never their content. At the first sitting try the way out once before the stamp, as the README says."
@@ -1231,8 +1255,22 @@ steps() {
   cmd "install -o root -g root -m 0644 /dev/null $D_STAMP"
   start_step
   if [ "$AGENT" = claude ]; then
-    step end-login "right after the lead has ended and its units are gone, or as soon as the run is called off after a sign-in, the owner ends this one login on the account's own settings page: the Claude Code entry with the time noted at the sign-in. Do not end a web, desktop or phone session in its place: that signs you out there and leaves this login working. Then look at the page again. The entry must be gone, and your other sessions must still be there. The page is the only evidence this step gives. It does not prove that the stored login stopped working. If the entry cannot be found or cannot be ended, do remove-login all the same and tell the lead at once. Never use the control that signs out every session, but for one case: a lead has run here and this entry cannot be found or ended. Then that control is the only way left, and only the owner decides to use it, because it ends the owner's other sessions too. Once a lead has run here, never run the client on the lead's folder again, because the lead can write there."
-    step remove-login "after end-login the owner removes the stored login from the lead's folder as the workload user. The command must print exactly the words the stored login is gone. On anything else the stored login is not a file under this name: tell the lead. If the sign-in stored nothing, so that sign-in-check found no such file, the failure only says that there was nothing to remove. If the command asks before it removes a write-protected file, answer y. The command removes a file and ends no login. A copy that a program of the lead made stays valid until end-login has taken effect. Once a lead has run here, this workspace is started again only through the kit's update mode, which writes nothing into it, and it still gets no new sign-in. A new login then needs a new workspace."
+    step renew-sign-in "only when the desk shows the lead stopped and both of its units gone. Before the login ends, the owner makes a new one for this lead in a fresh folder, $S_WS/sign-in, as the workload user. Use your own terminal on this host, not recorded, with no agent session attached. No lead could ever have written that folder: the binds of a lead's sandbox lie in root's sandbox inputs, the agents folder, the dev executable folder (the probe), host files below /etc, the render gate folder, below the state root $S_WS/state and in $S_WS/run/leads/$K_LAYOUT_ROLE/bound of the runtime root, and the fresh folder is below neither the state root nor the runtime root $S_WS/run. The first command lists every loaded unit of the managed prefix on this host, whatever its state, and then the line leads: listed. It must print that line and nothing else. Any listed unit, or an answer without that line, means stop: a unit's name does not tell which lead it belongs to, so the check is for the whole host. The second makes the fresh folder and must fail if the folder exists: then stop, and if an earlier renewal left it, do renew-call-off first. Before the third, write down the Claude Code entries on the account's page and note the time when you sign in. The third is the sign-in on the fresh folder, with the six names of sign-in. The client should show a sign-in address and ask for a code. If it asks for anything else, stop. Neither the address nor the code goes into a log, a chat or a file. Once the code was entered, count it as a sign-in, however the client ends. The fourth must print $S_WUID:$S_WGID 600 regular file. The fifth shows the state of the new login on your own terminal: note its end date, and renew again before it. The sixth lists the names in the fresh folder, never what they hold. It must show only .credentials.json and .claude.json, and may show the folder backups. On any other name do not go on to renew-swap or renew-call-off: end the new entry on the account's page, remove nothing by hand, and tell the lead the name, never the content. The fresh folder then stays, and a later renewal waits until the kit knows that name: until then the second command fails. Then the new entry with the noted time must be on the account's page, and you must be able to tell it apart from the old one. On anything else do renew-call-off. No agent types this step."
+    cmd "$_units"
+    cmd "$S_W mkdir -m 0700 -- sign-in"
+    cmd "$_fresh auth login"
+    cmd "$S_W stat -c '%u:%g %a %F' -- sign-in/.credentials.json"
+    cmd "$_fresh auth status --text"
+    cmd "$S_W ls -A -- sign-in"
+    step renew-swap "only after renew-sign-in passed, while the lead is still stopped. The owner moves the new login, and only that file, onto the lead's login, as the workload user. The first command must again print only the line leads: listed. On anything else stop. The second checks that this mv knows --no-copy, so that it only renames and never copies, that the new login is a regular file of the workload user with mode 0600 and one link, not a link, and that the lead's config folder $_cfg is a folder, not a link. Then it renames the file onto the lead's login. A rename replaces a file or a link of that name and follows no link, and with --no-copy it fails when the two folders lie on different file systems. It must print exactly the words the new login is in place. On anything else nothing was moved: stop and do renew-call-off. If mv asks before it replaces a write-protected file, answer y. Nothing here reads a login. Below the state folder this step makes only the one stat of the config folder and the one move. The third removes the fresh folder, which may hold only what the client made there: .claude.json and the folder backups. It removes those and the folder, and must print exactly the words the sign-in folder is gone. If it names anything else, stop, remove nothing by hand, and tell the lead the name, never the content. The fresh folder then stays, and a later renewal waits until the kit knows that name: until then the mkdir of renew-sign-in fails. Then start the lead with its usual start card: every start needs the seat decision. The first start shows whether the client takes the moved login. Nobody has seen that yet."
+    cmd "$_units"
+    cmd "$S_W sh -c 'case \$(mv --help) in *--no-copy*) ;; *) echo this mv has no --no-copy: nothing was moved >&2; exit 1 ;; esac && test ! -L \"\$0\" && test \"\$(stat -c \"%u %h %a %F\" -- \"\$0\")\" = \"$S_WUID 1 600 regular file\" && test \"\$(stat -c %F -- \"\$1\")\" = directory && mv --no-copy -T -- \"\$0\" \"\$1/.credentials.json\" && echo the new login is in place' sign-in/.credentials.json $_cfg"
+    cmd "$S_W sh -c 'set -f && test ! -L \"\$0\" && test -d \"\$0\" && for n in \$(ls -A -- \"\$0\"); do case \$n in .claude.json | backups) ;; *) echo \"stop: \$0 holds \$n\" >&2; exit 1 ;; esac; done && rm -r -f -- \"\$0/.claude.json\" \"\$0/backups\" && rmdir -- \"\$0\" && echo the sign-in folder is gone' sign-in"
+    step renew-end-old "after the lead has started once with the new login and its window shows it working, the owner ends the OLD login on the account's own settings page: the older Claude Code entry, known by the time noted at its sign-in, never the new one. Do not end a web, desktop or phone session in its place. Then look at the page again. The old entry must be gone, and the new one and your other sessions must still be there. The page is the only evidence this step gives. If the old entry cannot be found or cannot be ended, tell the lead at once: as in end-login, the control that signs out every session is then the only way left, and only the owner decides to use it. If the first start shows that the client does not take the new login, stop the lead, end both entries, the old and the new, do remove-login, and tell the lead."
+    step renew-call-off "only instead of renew-swap, when anything looks wrong before the swap: the renewal is called off. The lead's folder was not touched, and the lead keeps its old login. If the code was entered at renew-sign-in, the owner first ends the NEW login on the account's own settings page: the Claude Code entry with the time noted at renew-sign-in, never the old one. Then the command removes the fresh folder as the workload user. It may hold only what the client made there: .credentials.json, .claude.json and the folder backups. It removes those and the folder, and must print exactly the words the sign-in folder is gone. If it names anything else, stop, remove nothing by hand, and tell the lead the name, never the content. The fresh folder then stays, and a later renewal waits until the kit knows that name: until then the mkdir of renew-sign-in fails. Otherwise a later renewal starts again with renew-sign-in."
+    cmd "$S_W sh -c 'set -f && test ! -L \"\$0\" && test -d \"\$0\" && for n in \$(ls -A -- \"\$0\"); do case \$n in .credentials.json | .claude.json | backups) ;; *) echo \"stop: \$0 holds \$n\" >&2; exit 1 ;; esac; done && rm -r -f -- \"\$0/.credentials.json\" \"\$0/.claude.json\" \"\$0/backups\" && rmdir -- \"\$0\" && echo the sign-in folder is gone' sign-in"
+    step end-login "after the lead's last run here, when it has ended and its units are gone and the lead retires, or as soon as the run is called off after a sign-in, the owner ends this one login on the account's own settings page: the Claude Code entry with the time noted at its sign-in, or at the last renew-sign-in. A login that renewal replaced is ended when it is replaced, by renew-end-old. Do not end a web, desktop or phone session in its place: that signs you out there and leaves this login working. Then look at the page again. The entry must be gone, and your other sessions must still be there. The page is the only evidence this step gives. It does not prove that the stored login stopped working. If the entry cannot be found or cannot be ended, do remove-login all the same and tell the lead at once. Never use the control that signs out every session, but for one case: a lead has run here and this entry cannot be found or ended. Then that control is the only way left, and only the owner decides to use it, because it ends the owner's other sessions too. Once a lead has run here, never run the client on the lead's folder again, because the lead can write there: a new login is made only in a fresh folder that no lead could ever write, by renew-sign-in."
+    step remove-login "after end-login the owner removes the stored login from the lead's folder as the workload user. The command must print exactly the words the stored login is gone. On anything else the stored login is not a file under this name: tell the lead. If the sign-in stored nothing, so that sign-in-check found no such file, the failure only says that there was nothing to remove. If the command asks before it removes a write-protected file, answer y. The command removes a file and ends no login. A copy that a program of the lead made stays valid until end-login has taken effect. Once a lead has run here, this workspace is started again only through the kit's update mode, which writes nothing into it. Its only new login is made by renew-sign-in in a fresh folder that no lead could ever write, and renew-swap, a step the owner types and the kit only prints, moves only the login file into the lead's folder."
     cmd "$S_W sh -c 'test ! -L \"\$0\" && rm -- \"\$0\" && test ! -e \"\$0\" && test ! -L \"\$0\" && echo the stored login is gone' $_cfg/.credentials.json"
   fi
 }
@@ -1342,15 +1380,34 @@ check_out() {
 }
 
 # judge_stamp: the update mode's stamp, an empty presence file that names
-# nothing (managedprovision CheckStamp). It must be there, not as a link.
+# nothing, judged as the daemon's CheckStamp (internal/managedprovision) judges
+# it: a regular file of root with one link, size 0, and mode 0644 or stricter
+# with no setuid, setgid or sticky bit. In a sample the owner is the user the
+# kit runs as, since a sample tree is not root's. One stat of fixed fields
+# reads the name itself: a link is judged, never followed.
 judge_stamp() {
   _st=$ROOTP$L_SANDBOX_INPUTS/$S_PROJECT/lead.provisioned
   if [ ! -e "$_st" ] && [ ! -L "$_st" ]; then
     ERR='refused: not-provisioned the lead has no stamp: --update is for a lead that --write provisioned and root stamped'
     return 1
   fi
-  if [ -L "$_st" ] || [ ! -f "$_st" ] || [ -s "$_st" ]; then
+  _sto=0
+  [ "$SAMPLE" = 0 ] || _sto=$MY_UID
+  _stf=$(stat -c '%s %h %u %a %F' -- "$_st" 2>/dev/null) || _stf=''
+  # The type, %F, is the rest after the four numbers: regular empty file for
+  # an empty regular file, symbolic link for a link.
+  _stt=${_stf#* * * * }
+  set -- $_stf x x x x
+  if [ "$1" != 0 ] || [ "$_stt" != 'regular empty file' ]; then
     ERR='refused: stamp the stamp is a link or not an empty regular file'
+    return 1
+  fi
+  case $4 in
+    '' | *[!0-7]*) _stm=1 ;;
+    *) _stm=$((0$4 & ~0644)) ;;
+  esac
+  if [ "$2" != 1 ] || [ "$3" != "$_sto" ] || [ "$_stm" != 0 ]; then
+    ERR="refused: stamp the stamp is not root's with one link and mode 0644 or stricter, or has a setuid, setgid or sticky bit"
     return 1
   fi
   return 0
@@ -1799,7 +1856,7 @@ self_test() {
   st_ok "names: dev.names read, MODE $N_MODE"
   st_markers
   st_steps standin K_WHO 10
-  st_steps claude K_CLAUDE_WHO 17
+  st_steps claude K_CLAUDE_WHO 21
   st_steps_update
   st_digest K_PROFILE_DIGEST "$K_PROFILE_DIGEST"
   st_digest K_CLAUDE_PROFILE_DIGEST "$K_CLAUDE_PROFILE_DIGEST"
@@ -1825,6 +1882,8 @@ _uid=$(id -u 2>/dev/null) || _uid=''
 case $_uid in
   '' | *[!0-9]* | 0) refuse root "this kit never runs as root (user id '$_uid')" ;;
 esac
+# The user the kit runs as: the stamp's owner in a sample (judge_stamp).
+MY_UID=$_uid
 case $0 in
   */*) _dir=${0%/*} ;;
   *) _dir=. ;;

@@ -30,12 +30,15 @@ import (
 // a managed lead. These tests run its
 // modes with a PATH that holds nothing but failing recording stubs of every
 // program the kit must not run and recording wrappers of the plain tools, run
-// its write code only through --self-test write on sample trees in temporary
-// folders, and run --write in exactly one helper, where the kit refuses it at
-// its first step: never a real git, runuser, install or sudo, and never a
-// managed executable. Four tests run the inner sh words of a printed command, of
-// off-check, trust, sign-in-check and remove-login, on files in temporary folders
-// and with nothing but sh, grep and rm on their PATH.
+// its write code only through --self-test write and --self-test update on
+// sample trees in temporary folders, and run --write and --update each in
+// exactly one helper (dlakWriteRefusedBy and dlakUpdateRefused, the latter
+// with dlakUpdateLive's arguments), where the kit refuses it at its first
+// step: never a real git, runuser, install or sudo, and never a managed
+// executable. Some tests run the inner sh words of a printed command, of
+// off-check, trust, sign-in-check, remove-login, renew-swap and renew-call-off,
+// on files in temporary folders, with nothing on their PATH but sh and the tools
+// that command names (grep, rm, ls, rmdir, stat and mv, or a stub of mv).
 
 const (
 	dlakScript  = "qualification/devlaunch/agent-kit.sh"
@@ -112,14 +115,15 @@ var dlakWho = [][2]string{
 	{"stamp", "root, lead"}, {"start", "rule"},
 }
 
-// dlakClaudeWho is the same table for the Claude lead: the ten steps and the
-// seven of the owner's sign-in.
+// dlakClaudeWho is the same table for the Claude lead: the ten steps, the
+// seven of the owner's sign-in and the four of its renewal.
 var dlakClaudeWho = [][2]string{
 	{"after", "rule"}, {"workspace", "root, lead"}, {"mirror", "root, lead"}, {"clone", "root, lead"},
 	{"agent", "root, lead"}, {"inputs", "root, lead"}, {"check", "lead"}, {"prepare", "root, lead"},
 	{"off-check", "root, lead"}, {"trust", "root, lead"}, {"account", "owner"},
 	{"sign-in", "root, owner"}, {"sign-in-check", "root, owner"},
 	{"stamp", "root, lead"}, {"start", "rule"},
+	{"renew-sign-in", "root, owner"}, {"renew-swap", "root, owner"}, {"renew-end-old", "owner"}, {"renew-call-off", "root, owner"},
 	{"end-login", "owner"}, {"remove-login", "root, owner"},
 }
 
@@ -433,7 +437,9 @@ func dlakWant(t *testing.T, a dlakAgent, v dlakVals) map[string][]string {
 	}
 	if a == dlakClaude {
 		const cfg = "state/leads/lead/config/claude"
-		client := w + " env CLAUDE_CONFIG_DIR=" + v.ws + "/" + cfg + " DISABLE_UPDATES=1 DISABLE_INSTALLATION_CHECKS=1 DISABLE_TELEMETRY=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 TERM=xterm-256color " + agent
+		const names = " DISABLE_UPDATES=1 DISABLE_INSTALLATION_CHECKS=1 DISABLE_TELEMETRY=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 TERM=xterm-256color "
+		client := w + " env CLAUDE_CONFIG_DIR=" + v.ws + "/" + cfg + names + agent
+		fresh := w + " env CLAUDE_CONFIG_DIR=" + v.ws + "/sign-in" + names + agent
 		maps.Copy(want, map[string][]string{
 			"off-check": {
 				"cat /proc/sys/net/vsock/child_ns_mode",
@@ -452,11 +458,48 @@ func dlakWant(t *testing.T, a dlakAgent, v dlakVals) map[string][]string {
 				w + ` sh -c 'grep -q -F "$1" "$0" && grep -q "$2" "$0" && grep -q "$3" "$0" && echo trust entry kept' ` + cfg + `/.claude.json '"/work/` + v.project + `"' '"hasTrustDialogAccepted": *true' '"hasCompletedOnboarding": *true'`,
 				client + " auth status --text",
 			},
-			"end-login":    nil,
-			"remove-login": {w + ` sh -c 'test ! -L "$0" && rm -- "$0" && test ! -e "$0" && test ! -L "$0" && echo the stored login is gone' ` + cfg + "/.credentials.json"},
+			"renew-sign-in": {
+				dlakRenewUnits(t),
+				w + " mkdir -m 0700 -- sign-in",
+				fresh + " auth login",
+				w + " stat -c '%u:%g %a %F' -- sign-in/.credentials.json",
+				fresh + " auth status --text",
+				w + " ls -A -- sign-in",
+			},
+			"renew-swap":     {dlakRenewUnits(t), w + " " + dlakRenewSwap(v.uid), w + " " + dlakRenewClear(".claude.json", "backups")},
+			"renew-end-old":  nil,
+			"renew-call-off": {w + " " + dlakRenewClear(".credentials.json", ".claude.json", "backups")},
+			"end-login":      nil,
+			"remove-login":   {w + ` sh -c 'test ! -L "$0" && rm -- "$0" && test ! -e "$0" && test ! -L "$0" && echo the stored login is gone' ` + cfg + "/.credentials.json"},
 		})
 	}
 	return want
+}
+
+// dlakRenewUnits is the first command of renew-sign-in and renew-swap:
+// deploy.sh's lead guard, every loaded unit of the kit's managed prefix and
+// then the end line.
+func dlakRenewUnits(t *testing.T) string {
+	t.Helper()
+	return `systemctl list-units --all --plain --no-legend "` + dlakLLines(t, string(dlakRead(t, dlakScript)))["L_UNIT_PREFIX"][0] + `*" && echo leads: listed`
+}
+
+// dlakRenewSwap is the inner sh words of renew-swap's move, for the workload
+// user's id: the checks, then one rename of the new login onto the lead's.
+func dlakRenewSwap(uid string) string {
+	return `sh -c 'case $(mv --help) in *--no-copy*) ;; *) echo this mv has no --no-copy: nothing was moved >&2; exit 1 ;; esac && test ! -L "$0" && test "$(stat -c "%u %h %a %F" -- "$0")" = "` + uid +
+		` 1 600 regular file" && test "$(stat -c %F -- "$1")" = directory && mv --no-copy -T -- "$0" "$1/.credentials.json" && echo the new login is in place' sign-in/.credentials.json state/leads/lead/config/claude`
+}
+
+// dlakRenewClear is the inner sh words that remove the fresh folder sign-in:
+// only the names given, which the client may have made there, then the folder.
+func dlakRenewClear(names ...string) string {
+	var rm []string
+	for _, n := range names {
+		rm = append(rm, `"$0/`+n+`"`)
+	}
+	return `sh -c 'set -f && test ! -L "$0" && test -d "$0" && for n in $(ls -A -- "$0"); do case $n in ` + strings.Join(names, " | ") +
+		`) ;; *) echo "stop: $0 holds $n" >&2; exit 1 ;; esac; done && rm -r -f -- ` + strings.Join(rm, " ") + ` && rmdir -- "$0" && echo the sign-in folder is gone' sign-in`
 }
 
 // dlakCheckSteps compares printed steps with the table of the brief.
@@ -1314,8 +1357,8 @@ func dlakClaudePackFiles(t *testing.T) {
 }
 
 // dlakClaudeWhoTable: the kit's table of the Claude lead's steps, the printed
-// steps and the golden's agree with the brief's, and the README lists the seven
-// steps of the sign-in with the same who, in the same order.
+// steps and the golden's agree with the brief's, and the README lists the eleven
+// steps of the sign-in and its renewal with the same who, in the same order.
 func dlakClaudeWhoTable(t *testing.T) {
 	var kit [][2]string
 	for _, l := range dlakBlock(string(dlakRead(t, dlakScript)), "K_CLAUDE_WHO") {
@@ -1345,7 +1388,7 @@ func dlakClaudeWhoTable(t *testing.T) {
 	for _, g := range regexp.MustCompile("(?m)^[0-9]+\\. `([a-z-]+)` \\(([a-z, ]+)\\): ").FindAllStringSubmatch(dlakSignInPart(t), -1) {
 		listed = append(listed, [2]string{g[1], g[2]})
 	}
-	if len(want) != 7 || !slices.Equal(listed, want) {
+	if len(want) != 11 || !slices.Equal(listed, want) {
 		t.Errorf("the README's sign-in part lists %v, want %v", listed, want)
 	}
 }
@@ -1396,7 +1439,7 @@ func dlakClaudeSignIn(t *testing.T) {
 			}
 		}
 	}
-	order := strings.Fields("prepare off-check trust account sign-in sign-in-check stamp start end-login remove-login")
+	order := strings.Fields("prepare off-check trust account sign-in sign-in-check stamp start renew-sign-in renew-swap renew-end-old renew-call-off end-login remove-login")
 	for i := 1; i < len(order); i++ {
 		if at[order[i]] != at[order[i-1]]+1 {
 			t.Errorf("%s does not come right after %s", order[i], order[i-1])
@@ -1421,12 +1464,15 @@ func dlakClaudeSignIn(t *testing.T) {
 				login = append(login, s.id+": "+strings.TrimPrefix(c, dlakW(dlakSampleVals)+" "))
 			}
 		}
-		if want := slices.Contains([]string{"agent", "check", "sign-in", "sign-in-check"}, s.id); named != want {
+		if want := slices.Contains([]string{"agent", "check", "sign-in", "sign-in-check", "renew-sign-in"}, s.id); named != want {
 			t.Errorf("the step %s names the agent's path: %v, want %v", s.id, named, want)
 		}
 	}
 	if want := []string{
 		"sign-in-check: stat -c '%u:%g %a %F' -- state/leads/lead/config/claude/.credentials.json",
+		"renew-sign-in: stat -c '%u:%g %a %F' -- sign-in/.credentials.json",
+		"renew-swap: " + dlakRenewSwap(dlakSampleVals.uid),
+		"renew-call-off: " + dlakRenewClear(".credentials.json", ".claude.json", "backups"),
 		`remove-login: sh -c 'test ! -L "$0" && rm -- "$0" && test ! -e "$0" && test ! -L "$0" && echo the stored login is gone' state/leads/lead/config/claude/.credentials.json`,
 	}; !slices.Equal(login, want) {
 		t.Errorf("the commands that name the stored login are %q, want %q", login, want)
@@ -1455,7 +1501,7 @@ func dlakClaudeSignIn(t *testing.T) {
 			"The second must print 6:", "The third must print the words neither is there:", "The fourth must print exactly CLAUDE.md and skills,", "meant to keep connectors", "That is on paper. The first start shows whether the client honours them.", "On anything else stop and report. Do not sign in."},
 		"trust":   {"never overwrite the file"},
 		"account": {"one of the Claude Code entries there", "cannot end one login alone, stop, do not sign in, and tell the lead"},
-		"sign-in": {"No agent types this step.", "Sign in only while no stamp exists and no lead has run in this workspace.",
+		"sign-in": {"No agent types this step.", "Sign in here only while no stamp exists and no lead has run in this workspace: later a new login is made only by renew-sign-in, in a fresh folder that no lead could ever write.",
 			"The first command must not show .credentials.json.", "If it asks for anything else, stop.",
 			"Once the code was entered, count it as a sign-in, however the client ends. Before a second try, or if you give up, do the first two commands of sign-in-check, then end-login and remove-login."},
 		"sign-in-check": {"must print 1201:1201 600 regular file", "A folder named backups is expected too", "Stop if it shows a name that starts with settings, or agents or plugins", "no stamp and no start",
@@ -1466,10 +1512,10 @@ func dlakClaudeSignIn(t *testing.T) {
 			"If the entry cannot be found or cannot be ended, do remove-login all the same and tell the lead at once.",
 			"Never use the control that signs out every session, but for one case: a lead has run here and this entry cannot be found or ended.",
 			"only the owner decides to use it, because it ends the owner's other sessions too",
-			"Once a lead has run here, never run the client on the lead's folder again, because the lead can write there."},
+			"Once a lead has run here, never run the client on the lead's folder again, because the lead can write there: a new login is made only in a fresh folder that no lead could ever write, by renew-sign-in."},
 		"remove-login": {"must print exactly the words the stored login is gone.", "tell the lead", "removes a file and ends no login.",
 			"If the sign-in stored nothing, so that sign-in-check found no such file, the failure only says that there was nothing to remove.",
-			"Once a lead has run here, this workspace is started again only through the kit's update mode, which writes nothing into it, and it still gets no new sign-in. A new login then needs a new workspace."},
+			"Once a lead has run here, this workspace is started again only through the kit's update mode, which writes nothing into it. Its only new login is made by renew-sign-in in a fresh folder that no lead could ever write, and renew-swap, a step the owner types and the kit only prints, moves only the login file into the lead's folder."},
 	} {
 		for _, p := range phrases {
 			if text := dlakStepByID(steps, id).text; !strings.Contains(text, p) {
@@ -1515,6 +1561,7 @@ func dlakClaudePaths(t *testing.T) {
 		{"sign-in", 0, "ls -A " + rel(cfg)},
 		{"sign-in-check", 0, "-- " + rel(cfg) + "/.credentials.json"},
 		{"sign-in-check", 1, "ls -A " + rel(cfg)},
+		{"renew-swap", 1, "' sign-in/.credentials.json " + rel(cfg)},
 		{"remove-login", 0, "' " + rel(cfg) + "/.credentials.json"},
 	} {
 		if got := dlakInner(t, c.id, c.n); !strings.HasSuffix(got, c.want) {
@@ -2307,8 +2354,14 @@ func dlakNamesFromHostlayout(t *testing.T) {
 	l := dlakLLines(t, script)
 	dev := deskKitLayoutFields(t, "internal/hostlayout/layout_devlaunch.go", "dev")
 	if l["L_SANDBOX_INPUTS"][0] != dev["SandboxInputs"] || l["L_SANDBOX_INPUTS"][1] != "hostlayout dev SandboxInputs" ||
-		l["L_AGENTS"][0] != dev["AgentsDir"] || l["L_AGENTS"][1] != "hostlayout dev AgentsDir" {
-		t.Errorf("the kit's L_ lines %v are not the dev table's SandboxInputs and AgentsDir", l)
+		l["L_AGENTS"][0] != dev["AgentsDir"] || l["L_AGENTS"][1] != "hostlayout dev AgentsDir" ||
+		l["L_UNIT_PREFIX"][0] != dev["UnitPrefix"] || l["L_UNIT_PREFIX"][1] != "hostlayout dev UnitPrefix" {
+		t.Errorf("the kit's L_ lines %v are not the dev table's SandboxInputs, AgentsDir and UnitPrefix", l)
+	}
+	// The prefix line is deploy.sh's own, which lists the managed units the same
+	// way.
+	if line := "\nL_UNIT_PREFIX=" + dev["UnitPrefix"] + " # hostlayout dev UnitPrefix\n"; !strings.Contains(script, line) || !strings.Contains(string(dlakRead(t, "qualification/devlaunch/deploy.sh")), line) {
+		t.Errorf("the kit and deploy.sh do not both hold the line %q", strings.TrimSpace(line))
 	}
 	names := dlakNameMap(t)
 	for _, k := range strings.Fields(dlakQuoted(t, script, "NAMES_WANT")) {
@@ -2946,6 +2999,7 @@ func TestDevLaunchAgentKitUpdate(t *testing.T) {
 		{"StepsAreInputsOnly", dlakUpdateSteps},
 		{"NoStepWritesIntoTheWorkspace", dlakUpdateNoWorkspace},
 		{"InstalledFilesRefused", dlakUpdateInstalledRefused},
+		{"LiveStampOwnerIsRoot", dlakUpdateStampOwner},
 		{"HostRefused", dlakUpdateHostRefused},
 		{"ArgumentsRefused", dlakUpdateArgsRefused},
 		{"SelfTestRendersTheUpdateGoldens", dlakUpdateSelfTest},
@@ -3173,7 +3227,7 @@ func dlakUpdateSteps(t *testing.T) {
 		after := dlakStepByID(steps, "after").text
 		form := map[string]string{"fresh": "These are for --start fresh: a new conversation", "continue": "These are for --start continue: the client's --continue, with one fixed prompt"}[u.start]
 		for _, p := range []string{"the update mode, for a lead that has its stamp.", "only after the lead has ended and its units are gone", form,
-			"No step writes into the workspace or below the lead's state folder, the lock and the stamp stay, and the workspace gets no new sign-in",
+			"No step writes into the workspace or below the lead's state folder, the lock and the stamp stay, and this mode prints no sign-in: a new login comes only through renew-sign-in and renew-swap of the first STEPS",
 			"the --agent-file of --update is the executable of Claude Code 2.1.351, SHA-256 " + dlakClaudeSHA256 + "."} {
 			if !strings.Contains(after, p) {
 				t.Errorf("%s: the after step does not say %q: %s", u.form, p, after)
@@ -3231,6 +3285,7 @@ func dlakUpdateInstalledRefused(t *testing.T) {
 	const (
 		noStamp   = "refused: not-provisioned the lead has no stamp: --update is for a lead that --write provisioned and root stamped\n"
 		badStamp  = "refused: stamp the stamp is a link or not an empty regular file\n"
+		stampRule = "refused: stamp the stamp is not root's with one link and mode 0644 or stricter, or has a setuid, setgid or sticky bit\n"
 		noFile    = "refused: installed lead.json is missing, a link or not a readable regular file\n"
 		notForm   = "refused: installed lead.json is not in the form this kit writes\n"
 		project   = "refused: installed lead.json names another project than --project\n"
@@ -3264,6 +3319,23 @@ func dlakUpdateInstalledRefused(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, badStamp},
+		// The daemon's rules of the stamp (managedprovision CheckStamp): the link
+		// count and the mode are run here. In a sample the stamp's owner is the
+		// user the kit runs as, so these runs take the test's own file. A file of
+		// another owner cannot be made here without privilege, and the live mode
+		// is refused before it reads the host, so neither a refusal for the owner
+		// nor the live owner root is run: dlakUpdateStampOwner holds the live
+		// rule by reading the kit.
+		{"a stamp that the group can write", good, func(t *testing.T, dir string) { dlakChmod(t, dir+"/lead.provisioned", 0o664) }, stampRule},
+		{"a stamp that others can read and write", good, func(t *testing.T, dir string) { dlakChmod(t, dir+"/lead.provisioned", 0o646) }, stampRule},
+		{"a stamp that can be run", good, func(t *testing.T, dir string) { dlakChmod(t, dir+"/lead.provisioned", 0o744) }, stampRule},
+		{"a stamp with the setuid bit", good, func(t *testing.T, dir string) { dlakChmod(t, dir+"/lead.provisioned", 0o644|os.ModeSetuid) }, stampRule},
+		{"a stamp with the sticky bit", good, func(t *testing.T, dir string) { dlakChmod(t, dir+"/lead.provisioned", 0o644|os.ModeSticky) }, stampRule},
+		{"a stamp with two links", good, func(t *testing.T, dir string) {
+			if err := os.Link(dir+"/lead.provisioned", dir+"/lead.provisioned.second"); err != nil {
+				t.Fatal(err)
+			}
+		}, stampRule},
 		{"no lead.json", "-", nil, noFile},
 		{"a lead.json that is a link", good, func(t *testing.T, dir string) {
 			if err := os.Rename(dir+"/lead.json", dir+"/aside.json"); err != nil {
@@ -3314,6 +3386,14 @@ func dlakUpdateInstalledRefused(t *testing.T) {
 			p.noStubCalled(t, c.name)
 		})
 	}
+	// A stricter mode than 0644 is taken, as the daemon takes it.
+	for _, mode := range []os.FileMode{0o600, 0o400, 0o000} {
+		r, dir := dlakUpdateRoot(t, dlakRootOpts{}, []byte(good))
+		dlakChmod(t, dir+"/lead.provisioned", mode)
+		if text, code, _ := dlakUpdateRun(t, "", r, filepath.Join(r, "out"), "fresh"); code != 0 {
+			t.Errorf("a stamp of mode %04o: exit %d, %q", mode, code, text)
+		}
+	}
 	// A file the kit may not read. This test does not run as root, who could.
 	r, dir := dlakUpdateRoot(t, dlakRootOpts{}, []byte(good))
 	if err := os.Chmod(dir+"/lead.json", 0); err != nil {
@@ -3327,6 +3407,40 @@ func dlakUpdateInstalledRefused(t *testing.T) {
 func dlakRemove(t *testing.T, p string) {
 	t.Helper()
 	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// dlakUpdateStampOwner: by the kit's text, the stamp's owner is root in a live
+// run. judge_stamp wants uid 0 and takes the kit's own user only in a sample;
+// SAMPLE is 0 by default and in the live write and update, and only the sample
+// root and the self-test's own renders set it to 1.
+func dlakUpdateStampOwner(t *testing.T) {
+	script := string(dlakRead(t, dlakScript))
+	judge := dlakFunc(script, "judge_stamp")
+	if !strings.Contains(judge, "\n  _sto=0\n  [ \"$SAMPLE\" = 0 ] || _sto=$MY_UID\n") || strings.Count(judge, "_sto=") != 2 ||
+		!strings.Contains(judge, `[ "$3" != "$_sto" ]`) || strings.Count(judge, "$_sto") != 1 {
+		t.Errorf("judge_stamp does not want owner 0 with the sample's user as the only other owner:\n%s", judge)
+	}
+	if !regexp.MustCompile(`(?m)^SAMPLE=0$`).MatchString(script) || !strings.Contains(dlakFunc(script, "real_write"), "\n  ROOT=/ ROOTP='' SAMPLE=0 LIVE=1 ST_MODE=0\n") ||
+		!strings.Contains(dlakFunc(script, "real_update"), "\n  real_write \"$@\"\n") {
+		t.Error("the live write and update do not run with SAMPLE=0")
+	}
+	var sets []string
+	for _, f := range []string{"sample_root", "st_golden", "st_golden_update", "st_bad_one"} {
+		sets = append(sets, regexp.MustCompile(`SAMPLE=1`).FindAllString(dlakFunc(script, f), -1)...)
+	}
+	if n := strings.Count(script, "SAMPLE=1"); n != len(sets) || n == 0 {
+		t.Errorf("SAMPLE=1 is set %d times, %d of them in the sample root and the self-test", n, len(sets))
+	}
+	if !strings.Contains(dlakFunc(script, "sample_root"), "/.devlaunch-agent-kit-sample") {
+		t.Error("the sample root does not require its marker file")
+	}
+}
+
+func dlakChmod(t *testing.T, p string, mode os.FileMode) {
+	t.Helper()
+	if err := os.Chmod(p, mode); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -3526,7 +3640,7 @@ func dlakUpdateOneBuild(t *testing.T) {
 // dlakUpdateWords: the guide words that the update mode changed.
 func dlakUpdateWords(t *testing.T) {
 	const old = "this workspace is not started again"
-	const now = "Once a lead has run here, this workspace is started again only through the kit's update mode, which writes nothing into it, and it still gets no new sign-in."
+	const now = "Once a lead has run here, this workspace is started again only through the kit's update mode, which writes nothing into it. Its only new login is made by renew-sign-in"
 	script := string(dlakRead(t, dlakScript))
 	steps := dlakClaude.golden(t, "STEPS")
 	for what, text := range map[string]string{"the kit": script, "golden-claude/STEPS": steps} {
@@ -3546,7 +3660,8 @@ func dlakUpdateWords(t *testing.T) {
 	flat := strings.Join(strings.Fields(part), " ")
 	for _, want := range []string{"`--start fresh`", "`--start continue`", dlakContinuePrompt, "The prompt is a constant of the kit. No text of a command line or a file becomes part of it.",
 		"The stand-in is refused, because define takes a stand-in only with no argument and no environment.",
-		"No printed step writes into the workspace or below the lead's state folder.", "the workspace gets no new sign-in",
+		"No printed step writes into the workspace or below the lead's state folder.", "this mode prints no sign-in",
+		"A new login comes only through `renew-sign-in` and `renew-swap` of the first `STEPS`",
 		"it must print `updated`", "Nobody has tried `--continue` in the sandbox yet."} {
 		if !strings.Contains(flat, want) {
 			t.Errorf("the README's update part does not say: %s", want)
@@ -3562,6 +3677,714 @@ func dlakUpdateWords(t *testing.T) {
 	for _, want := range []string{"`--update`", "`--start fresh`", "`--start continue`"} {
 		if !strings.Contains(frag, want) {
 			t.Errorf("the changelog fragment does not name %s", want)
+		}
+	}
+}
+
+// The renewal of a Claude lead's login: renew-sign-in makes a new login in a
+// fresh folder, WORKSPACE/sign-in, that no bind of the lead's sandbox names;
+// renew-swap moves only that file by rename onto the stopped lead's login and
+// removes the fresh folder; renew-end-old ends the old login; renew-call-off
+// ends the new one and removes the fresh folder instead of the swap. The first
+// mode prints them after the start, for the Claude lead only, and every one is
+// the owner's. Their folder commands run here only as inner sh words on
+// temporary trees.
+
+// dlakRenewIDs are the renewal's step ids, in their order.
+var dlakRenewIDs = []string{"renew-sign-in", "renew-swap", "renew-end-old", "renew-call-off"}
+
+func TestDevLaunchAgentKitRenew(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		f    func(*testing.T)
+	}{
+		{"StepsAreTheOwnersAfterTheStart", dlakRenewSteps},
+		{"FirstModeOfTheClaudeLeadOnly", dlakRenewFirstModeOnly},
+		{"SignInChecksTheHostAndMakesAFreshFolder", dlakRenewSignIn},
+		{"FreshFolderIsNoBindSource", dlakRenewNotBound},
+		{"LoginIsNeverRead", dlakRenewLoginUnread},
+		{"SwapCommand", dlakRenewSwapCommand},
+		{"SwapNeedsNoCopy", dlakRenewSwapNoCopy},
+		{"FreshFolderRemoval", dlakRenewClearCommands},
+		{"Words", dlakRenewWords},
+	} {
+		t.Run(c.name, c.f)
+	}
+}
+
+// dlakRenewSteps: in the golden and in --dry, the renewal's steps come right
+// after start and before end-login, and every step the Claude lead prints
+// after start, the stand-in has not, is marked owner or root, owner: no agent
+// types one, as the AGENTS.md row of the kit says. All their commands run as
+// the workload user but for the listing of the managed units.
+func dlakRenewSteps(t *testing.T) {
+	dry, code := dlakRun(t, dlakRunOpts{plain: dlakQuiet(t)}, "--dry", "--agent", "claude")
+	if code != 0 {
+		t.Fatalf("--dry --agent claude exited %d:\n%s", code, dry)
+	}
+	standin := map[string]bool{}
+	for _, w := range dlakWho {
+		standin[w[0]] = true
+	}
+	for what, c := range map[string]struct {
+		steps []dlakStep
+		v     dlakVals
+	}{"the golden STEPS": {dlakClaudeSteps(t), dlakSampleVals}, "--dry --agent claude": {dlakSteps(dry), dlakDryVals}} {
+		steps := c.steps
+		start := slices.IndexFunc(steps, func(s dlakStep) bool { return s.id == "start" })
+		if start < 0 {
+			t.Fatalf("%s has no start", what)
+		}
+		var after []string
+		for _, s := range steps[start+1:] {
+			after = append(after, s.id)
+			if !standin[s.id] && s.who != "owner" && s.who != "root, owner" {
+				t.Errorf("%s: the step %s after start is %s's, want owner or root, owner", what, s.id, s.who)
+			}
+		}
+		if want := append(slices.Clone(dlakRenewIDs), "end-login", "remove-login"); !slices.Equal(after, want) {
+			t.Errorf("%s: the steps after start are %v, want %v", what, after, want)
+		}
+		for _, id := range dlakRenewIDs {
+			for _, cmd := range dlakStepByID(steps, id).cmds {
+				if cmd != dlakRenewUnits(t) && !strings.HasPrefix(cmd, dlakW(c.v)+" ") {
+					t.Errorf("%s: a command of %s runs as root, not as the workload user: %s", what, id, cmd)
+				}
+			}
+		}
+	}
+}
+
+// dlakRenewFirstModeOnly: the stand-in prints no renewal step, and the update
+// mode prints none either: its STEPS name the renewal's steps by word only.
+func dlakRenewFirstModeOnly(t *testing.T) {
+	dry, _ := dlakRun(t, dlakRunOpts{plain: dlakQuiet(t)}, "--dry")
+	for what, text := range map[string]string{"the stand-in's golden STEPS": dlakGolden(t, "STEPS"), "--dry": dry} {
+		if strings.Contains(text, "renew-") || strings.Contains(text, "sign-in") {
+			t.Errorf("%s names the renewal or a sign-in", what)
+		}
+	}
+	for _, u := range dlakUpdates {
+		steps := dlakSteps(u.golden(t, "STEPS"))
+		for _, s := range steps {
+			if strings.HasPrefix(s.id, "renew-") {
+				t.Errorf("%s: the update mode prints the step %s", u.form, s.id)
+			}
+		}
+		const named = "this mode prints no sign-in: a new login comes only through renew-sign-in and renew-swap of the first STEPS, then renew-end-old,"
+		if after := dlakStepByID(steps, "after").text; !strings.Contains(after, named) || strings.Contains(after, "/sign-in") {
+			t.Errorf("%s: the after step does not name the renewal by word only: %s", u.form, after)
+		}
+	}
+	if slices.ContainsFunc(dlakUpdateWho, func(w [2]string) bool { return strings.HasPrefix(w[0], "renew-") }) {
+		t.Error("the update mode's table holds a renewal step")
+	}
+}
+
+// dlakRenewLeadsCmd is deploy.sh's listing of the managed units, LEADS_CMD,
+// with its prefix and end line put in.
+func dlakRenewLeadsCmd(t *testing.T) string {
+	t.Helper()
+	deploy := string(dlakRead(t, "qualification/devlaunch/deploy.sh"))
+	cmd := regexp.MustCompile(`(?m)^LEADS_CMD="(.*)"$`).FindStringSubmatch(deploy)
+	end := regexp.MustCompile(`(?m)^LEADS_END='([^']*)'$`).FindStringSubmatch(deploy)
+	prefix := regexp.MustCompile(`(?m)^L_UNIT_PREFIX=(\S+) `).FindStringSubmatch(deploy)
+	if cmd == nil || end == nil || prefix == nil {
+		t.Fatal("deploy.sh has no LEADS_CMD, LEADS_END or L_UNIT_PREFIX line")
+	}
+	return strings.NewReplacer(`\"`, `"`, "$L_UNIT_PREFIX", prefix[1], "$LEADS_END", end[1]).Replace(cmd[1])
+}
+
+// dlakRenewSignIn: the step begins with its precondition, lists the managed
+// units as deploy.sh does, makes the fresh folder with a mkdir that fails when
+// the name exists, and runs the client there with the six names of sign-in.
+func dlakRenewSignIn(t *testing.T) {
+	steps := dlakClaudeSteps(t)
+	s := dlakStepByID(steps, "renew-sign-in")
+	if !strings.HasPrefix(s.text, "only when the desk shows the lead stopped and both of its units gone. ") {
+		t.Errorf("renew-sign-in does not begin with its precondition: %s", s.text)
+	}
+	leads := dlakRenewLeadsCmd(t)
+	if leads != dlakRenewUnits(t) || !strings.Contains(leads, `"ataniq-m2-*"`) {
+		t.Errorf("the kit's listing %q is not deploy.sh's %q", dlakRenewUnits(t), leads)
+	}
+	for _, id := range []string{"renew-sign-in", "renew-swap"} {
+		if cmds := dlakStepByID(steps, id).cmds; len(cmds) == 0 || cmds[0] != leads {
+			t.Errorf("the first command of %s is not deploy.sh's listing: %q", id, cmds)
+		}
+	}
+	w := dlakW(dlakSampleVals)
+	if len(s.cmds) != 6 || s.cmds[1] != w+" mkdir -m 0700 -- sign-in" || s.cmds[5] != w+" ls -A -- sign-in" {
+		t.Fatalf("the commands of renew-sign-in are %q", s.cmds)
+	}
+	// The fresh folder's client is sign-in's, on the fresh folder.
+	sign := dlakStepByID(steps, "sign-in").cmds[1]
+	check := dlakStepByID(steps, "sign-in-check").cmds[3]
+	cfgEnv := "CLAUDE_CONFIG_DIR=" + dlakSampleVals.ws + "/state/leads/lead/config/claude "
+	freshEnv := "CLAUDE_CONFIG_DIR=" + dlakSampleVals.ws + "/sign-in "
+	for i, want := range map[int]string{2: sign, 4: check} {
+		if got := strings.Replace(want, cfgEnv, freshEnv, 1); want == got || s.cmds[i] != got {
+			t.Errorf("command %d of renew-sign-in is %q, want %q", i+1, s.cmds[i], got)
+		}
+	}
+	if s.cmds[3] != w+" stat -c '%u:%g %a %F' -- sign-in/.credentials.json" || !strings.Contains(s.text, "The fourth must print 1201:1201 600 regular file.") {
+		t.Errorf("renew-sign-in does not show the login file's owner, mode and type: %q", s.cmds[3])
+	}
+	// The mkdir makes the folder of mode 0700 under the prefix's umask, and fails
+	// on a name that is there, a dangling link included.
+	mkdir, ok := strings.CutPrefix(s.cmds[1], w+" ")
+	if !ok {
+		t.Fatal("the mkdir does not run as the workload user")
+	}
+	args := strings.Fields(mkdir)
+	bin, err := exec.LookPath(args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(dir string) error {
+		cmd := exec.Command(testShPath, "-c", `umask 077 && exec "$0" "$@"`, bin)
+		cmd.Args = append(cmd.Args, args[1:]...)
+		cmd.Dir = dir
+		return cmd.Run()
+	}
+	dir := t.TempDir()
+	if err := run(dir); err != nil {
+		t.Fatalf("the mkdir failed in an empty workspace: %v", err)
+	}
+	if info, err := os.Lstat(filepath.Join(dir, "sign-in")); err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+		t.Errorf("the fresh folder is not a folder of mode 0700: %v %v", info, err)
+	}
+	if err := run(dir); err == nil {
+		t.Error("a second mkdir did not fail")
+	}
+	dangling := t.TempDir()
+	dlakLink(t, filepath.Join(dangling, "nowhere"), filepath.Join(dangling, "sign-in"))
+	if err := run(dangling); err == nil {
+		t.Error("the mkdir did not fail on a dangling link")
+	}
+	if _, err := os.Lstat(filepath.Join(dangling, "nowhere")); err == nil {
+		t.Error("the mkdir made the dangling link's target")
+	}
+}
+
+// dlakRenewBinds is the bind table of a golden lead.json, built as
+// dlakRequiredStateBindSources builds it, with its workspace and its inputs'
+// state and runtime roots.
+func dlakRenewBinds(t *testing.T, raw string) (binds []profile.Bind, ws, state, run, role string) {
+	t.Helper()
+	var lead struct {
+		Workspace string
+		Inputs    struct {
+			Project                        string
+			Role                           string `json:"layout_role"`
+			StateRoot                      string `json:"state_root"`
+			RuntimeRoot                    string `json:"runtime_root"`
+			Runtime                        profile.Runtime
+			RuntimeVersion                 string `json:"runtime_version"`
+			Executables, Sources, Terminal map[string]string
+			NeverMounted                   []string `json:"never_mounted"`
+		}
+	}
+	if err := json.Unmarshal([]byte(raw), &lead); err != nil {
+		t.Fatal(err)
+	}
+	in := lead.Inputs
+	src := in.Sources
+	bound := filepath.Join(in.RuntimeRoot, "leads", in.Role, "bound")
+	p := profile.Inputs{
+		StateRoot: in.StateRoot, Role: in.Role, Project: in.Project,
+		Runtime: in.Runtime, RuntimeVersion: in.RuntimeVersion, Identity: profile.IdentityRoot,
+		AgentInstall: src["agent_install"], ProbeBinary: in.Executables["probe"],
+		SpecDir: filepath.Join(bound, "spec"), ResolvConf: filepath.Join(bound, "resolv.conf"),
+		ManagedSettings: src["managed_settings"], ManagedSettingsSHA256: src["managed_settings_sha256"],
+		LeadSkills: src["lead_skills"], InstructionFile: src["instruction_file"], GitIdentityDir: src["git_identity_dir"],
+		QargiInstall: src["qargi_install"], QargiRecordsInside: src["qargi_records_inside"],
+		AssignmentDir: src["assignment_dir"], ProjectionDir: src["projection_dir"], RenderGateDir: src["render_gate_dir"],
+		Term: in.Terminal["term"], NeverMounted: in.NeverMounted,
+	}
+	p.GitMeta = p.Layout().GitMeta()
+	binds, err := p.Binds()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return binds, lead.Workspace, in.StateRoot, in.RuntimeRoot, in.Role
+}
+
+// dlakRenewNotBound: no bind source of either golden lead is the fresh folder,
+// lies below it or above it, and the fresh folder lies below neither the state
+// root nor the runtime root. renew-sign-in names the roots that the lead.json
+// holds.
+func dlakRenewNotBound(t *testing.T) {
+	text := dlakStepByID(dlakClaudeSteps(t), "renew-sign-in").text
+	for _, a := range dlakAgents {
+		binds, ws, state, run, role := dlakRenewBinds(t, a.golden(t, "lead.json"))
+		fresh := ws + "/sign-in"
+		if len(binds) == 0 || dlakUnder(fresh, state) || dlakUnder(fresh, run) || dlakUnder(state, fresh) || dlakUnder(run, fresh) {
+			t.Errorf("%s: the fresh folder %s and the roots %s and %s overlap", a.name, fresh, state, run)
+		}
+		for _, b := range binds {
+			if b.Source != "" && (dlakUnder(b.Source, fresh) || dlakUnder(fresh, b.Source)) {
+				t.Errorf("%s: the bind %s has the source %s at the fresh folder %s", a.name, b.Inside, b.Source, fresh)
+			}
+		}
+		if a == dlakClaude {
+			if !strings.Contains(text, "in a fresh folder, "+fresh+",") || !strings.Contains(text, "below the state root "+state+" and in "+filepath.Join(run, "leads", role, "bound")+" of the runtime root") ||
+				!strings.Contains(text, "below neither the state root nor the runtime root "+run+".") {
+				t.Errorf("renew-sign-in does not name the fresh folder and the roots of the lead.json: %s", text)
+			}
+		}
+	}
+}
+
+// dlakRenewLoginUnread: no printed command prints, copies, hashes or archives a
+// login or a renewal folder (sign-in, config/claude), and below the state
+// folder the renewal makes only renew-swap's one stat of the config folder and
+// its one move.
+func dlakRenewLoginUnread(t *testing.T) {
+	steps := dlakClaudeSteps(t)
+	readers := strings.Fields("cat cp sha256sum sha1sum md5sum b2sum cksum sum tar zip gzip xz base64 basenc od xxd hexdump head tail less more dd grep sed awk wc cmp diff strings install ln rsync scp curl")
+	for _, s := range steps {
+		renew := slices.Contains(dlakRenewIDs, s.id)
+		for _, c := range s.cmds {
+			// Every command that names the login, and every renewal command that
+			// names the fresh folder or the lead's config folder, so that a copy or
+			// an archive of a whole folder fails too.
+			if !strings.Contains(c, ".credentials.json") && !(renew && (strings.Contains(c, "sign-in") || strings.Contains(c, "config/claude"))) {
+				continue
+			}
+			for _, f := range strings.FieldsFunc(c, func(r rune) bool { return strings.ContainsRune(" '\"();&|$", r) }) {
+				if slices.Contains(readers, f) {
+					t.Errorf("the step %s runs %s on a command that names the login or a renewal folder: %s", s.id, f, c)
+				}
+			}
+		}
+	}
+	var below []string
+	for _, id := range dlakRenewIDs {
+		for i, c := range dlakStepByID(steps, id).cmds {
+			if strings.Contains(c, "state/") || strings.Contains(c, dlakSampleVals.ws+"/state") {
+				below = append(below, id+" "+strconv.Itoa(i))
+			}
+		}
+	}
+	if !slices.Equal(below, []string{"renew-swap 1"}) {
+		t.Errorf("the renewal's commands that name the state folder are %v, want renew-swap's move only", below)
+	}
+	inner := dlakInner(t, "renew-swap", 1)
+	if !strings.HasSuffix(inner, "' sign-in/.credentials.json state/leads/lead/config/claude") || strings.Count(inner, `"$1`) != 2 ||
+		!strings.Contains(inner, `test "$(stat -c %F -- "$1")" = directory`) || !strings.Contains(inner, `mv --no-copy -T -- "$0" "$1/.credentials.json"`) ||
+		strings.Count(inner, "stat ") != 2 || strings.Count(inner, "mv --no-copy") != 1 {
+		t.Errorf("renew-swap uses the config folder for more than one stat and one move: %s", inner)
+	}
+	// The kit runs neither mv nor systemctl: both are only words of its steps.
+	tools := strings.Fields(dlakQuoted(t, string(dlakRead(t, dlakScript)), "TOOLS"))
+	if slices.Contains(tools, "mv") || slices.Contains(tools, "systemctl") || !slices.Contains(dlakForbidden, "systemctl") {
+		t.Errorf("the kit's tools %v name mv or systemctl", tools)
+	}
+}
+
+// dlakRenewRun runs the inner sh words of a printed command, as dlakRunInner
+// does, with stub programs beside the tools: name to the body after the shell
+// line. It returns stdout, stderr and the exit status.
+func dlakRenewRun(t *testing.T, dir, inner string, stubs map[string]string, tools ...string) (string, string, int) {
+	t.Helper()
+	if !strings.HasPrefix(inner, "sh -c '") {
+		t.Fatalf("the command is not a run of sh: %s", inner)
+	}
+	bin := testShDir(t)
+	for _, n := range tools {
+		p, err := exec.LookPath(n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dlakLink(t, p, filepath.Join(bin, n))
+	}
+	for n, body := range stubs {
+		if err := os.WriteFile(filepath.Join(bin, n), []byte(testShebang+body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command(testShPath, "-c", "umask 077 && "+inner)
+	cmd.Dir = dir
+	cmd.Env = []string{"PATH=" + bin, "LC_ALL=C"}
+	var out, errOut strings.Builder
+	cmd.Stdout, cmd.Stderr = &out, &errOut
+	err := cmd.Run()
+	if _, ok := err.(*exec.ExitError); err != nil && !ok {
+		t.Fatal(err)
+	}
+	return out.String(), errOut.String(), cmd.ProcessState.ExitCode()
+}
+
+// dlakRenewTree makes a workspace with the fresh folder and the lead's config
+// folder, and in the fresh folder the new login, of mode 0600. It returns the
+// workspace and the paths of the new and of the lead's login.
+func dlakRenewTree(t *testing.T) (ws, fresh, lead string) {
+	t.Helper()
+	ws = t.TempDir()
+	if err := os.Mkdir(filepath.Join(ws, "sign-in"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := filepath.Join(ws, "state/leads/lead/config/claude")
+	if err := os.MkdirAll(cfg, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fresh = filepath.Join(ws, "sign-in/.credentials.json")
+	if err := os.WriteFile(fresh, []byte("new\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return ws, fresh, filepath.Join(cfg, ".credentials.json")
+}
+
+// dlakRenewMove is renew-swap's printed move, which names the sample workload
+// user's id, and the same words with the test's own id in its place.
+func dlakRenewMove(t *testing.T) (printed, inner string) {
+	t.Helper()
+	const phrase = `"1201 1 600 regular file"`
+	printed = dlakInner(t, "renew-swap", 1)
+	if strings.Count(printed, phrase) != 1 {
+		t.Fatalf("the move does not name the workload user's id 1201 once: %s", printed)
+	}
+	return printed, strings.Replace(printed, phrase, `"`+strconv.Itoa(os.Getuid())+` 1 600 regular file"`, 1)
+}
+
+// dlakRenewHostNoCopy reports whether the host's mv names --no-copy in its
+// help, as the printed move requires before it moves anything.
+func dlakRenewHostNoCopy(t *testing.T) bool {
+	t.Helper()
+	p, err := exec.LookPath("mv")
+	if err != nil {
+		return false
+	}
+	help, _ := exec.Command(p, "--help").Output()
+	return strings.Contains(string(help), "--no-copy")
+}
+
+// dlakRenewCheckingMV is a stub of mv whose help names --no-copy and which
+// records every other call in the file called and fails: a run that the checks
+// before the move refuse must never ask it to move.
+func dlakRenewCheckingMV(called string) map[string]string {
+	return map[string]string{"mv": `if [ "$1" = --help ]; then echo "      --no-copy    do not copy if renaming fails"; exit 0; fi` + "\necho \"$@\" >> '" + called + "'\nexit 1\n"}
+}
+
+// dlakRenewSwapCommand: the move takes only a regular file of the workload user
+// with mode 0600 and one link, and only into a config folder that is a folder.
+// It replaces the lead's login, a link of its name or a dangling link without
+// following it, and refuses a folder of that name. The printed command names
+// the workload user's id; here the test's own id stands in for it, and the
+// printed id refuses the test's file, which covers the owner rule. The cases
+// that the checks before the move refuse run with a stub of mv that must not
+// be asked to move. The cases that need the host's mv, the moves and the
+// folder that mv itself refuses, are skipped where its mv has no --no-copy.
+func dlakRenewSwapCommand(t *testing.T) {
+	printed, inner := dlakRenewMove(t)
+	uid := strconv.Itoa(os.Getuid())
+	noCopy := dlakRenewHostNoCopy(t)
+	const done = "the new login is in place\n"
+	for _, c := range []struct {
+		name   string
+		make   func(t *testing.T, ws, fresh, lead string)
+		moved  bool
+		realMV bool // the host's mv decides: the moves, and the folder mv refuses
+	}{
+		{"onto the lead's login", func(t *testing.T, _, _, lead string) { dlakWrite(t, lead, "old\n") }, true, true},
+		{"with no login there", func(*testing.T, string, string, string) {}, true, true},
+		{"onto a link", func(t *testing.T, ws, _, lead string) { dlakLink(t, filepath.Join(ws, "other"), lead) }, true, true},
+		{"onto a dangling link", func(t *testing.T, ws, _, lead string) { dlakLink(t, filepath.Join(ws, "nowhere"), lead) }, true, true},
+		{"onto a folder", func(t *testing.T, _, _, lead string) {
+			if err := os.Mkdir(lead, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}, false, true},
+		{"from a link", func(t *testing.T, ws, fresh, _ string) {
+			dlakRemove(t, fresh)
+			dlakWrite(t, filepath.Join(ws, "new"), "new\n")
+			dlakChmod(t, filepath.Join(ws, "new"), 0o600)
+			dlakLink(t, filepath.Join(ws, "new"), fresh)
+		}, false, false},
+		{"from a file of mode 0644", func(t *testing.T, _, fresh, _ string) { dlakChmod(t, fresh, 0o644) }, false, false},
+		{"from a file of mode 0400", func(t *testing.T, _, fresh, _ string) { dlakChmod(t, fresh, 0o400) }, false, false},
+		{"from a file with two links", func(t *testing.T, ws, fresh, _ string) {
+			if err := os.Link(fresh, filepath.Join(ws, "second")); err != nil {
+				t.Fatal(err)
+			}
+		}, false, false},
+		{"from an empty file", func(t *testing.T, _, fresh, _ string) { dlakWrite(t, fresh, ""); dlakChmod(t, fresh, 0o600) }, false, false},
+		{"from no file", func(t *testing.T, _, fresh, _ string) { dlakRemove(t, fresh) }, false, false},
+		{"into a config folder that is a link", func(t *testing.T, ws, _, lead string) {
+			cfg := filepath.Dir(lead)
+			if err := os.Rename(cfg, filepath.Join(ws, "elsewhere")); err != nil {
+				t.Fatal(err)
+			}
+			dlakLink(t, filepath.Join(ws, "elsewhere"), cfg)
+		}, false, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if c.realMV && !noCopy {
+				t.Skip("this host's mv does not name --no-copy in its help, so the printed move stops before it moves; the refusals still run with a stub of mv")
+			}
+			ws, fresh, lead := dlakRenewTree(t)
+			dlakWrite(t, filepath.Join(ws, "other"), "other\n")
+			c.make(t, ws, fresh, lead)
+			before := dlakSnapshot(t, ws)
+			called := filepath.Join(t.TempDir(), "called")
+			var out string
+			var code int
+			if c.realMV {
+				out, _, code = dlakRenewRun(t, ws, inner, nil, "mv", "stat")
+			} else {
+				out, _, code = dlakRenewRun(t, ws, inner, dlakRenewCheckingMV(called), "stat")
+			}
+			if c.moved != (code == 0 && out == done) || !c.moved && out != "" {
+				t.Fatalf("exit %d, %q", code, out)
+			}
+			if _, err := os.Lstat(called); err == nil {
+				t.Error("the checks did not refuse before the move: mv was asked to move")
+			}
+			after := dlakSnapshot(t, ws)
+			if !c.moved {
+				if !maps.Equal(before, after) {
+					t.Errorf("a refused move changed the workspace")
+				}
+				return
+			}
+			if info, err := os.Lstat(lead); err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
+				t.Errorf("the lead's login is not a file of mode 0600: %v %v", info, err)
+			}
+			if b, err := os.ReadFile(lead); err != nil || string(b) != "new\n" {
+				t.Errorf("the lead's login is %q %v, want the new one", b, err)
+			}
+			if _, err := os.Lstat(fresh); !os.IsNotExist(err) {
+				t.Errorf("the new login is still in the fresh folder: %v", err)
+			}
+			if b, err := os.ReadFile(filepath.Join(ws, "other")); err != nil || string(b) != "other\n" {
+				t.Errorf("the move changed a link's target: %q %v", b, err)
+			}
+			if _, err := os.Lstat(filepath.Join(ws, "nowhere")); err == nil {
+				t.Error("the move made a dangling link's target")
+			}
+		})
+	}
+	// The printed id is the workload user's: a file of another owner, here the
+	// test's own, is refused before mv is asked to move.
+	if uid != "1201" {
+		ws, fresh, lead := dlakRenewTree(t)
+		called := filepath.Join(t.TempDir(), "called")
+		if out, _, code := dlakRenewRun(t, ws, printed, dlakRenewCheckingMV(called), "stat"); code == 0 || out != "" {
+			t.Errorf("a login of another owner than the workload user: exit %d, %q", code, out)
+		}
+		if _, err := os.Lstat(called); err == nil {
+			t.Error("a login of another owner reached the move")
+		}
+		if _, err := os.Lstat(fresh); err != nil {
+			t.Errorf("a refused move took the new login: %v", err)
+		}
+		if _, err := os.Lstat(lead); err == nil {
+			t.Error("a refused move made the lead's login")
+		}
+	}
+}
+
+// dlakRenewSwapNoCopy: an mv whose help does not name --no-copy is never asked
+// to move: the command stops with its fixed words and has no way that copies.
+func dlakRenewSwapNoCopy(t *testing.T) {
+	_, inner := dlakRenewMove(t)
+	ws, fresh, lead := dlakRenewTree(t)
+	called := filepath.Join(t.TempDir(), "called")
+	stub := `if [ "$1" = --help ]; then echo "Usage: mv [OPTION]... SOURCE DEST"; echo "  -n, --no-clobber"; exit 0; fi` + "\necho \"$@\" >> '" + called + "'\nexit 0\n"
+	out, errOut, code := dlakRenewRun(t, ws, inner, map[string]string{"mv": stub}, "stat")
+	if code == 0 || out != "" || errOut != "this mv has no --no-copy: nothing was moved\n" {
+		t.Errorf("an mv without --no-copy: exit %d, %q, %q", code, out, errOut)
+	}
+	if _, err := os.Lstat(called); err == nil {
+		t.Error("the command asked an mv without --no-copy to move")
+	}
+	if _, err := os.Lstat(fresh); err != nil {
+		t.Errorf("the new login is gone: %v", err)
+	}
+	if _, err := os.Lstat(lead); err == nil {
+		t.Error("the lead's login was made")
+	}
+	if !strings.Contains(string(dlakRead(t, dlakScript)), `cmd "chmod 0555 -- \"\$stage\" && mv -nT -- \"\$stage\" $D_GEN"`) {
+		t.Error("the inputs step no longer moves the skill set with GNU mv -nT")
+	}
+}
+
+// dlakRenewClearCommands: renew-swap's last command and renew-call-off's remove
+// the fresh folder only when it holds no name but those the client may have
+// made: after the swap .claude.json and backups, and on a call-off the new
+// login too. They never follow a link and touch nothing outside the folder.
+func dlakRenewClearCommands(t *testing.T) {
+	swap := dlakStepByID(dlakClaudeSteps(t), "renew-swap").cmds
+	if len(swap) != 3 {
+		t.Fatalf("renew-swap has %d commands", len(swap))
+	}
+	const gone = "the sign-in folder is gone\n"
+	for _, cmd := range []struct {
+		id       string
+		n        int
+		takesNew bool
+	}{{"renew-swap", 2, false}, {"renew-call-off", 0, true}} {
+		inner := dlakInner(t, cmd.id, cmd.n)
+		for _, c := range []struct {
+			name string
+			make func(t *testing.T, ws, dir string)
+			gone bool
+		}{
+			{"an empty folder", func(*testing.T, string, string) {}, true},
+			{"the client's names", func(t *testing.T, ws, dir string) {
+				dlakWrite(t, filepath.Join(dir, ".claude.json"), "{}\n")
+				if err := os.MkdirAll(filepath.Join(dir, "backups/old"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				dlakWrite(t, filepath.Join(dir, "backups/old/.claude.json.backup"), "{}\n")
+				dlakLink(t, filepath.Join(ws, "outside"), filepath.Join(dir, "backups/link"))
+			}, true},
+			{"the new login", func(t *testing.T, _, dir string) { dlakWrite(t, filepath.Join(dir, ".credentials.json"), "new\n") }, cmd.takesNew},
+			{"another name", func(t *testing.T, _, dir string) { dlakWrite(t, filepath.Join(dir, "settings.json"), "{}\n") }, false},
+			{"a name with a blank", func(t *testing.T, _, dir string) { dlakWrite(t, filepath.Join(dir, "a b"), "\n") }, false},
+			{"a name that is a pattern", func(t *testing.T, _, dir string) {
+				dlakWrite(t, filepath.Join(dir, "*"), "\n")
+				dlakWrite(t, filepath.Join(dir, ".claude.json"), "{}\n")
+			}, false},
+			{"a link in its place", func(t *testing.T, ws, dir string) {
+				if err := os.Rename(dir, filepath.Join(ws, "elsewhere")); err != nil {
+					t.Fatal(err)
+				}
+				dlakLink(t, filepath.Join(ws, "elsewhere"), dir)
+			}, false},
+			{"no folder", func(t *testing.T, _, dir string) { dlakRemove(t, dir) }, false},
+		} {
+			t.Run(cmd.id+", "+c.name, func(t *testing.T) {
+				ws, _, lead := dlakRenewTree(t)
+				dir := filepath.Join(ws, "sign-in")
+				dlakRemove(t, filepath.Join(dir, ".credentials.json"))
+				dlakWrite(t, lead, "old\n")
+				dlakWrite(t, filepath.Join(ws, "outside"), "outside\n")
+				c.make(t, ws, dir)
+				before := dlakSnapshot(t, ws)
+				out, _, code := dlakRenewRun(t, ws, inner, nil, "ls", "rm", "rmdir")
+				if c.gone != (code == 0 && out == gone) || !c.gone && out != "" {
+					t.Fatalf("exit %d, %q", code, out)
+				}
+				after := dlakSnapshot(t, ws)
+				for rel := range before {
+					if rel == "sign-in" || strings.HasPrefix(rel, "sign-in/") {
+						if c.gone {
+							delete(before, rel)
+						}
+					}
+				}
+				if !maps.Equal(before, after) {
+					t.Errorf("the command changed more than the fresh folder:\nbefore %v\nafter  %v", before, after)
+				}
+			})
+		}
+	}
+}
+
+// dlakRenewWords: what the renewal's steps, the README, the runbook and the
+// fragment say, and that the old rule, a new login needs a new workspace, is
+// gone while no client runs on a folder a lead could write.
+func dlakRenewWords(t *testing.T) {
+	steps := dlakClaudeSteps(t)
+	for id, phrases := range map[string][]string{
+		"renew-sign-in": {"No lead could ever have written that folder", "must fail if the folder exists",
+			"Any listed unit, or an answer without that line, means stop", "so the check is for the whole host",
+			"note its end date, and renew again before it", "On anything else do renew-call-off.", "No agent types this step.",
+			"The sixth lists the names in the fresh folder, never what they hold. It must show only .credentials.json and .claude.json, and may show the folder backups.",
+			"On any other name do not go on to renew-swap or renew-call-off: end the new entry on the account's page, remove nothing by hand, and tell the lead the name, never the content.",
+			"The fresh folder then stays, and a later renewal waits until the kit knows that name: until then the second command fails."},
+		"renew-swap": {"while the lead is still stopped", "The first command must again print only the line leads: listed.",
+			"this mv knows --no-copy, so that it only renames and never copies",
+			"a regular file of the workload user with mode 0600 and one link, not a link", "is a folder, not a link",
+			"follows no link", "fails when the two folders lie on different file systems",
+			"must print exactly the words the new login is in place.", "On anything else nothing was moved: stop and do renew-call-off.",
+			"Below the state folder this step makes only the one stat of the config folder and the one move.",
+			".claude.json and the folder backups", "must print exactly the words the sign-in folder is gone.",
+			"every start needs the seat decision", "The first start shows whether the client takes the moved login. Nobody has seen that yet.",
+			"The fresh folder then stays, and a later renewal waits until the kit knows that name: until then the mkdir of renew-sign-in fails."},
+		"renew-end-old": {"after the lead has started once with the new login", "ends the OLD login", "never the new one",
+			"Do not end a web, desktop or phone session in its place.", "end both entries, the old and the new, do remove-login, and tell the lead."},
+		"renew-call-off": {"only instead of renew-swap, when anything looks wrong before the swap", "The lead's folder was not touched",
+			"ends the NEW login", ".credentials.json, .claude.json and the folder backups", "must print exactly the words the sign-in folder is gone.",
+			"If it names anything else, stop, remove nothing by hand, and tell the lead the name, never the content.",
+			"The fresh folder then stays, and a later renewal waits until the kit knows that name: until then the mkdir of renew-sign-in fails."},
+		"end-login": {"after the lead's last run here, when it has ended and its units are gone and the lead retires",
+			"A login that renewal replaced is ended when it is replaced, by renew-end-old."},
+	} {
+		for _, p := range phrases {
+			if text := dlakStepByID(steps, id).text; !strings.Contains(text, p) {
+				t.Errorf("the step %s does not say %q: %s", id, p, text)
+			}
+		}
+	}
+	readme := string(dlakRead(t, dlakReadme))
+	kit := string(dlakRead(t, dlakScript))
+	golden := dlakClaude.golden(t, "STEPS")
+	for what, text := range map[string]string{"the kit": kit, "golden-claude/STEPS": golden, "the README": readme,
+		"the update fragment": string(dlakRead(t, "changelog.d/added-agent-kit-update.md"))} {
+		flat := strings.Join(strings.Fields(text), " ")
+		for _, old := range []string{"needs a new workspace", "gets no new sign-in", "no new sign-in", "but for one step", "but for renew-swap"} {
+			if strings.Contains(flat, old) {
+				t.Errorf("%s still says %q", what, old)
+			}
+		}
+	}
+	for _, u := range dlakUpdates {
+		if strings.Contains(u.golden(t, "STEPS"), "no new sign-in") {
+			t.Errorf("golden-update-%s still says no new sign-in", u.form)
+		}
+	}
+	// The list of when the client may run on the lead's folder stays one list,
+	// and the renewal's paragraphs come after it.
+	raw := dlakSignInPart(t)
+	_, list, _ := strings.Cut(raw, "When the client may run on that folder:\n\n")
+	list, rest, _ := strings.Cut(list, "\n\n")
+	if strings.Count(list, "\n- ") != 2 || !strings.HasPrefix(list, "- The first sign-in") || !strings.Contains(list, "\n- While no stamp exists and no lead has run,") ||
+		!strings.HasPrefix(rest, "Where the renewal signs in:") || !strings.Contains(rest, "\n\nHow the new login gets into the lead's folder:") {
+		t.Errorf("the README's list of when the client may run on the lead's folder is not three bullets followed by the renewal's paragraphs:\n%s\n\n%.200s", list, rest)
+	}
+	part := strings.Join(strings.Fields(raw), " ")
+	for _, want := range []string{"`WORKSPACE/sign-in`", "No bind of the lead's sandbox names it.", "`mv --no-copy -T`",
+		"After a lead has run, nobody runs the client on that folder outside the sandbox, for any reason.",
+		"a new login is made only in a fresh folder that no lead could ever write.", "The one file that renewal moves into the stopped lead's folder is the login file.",
+		"`WORKSPACE/sign-in` is below neither root, so no lead could ever have written there",
+		"`ataniq-m2-*`", "Nobody has yet observed", "that the client takes a login file moved into its folder", "its refresh included",
+		"Its last command lists the fresh folder's names, never what they hold",
+		"On any other name the owner goes on to neither `renew-swap` nor `renew-call-off`",
+		"The fresh folder then stays, nothing in it is removed by hand", "A later renewal waits until the kit knows that name.",
+		"the fresh folder then stays, nothing in it is removed by hand", "then the fresh folder stays until the kit knows that name",
+		// Every owner's step that acts below the state folder after the sign-in.
+		"Root could, and only these steps of the owner, typed as root through the workload user, do:",
+		"- `sign-in-check`: a `stat` of the login file, an `ls -A` of the config folder, a `grep` of its first-run entry and the client's `auth status`;",
+		"- `renew-swap`: one `stat` of the config folder and one move of the new login into it;",
+		"- `remove-login`: an `rm` of the stored login, with a test of that name before and after."} {
+		if !strings.Contains(part, want) {
+			t.Errorf("the README's sign-in part does not say: %s", want)
+		}
+	}
+	runbooks := string(dlakRead(t, "docs/runbooks.md"))
+	_, sec, ok := strings.Cut(runbooks, "\n## 3. A revoked or expired agent login\n")
+	if !ok {
+		t.Fatal("docs/runbooks.md has no section 3")
+	}
+	sec, _, _ = strings.Cut(sec, "\n## ")
+	flatSec := strings.Join(strings.Fields(sec), " ")
+	for _, want := range append(slices.Clone(dlakRenewIDs), "### 3.4 Renew a managed Claude lead's login", "(../qualification/devlaunch/README.md#the-owners-sign-in)", "the new login is in place", "the sign-in folder is gone", "leads: listed",
+		"The sixth lists the names in the fresh folder", "a later renewal waits until the kit knows that name") {
+		if !strings.Contains(flatSec, want) {
+			t.Errorf("section 3 of docs/runbooks.md does not say: %s", want)
+		}
+	}
+	intro, _, _ := strings.Cut(runbooks, "\n## ")
+	if !strings.Contains(strings.Join(strings.Fields(intro), " "), "the dev agent kit's renewal of a managed Claude lead's login (section 3.4)") {
+		t.Error("the introduction of docs/runbooks.md does not list the renewal")
+	}
+	frag := string(dlakRead(t, "changelog.d/added-agent-kit-login-renewal.md"))
+	for _, want := range dlakRenewIDs {
+		if !strings.Contains(frag, "`"+want+"`") {
+			t.Errorf("the renewal's fragment does not name %s", want)
 		}
 	}
 }

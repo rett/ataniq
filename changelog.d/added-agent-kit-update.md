@@ -5,7 +5,10 @@
   continue from the handoff note in the work tree. The kit prints only the steps
   that install the inputs and check them, and for another client version also
   the agent step and root's define. No step writes into the workspace, the lock
-  and the stamp stay, and the workspace gets no new sign-in. It refuses a lead
-  without its stamp, a stand-in, and an installed inputs file of another
-  project, role or workspace. The sign-in's last step now says that a used
+  and the stamp stay, and the mode prints no sign-in: a new login comes only
+  through the first mode's renewal steps. It refuses a lead
+  without its stamp, a stamp that the daemon would refuse (anything but an
+  empty regular file of root with one link and mode 0644 or stricter), a
+  stand-in, and an installed inputs file of another project, role or
+  workspace. The sign-in's last step now says that a used
   workspace is started again only this way.
