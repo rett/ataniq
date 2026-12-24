@@ -7704,6 +7704,7 @@ func dlakXWant(t *testing.T) map[string][]string {
 		},
 		"exchange-off": {
 			"systemctl disable --now " + dlakXSocket,
+			"systemctl stop 'ataniq-dev-exchange-sample@*.service'",
 			"rm -- " + dlakXUnits + dlakXSocket + " " + dlakXUnits + dlakXService,
 			"systemctl daemon-reload",
 		},
@@ -7811,7 +7812,9 @@ func dlakXWords(t *testing.T) {
 			"exchange-check": {"The first command must print enabled and the second active.", "The third must print " + dlakXCollector + ":root 600 socket.",
 				"the project's holder account ataniq-dev-h01", "the workload account ataniq-dev-w01", "The expected result of both is refused",
 				"exactly the line ataniq-intake connect: refused: connect, and then status 1.", "A socket that is off gives the same line", "On anything else do exchange-off, stop and report."},
-			"exchange-off": {"stop and disable the socket unit, remove the two unit files and reload the unit manager.", dlakXKeep, "before the workspace is removed", "after 660 seconds at the latest"},
+			"exchange-off": {"stop and disable the socket unit, end every collection that still runs, remove the two unit files and reload the unit manager.", dlakXKeep, "before the workspace is removed",
+				"so it ends every collection that still runs. It comes before the rm", "its limit of 660 seconds, the limit of a collection while the socket is on.",
+				"The policy and the template of exchange-policy stay installed in /etc/ataniq-devlaunch/exchange."},
 		} {
 			for _, p := range phrases {
 				if text := dlakStepByID(steps, id).text; !strings.Contains(text, p) {
@@ -7846,7 +7849,8 @@ func dlakXGuide(t *testing.T) {
 	for _, want := range []string{"`ataniq-dev-exchange-PROJECT.socket`", "`ataniq-dev-exchange-PROJECT@.service`", "What the view holds: ", "What it does not hold: ",
 		"Nobody loosens a line of the second layer by hand on the host.", "correct it by a reviewed change of the kit", "`RuntimeMaxSec=660` is needed",
 		"it gets no part of the managed leads' network limit, `provider-only/1`", "`exchange-check` shows the view only for a stand-in workspace.",
-		"`ataniq-intake connect: refused: connect`", dlakXKeep, "the removal: stops and disables the socket unit",
+		"`ataniq-intake connect: refused: connect`", dlakXKeep, "the removal: stops and disables the socket unit, stops every service instance of the project, removes the two files",
+		"It ends every collection that still runs", "The policy and the template stay installed.",
 		"`--write` still refuses a lead that has its stamp"} {
 		if !strings.Contains(flat, want) {
 			t.Errorf("the README's exchange part does not say: %s", want)

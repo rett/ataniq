@@ -2386,7 +2386,7 @@ sandbox that systemd makes around bubblewrap. It hides the workspace but for the
 gives the instance no network, and bounds its memory, its processes and its time.
 `RuntimeMaxSec=660` is needed and not a detail: a `git-upload-pack` that waits on a
 FIFO that the lead put into its tree does not see that its connection was closed, and
-only this limit ends it. Nobody loosens a line of the second layer by hand on the
+while the socket is on only this limit ends it. Nobody loosens a line of the second layer by hand on the
 host. If the host's systemd does not take a line, that is a finding: do
 `exchange-off`, and correct it by a reviewed change of the kit.
 
@@ -2416,10 +2416,11 @@ The steps, in the order they print, after all others:
    `ataniq-intake connect: refused: connect` and end with status 1. A socket that is
    off gives the same line, so the state comes first. For a stand-in it also lists the
    view: `/`, `/ataniq` and `/ataniq/clone`, and a try to list `/proc`, which must fail.
-5. `exchange-off` (root, lead): the removal: stops and disables the socket unit, removes
-   the two files and reloads the unit manager. It comes before the workspace is
-   removed. A collection that still runs ends by itself, after 660 seconds at the
-   latest. The policy and the template stay.
+5. `exchange-off` (root, lead): the removal: stops and disables the socket unit, stops
+   every service instance of the project, removes the two files and reloads the unit
+   manager. It comes before the workspace is removed. It ends every collection that
+   still runs, and it does so before the files go: an instance whose unit file is gone
+   may lose its time limit. The policy and the template stay installed.
 
 `exchange-check` shows the view only for a stand-in workspace. A Claude lead's holds a
 login, and a workspace that holds a login is looked at by no one. The kit then prints

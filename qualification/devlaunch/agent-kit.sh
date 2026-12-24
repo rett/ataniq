@@ -1965,8 +1965,9 @@ exchange_steps() {
     cmd "$S_W $X_VIEW /usr/bin/ls -1A / /ataniq $K_EXCHANGE_INSIDE"
     cmd "$S_W $X_VIEW /usr/bin/ls /proc; echo \"status \$?\""
   fi
-  step exchange-off "stop and disable the socket unit, remove the two unit files and reload the unit manager. $K_EXCHANGE_KEEP Do this step before the workspace is removed, and whenever exchange-check did not pass. It ends no collection that still runs: its service instance ends by itself, after $K_EXCHANGE_SECONDS seconds at the latest. The policy and the template of exchange-policy stay in $D_XDIR."
+  step exchange-off "stop and disable the socket unit, end every collection that still runs, remove the two unit files and reload the unit manager. $K_EXCHANGE_KEEP Do this step before the workspace is removed, and whenever exchange-check did not pass. The second command stops every service instance of this project, so it ends every collection that still runs. It comes before the rm, because an instance whose unit file is gone may lose its limit of $K_EXCHANGE_SECONDS seconds, the limit of a collection while the socket is on. The policy and the template of exchange-policy stay installed in $D_XDIR."
   cmd "systemctl disable --now $X_SOCKET"
+  cmd "systemctl stop '$K_EXCHANGE_UNIT$S_PROJECT@*.service'"
   cmd "rm -- $D_XSOCKET $D_XSERVICE"
   cmd 'systemctl daemon-reload'
 }
