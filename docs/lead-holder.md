@@ -566,7 +566,10 @@ keeps the `capture` folder it checked open, and the recorder makes the
 launch's folder in that open folder. So a folder put at the same path after
 the check is never written in. The recorder refuses a folder that exists. A
 wrong folder means no capture, with one line. A start that ran past its wait
-and goes on after the part's end records nothing. The tracker's counts are
+records only if it began to open the recorder before the part's end, which
+then waits for that open and the recorder until its deadline. The start looks
+again right before the recorder makes the launch's folder, so one that had not
+begun by the end records nothing. The tracker's counts are
 copied into the session's counters every second. The session takes its
 counters for the final record and the exit event without a last copy, so the
 counts of up to the last second can be missing there.
