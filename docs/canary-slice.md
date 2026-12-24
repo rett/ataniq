@@ -90,10 +90,11 @@ What the slice does not do, so that nobody reads it into the pieces:
 
 **The build tag.** Canary mode exists only in a build with the Go build tag
 `ataniq_canary`. Every file of canary mode starts with
-`//go:build linux && ataniq_canary`, and three library packages
-(`internal/leadcanary` with its sub-packages, `internal/leadholder/canaryroot`
-and `internal/leadcontrol`, the command table of scratch mode) have no untagged
-file, so an untagged build cannot import them. The bridge
+`//go:build linux && ataniq_canary`, and four library packages
+(`internal/leadcanary` with its sub-packages, `internal/leadholder/canaryroot`,
+`internal/leadcontrol`, the command table of scratch mode, and
+`internal/leadchat`, the outbox reader and chat store of scratch leads) have no
+untagged file, so an untagged build cannot import them. The bridge
 `internal/leadholder/injectbridge`, the screen recorder
 `internal/leadholder/screenrec` and the holder's inject handler build with the
 canary tag or the dev launch tag, never in a build without a tag; only canary

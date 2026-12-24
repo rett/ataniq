@@ -305,8 +305,8 @@ envelopes under the new broker key. Only the owner enters provider keys.
 Follow the [anchor sitting](../../docs/render-broker.md#anchor-sitting).
 
 ```
-deploy.sh --run HOST [--rev REV]
-deploy.sh --dry [HOST] [--rev REV]
+deploy.sh --run HOST [--rev REV] [--end-leads]
+deploy.sh --dry [HOST] [--rev REV] [--end-leads]
 deploy.sh --self-test
 ```
 
@@ -318,7 +318,17 @@ release seat (the static recipe of `DEPLOY.md`, `CGO_ENABLED=0 sh
 scripts/go-tool.sh build -trimpath`, into `build/seat/`). It does no git
 write. It refuses before any copy when the preflight fails: the helper
 on `HOST` must answer its own hash, equal to this checkout's
-`deploy-root.sh`, and `check: ok`. It judges each executable's build
+`deploy-root.sh`, and `check: ok`. After the build and before anything is
+copied, the script asks `HOST` once, as the lead's own user over the same ssh
+and without sudo, for the loaded managed lead units (`systemctl list-units
+--all` of the `ataniq-m2-` names, ended by the line `leads: listed`). It
+refuses with `leads-loaded` while one is loaded, and with `leads-unknown` when
+the answer cannot be read (ssh or systemctl failed, or the reply lacks the end
+line), because the install's restart of the running dev daemon ends every
+running lead. `--end-leads` takes that refusal away and nothing else: the
+script prints what the listing found and goes on, and it stops no lead itself.
+The check is one look: a lead started after it still ends with the restart,
+and a daemon restart outside a deploy is not guarded. The script judges each executable's build
 information (the seven dev ones, the witness and the render pair among them,
 carry exactly the dev launch tag, the three shared ones no tag, and the seat
 is judged as below),
@@ -375,7 +385,8 @@ on, and the helper with 2 before its first rename and with 1 from it on.
 
 `deploy.sh`'s own refusal codes are `root`, `host`, `rev`, `not-prepared`
 (`HOST` did not run the helper: no helper, no sudo rule, or ssh failing),
-`helper-mismatch`, `build`, `build-info` and `stage`; a refusal of the helper
+`helper-mismatch`, `leads-loaded`, `leads-unknown`, `build`, `build-info` and
+`stage`; a refusal of the helper
 is printed as the helper wrote it.
 
 ## The helper's output
@@ -778,8 +789,8 @@ start still needs the seat decision.
 ```
 prepare.sh --dry
 prepare.sh --self-test
-prepare.sh --self-test write ROOT OUT early|full|nolog
-prepare.sh --write OUT --inputs FILE [--daemon-export FILE] [--home-pins FILE]
+prepare.sh --self-test write ROOT OUT early|full|nolog [--waiver-phase 1|2]
+prepare.sh --write OUT --inputs FILE [--daemon-export FILE] [--home-pins FILE] [--waiver-phase 1|2]
 ```
 
 - `--write` is the lead's to run, on the scratch machine only, never on the
@@ -792,6 +803,10 @@ prepare.sh --write OUT --inputs FILE [--daemon-export FILE] [--home-pins FILE]
   renders two sample sets of `prepare-self-test/` and compares every file with
   its golden, byte for byte, renders the waiver draft of the full sample again
   with the render pair in its digests file and compares it with its golden,
+  renders that draft with phase 2 and holds it to the full golden with
+  `"phase":2` in place of `"phase":1` and nothing else changed, judges the
+  option's values (1 and 2 once; 0, 3, an empty or padded value and the option
+  twice are refused),
   runs every case of `prepare-self-test/bad/` and every refusal of
   `prepare-self-test/waiver/bad/`
   and prints `self-test: ok CASE` per check and `prepare.sh self-test: N checks
@@ -893,7 +908,15 @@ holds both of the pair or neither. Without the pair a waiver installed as
 drafted would block the render broker until the next deploy. The waiver
 draft is unsigned and is the owner's to read, change and install: the kit never
 installs it, and the production pins file `/etc/ataniq-devlaunch/production-pins`
-is the owner's act as well. `SHA256SUMS` (in the form `sha256sum -c` takes, the
+is the owner's act as well. The draft says `"phase":1`. With
+`--waiver-phase 2` it says `"phase":2` and the kit prints one line after its
+`wrote waiver.draft.json` line: `waiver phase 2: with this waiver the desk may
+send messages to a running lead when a control window lists send. A message
+approves nothing.` Any other value, or the option twice, is refused
+(`refused: usage --waiver-phase is given at most once, as 1 or 2`) before
+anything is made. The phase alone makes nothing sendable: the draft is still
+unsigned and the owner's to install, and a message needs a control window that
+lists send. `SHA256SUMS` (in the form `sha256sum -c` takes, the
 files in the table's order) and `STEPS` (the step lines the write printed) are
 written beside them. `OUT` holds live identities and stays out of the
 repository: the kit refuses an `OUT` that lies in its checkout, that exists, or

@@ -2798,6 +2798,10 @@ func devLaunchDeployReadmeSudoRule(t *testing.T) {
 		"epoch-max",
 		"refused: legacy-rollback",
 		"creates, enables and starts no unit",
+		"deploy.sh --run HOST [--rev REV] [--end-leads]",
+		"deploy.sh --dry [HOST] [--rev REV] [--end-leads]",
+		"`--end-leads` takes that refusal away and nothing else",
+		"a daemon restart outside a deploy is not guarded",
 		devLaunchDeploySeatUnit,
 		"the release `" + devLaunchDeploySeatExe + "`",
 		"eleven",
@@ -2809,7 +2813,7 @@ func devLaunchDeployReadmeSudoRule(t *testing.T) {
 			t.Errorf("the README does not say: %s", want)
 		}
 	}
-	for _, code := range strings.Fields("production-host no-dev-config no-dev-libdir unsafe-dir unsafe-file not-sudo stage manifest build-info waiver waiver-stale unit-state busy usage self-test-as-root") {
+	for _, code := range strings.Fields("production-host no-dev-config no-dev-libdir unsafe-dir unsafe-file not-sudo stage manifest build-info waiver waiver-stale unit-state busy usage self-test-as-root leads-loaded leads-unknown") {
 		if !strings.Contains(readme, "`"+code+"`") {
 			t.Errorf("the README does not name the refusal code %s", code)
 		}
@@ -2826,22 +2830,23 @@ func devLaunchDeployAgentRule(t *testing.T) {
 	requirePhrases(t, row,
 		"Lead alone runs `--run HOST` on the scratch machine only, never on the authority host or the AI host",
 		"It copies the eleven executables and their manifest into the lead's stage folder on HOST",
+		"It refuses while a managed lead unit is loaded or cannot be listed, unless `--end-leads` is given, and stops no lead itself",
 		"HOST is always an argument", "Keep host names out of the repository", "Every start needs the seat decision",
 		"(qualification/devlaunch/README.md)", "`./tests/ -run DevLaunchDeploy`")
 	forbidPhrases(t, row, "qualify.sh", "canary-run.sh", "canary-prepare.sh", "canary-reset.sh", "prepare.sh --", "ap14-level1.sh", "svc-users.sh", "desk-kit.sh")
 	helper := instructionRow(t, "qualification/devlaunch/deploy-root.sh")
 	requireAgentModeDeclaration(t, helper, "`--self-test` only")
 	requirePhrases(t, helper, "The standalone self-test makes its own sample trees",
-		"Go tests exercise the helper only in self-test mode on sample trees",
-		"It derives the launcher and waiver hashes from the binaries it installed",
-		"Other modes run only through the lead's `deploy.sh --run`, which invokes the owner-installed copy at `/usr/lib/ataniq-devlaunch/ataniq-devlaunch-deploy` as root through the owner's sudo rule on the scratch machine only, never on the authority host or the AI host",
+		"Go tests exercise only that mode, on sample trees",
+		"It derives the launcher and waiver hashes from the installed binaries",
+		"Other modes run only through the lead's `deploy.sh --run`, which invokes the owner-installed copy `/usr/lib/ataniq-devlaunch/ataniq-devlaunch-deploy` as root through the owner's sudo rule on the scratch machine only, never on the authority host or the AI host",
 		"The helper refuses production markers or missing dev folders",
-		"The helper installs the eleven executables into `/usr/lib/ataniq-devlaunch/`",
-		"It installs the witness with the same mode and owner as the other binaries and includes its hash in the digests and summary",
-		"It never queries, restarts, enables or starts a unit for the witness",
-		"The helper rewrites only the launcher's digests and the dev waiver's `builds` and epoch (+1), never production pins",
-		"It restarts only running dev service units", "It creates, enables and starts no unit",
-		"It refuses with `refused: legacy-rollback` if a candidate's help probe fails or omits its rollback check while the gate holds `keys.log` or `keys.enrolled`, the daemon's control folder holds `key-add.used`, or the seat journal folder holds `key-add.used`. It also refuses a control or seat journal folder it cannot check")
+		"It installs the eleven executables into `/usr/lib/ataniq-devlaunch/`, the witness with the others' mode and owner and its hash in the digests and summary",
+		"It never queries, restarts, enables or starts a witness unit",
+		"It rewrites only the launcher's digests and the dev waiver's `builds` and epoch (+1), never production pins",
+		"It restarts only running dev service units and creates, enables or starts none",
+		"It refuses with `refused: legacy-rollback` if a candidate's help probe fails or omits its rollback check while the gate holds `keys.log` or `keys.enrolled`, or the daemon's control folder or seat journal folder holds `key-add.used`",
+		"It always refuses either folder if it cannot check it")
 	rules := agentInstructions(t)
 	requirePhrases(t, rules, "`ataniqd activation set-builds` only as the lead's user, never as root")
 	forbidPhrases(t, rules, "writes neither the waiver")

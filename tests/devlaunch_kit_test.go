@@ -2214,7 +2214,7 @@ func devLaunchKitReadmeSection(t *testing.T) {
 	if !strings.Contains(intro, "prepare.sh") || !strings.Contains(intro, "(#the-configuration-kit)") {
 		t.Error("the introduction does not name prepare.sh and link its section")
 	}
-	for _, mode := range []string{"--dry", "--self-test", "--self-test write ROOT OUT early|full|nolog", "--write OUT --inputs FILE [--daemon-export FILE] [--home-pins FILE]"} {
+	for _, mode := range []string{"--dry", "--self-test", "--self-test write ROOT OUT early|full|nolog [--waiver-phase 1|2]", "--write OUT --inputs FILE [--daemon-export FILE] [--home-pins FILE] [--waiver-phase 1|2]"} {
 		if !strings.Contains(section, mode) {
 			t.Errorf("the section does not name the mode %s", mode)
 		}
@@ -2225,7 +2225,13 @@ func devLaunchKitReadmeSection(t *testing.T) {
 		}
 	}
 	for _, want := range []string{"- 0:", "- 1:", "- 2:", "never on the authority host or the AI host", "only with `--dry` and `--self-test`",
-		"the waiver, the production pins file, seat pairing and teardown", "devlaunch-agent-kit", "never installs", "stays out of the repository"} {
+		"the waiver, the production pins file, seat pairing and teardown", "devlaunch-agent-kit", "never installs", "stays out of the repository",
+		// The waiver phase: the draft's two values, the kit's one line (the
+		// script's PHASE2_TEXT) and its refusal (take_phase), and what the
+		// self-test judges.
+		"With `--waiver-phase 2` it says `\"phase\":2`", "`waiver phase 2: with this waiver the desk may send messages to a running lead when a control window lists send. A message approves nothing.`",
+		"`refused: usage --waiver-phase is given at most once, as 1 or 2`", "The phase alone makes nothing sendable",
+		"renders that draft with phase 2 and holds it to the full golden"} {
 		if !strings.Contains(strings.Join(strings.Fields(section), " "), want) {
 			t.Errorf("the section does not say: %s", want)
 		}
