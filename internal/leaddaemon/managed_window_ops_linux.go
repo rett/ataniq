@@ -24,13 +24,13 @@ func (h *deskOperations) windowOperation(ctx context.Context, target, op string,
 	}
 	switch op {
 	case clientapi.OpWindowRequest:
-		return h.requestWindow(p, conn, target, raw)
+		return h.requestWindow(ctx, p, conn, target, raw)
 	case clientapi.OpWindowStatus, clientapi.OpWindowStopStatus:
 		launch, ok := clientapi.DecodeWindowStatusParams(raw)
 		if !ok || (op == clientapi.OpWindowStopStatus && launch == "") {
 			return nil, controlForbidden
 		}
-		return h.windowStatus(p, conn, target, launch, op)
+		return h.windowStatus(ctx, p, conn, target, launch, op)
 	}
 	if !clientapi.EmptyWindowParams(raw) {
 		return nil, controlForbidden
@@ -78,7 +78,7 @@ func (h *deskOperations) rootStopStatus(st deskcontrol.State, p clientapi.Princi
 	}, true
 }
 
-func (h *deskOperations) requestWindow(p clientapi.Principal, conn clientapi.ConnID, target string, raw json.RawMessage) (any, *clientapi.ErrorBody) {
+func (h *deskOperations) requestWindow(ctx context.Context, p clientapi.Principal, conn clientapi.ConnID, target string, raw json.RawMessage) (any, *clientapi.ErrorBody) {
 	params, ok := clientapi.DecodeWindowRequest(raw)
 	if !ok || !slices.ContainsFunc(params.Targets, func(ref clientapi.WindowTarget) bool { return ref.Target == target }) {
 		return nil, controlForbidden
@@ -89,6 +89,12 @@ func (h *deskOperations) requestWindow(p clientapi.Principal, conn clientapi.Con
 	}
 	for _, op := range params.Ops {
 		req.Ops = append(req.Ops, deskcontrol.Op(op))
+	}
+	// A window may list send only for leads that are offered send now, asked
+	// once each within one bound for all of them (sendQuestionBound). A desk
+	// composed without send refuses the operation itself, as before.
+	if h.m.sendBuilt && slices.Contains(req.Ops, deskcontrol.OpSend) && !h.offersSend(ctx, p, req.Targets...) {
+		return nil, controlForbidden
 	}
 	cards := h.m.cards.Load()
 	if cards == nil || !cards.Reachable() {
@@ -133,7 +139,7 @@ func (h *deskOperations) requestWindow(p clientapi.Principal, conn clientapi.Con
 	}{info.ID, card.Code, pendingExpiry(card.ExpiresAt, now, wallNow), max(0, card.ExpiresAt.Sub(now))}, nil
 }
 
-func (h *deskOperations) windowStatus(p clientapi.Principal, conn clientapi.ConnID, target, launch, op string) (any, *clientapi.ErrorBody) {
+func (h *deskOperations) windowStatus(ctx context.Context, p clientapi.Principal, conn clientapi.ConnID, target, launch, op string) (any, *clientapi.ErrorBody) {
 	rows := h.m.rowsOf(p)
 	i := slices.IndexFunc(rows, func(r clientapi.DirectoryRow) bool { return r.Target == target })
 	if i < 0 {
@@ -207,6 +213,15 @@ func (h *deskOperations) windowStatus(p clientapi.Principal, conn clientapi.Conn
 				s.PendingID, s.ShortCode, s.PendingExpiresAt = "", "", nil
 			}
 		}
+	}
+	// The list is there only when it offers more than stop and start: the
+	// row's holder says, in one status call within sendQuestionBound, that it
+	// takes messages. A status read is of this one row: no other row's holder
+	// is asked, and a holder that does not answer in time takes no messages,
+	// so the read never waits on a holder longer than the bound and never
+	// fails for it.
+	if !st.Locked && h.offersSend(ctx, p, ref) {
+		s.OfferedOps = []string{string(deskcontrol.OpStop), string(deskcontrol.OpStart), clientapi.WindowOpSend}
 	}
 	return s, nil
 }

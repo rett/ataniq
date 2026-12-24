@@ -61,7 +61,7 @@ What it does not do:
 operations, the router's canary half, the config, provisioning, the owner's two
 commands and the flag) starts with `//go:build linux && ataniq_canary`, and the package that
 holds the command table, `internal/leadcontrol`, has no untagged file, like the
-canary's four library packages. The router's lifecycle half
+canary's other library packages. The router's lifecycle half
 (`internal/leaddaemon/router_linux.go`: the role map, the preflight, the holder
 command with the authority tag, the limits) is untagged and has no untagged
 caller yet. The wire values and the console's side (the
@@ -799,8 +799,11 @@ profile and the managed settings yourself before the first define.
 
 The screen recorder is for the owner who makes the fixtures of a new agent
 version by hand ([the lead injection guide](lead-injection.md#adding-a-version),
-step 1). It is owner-only and code behind the `ataniq_canary` tag, like the
-rest of this guide.
+step 1). It is owner-only. The scratch lead's recording below is code behind
+the `ataniq_canary` tag, like the rest of this guide; the same recorder also
+builds with the `ataniq_devlaunch` tag, and the dev launch build's managed
+holder uses it as its capture while root's capture switch for the project is
+on (see [the lead holder guide](lead-holder.md#in-a-dev-launch-build)).
 
 **How to record.** Set `"record_screens": true` in the lead's entry of the
 scratch config and start the daemon again (it reads the config at start). Each

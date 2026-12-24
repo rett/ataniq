@@ -22,14 +22,14 @@ import (
 )
 
 // This file is the daemon's root admin service (N4 1.1, 1.4, 2.3 and 4.2):
-// root's break-glass (a stop-only window in phase 1, never one that allows
-// start), the pairing of seat credentials, and root's desk unlock
-// and brake-off. It serves the listener it is given, which the composition
-// takes with clientapi.ListenAdminSocket from the descriptor the system
-// manager passes in as ataniq-admin; it never opens a socket or a file
-// itself. Every connection is root's: the peer's credentials are read before
-// a byte is read or written, and any other peer is closed with nothing
-// written. The service has no operation that starts a lead, admits an
+// root's break-glass (a window that allows only stop, in every phase), the
+// pairing of seat credentials, and root's desk unlock and brake-off. It
+// serves the listener it is given, which the composition takes with
+// clientapi.ListenAdminSocket from the descriptor the system manager passes
+// in as ataniq-admin; it never opens a socket or a file itself. Every
+// connection is root's: the peer's credentials are read before a byte is
+// read or written, and any other peer is closed with nothing written. The
+// service has no operation that starts a lead, admits an
 // operation or decides a card, and no port that could.
 //
 // It has no build tag but its _linux suffix: it is the managed path's, in
@@ -353,25 +353,19 @@ func validShortConn(s string) bool {
 }
 
 // openOps reads the operation words of break-glass.open, which hold no
-// start: stop, send or interrupt, each a word of an operation and each once.
-// A duplicate is malformed, as an unknown word is.
+// start: stop, once. An operation that writes to a lead has a refusal of its
+// own; any other word is malformed, as stop twice is.
 func openOps(words []string) ([]deskcontrol.Op, error) {
-	if len(words) == 0 {
-		return nil, refuse(AdminMalformed)
-	}
-	ops := make([]deskcontrol.Op, 0, len(words))
 	for _, w := range words {
-		switch op := deskcontrol.Op(w); op {
-		case deskcontrol.OpStop, deskcontrol.OpSend, deskcontrol.OpInterrupt:
-			if slices.Contains(ops, op) {
-				return nil, refuse(AdminMalformed)
-			}
-			ops = append(ops, op)
-		default:
-			return nil, refuse(AdminMalformed)
+		switch deskcontrol.Op(w) {
+		case deskcontrol.OpSend, deskcontrol.OpInterrupt:
+			return nil, refuse(AdminStopOnly)
 		}
 	}
-	return ops, nil
+	if len(words) != 1 || deskcontrol.Op(words[0]) != deskcontrol.OpStop {
+		return nil, refuse(AdminMalformed)
+	}
+	return []deskcontrol.Op{deskcontrol.OpStop}, nil
 }
 
 // open is break-glass.open. It never pairs, unlocks or decides a card.
@@ -421,13 +415,7 @@ func (s *Admin) open(p AdminOpenParams) (AdminOpened, error) {
 		Principal: conn.Principal, ConnHash: conn.ConnHash, Targets: targets, Ops: ops,
 		Duration: time.Duration(p.Minutes) * time.Minute,
 	}
-	if !slices.Equal(ops, []deskcontrol.Op{deskcontrol.OpStop}) {
-		s.cfg.authority.Lock()
-		defer s.cfg.authority.Unlock()
-		if _, err := s.cfg.Keys.EnrollmentKeys(); err != nil {
-			return AdminOpened{}, refuse(AdminOwnerRecovery)
-		}
-	}
+	// A stop needs no owner key, so owner recovery does not refuse the window.
 	w, err := s.cfg.Desk.BreakGlass(req, func(w deskcontrol.Window) error {
 		rec := controljournal.Record{
 			Kind: controljournal.KindBreakGlass, Issuer: w.Principal.Issuer, ClientID: w.Principal.ClientID,
@@ -496,6 +484,7 @@ func breakGlassRefusal(err error) error {
 		{deskcontrol.ErrNoTarget, AdminTargetUnknown},
 		{deskcontrol.ErrOpNotAllowed, AdminOpNotBuilt},
 		{deskcontrol.ErrStartNever, AdminStartNever},
+		{deskcontrol.ErrBreakGlassStopOnly, AdminStopOnly},
 		{deskcontrol.ErrBreakGlassDuration, AdminMinutes},
 		{deskcontrol.ErrBreakGlassLog, AdminJournal},
 		{deskcontrol.ErrBadRequest, AdminMalformed},

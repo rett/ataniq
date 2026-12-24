@@ -76,7 +76,6 @@ package main
 // configuration are the ones of a holder that has no recorder.
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"flag"
@@ -105,7 +104,6 @@ import (
 	"ataniq/internal/leadrole"
 	"ataniq/internal/leadsandbox/assert"
 	"ataniq/internal/leadsandbox/profile"
-	"ataniq/internal/terminalconsole/sessionpane"
 )
 
 // canaryTag is the build tag the version line names.
@@ -297,13 +295,6 @@ const leadHasRunMark = "lead-has-run"
 // copied into the session's counters.
 const counterInterval = time.Second
 
-// The session's counters of the status protocol.
-const (
-	counterQueries = "osc7501-queries"
-	counterReports = "osc7501-reports"
-	counterInvalid = "osc7501-invalid"
-)
-
 // maxDiagnostic bounds a reason printed on stderr.
 const maxDiagnostic = 2048
 
@@ -320,7 +311,7 @@ type canaryMode struct {
 	rec *screenrec.Recorder
 	// watched is closed when the recorder's Watch has returned, its writer
 	// done; nil when nothing watches the pane.
-	watched chan struct{}
+	watched <-chan struct{}
 
 	// The hook port (canary_hookport_linux.go): the opener given to the start
 	// sequence, nil without a hook build, and the port the start handed over.
@@ -781,46 +772,25 @@ func (m *canaryMode) recorderConfig(out holderOut) screenrec.Config {
 	return c
 }
 
-// oscPrefix is the command number and its separator, which the emulator
-// hands the hook before the payload.
-var oscPrefix = []byte(strconv.Itoa(injectbridge.OSCCommand) + ";")
-
-// recordingHook gives each payload of the status protocol to the recorder,
-// which copies at most screenrec.MaxPayload bytes and returns, and then to the
-// hook, whose answer is the answer. The recorder is given the payload after
-// "7501;", as the recorded payloads of internal/inject/osc7501/testdata are
-// written; the hook is given the string as it was.
-func recordingHook(h session.OSCHook, rec *screenrec.Recorder) session.OSCHook {
-	next := h.Fn
-	h.Fn = func(data []byte) ([]byte, bool) {
-		rec.OSC7501(bytes.TrimPrefix(data, oscPrefix))
-		return next(data)
-	}
-	return h
-}
-
 // startRecording makes the recording's folder and watches the pane until the
-// session is over. A folder that cannot be made is said in one line, and
-// nothing is recorded.
+// session is over (startRecorder, record_shared_linux.go). A folder that
+// cannot be made is said in one line, and nothing is recorded. The line that
+// says the recording runs comes before the test's seam and before the watch
+// begins, as it always has: startRecorder calls it as its started.
 func (m *canaryMode) startRecording(sess *session.Session) {
 	out := holderOut{m.d.stderr}
-	if err := m.rec.Open(m.cfg.mode.recordDir); err != nil {
+	watched, err := startRecorder(m.rec, func() error { return m.rec.Open(m.cfg.mode.recordDir) }, sess, func(rec *screenrec.Recorder) {
+		out.line("recording screens to %s", screenrec.DirName)
+		if m.d.canary.recorderStarted != nil {
+			m.d.canary.recorderStarted(rec)
+		}
+	})
+	if err != nil {
 		// The recorder's error names a step and an errno, never a path.
 		out.line("not recording screens: %v", err)
 		return
 	}
-	out.line("recording screens to %s", screenrec.DirName)
-	if m.d.canary.recorderStarted != nil {
-		m.d.canary.recorderStarted(m.rec)
-	}
-	screen := func(fn func(screenrec.Pane, uint64)) {
-		sess.Screen(func(p *sessionpane.Pane, pos uint64) { fn(p, pos) })
-	}
-	m.watched = make(chan struct{})
-	go func() {
-		defer close(m.watched)
-		m.rec.Watch(screen, sess.Done())
-	}()
+	m.watched = watched
 }
 
 // finish ends the hook port's serving and invalidates the port (finishHook),
@@ -840,54 +810,6 @@ func (m *canaryMode) finish() {
 	case <-m.watched:
 	case <-t.C:
 		holderOut{m.d.stderr}.line("recording screens: the recorder did not finish in %s; the last screens may be missing", recordWait)
-	}
-}
-
-// counterPump copies the increases of the tracker's totals into the session's
-// counters, where the control status answer, the exit event and the final
-// record show them.
-type counterPump struct {
-	tracker *osc7501.Tracker
-	sess    *session.Session
-	// stopped is closed when run returns.
-	stopped chan struct{}
-
-	mu   sync.Mutex
-	last injectbridge.Totals
-}
-
-// copy adds what the totals grew by since the last copy.
-func (p *counterPump) copy() {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	now := injectbridge.Counts(p.tracker)
-	for _, c := range []struct {
-		name      string
-		now, last uint64
-	}{
-		{counterQueries, now.Queries, p.last.Queries},
-		{counterReports, now.Reports, p.last.Reports},
-		{counterInvalid, now.Invalid, p.last.Invalid},
-	} {
-		if c.now > c.last {
-			_ = p.sess.AddCount(c.name, c.now-c.last)
-		}
-	}
-	p.last = now
-}
-
-// run copies every interval and stops with the session.
-func (p *counterPump) run(every time.Duration) {
-	defer close(p.stopped)
-	t := time.NewTicker(every)
-	defer t.Stop()
-	for {
-		select {
-		case <-p.sess.Done():
-			return
-		case <-t.C:
-			p.copy()
-		}
 	}
 }
 

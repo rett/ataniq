@@ -22,8 +22,10 @@ import (
 
 type deskOperations struct {
 	clientapi.ManagedHandler
-	m         *managedDaemon
-	starts    *deskStarts
+	m      *managedDaemon
+	starts *deskStarts
+	// sends is lead.send: nil in every build and run that composes no send.
+	sends     *managedSends
 	replyTime func() (elapsed, wall time.Time)
 }
 
@@ -94,6 +96,9 @@ func (h *deskOperations) Capabilities(ctx context.Context) (clientapi.TargetCapa
 				if ref.Launch != "" && slices.Contains(w.Ops, deskcontrol.OpStop) {
 					ops = append(ops, clientapi.OpLeadStop)
 				}
+				if ref.Launch != "" && h.sends != nil && slices.Contains(w.Ops, deskcontrol.OpSend) {
+					ops = append(ops, clientapi.OpLeadSend)
+				}
 			}
 		}
 		caps[target] = ops
@@ -107,6 +112,9 @@ func (h *deskOperations) HandleManaged(ctx context.Context, target, op string, r
 	switch op {
 	case clientapi.OpWindowRequest, clientapi.OpWindowStatus, clientapi.OpWindowStopStatus, clientapi.OpWindowClose, clientapi.OpDeskLock:
 		return h.windowOperation(ctx, target, op, raw)
+	}
+	if op == clientapi.OpLeadSend && h.sends != nil {
+		return h.send(ctx, target, raw)
 	}
 	if op != clientapi.OpLeadStop && op != clientapi.OpBrakeStop && op != clientapi.OpLeadStart && op != clientapi.OpStartRequest {
 		return h.ManagedHandler.HandleManaged(ctx, target, op, raw)
@@ -271,6 +279,15 @@ func (h *deskOperations) RecoverReceipt(ctx context.Context, target, op string, 
 		}
 		return h.lookupReceipt(p, target, q.Op, q.Command)
 	}
+	if op == clientapi.OpLeadSend && h.sends != nil {
+		if s, err := clientapi.DecodeLeadSend(params); err == nil {
+			if receipt := h.lookupReceipt(p, target, op, s.Command()); receipt != nil {
+				return receipt
+			}
+		}
+		h.m.desk.NoteRefusal(p, conn)
+		return nil
+	}
 	if op != clientapi.OpBrakeStop && op != clientapi.OpLeadStop && op != clientapi.OpLeadStart && op != clientapi.OpStartRequest {
 		return nil
 	}
@@ -292,6 +309,11 @@ func (h *deskOperations) lookupReceipt(p clientapi.Principal, target, op string,
 		kind = deskcontrol.OpStop
 	case clientapi.OpBrakeStop:
 		kind = deskcontrol.OpBrakeStop
+	case clientapi.OpLeadSend:
+		if h.sends == nil {
+			return nil
+		}
+		kind = deskcontrol.OpSend
 	default:
 		return nil
 	}

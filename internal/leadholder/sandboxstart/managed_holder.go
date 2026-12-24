@@ -70,6 +70,23 @@ type HolderConfig struct {
 	// exactly this folder; with it empty, every file that names one is
 	// refused. A file that names none binds no render gate, whatever this is.
 	RenderGateDir string
+	// RecordingsDir is the host layout's folder of the leads' recordings
+	// (hostlayout RecordingsDir), the root above every project's folder, which
+	// the holder's command gives: this package cannot import the layout,
+	// because the probe imports it. Set, it must be an absolute, clean path
+	// other than "/", or the start is refused, and it is a holder path that no
+	// bind of the plan may reach, and the identities of it and its ancestors
+	// are ones the spec must forbid (identityFolders); a folder that does not
+	// exist yet gives none. The starter's command gives it to the starter
+	// (WorkloadConfig.RecordingsDir), and the holder refuses a spec whose
+	// holder paths are not its own, so the two halves must name the same
+	// folder or both none. Empty, the holder paths and the identities are the
+	// ones without it. The path is compared as written, never resolved: the
+	// caller must give a folder whose real path is itself. The managed holder
+	// (cmd/ataniq-holder, checkRecordingsFolder) refuses the start before it
+	// calls RunHolder when the folder, or its deepest existing ancestor, is a
+	// symbolic link, resolves elsewhere or cannot be looked up.
+	RecordingsDir string
 
 	build managedPlanFunc // nil is buildManagedPlan
 	seams holderSeams     // every member nil outside the package's tests
@@ -377,6 +394,9 @@ func (h *holder) validate() error {
 	inputsErr := func(err error) error {
 		return &refusal{wire.StartNotQualified, errors.Join(ErrSandboxInputs, err)}
 	}
+	if err := checkRecordingsDir(h.cfg.RecordingsDir); err != nil {
+		return &refusal{wire.StartNotQualified, err}
+	}
 	raw := h.cfg.InputsRaw
 	m, err := managedprovision.Decode(raw)
 	switch {
@@ -408,8 +428,24 @@ func (h *holder) validate() error {
 	if h.pin, err = managedPin(h.mi.Inputs); err != nil {
 		return inputsErr(err)
 	}
-	h.holderPaths = managedHolderPaths(h.cfg.LaunchFolder, h.cfg.HookFolder, h.pin)
+	h.holderPaths = managedHolderPaths(h.cfg.LaunchFolder, h.cfg.HookFolder, h.cfg.RecordingsDir, h.pin)
 	return nil
+}
+
+// identityFolders are the folders whose identities, and their ancestors', the
+// holder collects, sends to the starter and requires of the spec's forbidden
+// identities (checkReady): the launch and hook folders, then the recordings
+// folder when the command gave one. A folder or an ancestor that does not
+// exist gives no identity and no refusal (assert.CollectIdentities skips it),
+// as in the starter's own collection, which reads the same holder paths by the
+// same function (specBytes, assert.IdentityPaths). With no recordings folder
+// the list is the two folders alone.
+func (h *holder) identityFolders() []string {
+	out := []string{h.cfg.LaunchFolder, h.cfg.HookFolder}
+	if h.cfg.RecordingsDir != "" {
+		out = append(out, h.cfg.RecordingsDir)
+	}
+	return out
 }
 
 // buildPlan is the rest of step 1: the host rows, the canary, the plan with
@@ -432,13 +468,13 @@ func (h *holder) buildPlan() error {
 	if err == nil {
 		err = verifyManaged(h.pl, h.opt, h.mi.Inputs, h.pin)
 	}
-	if err == nil && assert.CheckHolderBinds(binds, h.holderPaths).Status != assert.StatusOK {
-		err = errors.New("the plan binds a holder path")
+	if err == nil {
+		err = checkHolderPaths(binds, h.pl, h.holderPaths)
 	}
 	if err != nil {
 		return &refusal{wire.StartPlanMismatch, err}
 	}
-	if h.ids, err = assert.CollectIdentities([]string{h.cfg.LaunchFolder, h.cfg.HookFolder}, h.cfg.Host.Assert().Identity); err != nil {
+	if h.ids, err = assert.CollectIdentities(h.identityFolders(), h.cfg.Host.Assert().Identity); err != nil {
 		return &refusal{wire.StartNotQualified, err}
 	}
 	if h.canary, err = h.cfg.Host.NewCanary(); err != nil {

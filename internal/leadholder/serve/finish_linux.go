@@ -34,7 +34,10 @@ func (s *Server) timekeeper() {
 	}
 }
 
-// nextWake is the time to the next thing the timekeeper must look at.
+// nextWake is the time to the next thing the timekeeper must look at. The
+// facts are followed every PollInterval while an attach client is there; the
+// holder's own recorder alone asks only for its slow poll (recordWake), so
+// that a holder that nobody views stays quiet.
 func (s *Server) nextWake() time.Duration {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -42,11 +45,20 @@ func (s *Server) nextWake() time.Duration {
 		return time.Hour
 	}
 	now := s.now()
-	d := s.cfg.PollInterval
+	d := recordPoll
 	for c := range s.clients {
-		if c.wantSnap {
+		if !c.recorder {
+			d = s.cfg.PollInterval
+			break
+		}
+	}
+	for c := range s.clients {
+		switch {
+		case c.recorder:
+			d = min(d, recordWake(c, now))
+		case c.wantSnap:
 			d = min(d, snapshotPoll)
-		} else if c.streaming {
+		case c.streaming:
 			d = min(d, max(c.nextCheck.Sub(now), time.Millisecond))
 		}
 	}

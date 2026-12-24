@@ -186,8 +186,10 @@ var devDifferences = map[string]struct{ template, dev string }{
 	"/hooks/PreToolUse": {"", `[{"hooks":[{"args":[],"command":"` + profile.QargiInside + `/guard-hook","onFailure":"block","timeout":10,"type":"command"}]}]`},
 
 	"/permissions/allow": {"", `["Bash(git status *)","Bash(git diff *)","Bash(git log *)","Bash(git show *)","Bash(git add *)","Bash(git commit *)","Bash(./check.sh)"]`},
-	// Two slashes start an absolute path in a rule.
-	"/permissions/deny":                   {"", `["Read(/` + profile.ConfigInside(profile.Claude) + `/.credentials.json)","WebFetch","WebSearch"]`},
+	// Two slashes start an absolute path in a rule. Nobody can answer a
+	// question or approve a plan, so the three tools that open such a dialog
+	// are denied by name, whatever denyInsteadOfPrompting leaves out.
+	"/permissions/deny":                   {"", `["Read(/` + profile.ConfigInside(profile.Claude) + `/.credentials.json)","WebFetch","WebSearch","AskUserQuestion","EnterPlanMode","ExitPlanMode"]`},
 	"/permissions/defaultMode":            {`"default"`, `"acceptEdits"`},
 	"/permissions/denyInsteadOfPrompting": {"", `true`},
 }

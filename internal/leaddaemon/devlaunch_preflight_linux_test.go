@@ -201,7 +201,8 @@ func TestDevLifecyclePreflight(t *testing.T) {
 			{func(r *activation.Record) { r.Instance.Authority = "other" }, preflightInstance},
 			{func(r *activation.Record) { r.Instance.Incarnation = "other" }, preflightInstance},
 			{func(r *activation.Record) { r.Phase = 0 }, preflightPhase},
-			{func(r *activation.Record) { r.Phase = 2 }, preflightPhase},
+			{func(r *activation.Record) { r.Phase = 3 }, preflightPhase},
+			{func(r *activation.Record) { r.Phase = -1 }, preflightPhase},
 			{func(r *activation.Record) { r.Scope[0].Project = "other" }, preflightScope},
 			{func(r *activation.Record) { r.Scope[0].Home = "other" }, preflightScope},
 		} {
@@ -286,7 +287,7 @@ func preflightRefusals(t *testing.T, failLater bool) {
 		{preflightUnavailable, func(f *preflightFixture) { f.state.Status = activation.Invalid }, 1, 0, 0},
 		{preflightMissingWord, func(f *preflightFixture) { f.state.Verified.Record.Waiver.AbsentChecks = nil }, 1, 0, 0},
 		{preflightInstance, func(f *preflightFixture) { f.state.Verified.Record.Instance.Authority = "" }, 1, 0, 0},
-		{preflightPhase, func(f *preflightFixture) { f.state.Verified.Record.Phase = 2 }, 1, 0, 0},
+		{preflightPhase, func(f *preflightFixture) { f.state.Verified.Record.Phase = 3 }, 1, 0, 0},
 		{preflightScope, func(f *preflightFixture) { f.state.Verified.Record.Scope[0].Project = "project-marker" }, 1, 0, 0},
 		{preflightMissing, func(f *preflightFixture) {
 			f.lookup = func(bool, string) (uint32, error) { return 0, user.UnknownUserError("lookup-marker") }

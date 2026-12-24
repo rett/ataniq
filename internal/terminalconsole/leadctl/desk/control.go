@@ -1,5 +1,8 @@
-// Package desk provides the fixed words of the managed broker's controls.
-// It has no backend or input sink for a lead.
+// Package desk provides the fixed words of the managed broker's controls and
+// the draft editor of a message to a lead (Draft, in compose.go). It has no
+// backend and reaches no lead: the broker sends a confirmed draft as one
+// lead.send request, which the daemon gives to the lead's holder. A message
+// cannot answer a prompt of the lead or approve anything.
 package desk
 
 import (
@@ -61,6 +64,13 @@ func (c Confirmation) Line() string {
 			return "Start " + c.Role + " (first launch) with its seat card?"
 		}
 		return "Start " + c.Role + " after " + launchLabel(c.Launch) + " with its seat card?"
+	case "lead.send":
+		// The text of the message is shown above the line, header first.
+		label := launchLabel(c.Launch)
+		if c.Epoch == 0 || label == "" {
+			return ""
+		}
+		return "Send the message above to " + c.Role + " (" + label + ")?"
 	}
 	return ""
 }
