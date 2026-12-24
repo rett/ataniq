@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"ataniq/internal/assignment"
+	"ataniq/internal/assignment/launchrec"
 	"ataniq/internal/leadrole"
 	"ataniq/internal/leadunit"
 )
@@ -41,9 +42,11 @@ var ErrRoleOpen = errors.New("leadlifecycle: the role holds an open entry")
 //  1. The role's dispatch entries are read. A read error, a role the registry
 //     does not know, or any open entry is an error wrapping ErrRoleOpen, with
 //     no outcome and no launcher call.
-//  2. For each target, a handle is bound from its line. A line that does not
-//     bind is retire-failed; a handle without a retire is retire-not-built and
-//     no call; otherwise the handle's retire is asked once and its answer is
+//  2. For each target, its line is decoded: a line that does not decode, whose
+//     record's role is not the role or whose launch is not the target's, is
+//     retire-failed and nothing is bound. Otherwise a handle is bound from
+//     the line. A line that does not bind is retire-failed; a handle without
+//     a retire is retire-not-built and no call; otherwise the handle's retire is asked once and its answer is
 //     read as [Controller.CloseLaunch] reads it: "" after a retire, a refusal
 //     by the launcher's code, retire-failed for anything else. The launcher
 //     refuses a launch with a name still open, never consumed, of another boot
@@ -79,6 +82,13 @@ func (c *Controller) RetireClosed(ctx context.Context, role leadrole.Role, targe
 	refusedUnavailable := false
 	for _, t := range targets {
 		o := RetireOutcome{Launch: t.Launch}
+		if rec, err := launchrec.Decode(t.Line); err != nil || rec.Role != role.String() || rec.LaunchID() != t.Launch {
+			// A line that is not the target's launch of this role is not
+			// bound: its retire would be another launch's, outside the lock.
+			o.Code = retireFailed
+			out = append(out, o)
+			continue
+		}
 		h, err := c.launch.Launch(t.Line)
 		if err != nil {
 			o.Code = retireFailed

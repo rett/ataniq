@@ -188,6 +188,64 @@ func TestRetireClosed(t *testing.T) {
 		}
 	})
 
+	// bindsSince are the holder names of the handles bound since calls.
+	bindsSince := func(m *mRig, calls int) []string {
+		m.fl.mu.Lock()
+		defer m.fl.mu.Unlock()
+		var out []string
+		for _, c := range m.fl.calls[calls:] {
+			if c.op == "launch" {
+				out = append(out, c.name)
+			}
+		}
+		return out
+	}
+
+	t.Run("LineOfAnotherRoleFails", func(t *testing.T) {
+		m, _, role := lead(t)
+		ours := m.ranAndStopped(role)
+		// The rig's home row follows the last define, so the other role is
+		// defined after the role's own launch.
+		other := dRole(t, "beta", "")
+		m.define(other)
+		theirs := m.ranAndStopped(other)
+		calls := m.fl.count()
+		out, err := m.retireClosed(role, retireTargets(theirs, ours))
+		noErr(t, err)
+		want := []RetireOutcome{{Launch: theirs.id, Code: retireFailed}, {Launch: ours.id, Retired: true}}
+		if len(out) != 2 || out[0] != want[0] || out[1] != want[1] {
+			t.Fatalf("outcomes %+v, want %+v", out, want)
+		}
+		if got := bindsSince(m, calls); len(got) != 1 || got[0] != ours.name(unitid.Holder) {
+			t.Fatalf("binds %v, want only the role's own launch", got)
+		}
+		if got := retireNames(m); len(got) != 1 || got[0] != ours.name(unitid.Holder) {
+			t.Fatalf("retires %v, want only the role's own launch", got)
+		}
+	})
+
+	t.Run("WrongLaunchIDFails", func(t *testing.T) {
+		m, _, role := lead(t)
+		l := m.ranAndStopped(role)
+		calls := m.fl.count()
+		wrong := []RetireTarget{
+			{Launch: assignment.LaunchID{Epoch: l.id.Epoch + 1, Intent: l.id.Intent}, Line: l.line},
+			{Launch: assignment.LaunchID{Epoch: l.id.Epoch, Intent: dIntent(role, 99)}, Line: l.line},
+		}
+		out, err := m.retireClosed(role, append(wrong, retireTargets(l)...))
+		noErr(t, err)
+		want := []RetireOutcome{{Launch: wrong[0].Launch, Code: retireFailed}, {Launch: wrong[1].Launch, Code: retireFailed}, {Launch: l.id, Retired: true}}
+		if len(out) != 3 || out[0] != want[0] || out[1] != want[1] || out[2] != want[2] {
+			t.Fatalf("outcomes %+v, want %+v", out, want)
+		}
+		if got := bindsSince(m, calls); len(got) != 1 {
+			t.Fatalf("binds %v, want one, for the target whose launch is its line's", got)
+		}
+		if got := retireNames(m); len(got) != 1 {
+			t.Fatalf("retires %v, want one", got)
+		}
+	})
+
 	t.Run("HandleWithoutRetire", func(t *testing.T) {
 		m, w, role := lead(t)
 		l := m.ranAndStopped(role)
