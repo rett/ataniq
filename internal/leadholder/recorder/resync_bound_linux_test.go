@@ -2,6 +2,7 @@ package recorder
 
 import (
 	"io"
+	"os"
 	"slices"
 	"testing"
 	"time"
@@ -412,9 +413,8 @@ func TestResyncBoundRetry(t *testing.T) {
 	}
 }
 
-// A notice of another reason and one that does not decode arm nothing, and
-// neither does a resync notice before it: the connection stays open far past
-// the bound's time.
+// A notice of another reason and one that does not decode arm nothing: the
+// connection stays open far past the bound's time.
 func TestResyncBoundOtherNotices(t *testing.T) {
 	r := newRig(t, Limits{})
 	r.start()
@@ -488,4 +488,82 @@ func TestResyncBoundRefusedSnapshot(t *testing.T) {
 	if st := rec.Status(); st.Refused != 2 || st.Records != 1 || c.waiting || c.restart {
 		t.Fatalf("after the snapshot: status %+v, waiting %v, restart %v", st, c.waiting, c.restart)
 	}
+}
+
+// The minute check and the rotation go on while the recorder waits for the
+// fresh snapshot, and either one ends the connection, and with it the bound.
+func TestResyncBoundChecks(t *testing.T) {
+	// The size of the first segment after the snapshot and the notice, so
+	// that the next frame, a small one, is the one that fills the segment.
+	t.Run("rotation", func(t *testing.T) {
+		probe := newRig(t, Limits{})
+		probe.start()
+		pc := probe.conn()
+		pc.welcome()
+		pc.snapshot(0, size100x30)
+		pc.must(wire.TypeNotice, resyncNotice())
+		probe.awaitWritten(4)
+		full := int64(probe.rec.Status().Bytes)
+
+		r := newRig(t, Limits{SegmentBytes: full + 1})
+		r.start()
+		c := r.conn()
+		c.welcome()
+		c.snapshot(0, size100x30)
+		at := r.clk.Now()
+		c.must(wire.TypeNotice, resyncNotice())
+		r.awaitWritten(4)
+		r.awaitBoundAt(at)
+		r.clk.advance(10 * time.Second)
+		if st := r.rec.Status(); st.Attaches != 1 || int64(st.Bytes) != full {
+			t.Fatalf("status %+v, want one attach and %d bytes", st, full)
+		}
+		// The hub sends this one while a client waits for its snapshot.
+		c.must(wire.TypeNotice, pay(wire.EncodeNotice(wire.Notice{
+			Reason: wire.ReasonSnapshotWaiting, Text: "waiting for a quiet point in the output to take a snapshot",
+		})))
+		c2 := r.conn()
+		attach := r.clk.Now()
+		r.eventually("the old connection closed", c.closed)
+		// One bound, from the new attach: the old one ended with its connection.
+		r.awaitBoundAt(attach)
+		if got := r.state(); got != StateRecording {
+			t.Fatalf("state %q after the rotation", got)
+		}
+		if got := r.lines(); !slices.Equal(got, []string{StateSnapshotWait, StateRecording}) {
+			t.Fatalf("state lines %v", got)
+		}
+		c2.welcome()
+		c2.snapshot(0, size100x30)
+		r.awaitNoBound()
+		if st := r.rec.Status(); st.Attaches != 2 || st.Segments != 2 || st.Failures != 0 {
+			t.Fatalf("status %+v", st)
+		}
+	})
+	// The minute check comes before the bound when the notice came 50 s after
+	// the attach: the switch file is gone, so the recording is off.
+	t.Run("minute-check", func(t *testing.T) {
+		r := newRig(t, Limits{})
+		r.start()
+		c := r.conn()
+		c.welcome()
+		c.snapshot(0, size100x30)
+		r.awaitWritten(3)
+		r.clk.advance(50 * time.Second)
+		at := r.clk.Now()
+		c.must(wire.TypeNotice, resyncNotice())
+		r.awaitWritten(4)
+		r.awaitBoundAt(at)
+		must(t, os.Remove(r.switchF))
+		// 60 s from the attach is the check; the bound is 20 s later.
+		r.clk.advance(10 * time.Second)
+		r.waitState(StateSwitchOff)
+		r.eventually("the connection closed", c.closed)
+		want := []string{StateSnapshotWait, StateRecording, StateSwitchOff}
+		if got := r.lines(); !slices.Equal(got, want) {
+			t.Fatalf("state lines %v, want %v", got, want)
+		}
+		r.awaitNoBound()
+		r.noReader()
+	})
 }
