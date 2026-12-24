@@ -1204,14 +1204,14 @@ type forList struct {
 // parseShell reads a shell profile as a token stream (quotes may span
 // lines; comments start at a word; a here-document is looked through for
 // assigning expansions only, see bodies). It keeps the names of the
-// assignments at the start of a command (NAME=value cmd ... included), the names that export, declare, typeset, readonly
-// and env set, the first argument of setenv (csh) and, in a fish file, of
-// set (not of a query or an erasure, set -q and set -e, which set
-// nothing), and the names an assigning expansion sets (${NAME:=...}, wherever it
-// is expanded). A value is not read for names otherwise. A word of
-// shPrefixes ("builtin", "command", "exec" ...) is passed over with its
-// flags, and the command after it is read as if it stood alone; "command -v"
-// and "command -V" run none.
+// assignments at the start of a command (NAME=value cmd ... included), the
+// names that export, declare, typeset, readonly and env set, the first
+// argument of setenv (csh) and, in a fish file, of set (not of a query or an
+// erasure, set -q and set -e, which set nothing), and the names an assigning
+// expansion sets (${NAME:=...}, wherever it is expanded). A value is not read
+// for names otherwise. A word of shPrefixes ("builtin", "command", "exec" ...)
+// is passed over with its flags, and the command after it is read as if it
+// stood alone; "command -v" and "command -V" run none.
 //
 // An argument NAME=value of any other command counts as well, whatever the
 // command is, also one named by an expansion: it may set the variable
@@ -1323,15 +1323,14 @@ func parseShell(r *envParse, data string, fish bool, funcs map[string]bool, m *p
 	// gives PATH or XDG_CONFIG_HOME.
 	set := func(n string, w shWord, fn string) {
 		r.add(n)
-		eq := w.eq
-		if eq < 0 {
+		if w.eq < 0 {
 			return
 		}
-		v := w.lit[eq+1:]
+		v := w.lit[w.eq+1:]
 		switch {
 		case n == "PATH":
 			r.addPath(v, w.exp, fn, funcs)
-		case n == xdgName && strings.HasSuffix(w.lit[:eq], "+"):
+		case n == xdgName && strings.HasSuffix(w.lit[:w.eq], "+"):
 			r.xdg = append(r.xdg, unknownXDG)
 		case n == xdgName:
 			r.addXDG(v, w.exp)
