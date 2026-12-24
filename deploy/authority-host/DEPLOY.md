@@ -176,14 +176,16 @@ hand step runs as root. Where a step below needs a folder of your own it says
    pasted decides who is trusted and no root process talks to it:
 
    ```
-   ssh-keyscan -T 10 -t ed25519 AI-HOST-ADDR > "$HOME/ah-ai-host.key"
+   ssh-keyscan -T 10 -t ed25519 AI-HOST-ADDR | grep -v '^#' > "$HOME/ah-ai-host.key"
    wc -l < "$HOME/ah-ai-host.key"
    grep -cvE '^[][A-Za-z0-9.:,-]+ ssh-ed25519 [A-Za-z0-9+/=]+$' "$HOME/ah-ai-host.key"
    ssh-keygen -lf "$HOME/ah-ai-host.key"
    ```
 
-   Add `-p PORT` to `ssh-keyscan` when the AI host's sshd port is not 22. The
-   first command prints `1` and the second `0`; compare the fingerprint of the
+   Add `-p PORT` to `ssh-keyscan` when the AI host's sshd port is not 22. A
+   newer OpenSSH also writes a comment line that starts with `#`; the `grep -v`
+   drops it, so the counts are right on a good host. The first command prints
+   `1` and the second `0`; compare the fingerprint of the
    third by eye with the one you read on the AI host. Only when they are equal,
    root copies the file into a folder only root can write, reads the
    fingerprint of that copy again (your account could have changed the file
