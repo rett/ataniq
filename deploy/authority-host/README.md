@@ -713,7 +713,8 @@ are stopped and decisions stay inhibited, see step 4).
      dangles until then. A drop-in to which no link leads sets, drops,
      requires and hides nothing, and is not refused by itself. When it would
      set a missing variable, the message names it and, when that link alone
-     would set the variable, the link to make.
+     would set the variable, the link to make. It does the same for a variable
+     that the unit or a drop-in sets empty, when the link would give it a value.
    - The check does not read the environment of the manager itself:
      `DefaultEnvironment=` of `system.conf` and its drop-ins and what
      `systemctl set-environment` set are state of the running manager. A

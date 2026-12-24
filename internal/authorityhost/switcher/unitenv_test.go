@@ -886,6 +886,19 @@ func TestUnitEnvReleaseDropin(t *testing.T) {
 		// Other units read that folder too.
 		{name: "sets it, beside a dangling link with its name in the folder of the type", text: sets, links: map[string]string{"etc/systemd/system/service.d/a.conf": "/srv/gone.conf"},
 			want: []string{setsIt + noLink}, not: "make the link", hint: linkHint},
+		{name: "sets it, and the unit sets it empty", lines: "Environment=A=\n", text: sets,
+			want: []string{"which etc/systemd/system/app.service of the release sets empty, and " + setsIt + noLink}, hint: linkHint},
+		{name: "sets it, and an earlier drop-in of the host sets it empty", text: sets, host: map[string]string{afterDir + "/0.conf": "[Service]\nEnvironment=A=\n"},
+			want: []string{"which /" + afterDir + "/0.conf sets empty, and " + setsIt + noLink}, hint: linkHint},
+		{name: "sets it, and a drop-in of the host with its name sets it empty", text: sets, host: map[string]string{own: "[Service]\nEnvironment=A=\n"},
+			want: []string{setsIt + "/" + own + " of the host has its name"}, hint: "give it a value"},
+		// There its value would not be the last one.
+		{name: "sets it, and a later drop-in of the host sets it empty", text: sets, host: map[string]string{zconf: "[Service]\nEnvironment=A=\n"},
+			want: []string{"which /" + zconf + " sets empty; "}, not: own, hint: "give it a value"},
+		{name: "sets it, and an environment file sets it empty", lines: "EnvironmentFile=/etc/app.env\n", text: sets, host: map[string]string{"etc/app.env": "A=\n"},
+			want: []string{"which /etc/app.env sets empty; "}, not: own, hint: "give it a value"},
+		{name: "sets it empty, and so does the unit", lines: "Environment=A=\n", text: "[Service]\nEnvironment=A=\n",
+			want: []string{"of the release sets empty; "}, not: own, hint: "take a release that gives it a value"},
 
 		// A link leads to it.
 		{name: "linked", text: sets, links: map[string]string{own: current + own}},

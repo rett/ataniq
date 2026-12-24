@@ -1,6 +1,7 @@
 package switcher
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -85,7 +86,7 @@ import (
 // the target of a unit's link, so a drop-in the release ships counts only as the
 // drop-in of the host whose link leads to it. One that no link leads to is
 // neither applied nor refused; the check names it among the reasons when it
-// would set the variable. Host paths are resolved below the switch's root, so
+// would set a variable that is missing or empty. Host paths are resolved below the switch's root, so
 // in the test mode of --root the files are those of the sandbox root.
 
 // OptionalEnvComment is the key of the comment line with which a unit
@@ -413,6 +414,7 @@ func readError(err error) string {
 type envSource struct {
 	origin envOrigin
 	empty  bool
+	file   bool // by an environment file, which overrides every drop-in
 }
 
 // envDrop is an empty Environment=, PassEnvironment= or EnvironmentFile= line
@@ -979,7 +981,7 @@ func (s *Switcher) unitEnvProblems(rel *release, max int) (problems envProblems,
 				}
 				look.read = append(look.read, origin)
 				for _, a := range parseEnvFileAssigns(string(data)) {
-					vars[a.name] = envSource{origin: origin, empty: a.empty}
+					vars[a.name] = envSource{origin: origin, empty: a.empty, file: true}
 				}
 			}
 		}
@@ -1012,7 +1014,16 @@ func (s *Switcher) unitEnvProblems(rel *release, max int) (problems envProblems,
 				if src.origin.inRelease() {
 					remedy = "take a release that gives it a value"
 				}
-				return fmt.Sprintf("%s%s sets empty; %s", refers, src.origin, remedy)
+				parts := []string{fmt.Sprintf("%s sets empty", src.origin)}
+				link := ""
+				for _, d := range unlinked {
+					if src.file || !d.gives[n] {
+						continue // its link would not help
+					}
+					parts = append(parts, fmt.Sprintf("%s sets it, but %s", d.origin, d.why))
+					link = cmp.Or(link, d.link)
+				}
+				return refers + strings.Join(parts, ", and ") + "; " + cmp.Or(link, remedy)
 			})
 		}
 	}
