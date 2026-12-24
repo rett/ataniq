@@ -227,12 +227,16 @@ with the path of the inputs file.
 seven things of the host. Without any one of them no managed lead starts:
 
 - A kernel with vsock namespaces, that is, one that has `net.vsock.ns_mode` and
-  `net.vsock.child_ns_mode`. The reason of a refusal is in the launcher's journal,
-  in the line that begins with `ataniq-launcher: start refused: unit`.
+  `net.vsock.child_ns_mode`. Without them a start is refused before a start card
+  is asked for. The reason is in the daemon's log, in the line with
+  `start plan of ROLE: refused vsock-mode`. The launcher's journal has it only if the
+  value changed after the daemon's last check, in the line that begins with
+  `ataniq-launcher: start refused: unit`.
 - The kernel's vsock module loaded at boot, before
   `net.vsock.child_ns_mode = local` is applied. The kernel keeps the first value
-  written until a reboot, so reboot if another value was written. The reason is
-  in the same line of the launcher's journal.
+  written until a reboot, so reboot if another value was written. Any value but
+  `local` is refused in the same way, with the reason in the same line of the
+  daemon's log.
 - systemd accounts no IP traffic for the workload's unit, which is the default
   (`DefaultIPAccounting=no`). No slice above the unit sets IP accounting, an
   address list, a filter path or a BPF program. Otherwise the launcher's proof
@@ -259,8 +263,8 @@ seven things of the host. Without any one of them no managed lead starts:
 The dev launch build writes the reasons in the holder's journal, in the line that
 begins with `ataniq-holder: dev: refused at`.
 
-Root sets the vsock value. The launcher and the probe only read. Two files do it,
-for example:
+Root sets the vsock value. The daemon, the launcher and the probe only read. Two
+files do it, for example:
 
 | A file in | Its one line |
 |---|---|
@@ -272,7 +276,19 @@ Check these before a start card is asked for, and after each boot:
 `cat /proc/sys/net/ipv4/ip_unprivileged_port_start` prints a number above 841,
 and `systemctl is-active ataniq-render-egress.socket` (the dev name:
 `ataniq-dev-render-egress.socket`) prints `active`. A start that is refused for
-the vsock value still uses up the owner's approval.
+the vsock value uses up the owner's approval only if the value changed after the
+card was asked for.
+
+A lead that was started before the value was first written keeps the host's
+vsock. Stop every such lead first, then write the value, then start them again.
+
+An AI host needs a kernel that lets sockets of the family `AF_QIPCRTR` be made
+only in the host's own network namespace: 7.2 or later, or 7.1.6 or a later 7.1
+release. On an older kernel a lead's network namespace does not separate that
+family, and the vsock value does not either. The starter reads the kernel's
+release at each start, but nothing compares it with these versions, so no start is
+refused because the release is too old. A seccomp filter for older kernels is
+planned and not built.
 
 A proxy that refuses at its start is started again by systemd for the waiting
 connection, until the start limit. Then the socket unit fails and frees the port.
@@ -280,7 +296,8 @@ After the cause is repaired the socket is started again by hand.
 
 **Refusals before a card.** The daemon's planner checks the egress words and the
 proxy at each start request, before any card is raised, and logs
-`start plan of PROJECT/ROLE: refused CODE`. The codes, and what to do:
+`start plan of PROJECT/ROLE: refused CODE`. The code `vsock-mode` of the first two
+points above stands in the same line. The other codes, and what to do:
 
 | Code | What it says and what to do |
 |---|---|

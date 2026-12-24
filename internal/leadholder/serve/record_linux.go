@@ -35,6 +35,8 @@ import (
 //     RecordCheckInterval late; the end of the session and a status answer
 //     read the facts themselves and are not affected. While a check that is
 //     due waits for a quiet point, the timekeeper wakes once a second.
+//   - It gets no still picture (see SnapshotStill), because a recording holds
+//     only screens that output can follow.
 //
 // A recorder that reads too slowly, or not at all, is treated as any slow
 // client: an overflow resyncs it once and then drops it as too slow, a socket

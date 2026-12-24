@@ -359,6 +359,11 @@ func devLaunchDeployHelperSha(f *devLaunchDeployFix) string {
 	return devLaunchDeploySha(devLaunchDeployRead(f.t, filepath.Join(root(f.t), devLaunchDeployHelper)))
 }
 
+// kitScriptPatience is how long a case waits for a kit script it has started
+// to end: a bound for a script that hangs, not a time a case measures. A
+// loaded machine needs over two minutes for the longest self-test.
+const kitScriptPatience = 10 * time.Minute
+
 // run runs a script with the fixture's PATH alone and returns its output and
 // exit status.
 func devLaunchDeployRunScript(f *devLaunchDeployFix, script string, args ...string) (string, int) {
@@ -368,6 +373,7 @@ func devLaunchDeployRunScript(f *devLaunchDeployFix, script string, args ...stri
 	cmd.Env = []string{"PATH=" + f.tools, "HOME=" + f.cwd, "LC_ALL=C", "TMPDIR=" + f.tmp}
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
+	cmd.WaitDelay = 5 * time.Second
 	if err := cmd.Start(); err != nil {
 		f.t.Fatal(err)
 	}
@@ -381,8 +387,9 @@ func devLaunchDeployRunScript(f *devLaunchDeployFix, script string, args ...stri
 			f.t.Fatalf("%s did not run: %v", script, err)
 		}
 		return out.String(), 0
-	case <-time.After(120 * time.Second):
+	case <-time.After(kitScriptPatience):
 		_ = cmd.Process.Kill()
+		<-done // the copying of the output has ended, so the buffer is quiet
 		f.t.Fatalf("%s did not end:\n%s", script, out.String())
 	}
 	return "", -1

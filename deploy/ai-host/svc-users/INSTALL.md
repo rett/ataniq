@@ -492,7 +492,9 @@ text, as root.
 
 The owner checks each journal by hand on its own host, using the current
 installed binary. The kit runs neither check. Keep the service stopped
-through the replacement and proceed only if its check exits 0.
+through the replacement and proceed only if its check exits 0. There is one
+exception, in step 2: the seat's check that refuses only for the permission mode
+of a start card.
 
 1. **Daemon on the AI host.** The owner stops the daemon and prevents
    socket activation. As the configured daemon user, the owner runs
@@ -512,8 +514,22 @@ through the replacement and proceed only if its check exits 0.
    refusal. An older seat would refuse every control decision. Even a
    request to remove a key can leave the marker.
 
+   The check also refuses for a decision on a start card whose permission
+   mode has a capital letter, for example `acceptEdits`. It prints
+   `refused: legacy-rollback the seat journal holds a start card with a permission mode an older seat cannot read`
+   and exits 1. This leaves no marker, so the markers above do not show it, and
+   a card that was only raised or shown is not in the journal. A seat built
+   before this refusal says nothing of such a card and can exit 0 for such a
+   journal, so its exit 0 does not rule these modes out. If this is the only
+   refusal the check prints, the owner may install an older seat that knows
+   these modes. If it also prints
+   `refused: legacy-rollback the seat journal holds key-add words`, the rule
+   above holds.
+
 If a check is missing, cannot read the journal or marker status, or
-otherwise fails, the owner keeps or reinstalls a compatible binary.
+otherwise fails, the owner keeps or reinstalls a compatible binary. A seat
+check that exits 1 with only the refusal for a start card's permission mode
+is not such a failure; step 2 says what the owner may do then.
 Preserve both markers and both journals. See the
 [seat gate guide](../../../docs/seat-gate.md#before-rolling-back-the-daemon-or-seat).
 

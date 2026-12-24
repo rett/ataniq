@@ -308,17 +308,17 @@ func (ss *sessions) readingOf(k tokenKey, id string) (cardReading, bool) {
 }
 
 // keepDecision keeps the session's one decision; a new one replaces the old,
-// which is returned, and whether there was one.
-func (ss *sessions) keepDecision(k tokenKey, d pendingDecision) (pendingDecision, bool) {
-	var old pendingDecision
-	replaced := false
-	ss.with(k, func(s *session) {
+// which is returned, and whether there was one. live is false when the
+// session is gone: d is not kept then, and its challenge is the caller's to
+// drop.
+func (ss *sessions) keepDecision(k tokenKey, d pendingDecision) (old pendingDecision, replaced, live bool) {
+	live = ss.with(k, func(s *session) {
 		if s.decision != nil {
 			old, replaced = *s.decision, true
 		}
 		s.decision = &d
 	})
-	return old, replaced
+	return old, replaced, live
 }
 
 // dropChallenge tells the port, when it keeps room for a decision's
@@ -343,17 +343,19 @@ func (ss *sessions) takeDecision(k tokenKey) (pendingDecision, bool) {
 	return out, found
 }
 
-// markSent marks a card's decision as sent, before it is sent. It refuses
-// when the session has no live reading of the card or one already sent.
-func (ss *sessions) markSent(k tokenKey, id string) bool {
-	ok := false
-	ss.with(k, func(s *session) {
+// markSent marks a card's decision as sent, before it is sent. marked is
+// false when the session has no live reading of the card, or one already
+// sent. live is the session's, as with keepDecision, and not the field live
+// of a cardReading: it is false when the session is gone, and nothing was
+// sent then. It is taken under the lock that marks, in the same call.
+func (ss *sessions) markSent(k tokenKey, id string) (marked, live bool) {
+	live = ss.with(k, func(s *session) {
 		if r := s.reading(id, false); r != nil && r.live && !r.sent {
 			ss.seq++
-			r.sent, r.inFlight, r.sentAt, ok = true, true, ss.seq, true
+			r.sent, r.inFlight, r.sentAt, marked = true, true, ss.seq, true
 		}
 	})
-	return ok
+	return marked, live
 }
 
 // settle notes the certain answer to a decision that was sent: nothing was
@@ -652,8 +654,15 @@ func (a *app) decideChallenge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The session keeps one decision: the one this tap replaces is never
-	// sent.
-	if old, ok := a.sess.keepDecision(s.key, pendingDecision{card: in.Card, challengeID: ch.ID, frame: f, expires: expires}); ok {
+	// sent. A session that ended while the challenge was drawn keeps none,
+	// so this one is never sent either.
+	old, replaced, live := a.sess.keepDecision(s.key, pendingDecision{card: in.Card, challengeID: ch.ID, frame: f, expires: expires})
+	if !live {
+		a.dropChallenge(ch.ID)
+		writeDecideError(w, errDecideNoSession)
+		return
+	}
+	if replaced {
 		a.dropChallenge(old.challengeID)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -682,7 +691,8 @@ type decideBody struct {
 // decidePost answers POST /api/decide: it burns the session's decision
 // first, whatever comes next, takes the assertion only for that decision's
 // challenge and the session's credential, marks the card's decision sent,
-// and hands the port the frame it kept, never one the browser sent. A lost
+// and hands the port the frame it kept, never one the browser sent. A session
+// that ended before the mark is answered as ended: nothing was sent. A lost
 // answer leaves the mark, and marks it again: the card is decided again
 // only after a read of it that began after the answer was lost.
 func (a *app) decidePost(w http.ResponseWriter, r *http.Request) {
@@ -728,7 +738,16 @@ func (a *app) decidePost(w http.ResponseWriter, r *http.Request) {
 		writeDecideError(w, errDecideAssertion)
 		return
 	}
-	if !a.sess.markSent(s.key, pd.card) {
+	marked, live := a.sess.markSent(s.key, pd.card)
+	if !live {
+		// The session ended since the decision was taken: nothing was sent.
+		// Whether it is live is read by the call that marks, not by a second
+		// one: the session could end between the two, and a decision that was
+		// marked would read as not sent.
+		writeDecideError(w, errDecideNoSession)
+		return
+	}
+	if !marked {
 		writeDecideError(w, errDecideSent)
 		return
 	}

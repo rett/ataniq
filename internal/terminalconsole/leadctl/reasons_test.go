@@ -200,7 +200,7 @@ func TestReasonReader(t *testing.T) {
 		for _, c := range daemonCodes(t) {
 			codes[c] = true
 		}
-		for _, c := range []string{"status-lost", "restart-closing", "holder-peer", "ptrace-scope", "dev-local-release",
+		for _, c := range []string{"status-lost", "restart-closing", "holder-peer", "ptrace-scope", "vsock-mode", "dev-local-release",
 			"target-moved", "holder-gate-silent", "holder-launch-auth-failed", "holder-build-mismatch"} {
 			if !codes[c] {
 				t.Errorf("the reader does not see %q", c)

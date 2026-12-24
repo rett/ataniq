@@ -306,6 +306,7 @@ func newDVRig(t *testing.T) *dvRig {
 			x.mu.Unlock()
 		},
 		ptrace: func() ([]byte, error) { x.mu.Lock(); defer x.mu.Unlock(); x.reads++; return x.floor, nil },
+		vsock:  vsockLocal,
 		readActivation: func() activation.State {
 			x.mu.Lock()
 			defer x.mu.Unlock()
@@ -1472,7 +1473,8 @@ func TestManagedStartDrive(t *testing.T) {
 		if now, _ := x.broker.counts(); !reflect.DeepEqual(now, kinds) {
 			t.Fatalf("the launcher saw %v, %v before", now, kinds)
 		}
-		if !strings.Contains(x.log.String(), "no card is asked for: "+codePtraceScope) {
+		if !strings.Contains(x.log.String(), "start plan of alpha/lead: refused "+codePtraceScope) ||
+			strings.Contains(x.log.String(), "no card is asked for") {
 			t.Fatalf("log:\n%s", x.log)
 		}
 		mu.Lock()
@@ -1537,6 +1539,208 @@ func TestManagedStartDrive(t *testing.T) {
 	restartCases(t)
 }
 
+// vsockReader is a vsock mode that a test changes.
+type vsockReader struct {
+	mu  sync.Mutex
+	b   []byte
+	err error
+}
+
+func (v *vsockReader) read() ([]byte, error) { v.mu.Lock(); defer v.mu.Unlock(); return v.b, v.err }
+
+func (v *vsockReader) set(b string, err error) {
+	v.mu.Lock()
+	v.b, v.err = []byte(b), err
+	v.mu.Unlock()
+}
+
+// wantDriveRefusal checks a preflight's refusal by its code.
+func wantDriveRefusal(t *testing.T, err error, code string) {
+	t.Helper()
+	var dr *DriveRefusal
+	if !errors.As(err, &dr) || dr.Code != code {
+		t.Fatalf("%v, want a refusal %s", err, code)
+	}
+}
+
+// TestVsockModeBeforeCard holds the daemon's own check of the host's vsock
+// mode: no card is asked for and nothing is bound without local.
+func TestVsockModeBeforeCard(t *testing.T) {
+	unread := errors.New("planted reader error")
+	// The launcher's table (vsockRefusals of internal/launcher's
+	// vsock_linux_test.go): both accept and refuse the same values.
+	refused := []struct {
+		name, b string
+		err     error
+	}{
+		{"global", "global\n", nil},
+		{"empty", "", nil},
+		{"a line feed alone", "\n", nil},
+		{"a blank after", "local ", nil},
+		{"a blank before", " local\n", nil},
+		{"upper case", "LOCAL\n", nil},
+		{"two line feeds", "local\n\n", nil},
+		{"a longer word", "localx", nil},
+		{"over 16 bytes", "local\nplanted-text\n", nil},
+		{"a reader error", "local\n", unread},
+	}
+
+	t.Run("TheLaunchersValues", func(t *testing.T) {
+		x, v := newDVRig(t), &vsockReader{}
+		x.d.vsock = v.read
+		for _, ok := range []string{"local", "local\n"} {
+			v.set(ok, nil)
+			if err := x.d.Preflight(x.role); err != nil {
+				t.Errorf("%q: %v", ok, err)
+			}
+		}
+		for _, c := range refused {
+			t.Run(c.name, func(t *testing.T) {
+				v.set(c.b, c.err)
+				wantDriveRefusal(t, x.d.Preflight(x.role), codeVsockMode)
+			})
+		}
+	})
+
+	t.Run("TheReader", func(t *testing.T) {
+		if vsockModeFile != "/proc/sys/net/vsock/child_ns_mode" ||
+			reflect.ValueOf(newManagedDrive(&managedDrive{}).vsock).Pointer() != reflect.ValueOf(readVsockMode).Pointer() {
+			t.Fatal("the production drive does not read the launcher's file")
+		}
+		dir := t.TempDir()
+		file, link := filepath.Join(dir, "planted-file"), filepath.Join(dir, "planted-link")
+		if err := os.WriteFile(file, []byte("local\nplanted-text\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(file, link); err != nil {
+			t.Fatal(err)
+		}
+		if b, err := readKernelValue(file, "the vsock mode"); err != nil || string(b) != "local\nplanted-te" {
+			t.Fatalf("%q %v, want the first 16 bytes", b, err)
+		}
+		for path, want := range map[string]string{
+			link:                       "leaddaemon: the vsock mode cannot be opened",
+			filepath.Join(dir, "none"): "leaddaemon: the vsock mode cannot be opened",
+			dir:                        "leaddaemon: the vsock mode cannot be read",
+		} {
+			if b, err := readKernelValue(path, "the vsock mode"); err == nil || err.Error() != want || len(b) != 0 {
+				t.Errorf("%q %v, want %s", b, err, want)
+			}
+		}
+	})
+
+	// A composed daemon: its planner, its starter's drive and its log.
+	t.Run("WrongModeAsksNoCard", func(t *testing.T) {
+		r := newMRRig(t)
+		r.define("alpha")
+		x, v, port := newMRRun(t, r), &vsockReader{}, &StartPort{}
+		withDrive(x, func() ([]byte, error) { return []byte("2"), nil })
+		x.cfg.driveSeams = func(d *managedDrive) {
+			d.ptrace, d.vsock = func() ([]byte, error) { return []byte("2"), nil }, v.read
+		}
+		x.cfg.Starts = port
+		planned := 0
+		x.cfg.Plan = func(project, role string) (StartPlan, error) {
+			planned++
+			return StartPlan{Project: project, Role: role, Target: r.target(project)}, nil
+		}
+		m := x.start()
+		x.firstSleep()
+		dials := x.home.dials()
+		kinds, _ := x.broker.counts()
+		untouched := func() {
+			t.Helper()
+			if x.home.dials() != dials {
+				t.Fatal("a wrong mode called the home")
+			}
+			if now, _ := x.broker.counts(); !reflect.DeepEqual(now, kinds) {
+				t.Fatalf("the launcher saw %v, %v before", now, kinds)
+			}
+		}
+		const line = "start plan of alpha/lead: refused " + codeVsockMode
+		bad := []struct {
+			b   string
+			err error
+		}{{"local\nplanted-text\n", nil}, {"", nil}, {"", unread}}
+		for i, c := range bad {
+			v.set(c.b, c.err)
+			_, err := port.PlanStart("alpha", "lead")
+			wantDriveRefusal(t, err, codeVsockMode)
+			if err.Error() != "managed start: refused: "+codeVsockMode {
+				t.Fatalf("the refusal says more than its code: %v", err)
+			}
+			if n := strings.Count(x.log.String(), line); n != i+1 {
+				t.Fatalf("%d log lines after %d refusals:\n%s", n, i+1, x.log)
+			}
+		}
+		if planned != 0 {
+			t.Fatal("a wrong mode planned")
+		}
+		untouched()
+		v.set("local\n", nil)
+		if plan, err := port.PlanStart("alpha", "lead"); err != nil || planned != 1 || plan.Project != "alpha" {
+			t.Fatalf("local: %+v %v, planned %d times", plan, err, planned)
+		}
+
+		// The mode turns wrong after the card: the grant's own check refuses,
+		// and the result and its log line hold the code only.
+		g := r.rootGrant("alpha")
+		for _, c := range bad {
+			v.set(c.b, c.err)
+			res := m.drive.Drive(context.Background(), g, m.starter.startRechecks(g))
+			if res != (DriveResult{Result: resultNotDone, Reason: codeVsockMode}) {
+				t.Fatalf("result %+v", res)
+			}
+			if err := m.starter.drive(context.Background(), g, m.starter.startRechecks(g)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		untouched()
+		if e, err := m.reg.Get(mrRole(t, "alpha")); err != nil || e.Intent != nil {
+			t.Fatalf("a launch was recorded: %+v %v", e.Intent, err)
+		}
+		log := x.log.String()
+		if !strings.Contains(log, ": "+resultNotDone+", "+codeVsockMode+", ") {
+			t.Fatalf("no result line:\n%s", log)
+		}
+		if strings.Contains(log, "planted") {
+			t.Fatalf("the value read or the reader's error is in the log:\n%s", log)
+		}
+	})
+
+	t.Run("CheckedAgainBeforeBind", func(t *testing.T) {
+		for _, c := range refused {
+			x, v := newDVRig(t), &vsockReader{}
+			x.d.vsock = v.read
+			v.set("local\n", nil)
+			if err := x.d.Preflight(x.role); err != nil {
+				t.Fatalf("before the card: %v", err)
+			}
+			v.set(c.b, c.err)
+			wantResult(t, x.drive(), resultNotDone, codeVsockMode)
+			if x.life.count("bound") != 0 || x.broker.starts() != 0 {
+				t.Fatalf("%s: a refused preflight bound a launch", c.name)
+			}
+			if strings.Contains(x.log(), "planted") {
+				t.Fatalf("%s: log:\n%s", c.name, x.log())
+			}
+		}
+	})
+
+	t.Run("AfterThePtraceFloorAndBeforeTheCloser", func(t *testing.T) {
+		x, v := newDVRig(t), &vsockReader{}
+		x.d.vsock = v.read
+		x.d.closer.pend(x.role, assignment.LaunchID{}, leadlifecycle.RetireWhenClosed, "test")
+		v.set("global\n", nil)
+		x.floor = []byte("1\n")
+		wantDriveRefusal(t, x.d.Preflight(x.role), codePtraceScope)
+		x.floor = []byte("2\n")
+		wantDriveRefusal(t, x.d.Preflight(x.role), codeVsockMode)
+		v.set("local\n", nil)
+		wantDriveRefusal(t, x.d.Preflight(x.role), codeRestartClosing)
+	})
+}
+
 // dvPrior is a role whose last launch failed, and a grant whose card names it
 // with the registry's word.
 func dvPrior(t *testing.T) (*dvRig, StartGrant) {
@@ -1551,8 +1755,8 @@ func dvPrior(t *testing.T) (*dvRig, StartGrant) {
 
 // newDVComposed is a composed daemon (its control journal open) whose drive
 // runs over the dv rig's seams: the fake lifecycle, the counted secrets, the
-// fake clock, the snapshot, the ptrace floor, the activation, the dial and
-// the timeout. The rig's registry handle is the daemon's once it started (the
+// fake clock, the snapshot, the ptrace floor, the vsock mode, the activation,
+// the dial and the timeout. The rig's registry handle is the daemon's once it started (the
 // daemon opens the registry itself), the rig's launcher seam is the drive's,
 // and the drive has the rig's spec producer.
 func newDVComposed(t *testing.T) (*dvRig, *managedDaemon) {
@@ -1562,7 +1766,7 @@ func newDVComposed(t *testing.T) (*dvRig, *managedDaemon) {
 	withDrive(run, x.d.ptrace)
 	run.cfg.driveSeams = func(d *managedDrive) {
 		d.life, d.secrets, d.clock, d.snapshot = x.life, x.secrets, x.clock, x.snapshot
-		d.ptrace, d.readActivation, d.openDial, d.timeout = x.d.ptrace, x.d.readActivation, x.d.openDial, x.d.timeout
+		d.ptrace, d.vsock, d.readActivation, d.openDial, d.timeout = x.d.ptrace, x.d.vsock, x.d.readActivation, x.d.openDial, x.d.timeout
 	}
 	m := run.start()
 	run.firstSleep()
@@ -1574,12 +1778,17 @@ func newDVComposed(t *testing.T) (*dvRig, *managedDaemon) {
 }
 
 // withDrive gives the composed daemon its drive: an instance run folder, the
-// daemon's group, a root recheck that passes and the ptrace floor's reader.
+// daemon's group, a root recheck that passes, the ptrace floor's reader and a
+// vsock mode of local.
 func withDrive(x *mrRun, floor func() ([]byte, error)) {
 	x.cfg.InstanceRun, x.cfg.DaemonGID = "/r", mrDaemonUID
 	x.cfg.RootRecheck = func(context.Context, StartGrant) error { return nil }
-	x.cfg.driveSeams = func(d *managedDrive) { d.ptrace = floor }
+	x.cfg.driveSeams = func(d *managedDrive) { d.ptrace, d.vsock = floor, vsockLocal }
 }
+
+// vsockLocal is a host whose vsock mode is right. Every drive of a test needs a
+// reader of its own: the production one reads the test machine's value.
+func vsockLocal() ([]byte, error) { return []byte("local\n"), nil }
 
 // mrRow is the ledger row of the project's lead with the daemon's holder.
 func mrRow(t *testing.T, r *mrRig, project string) homegate.SnapshotRow {
