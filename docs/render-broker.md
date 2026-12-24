@@ -557,7 +557,9 @@ the TLS bytes.
   answers 405 to any other method, 403 to an unlisted name, an IP literal or
   another port, 400 to a malformed request, 431 to a header block over 4096
   bytes, 408 to one not complete within 10 seconds and 503 to a connection
-  beyond the 64 open at once.
+  beyond the 64 open at once. It writes the 503 and closes at once, without
+  reading what the client sent, so a client that already sent its request can
+  see a reset in place of the signed 503.
 - It decides every one of these refusals before it dials, so a refused name is
   never resolved. Only then does it dial the listed name. A dial that fails or
   does not finish within the dial time answers 502.

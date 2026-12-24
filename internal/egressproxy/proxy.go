@@ -29,6 +29,10 @@
 // it names no host for any other method, whose target can carry a path and
 // a query.
 //
+// The busy 503 is written and the connection closed at once, without
+// draining what the client sent, so a client that already sent bytes can
+// see a reset in place of the signed 503.
+//
 // One server serves every caller on its listener with one MaxConns limit,
 // so one lead can take every connection of the others. This is accepted for
 // now; the later fix is a listener per lead.
@@ -66,7 +70,9 @@ type Config struct {
 	// Signature is the Ataniq-Egress value of every answer: 1 to 128
 	// printable ASCII characters, no space at either end.
 	Signature string
-	// Dialer opens the upstream connections.
+	// Dialer opens the upstream connections. Its DialContext must return
+	// soon after its context ends: a dial abandoned at DialTime runs on in
+	// its own goroutine and no longer counts against MaxConns.
 	Dialer Dialer
 	// Log takes one journal line at a time; the server serializes calls.
 	Log func(line string)
@@ -274,6 +280,8 @@ func (s *Server) Serve(ctx context.Context, l net.Listener) error {
 		backoff = 0
 		ss, ok := s.admit(conn)
 		if !ok {
+			// No drain here, so as not to hold the accept loop: a client
+			// that already sent bytes can see a reset in place of the 503.
 			s.refuse(conn, nil, 503, "busy", "", false)
 			conn.Close()
 			continue
@@ -508,7 +516,8 @@ var reasonText = map[int]string{
 // host, escaped and cut. With br, the reader of a handled connection, it
 // drains what the client sent, within bounds, so that closing does not reset
 // the answer away; the accept loop's busy answer passes none and does not
-// wait.
+// wait, so a busy client that already sent bytes can see a reset in place of
+// the 503.
 func (s *Server) refuse(conn net.Conn, br *bufio.Reader, code int, reason, host string, hasHost bool) {
 	line := "refused reason=" + reason
 	if hasHost && reason != "malformed" && reason != "oversized" {

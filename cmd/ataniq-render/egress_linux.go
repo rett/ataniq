@@ -62,9 +62,10 @@ type realEgressEnv struct{}
 func (realEgressEnv) LookupEnv(key string) (string, bool) { return os.LookupEnv(key) }
 func (realEgressEnv) Getpid() int                         { return os.Getpid() }
 
-// Listener takes fd when it is a listening IPv4 stream socket. On success the
-// listener holds a copy of the descriptor and fd is closed; on a refusal fd
-// stays open.
+// Listener takes fd when it is a listening IPv4 stream socket. The
+// descriptor stays open only when a socket-option check refuses it (an
+// option that cannot be read or does not match); in every other case fd is
+// closed, and on success the listener holds a copy of it.
 func (realEgressEnv) Listener(fd int) (net.Listener, error) {
 	for _, c := range []struct {
 		opt, want int
