@@ -1,0 +1,16 @@
+--agent
+claude
+--project
+sample
+--provider-host
+provider.example.invalid
+--revision
+2
+--pasta
+/usr/bin/pasta
+--bwrap
+/usr/bin/bwrap
+--model
+sample-model-1
+--budget
+sample: one attended trial

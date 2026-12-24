@@ -14,28 +14,41 @@
 # Claude Code lead of one pinned build, with the settings and the guard hook of
 # packs/claude/sandbox/dev/.
 #
+# The update mode (--update) is for a Claude lead that has its stamp. It renders
+# the same files for --start fresh (a new conversation) or --start continue (the
+# client's --continue and one fixed prompt) and prints only the steps that
+# install inputs: root's lead.json with its sources and the read-back check, and,
+# when the installed lead.json names another client version, the agent step and
+# root's define. No step it prints writes into the workspace or below the lead's
+# state folder: the lock, the stamp and the stored login stay as they are.
+#
 #   agent-kit.sh --dry [--agent standin|claude]
 #   agent-kit.sh --self-test
 #   agent-kit.sh --self-test case DIR
 #   agent-kit.sh --self-test write ROOT OUT [standin|claude]
+#   agent-kit.sh --self-test update ROOT OUT fresh|continue
 #   agent-kit.sh --write OUT --projects FILE --project NAME --upstream PATH
 #                --provider-host NAME [--branch NAME] [--revision N]
 #                [--pasta PATH] [--bwrap PATH] [--standin PATH]
 #   agent-kit.sh --write OUT --agent claude --agent-file PATH --model NAME
 #                --task FILE --budget WORDS, and the options above but --standin
+#   agent-kit.sh --update OUT --start fresh|continue --agent claude
+#                --agent-file PATH --model NAME --task FILE --budget WORDS
+#                --projects FILE --project NAME --provider-host NAME
+#                [--revision N] [--pasta PATH] [--bwrap PATH]
 #
-# Who runs what. --write is the lead's to run, on the scratch machine only,
-# never on the authority host or the AI host: it refuses a host that shows a
-# production marker of internal/hostlayout or that lacks the dev folders. Any
-# other agent runs this script only with --dry or --self-test. The kit never
-# runs as root, never runs git, runuser, install, chown or the prepare mode,
-# never runs the agent or any executable of the managed path, and never
-# starts, enables or reloads a unit: those words appear only in the text of the
-# steps it prints. It reads no path in a lead's workspace. On the scratch machine
-# the lead types each root, lead step, logged; on every other host those steps
-# are the owner's hand, as root. A step marked owner or root, owner is the
-# owner's alone on every host: no agent types one, the lead included. Every start
-# still needs the seat decision.
+# Who runs what. --write and --update are the lead's to run, on the scratch
+# machine only, never on the authority host or the AI host: each refuses a host
+# that shows a production marker of internal/hostlayout or that lacks the dev
+# folders. Any other agent runs this script only with --dry or --self-test. The
+# kit never runs as root, never runs git, runuser, install, chown or the
+# prepare mode, never runs the agent or any executable of the managed path, and
+# never starts, enables or reloads a unit: those words appear only in the text
+# of the steps it prints. It reads no path in a lead's workspace. On the
+# scratch machine the lead types each root, lead step, logged; on every other
+# host those steps are the owner's hand, as root. A step marked owner or root,
+# owner is the owner's alone on every host: no agent types one, the lead
+# included. Every start still needs the seat decision.
 #
 # A Claude lead's workspace holds a login of the owner's account. From the
 # sign-in until the workspace is gone no agent, the lead included, opens,
@@ -170,6 +183,19 @@ remove-login root, owner
 # policy: a change of one needs a new value here and new goldens.
 K_CLAUDE_PROFILE_DIGEST=32d1664610cef1f972695fb635fd95d72c7cc181ef63a7d660e229b601d6cd29
 
+# The values of the update mode (--update). The prompt of --start continue is
+# this constant alone: no text of a command line or a file becomes part of it.
+K_CLAUDE_CONTINUE_PROMPT='Continue from your handoff note in the work tree. End your turn with your question in plain text when you need an answer.' # agent.argv of --start continue, last, after --continue
+# The steps of the update mode, in the form of K_WHO. The agent step is printed
+# only when the installed lead.json names another client version.
+K_UPDATE_WHO='
+after rule
+agent root, lead
+inputs root, lead
+check lead
+start rule
+'
+
 ME=agent-kit.sh
 NL='
 '
@@ -193,6 +219,10 @@ PROJECTS_FILE=''
 AGENT=''
 AGENT_SRC=''
 TASK_FILE=''
+# write (--write and --dry) or update (--update); U_NEWVERSION is 1 when the
+# update's installed lead.json names another client version than K_CLAUDE_VERSION.
+KIT_MODE=write
+U_NEWVERSION=0
 
 # --- messages -----------------------------------------------------------------
 
@@ -211,7 +241,7 @@ refuse_err() {
 }
 
 usage() {
-  refuse usage "$ME --dry [--agent standin|claude] | --self-test | --self-test case DIR | --self-test write ROOT OUT [standin|claude] | --write OUT --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH] [--standin PATH] | --write OUT --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS and the options above but --standin"
+  refuse usage "$ME --dry [--agent standin|claude] | --self-test | --self-test case DIR | --self-test write ROOT OUT [standin|claude] | --self-test update ROOT OUT fresh|continue | --write OUT --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH] [--standin PATH] | --write OUT --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS and the options above but --standin | --update OUT --start fresh|continue --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --provider-host NAME [--revision N] [--pasta PATH] [--bwrap PATH]"
 }
 
 # --- the host's marker judge: byte for byte deploy-root.sh's -----------------------
@@ -324,10 +354,12 @@ set_agent() {
       V_CARD_NAME=$K_RUNTIME V_CARD_MODE=$K_CLAUDE_MODE V_CARD_CLASS=$K_CLAUDE_CLASS
       V_PIN=$K_CLAUDE_SHA256
       if [ "$ST_MODE" = 1 ]; then V_PIN=$K_CLAUDE_SAMPLE_SHA256; fi
-      V_AFTER="the --agent-file of --write is the executable of Claude Code $K_CLAUDE_VERSION, SHA-256 $K_CLAUDE_SHA256."
+      V_AFTER="the --agent-file of --$KIT_MODE is the executable of Claude Code $K_CLAUDE_VERSION, SHA-256 $K_CLAUDE_SHA256."
       V_STAMP=' The step sign-in-check must have passed too.'
       V_WHO=$K_CLAUDE_WHO
       V_LEGEND=" owner is the owner, with no command here, and root, owner is a root step. Both are the owner's alone, on every host. No agent types them, the lead included."
+      # The update mode prints none of the owner's steps.
+      if [ "$KIT_MODE" = update ]; then V_WHO=$K_UPDATE_WHO V_LEGEND=''; fi
       ;;
     *)
       ERR='refused: agent --agent is not standin or claude'
@@ -372,7 +404,7 @@ below_or_equal() {
 reset_args() {
   A_PROJECT='' A_UPSTREAM='' A_BRANCH='' A_PROVIDER='' A_REVISION='' A_PASTA='' A_BWRAP=''
   A_PROJECTS_SET='' A_STANDIN_SET=''
-  A_AGENT='' A_AGENT_FILE='' A_MODEL='' A_TASK='' A_BUDGET=''
+  A_AGENT='' A_AGENT_FILE='' A_MODEL='' A_TASK='' A_BUDGET='' A_START=''
   S_PROJECT='' S_WS='' S_WU='' S_WUID='' S_WGID=''
 }
 
@@ -387,7 +419,7 @@ parse_opts() {
           return 1
         fi
         ;;
-      --project | --upstream | --branch | --provider-host | --revision | --pasta | --bwrap | --agent | --model | --budget) ;;
+      --project | --upstream | --branch | --provider-host | --revision | --pasta | --bwrap | --agent | --model | --budget | --start) ;;
       *)
         ERR='refused: usage an option is not one of the closed list'
         return 1
@@ -417,6 +449,7 @@ parse_opts() {
       --model) [ -z "$A_MODEL" ] || { ERR="refused: usage $_o is given twice"; return 1; }; A_MODEL=$_v ;;
       --task) [ -z "$A_TASK" ] || { ERR="refused: usage $_o is given twice"; return 1; }; A_TASK=$_v ;;
       --budget) [ -z "$A_BUDGET" ] || { ERR="refused: usage $_o is given twice"; return 1; }; A_BUDGET=$_v ;;
+      --start) [ -z "$A_START" ] || { ERR="refused: usage $_o is given twice"; return 1; }; A_START=$_v ;;
     esac
     shift 2
   done
@@ -525,6 +558,43 @@ judge_workspace() {
   return 0
 }
 
+# judge_mode: the options that belong to one mode only. The update mode is for
+# the Claude lead alone: define takes a stand-in only with no argument and no
+# environment, so a stand-in with --continue and a prompt would be refused there.
+# It prints no mirror or clone step, so it takes no --upstream and no --branch.
+judge_mode() {
+  if [ "$KIT_MODE" = write ]; then
+    if [ -n "$A_START" ]; then
+      ERR='refused: usage --start is for --update only'
+      return 1
+    fi
+    return 0
+  fi
+  if [ "${A_AGENT:-standin}" != claude ]; then
+    ERR='refused: agent --update is for --agent claude only: define takes a stand-in only with no argument and no environment'
+    return 1
+  fi
+  _only=''
+  [ -z "$A_BRANCH" ] || _only=--branch
+  [ -z "$A_UPSTREAM" ] || _only=--upstream
+  if [ -n "$_only" ]; then
+    ERR="refused: usage $_only is for --write only: --update prints no mirror or clone step"
+    return 1
+  fi
+  case $A_START in
+    fresh | continue) ;;
+    '')
+      ERR='refused: usage --start is required with --update'
+      return 1
+      ;;
+    *)
+      ERR='refused: start --start is not fresh or continue'
+      return 1
+      ;;
+  esac
+  return 0
+}
+
 # judge_agent: --agent, and the options that belong to one agent only. Root
 # states the four of the Claude lead, so none of them has a default.
 judge_agent() {
@@ -564,6 +634,7 @@ judge_agent() {
 judge_all() {
   reset_args
   parse_opts "$@" || return 1
+  judge_mode || return 1
   judge_agent || return 1
   S_PROJECT=$A_PROJECT
   if [ "$ST_MODE" = 0 ]; then
@@ -571,7 +642,9 @@ judge_all() {
     PROJECTS_FILE=$A_PROJECTS_SET
   fi
   [ -n "$A_PROJECT" ] || { ERR='refused: usage --project is required'; return 1; }
-  [ -n "$A_UPSTREAM" ] || { ERR='refused: usage --upstream is required'; return 1; }
+  if [ "$KIT_MODE" = write ]; then
+    [ -n "$A_UPSTREAM" ] || { ERR='refused: usage --upstream is required'; return 1; }
+  fi
   [ -n "$A_PROVIDER" ] || { ERR='refused: usage --provider-host is required'; return 1; }
   [ -n "$A_BRANCH" ] || A_BRANCH=develop
   [ -n "$A_REVISION" ] || A_REVISION=1
@@ -586,8 +659,10 @@ judge_all() {
   judge_project || return 1
   judge_projects || return 1
   judge_workspace || return 1
-  judge_upstream || return 1
-  judge_branch || return 1
+  if [ "$KIT_MODE" = write ]; then
+    judge_upstream || return 1
+    judge_branch || return 1
+  fi
   judge_provider || return 1
   judge_revision || return 1
   judge_tools || return 1
@@ -845,14 +920,15 @@ load_pack() {
   return 0
 }
 
-# judge_file ARGSFILE: the sample's way: the arguments are the lines of a file.
+# judge_file ARGSFILE [ARG...]: the sample's way: the arguments are the ARGs
+# and then the lines of a file.
 judge_file() {
   _af=$1
+  shift
   if [ ! -f "$_af" ] || [ ! -r "$_af" ]; then
     ERR='refused: usage the args file is not a readable file'
     return 1
   fi
-  set --
   while IFS= read -r _l || [ -n "$_l" ]; do
     set -- "$@" "$_l"
   done < "$_af"
@@ -929,8 +1005,11 @@ render_claude() {
   R_MS=$T_MS R_GH=$T_GH R_INS=$T_TASK
   R_GI="[user]${NL}${TAB}name = Ataniq lead ($S_PROJECT)${NL}${TAB}email = $S_PROJECT-lead@invalid"
   _gate=''
-  _argv=$(printf '"%s/%s","--model=%s","--effort=%s","--permission-mode=%s","--strict-mcp-config","%s"' \
-    "$K_AGENT_INSIDE" "$V_NAME" "$A_MODEL" "$K_CLAUDE_EFFORT" "$K_CLAUDE_MODE" "$K_CLAUDE_PROMPT")
+  # --start continue: the client's --continue and the fixed prompt, a constant.
+  _cont='' _prompt=$K_CLAUDE_PROMPT
+  if [ "$A_START" = continue ]; then _cont='"--continue",' _prompt=$K_CLAUDE_CONTINUE_PROMPT; fi
+  _argv=$(printf '"%s/%s","--model=%s","--effort=%s","--permission-mode=%s","--strict-mcp-config",%s"%s"' \
+    "$K_AGENT_INSIDE" "$V_NAME" "$A_MODEL" "$K_CLAUDE_EFFORT" "$K_CLAUDE_MODE" "$_cont" "$_prompt")
   _env=$K_CLAUDE_ENV
   _build=$K_CLAUDE_VERSION
   _budget=$A_BUDGET
@@ -1011,43 +1090,25 @@ all_steps() {
   steps
 }
 
-# steps: every line is a call of step or cmd, or its continuation, but for what
-# only one agent has: the stand-in its skill file, the Claude lead the seven
-# steps of the owner's sign-in.
-#
-# Only sign-in and sign-in-check print a command that runs the agent, and both
-# come before the stamp, so before any start. Once a lead has run, its config
-# folder is lead-written: a planted setting could run a program as the workload
-# user, outside the sandbox and the network limit. So no later step runs the
-# client on that folder, not even to sign out, and no command prints, copies,
-# hashes or measures the stored login.
-#
-# sign-in-check stops on a name that starts with settings and on agents and
-# plugins. Those are the names the pack's delivery for 2.1.332 covers with files
-# of its own (packs/claude/sandbox/2.1.332.tmpl and packs/README.md). A managed
-# lead has no such cover, so none may be there.
-steps() {
-  _skill=''
-  [ "$AGENT" = claude ] || _skill=" $D_SKILLS/standin/SKILL.md"
-  step after "run after the configuration kit's project and files steps (the workload account and the projects file $N_LAUNCHER_PROJECTS exist) and after a deploy that installed $D_PROBE; $V_AFTER Each step below names who types it: root, lead is a root step that the lead types on the scratch machine, each logged to the drafts, and that is the owner's hand, as root, on every other host.$V_LEGEND"
-  step workspace "make the workspace folder of the workload user, mode 0700, and in it state, run, the mirror folder, the lead's folder and mailbox, and the project's published folder."
-  cmd "mkdir -m 0700 -- $S_WS"
-  cmd "chown -- $S_WUID:$S_WGID $S_WS"
-  cmd "$S_W mkdir state run state/mirrors state/leads state/leads/$K_LAYOUT_ROLE state/mailbox state/mailbox/$K_LAYOUT_ROLE state/pub state/pub/$S_PROJECT"
-  step mirror "clone the disposable mirror project into the exchange mirror as the workload user, then drop its remote, so that the mirror names no host path. $S_UPSTREAM must be readable by the workload user."
-  cmd "$S_W git clone --mirror --no-hardlinks --template= -- $S_UPSTREAM state/mirrors/$S_PROJECT.git"
-  cmd "$S_W git -C state/mirrors/$S_PROJECT.git remote remove origin"
-  step clone "clone the lead's own tree from the mirror as the workload user, on the branch $S_BRANCH, and point its remote at the mirror's place inside the sandbox ($K_MIRROR_INSIDE/$S_PROJECT.git). Create the empty .git/info/exclude file that prepare needs."
-  cmd "$S_W git clone --no-hardlinks --template= --branch $S_BRANCH -- state/mirrors/$S_PROJECT.git state/leads/$K_LAYOUT_ROLE/tree"
-  cmd "$S_W git -C state/leads/$K_LAYOUT_ROLE/tree remote set-url origin $K_MIRROR_INSIDE/$S_PROJECT.git"
-  cmd "$S_W mkdir state/leads/$K_LAYOUT_ROLE/tree/.git/info"
-  cmd "$S_W touch state/leads/$K_LAYOUT_ROLE/tree/.git/info/exclude"
+# agent_step, inputs_step and check_step: three steps that both modes print.
+# Every line is a call of step or cmd, but for what only one agent has: the
+# stand-in its skill file.
+agent_step() {
   step agent "install the agent's copy: $V_WHAT, the guard hook and a copy of the file the pasta path leads to, named pasta, root-owned and read-only, below $L_AGENTS and outside $N_LIB_DIR."
   cmd "install -d -o root -g root -m 0755 $L_AGENTS $D_AGENT_DIR $D_HOOK_DIR $D_TOOLS"
   cmd "install -o root -g root -m 0555 $S_OUT/$V_NAME $D_AGENT"
   cmd "install -o root -g root -m 0555 $S_OUT/guard-hook $D_HOOK"
   cmd "install -o root -g root -m 0555 $S_PASTA $D_PASTA"
-  step inputs "install the role's sources, the lock and, last, root's managed inputs file in $L_SANDBOX_INPUTS. Stop on any failed command. The lock is root's with the workload group, mode 0640, and empty."
+}
+
+# inputs_step: the update mode keeps the lock that exists. A new file in its
+# place could let a second start take a lock while an earlier one holds the old.
+inputs_step() {
+  if [ "$KIT_MODE" = update ]; then
+    step inputs "install the role's sources and, last, root's managed inputs file in $L_SANDBOX_INPUTS. Stop on any failed command. The lock and the stamp stay as they are: no command here names either."
+  else
+    step inputs "install the role's sources, the lock and, last, root's managed inputs file in $L_SANDBOX_INPUTS. Stop on any failed command. The lock is root's with the workload group, mode 0640, and empty."
+  fi
   cmd "install -d -o root -g root -m 0755 $L_SANDBOX_INPUTS $D_DIR $D_SRC $D_GIDIR $D_ASSIGN $D_PROJ"
   cmd "install -o root -g root -m 0644 $S_OUT/managed-settings.json $D_MS"
   cmd "test ! -L $D_SRC/skills && test ! -L $D_SRC/skills/$S_INS_SHA && test ! -L $D_SETS && install -d -o root -g root -m 0555 $D_SRC/skills $D_SRC/skills/$S_INS_SHA $D_SETS"
@@ -1067,11 +1128,79 @@ steps() {
   cmd 'if test -d "$stage"; then rm -r -- "$stage"; fi'
   cmd "test ! -L $D_GEN && cmp -s -- $S_OUT/instructions.md $D_INS && cmp -s -- $S_OUT/lead.skills.json $D_MANIFEST && diff -qr --no-dereference -- $S_OUT/$SET_REL $D_SKILLS >/dev/null 2>&1 || { echo 'skill generation differs' >&2; false; }"
   cmd "install -o root -g root -m 0644 $S_OUT/git-identity.config $D_GI"
-  cmd "install -o root -g $S_WGID -m 0640 /dev/null $D_LOCK"
+  [ "$KIT_MODE" = update ] || cmd "install -o root -g $S_WGID -m 0640 /dev/null $D_LOCK"
   cmd "install -o root -g root -m 0644 $S_OUT/lead.json $D_JSON"
+}
+
+check_step() {
+  _skill=''
+  [ "$AGENT" = claude ] || _skill=" $D_SKILLS/standin/SKILL.md"
   step check "read back what was installed, as the lead's own account: each file's hash is the HEX of its line in $S_OUT/SHA256SUMS, and the owners and modes are the table's of the README."
   cmd "sha256sum -- $D_JSON $D_MS $D_INS $D_MANIFEST$_skill $D_GI $D_HOOK $D_AGENT"
   cmd "stat -c '%U:%G %a %n' -- $D_JSON $D_MS $D_INS $D_MANIFEST$_skill $D_GI $D_HOOK $D_AGENT $D_LOCK"
+}
+
+# update_steps: the steps of the update mode. Each command installs into the
+# sandbox inputs or, for a new client version, the agents folder, or reads back.
+# None runs as the workload user, and none names the workspace, a path below it,
+# the lock's or the stamp's install, or the stored login.
+update_steps() {
+  if [ "$A_START" = continue ]; then
+    _form="--start continue: the client's --continue, with one fixed prompt to continue from the handoff note in the work tree. The lead's task text must tell it to keep that note."
+  else
+    _form="--start fresh: a new conversation, with the first prompt to do the task in the instructions."
+  fi
+  _new=''
+  if [ "$U_NEWVERSION" = 1 ]; then
+    _new=" The installed lead.json names another client version: the agent step installs Claude Code $K_CLAUDE_VERSION and its guard hook first, and after the check root runs define, as the line after these steps says."
+  fi
+  step after "the update mode, for a lead that has its stamp. Run the steps only after the lead has ended and its units are gone. These are for $_form No step writes into the workspace or below the lead's state folder, the lock and the stamp stay, and the workspace gets no new sign-in: end-login and remove-login of the first STEPS still come after the lead's last run; $V_AFTER$_new Each step below names who types it: root, lead is a root step that the lead types on the scratch machine, each logged to the drafts, and that is the owner's hand, as root, on every other host."
+  [ "$U_NEWVERSION" = 0 ] || agent_step
+  inputs_step
+  check_step
+  start_step
+}
+
+start_step() {
+  step start "no step here starts a unit, a holder or a lead; every start needs the seat decision. On every host but the scratch machine each root, lead step above is the owner's hand, as root."
+}
+
+# steps: every line is a call of step or cmd, or its continuation, but for what
+# only one agent has: the stand-in its skill file, the Claude lead the seven
+# steps of the owner's sign-in.
+#
+# Only sign-in and sign-in-check print a command that runs the agent, and both
+# come before the stamp, so before any start. Once a lead has run, its config
+# folder is lead-written: a planted setting could run a program as the workload
+# user, outside the sandbox and the network limit. So no later step runs the
+# client on that folder, not even to sign out, and no command prints, copies,
+# hashes or measures the stored login.
+#
+# sign-in-check stops on a name that starts with settings and on agents and
+# plugins. Those are the names the pack's delivery for 2.1.332 covers with files
+# of its own (packs/claude/sandbox/2.1.332.tmpl and packs/README.md). A managed
+# lead has no such cover, so none may be there.
+steps() {
+  if [ "$KIT_MODE" = update ]; then
+    update_steps
+    return
+  fi
+  step after "run after the configuration kit's project and files steps (the workload account and the projects file $N_LAUNCHER_PROJECTS exist) and after a deploy that installed $D_PROBE; $V_AFTER Each step below names who types it: root, lead is a root step that the lead types on the scratch machine, each logged to the drafts, and that is the owner's hand, as root, on every other host.$V_LEGEND"
+  step workspace "make the workspace folder of the workload user, mode 0700, and in it state, run, the mirror folder, the lead's folder and mailbox, and the project's published folder."
+  cmd "mkdir -m 0700 -- $S_WS"
+  cmd "chown -- $S_WUID:$S_WGID $S_WS"
+  cmd "$S_W mkdir state run state/mirrors state/leads state/leads/$K_LAYOUT_ROLE state/mailbox state/mailbox/$K_LAYOUT_ROLE state/pub state/pub/$S_PROJECT"
+  step mirror "clone the disposable mirror project into the exchange mirror as the workload user, then drop its remote, so that the mirror names no host path. $S_UPSTREAM must be readable by the workload user."
+  cmd "$S_W git clone --mirror --no-hardlinks --template= -- $S_UPSTREAM state/mirrors/$S_PROJECT.git"
+  cmd "$S_W git -C state/mirrors/$S_PROJECT.git remote remove origin"
+  step clone "clone the lead's own tree from the mirror as the workload user, on the branch $S_BRANCH, and point its remote at the mirror's place inside the sandbox ($K_MIRROR_INSIDE/$S_PROJECT.git). Create the empty .git/info/exclude file that prepare needs."
+  cmd "$S_W git clone --no-hardlinks --template= --branch $S_BRANCH -- state/mirrors/$S_PROJECT.git state/leads/$K_LAYOUT_ROLE/tree"
+  cmd "$S_W git -C state/leads/$K_LAYOUT_ROLE/tree remote set-url origin $K_MIRROR_INSIDE/$S_PROJECT.git"
+  cmd "$S_W mkdir state/leads/$K_LAYOUT_ROLE/tree/.git/info"
+  cmd "$S_W touch state/leads/$K_LAYOUT_ROLE/tree/.git/info/exclude"
+  agent_step
+  inputs_step
+  check_step
   step prepare "run the prepare mode as the workload user, in the workspace; it takes the lock, makes the lead's folders and mount points, runs no git and writes no stamp. It must print one line and exit 0; on anything else stop, change nothing and report. It may be run again after a fix while no stamp exists."
   cmd "$S_W $D_PROBE --managed-prepare --inputs $D_JSON"
   if [ "$AGENT" = claude ]; then
@@ -1100,10 +1229,10 @@ steps() {
   fi
   step stamp "write the stamp, only after prepare exited 0; it is the last write, and a later re-provision starts by root removing it.$V_STAMP"
   cmd "install -o root -g root -m 0644 /dev/null $D_STAMP"
-  step start "no step here starts a unit, a holder or a lead; every start needs the seat decision. On every host but the scratch machine each root, lead step above is the owner's hand, as root."
+  start_step
   if [ "$AGENT" = claude ]; then
     step end-login "right after the lead has ended and its units are gone, or as soon as the run is called off after a sign-in, the owner ends this one login on the account's own settings page: the Claude Code entry with the time noted at the sign-in. Do not end a web, desktop or phone session in its place: that signs you out there and leaves this login working. Then look at the page again. The entry must be gone, and your other sessions must still be there. The page is the only evidence this step gives. It does not prove that the stored login stopped working. If the entry cannot be found or cannot be ended, do remove-login all the same and tell the lead at once. Never use the control that signs out every session, but for one case: a lead has run here and this entry cannot be found or ended. Then that control is the only way left, and only the owner decides to use it, because it ends the owner's other sessions too. Once a lead has run here, never run the client on the lead's folder again, because the lead can write there."
-    step remove-login "after end-login the owner removes the stored login from the lead's folder as the workload user. The command must print exactly the words the stored login is gone. On anything else the stored login is not a file under this name: tell the lead. If the sign-in stored nothing, so that sign-in-check found no such file, the failure only says that there was nothing to remove. If the command asks before it removes a write-protected file, answer y. The command removes a file and ends no login. A copy that a program of the lead made stays valid until end-login has taken effect. Once a lead has run here, this workspace is not started again and gets no new sign-in. A new login then needs a new workspace."
+    step remove-login "after end-login the owner removes the stored login from the lead's folder as the workload user. The command must print exactly the words the stored login is gone. On anything else the stored login is not a file under this name: tell the lead. If the sign-in stored nothing, so that sign-in-check found no such file, the failure only says that there was nothing to remove. If the command asks before it removes a write-protected file, answer y. The command removes a file and ends no login. A copy that a program of the lead made stays valid until end-login has taken effect. Once a lead has run here, this workspace is started again only through the kit's update mode, which writes nothing into it, and it still gets no new sign-in. A new login then needs a new workspace."
     cmd "$S_W sh -c 'test ! -L \"\$0\" && rm -- \"\$0\" && test ! -e \"\$0\" && test ! -L \"\$0\" && echo the stored login is gone' $_cfg/.credentials.json"
   fi
 }
@@ -1124,8 +1253,18 @@ file_table() {
   say "made lead.provisioned -> $D_STAMP root:root 0644"
 }
 
+# after_provisioning: what comes after the steps. In the update mode only a new
+# client version needs define: define compares the provider, the version and the
+# mode, and the planner rereads root's file at each start card.
 after_provisioning() {
-  say "After enrollment and the stamp, root runs: $N_LIB_DIR/$N_DAEMON_EXE admin define --project $S_PROJECT"
+  if [ "$KIT_MODE" = write ]; then
+    say "After enrollment and the stamp, root runs: $N_LIB_DIR/$N_DAEMON_EXE admin define --project $S_PROJECT"
+  elif [ "$U_NEWVERSION" = 1 ]; then
+    say "After the check, root runs: $N_LIB_DIR/$N_DAEMON_EXE admin define --project $S_PROJECT"
+    say "It must print updated: the lead's record then names Claude Code $K_CLAUDE_VERSION."
+  else
+    say "No define: the installed lead.json names Claude Code $K_CLAUDE_VERSION already."
+  fi
   say "Select the lead at the desk, press w for its window, then s for its start card."
 }
 
@@ -1202,9 +1341,94 @@ check_out() {
   return 0
 }
 
-# host_checks: a production marker, then the dev folders, the probe, the stamp,
-# the tools, the agent's file, the upstream and, last because it reads the whole
-# file, the agent's pin.
+# judge_stamp: the update mode's stamp, an empty presence file that names
+# nothing (managedprovision CheckStamp). It must be there, not as a link.
+judge_stamp() {
+  _st=$ROOTP$L_SANDBOX_INPUTS/$S_PROJECT/lead.provisioned
+  if [ ! -e "$_st" ] && [ ! -L "$_st" ]; then
+    ERR='refused: not-provisioned the lead has no stamp: --update is for a lead that --write provisioned and root stamped'
+    return 1
+  fi
+  if [ -L "$_st" ] || [ ! -f "$_st" ] || [ -s "$_st" ]; then
+    ERR='refused: stamp the stamp is a link or not an empty regular file'
+    return 1
+  fi
+  return 0
+}
+
+# The installed lead.json in the form render writes it: one line, the members
+# in the kit's order, and no backslash, so that each string ends at the next
+# quote. It prints "ERR refused: ..." for the first refusal, else "OK VERSION",
+# the inputs' runtime_version.
+AWK_INSTALLED='
+function bad(r) { print "ERR refused: installed lead.json " r; done = 1; exit 0 }
+function lit(l) { if (substr(s, 1, length(l)) != l) bad(form); s = substr(s, length(l) + 1) }
+function val(   i, v) { i = index(s, "\""); if (i == 0) bad(form); v = substr(s, 1, i - 1); s = substr(s, i); return v }
+BEGIN { form = "is not in the form this kit writes" }
+NR > 1 { bad(form) }
+{
+  s = $0
+  lit("{\"version\":3,\"project\":\""); p = val()
+  lit("\",\"layout_role\":\""); r = val()
+  lit("\",\"workspace\":\""); w = val()
+  lit("\",\"inputs\":{\"version\":1,\"canary\":false,\"project\":\""); if (val() != p) bad(form)
+  lit("\",\"layout_role\":\""); if (val() != r) bad(form)
+  lit("\",\"state_root\":\""); if (val() != w "/state") bad(form)
+  lit("\",\"runtime_root\":\""); if (val() != w "/run") bad(form)
+  lit("\",\"runtime\":\""); val()
+  lit("\",\"runtime_version\":\""); v = val()
+  lit("\",")
+  if (length(v) > 64 || v !~ /^[0-9A-Za-z][0-9A-Za-z.+-]*$/) bad(form)
+  i = index(s, ",\"card\":{\"definition\":{\"revision\":\"")
+  if (i == 0) bad(form)
+  s = substr(s, i)
+  lit(",\"card\":{\"definition\":{\"revision\":\""); val()
+  lit("\"},\"provider\":{\"name\":\""); n = val()
+  if (p != want) bad("names another project than --project")
+  if (r != role) bad("names another layout role than " role)
+  if (w != ws) bad("names another workspace than the line of --project in the projects file")
+  if (n != "claude") bad("is not a Claude lead: its card names another provider, and a stand-in is never updated")
+}
+END { if (!done) print "OK " v }
+'
+
+# judge_installed FILE: root's lead.json that is installed for the project. It
+# sets U_NEWVERSION. Nothing of the file but its version is kept, and nothing of
+# it is printed or rendered.
+judge_installed() {
+  _lj=$1
+  if [ -L "$_lj" ] || [ ! -f "$_lj" ] || [ ! -r "$_lj" ]; then
+    ERR='refused: installed lead.json is missing, a link or not a readable regular file'
+    return 1
+  fi
+  _lsz=$(wc -c < "$_lj")
+  _lnl=$(tr -cd '\012' < "$_lj" | wc -c)
+  _lbs=$(tr -cd '\\' < "$_lj" | wc -c)
+  if [ $((_lsz + 0)) -gt 65536 ] || ! plain_text "$_lj" || [ $((_lnl + 0)) -ne 1 ] || [ $((_lbs + 0)) -ne 0 ]; then
+    ERR='refused: installed lead.json is not in the form this kit writes'
+    return 1
+  fi
+  _res=$(awk -v want="$S_PROJECT" -v role="$K_LAYOUT_ROLE" -v ws="$S_WS" "$AWK_INSTALLED" "$_lj")
+  case $_res in
+    'OK '?*) ;;
+    'ERR '*)
+      ERR=${_res#ERR }
+      return 1
+      ;;
+    *)
+      ERR='refused: installed lead.json could not be read'
+      return 1
+      ;;
+  esac
+  U_NEWVERSION=0
+  [ "${_res#OK }" = "$K_CLAUDE_VERSION" ] || U_NEWVERSION=1
+  return 0
+}
+
+# host_checks: a production marker, then the dev folders, the probe, the stamp
+# (for --update: the stamp and the installed lead.json), the tools, the agent's
+# file, the upstream (--write only) and, last because it reads the whole file,
+# the agent's pin.
 host_checks() {
   for _m in $(printf '%s' "$L_MARKERS" | awk 'NF == 2 { print $1 ":" $2 }'); do
     if marker_hit "${_m%%:*}" "${_m#*:}"; then
@@ -1224,8 +1448,11 @@ host_checks() {
     ERR='refused: no-probe the probe is not a regular file in the dev executable folder: the deploy kit comes first'
     return 1
   fi
-  if [ -e "$ROOTP$L_SANDBOX_INPUTS/$S_PROJECT/lead.provisioned" ] || [ -L "$ROOTP$L_SANDBOX_INPUTS/$S_PROJECT/lead.provisioned" ]; then
-    ERR='refused: provisioned the lead has its stamp: removing it is root'"'"'s deliberate act'
+  if [ "$KIT_MODE" = update ]; then
+    judge_stamp || return 1
+    judge_installed "$ROOTP$L_SANDBOX_INPUTS/$S_PROJECT/lead.json" || return 1
+  elif [ -e "$ROOTP$L_SANDBOX_INPUTS/$S_PROJECT/lead.provisioned" ] || [ -L "$ROOTP$L_SANDBOX_INPUTS/$S_PROJECT/lead.provisioned" ]; then
+    ERR='refused: provisioned the lead has its stamp: removing it is root'"'"'s deliberate act; --update serves a lead that has it'
     return 1
   fi
   if [ -L "$ROOTP$A_BWRAP" ] || [ ! -f "$ROOTP$A_BWRAP" ]; then
@@ -1242,7 +1469,7 @@ host_checks() {
     ERR="refused: $V_OPTION --$V_OPTION is not a regular, non-empty file (a link is refused$_hint)"
     return 1
   fi
-  if [ ! -d "$ROOTP$A_UPSTREAM" ]; then
+  if [ "$KIT_MODE" = write ] && [ ! -d "$ROOTP$A_UPSTREAM" ]; then
     ERR='refused: upstream --upstream is not a folder'
     return 1
   fi
@@ -1298,7 +1525,7 @@ do_write() {
   fi
   say "$S_STEPS"
   after_provisioning
-  say 'write: ok'
+  say "$KIT_MODE: ok"
 }
 
 # --- the sample write ----------------------------------------------------------
@@ -1318,10 +1545,9 @@ sample_files() {
   PROJECTS_FILE=$ST/sample/projects TASK_FILE=$ST/sample-claude/task
 }
 
-# sample_write ROOT OUT AGENT: the write path over a sample tree.
-sample_write() {
-  sample_of "$3"
-  ROOT=$1 OUT=$2
+# sample_root ROOT: the sample tree's own rules.
+sample_root() {
+  ROOT=$1
   case $ROOT in
     /) refuse sample 'ROOT is the root of the host' ;;
   esac
@@ -1333,7 +1559,28 @@ sample_write() {
   fi
   ROOTP=$ROOT SAMPLE=1 LIVE=0 ST_MODE=1
   sample_files
+}
+
+# sample_write ROOT OUT AGENT: the write path over a sample tree.
+sample_write() {
+  sample_of "$3"
+  sample_root "$1"
+  OUT=$2
   judge_file "$ST/sample$SFX/args" || refuse_err
+  do_write
+}
+
+# sample_update ROOT OUT START: the update path over a sample tree, which must
+# hold the stamp and an installed lead.json.
+sample_update() {
+  case $3 in
+    fresh | continue) ;;
+    *) usage ;;
+  esac
+  KIT_MODE=update
+  sample_root "$1"
+  OUT=$2
+  judge_file "$ST/sample-update/args" --start "$3" || refuse_err
   do_write
 }
 
@@ -1346,6 +1593,13 @@ real_write() {
   ROOT=/ ROOTP='' SAMPLE=0 LIVE=1 ST_MODE=0
   judge_all "$@" || refuse_err
   do_write
+}
+
+# --- --update ------------------------------------------------------------------
+
+real_update() {
+  KIT_MODE=update
+  real_write "$@"
 }
 
 # --- --self-test ---------------------------------------------------------------
@@ -1386,20 +1640,44 @@ st_cmp() {
 
 # st_golden AGENT: renders the sample and compares every file with its golden.
 st_golden() {
-  ROOT=/ SAMPLE=1 LIVE=0 ST_MODE=1
+  KIT_MODE=write ROOT=/ SAMPLE=1 LIVE=0 ST_MODE=1
   sample_of "$1"
   sample_files
   if ! judge_file "$ST/sample$SFX/args"; then
     st_bad "sample$SFX: the sample is refused: ${ERR#refused: }"
     return 0
   fi
+  st_render "sample$SFX"
+}
+
+# st_golden_update FORM START INSTALLED NEW: the update mode's sample with
+# --start START, over the installed lead.json INSTALLED, against the golden
+# golden-update-FORM; NEW is the U_NEWVERSION that INSTALLED must give.
+st_golden_update() {
+  KIT_MODE=update ROOT=/ SAMPLE=1 LIVE=0 ST_MODE=1 SFX=-update-$1
+  sample_files
+  if ! judge_file "$ST/sample-update/args" --start "$2"; then
+    st_bad "golden$SFX: the sample is refused: ${ERR#refused: }"
+  elif ! judge_installed "$3"; then
+    st_bad "golden$SFX: the installed lead.json is refused: ${ERR#refused: }"
+  elif [ "$U_NEWVERSION" != "$4" ]; then
+    st_bad "golden$SFX: the installed lead.json does not give the form of the golden"
+  else
+    st_render "golden$SFX"
+  fi
+  KIT_MODE=write U_NEWVERSION=0
+}
+
+# st_render WHAT: render the judged sample and compare every file with its
+# golden, golden$SFX.
+st_render() {
   if [ -L "$AGENT_SRC" ] || [ ! -s "$AGENT_SRC" ]; then
-    st_bad "sample$SFX: the $V_NOUN sample is missing or empty"
+    st_bad "$1: the $V_NOUN sample is missing or empty"
     return 0
   fi
   render "$AGENT_SRC" || { st_bad 'could not hash the sample'; return; }
   if [ -n "$V_PIN" ] && [ "$R_AHASH" != "$V_PIN" ]; then
-    st_bad "sample$SFX: the agent sample is not the pinned one"
+    st_bad "$1: the agent sample is not the pinned one"
   fi
   S_OUT=OUT
   set_step_values
@@ -1433,7 +1711,7 @@ EOF
 st_bad_one() {
   _d=${1%/}
   _c=${_d##*/}
-  ROOT=/ SAMPLE=1 LIVE=0 ST_MODE=1
+  KIT_MODE=write ROOT=/ SAMPLE=1 LIVE=0 ST_MODE=1
   sample_files
   [ ! -f "$_d/projects" ] || PROJECTS_FILE=$_d/projects
   [ ! -f "$_d/task" ] || TASK_FILE=$_d/task
@@ -1476,6 +1754,31 @@ st_steps() {
   fi
 }
 
+# st_steps_update: K_UPDATE_WHO and the update mode's steps name the same five
+# steps in the same order for a new client version, and the same without the
+# agent step otherwise, for each --start.
+st_steps_update() {
+  KIT_MODE=update SFX=-update
+  set_agent claude
+  set_placeholders
+  _want=$(printf '%s\n' "$V_WHO" | awk 'NF { print $1 }')
+  _want0=$(printf '%s\n' "$_want" | awk '$1 != "agent"')
+  _ok=1
+  for A_START in fresh continue; do
+    U_NEWVERSION=1
+    _got=$(all_steps | sed -n 's/^step \([a-z-]*\) (.*/\1/p')
+    U_NEWVERSION=0
+    _got0=$(all_steps | sed -n 's/^step \([a-z-]*\) (.*/\1/p')
+    if [ "$_want" != "$_got" ] || [ "$_want0" != "$_got0" ]; then _ok=0; fi
+  done
+  if [ "$_ok" = 1 ] && [ "$(printf '%s\n' "$_want" | wc -l | tr -d ' ')" = 5 ]; then
+    st_ok 'steps-update: the 5 ids of K_UPDATE_WHO, in order, the agent step for a new client version only'
+  else
+    st_bad 'steps-update: the update steps and K_UPDATE_WHO differ'
+  fi
+  KIT_MODE=write A_START=''
+}
+
 # st_markers: the marker list holds the nine rows of CheckHost.
 st_markers() {
   _nm=$(printf '%s\n' "$L_MARKERS" | awk 'NF == 2 { n++ } END { print n + 0 }')
@@ -1497,11 +1800,17 @@ self_test() {
   st_markers
   st_steps standin K_WHO 10
   st_steps claude K_CLAUDE_WHO 17
+  st_steps_update
   st_digest K_PROFILE_DIGEST "$K_PROFILE_DIGEST"
   st_digest K_CLAUDE_PROFILE_DIGEST "$K_CLAUDE_PROFILE_DIGEST"
   st_digest K_CLAUDE_SHA256 "$K_CLAUDE_SHA256"
   st_golden standin
   st_golden claude
+  # The installed lead.json of fresh and continue is the first mode's golden;
+  # sample-update/lead.json names another client version.
+  st_golden_update fresh fresh "$ST/golden-claude/lead.json" 0
+  st_golden_update continue continue "$ST/golden-claude/lead.json" 0
+  st_golden_update version continue "$ST/sample-update/lead.json" 1
   st_bad_cases
   if [ "$ST_FAIL" -ne 0 ]; then
     say "$ME self-test: $ST_FAIL of $ST_N checks failed"
@@ -1543,6 +1852,8 @@ case ${1-} in
       [ "$ST_FAIL" -eq 0 ] || exit 1
     elif { [ $# -eq 4 ] || [ $# -eq 5 ]; } && [ "$2" = write ]; then
       sample_write "$3" "$4" "${5-standin}"
+    elif [ $# -eq 5 ] && [ "$2" = update ]; then
+      sample_update "$3" "$4" "$5"
     else
       usage
     fi
@@ -1550,6 +1861,10 @@ case ${1-} in
   --write)
     shift
     real_write "$@"
+    ;;
+  --update)
+    shift
+    real_update "$@"
     ;;
   *) usage ;;
 esac
