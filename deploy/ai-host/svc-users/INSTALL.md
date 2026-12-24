@@ -434,6 +434,10 @@ cause is repaired, start the socket again by hand.
 
 ## Upgrades are not this kit's
 
+Before either upgrade below, make sure that the host's own copy of the names
+file holds every key of the current `release.names`, the three `RENDER_EGRESS_`
+lines included. The kit refuses a copy without them, with `--dry` too.
+
 If phase base ran before the anchor relay existed, `svc-users.sh --check`
 reports `ServiceAccountMissing` for `ataniq-render-anchor-relay`. The new
 release render unit adds `Wants=` and `After=` for the relay. Phase base
@@ -462,9 +466,8 @@ the account. As owner, upgrade by hand as root on the AI host.
 
 If phase base ran before the egress proxy existed, `svc-users.sh --check`
 reports `ServiceAccountMissing` for `ataniq-render-egress`. As owner, on the AI
-host, add the three `RENDER_EGRESS_` lines of `release.names` to the host's own
-copy of the names file (the kit refuses a copy without them), and run phase base
-again as root. No existing file changes, so it makes only the account and the
+host, once the names file is complete as said above, run phase base again as
+root. No existing file changes, so it makes only the account and the
 two unit files. Then run `systemctl daemon-reload`.
 
 The kit installs a layout once. A step whose target is already there in another
