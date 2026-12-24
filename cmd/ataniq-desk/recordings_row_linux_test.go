@@ -322,6 +322,44 @@ func TestDeskRecordingsRowWords(t *testing.T) {
 		})
 	})
 
+	t.Run("a prompt that ended is published with an unchanged answer", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			f := newControlPeer(t)
+			lister := newHeldLister()
+			defer lister.releaseAll()
+			f.tuneViews = func(v *Views) {
+				v.recordings = newRecordings("/nonexistent", 0)
+				v.recordings.read = lister.read
+			}
+			w := f.worker()
+			lister.started(t, "tools", *f.row.Launch)
+			lister.answer("tools", recordingOn)
+			w.waitRecording(t, recordingOn)
+			w.next() // the tick's screen; a listing runs
+			lister.started(t, "tools", *f.row.Launch)
+			w.press('L')
+			prompt := w.screen
+			if !prompt.promptLive() || prompt.confirm.Op != clientapi.OpDeskLock {
+				t.Fatal("no lock prompt")
+			}
+			before := f.requestIndex()
+			// The terminal cancels the prompt by itself, as at a paint that
+			// cannot show it, and the listing then answers what was shown.
+			prompt.generation.cancelled.Store(true)
+			lister.answer("tools", recordingOn)
+			if n := w.published(); n != 1 || w.screen.confirm.Op != "" || w.screen.promptLive() || w.screen.recordingText() != recordingOn {
+				t.Fatalf("%d screens, prompt %q", n, w.screen.confirm.Op)
+			}
+			// A key typed at the screen with the prompt does not act.
+			w.keys <- deskKey{prompt, 'w', testRows, testCols, 0}
+			w.published()
+			f.checkOperations(before)
+			if w.screen.requestID != "" {
+				t.Fatal("the key typed at the ended prompt requested a window")
+			}
+		})
+	})
+
 	t.Run("a listing of an earlier connection", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			lister := newHeldLister()

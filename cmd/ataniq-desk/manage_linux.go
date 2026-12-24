@@ -195,6 +195,11 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 	republish := true
 	for {
 		if !s.promptLive() {
+			// The terminal can cancel a prompt by itself, as at a paint
+			// that cannot show it, so the clearing is always published.
+			if s.confirm != (desk.Confirmation{}) || s.send != (sendPrompt{}) {
+				republish = true
+			}
 			s.confirm, s.send = desk.Confirmation{}, sendPrompt{}
 		}
 		if republish {
