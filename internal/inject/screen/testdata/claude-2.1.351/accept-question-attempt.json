@@ -1,0 +1,29 @@
+{
+ "source": "capture/launch-1/0003",
+ "description": "agent working after it found no question tool; no dialog",
+ "cols": 80,
+ "rows": 24,
+ "cursor_x": 2,
+ "cursor_y": 21,
+ "cursor_hidden": true,
+ "alt_screen": true,
+ "title": "Branch commit and check result",
+ "faint": [
+  {
+   "row": 2,
+   "from": 5,
+   "to": 6
+  },
+  {
+   "row": 3,
+   "from": 5,
+   "to": 6
+  }
+ ],
+ "want": {
+  "known": true,
+  "composer": true,
+  "mode": "acceptEdits",
+  "working": true
+ }
+}

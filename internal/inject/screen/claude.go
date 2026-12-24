@@ -7,7 +7,8 @@ import (
 )
 
 // claude reads the screens of claude. The layout below is the same for every
-// tested version; what a version's footer may say is its grammar.
+// tested version; what a version's footer may say and what its composer may
+// hold is its grammar.
 //
 // Layout, from the recorded screens: the composer is a box between two
 // full-width rules of '─' at the bottom. Its first row starts with the prompt
@@ -16,7 +17,9 @@ import (
 // the lower rule and the last row of the screen: the mode line, or, while a
 // collapsed paste ("[Pasted text #1 +20 lines]") is in the composer, the hint
 // "paste again to expand" and no mode. An open dialog has no
-// composer box: it ends in a row that starts with "Esc to cancel".
+// composer box: it ends in a row that starts with "Esc to cancel". No dialog of
+// 2.1.351 is recorded. The marks are looked for on its screens too, because a
+// mark only ever makes a screen look less idle.
 type claude struct{ claudeGrammar }
 
 // maxClaudeBox is the tallest composer box that is read.
@@ -24,8 +27,11 @@ const maxClaudeBox = 30
 
 // claudeGrammar is what the recorded screens of one version show, as data for
 // the one reader. A footer it does not hold is unknown, also when another
-// version draws it.
+// version draws it. A version is read by whole lines, or by modes and hints.
 type claudeGrammar struct {
+	// lines maps a whole footer row, with its two blanks of indent, to what it
+	// says. Nothing in it varies: another count or order is another line.
+	lines map[string]claudeFooter
 	// modes maps the first part of the footer to a short mode name.
 	modes map[string]string
 	// hints are the other parts of the footer, each separated from the others
@@ -36,6 +42,23 @@ type claudeGrammar struct {
 	// It is accepted only together with the pasted-text marker in the
 	// composer. Empty when no such screen of the version is recorded.
 	pasteFooter string
+	// filled is true when composers of the version that hold something are
+	// recorded. Left out, only a composer of one row that holds nothing is
+	// known: text, a hint or a second row is unknown.
+	filled bool
+	// narrowest is the fewest columns a screen may have; a narrower one is
+	// unknown. A working footer cut at the right edge can be the resting one
+	// to the letter. Left out, no width is known.
+	narrowest int
+}
+
+// claudeFooter is what a footer row says.
+type claudeFooter struct {
+	mode string
+	// working is true with the working hint, shell with a shell count.
+	working, shell bool
+	// paste is true for the paste footer, which says nothing else.
+	paste bool
 }
 
 // claudeGrammars holds the grammar of every tested version, by the version as
@@ -55,6 +78,24 @@ var claudeGrammars = map[string]claudeGrammar{
 		// row1/claude-s2 mark-017 and mark-018, row2/cfg4-B-claude-r2
 		// dump-f-paste.
 		pasteFooter: "paste again to expand",
+		filled:      true,
+		narrowest:   minCols,
+	},
+	// Each line is named by the recorded screens that show it.
+	"2.1.351": {
+		lines: map[string]claudeFooter{
+			// accept-idle-after-turn.
+			"  ⏵⏵ accept edits on (shift+tab to cycle)": {mode: "acceptEdits"},
+			// accept-working, accept-plan-attempt.
+			"  ⏵⏵ accept edits on (shift+tab to cycle) · esc to interrupt": {mode: "acceptEdits", working: true},
+			// accept-start, accept-continue-start, accept-refused-tool,
+			// accept-question-attempt.
+			"  ⏵⏵ accept edits on (shift+tab to cycle) · esc to interrupt · ← for agents": {mode: "acceptEdits", working: true},
+			// accept-background-running.
+			"  ⏵⏵ accept edits on · 1 shell · esc to interrupt · ↓ to manage": {mode: "acceptEdits", working: true, shell: true},
+		},
+		// The width of every recorded screen.
+		narrowest: 80,
 	},
 }
 
@@ -91,19 +132,13 @@ func claudeMarks(g *grid) []string {
 	return marks
 }
 
-// claudeFooter is what a footer row says.
-type claudeFooter struct {
-	mode string
-	// working is true with the working hint, shell with a shell count.
-	working, shell bool
-	// paste is true for the paste footer, which says nothing else.
-	paste bool
-}
-
 // footer reads the footer row. ok is false for any footer that is not one of
 // the version's recorded kinds.
 func (v claudeGrammar) footer(rs []rune) (f claudeFooter, ok bool) {
 	rs = trimRight(rs)
+	if f, ok = v.lines[string(rs)]; ok {
+		return f, true
+	}
 	if leadingSpaces(rs) != 2 {
 		return claudeFooter{}, false
 	}
@@ -141,6 +176,9 @@ func (c claude) Read(s Snapshot) Reading {
 	if !s.AltScreen {
 		return unknown("not on the alternate screen")
 	}
+	if c.narrowest == 0 || s.Cols < c.narrowest {
+		return unknown("screen is narrower than any recorded for this version")
+	}
 	lower := g.last - 1
 	if lower < 1 || !g.isRule(lower) {
 		return unknown("no composer box: no rule line directly above the last row")
@@ -162,6 +200,9 @@ func (c claude) Read(s Snapshot) Reading {
 	first := box[0]
 	if len(first) == 0 || first[0] != '❯' || (len(first) > 1 && !unicode.IsSpace(first[1])) {
 		return unknown("composer box has no prompt row")
+	}
+	if !c.filled && (len(box) > 1 || composerText(box, 2) != "") {
+		return unknown("composer is not one blank row: no such screen of this version is recorded")
 	}
 	foot, ok := c.footer(g.rows[g.last])
 	if !ok {

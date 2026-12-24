@@ -107,6 +107,9 @@ type Entry struct {
 	Aliases []string
 	// App is the app name the runtime's OSC 7501 reports carry.
 	App string
+	// IdleWithoutReport is true when the version can be idle with no report of
+	// the session (versions.Entry.IdleWithoutReport).
+	IdleWithoutReport bool
 }
 
 // Tested returns the table of package versions: every runtime and version
@@ -115,7 +118,7 @@ func Tested() []Entry {
 	tested := versions.Tested()
 	out := make([]Entry, len(tested))
 	for i, e := range tested {
-		out[i] = Entry{Runtime: e.Runtime, Version: e.Version, Aliases: e.Aliases, App: e.App}
+		out[i] = Entry{Runtime: e.Runtime, Version: e.Version, Aliases: e.Aliases, App: e.App, IdleWithoutReport: e.IdleWithoutReport}
 	}
 	return out
 }
@@ -126,8 +129,10 @@ func Tested() []Entry {
 type Classifier struct {
 	runtime string
 	app     string
-	rec     screen.Recogniser
-	rules   title.Rules
+	// withoutReport is the entry's IdleWithoutReport.
+	withoutReport bool
+	rec           screen.Recogniser
+	rules         title.Rules
 }
 
 // Lookup returns the classifier for a runtime and version from the table of
@@ -139,15 +144,20 @@ func Lookup(runtime, version string) (Classifier, bool) {
 	if !ok {
 		return Classifier{}, false
 	}
-	rec, ok := screen.For(runtime, version)
+	return newClassifier(e)
+}
+
+// newClassifier returns the classifier of a table entry.
+func newClassifier(e versions.Entry) (Classifier, bool) {
+	rec, ok := screen.For(e.Runtime, e.Version)
 	if !ok {
 		return Classifier{}, false
 	}
-	rules, ok := title.For(runtime, version)
+	rules, ok := title.For(e.Runtime, e.Version)
 	if !ok {
 		return Classifier{}, false
 	}
-	return Classifier{runtime: runtime, app: e.App, rec: rec, rules: rules}, true
+	return Classifier{runtime: e.Runtime, app: e.App, withoutReport: e.IdleWithoutReport, rec: rec, rules: rules}, true
 }
 
 // Runtime returns the runtime of the classifier, or an empty string for the
@@ -289,7 +299,7 @@ func (c Classifier) decide(in Input, scr screen.Reading, tit title.Reading, rep 
 	case "codex":
 		return decideCodex(scr, tit, rep)
 	case "claude":
-		return decideClaude(in, scr, tit, rep)
+		return decideClaude(in, scr, tit, rep, c.withoutReport)
 	}
 	return StateUnknown
 }
@@ -323,8 +333,8 @@ func claudePasteHidden(scr screen.Reading) bool {
 }
 
 // decideClaude: the recogniser is required, the report and the title can only
-// veto.
-func decideClaude(in Input, scr screen.Reading, tit title.Reading, rep report) State {
+// veto. Unless withoutReport is true, an idle or done report is required as well.
+func decideClaude(in Input, scr screen.Reading, tit title.Reading, rep report, withoutReport bool) State {
 	switch {
 	case rep.says(osc7501.StateWorking):
 		return StateWorking
@@ -337,13 +347,13 @@ func decideClaude(in Input, scr screen.Reading, tit title.Reading, rep report) S
 	if !scr.Composer || scr.Dialog || !scr.CursorInComposer {
 		return StateUnknown
 	}
+	if (!withoutReport || claudePasteHidden(scr)) && !rep.says(osc7501.StateIdle, osc7501.StateDone) {
+		return StateUnknown
+	}
 	if claudePasteHidden(scr) {
-		// The state is not shown on screen: it comes from the report, and a
+		// The state is not shown on screen: it came from the report, and a
 		// background task without a report of its own is not observed
 		// (Classification.ReportOnly).
-		if !rep.says(osc7501.StateIdle, osc7501.StateDone) {
-			return StateUnknown
-		}
 		return StateIdle
 	}
 	if in.ExpectedMode == "" || scr.Mode != in.ExpectedMode {

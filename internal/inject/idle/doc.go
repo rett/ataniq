@@ -6,14 +6,14 @@
 //
 // The tested table is the one of package versions. Lookup returns a Classifier
 // only for the runtimes and versions in it, the ones that were recorded:
-// claude 2.1.325, and codex 0.169 (also spelled 0.169.0, which is how codex
-// reports itself), today. Any other pair has no classifier and nothing is
-// guessed from a neighbouring version. The zero Classifier classifies
-// everything as unknown. Tested lists the table for the documentation and for
-// the holder's status.
+// claude 2.1.325 and 2.1.351, and codex 0.169 (also spelled 0.169.0, which is
+// how codex reports itself), today. Any other pair has no classifier and
+// nothing is guessed from a neighbouring version. The zero Classifier
+// classifies everything as unknown. Tested lists the table for the
+// documentation and for the holder's status.
 //
 // The package is provisional and unqualified: built from recorded sessions of
-// one version per runtime, with no live qualification yet.
+// the tested versions, with no live qualification yet.
 //
 // The rules, for both runtimes:
 //
@@ -56,6 +56,13 @@
 // does not rule out a background task that no report showed: only the fence's
 // check after its own paste may accept it, and every other consumer (status,
 // notices, the check before a paste) must treat ReportOnly as not idle.
+//
+// The last rule but one, that no report leaves the screen's answer, holds for
+// claude 2.1.325 only (versions.Entry.IdleWithoutReport). claude 2.1.351 also
+// needs an idle or done report: with no report it is unknown. No recorded screen
+// of it is idle, because all of them have a hidden cursor. With a visible cursor
+// at a blank composer, the resting footer and such a report it is idle, and no
+// such screen is recorded yet.
 //
 // The state does not say whether the composer is empty. Classification.
 // ComposerEmpty is copied from the screen reading and is separate: a composer

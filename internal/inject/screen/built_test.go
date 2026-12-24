@@ -673,3 +673,248 @@ func TestClaude325ReadingsUnchanged(t *testing.T) {
 		t.Errorf("%d recorded screens, want 24", n)
 	}
 }
+
+// TestAcceptEditsFixtures: the recorded screens of claude 2.1.351 are these
+// eight, each a blank composer with a hidden cursor under an accept-edits
+// footer. The cursor keeps every one of them from reading as empty.
+func TestAcceptEditsFixtures(t *testing.T) {
+	base := Reading{Known: true, Composer: true, Mode: "acceptEdits"}
+	working, background := base, base
+	working.Working = true
+	background.Working, background.BackgroundTask = true, true
+	want := map[string]Reading{
+		"accept-start":              working,
+		"accept-idle-after-turn":    base,
+		"accept-working":            working,
+		"accept-background-running": background,
+		"accept-refused-tool":       working,
+		"accept-question-attempt":   working,
+		"accept-plan-attempt":       working,
+		"accept-continue-start":     working,
+	}
+	for _, l := range loadAll(t) {
+		if l.runtime != "claude" || l.version != "2.1.351" {
+			continue
+		}
+		w, ok := want[l.name]
+		if !ok {
+			t.Errorf("%s: not one of the eight recorded screens", l.name)
+			continue
+		}
+		delete(want, l.name)
+		if !l.fix.CursorHidden {
+			t.Errorf("%s: recorded with a visible cursor", l.name)
+		}
+		if got := recogniserFor(t, l).Read(l.snap()); !reflect.DeepEqual(got, w) {
+			t.Errorf("%s:\n got  %+v\n want %+v", l.name, got, w)
+		}
+	}
+	for name := range want {
+		t.Errorf("no fixture %s", name)
+	}
+}
+
+// TestFootersArePerVersion: a footer that only one version of claude was
+// recorded with is unknown to the other, and 2.1.351 takes nothing but its
+// recorded lines.
+func TestFootersArePerVersion(t *testing.T) {
+	read := func(version, footer string) Reading {
+		t.Helper()
+		rec, ok := For("claude", version)
+		if !ok {
+			t.Fatalf("no recogniser for claude %s", version)
+		}
+		box := "❯ "
+		if version == "2.1.325" && strings.Contains(footer, "paste again") {
+			box = "❯ [Pasted text #1 +20 lines]"
+		}
+		return rec.Read(claudeScreen([]string{box}, footer))
+	}
+
+	// The footers of the recorded composers, by version.
+	recorded := map[string]map[string]bool{"2.1.325": {}, "2.1.351": {}}
+	for _, l := range loadAll(t) {
+		if l.runtime == "claude" && l.fix.Want.Composer {
+			r := rows(l.text)
+			recorded[l.version][r[len(r)-1]] = true
+		}
+	}
+	// Footers the parts of 2.1.325 make, which no screen of it shows whole.
+	for _, f := range []string{
+		"  ⏸ manual mode on · 2 shells · ↓ to manage",
+		"  ⏸ manual mode on · 1 shell · esc to interrupt · ↓ to manage",
+		"  ⏵⏵ auto mode on (shift+tab to cycle)",
+		"  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt",
+	} {
+		recorded["2.1.325"][f] = true
+	}
+	for version, other := range map[string]string{"2.1.325": "2.1.351", "2.1.351": "2.1.325"} {
+		if len(recorded[version]) < 4 {
+			t.Errorf("%s: only %d footers", version, len(recorded[version]))
+		}
+		for f := range recorded[version] {
+			if recorded[other][f] {
+				t.Errorf("footer %q was recorded with both versions", f)
+			}
+			if got := read(version, f); !got.Known {
+				t.Errorf("%s: its own footer %q: %+v", version, f, got)
+			}
+			if got := read(other, f); got.Known {
+				t.Errorf("%s: footer %q of %s: %+v", other, f, version, got)
+			}
+		}
+	}
+
+	for _, f := range []string{
+		// An extra part.
+		"  ⏵⏵ accept edits on (shift+tab to cycle) · ← for agents",
+		"  ⏵⏵ accept edits on (shift+tab to cycle) · ? for shortcuts",
+		"  ⏵⏵ accept edits on (shift+tab to cycle) · 1 shell",
+		"  ⏵⏵ accept edits on (shift+tab to cycle) · esc to interrupt · ? for shortcuts",
+		"  ⏵⏵ accept edits on (shift+tab to cycle) · esc to interrupt · ← for agents · ↓ to manage",
+		"  ⏵⏵ accept edits on (shift+tab to cycle) · 1 shell · esc to interrupt · ↓ to manage",
+		"  ⏵⏵ accept edits on · 1 shell · esc to interrupt · ↓ to manage · ← for agents",
+		// Another order.
+		"  ⏵⏵ accept edits on (shift+tab to cycle) · ← for agents · esc to interrupt",
+		"  ⏵⏵ accept edits on · esc to interrupt · 1 shell · ↓ to manage",
+		"  ⏵⏵ accept edits on · 1 shell · ↓ to manage · esc to interrupt",
+		"  esc to interrupt · ⏵⏵ accept edits on (shift+tab to cycle)",
+		// Another number of blanks.
+		"   ⏵⏵ accept edits on (shift+tab to cycle)",
+		" ⏵⏵ accept edits on (shift+tab to cycle)",
+		"⏵⏵ accept edits on (shift+tab to cycle)",
+		"  ⏵⏵  accept edits on (shift+tab to cycle)",
+		"  ⏵⏵ accept edits on  (shift+tab to cycle)",
+		"  ⏵⏵ accept edits on (shift+tab to cycle) ·  esc to interrupt",
+		"  ⏵⏵ accept edits on\u00a0(shift+tab to cycle)",
+		// A missing hint.
+		"  ⏵⏵ accept edits on",
+		"  ⏵⏵ accept edits on · esc to interrupt",
+		"  ⏵⏵ accept edits on · 1 shell",
+		"  ⏵⏵ accept edits on · 1 shell · ↓ to manage",
+		"  ⏵⏵ accept edits on · 1 shell · esc to interrupt",
+		"  ⏵⏵ accept edits on · esc to interrupt · ↓ to manage",
+		// Another count.
+		"  ⏵⏵ accept edits on · 2 shells · esc to interrupt · ↓ to manage",
+		"  ⏵⏵ accept edits on · 0 shells · esc to interrupt · ↓ to manage",
+		"  ⏵⏵ accept edits on · 1 shells · esc to interrupt · ↓ to manage",
+		// Other words.
+		"  ⏵⏵ Accept edits on (shift+tab to cycle)",
+		"  ⏵⏵ accept edits on (shift+tab to cycle",
+		"  ⏸ accept edits on (shift+tab to cycle)",
+		"  ⏸ plan mode on (shift+tab to cycle)",
+		"  paste again to expand",
+	} {
+		if got := read("2.1.351", f); got.Known || len(got.Notes) == 0 {
+			t.Errorf("2.1.351: footer %q: %+v", f, got)
+		}
+		if strings.Contains(f, "ccept edits") {
+			if got := read("2.1.325", f); got.Known {
+				t.Errorf("2.1.325: footer %q: %+v", f, got)
+			}
+		}
+	}
+}
+
+// TestComposer351OnlyBlank: with the cursor visible, the recorded screen after
+// a turn is an empty composer of claude 2.1.351, and nothing else built from it
+// is known and empty.
+func TestComposer351OnlyBlank(t *testing.T) {
+	l := fixtureNamed(t, "claude", "accept-idle-after-turn")
+	rec := recogniserFor(t, l)
+	const row = 21
+	build := func(foot string, box ...string) Snapshot {
+		r := rows(l.text)
+		if !strings.HasPrefix(r[row], "❯") || len(r) != row+3 {
+			t.Fatalf("the composer is not on row %d of %d", row, len(r))
+		}
+		if foot == "" {
+			foot = r[row+2]
+		}
+		// The box grows upwards, over the transcript.
+		mut := append([]string(nil), r[len(box)-1:row]...)
+		mut = append(mut, box...)
+		mut = append(mut, r[row+1], foot)
+		s := l.fix.snapshot(join(mut))
+		s.CursorHidden = false
+		s.CursorY = row + 1 - len(box)
+		return s
+	}
+	at := func(s Snapshot, x int) Snapshot { s.CursorX = x; return s }
+	faint := func(s Snapshot, from, to int) Snapshot {
+		s.Faint = []Span{{Row: s.CursorY, From: from, To: to}}
+		return s
+	}
+	const paste = "  paste again to expand"
+
+	want := Reading{Known: true, Composer: true, ComposerEmpty: true, CursorInComposer: true, Mode: "acceptEdits"}
+	for _, blank := range []string{"❯\u00a0", "❯ ", "❯", "❯" + strings.Repeat(" ", 79)} {
+		if got := rec.Read(build("", blank)); !reflect.DeepEqual(got, want) {
+			t.Fatalf("composer %q: %+v, want %+v", blank, got, want)
+		}
+	}
+
+	// Blanks with the cursor moved are a composer that is not empty.
+	for _, x := range []int{0, 1, 3, 6, 79} {
+		if got := rec.Read(at(build("", "❯     "), x)); !got.Known || got.ComposerEmpty {
+			t.Errorf("blanks with the cursor at column %d: %+v", x, got)
+		}
+	}
+	up := build("", "❯ ")
+	up.CursorY--
+	if got := rec.Read(up); !got.Known || got.ComposerEmpty || got.CursorInComposer {
+		t.Errorf("cursor above the composer: %+v", got)
+	}
+
+	const hint = `❯ Try "edit <filepath> to..."`
+	for name, s := range map[string]Snapshot{
+		"text":                       at(build("", "❯ hello"), 7),
+		"text, cursor at its start":  build("", "❯ hello"),
+		"one character":              at(build("", "❯ x"), 3),
+		"text far to the right":      build("", "❯ "+strings.Repeat(" ", 70)+"x"),
+		"a faint hint":               faint(build("", hint), 2, len([]rune(hint))),
+		"two rows":                   at(build("", "❯ one", "  two"), 5),
+		"two blank rows":             build("", "❯ ", "  "),
+		"a blank row and text":       build("", "❯ ", "  two"),
+		"the paste marker":           at(build("", "❯ [Pasted text #1 +20 lines]"), 28),
+		"a faint paste marker":       faint(build("", "❯ [Pasted text #1 +20 lines]"), 2, 28),
+		"the paste footer":           build(paste, "❯ "),
+		"the marker and that footer": at(build(paste, "❯ [Pasted text #1 +20 lines]"), 28),
+	} {
+		got := rec.Read(s)
+		if got.Known || got.ComposerEmpty || len(got.Notes) != 1 {
+			t.Errorf("%s: %+v", name, got)
+			continue
+		}
+		if name != "the paste footer" && !strings.Contains(got.Notes[0], "no such screen of this version is recorded") {
+			t.Errorf("%s: the note %q does not say that no such screen is recorded", name, got.Notes[0])
+		}
+	}
+}
+
+// TestGrammarDefaultsAreStrict: a grammar that leaves out what it knows of the
+// composer or of the width gets the strict rule. It is the grammar of 2.1.325,
+// read on its own screens, with one field taken out at a time.
+func TestGrammarDefaultsAreStrict(t *testing.T) {
+	blank := fixtureNamed(t, "claude", "idle-after-turn").snap()
+	text := fixtureNamed(t, "claude", "typed-one-row").snap()
+	hint := fixtureNamed(t, "claude", "idle-hint-manual").snap()
+	rows := fixtureNamed(t, "claude", "typed-two-rows").snap()
+
+	full := claudeGrammars["2.1.325"]
+	for name, s := range map[string]Snapshot{"blank": blank, "text": text, "hint": hint, "two rows": rows} {
+		if got := (claude{full}).Read(s); !got.Known {
+			t.Errorf("%s as listed: %+v", name, got)
+		}
+		noWidth := full
+		noWidth.narrowest = 0
+		if got := (claude{noWidth}).Read(s); got.Known {
+			t.Errorf("%s with no width: %+v", name, got)
+		}
+		blankOnly := full
+		blankOnly.filled = false
+		if got := (claude{blankOnly}).Read(s); got.Known != (name == "blank") {
+			t.Errorf("%s with filled left out: %+v", name, got)
+		}
+	}
+}

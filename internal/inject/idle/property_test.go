@@ -11,7 +11,7 @@ import (
 // checkProperty holds one classification to the rule that matters most: idle
 // only when every required signal says so. It is used by the sweep, the random
 // test and the fuzz test.
-func checkProperty(t testing.TB, runtime string, in Input, cl Classification, where string) {
+func checkProperty(t testing.TB, c Classifier, in Input, cl Classification, where string) {
 	t.Helper()
 	if cl.ComposerEmpty != cl.Screen.ComposerEmpty {
 		t.Errorf("%s: ComposerEmpty %v is not the screen's %v", where, cl.ComposerEmpty, cl.Screen.ComposerEmpty)
@@ -29,6 +29,7 @@ func checkProperty(t testing.TB, runtime string, in Input, cl Classification, wh
 		return
 	}
 	st, sr, tr := in.Report, cl.Screen, cl.Title
+	runtime := c.Runtime()
 	app := appOf(runtime)
 	switch {
 	case in.Ended:
@@ -59,6 +60,8 @@ func checkProperty(t testing.TB, runtime string, in Input, cl Classification, wh
 	case runtime == "claude" && sr.StateHidden &&
 		!(st.Has && (st.Report.State == osc7501.StateIdle || st.Report.State == osc7501.StateDone)):
 		t.Errorf("%s: claude ReportOnly idle without an idle or done report", where)
+	case !c.withoutReport && !(st.Has && (st.Report.State == osc7501.StateIdle || st.Report.State == osc7501.StateDone)):
+		t.Errorf("%s: idle without the idle or done report its version needs", where)
 	case !sr.StateHidden && cl.ReportOnly:
 		t.Errorf("%s: ReportOnly idle with the state shown on screen", where)
 	case runtime == "codex" && cl.ReportOnly:
@@ -85,7 +88,7 @@ func checkTaskVeto(t testing.TB, c Classifier, in Input, cl Classification, wher
 		if again.State != StateWorking || again.ReportOnly {
 			t.Errorf("%s with %s: state %q, ReportOnly %v, want working", where, name, again.State, again.ReportOnly)
 		}
-		checkProperty(t, c.Runtime(), in, again, where+" with "+name)
+		checkProperty(t, c, in, again, where+" with "+name)
 	}
 }
 
@@ -139,7 +142,7 @@ func drawRandom(t *testing.T, fixtures []recorded, idle func(recorded, Input)) {
 		if cl.State == StateIdle {
 			idle(rec, in)
 		}
-		checkProperty(t, rec.runtime, in, cl, rec.runtime+"/"+rec.name)
+		checkProperty(t, c, in, cl, rec.runtime+"/"+rec.name)
 		checkTaskVeto(t, c, in, cl, rec.runtime+"/"+rec.name)
 	}
 }
@@ -153,12 +156,33 @@ func TestPropertyRandom(t *testing.T) {
 	}
 }
 
+// neverIdle lists the versions of the table that no recorded screen of theirs
+// lets read idle, with the reason. An entry goes as soon as a fixture is idle.
+var neverIdle = map[string]string{
+	"claude 2.1.351": "every recorded screen of it has a hidden cursor",
+}
+
+// idleAsRecorded returns the names of the fixtures that are idle as they were
+// recorded, with an idle report and the mode of their own footer.
+func idleAsRecorded(t *testing.T, fixtures []recorded) []string {
+	t.Helper()
+	var names []string
+	for _, rec := range fixtures {
+		in := replayInput(rec, osc7501.StateIdle, rec.mode)
+		if lookup(t, rec.runtime, rec.version).Classify(in).State == StateIdle {
+			names = append(names, rec.name)
+		}
+	}
+	return names
+}
+
 // TestEveryVersionReachesIdle: a total can hide a version that never reads
 // idle, for which the property then says nothing. Each version of the table is
 // drawn from its own fixtures, and an idle counts only when the cursor flag and
-// the screen flag are the recorded ones.
+// the screen flag are the recorded ones. A version of neverIdle is the exception,
+// and the test fails when it has an idle fixture after all.
 func TestEveryVersionReachesIdle(t *testing.T) {
-	all := loadAll(t)
+	all, listed := loadAll(t), 0
 	for _, e := range versions.Tested() {
 		var own []recorded
 		for _, rec := range all {
@@ -177,9 +201,22 @@ func TestEveryVersionReachesIdle(t *testing.T) {
 			}
 		})
 		t.Logf("%s %s: %d of 20000 random inputs were idle with the recorded flags", e.Runtime, e.Version, asRecorded)
-		if asRecorded == 0 {
-			t.Errorf("%s %s: no random input was idle with the recorded flags: the property is not exercised", e.Runtime, e.Version)
+		names := idleAsRecorded(t, own)
+		if reason, ok := neverIdle[e.Runtime+" "+e.Version]; ok {
+			listed++
+			if len(names) > 0 || asRecorded > 0 {
+				t.Errorf("%s %s is in neverIdle (%s), but %v are idle, and so were %d random inputs: remove the entry",
+					e.Runtime, e.Version, reason, names, asRecorded)
+			}
+			continue
 		}
+		if len(names) == 0 || asRecorded == 0 {
+			t.Errorf("%s %s: idle fixtures %v, and %d random inputs were idle with the recorded flags: the property is not exercised",
+				e.Runtime, e.Version, names, asRecorded)
+		}
+	}
+	if listed != len(neverIdle) {
+		t.Errorf("neverIdle lists %d versions, %d of them are in the table", len(neverIdle), listed)
 	}
 }
 
@@ -194,7 +231,7 @@ func FuzzClassify(f *testing.F) {
 		rec, in := mutate(all, fixture, repKind, repState, titleKind, flags, ttl)
 		c := lookup(t, rec.runtime, rec.version)
 		cl := c.Classify(in)
-		checkProperty(t, rec.runtime, in, cl, rec.runtime+"/"+rec.name)
+		checkProperty(t, c, in, cl, rec.runtime+"/"+rec.name)
 		checkTaskVeto(t, c, in, cl, rec.runtime+"/"+rec.name)
 	})
 }
@@ -212,7 +249,8 @@ func TestShuffledText(t *testing.T) {
 		}
 		in := Input{Screen: rec.snap, ExpectedMode: "manual", Report: status(osc7501.StateIdle, appOf(rec.runtime))}
 		in.Screen.Text = string(b)
-		cl := lookup(t, rec.runtime, rec.version).Classify(in)
-		checkProperty(t, rec.runtime, in, cl, rec.runtime+"/"+rec.name)
+		c := lookup(t, rec.runtime, rec.version)
+		cl := c.Classify(in)
+		checkProperty(t, c, in, cl, rec.runtime+"/"+rec.name)
 	}
 }

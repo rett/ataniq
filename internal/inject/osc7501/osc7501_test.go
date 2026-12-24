@@ -19,9 +19,17 @@ type recordedLine struct {
 	want            Report
 }
 
-// untabledRun is the recorded run of a version that is not in the table of
-// package versions (see the header of testdata/reports.txt).
-const untabledRun = "s1-claude"
+// taskRunSource is the recorded run whose client reports its tasks (see the
+// header of testdata/reports.txt).
+const taskRunSource = "s1-claude"
+
+// recordedRuns says which runtime and version each recorded run was.
+var recordedRuns = map[string][2]string{
+	"t1-claude":   {"claude", "2.1.325"},
+	"t2-claude":   {"claude", "2.1.325"},
+	taskRunSource: {"claude", "2.1.351"},
+	"t2-codex":    {"codex", "0.169"},
+}
 
 func recorded(t *testing.T) []recordedLine {
 	t.Helper()

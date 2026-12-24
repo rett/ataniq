@@ -7,8 +7,9 @@
 // The packages that read an agent (screen, title, idle) look a version up
 // here instead of naming it, so a new version of a runtime is one entry in
 // this table, the fixtures recorded for it and a review, and not an edit of
-// each package. An entry is added only together with its fixtures, and the
-// rules of a package are never edited for a version that has none (see
+// each package. Only the reader of claude's screens holds a value for each
+// version, its grammar. An entry is added only together with its fixtures, and
+// the rules of a package are never edited for a version that has none (see
 // "Adding a version" in docs/lead-injection.md).
 //
 // The package is a leaf: it imports nothing of the repository, so any package
@@ -36,6 +37,10 @@ type Entry struct {
 	// the recordings of the other versions of the runtime, one row per
 	// recording.
 	Recordings []string
+	// IdleWithoutReport is true when the screen of this version is enough for
+	// idle while its session has sent no report. Left out, idle needs an idle
+	// or done report. The rules of codex ask for the report in any case.
+	IdleWithoutReport bool
 }
 
 // recordings are the files that hold the recorded window titles and OSC 7501
@@ -47,8 +52,9 @@ var recordings = []string{
 
 // table is the one table of tested runtimes and versions.
 var table = []Entry{
-	{Runtime: "claude", Version: "2.1.325", App: "claude-code", Fixtures: "claude-2.1.325", Recordings: recordings},
+	{Runtime: "claude", Version: "2.1.325", App: "claude-code", Fixtures: "claude-2.1.325", Recordings: recordings, IdleWithoutReport: true},
 	{Runtime: "codex", Version: "0.169", Aliases: []string{"0.169.0"}, App: "codex", Fixtures: "codex-0.169", Recordings: recordings},
+	{Runtime: "claude", Version: "2.1.351", App: "claude-code", Fixtures: "claude-2.1.351", Recordings: recordings},
 }
 
 // Tested returns the table: every runtime and version that is tested, in a
