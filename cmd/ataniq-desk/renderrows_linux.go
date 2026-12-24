@@ -15,7 +15,8 @@ import (
 // So no scroll jumps over a row.
 type keptRows struct {
 	// rows are the kept rows, at most deskgrid.MaxKept, each cut of the plain
-	// blanks at its end.
+	// blanks at its end. Rows may share their cells, and a grid shows them as they
+	// are, so nothing may change a cell of a row or append to one.
 	rows [][]deskgrid.Cell
 	// above is how many rows the shown part ends above the bottom of the screen.
 	// Zero is the screen itself, the live part.
