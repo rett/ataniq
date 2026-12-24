@@ -681,6 +681,35 @@ func TestDevLaunchRemoveKitRefusals(t *testing.T) {
 		{name: "plan-changed", want: "refused: plan-changed the plan changed since you read it", args: []string{"--confirm", strings.Repeat("0", 64)}},
 		{name: "sample - a stand-in missing", want: "refused: sample ", change: func(t *testing.T, r string) { _ = os.Remove(r + "/tools/getent") }},
 		{name: "sample - no mark", want: "refused: sample ", change: func(t *testing.T, r string) { _ = os.Remove(r + "/.remove-kit-sample") }},
+		{name: "inputs-parent - a link", want: "refused: inputs-parent " + drkInputs + "/alpha is not a folder", change: func(t *testing.T, r string) {
+			if err := os.Rename(r+drkInputs+"/alpha", r+"/srv/inputs-moved"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(r+"/srv/inputs-moved", r+drkInputs+"/alpha"); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "inputs-parent - writable by group", want: "refused: inputs-parent " + drkInputs + " is not root's", change: func(t *testing.T, r string) {
+			drkWrite(t, r+"/facts/files", drkInputs+"/alpha/lead.remove 0 0 600 1 1699999940\n"+drkInputs+" 0 0 775 - -\n", 0o644)
+		}},
+		{name: "sample - a link on the way", want: "refused: sample a link lies on the way from ROOT to /var/tmp", change: func(t *testing.T, r string) {
+			out := t.TempDir()
+			drkWrite(t, out+"/var/tmp/o921_921_outside", "outside\n", 0o644)
+			if err := os.Chmod(r+"/var/tmp", 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.RemoveAll(r + "/var"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(out+"/var", r+"/var"); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if drkRead(t, out+"/var/tmp/o921_921_outside") != "outside\n" {
+					t.Errorf("the file outside ROOT changed")
+				}
+			})
+		}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

@@ -44,7 +44,11 @@
 # Who runs what. --run is root's on the scratch machine only, never on the
 # authority host or the AI host: it refuses a host that shows a production
 # marker of internal/hostlayout or that lacks the dev configuration folder.
-# The owner types the word file; only root confirms a plan. An agent runs only
+# The owner types the word file; only root confirms a plan. Every folder from /
+# down to the project's inputs folder and to the launcher's folder is root's
+# and closed to group and others, or the kit reads no file in them
+# (inputs-parent), as the agent kit and the dev bring-up make them (root:root
+# 0755). An agent runs only
 # --dry and --self-test, and only once the repository's rule file lists this
 # kit.
 #
@@ -71,7 +75,9 @@
 # gives the owner, mode, links and time of a named file; ROOT/facts/now is the
 # time; and before the sample workspace and upstream are removed fact_root makes
 # them writable again (chmod -R u+w), which root does not need on a host.
-# Everything else is the same code in both.
+# Everything else is the same code in both. Under a sample every path must
+# lie below ROOT with no link on the way to it, and a start point of find or a
+# temporary folder must be no link itself: else "refused: sample".
 #
 # PATH is fixed to the system folders as the first command of --run only:
 # --dry and every --self-test form leave PATH alone. POSIX sh, awk and GNU
@@ -409,7 +415,8 @@ set_sample() {
 
 # place HOSTPATH: P, the path the kit reads, writes or removes for HOSTPATH: the
 # host path itself, or under a sample its place below ROOT. Under a sample a
-# path that does not begin with ROOT/ is refused.
+# path that does not begin with ROOT/ is refused, and so is a path with a
+# link on the way from ROOT to it: a link there would lead out of ROOT.
 place() {
   P=$ROOTP$1
   if [ "$SAMPLE" = 1 ]; then
@@ -417,6 +424,28 @@ place() {
       "$ROOT"/*) ;;
       *) refuse sample "the path $1 does not lie below ROOT" ;;
     esac
+    _pl_rest=${1#/} _pl_p=$ROOT
+    while :; do
+      case $_pl_rest in
+        */*) ;;
+        *) break ;;
+      esac
+      _pl_p=$_pl_p/${_pl_rest%%/*}
+      _pl_rest=${_pl_rest#*/}
+      if [ -L "$_pl_p" ]; then
+        refuse sample "a link lies on the way from ROOT to $(printf '%s' "$1" | tr -c ' -~' '?')"
+      fi
+      [ -d "$_pl_p" ] || break
+    done
+  fi
+}
+
+# place_dir HOSTPATH: place, and under a sample the path itself is no link
+# either: it is a start point of find or a temporary folder.
+place_dir() {
+  place "$1"
+  if [ "$SAMPLE" = 1 ] && [ -L "$P" ]; then
+    refuse sample "the folder $1 of the sample is a link"
   fi
 }
 
@@ -847,7 +876,7 @@ gather_state() {
     F_STATE="$F_STATE${_gs%% *} $_gsv$NL"
   done
   for _gs in $K_TEMP_DIRS; do
-    place "$_gs"
+    place_dir "$_gs"
     if [ -d "$P" ] && [ ! -L "$P" ]; then _gsv=present; else _gsv=absent; fi
     F_STATE="${F_STATE}temp$_gs $_gsv$NL"
   done
@@ -948,6 +977,7 @@ EOF
 # search_words MOUNT NESTS: WORDS, the search of one mount. A folder of the
 # accounts outside the temporary folders is printed once and not entered.
 search_words() {
+  place_dir "$1"
   if [ "$1" = / ]; then _sw_start=${ROOTP:-/}; else _sw_start=$ROOTP$1; fi
   prune_words "$2" || return 1
   fact_numbers pred search
@@ -958,6 +988,7 @@ search_words() {
 
 # nouser_words MOUNT NESTS: WORDS, the count of files without an owner or a group.
 nouser_words() {
+  place_dir "$1"
   if [ "$1" = / ]; then _nw_start=${ROOTP:-/}; else _nw_start=$ROOTP$1; fi
   prune_words "$2" || return 1
   fact_numbers pred nouser
@@ -1088,7 +1119,7 @@ gather_search() {
 # them, or with DEPTH 1 only the entries of DIR). DIR absent: none.
 owned_below() {
   HITS=''
-  place "$1"
+  place_dir "$1"
   [ -d "$P" ] || return 0
   fact_numbers pred search
   _ob="-P$NL$P$NL-xdev$NL-mindepth${NL}1"
@@ -1184,7 +1215,7 @@ $_gu_list
 EOF
   _gu_files=''
   for _gu in $K_UNIT_DIRS; do
-    place "$_gu"
+    place_dir "$_gu"
     [ -d "$P" ] || continue
     _gu_f=$(find -P "$P" -type f -print) || {
       fail units "the unit folder $_gu cannot be listed"
@@ -1263,7 +1294,7 @@ gather_refs() {
     if [ -f "$P" ]; then _gr_files="$_gr_files$P$NL"; fi
   done
   for _gr in /etc/sudoers.d $K_TMPFILES_DIRS; do
-    place "$_gr"
+    place_dir "$_gr"
     [ -d "$P" ] || continue
     _gr_f=$(find -P "$P" -type f -print) || {
       fail references "the folder $_gr cannot be listed"
@@ -1857,16 +1888,19 @@ judge_accounts() {
   fi
 }
 
-# judge_chain NAME CODE: every folder from / to the parent is root's, not
-# writable by group or others and not a link; the path itself is a folder or
-# absent.
+# judge_chain NAME CODE [strict]: every folder from / to the parent is root's,
+# not writable by group or others and not a link; the path itself is a folder
+# or absent, and with strict it is held to the parents' rule too.
 judge_chain() {
   eval "_jc=\$F_CHAIN_$1"
+  _jc_strict=${3-}
   while IFS= read -r _jcl; do
     [ -n "$_jcl" ] || continue
     set -- "$1" "$2" $_jcl
     _jcp=$4
-    case $3 in
+    _jc_kind=$3
+    if [ "$_jc_strict" = strict ]; then _jc_kind=dir; fi
+    case $_jc_kind in
       dir)
         [ "$5" != absent ] || continue
         if [ "$#" -lt 11 ] || [ "${11}" != directory ]; then
@@ -2138,6 +2172,18 @@ print_plan() {
 plan_all() {
   gather_env || return 1
   judge_env || return 1
+  # The folders that hold the word, the record, the mark and the projects
+  # file, before any file in them is read.
+  gather_chain inputs "$L_SANDBOX_INPUTS/$A_PROJECT" || {
+    fail inputs-parent "the folders of $L_SANDBOX_INPUTS/$A_PROJECT cannot be read"
+    return 1
+  }
+  judge_chain inputs inputs-parent strict || return 1
+  gather_chain launcher "${L_LAUNCHER_PROJECTS%/*}" || {
+    fail inputs-parent "the folders of ${L_LAUNCHER_PROJECTS%/*} cannot be read"
+    return 1
+  }
+  judge_chain launcher inputs-parent strict || return 1
   gather_files || return 1
   judge_projects || return 1
   judge_word || return 1
@@ -2306,7 +2352,7 @@ do_run() {
       ;;
     find)
       shift
-      place "$1"
+      place_dir "$1"
       shift
       find "$P" "$@"
       ;;
