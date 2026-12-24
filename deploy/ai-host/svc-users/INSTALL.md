@@ -468,7 +468,7 @@ cause is repaired, start the socket again by hand.
 
 ## Upgrades are not this kit's
 
-Before either upgrade below, make sure that the host's own copy of the names
+Before any upgrade below, make sure that the host's own copy of the names
 file holds every key of the current `release.names`, the three `RENDER_EGRESS_`
 lines included. The kit refuses a copy without them, with `--dry` too.
 
@@ -509,7 +509,8 @@ Then run `systemctl daemon-reload`.
 If phase base ran before the vsock files existed, run it again as root: it adds
 the two files, and applies neither. A file of one of these two
 names that root wrote before, with other bytes, is `different` and refuses the
-run. Compare it with the text in the plan, then remove it as root and run phase
+run. Compare it with the text that `sh install.sh --dry --names FILE --phase base`
+prints, using the configured names file, then remove it as root and run phase
 base again. The files work from the next boot on, as "vsock" above says: reboot
 before the first managed lead. Whoever sets the value by hand without a reboot
 must first stop every lead that was started before, because such a lead keeps
