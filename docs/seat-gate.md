@@ -149,7 +149,10 @@ outcome the owner first [checks the key list](#interrupted-additions).
 
 Each journal has its own one-way door. The owner uses the **installed**
 binary on each host and proceeds with an older version only on exit 0
-from its check. If a check is missing or fails, keep or reinstall a
+from its check. There is one exception: when the seat's check refuses only
+for the permission mode of a start card, the owner may install an older
+seat that knows these modes, as the last paragraphs of this section say.
+If a check is missing or fails in any other way, keep or reinstall a
 version that understands the records. Preserve both journals and their
 markers. Never strip records or delete a marker to allow a rollback.
 
@@ -198,9 +201,9 @@ marker. `check-journal-rollback` finds it in the journal itself and prints
 `refused: legacy-rollback the seat journal holds a start card with a permission mode an older seat cannot read`.
 The seat writes the whole start card to its journal when the owner approves or
 denies it, before the decision goes to the daemon. A card that was only raised
-or shown is not in the journal. An older seat does not know a permission mode with a capital letter,
-for example `acceptEdits`. It treats a journal with such a card as damaged and
-refuses all control decisions. Once the owner approved or denied such a card,
+or shown is not in the journal. An older seat does not know a permission mode
+with a capital letter, for example `acceptEdits`. It treats a journal with such
+a card as damaged and refuses all control decisions. Once the owner approved or denied such a card,
 install only a seat that knows these modes.
 
 This refusal answers for a seat older than these modes. When it is the only

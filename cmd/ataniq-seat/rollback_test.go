@@ -329,6 +329,24 @@ func TestJournalRollbackPermissionMode(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a marker that cannot be checked comes first", func(t *testing.T) {
+		dir := journalDir(t)
+		j := mustOpen(t, dir, journalOptions{})
+		mustAppend(t, j, decisionEntry(capital, record.DecisionApprove))
+		j.Close()
+		res, reader, err := readJournalOnly(dir, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer reader.Close()
+		// Nothing can be looked up in a closed folder.
+		reader.dir.Close()
+		var out, errout bytes.Buffer
+		if code := reader.checkRollback(res, &out, &errout); code != 1 || out.Len() != 0 || !res.newerMode ||
+			errout.String() != "ataniq-seat check-journal-rollback: the marker cannot be checked\n" {
+			t.Errorf("got %d %q %q, newer mode %v", code, out.String(), errout.String(), res.newerMode)
+		}
+	})
 	t.Run("the writer makes no marker", func(t *testing.T) {
 		dir := journalDir(t)
 		for range 2 {
