@@ -34,6 +34,8 @@ func checkProperty(t testing.TB, runtime string, in Input, cl Classification, wh
 		t.Errorf("%s: idle but ended", where)
 	case st.Stale:
 		t.Errorf("%s: idle with a stale report", where)
+	case st.OpenTasks > 0 || st.TasksUncertain:
+		t.Errorf("%s: idle with an open task: %d, uncertain %v", where, st.OpenTasks, st.TasksUncertain)
 	case st.Has && st.Report.App != app:
 		t.Errorf("%s: idle with a report from app %q", where, st.Report.App)
 	case st.Has && (st.Report.State == osc7501.StateBlocked || st.Report.State == osc7501.StateWorking ||
@@ -64,6 +66,25 @@ func checkProperty(t testing.TB, runtime string, in Input, cl Classification, wh
 		t.Errorf("%s: codex idle without the cursor in the composer", where)
 	case runtime == "claude" && !sr.StateHidden && (in.ExpectedMode == "" || sr.Mode != in.ExpectedMode):
 		t.Errorf("%s: claude idle with mode %q, expected %q", where, sr.Mode, in.ExpectedMode)
+	}
+}
+
+// checkTaskVeto classifies an input that came out idle again, once with an open
+// task and once with the tracker's mark alone: both must be working.
+func checkTaskVeto(t testing.TB, c Classifier, in Input, cl Classification, where string) {
+	t.Helper()
+	if cl.State != StateIdle {
+		return
+	}
+	task, mark := in, in
+	task.Report.OpenTasks, task.Report.TaskIDs = 1, []string{"t1"}
+	mark.Report.TasksUncertain = true
+	for name, in := range map[string]Input{"an open task": task, "the mark": mark} {
+		again := c.Classify(in)
+		if again.State != StateWorking || again.ReportOnly {
+			t.Errorf("%s with %s: state %q, ReportOnly %v, want working", where, name, again.State, again.ReportOnly)
+		}
+		checkProperty(t, c.Runtime(), in, again, where+" with "+name)
 	}
 }
 
@@ -107,12 +128,15 @@ func TestPropertyRandom(t *testing.T) {
 	for i := 0; i < 20000; i++ {
 		rec, in := mutate(all, uint8(rng.Intn(256)), uint8(rng.Intn(256)), uint8(rng.Intn(256)),
 			uint8(rng.Intn(256)), uint8(rng.Intn(256)), "x")
-		cl := lookup(t, rec.runtime, rec.version).Classify(in)
+		c := lookup(t, rec.runtime, rec.version)
+		cl := c.Classify(in)
 		if cl.State == StateIdle {
 			idle++
 		}
 		checkProperty(t, rec.runtime, in, cl, rec.runtime+"/"+rec.name)
+		checkTaskVeto(t, c, in, cl, rec.runtime+"/"+rec.name)
 	}
+	t.Logf("%d of 20000 random inputs were idle", idle)
 	if idle < 100 {
 		t.Errorf("only %d of 20000 random inputs were idle: the property is not exercised", idle)
 	}
@@ -127,8 +151,10 @@ func FuzzClassify(f *testing.F) {
 	all := loadAll(f)
 	f.Fuzz(func(t *testing.T, fixture, repKind, repState, titleKind, flags uint8, ttl string) {
 		rec, in := mutate(all, fixture, repKind, repState, titleKind, flags, ttl)
-		cl := lookup(t, rec.runtime, rec.version).Classify(in)
+		c := lookup(t, rec.runtime, rec.version)
+		cl := c.Classify(in)
 		checkProperty(t, rec.runtime, in, cl, rec.runtime+"/"+rec.name)
+		checkTaskVeto(t, c, in, cl, rec.runtime+"/"+rec.name)
 	})
 }
 

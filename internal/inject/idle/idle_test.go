@@ -1,9 +1,12 @@
 package idle
 
 import (
+	"encoding/base64"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"ataniq/internal/inject/osc7501"
 )
@@ -395,6 +398,190 @@ func TestSignalsCarryNoAgentText(t *testing.T) {
 				t.Errorf("signal %+v carries agent text", s)
 			}
 		}
+	}
+}
+
+// feed gives payloads to the tracker, each of which must be a valid report.
+func feed(t *testing.T, tr *osc7501.Tracker, payloads ...string) {
+	t.Helper()
+	for _, p := range payloads {
+		if got := tr.Observe([]byte(p), time.Time{}); got != osc7501.EventReport {
+			t.Fatalf("%q: event %v, want a report", p, got)
+		}
+	}
+}
+
+// Every fixture that reads idle reads working while a task of the agent is
+// open, whatever the session reports, and idle again once the task has closed.
+func TestOpenTaskVetoesIdle(t *testing.T) {
+	seen, hidden := map[string]int{}, 0
+	for _, rec := range loadAll(t) {
+		key := rec.runtime + "/" + rec.name
+		row, extra := replayWant[key], replayExtras[key]
+		if row.state != StateIdle {
+			continue
+		}
+		seen[rec.runtime]++
+		if extra.reportOnly {
+			hidden++
+		}
+		t.Run(key, func(t *testing.T) {
+			c := lookup(t, rec.runtime, rec.version)
+			mode := row.mode
+			if mode == "" {
+				mode = "manual"
+			}
+			in := replayInput(rec, noReport, mode)
+			if extra.title != "" {
+				in.Screen.Title = extra.title
+			}
+			app := ":app=" + appOf(rec.runtime)
+			var tr osc7501.Tracker
+			check := func(step string, want State, with ...override) {
+				t.Helper()
+				in := in
+				in.Report = tr.Status()
+				for _, o := range with {
+					o(&in)
+				}
+				cl := c.Classify(in)
+				if reportOnly := want == StateIdle && extra.reportOnly; cl.State != want || cl.ReportOnly != reportOnly {
+					t.Errorf("%s: state %q, ReportOnly %v, want %q, %v\nsignals: %+v", step, cl.State, cl.ReportOnly, want, reportOnly, cl.Signals)
+				}
+				checkSignalShape(t, cl)
+			}
+
+			feed(t, &tr, "state=working:id=t1")
+			check("a task and no report of the session", StateWorking)
+			feed(t, &tr, "state=clear:id=t1")
+			if row.report != noReport {
+				feed(t, &tr, "state=idle"+app)
+			}
+			check("no task", StateIdle)
+
+			feed(t, &tr, "state=working:id=t1"+app)
+			check("an open task", StateWorking)
+			feed(t, &tr, "state=blocked:id=t1"+app)
+			check("a blocked task", StateWorking)
+			feed(t, &tr, "state=done"+app)
+			check("the session is done, the task is open", StateWorking)
+			feed(t, &tr, "state=error"+app)
+			check("the session reports an error, the task is open", StateWorking)
+
+			feed(t, &tr, "state=blocked"+app)
+			check("the session is blocked", StateBlocked)
+			check("the process has ended", StateEnded, ended())
+			feed(t, &tr, "state=idle:app=other")
+			check("a report of another app", StateUnknown)
+			feed(t, &tr, "state=idle"+app)
+			check("off the alternate screen", StateUnknown, func(in *Input) { in.Screen.AltScreen = false })
+			tr.Observe([]byte("state=sleeping"), time.Time{})
+			check("a stale report", StateUnknown)
+
+			feed(t, &tr, "state=idle"+app)
+			check("the session is idle, the task is open", StateWorking)
+			feed(t, &tr, "state=clear:id=t1")
+			check("the task has closed", StateIdle)
+
+			// A task opens with a title that cannot be read, and the session
+			// is done: the task may still run.
+			if got := tr.Observe([]byte("state=working"+app+":id=t2:title=/w=="), time.Time{}); got != osc7501.EventInvalid {
+				t.Fatalf("event %v, want invalid", got)
+			}
+			check("an unreadable report of a task", StateUnknown)
+			feed(t, &tr, "state=done"+app)
+			check("the session is done after it", StateWorking)
+			feed(t, &tr, "state=clear:id=t2")
+			check("the close cannot be matched", StateWorking)
+		})
+	}
+	if seen["claude"] == 0 || seen["codex"] == 0 || hidden == 0 {
+		t.Errorf("idle fixtures by runtime %v, %d with the paste footer: want some of each", seen, hidden)
+	}
+}
+
+// The report signal names the number of open tasks and the start of one id,
+// inside the bound a reading keeps (144 bytes, written as a literal: the test
+// must not move with a constant), and never the text of a task.
+func TestTaskSignalIsBounded(t *testing.T) {
+	c := lookup(t, "claude", claudeVer)
+	rec := loadFixture(t, "claude", claudeVer, "idle-after-turn")
+	report := func(st osc7501.Status) Signal {
+		t.Helper()
+		s, ok := signal(c.Classify(Input{Screen: rec.snap, Report: st, ExpectedMode: "manual"}), SourceReport)
+		if !ok {
+			t.Fatal("no report signal")
+		}
+		return s
+	}
+
+	for _, tt := range []struct {
+		payloads []string
+		says     string
+		detail   string
+	}{
+		{[]string{"state=idle:app=claude-code"}, "idle", "app claude-code"},
+		{[]string{"state=working:id=b5en3r2bz"}, "none", "1 open task: b5en3r2bz"},
+		{[]string{"state=done:app=claude-code", "state=working:id=b5en3r2bz"}, "done", "app claude-code; 1 open task: b5en3r2bz"},
+		{[]string{"state=done:app=claude-code", "state=working:id=c", "state=error:id=a", "state=blocked:id=b"}, "done",
+			"app claude-code; 3 open tasks: a and 2 more"},
+		{[]string{"state=working:id=0123456789abcdefg"}, "none", "1 open task: 0123456789abcdef"},
+	} {
+		var tr osc7501.Tracker
+		feed(t, &tr, tt.payloads...)
+		if got := report(tr.Status()); got.Says != tt.says || got.Detail != tt.detail {
+			t.Errorf("%q: %+v, want %q %q", tt.payloads, got, tt.says, tt.detail)
+		}
+	}
+
+	// The longest ids and a full set, then one more, beside every detail the
+	// report signal can have.
+	var tr osc7501.Tracker
+	longID := func(i int) string { return fmt.Sprintf("%064d", i) }
+	hostile := ":title=" + base64.StdEncoding.EncodeToString([]byte("hostile title")) + ":msg=" + base64.StdEncoding.EncodeToString([]byte("hostile msg"))
+	for i := range osc7501.MaxTasks {
+		feed(t, &tr, "state=working:id="+longID(i)+hostile)
+	}
+	full := tr.Status()
+	feed(t, &tr, "state=working:id="+longID(osc7501.MaxTasks)+hostile)
+	over := tr.Status()
+	for i := range osc7501.MaxTasks {
+		feed(t, &tr, "state=clear:id="+longID(i))
+	}
+	mark := tr.Status()
+
+	sessions := reportVariants("claude")
+	sessions["longest other app"] = status(osc7501.StateIdle, strings.Repeat("a", osc7501.MaxToken))
+	sessions["no known state"] = garbledCC
+	for name, st := range sessions {
+		plain := report(st)
+		for _, tasks := range []struct {
+			osc7501.Status
+			count string
+		}{{full, "32 open tasks"}, {over, "32+ open tasks"}, {mark, "1+ open tasks"}} {
+			st := st
+			st.OpenTasks, st.TaskIDs, st.TasksUncertain = tasks.OpenTasks, tasks.TaskIDs, tasks.TasksUncertain
+			got := report(st)
+			if got.Says != plain.Says {
+				t.Errorf("%s, %s: says %q, want the session's %q", name, tasks.count, got.Says, plain.Says)
+			}
+			if !strings.HasPrefix(got.Detail, plain.Detail) || !strings.Contains(got.Detail, tasks.count) {
+				t.Errorf("%s: detail %q, want %q and %q", name, got.Detail, plain.Detail, tasks.count)
+			}
+			if len(got.Detail) > 144 || strings.Contains(got.Detail, "hostile") {
+				t.Errorf("%s, %s: detail of %d bytes: %q", name, tasks.count, len(got.Detail), got.Detail)
+			}
+		}
+	}
+	if got := report(full); got.Detail != "32 open tasks: 0000000000000000 and 31 more" {
+		t.Errorf("a full set of the longest ids: %q, want the start of one id and how many more", got.Detail)
+	}
+
+	// A status that no tracker made is bounded and printable too.
+	made := ccIdle
+	made.OpenTasks, made.TaskIDs = 1, []string{"evil\x1b[31m\n" + strings.Repeat("x", 500)}
+	if got := report(made).Detail; len(got) > 144 || strings.ContainsAny(got, "\x1b\n") || !strings.Contains(got, "1 open task") {
+		t.Errorf("a made status: %q", got)
 	}
 }
 

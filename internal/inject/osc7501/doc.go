@@ -20,7 +20,8 @@
 //
 // The package is provisional and unqualified: it is built from recorded
 // sessions of the versions in the table of package versions (claude 2.1.325,
-// codex 0.169 today), with no live qualification yet. It reads no version
-// itself: a report names an app, and the table says which apps the tested
-// versions report.
+// codex 0.169 today), with no live qualification yet. The payloads with a task
+// id were recorded from a newer version that is not in the table. The package
+// reads no version itself: a report names an app, and the table says which apps
+// the tested versions report.
 package osc7501

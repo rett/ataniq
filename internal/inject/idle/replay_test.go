@@ -213,6 +213,7 @@ func TestReplaySweep(t *testing.T) {
 					}
 				}
 				checkProperty(t, rec.runtime, in, cl, where)
+				checkTaskVeto(t, c, in, cl, where)
 			}
 		}
 	}

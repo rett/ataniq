@@ -38,7 +38,7 @@ The packages are:
 
 | Package | What it does |
 | --- | --- |
-| `internal/inject/osc7501` | Reads the OSC 7501 status reports of the agents, builds the reply to claude's support query, and keeps the last report. |
+| `internal/inject/osc7501` | Reads the OSC 7501 status reports of the agents, builds the reply to claude's support query, and keeps the session's last report and its open tasks. |
 | `internal/inject/screen` | Reads a text snapshot of the agent's screen: composer, dialog marks, footer and the rest. |
 | `internal/inject/title` | Reads the window title of the agent. |
 | `internal/inject/idle` | Holds the tested table, and joins the three readings into one classification. |
@@ -200,7 +200,18 @@ order, for both runtimes:
    followed.
 4. A screen the recogniser does not know, or a screen that is not the
    alternate screen, gives `unknown`.
-5. The rules of the runtime, below.
+5. An open background task gives `working`. Tasks are known from the reports
+   that carry an `id` (see [OSC 7501](#osc-7501)). This holds whatever the
+   session's own report says, with no report of the session, and while a
+   collapsed paste hides the state. A task that is `blocked` gives `working`
+   too: that is the task's state, not the session's.
+6. The rules of the runtime, below.
+
+The report signal says what the session's report says. Its detail adds the
+number of open tasks and one id, cut to 16 bytes, for example
+`app claude-code; 3 open tasks: b5en3r2bz and 2 more`. It never holds a task's
+title or message. With the mark described under [OSC 7501](#osc-7501) the number
+has a plus sign: `1+ open tasks`.
 
 The state is `idle` only when every signal required for the runtime says so.
 `Classification.ComposerEmpty` is separate: a composer that holds the owner's
@@ -212,7 +223,7 @@ emptiness itself.
 | Signal | Role | What it says |
 | --- | --- | --- |
 | Screen recogniser | Required | The composer at its place, the cursor in it, the footer showing the expected mode, no dialog mark, no background task, no working line. The caller names the mode in `Input.ExpectedMode`; an empty one never matches. |
-| OSC 7501 report | Only vetoes | `working` gives `working`; `error` and `clear` give `unknown`; `idle`, `done` or no report at all leave the screen's answer. |
+| OSC 7501 report | Only vetoes | `working` gives `working`; `error` and `clear` give `unknown`; `idle`, `done` or no report at all leave the screen's answer. With an open task each of these gives `working`. |
 | Window title | Only vetoes | A busy glyph gives `working`. The glyph `✳` proves nothing: it shows both when idle and at an approval prompt. |
 
 A busy title, a working line or a background task gives `working`. With the
@@ -223,9 +234,10 @@ count on it.
 When a collapsed paste is in the composer, claude's footer says "paste again to
 expand" and shows neither the working hint, nor the shell count, nor a mode.
 The screen reading then has `StateHidden` true, and the state comes from the
-report: it is `idle` only with an `idle` or `done` report, and otherwise
-`unknown`. That `idle` sets `Classification.ReportOnly`: it rests on the report
-alone and does not rule out a background task. Only the fence's check after
+report: with no open task it is `idle` only with an `idle` or `done` report, and
+otherwise `unknown`. That `idle` sets `Classification.ReportOnly`: it rests on
+the report alone and does not rule out a background task that no report showed.
+claude 2.1.325 was recorded with no report of a task. Only the fence's check after
 its own paste may accept it, and then only with a pasted-text marker that was
 not there before the paste. Every other consumer (a status, a notice, the
 check before a paste) must treat `ReportOnly` as not idle.
@@ -234,7 +246,7 @@ check before a paste) must treat `ReportOnly` as not idle.
 
 | Signal | Role | What it says |
 | --- | --- | --- |
-| OSC 7501 report | Required | App `codex`. `idle` or `done` says idle, `working` says working, `blocked` says blocked. No report, `clear`, `error` and another app give `unknown`. |
+| OSC 7501 report | Required | App `codex`. `idle` or `done` says idle, `working` says working, `blocked` says blocked. No report, `clear`, `error` and another app give `unknown`. With an open task each of these gives `working`, except `blocked` and another app. |
 | Window title | Required to agree | Neither a busy glyph (a braille spinner, or a leading symbol that was not recorded) nor the words `Action Required`. |
 | Screen recogniser | Required to agree | The composer, the cursor in it, no dialog, no working line. |
 
@@ -260,24 +272,56 @@ and never guesses.
 
 A payload is either a query (it starts with `?`) or a report. A report is
 fields separated by `:`, each `key=value`, with no key twice. `state` is
-required: `idle`, `working`, `done`, `blocked`, `error` or `clear`. `app` and
-`kind` are tokens of letters, digits, `-` and `_` up to 64 bytes. `msg` and
+required: `idle`, `working`, `done`, `blocked`, `error` or `clear`. `app`,
+`kind` and `id` are tokens of letters, digits, `-` and `_` up to 64 bytes; a
+report in which one of them is empty or anything else is unreadable. `msg` and
 `title` are base64 of valid UTF-8, decoded with control and bidirectional
 characters replaced and cut to 1024 bytes. Other keys are ignored and counted.
 
-The report forms recorded from the two agents:
+`id` names a background task of the agent. A report with an `id` is about that
+task; a report without one is about the session.
+
+The report forms recorded from the two agents. claude 2.1.351 is not a tested
+version; its row only shows the form of a report with an `id`:
 
 | Agent | Payloads recorded |
 | --- | --- |
 | claude 2.1.325 | `state=idle:app=claude-code`, `state=working:app=claude-code`, `state=done:app=claude-code`, `state=blocked:app=claude-code:kind=permission:msg=<base64>`, `state=clear` |
+| claude 2.1.351 | `state=working:app=claude-code:id=b5en3r2bz:title=<base64>` (a task opens), `state=clear:id=b5en3r2bz` (it closes, with no app), `state=done:app=claude-code` (the session) |
 | codex 0.169 | `state=idle:app=codex`, `state=working:app=codex`, `state=done:app=codex`, `state=blocked:app=codex:kind=permission`, `state=clear` |
 
 `state=clear` has no app. The tracker keeps it as the last report.
 
-`osc7501.Tracker` remembers the last valid report. `Tracker.Status` returns it
-with `Has` (a valid report arrived) and `Stale` (an unreadable payload arrived
-after the last valid one, or with none). A stale report is not the agent's
-state, and the classifier never treats it as one.
+`osc7501.Tracker` remembers the last valid report of the session, the last one
+without an `id`. `Tracker.Status` returns it with `Has` (a valid report arrived)
+and `Stale` (an unreadable payload arrived after the last valid one, or with
+none). A stale report is not the agent's state, and the classifier never treats
+it as one.
+
+A valid report with an `id` changes none of these. It only opens or closes that
+task, and the tracker keeps the ids of the open tasks:
+
+- `working`, `blocked` and `error` open the task. `done`, `idle` and `clear`
+  close it. A repeat, or a close of an unknown `id`, changes nothing. The app is
+  not looked at, because a close comes without one.
+- No report of the session closes a task, `clear` included.
+- The tracker follows at most 32 open tasks. One more sets a mark that stays for
+  the life of the tracker, because the close of that task cannot be matched.
+- An unreadable payload with an `id` field sets the same mark, whatever its state
+  or its `id`: it may have opened a task, and the next report of the session
+  clears `Stale`. All of the payload is searched for the field, also past the
+  limits above.
+
+`Status` carries the number of open tasks (`OpenTasks`), their sorted ids
+(`TaskIDs`) and the mark (`TasksUncertain`). With the mark a task that is not
+named may be open, so `OpenTasks` is at least 1.
+
+A failing background task has not been recorded yet, so that `error` opens a
+task is provisional. `clear` is the only close that was recorded. That `done` and
+`idle` with an `id` close a task is an assumption, and in the unsafe direction: if
+such a task goes on, the lead can read `idle` while it runs. A recording has to
+confirm it. What an open task that never closes does is under
+[Limits](#limits-and-what-is-not-established).
 
 ### The query reply
 
@@ -1014,7 +1058,16 @@ bluntly as we can state them.
 - **A claude idle that rests on the report.** Under the collapsed-paste footer
   the screen shows neither the working hint nor the shell count, so the check
   after a paste accepts `idle` from the report alone, and only with a marker
-  that was not there before the paste. It cannot rule out a background task.
+  that was not there before the paste. It cannot rule out a background task that
+  no report showed.
+- **An open task that never closes.** Four things keep a lead `working`, so
+  that nothing is sent to it, until it is started again: a close that was lost, a
+  task that reported `error` and never closes, more open tasks than the tracker
+  follows, and a report with an `id` field that cannot be read. That is the safe
+  side: a task that may still open a prompt is not taken for idle.
+- **A task report that never arrives whole.** A report that the terminal layer
+  drops, or cuts before its `id` field, cannot be told from one of the session
+  or is not seen at all. If it opened a task, that task is not known.
 - **Journal growth.** Refused submissions are journaled without a bound, and
   ended commands stay in memory with no compaction. The daemon must rate-limit
   before `Submit` and trim.
