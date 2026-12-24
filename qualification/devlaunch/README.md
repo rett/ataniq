@@ -1213,8 +1213,12 @@ at `witness`.
     which lets the desk play recordings, is a line of its own that no kit writes
     and that only the owner's decision puts there. A desk older than that key
     refuses the whole file, so the line is removed before an older desk is
-    installed. A file rendered again does not hold it, so installing that file
-    turns playback off.
+    installed. A file rendered again does not hold it, so once that file is
+    installed, playback is off for every desk started afterwards. A desk that
+    already runs keeps what it read at its start. Before `playback=on` goes in,
+    `grep -c -a -F 'desk configuration: playback given twice' -- /usr/lib/ataniq-devlaunch/ataniq-desk`
+    must print a number above 0; at 0 the installed desk does not know the key
+    and would refuse the whole file, so the new desk is deployed first.
 14. `waiver` (root, owner): the owner reads the draft on the laptop, changes it
     only if they mean to, and installs the final file as root at the waiver's
     path. They record its SHA-256 on the laptop (`sha256sum` of the final file)
