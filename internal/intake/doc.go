@@ -229,8 +229,11 @@
 // entry by itself, and every listing that judges entries one by one calls it.
 // Both Strict and OrdinaryID are in the digest, so a sign-off made in one
 // mode, or under one list, cannot integrate a review made in another. The
-// policy itself, and the verdict whether a change is ordinary, are package
-// policy's; this package does not import it.
+// command names the form of an intake and the policy's digest in
+// [IntegrateRequest.Form] and PolicyDigest, and [Integrate] writes both into
+// the [IntakeRecord]; a record without them, as every older one is, reads as
+// before. The policy itself, and the verdict whether a change is ordinary, are
+// package policy's; this package does not import it.
 //
 // # The summary
 //

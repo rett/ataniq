@@ -89,6 +89,13 @@ type IntegrateRequest struct {
 	Store *Store
 	// Now gives the time of the record. Nil means time.Now.
 	Now func() time.Time
+	// Form and PolicyDigest are written into the intake record as they are
+	// given: the form of the intake, a name ([sandboxplan.ValidName]), and
+	// the digest of the project's policy it was made under, a lower-case hex
+	// SHA-256. Both may be empty, and are for an intake without a policy.
+	// This package does not read them; a value that is not well formed is
+	// refused before anything is done.
+	Form, PolicyDigest string
 
 	// afterChecks, when set, is called after every check and before the
 	// target is moved. Tests use it to move a ref at that moment.
@@ -158,6 +165,9 @@ func Integrate(ctx context.Context, src Source, req IntegrateRequest) (IntakeRec
 	if !sandboxplan.ValidName(req.Project) {
 		return IntakeRecord{}, errors.New("intake: the name of the project is not valid")
 	}
+	if err := checkPolicyFields(req.Form, req.PolicyDigest); err != nil {
+		return IntakeRecord{}, fmt.Errorf("intake: %w", err)
+	}
 	now := req.Now
 	if now == nil {
 		now = time.Now
@@ -213,6 +223,7 @@ func Integrate(ctx context.Context, src Source, req IntegrateRequest) (IntakeRec
 		TargetRef: rev.BaseRef, TipRef: rev.TipRef, Base: rev.Base, Tip: rev.Tip,
 		ReviewDigest: rev.Digest(), Commits: len(rev.Commits), Paths: len(rev.Changes),
 		SignedPaths: signed, Verification: ver,
+		Form: req.Form, PolicyDigest: req.PolicyDigest,
 	}
 	// The error that goes with a record that is there, if the update ended
 	// unclearly: a warning, which keeps the error of the update.
