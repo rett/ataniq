@@ -93,7 +93,10 @@ func TestShellCommentBetweenParentheses(t *testing.T) {
 
 // The descriptor and the target of a redirection are no words of a command,
 // so the command behind them is read as if they were not there, and a process
-// substitution is one word.
+// substitution is one word. Whether a word behind a >! is the target (zsh, csh)
+// or a word of the command (bash, dash, sh, for which the ! is the target)
+// depends on the shell: the file is incomplete, and what it sets in either
+// reading is found.
 func TestShellCommandBehindARedirection(t *testing.T) {
 	checkShellForms(t, bashFile, []shellForm{
 		{"a numbered redirection first", "2>/dev/null export SEAT_API_KEY=v\n", "SEAT_API_KEY"},
@@ -109,17 +112,32 @@ func TestShellCommandBehindARedirection(t *testing.T) {
 		{"after a loop that reads a command", "while read -r x; do :; done < <(cmd)\nexport SEAT_API_KEY=v\n", "SEAT_API_KEY"},
 		{"after a loop that reads a command, on its line", "while read -r x; do :; done < <(cmd); export SEAT_API_KEY=v\n", "SEAT_API_KEY"},
 
-		{"zsh's and csh's >!", ">! ~/f eval x\n", "bad"},
-		{"zsh's and csh's >>!", ">>! ~/f export SEAT_API_KEY=v\n", "SEAT_API_KEY"},
-		{"zsh's >&!", ">&! ~/f export SEAT_API_KEY=v\n", "SEAT_API_KEY"},
-		{"a file named !", "> ! eval x\n", "bad"},
-		{"a file with a ! first", ">!f eval x\n", "bad"},
-		{"a quoted !", ">'!' eval x\n", "bad"},
+		{"a source behind bash's file named ! of >!", ". >! ~/d/k.sh\n", "bad d/k.sh"},
+		{"the same of >>!", ". >>! ~/d/k.sh\n", "bad d/k.sh"},
+		{"the same of >&!", ". >&! ~/d/k.sh\n", "bad d/k.sh"},
+		{"the same with a continued line after the !", ". >!\\\n ~/d/k.sh\n", "bad d/k.sh"},
+		{"the same with a continued line before the !", ". >\\\n! ~/d/k.sh\n", "bad d/k.sh"},
+		{"an eval that is bash's command behind >!", ">! eval x\n", "bad"},
+		{"a source that is bash's command behind >!", ">! . ~/d/k.sh\n", "bad d/k.sh"},
+		{"a built name for bash's export behind >!", "export >! \"$n=v\"\n", "bad"},
+		{"a name for bash's export behind >!", "export >! SEAT_API_KEY=v\n", "SEAT_API_KEY bad"},
+		{"a group that is bash's command behind >!", ">! { export SEAT_API_KEY; }\n", "SEAT_API_KEY bad"},
+		{"zsh's and csh's >!, whose file is bash's command", ">! ~/f export SEAT_API_KEY\n", "SEAT_API_KEY bad"},
+		{"zsh's and csh's >>!, whose file is bash's command", ">>! ~/f export SEAT_API_KEY\n", "SEAT_API_KEY bad"},
+		{"zsh's >&!, whose file is bash's command", ">&! ~/f export SEAT_API_KEY\n", "SEAT_API_KEY bad"},
+		{"zsh's source behind >! and a file, which bash sources", ". >! ~/f ~/d/k.sh\n", "bad d/k.sh"},
+		{"an argument after >!, which is zsh's file", "echo x >! eval\n", "bad"},
+		{"an argument after >! and a file, which is bash's argument", "echo x >! ~/f eval\n", "bad"},
+		{"a file named !", "> ! export SEAT_API_KEY\n", "SEAT_API_KEY"},
+		{"a file with a ! first", ">!f export SEAT_API_KEY\n", "SEAT_API_KEY"},
+		{"a quoted !", ">'!' export SEAT_API_KEY\n", "SEAT_API_KEY"},
 
 		{"a file named !, then a newline", "echo x >!\nexport SEAT_API_KEY=v\n", "SEAT_API_KEY"},
 		{"a file named !, then a ;", "echo x >!; eval x\n", "bad"},
+		{"a file named !, then a &", "echo x >!& export SEAT_API_KEY\n", "SEAT_API_KEY"},
+		{"a file named !, then a redirection", ">! 2>/x export SEAT_API_KEY\n", "SEAT_API_KEY"},
 		{"csh's >>&", "x >>& f; eval x\n", "bad"},
-		{"an argument after >!", "echo x >! eval\necho x >! ~/f eval\n", ""},
+		{"an argument after a file named !", "echo x > ! eval\necho x >!f eval\necho x >'!' eval\n", ""},
 		{"a word that ends in a digit", "echo a2>x eval y\n", ""},
 		{"a quoted digit", "\"2\">x eval x\n", ""},
 		{"process substitutions", "diff <(a) <(b)\n", ""},

@@ -300,7 +300,12 @@ func parseEnvFuncs(s envSyntax, data string, fish bool, funcs map[string]bool, b
 	switch s {
 	case syntaxShell:
 		m := &parseMeter{b: b}
-		parseShell(&r, data, fish, funcs, m)
+		if parseShell(&r, data, fish, funcs, m, false) {
+			// Which shell reads the file is not known: what it sets in
+			// either reading counts, and neither is the whole answer.
+			r.bad = true
+			parseShell(&r, data, fish, funcs, m, true)
+		}
 		m.done()
 	case syntaxEnvFile:
 		parseEnvFile(&r, data)
@@ -1326,11 +1331,17 @@ type forList struct {
 // command. One may follow it at once (zsh's "if [[ ... ]] cmd"), and so may
 // the } of a function's body.
 //
+// Shells differ on a word behind the ! of a >!, >>! or >&! with no space in
+// it. For zsh and csh it is the target of the redirection; for bash, dash and sh
+// the target is a file named !, and the word is one of the command. bang asks
+// for the first reading, and the result says that the file has such a word:
+// parseEnvFuncs then makes the file bad and has it read in both ways.
+//
 // The parse is charged to the run's budget as it goes (see parseMeter):
 // a profile whose source references or loop words do not fit, or whose
 // expansions or brace groups nest deeper than maxNesting, stops the parse
 // at once and ends the run with "incomplete budget".
-func parseShell(r *envParse, data string, fish bool, funcs map[string]bool, m *parseMeter) {
+func parseShell(r *envParse, data string, fish bool, funcs map[string]bool, m *parseMeter, bang bool) (differs bool) {
 	if m == nil {
 		m = &parseMeter{}
 	}
@@ -1377,7 +1388,8 @@ func parseShell(r *envParse, data string, fish bool, funcs map[string]bool, m *p
 		value  bool // it is a part of a value, which may go on after it
 	}
 	var parens []outer
-	force := -1        // where a ! after a redirection's operator is a part of it
+	force := -1        // where a ! after a redirection's operator may be a part of it
+	banged := false    // the word before is that !
 	envValue := false  // the next word is the value of an option of env (argEnv)
 	setAt := setOption // what the next word of a set is (argSetOpt)
 	cond := false      // in a [[ ... ]] conditional
@@ -1461,10 +1473,11 @@ loop:
 			cond = false
 		}
 		if op != "" {
+			banged = false // the ! of >! was the file's name
 			if !strings.ContainsAny(op, "<>") {
 				prefix = ""    // any operator but a redirection ends the command
 				if op != "&" { // csh's >>& is a > and a &
-					redirect = false // the ! of >! was the file's name
+					redirect = false
 				}
 			}
 			switch op {
@@ -1529,14 +1542,18 @@ loop:
 			continue
 		}
 		hdr = 0
+		target := banged && bang
+		differs, banged = differs || banged, false
 		switch {
+		case target:
+			continue // the file of zsh's and csh's >!
 		case here:
 			l.heredocs = append(l.heredocs, heredoc{delim: w.lit, strip: strip, quoted: w.quoted})
 			here = false
 			continue
 		case redirect:
-			// zsh's and csh's >! writes over a file: the ! is no target.
-			redirect = !w.exp && w.lit == "!" && !w.quoted && l.i-1 == force
+			redirect = false
+			banged = force >= 0 && strings.ReplaceAll(l.s[force:l.i], "\\\n", "") == "!"
 			continue
 		case !w.exp && w.lit == "{":
 			if cmdPos || pending {
@@ -1808,6 +1825,7 @@ loop:
 	if l.bad || (m.over && m.b == nil) {
 		r.bad = true
 	}
+	return differs
 }
 
 // changesGlob reports whether the shell option named by s (a word of shopt,

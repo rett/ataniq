@@ -1982,6 +1982,8 @@ It prints one line per hit and the exit status:
       `${(U)n::=v}`): `env-syntax`; write the assignment plainly (`n=v`);
     - a `'` in a `${...}` inside double quotes that shells read differently
       (`"${X:-it's}"`): `env-syntax`; put the text in a variable of its own;
+    - a word behind `>!`, `>>!` or `>&!` (`cmd >! file`), which shells read
+      differently: `env-syntax`; leave the `!` out;
     - a here-document inside `<(...)` or `>(...)`: `env-syntax`. One inside
       `$(...)` or an array can make a clean file `env-syntax` when it holds an
       apostrophe (`it's`): take the apostrophe out, or move the text to a file
@@ -2299,10 +2301,12 @@ link above the last component does not change the ID and is not refused.
   included) is read as if it stood alone;
   `command -v` and `command -V` only look one up and set nothing. A
   redirection before or between the words of a command (`2>/dev/null export
-  NAME=value`, `{fd}>file`, zsh's and csh's `>! file`) is passed over with its
-  descriptor and its target,
+  NAME=value`, `{fd}>file`) is passed over with its descriptor and its target,
   and a process substitution (`<(cmd)`) is one word, whose commands are not
-  read. A function
+  read. Shells differ on a word behind `>!`, `>>!` or `>&!`: for zsh and csh it
+  is the file, for bash, dash and sh the file is named `!` and the word belongs
+  to the command (`. >! ~/x` sources `~/x`). A file with such a word is read in
+  both ways and is `HIT incomplete env-syntax <file>` as well. A function
   body (`NAME() { ... }`, `function NAME { ... }`) is followed by its braces:
   a plain `local`, `declare` or `typeset` in it is the function's own
   variable and is passed over, but one with a global or export flag
