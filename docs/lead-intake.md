@@ -46,10 +46,13 @@ type.
 The code is in `cmd/ataniq-intake` and in these packages: `internal/mirror`
 (the mirror and the fetch), `internal/intake` (review, sign-off, records and
 integration), `internal/intake/verify` (the gates),
-`internal/intake/execconfig` (the execution-config set) and
+`internal/intake/execconfig` (the execution-config set),
+`internal/intake/policy` (the owner's policy file of a remote fetch),
+`internal/intake/screen` (the screen of what a remote fetch brought) and
 `internal/exchange` (git environment, sandbox plan, safe file access, text
-escaping and bounded processes). Each package has a package comment that is
-the exact specification.
+escaping, bounded processes, and the two halves of a remote fetch with the
+words they exchange). Each package has a package comment that is the exact
+specification.
 
 ## The layout
 
