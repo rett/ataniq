@@ -309,7 +309,11 @@ in [the seat origin](design/seat-gate.md#the-seat-origin).)
   The first line is the origin; the seat ignores the rest. The seat's own user
   must be able to read the file: make it root-owned with mode 0644, or owned by
   that user with mode 0600. The seat refuses to start when the file is missing,
-  breaks a rule or has an empty first line.
+  breaks a rule or has an empty first line. Check the file before you switch an
+  authority host to a release with this seat: when it breaks a rule, the switch
+  stops the services and the new seat exits 2 at its start. Keep the file to one
+  line while a rollback to an older seat is possible, because an older seat takes
+  the whole file as the origin and refuses to start on a second line.
 
 Without a usable origin file the daemon still starts and its gate serves the
 pairing and the reads only; the phone then says the desk does not take phone

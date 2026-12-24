@@ -866,7 +866,9 @@ repository: the placeholders below are `seat.example` for the seat's name and
    (`groupadd --system seat-notify`, which the seat's unit names as a
    supplementary group, so it must exist before the first switch even
    without the notifier). In `/etc/authority-host/seat`, write `origin`
-   (`https://seat.example`), `site.caddy` (the site `http://seat.example`
+   (`https://seat.example`; a regular file, not a link, that group and others
+   cannot write and the user `seat` can read, whose first line is the origin),
+   `site.caddy` (the site `http://seat.example`
    that imports `seat`), and one pin file per gate. Start `seat.env` (mode
    0600) from [seat.env.example](seat.env.example). For one named gate use
 
@@ -970,6 +972,16 @@ verify` repeats it; see "When a step fails"). The switch installed on the host
 (`/usr/local/sbin/ah-switch`, step 2) is the one that runs: if it is older than
 the change that added the check it does not look, so make the edit first
 whatever its version.
+
+The seat now takes its origin file by the rules of `internal/ownerlocal`, which
+an older seat did not apply in full. Check
+`/etc/authority-host/seat/origin` for them **before** you switch: it is a regular
+file, not a link, that group and others cannot write, the user `seat` can read
+it, and its first line is the origin. The switch does not look at the file. When
+it breaks a rule, the switch stops the services and the new seat exits 2 at its
+start, so the health check fails. Keep the file to one line while a rollback to
+an older seat is possible: an older seat takes the whole file as the origin and
+refuses to start on a second line.
 
 ## Deploying the notifier
 
