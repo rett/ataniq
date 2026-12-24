@@ -53,10 +53,12 @@ func (e *env) cmdClassify(args []string) int {
 	fs := flagSet("classify")
 	var (
 		policyPath, records string
+		recordsOwner        accountFlag
 		allowEmpty          bool
 	)
 	fs.StringVar(&policyPath, "policy", "", "")
 	fs.StringVar(&records, "records", "", "")
+	fs.Var(&recordsOwner, "records-owner", "")
 	fs.BoolVar(&allowEmpty, "allow-empty", false, "")
 	once(fs)
 	if code, done := e.parse("classify", fs, args); done {
@@ -72,7 +74,10 @@ func (e *env) cmdClassify(args []string) int {
 			return e.fail("classify", err)
 		}
 	}
-	l, err := e.readMergeListing(policyPath, records, allowEmpty)
+	if err := needRecords(recordsOwner, records); err != nil {
+		return e.fail("classify", err)
+	}
+	l, err := e.readMergeListing(policyPath, records, recordsOwner, allowEmpty)
 	if err != nil {
 		e.fail("classify", err)
 		return exitFailed
@@ -93,7 +98,7 @@ func (e *env) cmdClassify(args []string) int {
 // gives a review: this command holds no rule of its own. The policy is a
 // tracked file as it is at the branch that the merge goes to, so its owner is
 // not checked.
-func (e *env) readMergeListing(policyPath, records string, allowEmpty bool) (*mergeListing, error) {
+func (e *env) readMergeListing(policyPath, records string, recordsOwner accountFlag, allowEmpty bool) (*mergeListing, error) {
 	data, err := readSmallFile("policy", policyPath, policy.MaxFileBytes)
 	if err != nil {
 		return nil, err
@@ -128,7 +133,7 @@ func (e *env) readMergeListing(policyPath, records string, allowEmpty bool) (*me
 	if !l.withRecords {
 		return l, nil
 	}
-	store, err := intake.OpenStore(records)
+	store, err := openRecords(records, recordsOwner)
 	if err != nil {
 		return nil, err
 	}

@@ -77,6 +77,24 @@ func (e *env) mirrorOf(c common) (*mirror.Mirror, error) {
 	return m, err
 }
 
+// needRecords refuses --records-owner without a folder: an empty --records is
+// none.
+func needRecords(owner accountFlag, records string) error {
+	if owner.given && records == "" {
+		return usagef("--records-owner needs --records DIR: it names the account that the folder belongs to")
+	}
+	return nil
+}
+
+// openRecords opens a records folder that is only read: the caller's own, or,
+// with owner given, the one that this account shares with its readers.
+func openRecords(dir string, owner accountFlag) (*intake.Store, error) {
+	if owner.given {
+		return intake.OpenStoreReadOnly(dir, owner.uid)
+	}
+	return intake.OpenStore(dir)
+}
+
 // refs returns the full names of the lead branch and of the upstream target.
 func refs(role, branch, target string) (tipRef, baseRef string, err error) {
 	tipRef, err = mirror.LeadRef(role, branch)

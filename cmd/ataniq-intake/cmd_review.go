@@ -41,6 +41,7 @@ func (e *env) cmdReview(args []string) int {
 		role, branch, target, records, policyPath string
 		rules                                     listFlag
 		diff                                      bool
+		recordsOwner                              accountFlag
 	)
 	fs.StringVar(&role, "role", "", "")
 	fs.StringVar(&branch, "branch", "", "")
@@ -48,6 +49,7 @@ func (e *env) cmdReview(args []string) int {
 	fs.Var(&rules, "path-rule", "")
 	fs.BoolVar(&diff, "diff", false, "")
 	fs.StringVar(&records, "records", "", "")
+	fs.Var(&recordsOwner, "records-owner", "")
 	fs.StringVar(&policyPath, "policy", "", "")
 	if code, done := e.parse("review", fs, args); done {
 		return code
@@ -85,6 +87,9 @@ func (e *env) cmdReview(args []string) int {
 	}
 	// The records folder is optional here: with it, review shows which
 	// gates a verification of the tip stands for.
+	if err := needRecords(recordsOwner, records); err != nil {
+		return e.fail("review", err)
+	}
 	if records != "" {
 		if err := owned("records", records, c.state); err != nil {
 			return e.fail("review", err)
@@ -104,7 +109,7 @@ func (e *env) cmdReview(args []string) int {
 	}
 	var store *intake.Store
 	if records != "" {
-		if store, err = intake.OpenStore(records); err != nil {
+		if store, err = openRecords(records, recordsOwner); err != nil {
 			return e.fail("review", err)
 		}
 		defer store.Close()

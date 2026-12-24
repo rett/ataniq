@@ -114,7 +114,9 @@ The records folder and the work folder of `verify` are not in the state root.
 You give them as options. They must exist, be absolute, be real folders that
 you own with mode 0700, and not be the state root or inside it. For `verify`,
 the records folder and the work folder must also not be the same folder or lie
-inside each other, with symbolic links resolved.
+inside each other, with symbolic links resolved. A records folder that a group
+may read is the one exception to the mode, and to the owner for the subcommands
+that only read it (see [the shared records](#the-shared-records)).
 
 ## The fetch, step by step
 
@@ -1208,6 +1210,14 @@ One account can collect the commits and another can review and check them.
 **This is not in use, and it was tested with one account only**, which stood for
 both. Until the owner says otherwise, one account does everything.
 
+These flags name another account, or let one in:
+
+| Flag | Subcommands | What it says |
+| --- | --- | --- |
+| `--state-owner UID` | `branches`, `review`, `verify` | The state root and the mirror belong to this account. |
+| `--records-readers` | `verify` | A group may read your records folder. |
+| `--records-owner UID` | `review`, `classify` | The folder of `--records` belongs to this account. |
+
 `branches`, `review` and `verify` take `--state-owner UID`. The state root and
 the mirror must then belong to the account with that number, must not be
 writable by their group, and must give others nothing. They are only read. The
@@ -1235,8 +1245,10 @@ What a reader can and cannot do:
 - It can also enter every other folder of the state root whose own mode lets the
   group in, such as a lead's local clone under `leads`. `init` checks the state
   root and `mirrors` only.
-- Its records folder and its work folder are its own, with mode 0700, as for
-  any caller. It does not see the records of the collecting account.
+- Its work folder is its own, with mode 0700, as for any caller. So is the
+  records folder that its `verify` writes, unless a group is to read it (see
+  [the shared records](#the-shared-records)). It does not see the records of the
+  collecting account.
 
 **Whom a reader trusts.** The command looks at the mirror's config and hooks when
 it opens the mirror, and that look is a snapshot. The account named with
@@ -1251,6 +1263,41 @@ The script of `verify` is the one exception: inside the sandbox it fetches from
 the mirror's path. The git this was tested with (2.56.1) accepts that too. A
 version that refuses it gets no commit, so the run ends before its first gate
 and is no pass.
+
+### The shared records
+
+An account that checks can let others read its verification records. Root
+prepares the folder: it belongs to the checking account, has the group of the
+readers and has mode 02750. It lies outside the state root, and only root can
+write the folders above it. The command checks the owner and the mode and refuses
+any other. It does not check the group: that the group holds the right accounts
+is root's work.
+
+- **Writing.** `verify --records-readers` writes into such a folder of its own.
+  Without the switch it refuses the folder, so that nobody shares their records
+  by a slip, and with the switch it refuses a folder of mode 0700. `verify` does
+  not write into the folder of another account.
+- **Reading.** `review` and `classify` take `--records-owner UID` together with
+  `--records DIR`. The folder must belong to exactly that account and have mode
+  02750, and it is only read. The checking account reads its own shared folder
+  in the same way, with its own number. A folder or a record that cannot be read
+  is exit status 3. The output is the one that the owner of the records gets, and
+  its headings say "your records" here too.
+- **What a reader sees.** Every record in the folder, of every project, and so
+  the ref names, the commit ids and the commands of the gates. It does not see
+  the raw output of a gate: the `.out` files stay at mode 0600.
+- **What a reader cannot do.** It cannot write, change or remove a record.
+- **What a reader can do.** It can take the lock of the folder, which needs no
+  more than reading, and hold it. A write then fails after 30 seconds, and no
+  record is made, also not that of a failed check, which is then not remembered.
+  So only accounts that are trusted not to do that belong in the group.
+- **Whose word it is.** The records are the word of the account that you name.
+  It can write any record, and it can remove one, also that of a failure.
+
+`integrate` writes its intake records only into a folder of mode 0700, which no
+other account can read. So a folder that a checking account shares holds no intake
+record, and `classify --records-owner` finds none in it: "0 intake records of
+another policy" then says nothing about the intakes that were made.
 
 ## Limits, and what is not built
 

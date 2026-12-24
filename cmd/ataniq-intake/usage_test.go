@@ -172,6 +172,9 @@ func TestUsageErrors(t *testing.T) {
 		"verify owner negative":  {"verify", "--state", s, "--project", p, "--role", testRole, "--branch", "main", "--gate", "a=true", "--sandbox", "x", "--records", w.records, "--work", w.work, "--state-owner", "-1"},
 		"init with an owner":     {"init", "--state", s, "--project", "second", "--state-owner", "0"},
 		"init readers, bare":     {"init", "--state", s, "--project", "second", "--readers"},
+		"review records owner":   {"review", "--state", s, "--project", p, "--role", testRole, "--branch", "main", "--target", "main", "--records-owner", "0"},
+		"classify records owner": {"classify", "--policy", "x", "--records-owner", "0"},
+		"verify records owner":   {"verify", "--state", s, "--project", p, "--role", testRole, "--branch", "main", "--gate", "a=true", "--sandbox", "x", "--records", w.records, "--work", w.work, "--records-owner", "0"},
 		"fetch with readers":     {"fetch", "--state", s, "--project", p, "--role", testRole, "--sandbox", "x", "--readers"},
 	}
 	names := make([]string, 0, len(cases))
