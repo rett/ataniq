@@ -1018,21 +1018,21 @@ of its own that reaches neither. Root sets the value. The daemon, the launcher
 and the probe only read and set nothing. The daemon reads it before it asks for a
 start card and again before the bind. Another value, a missing file or an error
 refuses the start. Before the card, the daemon's log has the line
-`managed start of ROLE: no card is asked for: vsock-mode`, and the desk gets a
+`start plan of ROLE: refused vsock-mode`, and the desk gets a
 general refusal.
 
 If a check of the daemon after the card finds the value wrong, the daemon binds
 nothing. What it says depends on the check:
 
 - When the desk sends the approved start, and in a desk start's last recheck
-  before the bind, the daemon reads the plan again. The log gets the same line,
-  although a card was asked for. The desk gets a general refusal in the first
+  before the bind, the daemon reads the plan again. The log gets the same line.
+  The desk gets a general refusal in the first
   case, and `not-done` with the reason `launch-changed` in the second.
 - The check at the beginning of the drive ends the start as `not-done` with the
-  reason `vsock-mode`. For a desk start the reason is in the receipt and the
-  control journal, and the log has no line. For a start of the root desk it is in
-  the log, in the line that begins with `managed start of PROJECT/lead, card` and
-  holds `not-done, vsock-mode`.
+  reason `vsock-mode`. The reason is in the log for each start, in the line that
+  begins with `managed start of PROJECT/lead, card` and holds
+  `not-done, vsock-mode`, and for a desk start also in the receipt and the
+  control journal.
 
 The launcher's check is the trusted one. It reads the value before the start of
 the holder and again before the start of the workload, and refuses with

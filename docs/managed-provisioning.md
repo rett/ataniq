@@ -227,7 +227,7 @@ five things of the host. Without any one of them no managed lead starts:
 - A kernel with vsock namespaces, that is, one that has `net.vsock.ns_mode` and
   `net.vsock.child_ns_mode`. Without them a start is refused before a start card
   is asked for. The reason is in the daemon's log, in the line with
-  `no card is asked for: vsock-mode`. The launcher's journal has it only if the
+  `start plan of ROLE: refused vsock-mode`. The launcher's journal has it only if the
   value changed after the daemon's last check, in the line that begins with
   `ataniq-launcher: start refused: unit`.
 - The kernel's vsock module loaded at boot, before
