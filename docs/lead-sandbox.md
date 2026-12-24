@@ -1256,6 +1256,11 @@ What the checks do and do not show, from the package:
   not mounted at `/` (a separate `/home`, a btrfs subvolume) has a mount root the
   text check cannot relate, and its identity is not listed, so neither comparison
   finds it. That is a limit of the assertion and a qualification item.
+  The list also leaves out the host's `/` itself, so when the recordings lie on
+  the file system mounted there, a second mount of it, bound at its root, would
+  show the recordings folder as an ordinary folder that these checks do not see;
+  only root can make such a mount, and the mode of each project's folder in the
+  recordings folder still keeps the workload out.
 - **Assertion 3** is made on both sides. The probe dials the canary's addresses
   and classifies the failure. The canary is a loopback TCP listener (a second on
   `::1` when the host has IPv6 loopback) and an abstract socket, which the holder
