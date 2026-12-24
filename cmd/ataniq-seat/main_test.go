@@ -148,7 +148,10 @@ func TestOriginFileRules(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			var out bytes.Buffer
 			ready := false
-			code := run(t.Context(), args(c.path), &out, func(net.Addr) { ready = true })
+			// An accepted file would serve for ever, so the call ends there.
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			code := run(ctx, args(c.path), &out, func(net.Addr) { ready = true; cancel() })
 			if code != 2 || ready {
 				t.Errorf("code %d, ready %v", code, ready)
 			}
