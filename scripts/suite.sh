@@ -35,7 +35,9 @@
 # make targets run beside them, one after another ("in-turn"): the first
 # starts with the other groups, each next one when the one before it has
 # ended. The output of a group is printed when its turn comes: the make
-# targets first, then the tests groups, then code.
+# targets first, then the tests groups, then code. A group that failed gets one
+# more line below its output, which names the packages that its log shows as
+# failed, or says "(none named)".
 #
 # Each make target reads the whole repository while the other groups run:
 # doctor lists every package, and the tagged ones search the folders for Go
@@ -163,11 +165,39 @@ judge() {
   fi
 }
 
-# report NAME prints the group's output and its result line.
+# failed_packages NAME prints, on one line, the second field of each line of
+# the group's log that starts with FAIL and a tab, in the order they come and
+# each once. Go writes such a line for a package whose tests failed and for
+# one that did not build. A line "FAIL" alone, "--- FAIL: ..." and an indented
+# line are none. It prints nothing when there is no such line or no log.
+failed_packages() {
+  tab=$(printf '\t')
+  grep "^FAIL$tab" "$tmp/$1.log" 2>/dev/null | {
+    pkgs=
+    while IFS= read -r line || [ -n "$line" ]; do
+      set -f
+      # shellcheck disable=SC2086 # split on purpose, without globbing
+      set -- ${line#FAIL"$tab"}
+      set +f
+      case ${1-} in '') continue ;; esac
+      case " $pkgs " in *" $1 "*) ;; *) pkgs="$pkgs $1" ;; esac
+    done
+    printf '%s\n' "${pkgs# }"
+  }
+}
+
+# report NAME prints the group's output and its result line. A group that
+# failed also gets one line between them that names the failed packages.
 report() {
   judge "$1"
   printf '== suite: output of %s\n' "$1"
   cat "$tmp/$1.log" 2>/dev/null
+  case $verdict in
+    FAIL*)
+      named=$(failed_packages "$1")
+      printf '== suite: failed packages of %s: %s\n' "$1" "${named:-(none named)}"
+      ;;
+  esac
   printf '== suite: %s: %s, %s s\n' "$1" "$verdict" "$seconds"
 }
 

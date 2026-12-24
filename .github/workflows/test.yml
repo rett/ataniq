@@ -4,10 +4,13 @@
 # behind the owner channel's build tag, alone and with the canary tag, and the
 # job test-devlaunch is the tests of the code behind the dev launch build tag,
 # for the scratch machine only. None builds a release artifact or uploads one.
+# qargi-release-checks: ["test", "test-canary", "test-ownerchannel", "test-devlaunch"]
 name: test
+run-name: ${{ github.event_name == 'pull_request' && format('qargi release PR {0} into {1} at {2}', github.event.number, github.base_ref, github.event.pull_request.head.sha) || github.ref_name }}
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, edited]
   push:
     branches: [develop]
   workflow_dispatch:

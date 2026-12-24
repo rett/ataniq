@@ -41,7 +41,8 @@ type navView struct {
 	Leads    bool
 	// Control says the "Desk" link is shown: the gate offers the desk's
 	// control cards. Banner is the banner of an open control window, which
-	// every page behind a session shows under the navigation, or nil.
+	// every page behind a session but a problem page shows under the
+	// navigation, or nil.
 	Control bool
 	Banner  *controlBanner
 }

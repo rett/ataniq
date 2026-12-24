@@ -110,7 +110,9 @@ const (
 	// serveReturnWait is the longest the holder waits, once the terminal has
 	// ended, for the session to be done (its final record is written) and for
 	// the service to return, which it does once each viewer has taken the Exit
-	// frame. The time begins when the session is done, or at a stop signal that
+	// frame, and once the control answers that it owes are given, for at most
+	// 250 ms (answerWait of internal/leadholder/serve) beside the viewers' time.
+	// The time begins when the session is done, or at a stop signal that
 	// comes between the terminal's end and that. So it takes at most 750 ms of
 	// the stop time. The two waits of startEndWait take at most 200 ms more. The
 	// rest is left for the closes, and for a final record that is still not
@@ -515,7 +517,8 @@ func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) (code int)
 // awaitServe runs when the terminal has ended. It waits for the session to be
 // done, which it may not be yet at a stop signal, and then for the service,
 // which ends by itself once the session is done: a Close now would cut the
-// viewers off before the Exit frame. Both waits share one timer of
+// viewers off before the Exit frame, and would also cut off a control answer
+// that is still owed. Both waits share one timer of
 // serveReturnWait (nil is time.After), and at its end the holder goes on. A stop
 // signal changes nothing: an ordinary stop signals the holder at just this
 // moment.

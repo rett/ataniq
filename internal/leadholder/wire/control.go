@@ -60,7 +60,13 @@ const (
 	CodeDisabled = "disabled"
 	// CodeWrongEpoch answers a request for another epoch than the holder's.
 	CodeWrongEpoch = "wrong-epoch"
-	// CodeBusy answers a ticket request for a role that is taken. A writer
+	// CodeBusy answers a request that the holder cannot take now, and its
+	// message says why. While the holder closes it answers a ticket, a stop, a
+	// release of the writer and an inject. It also answers a spec while the
+	// holder waits for none, a ticket request when too many tickets are
+	// outstanding, and a drain whose viewer did not stop in time, where the
+	// fence stays and the daemon asks again. The rule for a ticket for a role
+	// that is taken is this. A writer
 	// ticket is accepted only while there is no writer, and a viewer ticket
 	// only while there is no viewer. It also answers an inject request while
 	// another delivery runs, and an interrupt request when nothing was written

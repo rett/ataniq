@@ -55,6 +55,7 @@ deskmapbad 0
 deskmap 1 #
 deskmap 2 986 ataniq-desk-owner desk:owner owner
 deskconfsize 94
+deskconfbad 0
 deskconf 1 #
 deskconf 2 socket=/run/ataniq/0123456789abcdef/desk/desk.sock
 deskconf 3 uid=989
