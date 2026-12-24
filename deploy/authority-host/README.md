@@ -2082,6 +2082,16 @@ links inside it are resolved within it. `--release` names the release
 folder whose `share/` holds the lists (and, in `pre` and `post`, whose
 `etc/` is read); by default it is the folder above the program's own
 `bin/`, so the new release's copy checks against the new release's lists.
+Give the release folder itself, `/opt/authority-host/releases/ID`, never a
+link to it such as `current`: the check takes the release's path on the
+host from the last component of `--release` and expects the units to name
+it, so a link would be judged as a release called `current`. A `--release`
+that is a link (`current`, `current/` and `current/.` too), in the check
+and in `ports`, is a usage error, exit status 2 and one line on standard
+error, never a finding or a clean run; it is not resolved for you, since
+the release must not change between two reads. Type
+`--release "$(readlink -f /opt/authority-host/current)"` in its place. A
+link above the last component does not change the ID and is not refused.
 
 ### What it detects
 
