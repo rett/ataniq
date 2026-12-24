@@ -447,6 +447,78 @@ func TestServeMeasureAnswersTheSize(t *testing.T) {
 	}
 }
 
+// TestServeTriesTheWalkAgain holds that a walk of the object folder that fails
+// is tried again, that the answer is that of the walk that passed, that three
+// failed walks are a refusal, and that a refusal by a rule is not tried again.
+// A walk is made to fail by moving the object folder aside before it, after
+// clonecheck has seen it.
+func TestServeTriesTheWalkAgain(t *testing.T) {
+	const never = 0
+	for _, tc := range []struct {
+		name   string
+		aside  bool // the object folder is moved aside before walk 1
+		back   int  // the walk before which it is put back, or never
+		spoil  func(t *testing.T, cfg *Config, clone string)
+		refuse string // the code of the refusal; empty means the size line
+		walks  []int
+	}{
+		{name: "the first walk passes", walks: []int{1}},
+		{name: "one walk fails", aside: true, back: 2, walks: []int{1, 2}},
+		{name: "two walks fail", aside: true, back: 3, walks: []int{1, 2, 3}},
+		{name: "every walk fails", aside: true, back: never, refuse: "hostile-tree", walks: []int{1, 2, 3}},
+		{name: "a FIFO below the objects", refuse: "hostile-tree", walks: []int{1}, spoil: func(t *testing.T, _ *Config, clone string) {
+			if err := unix.Mkfifo(filepath.Join(clone, ".git", "objects", "pack", "fifo"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "over the limit", refuse: "source-size", walks: []int{1}, spoil: func(_ *testing.T, cfg *Config, _ string) {
+			cfg.MaxSource = 1
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, clone := makeView(t, "p")
+			cfg, rec := passing(t, root, "p", "r")
+			if tc.spoil != nil {
+				tc.spoil(t, &cfg, clone)
+			}
+			want := "ataniq-exchange 1 refused " + tc.refuse + "\n"
+			if tc.refuse == "" {
+				want = fmt.Sprintf("ataniq-exchange 1 size %d\n", objectsSize(t, clone))
+			}
+			objects := filepath.Join(clone, ".git", "objects")
+			move := func(from, to string) {
+				if err := os.Rename(from, to); err != nil {
+					t.Error(err)
+				}
+			}
+			var walks []int
+			cfg.beforeWalk = func(n int) {
+				walks = append(walks, n)
+				if tc.aside && n == 1 {
+					move(objects, objects+"-aside")
+				}
+				if tc.aside && n == tc.back {
+					move(objects+"-aside", objects)
+				}
+			}
+			got := serve(t, cfg, "ataniq-exchange 1 measure p r\n")
+			if got.socket != want || (got.status == 0) != (tc.refuse == "") {
+				t.Errorf("%+v, want the line %q", got, want)
+			}
+			if !slices.Equal(walks, tc.walks) {
+				t.Errorf("the walks %v, want %v", walks, tc.walks)
+			}
+			last := "answer"
+			if tc.refuse != "" {
+				last = "source-size"
+			}
+			if !slices.Equal(got.trace, upTo(last)) || rec.calls != 0 {
+				t.Errorf("steps %q, %d final steps", got.trace, rec.calls)
+			}
+		})
+	}
+}
+
 // TestServePackStartIsFixed holds that the final step gets exactly the fixed
 // argument vector and environment, whatever the process environment holds,
 // and the socket with the caller's bytes after the hello unread.

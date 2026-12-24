@@ -74,6 +74,9 @@ type Config struct {
 
 	// trace, when set, is called with the name of each step as it starts.
 	trace func(step string)
+	// beforeWalk, when set, is called before each walk of the object folder
+	// with the walk's number, from 1.
+	beforeWalk func(n int)
 }
 
 // Run serves one connection: in and out are the connection, errw the error
@@ -189,7 +192,7 @@ func (s *server) checks() (exchangewire.Hello, exchangewire.Code) {
 		return exchangewire.Hello{}, exchangewire.CodeHostileTree
 	}
 	s.step(string(exchangewire.CodeSourceSize))
-	size, code := measure(root, cfg.MaxSource)
+	size, code := measure(root, cfg.MaxSource, cfg.beforeWalk)
 	if code != "" {
 		return exchangewire.Hello{}, code
 	}
@@ -219,9 +222,15 @@ func (s *server) checks() (exchangewire.Hello, exchangewire.Code) {
 // ([safefs.ErrEscape]): the next walk sees the link itself and refuses it, and
 // three such walks give the same code. The error's text is never written: it
 // holds names from the clone.
-func measure(root *safefs.Root, maxSource int64) (int64, exchangewire.Code) {
+//
+// beforeWalk, when it is not nil, is called before each walk with its number
+// from 1.
+func measure(root *safefs.Root, maxSource int64, beforeWalk func(n int)) (int64, exchangewire.Code) {
 	lim := safefs.SizeLimits{MaxBytes: maxSource, MaxEntries: MaxSourceEntries}
-	for range sizeWalks {
+	for n := range sizeWalks {
+		if beforeWalk != nil {
+			beforeWalk(n + 1)
+		}
 		size, err := root.PlainTreeSize(".git/objects", lim)
 		switch {
 		case err == nil:
