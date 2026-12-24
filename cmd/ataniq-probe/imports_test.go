@@ -318,7 +318,7 @@ func TestProbeClosure(t *testing.T) {
 				}
 				for _, p := range deps {
 					for _, banned := range []string{
-						"ataniq/internal/hostlayout", "ataniq/internal/launcher", "ataniq/internal/leaddaemon", "ataniq/internal/leadcanary", "net/http",
+						"ataniq/internal/hostlayout", "ataniq/internal/launcher", "ataniq/internal/leaddaemon", "ataniq/internal/leadcanary", "ataniq/internal/leadholder/recorder", "net/http",
 					} {
 						if p == banned || strings.HasPrefix(p, banned+"/") {
 							t.Errorf("the command depends on %s", p)
