@@ -82,7 +82,8 @@
 // SHA-256 instead: a receipt, a [ReceiptLookup], an error and a log line carry
 // the digest, the length, the time and the outcome, never the text.
 // [CheckSendText] applies the body rules except the one against a forged
-// header, which this package cannot apply: the daemon's send handler must.
+// header, which this package cannot apply: the lead's holder applies it before
+// it writes anything, and the daemon relies on the holder for it.
 //
 // The window status of a row names the operations a window request for it may
 // name in "offered_ops". A daemon includes the member only when it offers an
