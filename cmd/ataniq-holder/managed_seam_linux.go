@@ -106,14 +106,17 @@ type partStart struct {
 
 // The bounds of the steps. They are small beside the stop budget: of its 2 s,
 // the end of a released start takes at most serveReturnWait or
-// managedStreamWait, then two waits of startEndWait, then partEndWait.
-const (
-	// partStepWait is the longest the holder waits, in all, for the prepare
-	// steps and again for the serve steps and for the start steps.
-	partStepWait = 100 * time.Millisecond
-	// partEndWait is the longest the holder waits for the end steps.
-	partEndWait = 250 * time.Millisecond
-)
+// managedStreamWait, then two waits of startEndWait, then partEndWait
+// (TestManagedSeamStopBudget).
+//
+// partStepWait is the longest the holder waits, in all, for the prepare steps
+// and again for the serve steps and for the start steps. It is not on the stop
+// path. It is a variable only so that a test of a part's whole run may raise
+// it on a loaded host; nothing else sets it.
+var partStepWait = 100 * time.Millisecond
+
+// partEndWait is the longest the holder waits for the end steps.
+const partEndWait = 250 * time.Millisecond
 
 // The words of a step that did not succeed.
 const (

@@ -22,6 +22,8 @@ import (
 	"ataniq/internal/leadholder/eventlog"
 	"ataniq/internal/leadholder/serve"
 	"ataniq/internal/leadholder/session"
+	"ataniq/internal/leadlifecycle"
+	"ataniq/internal/leadunit"
 )
 
 // The tests of the seam of the optional parts (managed_seam_linux.go). Each
@@ -370,6 +372,41 @@ func TestManagedSeamBoundedSteps(t *testing.T) {
 	}
 	if d := time.Since(begun); d > 5*time.Second {
 		t.Errorf("the steps took %v", d)
+	}
+}
+
+// finalRecordRoom is the part of the stop time that the holder's waits leave
+// for the session's final record and the closes, at the least.
+const finalRecordRoom = 500 * time.Millisecond
+
+// TestManagedSeamStopBudget: the holder's waits on the stop path, the parts'
+// end among them, leave finalRecordRoom of the stop time, whoever stops the
+// unit (systemd by TimeoutStopSec, the daemon by leadlifecycle.TermWait). A
+// live terminal: the wait for its stream (the final record is written after
+// it), the wait for the start-end line after the session's close, then the
+// parts' end. An ended terminal: the wait for the service, the two waits for
+// the start-end line, then the parts' end. The steps before the start was
+// released (partStepWait) are not on that path.
+func TestManagedSeamStopBudget(t *testing.T) {
+	var stop time.Duration
+	for _, p := range leadunit.FixedProperties() {
+		if p.Name == "TimeoutStopSec" {
+			var err error
+			if stop, err = time.ParseDuration(p.Value); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if stop <= 0 {
+		t.Fatal("the unit has no TimeoutStopSec")
+	}
+	limit := min(stop, leadlifecycle.TermWait)
+	live := managedStreamWait + startEndWait + partEndWait
+	ended := serveReturnWait + 2*startEndWait + partEndWait
+	if worst := max(live, ended); worst+finalRecordRoom > limit {
+		t.Errorf("the waits on the stop path take %v (a live terminal %v, an ended one %v), "+
+			"leaving %v of a stop time of %v (unit) and %v (daemon), less than the final record's %v",
+			worst, live, ended, limit-worst, stop, leadlifecycle.TermWait, finalRecordRoom)
 	}
 }
 
