@@ -1,0 +1,2 @@
+refused: references these files name an account of alpha; remove the entries by hand (/etc/ataniq-devlaunch/render-gate-peers: the render broker reads this file once at its start: after removing the entry, restart the dev render broker by hand):
+  /etc/ataniq-devlaunch/render-gate-peers

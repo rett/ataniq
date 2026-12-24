@@ -1,0 +1,10 @@
+passwd ataniq-dev-h01 -
+passwd ataniq-dev-w01 -
+group ataniq-dev-h01 -
+group ataniq-dev-w01 -
+uid 911 -
+uid 921 intruder
+gid 911 -
+gid 921 -
+gcount 911 0
+gcount 921 0

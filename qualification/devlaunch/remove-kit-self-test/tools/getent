@@ -1,0 +1,21 @@
+#!/bin/sh
+# The sample's stand-in of getent, which --self-test tree copies to ROOT/tools:
+# "getent passwd|group [KEY]" over ROOT/etc/passwd and ROOT/etc/group, KEY a
+# name or a number. Exit 2 when KEY is not found, as getent's. It appends its
+# arguments to ROOT/tools/calls and changes nothing.
+set -eu
+r=${0%/tools/*}
+printf '%s\n' "getent $*" >> "$r/tools/calls"
+case $# in
+  1) key='' ;;
+  2) key=$2 ;;
+  *) exit 1 ;;
+esac
+case $1 in
+  passwd | group) ;;
+  *) exit 1 ;;
+esac
+awk -F: -v key="$key" -v all="$#" '
+  all == 1 || $1 == key || (key ~ /^[0-9]+$/ && $3 == key) { print; n++; if (all == 2) exit }
+  END { exit n ? 0 : 2 }
+' "$r/etc/$1"

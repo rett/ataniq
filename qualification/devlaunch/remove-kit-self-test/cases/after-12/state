@@ -1,0 +1,9 @@
+stamp absent
+json absent
+lock absent
+lead.d absent
+workspace absent
+temp/tmp present
+temp/var/tmp present
+temp/dev/shm present
+upstream absent
