@@ -1684,8 +1684,28 @@ END {
 }
 '
 
-# cleanup_only: the mark and the record exist and the line is gone: only the
-# word and the record are left to remove, and no word is needed.
+# judge_mark: the mark, when it is there, is a regular file of root: a link, a
+# folder or another account's file says nothing and is not removed.
+judge_mark() {
+  [ "$F_mark_ST" != absent ] || return 0
+  set -- $F_mark_ST
+  if [ "$#" -lt 8 ] || [ "$1" != 0 ] || [ "$7" != regular ]; then
+    fail mark "$D_MARK is not a regular file of root's"
+    return 1
+  fi
+}
+
+# old_mark: whether the mark is there although the line of the project is still
+# in the projects file. A removal writes its mark long after it took the line
+# out, so that mark is of an earlier removal and the project was provisioned
+# again since. Step 1 removes it before it writes the record.
+old_mark() {
+  [ "$F_mark_ST" != absent ] && [ "$S_FROM" = 'the projects file' ]
+}
+
+# cleanup_only: the mark and the record exist and the line is gone: step 14 was
+# reached, since step 1 leaves no older mark beside the record. Only the word
+# and the record are left to remove, and no word is needed.
 cleanup_only() {
   [ "$F_mark_ST" != absent ] && [ "$F_record_ST" != absent ] && [ "$S_FROM" = 'the record' ]
 }
@@ -2028,8 +2048,9 @@ switches_left() {
 # recordings_left: whether the project's recordings folder is there and step 9
 # still has it to remove or to give away. A kept folder counts again in a run
 # that was stopped after step 9: the owner of the folder itself does not prove
-# that chown reached every file, and a second chown changes nothing. Once the
-# mark is there step 9 is over.
+# that chown reached every file, and a second chown changes nothing. In
+# cleanup_only this removal wrote its own mark, so step 9 is over: a folder
+# there now is the kept one or one made since.
 recordings_left() {
   state recordings && ! cleanup_only
 }
@@ -2161,6 +2182,7 @@ plan_states() {
   record_text
   ST_1=do
   if [ "$F_record_ST" != absent ] && [ "$F_record" = "$REC_WANT" ]; then ST_1=already; fi
+  if old_mark; then ST_1=do; fi
   ST_2=already
   if state stamp; then ST_2=do; fi
   ST_3=already
@@ -2240,6 +2262,10 @@ EOF
   if [ -n "$M_SKIPPED" ]; then p "$M_SKIPPED"; fi
   p "search: $(count_lines "$T_HITS") hits of the two accounts, all in /tmp, /var/tmp and /dev/shm"
   p "step 1 record: $ST_1"
+  if old_mark; then
+    prun 1 "$ST_1" "rm -f -- $D_MARK"
+    p "  note: this mark is of an earlier removal of $A_PROJECT: it goes before the record is written"
+  fi
   pfile 1 "$ST_1" record "$D_RECORD" 0600 "$REC_WANT"
   p "step 2 stamp: $ST_2"
   prun 2 "$ST_2" "rm -f -- $D_STAMP"
@@ -2295,7 +2321,7 @@ EOF
     p "  note: the number search never enters the inputs folder $L_SANDBOX_INPUTS/$A_PROJECT: a file of the freed numbers there is not found"
   fi
   p "step 14 mark: $ST_14"
-  if [ "$F_mark_ST" = absent ]; then pfile 14 "$ST_14" mark "$D_MARK" 0644 ''; fi
+  if [ "$F_mark_ST" = absent ] || old_mark; then pfile 14 "$ST_14" mark "$D_MARK" 0644 ''; fi
   if [ "$F_word_ST" != absent ]; then prun 14 "$ST_14" "rm -f -- $D_WORD"; fi
   prun 14 "$ST_14" "rm -f -- $D_RECORD"
   DIGEST=$(printf '%s' "$PLAN" | sha256sum) || {
@@ -2328,6 +2354,7 @@ plan_all() {
   judge_chain launcher inputs-parent strict || return 1
   gather_files || return 1
   judge_projects || return 1
+  judge_mark || return 1
   judge_word || return 1
   judge_relations || return 1
   judge_upstream_name || return 1
@@ -2698,7 +2725,7 @@ do_dry() {
   dry_step apply 'the same with --confirm DIGEST'
   dry_step tell-daemon "$L_DAEMON_EXE admin retire --project $_n once more"
   say "The plan of --run, in this order; each step is do or already from what the host holds:"
-  say "  1 record: write $_d/lead.removing (root, 0600): the line, the four numbers, the two names, the word's choices"
+  say "  1 record: write $_d/lead.removing (root, 0600): the line, the four numbers, the two names, the word's choices; an old $_d/lead.removed of an earlier removal is removed first"
   say "  2 stamp: remove $_d/lead.provisioned"
   say "  3 inputs: remove $_d/lead.json, lead.lock and lead.d"
   say "  4 recheck: no process and no unit of the two accounts, the line still in place"

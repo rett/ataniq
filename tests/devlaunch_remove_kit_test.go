@@ -409,7 +409,8 @@ func TestDevLaunchRemoveKit(t *testing.T) {
 		for _, s := range []string{"filter: ", "cap: ", "case fresh: the plan is the golden", "case fresh: the find words are the golden",
 			"case fresh-no-upstream: the plan is the golden", "case after-5: the plan is the golden",
 			"case after-12: the plan is the golden", "case last-project: the plan is the golden",
-			"case recordings-keep: the plan is the golden", "case recordings-none: the plan is the golden"} {
+			"case recordings-keep: the plan is the golden", "case recordings-none: the plan is the golden",
+			"case old-mark: the plan is the golden"} {
 			if !strings.Contains(out, "self-test: ok "+s) {
 				t.Errorf("--self-test does not report %q", s)
 			}
@@ -1792,4 +1793,130 @@ func TestDevLaunchRemoveKitRecordingsPlanWords(t *testing.T) {
 		}
 		drkNoRecording(t, "the refusal", out)
 	})
+}
+
+// TestDevLaunchRemoveKitOldMark: a project that was removed, provisioned again
+// and is removed a second time still has the mark of the first removal. That
+// mark must never pass for the one of this removal, wherever it stops.
+func TestDevLaunchRemoveKitOldMark(t *testing.T) {
+	dlakUnprivileged(t)
+	mark := drkInputs + "/alpha/lead.removed"
+	record := drkInputs + "/alpha/lead.removing"
+	old := func(t *testing.T, r string) { drkWrite(t, r+mark, "", 0o644) }
+	first := "\nstep 1 record: do\n  run: rm -f -- " + mark + "\n  note: this mark is of an earlier removal of alpha: it goes before the record is written\n  file: " + record + " root root 0600\n"
+	last := "\nstep 14 mark: do\n  file: " + mark + " root root 0644\n"
+	// ends checks the end of a whole removal: the switches gone, the folder as
+	// the word says, a new mark, and no record or word.
+	ends := func(t *testing.T, r, choice string) {
+		t.Helper()
+		drkGone(t, r, drkSwitch+"/alpha", drkSwitch+"/capture/alpha", record, drkInputs+"/alpha/lead.remove", drkWS)
+		if info, err := os.Lstat(r + mark); err != nil || !info.Mode().IsRegular() || info.Size() != 0 {
+			t.Errorf("the new mark is not an empty file: %v", err)
+		}
+		if n := strings.Count(drkRead(t, r+"/tools/calls"), "mv -f -T -- "+r+drkInputs+"/alpha/.lead.removed.remove-kit-new "+r+mark+"\n"); n != 1 {
+			t.Errorf("the mark was written %d times, want once", n)
+		}
+		below := drkBelow(drkSnap(t, r), drkRec+"/alpha")
+		if choice == "delete" && len(below) != 0 {
+			t.Errorf("the recordings folder is left: %v", below)
+		}
+		if choice == "keep" && len(below) < 6 {
+			t.Errorf("the kept recordings are %v", below)
+		}
+		for k := range below {
+			if strings.Contains(k, "/o911_") {
+				t.Errorf("%s still belongs to an account", k)
+			}
+		}
+	}
+	for _, choice := range []string{"delete", "keep"} {
+		word := strings.Replace(drkWordText, "recordings delete", "recordings "+choice, 1)
+		for _, stop := range []int{5, 7, 8} {
+			t.Run(choice+" after "+strconv.Itoa(stop), func(t *testing.T) {
+				p, r := drkSample(t, drkOpts{})
+				drkSetWord(t, r, word)
+				_, without := drkPlan(t, p, r)
+				old(t, r)
+				plan, d := drkPlan(t, p, r)
+				if d == without || !strings.Contains(plan, first) || !strings.Contains(plan, last) {
+					t.Errorf("the plan with an old mark does not hold %q and %q, or has the digest of the plan without:\n%s", first, last, plan)
+				}
+				out, code := drkRun(t, p, "--self-test", "run", r, "--project", "alpha", "--confirm", d, "--stop-after", strconv.Itoa(stop))
+				if code != 1 || !strings.Contains(out, "stopped after step "+strconv.Itoa(stop)+" (--stop-after)") {
+					t.Fatalf("the stopped apply exited %d:\n%s", code, out)
+				}
+				drkGone(t, r, mark)
+				rest, _ := drkPlan(t, p, r)
+				if st := drkStates(rest); st[1] != "already" || st[9] != "do" || st[14] != "do" || !strings.Contains(rest, last) {
+					t.Errorf("the plan of the rest is not to do steps 9 and 14:\n%s", rest)
+				}
+				drkApply(t, p, r)
+				ends(t, r, choice)
+				p.check(t, "the removal", true)
+			})
+		}
+	}
+	t.Run("StoppedBeforeTheRecord", func(t *testing.T) {
+		// The old mark is gone and the record could not be written: the plan
+		// starts from the start, as for a project without an old mark.
+		p, r := drkSample(t, drkOpts{})
+		clean, _ := drkPlan(t, p, r)
+		old(t, r)
+		_, d := drkPlan(t, p, r)
+		q := drkPath(t, drkOpts{calls: r + "/tools/calls", hook: map[string]string{"mv": "for a; do case $a in */lead.removing) exit 1 ;; esac; done\n"}})
+		out, code := drkRun(t, q, "--self-test", "run", r, "--project", "alpha", "--confirm", d)
+		if code != 1 || !strings.Contains(out, "\nfailed step 1: nothing after it was applied; applied before it: nothing\n") {
+			t.Fatalf("the apply exited %d:\n%s", code, out)
+		}
+		drkGone(t, r, mark, record)
+		if again, _ := drkPlan(t, p, r); again != clean {
+			t.Errorf("the plan after the stop is\n%s\nwant the plan without an old mark\n%s", again, clean)
+		}
+		drkApply(t, p, r)
+		ends(t, r, "delete")
+	})
+	t.Run("ARecordBesideIt", func(t *testing.T) {
+		// The first removal stopped inside step 14, its record is left, and the
+		// line is back: mark and record are both of that removal.
+		p, r := drkSample(t, drkOpts{})
+		_, d := drkPlan(t, p, r)
+		if out, code := drkRun(t, p, "--self-test", "run", r, "--project", "alpha", "--confirm", d, "--stop-after", "1"); code != 1 {
+			t.Fatalf("the stopped apply exited %d:\n%s", code, out)
+		}
+		old(t, r)
+		plan, d := drkPlan(t, p, r)
+		if !strings.Contains(plan, first) || !strings.Contains(plan, last) {
+			t.Errorf("the plan keeps the mark beside the record:\n%s", plan)
+		}
+		if out, code := drkRun(t, p, "--self-test", "run", r, "--project", "alpha", "--confirm", d, "--stop-after", "5"); code != 1 {
+			t.Fatalf("the stopped apply exited %d:\n%s", code, out)
+		}
+		drkApply(t, p, r)
+		ends(t, r, "delete")
+	})
+	for name, change := range map[string]func(t *testing.T, r string){
+		"a link": func(t *testing.T, r string) {
+			if err := os.Symlink(r+"/tmp/root-file", r+mark); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"a folder": func(t *testing.T, r string) { drkWrite(t, r+mark+"/inside", "", 0o644) },
+		"another owner": func(t *testing.T, r string) {
+			old(t, r)
+			drkWrite(t, r+"/facts/files", drkInputs+"/alpha/lead.remove 0 0 600 1 1699999940\n"+mark+" 911 911 - - -\n", 0o644)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, r := drkSample(t, drkOpts{})
+			change(t, r)
+			before := drkSnap(t, r)
+			out, code := drkRun(t, p, "--self-test", "run", r, "--project", "alpha")
+			if want := "refused: mark " + mark + " is not a regular file of root's\n"; code != 2 || out != want {
+				t.Errorf("exit %d, want 2 and %q:\n%s", code, want, out)
+			}
+			if !mapsEqual(before, drkSnap(t, r)) {
+				t.Errorf("the refusal changed the sample")
+			}
+		})
+	}
 }
