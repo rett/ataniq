@@ -36,6 +36,29 @@ func gateRowsOf(t []profile.Bind) []profile.Bind {
 	return out
 }
 
+// proxyRefusesGate shows what a managed policy with an egress proxy makes of
+// the render gate: the judge refuses a file that names the folder dir and takes
+// the same file without it, and the refusal that keeps a table from being built
+// is the gate's own.
+func proxyRefusesGate(t *testing.T, gm managedprovision.Managed, dir string) {
+	t.Helper()
+	m := editInner(t, gm, func(o map[string]any) { sub(o, "sources")["render_gate_dir"] = dir })
+	if _, err := JudgeManaged(m, encodeManaged(t, m), sampleTuple(m.Project)); !errors.Is(err, ErrManagedInputs) {
+		t.Errorf("a file with a render gate folder: %v, want a refusal", err)
+	}
+	mi, err := JudgeManaged(gm, encodeManaged(t, gm), sampleTuple(gm.Project))
+	if err != nil {
+		t.Fatalf("the same file without the folder: %v", err)
+	}
+	in := mi.Inputs
+	in.Sources.RenderGateDir = dir
+	binds, err := BindTable(in, 0, 0)
+	var r *profile.Refusal
+	if binds != nil || !errors.As(err, &r) || r.Field != "render gate folder" {
+		t.Errorf("a table of %d rows, %v; want none and the refusal of the render gate folder", len(binds), err)
+	}
+}
+
 // relatedPath says a is b, lies below it or contains it, comparing whole
 // components.
 func relatedPath(a, b string) bool {
@@ -48,12 +71,19 @@ func relatedPath(a, b string) bool {
 // the packs or the signers, and no socket file (the operator socket among
 // them: its folder is root's and group 0, so it can never be the gate's,
 // which is the gate group's).
+//
+// A managed policy with an egress proxy refuses the folder, so there is no such
+// table: the gate is a way out that neither the filter nor the proxy holds.
 func TestRenderGateManagedTable(t *testing.T) {
 	lay := hostlayout.Current()
 	if lay.RenderSocketDir == "" || relatedPath(lay.RenderSocketDir, lay.RenderWitnessSocketDir) {
 		t.Fatalf("the layout's gate folder %q is not apart from the witness's %q", lay.RenderSocketDir, lay.RenderWitnessSocketDir)
 	}
 	gm, _ := goldenManaged(t)
+	if managedPolicyOf(t).HasProxy() {
+		proxyRefusesGate(t, gm, lay.RenderSocketDir)
+		return
+	}
 	m := editInner(t, gm, func(o map[string]any) { sub(o, "sources")["render_gate_dir"] = lay.RenderSocketDir })
 	raw := encodeManaged(t, m)
 	mi, err := JudgeManaged(m, raw, sampleTuple(m.Project))
@@ -168,6 +198,11 @@ func TestRenderGateScratchStartRefused(t *testing.T) {
 // The holder pins the folder to the layout's: the file's folder must be
 // exactly HolderConfig.RenderGateDir. Another folder, or any folder when the
 // holder was given none, is refused at validate, before any connection.
+//
+// Under a managed policy with an egress proxy these cases do not reach that
+// comparison: JudgeManaged, which runs first, refuses every file that names a
+// folder, the layout's own too. They then show only that no such file starts a
+// lead. The comparison is held only under a policy without a proxy.
 func TestRenderGateHolderPinsTheLayoutsFolder(t *testing.T) {
 	for _, c := range []struct {
 		name, cfg string
@@ -194,7 +229,7 @@ func TestRenderGateHolderPinsTheLayoutsFolder(t *testing.T) {
 			}
 		})
 	}
-	t.Run("TheLayoutsFolderIsReleased", func(t *testing.T) {
+	t.Run("TheLayoutsFolder", func(t *testing.T) {
 		var gate string
 		r := newHRigWith(t, func(r *wRig, m *managedprovision.Managed) {
 			gate = r.base + "/gate"
@@ -203,6 +238,13 @@ func TestRenderGateHolderPinsTheLayoutsFolder(t *testing.T) {
 		mkdir(t, gate, 0o750)
 		r.hcfg.RenderGateDir = gate
 		st, err := r.run()
+		if managedPolicyOf(t).HasProxy() {
+			r.refusedWith(err, wire.StartNotQualified, false)
+			if p := r.phases(); !errors.Is(err, ErrSandboxInputs) || len(p) != 1 {
+				t.Errorf("the refusal %v is not of the inputs, or a connection was served: phases %v", err, p)
+			}
+			return
+		}
 		r.released(st, err)
 		if st.Plan == nil || !slices.Contains(st.Plan.Argv, profile.RenderGateInside) {
 			t.Errorf("the released plan does not bind %s", profile.RenderGateInside)
@@ -221,8 +263,20 @@ func TestRenderGateHolderPinsTheLayoutsFolder(t *testing.T) {
 
 // The starter builds the same plan with the row as the holder, and launches
 // exactly it: the row is read-only and bound from a descriptor whose walk
-// leads to the gate folder.
+// leads to the gate folder. Under a managed policy with an egress proxy the
+// starter refuses root's file with the folder at validate and launches nothing.
 func TestRenderGateStarterPlan(t *testing.T) {
+	if managedPolicyOf(t).HasProxy() {
+		r := newWRig(t, nil)
+		m := r.m
+		withGate(r.base+"/gate")(r, &m)
+		raw := encodeManaged(t, m)
+		writeFile(t, r.root+rigInputs, raw, 0o644)
+		// The holder's start names this file, so its hash is not what is refused.
+		r.editStart = func(s *startwire.Start) { s.InputsSHA256 = managedprovision.Digest(raw) }
+		r.refusedAt(r.run(), startwire.CodeInputsRefused, StepValidate)
+		return
+	}
 	var gate string
 	r := newWRig(t, func(r *wRig, m *managedprovision.Managed) {
 		gate = r.base + "/gate"

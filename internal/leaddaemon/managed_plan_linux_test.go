@@ -3,6 +3,7 @@ package leaddaemon
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -18,6 +19,7 @@ import (
 	"ataniq/internal/hostlayout"
 	"ataniq/internal/leadregistry"
 	"ataniq/internal/leadrole"
+	"ataniq/internal/leadsandbox/sandboxnet"
 	"ataniq/internal/managedprovision"
 )
 
@@ -32,12 +34,37 @@ const (
 	mpWorkspace = "/srv/sample/ws"
 )
 
+// mpManagedPolicy is the network policy of managed starts, whatever
+// sandboxnet.ManagedPolicy names.
+func mpManagedPolicy() sandboxnet.Policy {
+	p, err := sandboxnet.LookupPolicy(sandboxnet.ManagedPolicy)
+	if err != nil {
+		panic(err)
+	}
+	return p
+}
+
+// mpWords is a network policy without a proxy that states the given card
+// words.
+type mpWords struct{ text, revision string }
+
+func (w mpWords) CardText() string            { return w.text }
+func (w mpWords) CardEgressRevision() string  { return w.revision }
+func (mpWords) HasProxy() bool                { return false }
+func (mpWords) Ready() bool                   { return true }
+func (mpWords) ProxyHostAddr() netip.AddrPort { return netip.AddrPort{} }
+func (mpWords) ProxyHostPort() uint16         { return 0 }
+func (mpWords) RefusalProbe() string          { return "" }
+func (mpWords) EgressSignature() string       { return "" }
+
+// mpCard is a card whose egress words are those of the managed policy.
 func mpCard() managedprovision.Card {
+	policy := mpManagedPolicy()
 	return managedprovision.Card{
 		Definition: managedprovision.CardDefinition{Revision: "7"},
 		Provider: managedprovision.CardProvider{Name: "example", Build: "sample 1.2.3", PermissionMode: "default", Class: "ask",
 			RemoteControlOff: true, WorkspaceHooksOff: true, HookSettingsReadOnly: true},
-		Sandbox: managedprovision.CardSandbox{Profile: "sample-profile", Revision: "4", Egress: "sample-egress", EgressRevision: "2"},
+		Sandbox: managedprovision.CardSandbox{Profile: "sample-profile", Revision: "4", Egress: policy.CardText(), EgressRevision: policy.CardEgressRevision()},
 		Budget:  "sample budget",
 	}
 }
@@ -168,7 +195,7 @@ func newMPWorld(t *testing.T) *mpWorld {
 	w.snap = directoryView{present: true}
 	w.put("tools", mpFile(t, "tools", mpWorkspace, mpCard()), 0o644)
 	w.p = &startPlanner{reg: w, startAllowed: w.startAllowed, dir: mpDir{w}, readInputs: w.read, authority: mpAuthority,
-		logf: func(f string, a ...any) { w.log = append(w.log, fmt.Sprintf(f, a...)) }, rootWords: true}
+		logf: func(f string, a ...any) { w.log = append(w.log, fmt.Sprintf(f, a...)) }, rootWords: true, network: mpManagedPolicy()}
 	return w
 }
 
@@ -299,7 +326,8 @@ func TestManagedPlan(t *testing.T) {
 				Definition:    controlcard.Definition{Revision: "7", SHA256: managedprovision.Digest(w.lastRaw)},
 				Provider: controlcard.Provider{Name: "example", Build: "sample 1.2.3", PermissionMode: "default", Class: "ask",
 					RemoteControlOff: true, WorkspaceHooksOff: true, HookSettingsReadOnly: true},
-				Sandbox:   controlcard.Sandbox{Profile: "sample-profile", Revision: "4", Egress: "sample-egress", EgressRevision: "2"},
+				Sandbox: controlcard.Sandbox{Profile: "sample-profile", Revision: "4",
+					Egress: mpManagedPolicy().CardText(), EgressRevision: mpManagedPolicy().CardEgressRevision()},
 				Workspace: mpWorkspace,
 				Budget:    "sample budget",
 			}}
@@ -362,6 +390,9 @@ func TestManagedPlan(t *testing.T) {
 			}(),
 		} {
 			w.put("tools", mpFile(t, "tools", mpWorkspace, c), 0o644)
+			// The network policy states the file's egress words, so that the
+			// words at their bounds are the grammars' alone.
+			w.p.network = mpWords{c.Sandbox.Egress, c.Sandbox.EgressRevision}
 			plan, err := w.plan()
 			if err != nil {
 				t.Fatalf("%s: %v", name, err)
@@ -374,6 +405,7 @@ func TestManagedPlan(t *testing.T) {
 			}
 		}
 		// What the card's check refuses, the file refuses too.
+		w.p.network = mpManagedPolicy()
 		w.put("tools", mpFile(t, "tools", mpWorkspace, mpCard()), 0o644)
 		good, err := w.plan()
 		if err != nil {
@@ -696,6 +728,7 @@ func TestManagedPlan(t *testing.T) {
 		c.Budget = strings.Repeat("a b ", 24)
 		c.Provider.Build = "zzmark build end"
 		c.Sandbox.Egress = " leading and trailing "
+		w.p.network = mpWords{c.Sandbox.Egress, c.Sandbox.EgressRevision}
 		w.put("tools", mpFile(t, "tools", mpWorkspace, c), 0o644)
 		plan, err := w.plan()
 		if err != nil || len(c.Budget) != 96 || plan.Start.Budget != c.Budget || plan.Start.Provider.Build != c.Provider.Build ||

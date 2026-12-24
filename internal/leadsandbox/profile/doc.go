@@ -162,8 +162,10 @@
 //     order of their targets;
 //   - every environment name, and the value of every variable whose value the
 //     profile defines: the fixed values, PATH, SHELL, the config variable, the
-//     git and Go variables, the managed QARGI_LEAD naming rule and every
-//     extra variable as declared;
+//     git and Go variables, the four proxy variables (HTTPS_PROXY,
+//     https_proxy, NO_PROXY and no_proxy) of a policy with an egress proxy,
+//     the managed QARGI_LEAD naming rule and every extra variable as
+//     declared;
 //   - the SHA-256 of the seccomp file (or "none"), as the caller gives it;
 //   - the SHA-256 of the managed-settings file, as the caller gives it;
 //   - the network policy (Inputs.NetworkPolicy): its pasta arguments, its name,
@@ -202,7 +204,10 @@
 // The names a profile may add to the environment are checked against a list
 // of refused names, name endings and name starts (see CheckEnvName). The list
 // is a starting point for the owner to review and extend: it does not claim
-// to name every credential or loader override.
+// to name every credential or loader override. Under a network policy with
+// an egress proxy the profile also refuses an added HTTPS_PROXY, HTTP_PROXY,
+// ALL_PROXY or NO_PROXY, in any case, because the policy sets the proxy
+// itself.
 //
 // Per the owner decision R17, nested sandboxes are allowed for now: the flag
 // set never contains the options that disable user namespaces.

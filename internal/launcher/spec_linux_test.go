@@ -11,6 +11,7 @@ import (
 
 	"ataniq/internal/hostlayout"
 	"ataniq/internal/leadrole"
+	"ataniq/internal/leadsandbox/sandboxnet"
 	"ataniq/internal/leadunit"
 	"ataniq/internal/managedprovision"
 	"ataniq/internal/unitid"
@@ -138,17 +139,32 @@ func TestBuildSpec(t *testing.T) {
 	}
 }
 
-// networkGolden is the network limit of a started workload, written out: the
-// denied prefixes of the policy drop-local/1, then the prefixes of the host's
-// own addresses, and the one allowed prefix.
-func networkGolden(host ...string) *leadunit.Network {
-	n := &leadunit.Network{Allow: []netip.Prefix{netip.MustParsePrefix("::1/128")}}
-	for _, p := range append([]string{"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "168.63.129.16/32", "169.254.0.0/16", "172.16.0.0/12",
-		"192.0.0.0/24", "192.168.0.0/16", "198.18.0.0/15", "224.0.0.0/4", "240.0.0.0/4", "::/0"}, host...) {
-		n.Deny = append(n.Deny, netip.MustParsePrefix(p))
+// lookupPolicy is the network policy of that name.
+func lookupPolicy(name sandboxnet.PolicyName) sandboxnet.Policy {
+	p, err := sandboxnet.LookupPolicy(name)
+	if err != nil {
+		panic(err)
+	}
+	return p
+}
+
+// launcherPolicy is the network policy of the launcher, whatever it names. The
+// tests take every prefix from it: sandboxnet holds the values of each policy.
+func launcherPolicy() sandboxnet.Policy { return lookupPolicy(networkPolicy) }
+
+// networkOf is a workload's network limit under p, written out: the policy's
+// denied IPv4 and then IPv6 prefixes, then the given prefixes of the host's own
+// addresses, and the policy's allowed prefixes.
+func networkOf(p sandboxnet.Policy, host ...string) *leadunit.Network {
+	n := &leadunit.Network{Deny: append(p.DenyIPv4(), p.DenyIPv6()...), Allow: p.Allow()}
+	for _, h := range host {
+		n.Deny = append(n.Deny, netip.MustParsePrefix(h))
 	}
 	return n
 }
+
+// networkGolden is networkOf the launcher's policy.
+func networkGolden(host ...string) *leadunit.Network { return networkOf(launcherPolicy(), host...) }
 
 // testBuildSpecInputs checks the workload's last two arguments: the flag, and
 // the path of root's inputs file, which only the layout and the verified role
