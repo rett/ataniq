@@ -9,12 +9,14 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"time"
 
 	"ataniq/internal/assignment"
 	"ataniq/internal/assignment/launchrec"
 	"ataniq/internal/homeclient"
 	"ataniq/internal/homegate"
 	"ataniq/internal/hostlayout"
+	"ataniq/internal/leadlifecycle"
 	"ataniq/internal/leadregistry"
 	"ataniq/internal/leadrole"
 	"ataniq/internal/managedprovision"
@@ -25,8 +27,14 @@ import (
 // After define, the desk opens a window and every start needs seat card approval.
 const AdminDefine AdminOp = "devlaunch.define"
 
-var devAdminKinds = []adminKind{{AdminDefine, 0x41}}
-var devAdminWords = []string{"define-refused"}
+// AdminRetire lets root retire the closed launches of every role of a resting
+// project and read its removal mark again. A removed project gets no next
+// start, which retires them otherwise. It starts and stops nothing and changes
+// no registry record.
+const AdminRetire AdminOp = "devlaunch.retire"
+
+var devAdminKinds = []adminKind{{AdminDefine, 0x41}, {AdminRetire, 0x42}}
+var devAdminWords = []string{"define-refused", "retire-refused"}
 
 type AdminDefineParams struct {
 	Project string `json:"project"`
@@ -35,18 +43,63 @@ type AdminDefined struct {
 	Outcome string `json:"outcome"`
 }
 
+type AdminRetireParams struct {
+	Project string `json:"project"`
+}
+
+// AdminRetired is what a retire did. Retired counts the launcher's OK answers,
+// not the folders removed: the launcher answers OK for folders already gone,
+// and a restarted daemon asks again for launches it retired before. Left counts
+// the launches a later retire asks again, and Codes are their distinct codes,
+// sorted, at most adminRetireCodes; never null. Removed says whether the
+// project is marked as removed.
+type AdminRetired struct {
+	Retired int      `json:"retired"`
+	Left    int      `json:"left"`
+	Codes   []string `json:"codes"`
+	Removed bool     `json:"removed"`
+}
+
 type devAdminConfig struct {
 	define func(context.Context, string) (string, error)
+	retire func(context.Context, string) (AdminRetired, error)
 }
 
 func (m *managedDaemon) devAdminConfig() devAdminConfig {
-	return devAdminConfig{define: m.defineManaged}
+	return devAdminConfig{define: m.defineManaged, retire: m.retireManaged}
 }
 
 func (s *Admin) devOperation(ctx context.Context, op AdminOp, decode func(any) error) (any, error) {
-	if op != AdminDefine || s.cfg.define == nil {
-		return nil, refuse(AdminUnknownOp)
+	switch {
+	case op == AdminDefine && s.cfg.define != nil:
+		return s.devDefine(ctx, decode)
+	case op == AdminRetire && s.cfg.retire != nil:
+		return s.devRetire(ctx, decode)
 	}
+	return nil, refuse(AdminUnknownOp)
+}
+
+func (s *Admin) devRetire(ctx context.Context, decode func(any) error) (any, error) {
+	var p AdminRetireParams
+	if err := decode(&p); err != nil {
+		s.logf("managed retire: refused malformed")
+		return nil, err
+	}
+	res, err := s.cfg.retire(ctx, p.Project)
+	if err != nil {
+		// As define's: a locally chosen code, and nothing of the request.
+		s.logf("managed retire: refused %s", err.Error())
+		return nil, refuse("retire-refused")
+	}
+	removed := "no"
+	if res.Removed {
+		removed = "yes"
+	}
+	s.logf("managed retire of %s (admin): %d retired, %d left, removed %s", p.Project, res.Retired, res.Left, removed)
+	return res, nil
+}
+
+func (s *Admin) devDefine(ctx context.Context, decode func(any) error) (any, error) {
 	var p AdminDefineParams
 	if err := decode(&p); err != nil {
 		s.logf("managed define: refused malformed")
@@ -222,6 +275,128 @@ func (m *managedDaemon) defineManaged(ctx context.Context, project string) (stri
 		return "", errors.New(gate.Reason)
 	}
 	return outcome, err
+}
+
+// The bounds of one admin retire: the launches asked of each role, the codes of
+// its answer, and the time for all of its roles, which is under the admin
+// client's own. A test shortens the time.
+const (
+	adminRetireLimit = 256
+	adminRetireCodes = 16
+)
+
+var adminRetireTimeout = 20 * time.Second
+
+// retireRoleOpen is the log code of a project with a role not at rest.
+// retireNotRead is the code of the launches of a role whose retire could not
+// read the boot or the registry: none of them was asked.
+const (
+	retireRoleOpen = "role-open"
+	retireNotRead  = "not-read"
+)
+
+// retireManaged retires the closed launches of every role of the project, the
+// coordinators first and the lead last, and reads the project's removal mark
+// again. A refusal's text is a log code. While any of these roles is not at
+// rest nothing is asked of the launcher: a retire must never race a stop.
+//
+// A launcher that fails for one role leaves its launches and the next role is
+// asked. Once the time of the operation has ended no other role is asked, and
+// its launches count as left. Whether the launcher did not answer or refused
+// with its own "unavailable" is not told apart: both are left with that code,
+// and a second retire asks again.
+func (m *managedDaemon) retireManaged(ctx context.Context, project string) (AdminRetired, error) {
+	_, err := leadrole.Lead(project)
+	if _, reserved := leadrole.ReservedOf(project); hostlayout.Mode != "devlaunch" || err != nil || reserved {
+		return AdminRetired{}, errors.New("key-refused")
+	}
+	d := m.drive
+	if d == nil {
+		return AdminRetired{}, errors.New("no-drive")
+	}
+	if _, ok := d.life.(retireLife); !ok {
+		return AdminRetired{}, errors.New("no-drive")
+	}
+	// The launches are read before the roles' states, so that a launch begun in
+	// between shows in the state of its role.
+	launches, err := m.reg.BoundLaunches()
+	if err != nil {
+		return AdminRetired{}, errors.New("registry-refused")
+	}
+	entries, err := m.reg.List()
+	if err != nil {
+		return AdminRetired{}, errors.New("registry-refused")
+	}
+	rest := map[leadrole.Role]bool{}
+	for _, e := range entries {
+		if e.Role.Project() == project {
+			rest[e.Role] = atRest(e)
+		}
+	}
+	if len(rest) == 0 {
+		return AdminRetired{}, errors.New("unknown-project")
+	}
+	var roles []leadrole.Role
+	for _, l := range launches {
+		if l.Role.Project() == project && !slices.Contains(roles, l.Role) {
+			roles = append(roles, l.Role)
+		}
+	}
+	slices.SortFunc(roles, func(a, b leadrole.Role) int {
+		if a.Kind() != b.Kind() {
+			if a.Kind() == leadrole.KindLead {
+				return 1
+			}
+			return -1
+		}
+		return strings.Compare(a.String(), b.String())
+	})
+	if len(roles) > 0 {
+		open := m.dir.openDispatchRoles()
+		if open == nil || slices.ContainsFunc(roles, func(r leadrole.Role) bool { return !rest[r] || open[r] || d.closer.holds(r) }) {
+			return AdminRetired{}, errors.New(retireRoleOpen)
+		}
+	}
+
+	// unfinished gives the code to each launch of the role that the drive's
+	// memory does not hold as finished. No boot is compared.
+	unfinished := func(role leadrole.Role, code string) (left []string) {
+		for _, l := range launches {
+			if l.Role != role {
+				continue
+			}
+			if rec, err := launchrec.Decode(l.Line); err != nil || !d.finished.has(retireKey{role: role, intent: rec.LaunchIntent}) {
+				left = append(left, code)
+			}
+		}
+		return left
+	}
+	ctx, cancel := context.WithTimeout(ctx, adminRetireTimeout)
+	defer cancel()
+	var res AdminRetired
+	codes := []string{}
+	for _, role := range roles {
+		if ctx.Err() != nil {
+			codes = append(codes, unfinished(role, retireLeftUnanswered)...)
+			continue
+		}
+		retired, left, err := d.retireOlder(ctx, role, adminRetireLimit, "admin")
+		if errors.Is(err, leadlifecycle.ErrRoleOpen) {
+			return AdminRetired{}, errors.New(retireRoleOpen)
+		}
+		if err != nil && len(left) == 0 {
+			left = unfinished(role, retireNotRead)
+		}
+		res.Retired += retired
+		codes = append(codes, left...)
+	}
+	res.Left = len(codes)
+	slices.Sort(codes)
+	codes = slices.Compact(codes)
+	res.Codes = codes[:min(len(codes), adminRetireCodes)]
+	m.removed.reload(project)
+	res.Removed = m.removed.has(project)
+	return res, nil
 }
 
 // publishDefinition runs inside WithHeldLedger, serialized with other defines
