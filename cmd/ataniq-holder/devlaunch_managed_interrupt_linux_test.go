@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -135,6 +137,60 @@ func intrHold(t *testing.T, s *session.Session) (release func()) {
 	return func() { close(letGo); <-over }
 }
 
+// intrRequest is a request's context that tells when the interrupt has the
+// input lock and has set its write's bound. The part asks the context for its
+// deadline twice: when it makes the context of the wait for the lock, and right
+// after it has set the bound inside the fence. bound is closed at the second.
+type intrRequest struct {
+	context.Context
+	asked atomic.Int32
+	bound chan struct{}
+}
+
+func (r *intrRequest) Deadline() (time.Time, bool) {
+	if r.asked.Add(1) == 2 {
+		close(r.bound)
+	}
+	return r.Context.Deadline()
+}
+
+// intrBehindTheScreen calls Interrupt while the test holds the session's output
+// lock through Screen, runs meanwhile once the interrupt has the input lock and
+// waits for the output lock, and then lets the output lock go. It returns the
+// interrupt's answer. meanwhile is given the function that ends the request.
+func intrBehindTheScreen(t *testing.T, s *session.Session, p *interruptPart, meanwhile func(cancel func())) error {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req := &intrRequest{Context: ctx, bound: make(chan struct{})}
+	held, letGo, over := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(over)
+		s.Screen(func(*sessionpane.Pane, uint64) { close(held); <-letGo })
+	}()
+	release := sync.OnceFunc(func() { close(letGo); <-over })
+	defer release()
+	<-held
+	answer := make(chan error, 1)
+	go func() { answer <- p.Interrupt(req) }()
+	select {
+	case <-req.bound:
+	case err := <-answer:
+		t.Fatalf("the interrupt answered %v while the output lock was held", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the interrupt did not set its write's bound")
+	}
+	meanwhile(cancel)
+	release()
+	select {
+	case err := <-answer:
+		return err
+	case <-time.After(10 * time.Second):
+		t.Fatal("the interrupt did not answer")
+	}
+	return nil
+}
+
 // intrLines are the interrupt part's lines in a journal's text.
 func intrLines(text string) []string {
 	var out []string
@@ -240,7 +296,9 @@ func TestManagedInterruptHoldsTheGap(t *testing.T) {
 
 // TestManagedInterruptNotWritten: an input lock held elsewhere past
 // interruptWait, a request that has ended, a closed session and a broken input
-// each answer that nothing was written, and write nothing. A write that ran
+// each answer that nothing was written, and write nothing. So do a write's
+// bound that passes, and a request that ends, while the interrupt waits for the
+// output lock. A write that ran
 // into its bound is neither of the two answers for nothing written: it is not
 // known. It breaks the input, and the status then says no.
 func TestManagedInterruptNotWritten(t *testing.T) {
@@ -271,6 +329,25 @@ func TestManagedInterruptNotWritten(t *testing.T) {
 		notWritten(t, p.Interrupt(ctx))
 		intrWants(t, slave, "")
 	})
+	// The last look, right before the write: the output lock was held until
+	// the write's bound had passed, or until the request had ended.
+	for _, c := range []struct {
+		name      string
+		meanwhile func(cancel func())
+	}{
+		{"the bound passes at the output lock", func(func()) { time.Sleep(interruptWrite) }},
+		{"the request ends at the output lock", func(cancel func()) { cancel() }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, slave := intrSession(t)
+			p, _, _ := intrOn(s)
+			notWritten(t, intrBehindTheScreen(t, s, p, c.meanwhile))
+			if s.InputBroken() {
+				t.Error("the input is broken: the write was called")
+			}
+			intrWants(t, slave, "")
+		})
+	}
 	t.Run("a closed session", func(t *testing.T) {
 		s, slave := intrSession(t)
 		p, _, _ := intrOn(s) // its done stays open: the session itself refuses
