@@ -5,4 +5,9 @@
   that the owner is shown, and the kit prints it. The kit judges the list and
   every file before it makes anything, follows no link, refuses both options for
   the stand-in and with `--update`, and prints no content of a memory file.
-  Without the options its output is unchanged.
+  With the options it also prints two steps between `trust` and `account`:
+  `memory-list` shows the owner the list and its digest, and `memory-seed` copies
+  the files into the new lead's config folder. It does so once, before the
+  sign-in, never over a file that is there and never back, and it checks the
+  files in place against the digest that the owner saw. Without the options the
+  kit's output is unchanged.
