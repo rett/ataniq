@@ -116,8 +116,10 @@ type requestQueue struct {
 // exchange holds the call's lane until a poll has answered it. A witness that
 // stopped can leave a poll behind that takes a call and never answers, so a
 // read whose poll broke is offered once more: the same bytes, on the same
-// lane, inside the same deadline. The witness keeps no record of a read, so a
-// second copy is no replay. A mutation may have committed and is offered once.
+// lane, inside the same deadline. The witness keeps no record of a read's
+// challenge, so it does not refuse a second copy as a replay: it charges the
+// copy to its rate limits again, and a session read offered twice may renew the
+// same session's lease twice. A mutation may have committed and is offered once.
 func (q *requestQueue) exchange(ctx context.Context, k frame.Kind, data []byte, recovery bool) (answer, error) {
 	unsent := cp.ErrUnavailable
 	if k.Mutation() {
