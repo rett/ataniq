@@ -3999,65 +3999,110 @@ func dlakRenewTree(t *testing.T) (ws, fresh, lead string) {
 	return ws, fresh, filepath.Join(cfg, ".credentials.json")
 }
 
+// dlakRenewMove is renew-swap's printed move, which names the sample workload
+// user's id, and the same words with the test's own id in its place.
+func dlakRenewMove(t *testing.T) (printed, inner string) {
+	t.Helper()
+	const phrase = `"1201 1 600 regular file"`
+	printed = dlakInner(t, "renew-swap", 1)
+	if strings.Count(printed, phrase) != 1 {
+		t.Fatalf("the move does not name the workload user's id 1201 once: %s", printed)
+	}
+	return printed, strings.Replace(printed, phrase, `"`+strconv.Itoa(os.Getuid())+` 1 600 regular file"`, 1)
+}
+
+// dlakRenewHostNoCopy reports whether the host's mv names --no-copy in its
+// help, as the printed move requires before it moves anything.
+func dlakRenewHostNoCopy(t *testing.T) bool {
+	t.Helper()
+	p, err := exec.LookPath("mv")
+	if err != nil {
+		return false
+	}
+	help, _ := exec.Command(p, "--help").Output()
+	return strings.Contains(string(help), "--no-copy")
+}
+
+// dlakRenewCheckingMV is a stub of mv whose help names --no-copy and which
+// records every other call in the file called and fails: a run that the checks
+// before the move refuse must never ask it to move.
+func dlakRenewCheckingMV(called string) map[string]string {
+	return map[string]string{"mv": `if [ "$1" = --help ]; then echo "      --no-copy    do not copy if renaming fails"; exit 0; fi` + "\necho \"$@\" >> '" + called + "'\nexit 1\n"}
+}
+
 // dlakRenewSwapCommand: the move takes only a regular file of the workload user
 // with mode 0600 and one link, and only into a config folder that is a folder.
 // It replaces the lead's login, a link of its name or a dangling link without
 // following it, and refuses a folder of that name. The printed command names
 // the workload user's id; here the test's own id stands in for it, and the
-// printed id refuses the test's file, which covers the owner rule.
+// printed id refuses the test's file, which covers the owner rule. The cases
+// that the checks before the move refuse run with a stub of mv that must not
+// be asked to move. The cases that need the host's mv, the moves and the
+// folder that mv itself refuses, are skipped where its mv has no --no-copy.
 func dlakRenewSwapCommand(t *testing.T) {
-	printed := dlakInner(t, "renew-swap", 1)
+	printed, inner := dlakRenewMove(t)
 	uid := strconv.Itoa(os.Getuid())
-	inner := strings.Replace(printed, `"1201 1 600 regular file"`, `"`+uid+` 1 600 regular file"`, 1)
-	if inner == printed {
-		t.Fatal("the move does not name the workload user's id 1201")
-	}
+	noCopy := dlakRenewHostNoCopy(t)
 	const done = "the new login is in place\n"
 	for _, c := range []struct {
-		name  string
-		make  func(t *testing.T, ws, fresh, lead string)
-		moved bool
+		name   string
+		make   func(t *testing.T, ws, fresh, lead string)
+		moved  bool
+		realMV bool // the host's mv decides: the moves, and the folder mv refuses
 	}{
-		{"onto the lead's login", func(t *testing.T, _, _, lead string) { dlakWrite(t, lead, "old\n") }, true},
-		{"with no login there", func(*testing.T, string, string, string) {}, true},
-		{"onto a link", func(t *testing.T, ws, _, lead string) { dlakLink(t, filepath.Join(ws, "other"), lead) }, true},
-		{"onto a dangling link", func(t *testing.T, ws, _, lead string) { dlakLink(t, filepath.Join(ws, "nowhere"), lead) }, true},
+		{"onto the lead's login", func(t *testing.T, _, _, lead string) { dlakWrite(t, lead, "old\n") }, true, true},
+		{"with no login there", func(*testing.T, string, string, string) {}, true, true},
+		{"onto a link", func(t *testing.T, ws, _, lead string) { dlakLink(t, filepath.Join(ws, "other"), lead) }, true, true},
+		{"onto a dangling link", func(t *testing.T, ws, _, lead string) { dlakLink(t, filepath.Join(ws, "nowhere"), lead) }, true, true},
 		{"onto a folder", func(t *testing.T, _, _, lead string) {
 			if err := os.Mkdir(lead, 0o700); err != nil {
 				t.Fatal(err)
 			}
-		}, false},
+		}, false, true},
 		{"from a link", func(t *testing.T, ws, fresh, _ string) {
 			dlakRemove(t, fresh)
 			dlakWrite(t, filepath.Join(ws, "new"), "new\n")
 			dlakChmod(t, filepath.Join(ws, "new"), 0o600)
 			dlakLink(t, filepath.Join(ws, "new"), fresh)
-		}, false},
-		{"from a file of mode 0644", func(t *testing.T, _, fresh, _ string) { dlakChmod(t, fresh, 0o644) }, false},
-		{"from a file of mode 0400", func(t *testing.T, _, fresh, _ string) { dlakChmod(t, fresh, 0o400) }, false},
+		}, false, false},
+		{"from a file of mode 0644", func(t *testing.T, _, fresh, _ string) { dlakChmod(t, fresh, 0o644) }, false, false},
+		{"from a file of mode 0400", func(t *testing.T, _, fresh, _ string) { dlakChmod(t, fresh, 0o400) }, false, false},
 		{"from a file with two links", func(t *testing.T, ws, fresh, _ string) {
 			if err := os.Link(fresh, filepath.Join(ws, "second")); err != nil {
 				t.Fatal(err)
 			}
-		}, false},
-		{"from an empty file", func(t *testing.T, _, fresh, _ string) { dlakWrite(t, fresh, ""); dlakChmod(t, fresh, 0o600) }, false},
-		{"from no file", func(t *testing.T, _, fresh, _ string) { dlakRemove(t, fresh) }, false},
+		}, false, false},
+		{"from an empty file", func(t *testing.T, _, fresh, _ string) { dlakWrite(t, fresh, ""); dlakChmod(t, fresh, 0o600) }, false, false},
+		{"from no file", func(t *testing.T, _, fresh, _ string) { dlakRemove(t, fresh) }, false, false},
 		{"into a config folder that is a link", func(t *testing.T, ws, _, lead string) {
 			cfg := filepath.Dir(lead)
 			if err := os.Rename(cfg, filepath.Join(ws, "elsewhere")); err != nil {
 				t.Fatal(err)
 			}
 			dlakLink(t, filepath.Join(ws, "elsewhere"), cfg)
-		}, false},
+		}, false, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			if c.realMV && !noCopy {
+				t.Skip("this host's mv does not name --no-copy in its help, so the printed move stops before it moves; the refusals still run with a stub of mv")
+			}
 			ws, fresh, lead := dlakRenewTree(t)
 			dlakWrite(t, filepath.Join(ws, "other"), "other\n")
 			c.make(t, ws, fresh, lead)
 			before := dlakSnapshot(t, ws)
-			out, _, code := dlakRenewRun(t, ws, inner, nil, "mv", "stat")
+			called := filepath.Join(t.TempDir(), "called")
+			var out string
+			var code int
+			if c.realMV {
+				out, _, code = dlakRenewRun(t, ws, inner, nil, "mv", "stat")
+			} else {
+				out, _, code = dlakRenewRun(t, ws, inner, dlakRenewCheckingMV(called), "stat")
+			}
 			if c.moved != (code == 0 && out == done) || !c.moved && out != "" {
 				t.Fatalf("exit %d, %q", code, out)
+			}
+			if _, err := os.Lstat(called); err == nil {
+				t.Error("the checks did not refuse before the move: mv was asked to move")
 			}
 			after := dlakSnapshot(t, ws)
 			if !c.moved {
@@ -4084,11 +4129,15 @@ func dlakRenewSwapCommand(t *testing.T) {
 		})
 	}
 	// The printed id is the workload user's: a file of another owner, here the
-	// test's own, is refused.
+	// test's own, is refused before mv is asked to move.
 	if uid != "1201" {
 		ws, fresh, lead := dlakRenewTree(t)
-		if out, _, code := dlakRenewRun(t, ws, printed, nil, "mv", "stat"); code == 0 || out != "" {
+		called := filepath.Join(t.TempDir(), "called")
+		if out, _, code := dlakRenewRun(t, ws, printed, dlakRenewCheckingMV(called), "stat"); code == 0 || out != "" {
 			t.Errorf("a login of another owner than the workload user: exit %d, %q", code, out)
+		}
+		if _, err := os.Lstat(called); err == nil {
+			t.Error("a login of another owner reached the move")
 		}
 		if _, err := os.Lstat(fresh); err != nil {
 			t.Errorf("a refused move took the new login: %v", err)
@@ -4102,7 +4151,7 @@ func dlakRenewSwapCommand(t *testing.T) {
 // dlakRenewSwapNoCopy: an mv whose help does not name --no-copy is never asked
 // to move: the command stops with its fixed words and has no way that copies.
 func dlakRenewSwapNoCopy(t *testing.T) {
-	inner := strings.Replace(dlakInner(t, "renew-swap", 1), `"1201 1 600 regular file"`, `"`+strconv.Itoa(os.Getuid())+` 1 600 regular file"`, 1)
+	_, inner := dlakRenewMove(t)
 	ws, fresh, lead := dlakRenewTree(t)
 	called := filepath.Join(t.TempDir(), "called")
 	stub := `if [ "$1" = --help ]; then echo "Usage: mv [OPTION]... SOURCE DEST"; echo "  -n, --no-clobber"; exit 0; fi` + "\necho \"$@\" >> '" + called + "'\nexit 0\n"
