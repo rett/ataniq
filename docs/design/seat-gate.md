@@ -1345,9 +1345,8 @@ offers until the next hello replaces them. Before the first hello, the seat
 shows the Desk link alone beside Cards. Login also follows the control offer.
 It checks again after 200 milliseconds if the offer is unknown and opens
 Desk if the first hello is still pending. Desk and its banner require a live
-offer. A gate offering control can omit `read`, so a failed authenticated
-card-list read keeps the navigation. The Leads pages also keep these links
-when the phone reaches its read limit for Leads.
+offer. A gate offering control can omit `read`, so the card list may fail
+while Desk works: the problem page's navigation then leads there.
 
 On other ports "Projects" follows the card list's "New projects" part.
 The card list shows it when its `list` call says the interview is offered; a
@@ -1355,9 +1354,18 @@ project page is made only when it is, so it always shows it; a Card page and a
 path page ask the daemon nothing of the interview and show it by the card
 list's last answer, which the seat keeps in memory (a restart forgets it, and
 ends every session with it). So no page makes a call of the gate for the
-navigation. A public page (the status page, pairing, login) and other problem pages
-have no navigation, no skip link and no `aria-current`: they are made without
-a session, or without knowing of one, and every problem page links back to the cards. A retryable GET
+navigation.
+
+A problem page keeps the navigation while the session of its request is live.
+The links come from what the seat already learned (the last hello, or the
+ports' offers and the card list's last answer), without a call of the gate and
+without the banner of an open control window, whose state may need a read. The
+session is looked at and not marked used, so the page does not extend it. The
+section is that of the address. A section that is not offered has no link, so
+its problem page has no `aria-current`. A public page (the status page,
+pairing, login), and a problem page without a live session (one that ended
+while the page was made, or that the answer itself ended), have no navigation,
+no skip link and no `aria-current`. Every problem page links back to the cards. A retryable GET
 (busy, unreachable, a card or a conversation changed during the read, or
 rate-limited) also offers
 "Try this page again", a fresh read of the same address. The page inventory and `nav_test.go` hold every page to

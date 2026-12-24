@@ -423,11 +423,14 @@
 // link first, then, in the header, <nav aria-label="Main"> of plain links
 // ("Cards", and "Projects" while new projects are offered) with
 // aria-current on the link of the page's own section, then the content in
-// <main id="content">. It is a page's navView; the public pages and the
-// problem pages have none, except when a single pinned gate cannot list
-// cards for a session. For that gate the section links use its last hello
-// across disconnects. Other ports use the card list's last interview
-// answer for the "Projects" link on a Card or path page.
+// <main id="content">. It is a page's navView. For a single pinned gate the
+// section links use its last hello across disconnects. Other ports use the
+// card list's last interview answer for the "Projects" link on a Card, path
+// or problem page. A problem page keeps the navigation while the session is
+// live, built from what the seat already learned, without a call and without
+// the banner of an open control window; its section's link is current only
+// when that section is offered. A public page, and a problem page without a
+// live session, have none.
 // The navigation holds no button, form or script, so it adds no
 // logout control: the plan page keeps no script and no button. nav_test.go
 // holds every page to it. On a phone it is a bar at the top, in the page's

@@ -589,11 +589,12 @@ the next hello updates them. Before the first hello, **Desk** is visible.
 The link of the part you are in is bold, has a
 bar under it and is announced as the current page. With a keyboard, the first
 Tab reaches "Skip to content", which jumps past the links to the page. The
-status, pairing and login pages have no such row. If the pinned gate cannot
-list cards, the error page keeps the links. With `--gate`, you can also use
-these links when you reach the read limit on a Leads page. The row has no Log
-out: Log out stays at the foot of the pages that had it (the plan page has
-none, as before).
+status, pairing and login pages have no such row. An error page keeps the row
+while you are logged in, so you can go on to another part from it. It shows the
+links the seat already knows of: it does not ask the desk again, and it does not
+show the banner of an open control window. An error page without a live login
+has no row. The row has no Log out: Log out stays at the foot of the pages that
+had it (the plan page has none, as before).
 
 **On a computer.** In a browser window at least about 960 pixels wide (60rem at
 the default text size), the row of links becomes a column on the left that
