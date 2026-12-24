@@ -561,7 +561,8 @@ func (s *deskState) launchEnded(target, launch string) bool {
 // Nobody sends to such a launch again, so no later send would settle them and
 // free their places. Whether they arrived stays unknown, which the note says
 // once, with the ID of the newest. It also goes to o, so that a lost
-// connection cannot take it off the screen. The cursor then shows no command:
+// connection cannot take it off the screen, and so do all the IDs, for the
+// exit: the note may never reach a screen, or not fit on it. The cursor then shows no command:
 // r must not read the receipt of another one than the user last saw.
 //
 // The note takes the place of an earlier one of its kind only. Any other can be
@@ -573,25 +574,33 @@ func (s *deskState) dropEndedSends(o *deskOutcome) {
 		return
 	}
 	var kept pendingCommands
-	var dropped int
-	var newest string
+	var dropped []string
 	for _, it := range s.pending.items[:s.pending.count] {
 		if it.Op == clientapi.OpLeadSend && s.launchEnded(it.target, it.Command.Launch) {
-			dropped, newest = dropped+1, it.Command.CommandID
+			dropped = append(dropped, it.Command.CommandID)
 			continue
 		}
 		kept.add(it)
 	}
-	if dropped == 0 {
+	if len(dropped) == 0 {
 		return
 	}
 	kept.cursor = kept.count
 	s.pending = kept
-	s.note = "lead.send: arrival unknown, launch ended (" + newest + ")"
-	if dropped > 1 {
-		s.note = fmt.Sprintf("lead.send: arrival of %d unknown, launches ended (%s)", dropped, newest)
+	s.note = droppedSend(dropped[len(dropped)-1])
+	if len(dropped) > 1 {
+		s.note = fmt.Sprintf("lead.send: arrival of %d unknown, launch ended (%s)", len(dropped), dropped[len(dropped)-1])
 	}
 	o.note, o.dropNote = s.note, s.note
+	o.dropped = append(o.dropped, dropped...)
+	o.dropped = o.dropped[max(0, len(o.dropped)-maxDropped):]
+}
+
+// maxDropped bounds the dropped sends that the exit names. The oldest go first.
+const maxDropped = 32
+
+func droppedSend(id string) string {
+	return "lead.send: arrival unknown, launch ended (" + id + ")"
 }
 
 // awaits reports whether a command other than a send is unresolved. An

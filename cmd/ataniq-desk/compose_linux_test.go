@@ -1112,6 +1112,10 @@ func TestDeskComposeEndedLaunchKeepsNote(t *testing.T) {
 			}
 			f.set(func() { f.others[0].Launch = launchOf(15, "d") })
 			follows(w, second.Command.CommandID)
+			w.end()
+			if got, want := w.outcome.diagnostic(), droppedSend(first.Command.CommandID)+"\n"+droppedSend(second.Command.CommandID); got != want {
+				t.Errorf("exit diagnostic %q, want %q", got, want)
+			}
 		})
 	})
 }
@@ -1205,9 +1209,9 @@ func TestDeskComposeEndedLaunchCursor(t *testing.T) {
 }
 
 // The note names the only or the newest dropped message whole, also on a narrow
-// screen and after a lost connection. The exit line has only what remains.
+// screen and after a lost connection. The exit names all, then what remains.
 func TestDeskComposeEndedLaunchNote(t *testing.T) {
-	for n, words := range map[int]string{1: "lead.send: arrival unknown, launch ended", 3: "lead.send: arrival of 3 unknown, launches ended"} {
+	for n, words := range map[int]string{1: "lead.send: arrival unknown, launch ended", 3: "lead.send: arrival of 3 unknown, launch ended"} {
 		t.Run(fmt.Sprint(n, " dropped"), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				f := newControlPeer(t)
@@ -1223,8 +1227,11 @@ func TestDeskComposeEndedLaunchNote(t *testing.T) {
 				if !strings.Contains(w.painted(), words+" ("+newest+")") {
 					t.Fatal("no note:", w.painted())
 				}
-				if rows := w.screen.painted(testRows, 40); !slices.Contains(rows, newest) {
-					t.Errorf("at 40 columns the ID is not whole on a row: %q", rows)
+				// The words take one row, with the operation's group left out if
+				// they would not fit, and the ID has the next.
+				rows := w.screen.painted(testRows, 40)
+				if at := slices.Index(rows, newest); at < 1 || !strings.HasSuffix(words, rows[at-1]) || !strings.HasPrefix(rows[at-1], "lead.send: ") && !strings.HasPrefix(rows[at-1], "send: ") {
+					t.Errorf("at 40 columns the words or the ID are not whole on a row: %q", rows)
 				}
 				f.set(func() { f.parent.Close() })
 				for w.next(); w.screen.waiting == ""; w.next() {
@@ -1236,10 +1243,50 @@ func TestDeskComposeEndedLaunchNote(t *testing.T) {
 					w.next()
 				}
 				w.end()
-				if got, want := w.outcome.diagnostic(), "lead.stop: Outcome unknown for command "+stop.Command.CommandID; got != want {
-					t.Errorf("exit diagnostic %q, want %q", got, want)
+				var want strings.Builder
+				for _, it := range items[1:] {
+					fmt.Fprintf(&want, "lead.send: arrival unknown, launch ended (%s)\n", it.Command.CommandID)
+				}
+				want.WriteString("lead.stop: Outcome unknown for command " + stop.Command.CommandID)
+				if got := w.outcome.diagnostic(); got != want.String() {
+					t.Errorf("exit diagnostic %q, want %q", got, want.String())
 				}
 			})
 		})
 	}
+	// The terminal takes no screen any more: the worker ends while it waits to
+	// publish the drop.
+	t.Run("never published", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			f := newControlPeer(t)
+			send := unresolved(clientapi.OpLeadSend, f.row.Target, f.row.Launch.ID())
+			w := f.workerHolding(0, send)
+			f.set(func() { f.row.Launch = launchOf(13, "b") })
+			time.Sleep(2 * f.views.refreshEvery)
+			synctest.Wait()
+			w.end()
+			if w.screen.pending.count != 1 || w.screen.note != "" {
+				t.Fatalf("the drop was on a screen: %d unresolved, note %q", w.screen.pending.count, w.screen.note)
+			}
+			if got, want := w.outcome.diagnostic(), droppedSend(send.Command.CommandID); got != want {
+				t.Errorf("exit diagnostic %q, want %q", got, want)
+			}
+		})
+	})
+	// The oldest go beyond the bound.
+	t.Run("bound", func(t *testing.T) {
+		row := newControlFixture(t).row
+		var o deskOutcome
+		var want []string
+		for range maxDropped + 3 {
+			s := deskState{rows: []clientapi.DirectoryRow{row}}
+			it := unresolved(clientapi.OpLeadSend, row.Target, launchOf(1, "a").ID())
+			s.pending.add(it)
+			s.dropEndedSends(&o)
+			want = append(want, droppedSend(it.Command.CommandID))
+		}
+		if got := strings.Split(o.diagnostic(), "\n"); !slices.Equal(got, want[3:]) {
+			t.Errorf("%d lines at the exit, want the newest %d in order", len(got), maxDropped)
+		}
+	})
 }

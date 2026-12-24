@@ -12,7 +12,8 @@
   unresolved commands no start, stop, send or brake-stop is offered. When the
   directory shows a newer launch of the lead, the unresolved sends of the ended
   launch free their places, with one note that names the newest ID and says that
-  it is unknown whether they arrived. While a paste is open, the footer says
+  it is unknown whether they arrived. The note does not replace a result on the
+  screen, and the desk's exit names each of them in a line of its own. While a paste is open, the footer says
   that every key goes into it, and the confirmation marks spaces at the end of a
   line. The text stays out of receipts, notes, errors and
   the exit diagnostic.

@@ -536,9 +536,10 @@ counts toward the six, until a receipt or a later send to its launch settles it,
 until you leave the desk, or until the directory shows a newer launch of its lead.
 In that last case the launch of the send has ended. The desk drops the send and
 says so once, with its ID: `lead.send: arrival unknown, launch ended (ID)`. For
-several at once the note gives their number and only the ID of the newest.
-It stays unknown whether the message arrived, and the line at the desk's exit no
-longer lists it, so write the ID down if you need it. A stale row proves nothing,
+several at once the note gives their number and names only the newest:
+`lead.send: arrival of 3 unknown, launch ended (ID)`. The desk's exit names them
+all, also when the note was never on the screen or did not fit on it. It stays
+unknown whether the message arrived. A stale row proves nothing,
 and a stop, start or brake-stop always stays. After the note `r` reads nothing
 until `n` shows one of the remaining IDs.
 While another note is on the screen, such as the result of a start, the desk does
@@ -559,7 +560,9 @@ leaves the displayed ID alone. After a result settles, press `n` at
 
 On exit the broker discards the saved requests. After restoring the
 terminal it prints each unresolved operation and full local command ID,
-even after a failed reconnect. A dropped terminal can hide this diagnostic.
+even after a failed reconnect. Before them it prints each dropped send as
+`lead.send: arrival unknown, launch ended (ID)`, the oldest first. Of more than 32
+it prints the newest 32. A dropped terminal can hide this diagnostic.
 A new login cannot recover the saved requests. Keep the IDs for operator
 reconciliation. See [Recover a lost desk reply](desk-receipts.md).
 
