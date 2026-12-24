@@ -473,7 +473,11 @@ host, not recorded, with no agent session attached. The detail is in
    `leads: listed`. If it lists a unit, or does not print that line, stop: a
    lead may still run on this host. The second makes the fresh folder
    `sign-in` in the workspace. If it says the folder exists, an earlier
-   renewal left it: do `renew-call-off` first. Before the third, write down the
+   renewal left it. If that renewal had printed `the new login is in place`,
+   type only the third command of `renew-swap` again, and end no entry on the
+   account's page for that folder: the lead's folder already holds that login.
+   Otherwise do `renew-call-off` first. Once `the sign-in folder is gone` was
+   printed, begin this step again. Before the third, write down the
    Claude Code entries on your account's page and note the time. The third is
    the sign-in: paste the code, and copy neither the address nor the code
    anywhere. The fourth must print the workload user's ids and

@@ -4612,7 +4612,10 @@ func dlakRenewWords(t *testing.T) {
 			"note its end date, and renew again before it", "On anything else do renew-call-off.", "No agent types this step.",
 			"The sixth lists the names in the fresh folder, never what they hold. It must show only .credentials.json and .claude.json, and may show the folder backups.",
 			"On any other name do not go on to renew-swap or renew-call-off: end the new entry on the account's page, remove nothing by hand, and tell the lead the name, never the content.",
-			"The fresh folder then stays, and a later renewal waits until the kit knows that name: until then the second command fails."},
+			"The fresh folder then stays, and a later renewal waits until the kit knows that name: until then the second command fails.",
+			// A folder that an earlier renewal left: after its swap the new login
+			// is the lead's, and renew-call-off would end it.
+			"If that renewal had printed the new login is in place, the lead's folder already holds that login: type only the third command of renew-swap again, and end no entry on the account's page for that folder. Otherwise do renew-call-off first."},
 		"renew-swap": {"while the lead is still stopped", "The first command must again print only the line leads: listed.",
 			"this mv knows --no-copy, so that it only renames and never copies",
 			"a regular file of the workload user with mode 0600 and one link, not a link", "is a folder, not a link",
@@ -4709,10 +4712,15 @@ func dlakRenewWords(t *testing.T) {
 	flatSec := strings.Join(strings.Fields(sec), " ")
 	for _, want := range append(slices.Clone(dlakRenewIDs), "### 3.4 Renew a managed Claude lead's login", "(../qualification/devlaunch/README.md#the-owners-sign-in)", "the new login is in place", "the sign-in folder is gone", "leads: listed",
 		"The sixth lists the names in the fresh folder", "a later renewal waits until the kit knows that name",
-		"the lead stays stopped until you have decided whether it may start") {
+		"the lead stays stopped until you have decided whether it may start",
+		"If that renewal had printed `the new login is in place`, type only the third command of `renew-swap` again, and end no entry on the account's page for that folder",
+		"Otherwise do `renew-call-off` first.") {
 		if !strings.Contains(flatSec, want) {
 			t.Errorf("section 3 of docs/runbooks.md does not say: %s", want)
 		}
+	}
+	if strings.Contains(flatSec, "renewal left it: do `renew-call-off` first") {
+		t.Error("section 3 of docs/runbooks.md still calls every earlier renewal off")
 	}
 	intro, _, _ := strings.Cut(runbooks, "\n## ")
 	if !strings.Contains(strings.Join(strings.Fields(intro), " "), "the dev agent kit's renewal of a managed Claude lead's login (section 3.4)") {
