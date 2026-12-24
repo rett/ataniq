@@ -391,3 +391,10 @@ func (h deskHandler) RecoverReceipt(ctx context.Context, target, op string, para
 	}
 	return nil
 }
+
+func (h deskHandler) RefuseSend(ctx context.Context, target string, params json.RawMessage) *ErrorBody {
+	if r, ok := h.ManagedHandler.(SendRefuser); ok {
+		return r.RefuseSend(ctx, target, params)
+	}
+	return nil
+}

@@ -623,7 +623,7 @@ func init() {
 				t.Fatalf("kinds %v", kinds)
 			}
 			words := []string{"unknown-op", "malformed", "conn-unknown", "conn-gone", "locked", "window-open",
-				"target-unknown", "start-never", "op-not-built", "minutes", "reason-needed", "reason-invalid",
+				"target-unknown", "start-never", "stop-only", "op-not-built", "minutes", "reason-needed", "reason-invalid",
 				"journal", "desk-unknown", "not-locked", "pairing-open", "no-pairing", "pairing-changed",
 				"pairing-expired", "credential-invalid", "owner-recovery-needed", "keys-unavailable", "keys-full", "seat-confirm-needed", "not-enrolled", "failed"}
 			if hostlayout.Mode == "devlaunch" {
@@ -956,11 +956,11 @@ func init() {
 		if _, word := adOpen(t, s, conn, []string{"stop", "start"}, 5, "", "tools"); word != AdminStartNever {
 			t.Fatalf("stop,start: %s", word)
 		}
-		out, word := adOpen(t, s, conn, []string{"interrupt", "stop", "send"}, 5, "", "tools")
+		out, word := adOpen(t, s, conn, []string{"stop"}, 5, "", "tools")
 		if word != "" {
 			t.Fatalf("open: %s", word)
 		}
-		if !slices.Equal(out.Ops, []string{"stop", "send", "interrupt"}) {
+		if !slices.Equal(out.Ops, []string{"stop"}) {
 			t.Fatalf("ops %v", out.Ops)
 		}
 		if _, err := desk.Authorize(cgOwner, conn, deskcontrol.TargetRef{Target: "tools", Launch: "L1"}, deskcontrol.OpStart); !errors.Is(err, deskcontrol.ErrOpNotAllowed) {
@@ -969,43 +969,6 @@ func init() {
 		recs := rec.records()
 		if len(recs) != 1 || slices.Contains(recs[0].Ops, controljournal.OpStart) {
 			t.Fatalf("records %+v", recs)
-		}
-	})
-
-	cgCase("BreakGlassOpsByPhase", func(t *testing.T) {
-		r := newCGRig(t)
-		rec := &adRec{}
-		s := adNew(t, adConfig(r, rec))
-		conn, _ := r.connect(cgOwner)
-		for _, ops := range [][]string{{"send"}, {"interrupt"}, {"stop", "send"}} {
-			if _, word := adOpen(t, s, conn, ops, 5, "", "tools"); word != AdminOpNotBuilt {
-				t.Fatalf("phase 1 %v: %s", ops, word)
-			}
-		}
-		// A word given twice is malformed, not an operation outside the phase.
-		for _, ops := range [][]string{{"stop", "stop"}, {"send", "send"}} {
-			if _, word := adOpen(t, s, conn, ops, 5, "", "tools"); word != AdminMalformed {
-				t.Fatalf("duplicate %v: %s", ops, word)
-			}
-		}
-		if _, word := adOpen(t, s, conn, []string{"stop"}, 5, "", "tools"); word != "" {
-			t.Fatalf("phase 1 stop: %s", word)
-		}
-
-		desk, connect := adPhaseDesk(t, r, []deskcontrol.Op{deskcontrol.OpStop, deskcontrol.OpSend, deskcontrol.OpInterrupt})
-		cfg := adConfig(r, &adRec{})
-		cfg.Desk = desk
-		s2 := adNew(t, cfg)
-		c := connect(cgOwner)
-		for _, ops := range [][]string{{"stop"}, {"send"}, {"interrupt"}, {"stop", "send", "interrupt"}} {
-			out, word := adOpen(t, s2, c, ops, 5, "", "web")
-			if word != "" {
-				t.Fatalf("phase 2 %v: %s", ops, word)
-			}
-			// The window closes before the next one opens.
-			if err := desk.CloseFromSeatAt(cgOwner, uint64(out.WindowEpoch)); err != nil {
-				t.Fatal(err)
-			}
 		}
 	})
 
@@ -1257,84 +1220,128 @@ type adBeforeLock struct {
 func (l adBeforeLock) Lock() { l.before(); l.Locker.Lock() }
 
 func TestAdminEffectAfterSignedLastKeyRemoval(t *testing.T) {
-	for _, op := range []AdminOp{AdminBreakGlassOpen, AdminDeskUnlock} {
-		t.Run(string(op), func(t *testing.T) {
-			r := newCGRig(t)
-			desk, connect := adPhaseDesk(t, r, []deskcontrol.Op{deskcontrol.OpSend, deskcontrol.OpStop})
-			conn := connect(cgOwner)
-			if err := desk.LockFromSeat(cgOther); err != nil {
-				t.Fatal(err)
-			}
-			rec := &adRec{}
-			cfg := adConfig(r, rec)
-			cfg.Desk = desk
-			card, code := r.call(ownerwire.SeatControlParams{Verb: "act", Act: "key-remove", Credential: r.cred, RemoveKeyID: r.cred})
-			if code != "" {
-				t.Fatal(code)
-			}
-			cfg.authority = adBeforeLock{Locker: cfg.authority, before: func() {
-				if got, code := r.decideCard(card.Acted.Card, "approve"); code != "" || got.State != cgApproved {
-					t.Errorf("removal %+v, %s", got, code)
-				}
-			}}
-			s := adNew(t, cfg)
-			var word string
-			if op == AdminDeskUnlock {
-				word = adWord(adCall(t, s, op, AdminDeskParams{Account: adDesks[1].Account}, &AdminEmpty{}))
-			} else {
-				_, word = adOpen(t, s, conn, []string{"send"}, 5, "owner request", "tools")
-			}
-			if word != AdminOwnerRecovery || desk.State(cgOwner).Window != nil || !desk.State(cgOther).Locked || len(rec.records())+len(rec.noticeList()) != 0 {
-				t.Fatalf("after removal: reply %q, owner %+v, other %+v, records %v, notices %v", word, desk.State(cgOwner), desk.State(cgOther), rec.records(), rec.noticeList())
-			}
-			if _, word = adOpen(t, s, conn, []string{"stop"}, 5, "owner recovery", "tools"); word != "" {
-				t.Fatalf("stop: %s", word)
-			}
-		})
-	}
-}
-
-// Inspect the same mutex signed control cards use at the point the admin
-// handler calls each desk effect.
-type adInspectEffect struct {
-	AdminDesk
-	inspect func(AdminOp)
-}
-
-func (d adInspectEffect) BreakGlass(req deskcontrol.BreakGlassRequest, log func(deskcontrol.Window) error) (deskcontrol.Window, error) {
-	d.inspect(AdminBreakGlassOpen)
-	return d.AdminDesk.BreakGlass(req, log)
-}
-
-func (d adInspectEffect) Unlock(p deskcontrol.Principal) error {
-	d.inspect(AdminDeskUnlock)
-	return d.AdminDesk.Unlock(p)
-}
-
-func TestAdminDeskEffectsHoldControlAuthority(t *testing.T) {
 	r := newCGRig(t)
-	desk, connect := adPhaseDesk(t, r, []deskcontrol.Op{deskcontrol.OpSend})
+	desk, connect := adPhaseDesk(t, r, nil)
 	conn := connect(cgOwner)
 	if err := desk.LockFromSeat(cgOther); err != nil {
 		t.Fatal(err)
 	}
-	cfg := adConfig(r, &adRec{})
-	var effects []AdminOp
-	cfg.Desk = adInspectEffect{desk, func(op AdminOp) {
-		effects = append(effects, op)
-		if r.svc.authority.TryLock() {
-			r.svc.authority.Unlock()
-			t.Errorf("%s reached the desk without the control-card authority lock", op)
+	rec := &adRec{}
+	cfg := adConfig(r, rec)
+	cfg.Desk = desk
+	card, code := r.call(ownerwire.SeatControlParams{Verb: "act", Act: "key-remove", Credential: r.cred, RemoveKeyID: r.cred})
+	if code != "" {
+		t.Fatal(code)
+	}
+	cfg.authority = adBeforeLock{Locker: cfg.authority, before: func() {
+		if got, code := r.decideCard(card.Acted.Card, "approve"); code != "" || got.State != cgApproved {
+			t.Errorf("removal %+v, %s", got, code)
 		}
 	}}
 	s := adNew(t, cfg)
-	if _, word := adOpen(t, s, conn, []string{"send"}, 5, "owner request", "tools"); word != "" {
-		t.Fatalf("break-glass: %s", word)
+	word := adWord(adCall(t, s, AdminDeskUnlock, AdminDeskParams{Account: adDesks[1].Account}, &AdminEmpty{}))
+	if word != AdminOwnerRecovery || !desk.State(cgOther).Locked || len(rec.records())+len(rec.noticeList()) != 0 {
+		t.Fatalf("after removal: reply %q, other %+v, records %v, notices %v", word, desk.State(cgOther), rec.records(), rec.noticeList())
 	}
+	if _, word = adOpen(t, s, conn, []string{"stop"}, 5, "owner recovery", "tools"); word != "" {
+		t.Fatalf("stop: %s", word)
+	}
+}
+
+// Inspect the same mutex signed control cards use at the point the admin
+// handler unlocks the desk.
+type adInspectUnlock struct {
+	AdminDesk
+	inspect func()
+}
+
+func (d adInspectUnlock) Unlock(p deskcontrol.Principal) error {
+	d.inspect()
+	return d.AdminDesk.Unlock(p)
+}
+
+func TestAdminDeskUnlockHoldsControlAuthority(t *testing.T) {
+	r := newCGRig(t)
+	desk, _ := adPhaseDesk(t, r, nil)
+	if err := desk.LockFromSeat(cgOther); err != nil {
+		t.Fatal(err)
+	}
+	cfg := adConfig(r, &adRec{})
+	unlocks := 0
+	cfg.Desk = adInspectUnlock{desk, func() {
+		unlocks++
+		if r.svc.authority.TryLock() {
+			r.svc.authority.Unlock()
+			t.Error("the unlock reached the desk without the control-card authority lock")
+		}
+	}}
+	s := adNew(t, cfg)
 	if err := adCall(t, s, AdminDeskUnlock, AdminDeskParams{Account: adDesks[1].Account}, &AdminEmpty{}); err != nil {
 		t.Fatalf("unlock: %v", err)
 	}
-	if !slices.Equal(effects, []AdminOp{AdminBreakGlassOpen, AdminDeskUnlock}) {
-		t.Fatalf("desk effects: %v", effects)
+	if unlocks != 1 {
+		t.Fatalf("%d unlocks reached the desk", unlocks)
 	}
+}
+
+// Root's window needs no card, so the socket takes no word that writes to a
+// lead, even over a desk whose phase has those operations.
+func TestAdminBreakGlassOnlyStops(t *testing.T) {
+	for _, phase := range []struct {
+		name string
+		ops  []deskcontrol.Op
+	}{
+		{"phase 1", nil},
+		{"every operation built", []deskcontrol.Op{deskcontrol.OpStop, deskcontrol.OpStart, deskcontrol.OpSend, deskcontrol.OpInterrupt}},
+	} {
+		t.Run(phase.name, func(t *testing.T) {
+			r := newCGRig(t)
+			desk, connect := adPhaseDesk(t, r, phase.ops)
+			conn := connect(cgOwner)
+			rec := &adRec{}
+			cfg := adConfig(r, rec)
+			cfg.Desk = desk
+			s := adNew(t, cfg)
+			for _, tc := range []struct {
+				ops  []string
+				word string
+			}{
+				{[]string{"send"}, AdminStopOnly},
+				{[]string{"interrupt"}, AdminStopOnly},
+				{[]string{"stop", "send"}, AdminStopOnly},
+				{[]string{"interrupt", "stop"}, AdminStopOnly},
+				{[]string{"send", "send"}, AdminStopOnly},
+				{[]string{"stop", "stop"}, AdminMalformed},
+				{[]string{"stop", "restart"}, AdminMalformed},
+				{[]string{"restart"}, AdminMalformed},
+				{[]string{}, AdminMalformed},
+			} {
+				if _, word := adOpen(t, s, conn, tc.ops, 5, "", "tools"); word != tc.word {
+					t.Fatalf("%v: %q, want %s", tc.ops, word, tc.word)
+				}
+			}
+			if desk.State(cgOwner).Window != nil || len(rec.records())+len(rec.noticeList()) != 0 {
+				t.Fatal("a refusal opened, wrote or queued")
+			}
+			out, word := adOpen(t, s, conn, []string{"stop"}, 5, "", "tools")
+			if word != "" || !slices.Equal(out.Ops, []string{"stop"}) {
+				t.Fatalf("stop: %q, ops %v", word, out.Ops)
+			}
+		})
+	}
+
+	t.Run("the desk's own refusals", func(t *testing.T) {
+		var refused *adminRefused
+		if err := breakGlassRefusal(deskcontrol.ErrBreakGlassStopOnly); !errors.As(err, &refused) || refused.word != AdminStopOnly {
+			t.Fatalf("the desk's stop-only refusal: %v", err)
+		}
+		r := newCGRig(t)
+		desk, connect := adPhaseDesk(t, r, []deskcontrol.Op{deskcontrol.OpSend})
+		conn := connect(cgOwner)
+		cfg := adConfig(r, &adRec{})
+		cfg.Desk = desk
+		if _, word := adOpen(t, adNew(t, cfg), conn, []string{"stop"}, 5, "", "tools"); word != AdminOpNotBuilt {
+			t.Fatalf("stop outside the phase: %q", word)
+		}
+	})
 }

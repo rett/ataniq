@@ -381,3 +381,32 @@ func TestDevLaunchStatus(t *testing.T) {
 		}
 	})
 }
+
+// TestDevDeskRecheckPhase holds the desk start's recheck of the waiver's phase:
+// the record's own phase check for a start, so that a waiver of phase 1 or 2,
+// read again with the digest of the boot, passes and one of any other phase is
+// refused.
+func TestDevDeskRecheckPhase(t *testing.T) {
+	d := newDevRun(t)
+	st := devWaiverNow(t)
+	d.loadActivation = func() activation.State { return st }
+	mc := leaddaemon.ManagedConfig{}
+	mc.Config.Log = d.stderr
+	stop, code := d.devLaunchManaged(&mc, st)
+	if code != -1 {
+		t.Fatalf("dev composition refused: %s", d.err.String())
+	}
+	defer stop()
+	scope := st.Verified.Record.Scope[0]
+	g := leaddaemon.StartGrant{Project: scope.Project}
+	g.Start.Key.Home = scope.Home
+	for _, c := range []struct {
+		phase int
+		ok    bool
+	}{{1, true}, {2, true}, {0, false}, {3, false}, {-1, false}} {
+		st.Verified.Record.Phase = c.phase
+		if err := mc.DeskRecheck(context.Background(), g); (err == nil) != c.ok {
+			t.Errorf("phase %d: recheck %v, want passing %v", c.phase, err, c.ok)
+		}
+	}
+}

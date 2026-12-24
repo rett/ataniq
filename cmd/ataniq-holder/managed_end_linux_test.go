@@ -227,7 +227,7 @@ func TestManagedTerminalEnd(t *testing.T) {
 		}
 		r.serving()
 		r.open(serve.ProvenAgreement)
-		starter := <-r.started
+		starter := starterOf(t, r.srig)
 		r.slave.Close()
 		r.waiting()
 		if _, err := starter.Write([]byte{1}); err != nil {
@@ -245,7 +245,7 @@ func TestManagedTerminalEnd(t *testing.T) {
 		}
 		r.serving()
 		r.open(serve.ProvenAgreement)
-		<-r.started
+		starterOf(t, r.srig)
 		r.slave.Close()
 		r.waiting()
 		select {
@@ -266,7 +266,7 @@ func TestManagedTerminalEnd(t *testing.T) {
 		}
 		r.serving()
 		r.open(serve.ProvenAgreement)
-		<-r.started
+		starterOf(t, r.srig)
 		r.slave.Close()
 		r.waiting()
 		r.signal(syscall.SIGTERM) // returns once the holder took it
@@ -329,7 +329,7 @@ func TestManagedTerminalEnd(t *testing.T) {
 			}
 			r.serving()
 			r.open(serve.ProvenAgreement)
-			<-r.started
+			starterOf(t, r.srig)
 			write := r.endWithoutRecord()
 			r.signal(syscall.SIGTERM)
 			r.waiting()
@@ -366,7 +366,7 @@ func TestManagedTerminalEnd(t *testing.T) {
 		r.sigc = make(chan os.Signal, 2) // the holder need not take the second one
 		r.serving()
 		r.open(serve.ProvenAgreement)
-		<-r.started
+		starterOf(t, r.srig)
 		write := r.endWithoutRecord()
 		r.signal(syscall.SIGTERM)
 		r.waiting()
@@ -390,7 +390,7 @@ func TestManagedTerminalEnd(t *testing.T) {
 		}
 		r.serving()
 		r.open(serve.ProvenAgreement)
-		<-r.started
+		starterOf(t, r.srig)
 		r.stillServing()
 		r.signal(syscall.SIGTERM)
 		r.endedInOrder("close service, session done false", "close starter", "close link")
@@ -535,7 +535,7 @@ func TestManagedStartEndLine(t *testing.T) {
 		if r == nil {
 			return
 		}
-		starter := <-r.started
+		starter := starterOf(t, r.srig)
 		r.slave.Close()
 		select {
 		case got := <-began:
@@ -565,7 +565,7 @@ func TestManagedStartEndLine(t *testing.T) {
 		if r == nil {
 			return
 		}
-		<-r.started
+		starterOf(t, r.srig)
 		r.stillServing()
 		r.signal(syscall.SIGTERM)
 		r.endedWith(exitOK, "", "")
@@ -594,7 +594,7 @@ func TestManagedStartEndLine(t *testing.T) {
 				if r == nil {
 					return
 				}
-				<-r.started
+				starterOf(t, r.srig)
 				tc.end(r)
 				r.endedWith(exitOK, "", "") // within the rig's patience, so at the bound
 				r.endWaits(began, tc.want...)
@@ -671,7 +671,7 @@ func serveRealViewer(t *testing.T, words string, realTimer bool, mod func(*serve
 	sockets = newRig(t)
 	r.serving()
 	r.open(serve.ProvenAgreement)
-	<-r.started
+	starterOf(t, r.srig)
 	if _, err := r.slave.WriteString(words); err != nil {
 		t.Fatal(err)
 	}

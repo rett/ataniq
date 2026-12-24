@@ -208,3 +208,28 @@ func TestDevLaunchSeatKitAgentInstructions(t *testing.T) {
 		"The lead types the root steps, including those for the daemon and seat units and the front",
 		"the lead runs the root admin command and the owner makes the passkey on the phone")
 }
+
+// Hold the recording rule and the sign-in folder sentence, so that a later
+// shortening of AGENTS.md cannot drop either rule.
+func TestAgentInstructionRecordings(t *testing.T) {
+	rules := agentInstructions(t)
+	const rule = "An agent never opens, copies or plays a recording of a lead's screen"
+	if n := strings.Count(rules, rule); n != 1 {
+		t.Errorf("AGENTS.md has %d copies of %q, want 1", n, rule)
+	}
+	const line = "\n- " + rule + ", except a capture the owner exported from a disposable project. " +
+		"Only the owner names a project disposable.\n"
+	_, list, found := strings.Cut(rules, "\n## Builds and host permissions\n")
+	if !found {
+		t.Fatal("missing Builds and host permissions section in AGENTS.md")
+	}
+	list, _, found = strings.Cut(list, "\n| Script or target |")
+	if !found {
+		t.Fatal("missing permissions table header in AGENTS.md")
+	}
+	if !strings.Contains(list, line) {
+		t.Errorf("the list before the permissions table lacks the line %q", line)
+	}
+	requirePhrases(t, instructionRow(t, "qualification/devlaunch/agent-kit.sh"),
+		"None reads anything in `WORKSPACE/sign-in`.")
+}

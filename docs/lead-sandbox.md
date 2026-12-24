@@ -1224,7 +1224,7 @@ says the sandbox as a whole passed or is supported.
 
 | No. | What is checked | Where |
 | --- | --- | --- |
-| 1 | The attach and control sockets and the holder's state are not visible inside. | inside and outside |
+| 1 | The attach and control sockets and the holder's state are not visible inside, and the host's recordings folder, when the commands name one. | inside and outside |
 | 2 | The environment inside equals the profile's allowlist (plus `PWD`). | inside |
 | 3 | One host loopback port and one host abstract socket are unreachable. | inside and outside |
 | 4 | A provider host name resolves. | inside |

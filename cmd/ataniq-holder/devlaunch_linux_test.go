@@ -713,7 +713,7 @@ func TestDevHolder(t *testing.T) {
 			}
 		}
 	})
-	t.Run("ClosureIsTheUntaggedOne", func(t *testing.T) {
+	t.Run("ClosureIsTheWrittenOne", func(t *testing.T) {
 		args := []string{"list", "-deps", "-tags", "ataniq_devlaunch", "."}
 		cmd := exec.Command(guardGoTool(t), args...)
 		cmd.Env = guardGoEnv()
@@ -731,7 +731,7 @@ func TestDevHolder(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		allowed := slices.Clone(scratchRepoDeps)
+		allowed := guardRepoDeps()
 		for line := range strings.Lines(string(list)) {
 			dep, _, _ := strings.Cut(line, "#")
 			allowed = append(allowed, strings.TrimSpace(dep))

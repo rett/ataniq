@@ -123,13 +123,39 @@ over another. Even a byte-identical copy on a new inode requires review.
 The pin relies on the private state root. It cannot detect coordinated
 rollback of all state or a writer able to forge both files.
 
+### Managed send checks
+
+In the dev launch build with a verified waiver of phase 2 at startup, the
+managed desk also serves `lead.send`, which hands one message to a running
+lead's holder (see
+[managed sends](desk-control.md#managed-sends-dev-launch-build)). The daemon
+reads the waiver again at each send and refuses the send when the waiver no
+longer permits it. The question whether a lead's holder takes messages, asked
+for `window.status`, for a window request that names send and before a send's
+admission, has one bound of 300 ms for the connection and the answer together
+(the in-memory reads of the directory and the registry before them are not cut
+off, and a question whose reads ran past the bound is a no)
+and connects once, without the 20-second retries of the dial: a missing,
+refused or silent holder is "takes no messages" at once. The status read then
+offers no send and fails for nothing, so the desk keeps its session and its
+stop. Every other holder call keeps the 20-second connect and the 30-second
+control exchange. A send refused before its admission is answered
+`send-refused` with a reason word (`waiver`, `rate`, `not-offered`,
+`no-session`, `window` or `admission`) and admits and writes nothing; see
+[refused before admission](desk-control.md#refused-before-admission). The log
+line `send: on` says that the desk was composed
+with send. If the control journal's sends cannot be read, the line is
+`send: off` with the reason, and no window can allow send. No build serves an
+interrupt. Every other build, and a phase 1 waiver, composes no send.
+
 ### Managed start checks
 
 In the dev launch build, after the seat approves a start and before the home
 binds it, the daemon's start preflight checks that the role is a lead and its
 registry entry belongs to this daemon. The waiver must be valid for this
-instance and project, allow a phase 1 start and list the checks this build
-lacks (`assertion-10`, `s3-provider-facts` and `s6-qualification`). The dev
+instance and project, be of phase 1 or 2 (both allow a start) and list the
+checks this build lacks (`assertion-10`, `s3-provider-facts` and
+`s6-qualification`). The dev
 accounts must exist and the daemon must run as its own user. Each preflight
 reads the current user mappings from the host's root-owned `/etc/passwd`.
 Any malformed row, or two accounts sharing a name or a UID anywhere in the file,
@@ -253,7 +279,7 @@ build only (see [the owner channel](#the-owner-channel-tagged-build-only) and
 | `status --json` | off | Print the status result as JSON. |
 | `activation draft --config CONFIG` | the build's fixed path of the managed configuration (`/etc/ataniq/managed.json` in a release build) | The managed configuration the draft reads. |
 | `activation draft --project P` | none, required | A project of the scope, under the home's ledger authority. Give it once per project; the same project twice is refused. |
-| `activation draft --phase 1\|2` | none, required | The phase: 1 (view, start, stop, brake) or 2 (adds send and interrupt). |
+| `activation draft --phase 1\|2` | none, required | The phase: 1 (view, start, stop, brake) or 2 (also permits send and interrupt; no build serves an interrupt yet). |
 | `activation draft --epoch N` | none, required | The activation epoch, a decimal of at least 1 without sign or leading zero; one higher than the installed record's. |
 | `activation draft --release NAME` | none, required | The release name of the executables. |
 | `activation draft --profile-digest HEX` | none, required | A qualified managed sandbox profile digest; once per digest. |

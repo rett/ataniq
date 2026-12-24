@@ -43,7 +43,10 @@
     "deny": [
       "Read(//home/lead/.claude/.credentials.json)",
       "WebFetch",
-      "WebSearch"
+      "WebSearch",
+      "AskUserQuestion",
+      "EnterPlanMode",
+      "ExitPlanMode"
     ],
     "denyInsteadOfPrompting": true,
     "disableAutoMode": "disable",

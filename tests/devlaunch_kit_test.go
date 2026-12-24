@@ -1002,6 +1002,7 @@ func devLaunchKitNamesFromHostlayout(t *testing.T) {
 	l := devLaunchKitLLines(t, script)
 	want := map[string]string{
 		"L_SEAT_PINS": "SeatPins", "L_DESKS": "Desks", "L_WAIVER": "RecordPath", "L_PRODUCTION_PINS": "ProductionPinsPath",
+		"L_RECORDINGS": "RecordingsDir",
 	}
 	for name, field := range want {
 		if l[name][0] != dev[field] || l[name][1] != "hostlayout dev "+field {
@@ -1028,7 +1029,7 @@ func devLaunchKitNamesFromHostlayout(t *testing.T) {
 	}
 	for name := range l {
 		if name != "L_MARKERS" && want[name] == "" && name != "L_DESK_CONF" {
-			t.Errorf("the kit has a constant %s that is not one of the five", name)
+			t.Errorf("the kit has a constant %s that is not one of the six", name)
 		}
 	}
 	if !strings.Contains(script, "deploy/ai-host/names/dev.names") || strings.Contains(script, "release.names") {
@@ -1752,7 +1753,12 @@ func devLaunchKitSeatAndDesk(t *testing.T) {
 	if got, want := string(devLaunchKitRead(t, devLaunchKitSamples+"/golden/full/desks")), uid(names["DESK_USER"])+" "+names["DESK_USER"]+" desk:owner owner\n"; got != want {
 		t.Errorf("desks is %q, want %q", got, want)
 	}
-	want := "socket=" + names["INSTANCE_RUN"] + "/" + devLaunchKitInst16 + "/desk/desk.sock\nuid=" + uid(names["DAEMON_USER"]) + "\n"
+	// The third line names the dev layout's recordings folder, the kit's L_ line.
+	recordings := devLaunchKitLLines(t, string(devLaunchKitRead(t, devLaunchKitScript)))["L_RECORDINGS"][0]
+	if recordings == "" {
+		t.Error("the kit has no L_RECORDINGS line")
+	}
+	want := "socket=" + names["INSTANCE_RUN"] + "/" + devLaunchKitInst16 + "/desk/desk.sock\nuid=" + uid(names["DAEMON_USER"]) + "\nrecordings=" + recordings + "\n"
 	if got := string(devLaunchKitRead(t, devLaunchKitSamples+"/golden/full/desk.conf")); got != want {
 		t.Errorf("desk.conf is %q, want %q", got, want)
 	}
@@ -2214,7 +2220,7 @@ func devLaunchKitReadmeSection(t *testing.T) {
 	if !strings.Contains(intro, "prepare.sh") || !strings.Contains(intro, "(#the-configuration-kit)") {
 		t.Error("the introduction does not name prepare.sh and link its section")
 	}
-	for _, mode := range []string{"--dry", "--self-test", "--self-test write ROOT OUT early|full|nolog", "--write OUT --inputs FILE [--daemon-export FILE] [--home-pins FILE]"} {
+	for _, mode := range []string{"--dry", "--self-test", "--self-test write ROOT OUT early|full|nolog [--waiver-phase 1|2]", "--write OUT --inputs FILE [--daemon-export FILE] [--home-pins FILE] [--waiver-phase 1|2]"} {
 		if !strings.Contains(section, mode) {
 			t.Errorf("the section does not name the mode %s", mode)
 		}
@@ -2225,7 +2231,13 @@ func devLaunchKitReadmeSection(t *testing.T) {
 		}
 	}
 	for _, want := range []string{"- 0:", "- 1:", "- 2:", "never on the authority host or the AI host", "only with `--dry` and `--self-test`",
-		"the waiver, the production pins file, seat pairing and teardown", "devlaunch-agent-kit", "never installs", "stays out of the repository"} {
+		"the waiver, the production pins file, seat pairing and teardown", "devlaunch-agent-kit", "never installs", "stays out of the repository",
+		// The waiver phase: the draft's two values, the kit's one line (the
+		// script's PHASE2_TEXT) and its refusal (take_phase), and what the
+		// self-test judges.
+		"With `--waiver-phase 2` it says `\"phase\":2`", "`waiver phase 2: with this waiver the desk may send messages to a running lead when a control window lists send. A message approves nothing.`",
+		"`refused: usage --waiver-phase is given at most once, as 1 or 2`", "The phase alone makes nothing sendable",
+		"renders that draft with phase 2 and holds it to the full golden"} {
 		if !strings.Contains(strings.Join(strings.Fields(section), " "), want) {
 			t.Errorf("the section does not say: %s", want)
 		}
@@ -2363,5 +2375,136 @@ func devLaunchKitNoPrivateNames(t *testing.T) {
 	check(devLaunchKitScript, string(devLaunchKitRead(t, devLaunchKitScript)))
 	if readme := string(devLaunchKitRead(t, devLaunchKitReadme)); strings.Contains(readme, "## The configuration kit") {
 		check(devLaunchKitReadme+" (the configuration kit)", readme[strings.Index(readme, "## The configuration kit"):])
+	}
+}
+
+// TestDevLaunchKitRecordings: desk.conf names the dev layout's recordings
+// folder, and the kit prints the read-only check of the installed desk that
+// comes before the file goes in. An older desk refuses the key, and the desk
+// account then cannot open the desk.
+func TestDevLaunchKitRecordings(t *testing.T) {
+	devLaunchKitUnprivileged(t)
+	script := string(devLaunchKitRead(t, devLaunchKitScript))
+	dev := devLaunchKitHostlayoutFields(t, "internal/hostlayout/layout_devlaunch.go", "dev")
+	if dev["RecordingsDir"] == "" {
+		t.Fatal("the dev layout has no RecordingsDir")
+	}
+	line := "L_RECORDINGS=" + dev["RecordingsDir"] + " # hostlayout dev RecordingsDir"
+	if strings.Count(script, "\n"+line+"\n") != 1 || devLaunchKitLLines(t, script)["L_RECORDINGS"][0] != dev["RecordingsDir"] {
+		t.Errorf("the kit does not hold the line %q once", line)
+	}
+	golden := strings.Split(strings.TrimSuffix(string(devLaunchKitRead(t, devLaunchKitSamples+"/golden/full/desk.conf")), "\n"), "\n")
+	if len(golden) != 3 || golden[2] != "recordings="+dev["RecordingsDir"] {
+		t.Errorf("the full golden desk.conf is %q, want a third line recordings=%s", golden, dev["RecordingsDir"])
+	}
+	if !strings.Contains(devLaunchKitFunc(script, "f_desk_conf"), `\nrecordings=%s' `) || !strings.Contains(devLaunchKitFunc(script, "f_desk_conf"), `"$L_RECORDINGS")`) {
+		t.Error("f_desk_conf does not render the recordings line from L_RECORDINGS")
+	}
+
+	// The words the check greps for are the error of cmd/ataniq-desk's
+	// parseConf for a second recordings line: only a desk that takes the key
+	// holds them.
+	f, err := parser.ParseFile(token.NewFileSet(), filepath.Join(root(t), "cmd/ataniq-desk/conf_linux.go"), nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var texts []string
+	for _, d := range f.Decls {
+		fd, ok := d.(*ast.FuncDecl)
+		if !ok || fd.Name.Name != "parseConf" {
+			continue
+		}
+		ast.Inspect(fd.Body, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok || len(call.Args) != 1 {
+				return true
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok || sel.Sel.Name != "New" || devLaunchKitIdent(sel.X) != "errors" {
+				return true
+			}
+			if lit, ok := call.Args[0].(*ast.BasicLit); ok && lit.Kind == token.STRING {
+				if s, err := strconv.Unquote(lit.Value); err == nil && strings.Contains(s, "recordings") && strings.Contains(s, "twice") {
+					texts = append(texts, s)
+				}
+			}
+			return true
+		})
+	}
+	g := regexp.MustCompile(`(?m)^DESK_RECORDINGS_WORDS='([^']*)'$`).FindStringSubmatch(script)
+	if len(texts) != 1 || g == nil || g[1] != texts[0] {
+		t.Fatalf("the kit's words %v are not parseConf's one error for a second recordings line %q", g, texts)
+	}
+	if strings.Count(script, "$DESK_RECORDINGS_WORDS") != 1 {
+		t.Error("the words are not used once, in the check")
+	}
+	names := devLaunchKitNameMap(t)
+	desk := names["LIB_DIR"] + "/" + names["DESK_EXE"]
+	grep := "grep -c -a -F '" + texts[0] + "' -- " + desk
+	shell := "getent passwd " + names["DESK_USER"] + " | cut -d: -f7"
+	check := "check desk.conf: before desk.conf goes in, " + grep + " must print a number above 0. At 0 the installed desk is older than the recordings line, refuses the file and leaves the desk account without a desk: deploy the new desk first. Beside it, " +
+		shell + " should print " + desk + ". If it prints another file, the grep is of that file, and the lead is told."
+	// The check names the names file's values through N_ names, never a fixed path.
+	body := devLaunchKitFunc(script, "desk_check")
+	for _, w := range []string{"$N_LIB_DIR/$N_DESK_EXE", "$N_DESK_USER"} {
+		if !strings.Contains(body, w) {
+			t.Errorf("desk_check does not name %s", w)
+		}
+	}
+	for _, w := range []string{"LIB_DIR", "DESK_EXE", "DESK_USER"} {
+		if !strings.Contains(" "+strings.Join(strings.Fields(regexp.MustCompile(`(?m)^NAMES_WANT='([^']*)'`).FindStringSubmatch(script)[1]), " ")+" ", " "+w+" ") {
+			t.Errorf("NAMES_WANT does not read %s", w)
+		}
+	}
+	after := func(what, text, prev string) {
+		t.Helper()
+		lines := strings.Split(text, "\n")
+		i := slices.Index(lines, prev)
+		if i < 0 || i+1 >= len(lines) || lines[i+1] != check {
+			t.Errorf("%s: the line after %q is not the check %q:\n%s", what, prev, check, text)
+		}
+		if strings.Count(text, "check desk.conf:") != 1 {
+			t.Errorf("%s prints the check %d times", what, strings.Count(text, "check desk.conf:"))
+		}
+	}
+	dry, code := devLaunchKitRun(t, devLaunchKitRunOpts{}, "--dry")
+	if code != 0 {
+		t.Fatalf("--dry exited %d:\n%s", code, dry)
+	}
+	after("--dry", dry, "file desk.conf: "+devLaunchKitLLines(t, script)["L_DESK_CONF"][0]+", root:root 0644, needs EXPORT, the daemon account and the desk account")
+	_, out, text := devLaunchKitWriteSample(t, "full")
+	conf, err := os.ReadFile(filepath.Join(out, "desk.conf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	after("the full sample write", text, "wrote desk.conf sha256 "+devLaunchKitSha(conf))
+	if strings.Contains(string(devLaunchKitReadPath(t, filepath.Join(out, "STEPS"))), "check desk.conf") {
+		t.Error("STEPS holds the check: it is a line of the write, not a step")
+	}
+	// No desk.conf is written by the early sample, and no check is printed.
+	if _, _, early := devLaunchKitWriteSample(t, "early"); strings.Contains(early, "check desk.conf") {
+		t.Error("the early sample write prints the check without a desk.conf")
+	}
+
+	// README step 13: the check comes before desk.conf is installed, with how
+	// the line gets onto a machine that is set up, and the rule against an older
+	// desk.
+	readme := string(devLaunchKitRead(t, devLaunchKitReadme))
+	i := strings.Index(readme, "\n13. `seat-desk` (root, lead):")
+	j := strings.Index(readme, "\n14. `waiver`")
+	if i < 0 || j < i {
+		t.Fatal("the README has no step 13 seat-desk before step 14 waiver")
+	}
+	step := strings.Join(strings.Fields(readme[i:j]), " ")
+	for _, want := range []string{"`recordings=" + dev["RecordingsDir"] + "`", "before `desk.conf` goes in", "`" + grep + "`", "must print a number above 0; at 0, deploy the new desk first.",
+		"`" + shell + "` should print `" + desk + "`", "if it prints another file, the grep is of that file, and the lead is told.",
+		"On a machine that is already set up, render the configuration kit again with the same arguments into a new `OUT`, compare its files with the installed ones, and install only `desk.conf`, after the check.",
+		"While `desk.conf` holds `recordings=`, no desk older than this key is deployed: a roll back would lock the desk account out."} {
+		if !strings.Contains(step, want) {
+			t.Errorf("README step 13 does not say: %s", want)
+		}
+	}
+	if strings.Index(step, grep) > strings.Index(step, "install only `desk.conf`, after the check") {
+		t.Error("README step 13 names the install of desk.conf before the check")
 	}
 }

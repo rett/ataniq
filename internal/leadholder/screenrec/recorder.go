@@ -1,4 +1,4 @@
-//go:build linux && ataniq_canary
+//go:build linux && (ataniq_canary || ataniq_devlaunch)
 
 package screenrec
 
@@ -10,6 +10,7 @@ import (
 	"io"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -75,8 +76,9 @@ const (
 const limitReserve = 512
 
 // Readme is the text of README.txt.
-const Readme = `Screen recording of one start of a scratch lead, written by ataniq-holder
-(--record-dir, the lead's "record_screens": true).
+const Readme = `Screen recording of one start of a lead, written by ataniq-holder, either for a
+scratch lead (--record-dir, the lead's "record_screens": true) or as the capture
+of a managed lead of the dev launch build (root's capture switch for its project).
 
 raw, scrub before use; do not commit.
 
@@ -109,13 +111,29 @@ started). "bytes" is the length as seen. A payload over 4096 bytes is cut at a
 character boundary ("cut": true); every text is stored as a JSON string.
 `
 
+// LogKind is what a line of the recorder's log says.
+type LogKind int
+
+const (
+	// LogStopped: the recording stopped early, at a bound or a failed write,
+	// or the count of dropped items could not be written at the end.
+	LogStopped LogKind = iota
+	// LogScreensEnded: MaxPairs screens were written, so no more are; the
+	// titles and the payloads go on.
+	LogScreensEnded
+)
+
 // Config holds the settings of a Recorder. The zero value is the real thing.
 type Config struct {
 	// Now is the clock of "ms" and of the snapshot interval; nil is time.Now.
 	Now func() time.Time
-	// Logf takes the one line the recorder logs when it stops early; nil
-	// discards it. The line names no path.
+	// Logf takes the line the recorder logs when it stops early, and the one
+	// it logs when the screens end while the titles and payloads go on; nil
+	// discards them. A line names no path.
 	Logf func(format string, args ...any)
+	// OnLog, when set, is given the kind of each line just before Logf is
+	// given the line, and no text, for a caller that logs only a word.
+	OnLog func(LogKind)
 
 	// MaxPairs, MaxBytes, QueueLen, PairInterval, PollInterval, Settle and
 	// SampleEvery replace the constants of the same names when above zero.
@@ -388,15 +406,41 @@ func cutText(s string) string {
 // absolute clean path; the parent is opened without following a link at its
 // last element, and the folder and the files are made by handle, exclusively
 // and without following a link. On an error the recorder records nothing more,
-// and what Open made is left as it is.
+// and what Open made is left as it is. Open or OpenAt is called once.
 func (r *Recorder) Open(dir string) error {
+	return r.begin(func() error { return r.open(dir) })
+}
+
+// OpenAt is Open for the folder name in the folder that parent, an open
+// descriptor, names: the folder is made and opened relative to that
+// descriptor, with the same checks, mode and files as Open, so that a folder
+// the caller checked by its descriptor is the one written in, whatever its
+// path names by then. name is one entry: not empty, not "." or "..", with no
+// slash or NUL. OpenAt neither keeps nor closes parent.
+func (r *Recorder) OpenAt(parent int, name string) error {
+	return r.begin(func() error {
+		if !entryName(name) {
+			return &Error{Step: "open", Err: errors.New("the folder is not one entry")}
+		}
+		return r.openIn(parent, name)
+	})
+}
+
+// entryName says name is one entry of a folder.
+func entryName(name string) bool {
+	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, "/\x00")
+}
+
+// begin runs open once, for Open and OpenAt, and starts the writer when it
+// succeeds; when it fails the recorder records nothing more.
+func (r *Recorder) begin(open func() error) error {
 	r.mu.Lock()
 	if r.opened || !r.accepting() {
 		r.mu.Unlock()
 		return &Error{Step: "open", Err: errors.New("the recorder was opened, closed or stopped before")}
 	}
 	r.mu.Unlock()
-	if err := r.open(dir); err != nil {
+	if err := open(); err != nil {
 		r.closeFiles()
 		r.mu.Lock()
 		r.stopped, r.queue = true, nil
@@ -420,6 +464,12 @@ func (r *Recorder) open(dir string) error {
 		return sysErr("open the parent folder", err)
 	}
 	defer unix.Close(pfd)
+	return r.openIn(pfd, name)
+}
+
+// openIn makes the folder name in the folder pfd and opens it, its files
+// included; pfd stays open.
+func (r *Recorder) openIn(pfd int, name string) error {
 	if err := unix.Mkdirat(pfd, name, 0o700); err != nil {
 		return sysErr("make the folder", err)
 	}
@@ -534,6 +584,14 @@ func (r *Recorder) run() {
 	}
 }
 
+// logf gives OnLog the kind of the line and Logf the line, with no lock held.
+func (r *Recorder) logf(kind LogKind, format string, args ...any) {
+	if r.cfg.OnLog != nil {
+		r.cfg.OnLog(kind)
+	}
+	r.cfg.Logf(format, args...)
+}
+
 // halt stops the recording for good: a bound is written to LIMIT.txt, and the
 // one log line says why.
 func (r *Recorder) halt(err error) {
@@ -543,7 +601,7 @@ func (r *Recorder) halt(err error) {
 	r.mu.Unlock()
 	var lim *limitError
 	if !errors.As(err, &lim) {
-		r.cfg.Logf("recording screens stopped: %v", err)
+		r.logf(LogStopped, "recording screens stopped: %v", err)
 		return
 	}
 	line := lim.line
@@ -551,10 +609,10 @@ func (r *Recorder) halt(err error) {
 		line += dropsLine(drops)
 	}
 	if werr := r.appendLimit(line); werr != nil {
-		r.cfg.Logf("recording screens stopped: %s; and %v", lim.reason, werr)
+		r.logf(LogStopped, "recording screens stopped: %s; and %v", lim.reason, werr)
 		return
 	}
-	r.cfg.Logf("recording screens stopped: %s", lim.reason)
+	r.logf(LogStopped, "recording screens stopped: %s", lim.reason)
 }
 
 // closeDrops writes the count of dropped items to LIMIT.txt, once, when the
@@ -564,7 +622,7 @@ func (r *Recorder) closeDrops(drops uint64) {
 		return
 	}
 	if err := r.appendLimit(dropsLine(drops)); err != nil {
-		r.cfg.Logf("recording screens stopped: %v", err)
+		r.logf(LogStopped, "recording screens stopped: %v", err)
 		return
 	}
 	r.reported = drops
@@ -613,7 +671,7 @@ func (r *Recorder) endPairs() error {
 	if err := r.appendLimit(pairsLine(r.pairs)); err != nil {
 		return err
 	}
-	r.cfg.Logf("recording screens: no more screens (%s); titles and payloads go on", why)
+	r.logf(LogScreensEnded, "recording screens: no more screens (%s); titles and payloads go on", why)
 	return nil
 }
 

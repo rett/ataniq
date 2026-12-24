@@ -23,6 +23,7 @@ var deskAllowedOwn = []string{
 	deskInternal + "peercred",
 	deskInternal + "clientapi",
 	deskInternal + "leadholder/wire",
+	deskInternal + "leadrecord",
 	deskInternal + "terminalconsole/leadctl/desk",
 	deskInternal + "viewwire",
 	deskInternal + "sandboxfilter",

@@ -11,8 +11,12 @@
 #
 #   prepare.sh --dry
 #   prepare.sh --self-test
-#   prepare.sh --self-test write ROOT OUT early|full|nolog
-#   prepare.sh --write OUT --inputs FILE [--daemon-export FILE] [--home-pins FILE]
+#   prepare.sh --self-test write ROOT OUT early|full|nolog [--waiver-phase 1|2]
+#   prepare.sh --write OUT --inputs FILE [--daemon-export FILE] [--home-pins FILE] [--waiver-phase 1|2]
+#
+# The waiver draft says phase 1 unless --waiver-phase 2 is given. Phase 2 lets
+# the desk send messages to a running lead when a control window lists send;
+# a message approves nothing. The kit says so when it writes such a draft.
 #
 # Who runs what. --write is the lead's to run, on the scratch machine only,
 # never on the authority host or the AI host: it refuses a host that shows a
@@ -47,6 +51,7 @@ L_DESKS=/etc/ataniq-devlaunch/desks # hostlayout dev Desks
 L_WAIVER=/etc/ataniq-devlaunch/waiver.json # hostlayout dev RecordPath
 L_PRODUCTION_PINS=/etc/ataniq-devlaunch/production-pins # hostlayout dev ProductionPinsPath
 L_DESK_CONF=/etc/ataniq/desk.conf # cmd/ataniq-desk confPath
+L_RECORDINGS=/var/lib/ataniq-devlaunch-recordings # hostlayout dev RecordingsDir
 
 # markers: hostlayout dev CheckHost, in its order
 L_MARKERS='
@@ -105,6 +110,16 @@ F_PPINS=''
 SAMPLE=0
 REPO=''
 HERE=''
+# The waiver draft's phase: 1 unless --waiver-phase gives 2 (take_phase).
+WAIVER_PHASE=1
+PHASE_GIVEN=0
+# What the kit prints when it writes a draft of phase 2.
+PHASE2_TEXT='waiver phase 2: with this waiver the desk may send messages to a running lead when a control window lists send. A message approves nothing.'
+# The words that only a desk which takes the recordings line of desk.conf
+# holds: the error of cmd/ataniq-desk parseConf for a second recordings line.
+# An older desk refuses the whole file, and the desk account then cannot open
+# the desk.
+DESK_RECORDINGS_WORDS='desk configuration: recordings given twice'
 
 # --- messages -----------------------------------------------------------------
 
@@ -123,7 +138,20 @@ refuse_err() {
 }
 
 usage() {
-  refuse usage "$ME --dry | --self-test | --self-test write ROOT OUT early|full|nolog | --write OUT --inputs FILE [--daemon-export FILE] [--home-pins FILE]"
+  refuse usage "$ME --dry | --self-test | --self-test write ROOT OUT early|full|nolog [--waiver-phase 1|2] | --write OUT --inputs FILE [--daemon-export FILE] [--home-pins FILE] [--waiver-phase 1|2]"
+}
+
+# take_phase VALUE: the value of --waiver-phase into WAIVER_PHASE: 1 or 2,
+# given once; anything else leaves the refusal in ERR.
+take_phase() {
+  case $PHASE_GIVEN:$1 in
+    0:1 | 0:2)
+      WAIVER_PHASE=$1 PHASE_GIVEN=1
+      return 0
+      ;;
+  esac
+  ERR='refused: usage --waiver-phase is given at most once, as 1 or 2'
+  return 1
 }
 
 # --- the host's marker judge: byte for byte deploy-root.sh's -----------------------
@@ -755,8 +783,14 @@ f_desk_conf() {
     WHY='no desk account'
     return 1
   fi
-  CT=$(printf 'socket=%s/%s/desk/desk.sock\nuid=%s' "$N_INSTANCE_RUN" "$X_INST16" "$_duid")
+  CT=$(printf 'socket=%s/%s/desk/desk.sock\nuid=%s\nrecordings=%s' "$N_INSTANCE_RUN" "$X_INST16" "$_duid" "$L_RECORDINGS")
   return 0
+}
+
+# desk_check: the read-only check of the installed desk before desk.conf with
+# its recordings line goes in. It reads the desk as data and runs it not.
+desk_check() {
+  say "check desk.conf: before desk.conf goes in, grep -c -a -F '$DESK_RECORDINGS_WORDS' -- $N_LIB_DIR/$N_DESK_EXE must print a number above 0. At 0 the installed desk is older than the recordings line, refuses the file and leaves the desk account without a desk: deploy the new desk first. Beside it, getent passwd $N_DESK_USER | cut -d: -f7 should print $N_LIB_DIR/$N_DESK_EXE. If it prints another file, the grep is of that file, and the lead is told."
 }
 
 # The release names of the six executables the waiver's builds member pins.
@@ -841,9 +875,9 @@ f_waiver() {
   _wsha=$(sha_hex_bytes "$(iv witness_public_key)")
   _scope=$(ivs project | awk -v h="$P_LAUTH" '{ n++; nm[n] = $1 } END { for (i = 2; i <= n; i++) { t = nm[i]; for (j = i - 1; j >= 1 && nm[j] > t; j--) nm[j + 1] = nm[j]; nm[j + 1] = t } for (i = 1; i <= n; i++) printf "%s{\"home\":\"%s\",\"project\":\"%s\"}", (i > 1 ? "," : ""), h, nm[i] }')
   _notafter=$(add_days "$CLOCK" "$(iv waiver_days)")
-  CT=$(printf '{"absent_checks":["assertion-10","g12-go","pk4-client","s3-provider-facts","s6-qualification","sb2-holder"],"activation_epoch":"%s","builds":{"ataniq-holder":"%s","ataniq-home":"%s","ataniq-hook":"%s","ataniq-launcher":"%s","ataniq-probe":"%s"%s,"ataniqd":"%s","release":"%s"},"format":"ataniq-devlaunch-waiver","home":{"incarnation":"%s","key_id":"%s","ledger_id":"%s","store":"%s"},"instance":{"authority":"%s","incarnation":"%s"},"machine":"%s","not_after":"%s","phase":1,"production_pins_sha256":"%s","profile_digests":[],"providers":[],"reason":"%s","schema":1,"scope":[%s],"signed_at":"%s","witness":{"public_key_sha256":"%s","slot":{"authority":"%s","store":"%s","witness":"%s"},"slot_epoch":"%s"}}' \
+  CT=$(printf '{"absent_checks":["assertion-10","g12-go","pk4-client","s3-provider-facts","s6-qualification","sb2-holder"],"activation_epoch":"%s","builds":{"ataniq-holder":"%s","ataniq-home":"%s","ataniq-hook":"%s","ataniq-launcher":"%s","ataniq-probe":"%s"%s,"ataniqd":"%s","release":"%s"},"format":"ataniq-devlaunch-waiver","home":{"incarnation":"%s","key_id":"%s","ledger_id":"%s","store":"%s"},"instance":{"authority":"%s","incarnation":"%s"},"machine":"%s","not_after":"%s","phase":%s,"production_pins_sha256":"%s","profile_digests":[],"providers":[],"reason":"%s","schema":1,"scope":[%s],"signed_at":"%s","witness":{"public_key_sha256":"%s","slot":{"authority":"%s","store":"%s","witness":"%s"},"slot_epoch":"%s"}}' \
     "$(iv waiver_epoch)" "$(_bv ataniq-holder)" "$(_bv ataniq-home)" "$(_bv ataniq-hook)" "$(_bv ataniq-launcher)" "$(_bv ataniq-probe)" "$_rp" "$(_bv ataniqd)" "$(iv waiver_release)" \
-    "$P_LINC" "$P_KEYID" "$P_LID" "$P_LSTORE" "$X_AUTH" "$X_INC" "$_mach" "$_notafter" "$_pph" "$(iv waiver_reason)" "$_scope" "$CLOCK" \
+    "$P_LINC" "$P_KEYID" "$P_LID" "$P_LSTORE" "$X_AUTH" "$X_INC" "$_mach" "$_notafter" "$WAIVER_PHASE" "$_pph" "$(iv waiver_reason)" "$_scope" "$CLOCK" \
     "$_wsha" "$(iv slot_authority)" "$(iv slot_store)" "$(iv slot_witness)" "$(iv slot_epoch)")
   return 0
 }
@@ -907,7 +941,7 @@ step() {
 }
 
 steps() {
-step one-time "the owner's, once, as root on the scratch machine: the dev folders, the root helper and the sudo rule for its two modes, which he installs (qualification/devlaunch/README.md, The owner's one-time steps); and the root shell in which the lead types every root, lead step below, on this machine only, each logged. The helper's rule gives the lead nothing else."
+step one-time "the owner's, once, as root on the scratch machine: the dev folders, the root helper and the sudo rule for its two modes, which the owner installs (qualification/devlaunch/README.md, The owner's one-time steps); and the root shell in which the lead types every root, lead step below, on this machine only, each logged. The helper's rule gives the lead nothing else."
 step deploy "from the lead's checkout on the dev host, HOST being the scratch machine's ssh name: it installs the dev executables in $(shq "$N_LIB_DIR") and pins them in $(shq "$N_LAUNCHER_DIGESTS")." \
   "sh qualification/devlaunch/deploy.sh --run HOST"
 step base "INSTALL and NAMES are root's own copies of install.sh and dev.names of the deployed commit (deploy/ai-host/svc-users/INSTALL.md, its rules before a run); read the plan, then run it again with its digest as HEX; then reload the unit files." \
@@ -959,6 +993,7 @@ do_dry() {
   say "file seat-pins: $L_SEAT_PINS, root:root 0644, needs the seat inputs"
   say "file desks: $L_DESKS, root:DAEMON_GROUP 0640, needs the desk account"
   say "file desk.conf: $L_DESK_CONF, root:root 0644, needs EXPORT, the daemon account and the desk account"
+  desk_check
   say "file waiver.draft.json: $L_WAIVER, root:root 0644 (the owner installs it; the kit never does), needs EXPORT, PINS, the witness inputs, the waiver inputs, etc/machine-id, $N_LAUNCHER_DIGESTS and $L_PRODUCTION_PINS"
   say 'dry: nothing was written, installed or started'
 }
@@ -1101,6 +1136,12 @@ do_write() {
     _h=$(printf '%s\n' "$_ct" | sha256sum | awk '{ print $1 }')
     _sums="$_sums$_h  $_nm$NL"
     say "wrote $_nm sha256 $_h"
+    if [ "$_nm" = waiver.draft.json ] && [ "$WAIVER_PHASE" = 2 ]; then
+      say "$PHASE2_TEXT"
+    fi
+    if [ "$_nm" = desk.conf ]; then
+      desk_check
+    fi
   done
   if ! printf '%s' "$_sums" > "$OUTP/SHA256SUMS" || ! printf '%s\n' "$_steps" > "$OUTP/STEPS"; then
     printf 'failed: %s\n' 'SHA256SUMS or STEPS could not be written' >&2
@@ -1112,10 +1153,14 @@ do_write() {
 
 # --- the sample write ----------------------------------------------------------
 
-# sample_write ROOT OUT SET: the write path over a sample tree.
+# sample_write ROOT OUT SET [PHASE]: the write path over a sample tree, with the
+# value of --waiver-phase when one was given.
 sample_write() {
   ROOT=$1 OUT=$2
   sample_set "$3"
+  if [ $# -ge 4 ]; then
+    take_phase "$4" || refuse_err
+  fi
   case $ROOT in
     /) refuse sample 'ROOT is the root of the host' ;;
   esac
@@ -1160,6 +1205,7 @@ real_write() {
       --inputs) [ -z "$INPUTS_FILE" ] || usage; INPUTS_FILE=$2 ;;
       --daemon-export) [ -z "$EXPORT_FILE" ] || usage; EXPORT_FILE=$2 ;;
       --home-pins) [ -z "$PINS_FILE" ] || usage; PINS_FILE=$2 ;;
+      --waiver-phase) take_phase "$2" || refuse_err ;;
       *) usage ;;
     esac
     shift 2
@@ -1317,6 +1363,48 @@ st_waiver_pair() {
   F_DIGESTS=$ST/full/digests
 }
 
+# st_waiver_phase: the full sample with phase 2 renders the full golden's waiver
+# draft with "phase":2 in place of "phase":1 and nothing else changed (phase 1,
+# the default, is the golden itself, st_golden); --waiver-phase takes 1 or 2,
+# once, and nothing else.
+st_waiver_phase() {
+  sample_set full
+  F_PASSWD=$ST/full/passwd F_MACHINE_ID=$ST/full/machine-id F_PPINS=$ST/full/production-pins
+  F_DIGESTS=$ST/full/digests
+  if ! judge_all; then
+    st_bad "waiver phase 2: the sample is refused: ${ERR#refused: }"
+    return 0
+  fi
+  WAIVER_PHASE=2
+  build
+  WAIVER_PHASE=1
+  eval "_nm=\$R_NM8 _why=\$R_WHY8 _ct=\$R_CT8"
+  _g=$ST/golden/full/$_nm
+  if [ -n "$_why" ]; then
+    st_bad "waiver phase 2: $_nm is skipped: $_why"
+  elif [ -L "$_g" ] || [ ! -f "$_g" ]; then
+    st_bad "waiver phase 2: no golden $_nm"
+  elif [ "$(sed 's/"phase":1,"production_pins_sha256"/"phase":2,"production_pins_sha256"/' "$_g")" != "$_ct" ] ||
+    [ "$(cat "$_g")" = "$_ct" ]; then
+    st_bad "waiver phase 2: $_nm is not the full golden with phase 2"
+  else
+    st_ok "waiver phase 2/$_nm"
+  fi
+  _pbad=''
+  for _p in 1 2; do
+    (take_phase "$_p") || _pbad="$_pbad $_p"
+  done
+  for _p in 0 3 '' 01 ' 2' '2 ' 1x 12; do
+    if (take_phase "$_p"); then _pbad="$_pbad '$_p'"; fi
+  done
+  if (PHASE_GIVEN=0 && take_phase 2 && take_phase 2); then _pbad="$_pbad twice"; fi
+  if [ -z "$_pbad" ]; then
+    st_ok 'waiver phase: 1 or 2, once'
+  else
+    st_bad "waiver phase: misjudged:$_pbad"
+  fi
+}
+
 # st_bad_cases: every folder of bad/ holds one of the three inputs and the
 # refusal it must draw.
 st_bad_cases() {
@@ -1407,6 +1495,7 @@ self_test() {
   st_golden full
   st_nolog
   st_waiver_pair
+  st_waiver_phase
   st_bad_cases
   if [ "$ST_FAIL" -ne 0 ]; then
     say "$ME self-test: $ST_FAIL of $ST_N checks failed"
@@ -1440,6 +1529,8 @@ case ${1-} in
       self_test
     elif [ $# -eq 5 ] && [ "$2" = write ]; then
       sample_write "$3" "$4" "$5"
+    elif [ $# -eq 7 ] && [ "$2" = write ] && [ "$6" = --waiver-phase ]; then
+      sample_write "$3" "$4" "$5" "$7"
     else
       usage
     fi

@@ -68,6 +68,26 @@ const (
 // daemon's group, setgid, 02750.
 const ctlMode = 0o2750
 
+// singleTry is the key of a context whose dial tries once.
+type singleTry struct{}
+
+// withSingleTry marks ctx so that a dial under it tries once: a missing
+// control socket fails when the dial opens, and a refused or busy one when it
+// connects, without waiting for a retry. The question whether a lead takes
+// messages dials this way (see sendQuestionBound); every other holder call
+// keeps the dial timeout and its retries. The mark is the dial's only
+// argument beyond the composition's: the daemon passes it through the
+// context because the dial function of the view's holders takes no other.
+func withSingleTry(ctx context.Context) context.Context {
+	return context.WithValue(ctx, singleTry{}, true)
+}
+
+// retries reports whether a dial under ctx may try again.
+func retries(ctx context.Context) bool {
+	once, _ := ctx.Value(singleTry{}).(bool)
+	return !once
+}
+
 // dialError is a failure of the dial: a code of the drive's list
 // (holder-unreachable or holder-peer) and fixed words.
 type dialError struct {
@@ -200,6 +220,9 @@ func openHolderSocket(ctx context.Context, cfg dialConfig, holder, cgroup, socke
 		case !errors.Is(err, sockpin.ErrNotExist):
 			unix.Close(ctl)
 			return nil, unreachable("the control socket cannot be pinned")
+		case !retries(ctx):
+			unix.Close(ctl)
+			return nil, unreachable("no control socket")
 		}
 		if err := h.wait(ctx, deadline); err != nil {
 			unix.Close(ctl)
@@ -270,12 +293,12 @@ func (h *holderDial) wait(ctx context.Context, deadline time.Time) error {
 // Dial opens one connection to the holder's pinned socket: through the kept
 // ctl/ descriptor, to the inode pinned first, and returns it only after the
 // peer check, before any byte is written. A refused or busy socket is tried
-// again for at most the dial timeout.
+// again for at most the dial timeout, and not at all under withSingleTry.
 func (h *holderDial) Dial(ctx context.Context) (net.Conn, error) {
 	deadline := h.cfg.Clock.Now().Add(h.cfg.DialTimeout)
 	for {
 		conn, retry, err := h.dialOnce()
-		if err == nil || !retry {
+		if err == nil || !retry || !retries(ctx) {
 			return conn, err
 		}
 		if werr := h.wait(ctx, deadline); werr != nil {
