@@ -122,7 +122,9 @@
 // member is refused. The answer is a bare ok [Response] when the key was
 // written whole, or a refusal. [CodeInterruptUnproven] says that the holder
 // cannot tell whether the key was written; every other refusal means that
-// nothing was written.
+// nothing was written. A holder that writes the key says so in its [Status]
+// (TakesInterrupt, the member "takes_interrupt", with the rule of
+// "takes_messages").
 //
 // # Versions
 //

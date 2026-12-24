@@ -312,12 +312,18 @@ type Status struct {
 	// and means no, and a present false or null is refused on decode. An
 	// older holder never writes it.
 	TakesMessages bool `json:"takes_messages,omitempty"`
+	// TakesInterrupt says that the holder writes its interrupt key when it is
+	// asked ([OpInterrupt]). It has the rule of TakesMessages: written only
+	// when true, absent means no, and a present value that is not true is
+	// refused on decode.
+	TakesInterrupt bool `json:"takes_interrupt,omitempty"`
 }
 
-// checkTakesMessages refuses what the decoded struct cannot show of the
-// takes_messages member of a response's status: a present false or null, each
-// of which decodes as an absent member.
-func checkTakesMessages(payload []byte) error {
+// checkOnlyTrue refuses what the decoded struct cannot show of the members of
+// a response's status that are written only when true (takes_messages and
+// takes_interrupt): a present false or null, each of which decodes as an
+// absent member.
+func checkOnlyTrue(payload []byte) error {
 	var top map[string]json.RawMessage
 	if json.Unmarshal(payload, &top) != nil {
 		return nil
@@ -326,13 +332,15 @@ func checkTakesMessages(payload []byte) error {
 	if json.Unmarshal(top["status"], &status) != nil {
 		return nil
 	}
-	raw, ok := status["takes_messages"]
-	if !ok {
-		return nil
-	}
-	var v *bool
-	if json.Unmarshal(raw, &v) != nil || v == nil || !*v {
-		return invalidf("takes_messages is present and not true")
+	for _, name := range []string{"takes_messages", "takes_interrupt"} {
+		raw, ok := status[name]
+		if !ok {
+			continue
+		}
+		var v *bool
+		if json.Unmarshal(raw, &v) != nil || v == nil || !*v {
+			return invalidf("%s is present and not true", name)
+		}
 	}
 	return nil
 }
@@ -459,7 +467,7 @@ func DecodeResponse(payload []byte) (Response, error) {
 		err = checkStartMembers(payload)
 	}
 	if err == nil {
-		err = checkTakesMessages(payload)
+		err = checkOnlyTrue(payload)
 	}
 	return pick(r, err)
 }

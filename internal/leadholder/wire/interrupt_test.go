@@ -1,7 +1,9 @@
 package wire_test
 
 import (
+	"bytes"
 	"errors"
+	"strings"
 	"testing"
 
 	"ataniq/internal/leadholder/wire"
@@ -82,6 +84,71 @@ func TestInterruptRequest(t *testing.T) {
 			got, err := wire.DecodeResponse(b)
 			if err != nil || got != r {
 				t.Errorf("decode %s: %+v, %v", b, got, err)
+			}
+		}
+	})
+}
+
+// TestStatusTakesInterrupt holds the optional member of a holder's status that
+// says it writes its interrupt key when asked, by the rule of takes_messages:
+// written only when true, absent meaning no, and any other present value
+// refused by the member's name, so that a status without it is the bytes an
+// earlier build wrote.
+func TestStatusTakesInterrupt(t *testing.T) {
+	t.Run("AbsentIsTheEarlierBytes", func(t *testing.T) {
+		b := startFixture(t, "status-v1")
+		got, err := wire.DecodeResponse(b)
+		if err != nil || got.Status == nil || got.Status.TakesInterrupt {
+			t.Fatalf("decode %s: %+v, %v", b, got, err)
+		}
+		again, err := wire.EncodeResponse(got)
+		if err != nil || !bytes.Equal(again, b) {
+			t.Fatalf("status-v1.json does not encode to its own bytes: %s (%v)", again, err)
+		}
+		if bytes.Contains(again, []byte("takes_interrupt")) {
+			t.Fatal("a status that takes no interrupt names the member")
+		}
+	})
+	t.Run("TrueRoundTrips", func(t *testing.T) {
+		for _, messages := range []bool{false, true} {
+			for _, start := range []*wire.StartStatus{nil, {Phase: wire.StartReleased}} {
+				s := sampleStatus
+				s.Start, s.TakesMessages, s.TakesInterrupt = start, messages, true
+				b, err := wire.EncodeResponse(wire.Response{OK: true, Status: &s})
+				end := `,"takes_interrupt":true}}`
+				if messages {
+					end = `,"takes_messages":true` + end
+				}
+				if err != nil || !bytes.HasSuffix(b, []byte(end)) || bytes.Contains(b, []byte("takes_messages")) != messages {
+					t.Fatalf("encode: %s, %v", b, err)
+				}
+				got, err := wire.DecodeResponse(b)
+				if err != nil || got.Status == nil || !got.Status.TakesInterrupt || got.Status.TakesMessages != messages {
+					t.Fatalf("decode %s: %+v, %v", b, got, err)
+				}
+				again, err := wire.EncodeResponse(got)
+				if err != nil || !bytes.Equal(again, b) {
+					t.Fatalf("not stable: %s then %s (%v)", b, again, err)
+				}
+			}
+		}
+	})
+	t.Run("NotTrueRefused", func(t *testing.T) {
+		b := startFixture(t, "status-v1")
+		for _, before := range []string{"", `,"takes_messages":true`} {
+			for _, member := range []string{`false`, `null`, `0`, `"true"`, `{}`} {
+				p := append(bytes.Clone(b[:len(b)-2]), []byte(before+`,"takes_interrupt":`+member+`}}`)...)
+				mustRefuse(t, "takes_interrupt "+member, p)
+			}
+		}
+		// The refusal names the member that is wrong.
+		for name, members := range map[string]string{
+			"takes_messages":  `,"takes_messages":false,"takes_interrupt":true`,
+			"takes_interrupt": `,"takes_messages":true,"takes_interrupt":false`,
+		} {
+			p := append(bytes.Clone(b[:len(b)-2]), []byte(members+`}}`)...)
+			if _, err := wire.DecodeResponse(p); !errors.Is(err, wire.ErrInvalid) || !strings.Contains(err.Error(), name+" is present and not true") {
+				t.Errorf("a false %s: %v", name, err)
 			}
 		}
 	})
