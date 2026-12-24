@@ -78,11 +78,15 @@ var seatAllowedImports = map[string]bool{
 	"ataniq/internal/approval/controlcard":        true,
 	"ataniq/internal/approval/record":             true,
 	"ataniq/internal/approval/ownerwire":          true,
+	// The reader of the origin file: the standard library only, which its own
+	// import test holds.
+	"ataniq/internal/ownerlocal": true,
 }
 
 // testSeatImportsAllowList: the seat command, which runs on the authority
 // host, imports the standard library and the seat's own packages only (no
-// package of the AI host), has no cgo and no build constraint.
+// package of the AI host but the one shared reader of the origin file,
+// internal/ownerlocal), has no cgo and no build constraint.
 func testSeatImportsAllowList(t *testing.T) {
 	files, err := filepath.Glob("*.go")
 	if err != nil {
