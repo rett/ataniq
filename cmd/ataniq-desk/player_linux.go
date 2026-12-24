@@ -36,7 +36,8 @@ const (
 	playKeyWait = 300 * time.Millisecond
 	// playMove is how far one key moves in recorded time.
 	playMove = time.Minute
-	// playGap is the time between two records from which on a line says so.
+	// playGap is the longest time between two records that no line tells of:
+	// the line comes only for more than this.
 	playGap = 2 * time.Minute
 	// playSlowAfter is how long a file operation may run before the state says
 	// that the disk is slow. The state then counts in steps of playSlowStep.
