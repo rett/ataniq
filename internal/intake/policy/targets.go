@@ -87,11 +87,15 @@ func (t target) matches(name string) bool {
 	return ok && rest != "" && !strings.Contains(rest, "/")
 }
 
-// TargetAllowed reports whether ref may be the target of an ordinary intake:
-// it is a full ref name under refs/heads/ whose branch name passes the name
-// rule of the targets (lower-case letters, digits, dashes and slashes), is
-// not develop, master, main or below release/ or hotfix/, and is matched by a
-// pattern of the list. A short name ("feature/x") is never allowed.
+// TargetAllowed reports whether ref may be the target of an ordinary intake.
+// It takes the full ref, refs/heads/NAME, as intake.Request.BaseRef is; a
+// short name ("feature/x") or any other namespace is never allowed. NAME must
+// be one or more elements separated by "/", each element one or more of the
+// bytes a-z, 0-9 and "-" (no capital, dot, underscore, blank or other byte),
+// at most 200 bytes in all; it must not be develop, master, main or below
+// release/ or hotfix/; and a pattern of the list must match it: NAME exactly,
+// or NAME/* with exactly one more element (accepted/* matches accepted/one,
+// not accepted/a/b and not accepted).
 func (p *Policy) TargetAllowed(ref string) bool {
 	name, ok := strings.CutPrefix(ref, headsPrefix)
 	if !ok || !validBranchName(name) || isLong(name) {
