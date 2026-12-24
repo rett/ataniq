@@ -70,7 +70,7 @@ var deskKitCases = []deskKitCase{
 	{"DesksMapAccountMismatch", "DesksMapAccountMismatch", false, []string{"desks-map-uid-mismatch", "desk-not-in-map", "desks-map-owner-name"}},
 	{"DeskConfMode", "DeskConfMode", false, []string{"desk-conf-mode", "desk-conf-writable"}},
 	{"DeskConfGrammar", "DeskConfGrammar", false, []string{"desk-conf-grammar", "desk-conf-non-ascii"}},
-	{"DeskConfDevSocket", "DeskConfDevSocket", false, []string{"desk-conf-dev-socket"}},
+	{"DeskConfDevSocket", "DeskConfDevSocket", false, []string{"desk-conf-dev-socket", "desk-conf-dev-recordings"}},
 	{"DeskConfTarget", "DeskConfTarget", false, []string{"desk-conf-wrong-socket", "desk-conf-wrong-uid"}},
 	{"SshdMatchMissing", "SshdMatchMissing", false, []string{"sshd-match-missing"}},
 	{"SshdForceCommand", "SshdForceCommand", false, []string{"sshd-force-command"}},
@@ -274,6 +274,7 @@ func TestDeskKit(t *testing.T) {
 	t.Run("DesksMapWorldReadableRefused", deskKitDesksMapWorldReadableRefused)
 	t.Run("DeskConfIs0644", deskKitDeskConfIs0644)
 	t.Run("DevSocketRefused", deskKitDevSocketRefused)
+	t.Run("DevRecordingsRefused", deskKitDevRecordingsRefused)
 	t.Run("AbsentSocketIsANote", deskKitAbsentSocketIsANote)
 	t.Run("DeskMapGrammarMatchesDaemon", deskKitDeskMapGrammarMatchesDaemon)
 	t.Run("DeskConfGrammarMatchesBroker", deskKitDeskConfGrammarMatchesBroker)
@@ -1108,6 +1109,48 @@ func deskKitDevSocketRefused(t *testing.T) {
 		out, code := deskKitJudge(t, host)
 		if code != 1 || !slices.Equal(deskKitKinds(out), []string{"DeskConfDevSocket"}) {
 			t.Errorf("%s: exit %d, kinds %v\n%s", f, code, deskKitKinds(out), out)
+		}
+	}
+}
+
+// A desk.conf whose recordings line names the recordings folder of the dev
+// layout, or a folder below it, is refused as dev residue, once, beside a finding
+// on the socket, and the finding does not hold the line's value. The folder of
+// the release layout passes, and so does a sibling of the dev folder whose name
+// only starts the same.
+func deskKitDevRecordingsRefused(t *testing.T) {
+	deskKitUnprivileged(t)
+	deskKitCaseKinds(t, "DeskConfDevSocket", "desk-conf-dev-recordings")
+	dev := deskKitLayoutFields(t, "internal/hostlayout/layout_devlaunch.go", "dev")["RecordingsDir"]
+	prod := deskKitLayoutFields(t, "internal/hostlayout/production.go", "production")["RecordingsDir"]
+	if dev == "" || prod == "" {
+		t.Fatalf("a layout has no RecordingsDir: dev %q, production %q", dev, prod)
+	}
+	sock := "/run/ataniq/" + deskKitInst + "/desk/desk.sock"
+	const devSock = "/run/ataniq-devlaunch-instance/x/desk/desk.sock"
+	residue := "finding: DeskConfDevSocket: desk.conf names a recordings folder that is " + dev + " or lies below it, which is a dev launch folder: remove what the dev launch left"
+	for _, c := range []struct {
+		name, sock, recordings string
+		want                   []string
+	}{
+		{"the dev folder", sock, dev, []string{residue}},
+		{"a folder below the dev folder", sock, dev + "/below-it", []string{residue}},
+		{"the folder of the release layout", sock, prod, nil},
+		{"a sibling whose name starts the same", sock, dev + "-old", nil},
+		{"with a dev socket", devSock, dev, []string{
+			"finding: DeskConfDevSocket: desk.conf names the socket " + devSock + ", under /run/ataniq-devlaunch-, which is a dev launch folder: remove what the dev launch left", residue}},
+		{"with the socket of another instance", "/run/ataniq/x/desk/desk.sock", dev, []string{
+			"finding: DeskConfTarget: desk.conf names the socket /run/ataniq/x/desk/desk.sock, not " + sock, residue}},
+	} {
+		drop := []string{"deskconf", "deskconfsize", "deskconfbad"}
+		records := deskKitTreeRecords(t, "etc/ataniq/desk.conf", "socket="+c.sock+"\nuid=989\nrecordings="+c.recordings+"\n", drop...)
+		out, code := deskKitJudged(t, drop, records)
+		wantCode := 0
+		if len(c.want) > 0 {
+			wantCode = 1
+		}
+		if got := deskKitLines(out, "finding: ", "stop: "); code != wantCode || !slices.Equal(got, c.want) {
+			t.Errorf("%s: exit %d, findings and stops %q, want %d and %q", c.name, code, got, wantCode, c.want)
 		}
 	}
 }

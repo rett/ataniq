@@ -150,7 +150,8 @@ options, the type, no `no-touch-required`, and no key on two accounts.
   root can write, its text is what the desk binary reads, with no byte that is
   not printable ASCII, a tab, a carriage return or a line feed, and it names
   this instance's desk socket and the daemon's user number, never a socket under
-  the dev launch run folders.
+  the dev launch run folders and never the dev launch's recordings folder or one
+  below it.
 - **sshd's effective settings (N4 sections 5.2 and 5.4).** For each desk account
   the check asks sshd for its effective settings (`sshd -T -C`, its read-only
   test mode, with the account as the user and a documentation address, which the
@@ -327,6 +328,7 @@ named), the case of `self-test/` that trips it, and the kind it prints:
 99. [N2 4.2] the socket unit that names a service other than the daemon's (case `desk-socket-unit-service`: `DeskSocketNotFromManager`)
 100. [N2 4.2] the socket unit that accepts connections one by one (case `desk-socket-unit-accept`: `DeskSocketNotFromManager`)
 101. [N4 1.4] desk.conf with a byte that is not printable ASCII, a tab, a carriage return or a line feed (case `desk-conf-non-ascii`: `DeskConfGrammar`)
+102. [dev 4.3] desk.conf that names the recordings folder of the dev launch (case `desk-conf-dev-recordings`: `DeskConfDevSocket`)
 
 ## When the kit stops
 
@@ -491,8 +493,11 @@ return or a line feed, anywhere in the file, in a comment too, where the desk
 accepts it. The finding names the reason, never the byte. Correct the file.
 
 **28. DeskConfDevSocket.** `desk.conf` names a socket under the dev launch run
-folders: residue of a dev launch on a production host. Remove what the dev
-launch left, and write `desk.conf` again with this instance's socket.
+folders, or its `recordings` line names the dev launch's recordings folder or one
+below it: residue of a dev launch on a production host. The finding on the
+`recordings` line names the dev launch's folder, not the line's value. Remove
+what the dev launch left, and write `desk.conf` again with this instance's
+socket, and with this layout's recordings folder or no `recordings` line.
 
 **29. DeskConfTarget.** `desk.conf` does not name this instance's desk socket, or
 a user number other than the daemon's. Write it again with the socket path the

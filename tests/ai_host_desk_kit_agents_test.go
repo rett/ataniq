@@ -652,6 +652,7 @@ func deskKitPathsFromHostLayout(t *testing.T) {
 		{"L_DESK_PREFIX", "DeskGroup", field("DeskGroup") + "-", `# hostlayout DeskGroup + "-"`},
 		{"L_DESK_CONF", "confPath", deskKitConfPath(t), "# cmd/ataniq-desk confPath"},
 		{"L_DEV_RUN_PREFIX", "dev run prefix", "/run/ataniq-devlaunch-", "# hostlayout dev run prefix"},
+		{"L_DEV_RECORDINGS", "dev RecordingsDir", dev["RecordingsDir"], "# hostlayout dev RecordingsDir"},
 	}
 	data, err := os.ReadFile(filepath.Join(root(t), deskKitScript))
 	if err != nil {
