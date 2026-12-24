@@ -11,8 +11,12 @@ import (
 // travel on one view's ordered pipe, never interleaved.
 const SnapshotLimit = 19<<20 - 8
 
+// HistoryLimit is the most bytes one history, the older rows of a lead,
+// carries. A history travels as a snapshot does, never interleaved.
+const HistoryLimit = 4 << 20
+
 // chunkHeader is the total length then the offset, each four bytes,
-// big-endian, ahead of the data of a KindSnapshot payload.
+// big-endian, ahead of the data of a KindSnapshot or KindHistory payload.
 const chunkHeader = 8
 
 // chunkSize is the most data one chunk carries. Every chunk but the last is
@@ -25,20 +29,7 @@ const chunkSize = MaxPayload - chunkHeader
 // chunk boundary, and a data length other than a full chunk or the rest of the
 // total. It allocates nothing.
 func ChunkBounds(b []byte) (total, off int, err error) {
-	if len(b) <= chunkHeader || len(b) > MaxPayload {
-		return 0, 0, fmt.Errorf("%w: snapshot chunk of %d bytes", ErrFrame, len(b))
-	}
-	t, o := binary.BigEndian.Uint32(b), binary.BigEndian.Uint32(b[4:])
-	if t == 0 || t > SnapshotLimit {
-		return 0, 0, fmt.Errorf("%w: snapshot total %d", ErrFrame, t)
-	}
-	if o >= t || o%chunkSize != 0 {
-		return 0, 0, fmt.Errorf("%w: snapshot offset %d of %d", ErrFrame, o, t)
-	}
-	if want := min(int(t-o), chunkSize); len(b)-chunkHeader != want {
-		return 0, 0, fmt.Errorf("%w: snapshot chunk of %d data bytes, want %d", ErrFrame, len(b)-chunkHeader, want)
-	}
-	return int(t), int(o), nil
+	return chunkBounds(KindSnapshot, SnapshotLimit, b)
 }
 
 // WriteSnapshot writes data as KindSnapshot frames, in order, each in one
@@ -46,18 +37,7 @@ func ChunkBounds(b []byte) (total, off int, err error) {
 // anything, and returns the first write error, leaving the later chunks
 // unwritten.
 func WriteSnapshot(w io.Writer, data []byte) error {
-	if len(data) == 0 || len(data) > SnapshotLimit {
-		return fmt.Errorf("%w: snapshot of %d bytes", ErrFrame, len(data))
-	}
-	b := make([]byte, chunkHeader, MaxPayload)
-	binary.BigEndian.PutUint32(b, uint32(len(data)))
-	for off := 0; off < len(data); off += chunkSize {
-		binary.BigEndian.PutUint32(b[4:], uint32(off))
-		if err := WriteFrame(w, KindSnapshot, append(b, data[off:min(off+chunkSize, len(data))]...)); err != nil {
-			return err
-		}
-	}
-	return nil
+	return writeChunks(w, KindSnapshot, SnapshotLimit, data)
 }
 
 // ReadSnapshot joins the snapshot whose first chunk is first, read from r. It
@@ -67,15 +47,76 @@ func WriteSnapshot(w io.Writer, data []byte) error {
 // io.ErrUnexpectedEOF. The buffer is allocated only after the first chunk has
 // passed ChunkBounds, so its size never exceeds SnapshotLimit.
 func ReadSnapshot(r io.Reader, first Frame) ([]byte, error) {
-	if first.Kind != KindSnapshot {
-		return nil, fmt.Errorf("%w: kind %d starts a snapshot", ErrFrame, first.Kind)
+	return readChunks(r, KindSnapshot, SnapshotLimit, first)
+}
+
+// WriteHistory writes data as KindHistory frames, with the rules of
+// WriteSnapshot and the limit HistoryLimit.
+func WriteHistory(w io.Writer, data []byte) error {
+	return writeChunks(w, KindHistory, HistoryLimit, data)
+}
+
+// ReadHistory joins the history whose first chunk is first, read from r, with
+// the rules of ReadSnapshot and the limit HistoryLimit. The bytes are opaque
+// here: whoever decodes them checks them.
+func ReadHistory(r io.Reader, first Frame) ([]byte, error) {
+	return readChunks(r, KindHistory, HistoryLimit, first)
+}
+
+// chunkName is what an error calls the thing that chunks of a kind make up.
+func chunkName(kind Kind) string {
+	if kind == KindHistory {
+		return "history"
 	}
-	total, off, err := ChunkBounds(first.Payload)
+	return "snapshot"
+}
+
+// chunkBounds is ChunkBounds for a chunk of the given kind and its limit.
+func chunkBounds(kind Kind, limit int, b []byte) (total, off int, err error) {
+	if len(b) <= chunkHeader || len(b) > MaxPayload {
+		return 0, 0, fmt.Errorf("%w: %s chunk of %d bytes", ErrFrame, chunkName(kind), len(b))
+	}
+	t, o := binary.BigEndian.Uint32(b), binary.BigEndian.Uint32(b[4:])
+	if t == 0 || t > uint32(limit) {
+		return 0, 0, fmt.Errorf("%w: %s total %d", ErrFrame, chunkName(kind), t)
+	}
+	if o >= t || o%chunkSize != 0 {
+		return 0, 0, fmt.Errorf("%w: %s offset %d of %d", ErrFrame, chunkName(kind), o, t)
+	}
+	if want := min(int(t-o), chunkSize); len(b)-chunkHeader != want {
+		return 0, 0, fmt.Errorf("%w: %s chunk of %d data bytes, want %d", ErrFrame, chunkName(kind), len(b)-chunkHeader, want)
+	}
+	return int(t), int(o), nil
+}
+
+// writeChunks is WriteSnapshot for the given kind and its limit.
+func writeChunks(w io.Writer, kind Kind, limit int, data []byte) error {
+	if len(data) == 0 || len(data) > limit {
+		return fmt.Errorf("%w: %s of %d bytes", ErrFrame, chunkName(kind), len(data))
+	}
+	b := make([]byte, chunkHeader, MaxPayload)
+	binary.BigEndian.PutUint32(b, uint32(len(data)))
+	for off := 0; off < len(data); off += chunkSize {
+		binary.BigEndian.PutUint32(b[4:], uint32(off))
+		if err := WriteFrame(w, kind, append(b, data[off:min(off+chunkSize, len(data))]...)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// readChunks is ReadSnapshot for the given kind and its limit. It allocates the
+// buffer only after the first chunk has passed chunkBounds.
+func readChunks(r io.Reader, kind Kind, limit int, first Frame) ([]byte, error) {
+	if first.Kind != kind {
+		return nil, fmt.Errorf("%w: kind %d starts a %s", ErrFrame, first.Kind, chunkName(kind))
+	}
+	total, off, err := chunkBounds(kind, limit, first.Payload)
 	if err != nil {
 		return nil, err
 	}
 	if off != 0 {
-		return nil, fmt.Errorf("%w: snapshot starts at offset %d", ErrFrame, off)
+		return nil, fmt.Errorf("%w: %s starts at offset %d", ErrFrame, chunkName(kind), off)
 	}
 	data := make([]byte, total)
 	n := copy(data, first.Payload[chunkHeader:])
@@ -87,15 +128,15 @@ func ReadSnapshot(r io.Reader, first Frame) ([]byte, error) {
 			}
 			return nil, err
 		}
-		if next.Kind != KindSnapshot {
-			return nil, fmt.Errorf("%w: kind %d inside a snapshot", ErrFrame, next.Kind)
+		if next.Kind != kind {
+			return nil, fmt.Errorf("%w: kind %d inside a %s", ErrFrame, next.Kind, chunkName(kind))
 		}
-		size, offset, err := ChunkBounds(next.Payload)
+		size, offset, err := chunkBounds(kind, limit, next.Payload)
 		if err != nil {
 			return nil, err
 		}
 		if size != total || offset != n {
-			return nil, fmt.Errorf("%w: snapshot chunk at %d of %d, want %d of %d", ErrFrame, offset, size, n, total)
+			return nil, fmt.Errorf("%w: %s chunk at %d of %d, want %d of %d", ErrFrame, chunkName(kind), offset, size, n, total)
 		}
 		n += copy(data[n:], next.Payload[chunkHeader:])
 	}
