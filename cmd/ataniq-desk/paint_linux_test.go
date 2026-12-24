@@ -1155,8 +1155,8 @@ func TestDeskHeldKeyRetired(t *testing.T) {
 					synctest.Wait()
 				}
 				resizes := d.terminal.resize.Load()
-				// The next repaint begins with a look at the size. The worker gets
-				// ready then, so the loop finds both when it comes to its select.
+				// A repaint begins with a look at the size. The worker gets ready
+				// then, so the loop finds both when it comes to its select.
 				size := d.terminal.size
 				d.terminal.size = func(fd uintptr) (int, int, bool) {
 					d.terminal.size = size
@@ -1164,7 +1164,7 @@ func TestDeskHeldKeyRetired(t *testing.T) {
 					<-d.actions
 					return size(fd)
 				}
-				time.Sleep(time.Second)
+				d.keys <- keyMsg{} // of no paint: the loop drops it and repaints
 				synctest.Wait()
 				got := deskKey{screen: screen, key: none}
 				select {
