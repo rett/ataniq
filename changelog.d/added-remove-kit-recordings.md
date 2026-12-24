@@ -7,5 +7,6 @@
   kit removes that mark first, so a stopped removal goes on where it stopped. The
   kit refuses the project name `capture`, a recordings folder that is a link
   and a switch that is not a regular file. It refuses `recordings keep` when a
-  file in the folder has a second link. It opens no recording and prints no
+  file in the folder has a second link or the desk group does not exist. It
+  opens no recording and prints no
   recording's name.

@@ -2081,9 +2081,28 @@ judge_links() {
   return 1
 }
 
+# gather_desk_group: F_DESK_GROUP, the desk group's entry, or empty.
+gather_desk_group() {
+  if [ -n "$CASE" ]; then
+    cfv desk-group "$L_DESK_GROUP:x:931:"
+    F_DESK_GROUP=$CFV
+    return 0
+  fi
+  fact_accounts group "$L_DESK_GROUP" || return 1
+  F_DESK_GROUP=$FACT
+}
+
 # judge_keep: what "recordings keep" needs before anything changes.
 judge_keep() {
   [ "$W_RECORDINGS" = keep ] && recordings_left || return 0
+  gather_desk_group || {
+    fail tools 'getent group cannot be read'
+    return 1
+  }
+  if [ -z "$F_DESK_GROUP" ]; then
+    fail desk-group "the group $L_DESK_GROUP does not exist: recordings keep gives $D_REC to it"
+    return 1
+  fi
   judge_links || return 1
 }
 

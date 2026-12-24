@@ -1426,6 +1426,9 @@ var drkRecordingNames = []string{"20000101T", ".seg", "period-start", "012345678
 // drkLinks is the kit's sentence on a recording with a second link.
 const drkLinks = drkRec + "/alpha holds a file with more than one link, and recordings keep would change the owner of that file under its other name too"
 
+// drkNoGroup is the kit's refusal of recordings keep without the desk group.
+const drkNoGroup = "desk-group the group ataniq-desk-dev does not exist: recordings keep gives " + drkRec + "/alpha to it"
+
 // drkNoRecording fails when an output names a recording, or holds a line about
 // the project's recordings folder that is not one of the kit's fixed lines.
 func drkNoRecording(t *testing.T, what, out string) {
@@ -1442,6 +1445,7 @@ func drkNoRecording(t *testing.T, what, out string) {
 		"  recordings folder " + drkRec + "/alpha",
 		"refused: recordings-parent " + drkRec + "/alpha is not a folder (a link is refused)",
 		"refused: recordings-links " + drkLinks,
+		"refused: " + drkNoGroup,
 		drkLinks,
 	}
 	for _, l := range strings.Split(out, "\n") {
@@ -1646,6 +1650,28 @@ func TestDevLaunchRemoveKitRecordingsKeep(t *testing.T) {
 			t.Errorf("chown ran although a file has a second link")
 		}
 		drkNoRecording(t, "the failed apply", out)
+	})
+	t.Run("NoDeskGroup", func(t *testing.T) {
+		p, r := drkSample(t, drkOpts{})
+		drkSetWord(t, r, word)
+		drkReplace(t, r+"/etc/group", "ataniq-desk-dev:x:931:\n", "")
+		before := drkSnap(t, r)
+		out, code := drkRun(t, p, "--self-test", "run", r, "--project", "alpha")
+		if code != 2 || out != "refused: "+drkNoGroup+"\n" {
+			t.Errorf("exit %d:\n%s", code, out)
+		}
+		if !mapsEqual(before, drkSnap(t, r)) {
+			t.Errorf("the refusal changed the sample")
+		}
+		// Without a folder there is nothing to give away, and the other choice
+		// needs no group.
+		if err := os.RemoveAll(r + drkRec + "/alpha"); err != nil {
+			t.Fatal(err)
+		}
+		drkPlan(t, p, r)
+		q, r2 := drkSample(t, drkOpts{})
+		drkReplace(t, r2+"/etc/group", "ataniq-desk-dev:x:931:\n", "")
+		drkApply(t, q, r2)
 	})
 	t.Run("OneCommand", func(t *testing.T) {
 		// The host's chown is written once, in the function of the two bodies.
