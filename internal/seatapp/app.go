@@ -135,10 +135,12 @@ type Daemon interface {
 // decision was sent, or the session ended (logout, a new login of the same
 // browser, idle time, age, eviction, a revoked key) with the decision still
 // pending or while its challenge was drawn. The room is let go then rather
-// than at the end of the challenge's life. The app notices an end by idle time
-// or age only when it next looks at the session (a request that names it, or
-// its hint stream) or at the next login; until then the room is left
-// to the challenge's life. A decision that was sent is never dropped by a
+// than at the end of the challenge's life. The app notices an end by age only
+// when it next looks at the session (a request that names it, or its hint
+// stream) or at the next login; until then the room is left to the
+// challenge's life. An end by idle time cannot leave a challenge's room held:
+// every tap marks the session used and a challenge lives 5 minutes at most,
+// less than the idle time. A decision that was sent is never dropped by a
 // session's end. A port without it is not told.
 //
 // DropChallenge is called from the requests of any session. It must not block,
