@@ -659,16 +659,17 @@ are stopped and decisions stay inhibited, see step 4).
    `ExecStart=` (and `ExecStartPre=`, `ExecStartPost=`, `ExecReload=`,
    `ExecStop=`, `ExecStopPost=` and `ExecCondition=`) lines refer to
    (see the rules below for what systemd expands), and the `Environment=`
-   lines, `PassEnvironment=` names and `EnvironmentFile=` files the unit and its drop-ins (the
-   release's and the host's own, see the rules below) name, read as the
+   lines, `PassEnvironment=` names and `EnvironmentFile=` files the unit and
+   its drop-ins (those of the host, see the rules below) name, read as the
    switch will leave them on the host, below `--root`. systemd expands a variable
    nothing sets to nothing and starts the program all the same, so a host
    whose `seat.env` predates its unit (it still holds `SEAT_GATE` where the
    unit takes `SEAT_GATE_ARGS`) would fail only when the program exits
-   with a usage error, after the switch has stopped the services. The
-   check refuses that before anything is stopped or moved: `step 1/9 verify:
-   FAILED: unit-env-missing: unit ataniq-seat.service: ExecStart refers to
-   $SEAT_GATE_ARGS, which nothing sets: ...`, naming the unit, the variable
+   with a usage error, after the switch has stopped the services. A unit
+   that requires an environment file which does not exist would not start at
+   all. The check refuses both before anything is stopped or moved:
+   `step 1/9 verify: FAILED: unit-env-missing: unit ataniq-seat.service:
+   ExecStart refers to $SEAT_GATE_ARGS, which nothing sets: ...`, naming the unit, the variable
    and what to correct: a file of the host, a drop-in or link of the host to
    change or remove, or that it takes a release that sets the variable. With
    `--from` the refused release is not imported, so the same command runs
@@ -686,20 +687,35 @@ are stopped and decisions stay inhibited, see step 4).
      the variable or the environment files.
      The check reads names and whether a value is empty, never a value, and
      prints no value.
-   - The host's drop-ins are those systemd applies to the unit: the `*.conf`
+   - The drop-ins are those systemd applies to the unit: the host's `*.conf`
      files of `UNIT.d`, of the prefix folders (`ataniq-.service.d` for
      `ataniq-seat.service`) and of the type's `service.d`, each in
      `/etc/systemd/system`, `/run/systemd/system`,
      `/usr/local/lib/systemd/system`, `/usr/lib/systemd/system` and
      `/lib/systemd/system`. A file of the same name in an earlier folder
      (the unit's own before the prefix and the type, `/etc` before `/run`
-     before `/usr`) hides the later one, and a file of the host replaces a
-     release drop-in of the same name; the files are applied in the order of
+     before `/usr`) hides the later one; the files are applied in the order of
      their names. A folder that does not exist, a link to nothing and a path
      that is no folder hold no drop-in. A folder that cannot be read (a loop
      of links, a link that climbs above the root, a permission, a listing that
      breaks off) is refused, naming the unit, the folder and the reason, since
      it may hold a drop-in that changes the unit: correct or remove it.
+   - A drop-in that the release ships
+     (`etc/systemd/system/UNIT.d/NAME.conf`) counts only when a link of the
+     host leads to it. systemd looks for drop-ins in the folders above, not
+     beside the target of a unit's link. Link the file, or the whole folder
+     `UNIT.d`, once:
+     `ln -s /opt/authority-host/current/etc/systemd/system/UNIT.d/NAME.conf
+     /etc/systemd/system/UNIT.d/NAME.conf`. For a link of the file, make the
+     folder `/etc/systemd/system/UNIT.d` first when it is missing. The link can
+     be made before the switch, while it still leads to nothing: the check reads
+     `current` as the switch will leave it, and the no-AI check passes over a
+     drop-in link that dangles until then. A drop-in to which no link leads
+     sets, drops, requires and hides nothing, and is not refused by itself. When
+     it would set a missing variable, the message names it and, when that link
+     alone would set the variable, the link to make. It does the same for a
+     variable that the unit or a drop-in sets empty, when the link would give it
+     a value.
    - The check does not read the environment of the manager itself:
      `DefaultEnvironment=` of `system.conf` and its drop-ins and what
      `systemctl set-environment` set are state of the running manager. A
@@ -711,7 +727,7 @@ are stopped and decisions stay inhibited, see step 4).
      followed as systemd follows it, one component at a time inside `--root`:
      an absolute target starts again at the root, and `..` stops at it. A
      drop-in linked to `/dev/null` is masked: it sets nothing and hides a
-     drop-in of the release with the same name, and an `EnvironmentFile=`
+     drop-in of the same name in a later folder, and an `EnvironmentFile=`
      that ends at `/dev/null` is an empty file. A link whose target climbs
      above the root, on the host's own root `/` too, or a loop of links, is
      refused as unreadable, naming the path.
@@ -730,9 +746,9 @@ are stopped and decisions stay inhibited, see step 4).
      linked, the link to remove is that of the folder: the paths behind it are
      files of the live release today, so nothing is removed or added there.
    - A drop-in of the host that is a link to a target that does not exist is
-     passed over when no other drop-in of the same name says anything: there
-     is none, or it is empty or masked. Beside a drop-in of the same name with
-     text, in a later folder of the host or else in the release, the check
+     passed over when no other drop-in of the host with the same name says
+     anything: there is none, or it is empty or masked. Beside a drop-in of the
+     same name with text, in a later folder of the host, the check
      cannot say which of the two systemd uses. It refuses and names both
      files: remove the link or restore its target. A link into
      `/opt/authority-host` follows the same rule when its target does not exist
@@ -748,13 +764,29 @@ are stopped and decisions stay inhibited, see step 4).
    - An `EnvironmentFile=` whose path begins with `-` is optional: when it
      is missing, or cannot be resolved or read for any reason (a folder, a
      relative path, a link that leaves the root, a permission), it sets
-     nothing and is not refused by itself, as systemd ignores it. A required
-     one that is missing sets nothing too, and the message names it; a
-     required one that cannot be read is refused as unreadable. A glob may
-     stand in any component of the path (`/etc/app*/x.env`) and is matched
-     on the host; a wildcard does not match a name that begins with a dot,
-     nor a folder. A path with a specifier other than `%%` cannot be
-     resolved: the check says so and refuses no variable of that unit.
+     nothing and is not refused by itself, as systemd ignores it. The path of
+     a required one must be absolute, or it is refused. A required one that
+     cannot be read is refused as unreadable, and the variables of that unit
+     are judged once it can be read. A required one that does not exist, or a
+     required glob that matches no file, is refused by itself, also in a unit
+     whose command lines refer to no variable, because systemd would not start
+     the unit: `unit UNIT: /etc/x.env, which EnvironmentFile= of FILE
+     requires, does not exist, so systemd would not start the unit: create
+     it`. When no variable is missing, an empty file is enough to start the
+     unit. For a path that leads into `/opt/authority-host`, with no wildcard
+     before the link that leads there, the message names a link or a drop-in
+     line of the host to correct or says which release it takes. It never says
+     to create that file. A glob may stand in any component of the path
+     (`/etc/app*/x.env`) and is matched on the host; a wildcard does not match
+     a name that begins with a dot, nor a folder. A path with a specifier other
+     than `%%` cannot be resolved, nor can a glob that the switch does not read
+     as systemd does: a negated bracket (`[!a]`, `[^a]`), a character class
+     (`[[:digit:]]`) or an unclosed `[`. The check says so. It refuses no
+     variable of that unit that is missing or empty before that path is read,
+     since the file may set it, but it still refuses one that an environment
+     file read later sets empty. It says so of a required path in a unit without
+     a variable too, since it cannot tell whether the file exists. A stage then
+     fails, and a switch goes on, unless it refuses something else.
    - An environment file is read as systemd reads it: blank lines and lines
      starting with `#` or `;` are skipped, a line is `NAME=VALUE`, and a
      value may be quoted (across lines) with `'` or `"` when the quote
@@ -1712,7 +1744,7 @@ see its messages. The text of a broken state file is not repeated either.
 | The snapshot changes and there is no package step | Refused at packages; `current` unchanged |
 | A static release while the package state is unknown, or on a host with a `current` and no recorded snapshot (`deploy.json` lost) | Refused at packages before anything begins (`package-state-unknown`, `package-step-failed`); nothing runs, the state stays as it was |
 | Package step fails | Failed at packages; `current` unchanged; the decision services are stopped and decisions stay inhibited; the package state is unknown, and every switch is refused until `recover --package-state` or a switch to the same new snapshot runs the step to the end (a release with a package step of its own; a static release is refused) |
-| A unit's environment lacks a variable after the package step (`unit-env-missing`) | Failed at packages; `current` unchanged and no counter used; the new packages are installed and their snapshot is recorded; the decision services are stopped and decisions stay inhibited |
+| A unit's environment lacks a variable or a required file after the package step (`unit-env-missing`) | Failed at packages; `current` unchanged and no counter used; the new packages are installed and their snapshot is recorded; the decision services are stopped and decisions stay inhibited |
 | No-AI check fails before the package step (phase pre) | Refused at noaicheck (`noaicheck-failed`, `run it by hand to see its hits`: the switch never prints the checker's `HIT` lines); nothing ran, nothing began |
 | No-AI check (phase pre) or a validator fails after the package step | Failed at noaicheck or validate; `current` unchanged; the decision services are stopped and decisions stay inhibited |
 | No-AI check fails before activation, with no package step | Refused at noaicheck; no validator runs |
@@ -3218,9 +3250,9 @@ release or in this repository.
    This host's Caddy needs nothing: its write timeout is 30 seconds, above
    the hold, and so is the seat's own server's.
 
-Without `seat.env` the no-AI check reports `HIT incomplete env-file
-/etc/authority-host/seat/seat.env` and the switch stops at step 4 before
-anything changes; without `site.caddy` the validator `caddy validate`
+Without `seat.env` a stage fails, and the switch stops at step 1 before
+anything changes: the unit environment check names the file
+(`unit-env-missing`). Without `site.caddy` the validator `caddy validate`
 fails at step 5, before anything changes, and so does `test -L` without the
 unit's link of step 5. The no-AI check reads
 `seat.env` as any environment file of a unit: a variable named like a
@@ -3493,9 +3525,9 @@ repository.
    ```
    The subject is the contact by which a push service may reach the
    operator, a `mailto:` or `https:` value of the owner's own; the example
-   address is a placeholder. Without the file the no-AI check reports
-   `HIT incomplete env-file` and the switch stops at step 4 before anything
-   changes.
+   address is a placeholder. Without the file a stage fails, and the switch
+   stops at step 1 before anything changes: the unit environment check names
+   the file (`unit-env-missing`).
 4. The notifier's egress, in a drop-in of its own,
    `/etc/systemd/system/ataniq-seat-notify.service.d/egress.conf`:
    ```

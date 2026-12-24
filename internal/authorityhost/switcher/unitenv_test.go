@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -224,7 +226,11 @@ func problemsWith(t *testing.T, name, unit string, host, links, release map[stri
 	if err != nil {
 		t.Fatal(err)
 	}
-	return e.switcher().unitEnvProblems(rel)
+	all, notes, checked, err := e.switcher().unitEnvProblems(rel, 0)
+	if all.more != 0 {
+		t.Errorf("%d problems left out", all.more)
+	}
+	return all.lines, notes, checked, err
 }
 
 func TestUnitEnvSources(t *testing.T) {
@@ -305,7 +311,7 @@ func TestUnitEnvSources(t *testing.T) {
 			bad: [][]string{{"$A", "unit app.service"}}},
 		{name: "optional file missing, variable from Environment", unit: head + "Environment=A=1\nEnvironmentFile=-/etc/app.env\nExecStart=/bin/app $A\n", checked: 1},
 		{name: "required file missing is named", unit: head + "EnvironmentFile=/etc/app.env\nExecStart=/bin/app $A\n", checked: 1,
-			bad: [][]string{{"$A", "does not exist", "/etc/app.env"}}},
+			bad: [][]string{{"/etc/app.env", "requires, does not exist"}, {"$A", "does not exist", "/etc/app.env"}}},
 		{name: "a file overrides Environment", unit: head + "Environment=A=1\nEnvironmentFile=/etc/app.env\nExecStart=/bin/app $A\n",
 			host: map[string]string{"etc/app.env": "A=\n"}, checked: 1,
 			bad: [][]string{{"$A", "empty"}}},
@@ -315,7 +321,7 @@ func TestUnitEnvSources(t *testing.T) {
 		{name: "glob", unit: head + "EnvironmentFile=/etc/app.d/*.env\nExecStart=/bin/app $A\n",
 			host: map[string]string{"etc/app.d/10.env": "A=1\n", "etc/app.d/skip.txt": "B=1\n"}, checked: 1},
 		{name: "glob matching nothing", unit: head + "EnvironmentFile=/etc/app.d/*.env\nExecStart=/bin/app $A\n", checked: 1,
-			bad: [][]string{{"$A", "/etc/app.d/*.env"}}},
+			bad: [][]string{{"/etc/app.d/*.env", "requires, matches no file"}, {"$A", "/etc/app.d/*.env"}}},
 		// An optional file sets nothing whatever fails (B5), and a glob may
 		// stand in any component.
 		{name: "optional file that is a folder", unit: head + "Environment=A=1\nEnvironmentFile=-/etc/app.env\nExecStart=/bin/app $A\n",
@@ -331,9 +337,9 @@ func TestUnitEnvSources(t *testing.T) {
 		{name: "optional file below a file", unit: head + "Environment=A=1\nEnvironmentFile=-/etc/app.env/x.env\nExecStart=/bin/app $A\n",
 			host: map[string]string{"etc/app.env": "A=2\n"}, checked: 1},
 		{name: "required folder is refused", unit: head + "Environment=A=1\nEnvironmentFile=/etc/app.env\nExecStart=/bin/app $A\n",
-			host: map[string]string{"etc/app.env/x": "A=2\n"}, wantErr: "is a folder"},
+			host: map[string]string{"etc/app.env/x": "A=2\n"}, bad: [][]string{{"/etc/app.env cannot be read", "is a folder"}}},
 		{name: "required relative path is refused", unit: head + "Environment=A=1\nEnvironmentFile=app.env\nExecStart=/bin/app $A\n",
-			wantErr: "not an absolute path"},
+			bad: [][]string{{"app.env", "the path must be absolute"}}},
 		{name: "glob in a folder component", unit: head + "EnvironmentFile=/etc/app*/x.env\nExecStart=/bin/app $A\n",
 			host: map[string]string{"etc/app1/x.env": "A=1\n", "etc/app2/y.env": "B=1\n", "etc/other/x.env": "C=1\n"}, checked: 1},
 		{name: "glob in a folder component, second file overrides", unit: head + "EnvironmentFile=/etc/app*/x.env\nExecStart=/bin/app $A\n",
@@ -342,13 +348,14 @@ func TestUnitEnvSources(t *testing.T) {
 		{name: "glob in two components", unit: head + "EnvironmentFile=/etc/a?/*.env\nExecStart=/bin/app $A\n",
 			host: map[string]string{"etc/a1/one.env": "X=1\n", "etc/a2/two.env": "A=1\n", "etc/bb/three.env": "A=2\n"}, checked: 1},
 		{name: "glob in a folder component matching nothing", unit: head + "EnvironmentFile=/etc/app*/x.env\nExecStart=/bin/app $A\n", checked: 1,
-			bad: [][]string{{"$A", "/etc/app*/x.env"}}},
+			bad: [][]string{{"/etc/app*/x.env", "requires, matches no file"}, {"$A", "/etc/app*/x.env"}}},
 		{name: "glob skips folders and hidden names", unit: head + "EnvironmentFile=/etc/app.d/*\nExecStart=/bin/app $A\n",
 			host: map[string]string{"etc/app.d/.hidden": "A=1\n", "etc/app.d/sub/x.env": "A=1\n"}, checked: 1,
-			bad: [][]string{{"$A", "/etc/app.d/*"}}},
+			bad: [][]string{{"/etc/app.d/*", "requires, matches no file"}, {"$A", "/etc/app.d/*"}}},
 		{name: "glob through a folder link", unit: head + "EnvironmentFile=/etc/app*/x.env\nExecStart=/bin/app $A\n",
 			host: map[string]string{"srv/real/x.env": "A=1\n"}, links: map[string]string{"etc/app1": "/srv/real"}, checked: 1},
-		{name: "specifier cannot be resolved", unit: head + "EnvironmentFile=%h/app.env\nExecStart=/bin/app $A\n", checked: 1, notes: 1},
+		{name: "specifier cannot be resolved", unit: head + "EnvironmentFile=%h/app.env\nExecStart=/bin/app $A\n", notes: 1},
+		{name: "specifier cannot be resolved, another variable is set", unit: head + "Environment=B=1\nEnvironmentFile=%h/app.env\nExecStart=/bin/app $A $B\n", checked: 1, notes: 1},
 		{name: "percent percent resolves", unit: head + "EnvironmentFile=/etc/100%%/app.env\nExecStart=/bin/app $A\n",
 			host: map[string]string{"etc/100%/app.env": "A=1\n"}, checked: 1},
 		{name: "every Exec key", unit: head + "ExecStartPre=/bin/p $P\nExecStart=/bin/app\nExecStartPost=/bin/q $Q\nExecStop=/bin/s $S\nExecReload=/bin/r $R\n", checked: 4,
@@ -358,7 +365,8 @@ func TestUnitEnvSources(t *testing.T) {
 		{name: "continued Exec line", unit: head + "Environment=A=1\nExecStart=/bin/app \\\n  $A \\\n  $B\n", checked: 2,
 			bad: [][]string{{"$B"}}},
 		{name: "release drop-in", unit: head + "ExecStart=/bin/app $A\n",
-			release: map[string]string{"etc/systemd/system/app.service.d/a.conf": "[Service]\nEnvironment=A=1\n"}, checked: 1},
+			release: map[string]string{"etc/systemd/system/app.service.d/a.conf": "[Service]\nEnvironment=A=1\n"}, checked: 1,
+			bad: [][]string{{"$A", "a.conf of the release sets it, but no link of the host leads to it"}}},
 		{name: "host drop-in", unit: head + "ExecStart=/bin/app $A\n",
 			host: map[string]string{"etc/systemd/system/app.service.d/gate.conf": "[Service]\nEnvironment=A=1\n"}, checked: 1},
 		// The drop-in folders systemd reads (hostDropinDirs).
@@ -422,9 +430,9 @@ func TestUnitEnvSources(t *testing.T) {
 			links: map[string]string{"etc/app.env": "/dev/null"}, checked: 1,
 			bad: [][]string{{"$A", "/etc/app.env", "no A line"}}},
 		{name: "link that leaves the root is refused", unit: head + "EnvironmentFile=/etc/app.env\nExecStart=/bin/app $A\n",
-			links: map[string]string{"etc/app.env": "../../outside.env"}, wantErr: "leads out of the root"},
+			links: map[string]string{"etc/app.env": "../../outside.env"}, bad: [][]string{{"/etc/app.env cannot be read", "leads out of the root"}}},
 		{name: "link loop is refused", unit: head + "EnvironmentFile=/etc/app.env\nExecStart=/bin/app $A\n",
-			links: map[string]string{"etc/app.env": "app.env"}, wantErr: "too many levels"},
+			links: map[string]string{"etc/app.env": "app.env"}, bad: [][]string{{"/etc/app.env cannot be read", "too many levels"}}},
 		{name: "masked host drop-in sets nothing", unit: head + "ExecStart=/bin/app $A\n",
 			links: map[string]string{"etc/systemd/system/app.service.d/vendor.conf": "/dev/null"}, checked: 1,
 			bad: [][]string{{"$A"}}},
@@ -479,6 +487,582 @@ func TestUnitEnvSources(t *testing.T) {
 	}
 }
 
+// TestUnitEnvRequiredFile: a required environment file that does not exist is
+// a problem of its own, whatever sets the variables of the unit and also when it
+// refers to none, since systemd would not start the unit. The problem names the
+// line's file and what to do by the place the path leads to: nothing is ever
+// created in the base folder.
+func TestUnitEnvRequiredFile(t *testing.T) {
+	const (
+		exec    = "ExecStart=/bin/app\n"
+		line    = "EnvironmentFile=/etc/app.env\n"
+		unit    = "etc/systemd/system/app.service of the release"
+		zconf   = "etc/systemd/system/app.service.d/z.conf"
+		base    = "/" + BaseDir + "/"
+		place   = base + "releases/" + rel1 + "/"
+		noFile  = "does not exist"
+		noMatch = "matches no file"
+	)
+	// absent is the problem of path, as it is printed, which a line of origin
+	// requires.
+	absent := func(path, origin, fault, remedy string) string {
+		return "unit app.service: " + path + ", which EnvironmentFile= of " + origin + " requires, " + fault + ", so systemd would not start the unit: " + remedy
+	}
+	create := []string{absent("/etc/app.env", unit, noFile, "create it")}
+	// relative is the problem of the path app.env in a line of origin.
+	relative := func(origin, remedy string) string {
+		return "unit app.service: app.env, which EnvironmentFile= of " + origin + " names, is not absolute, and the path must be absolute: " + remedy
+	}
+	for _, tc := range []struct {
+		name                 string
+		lines                string // of the unit, below [Service]
+		host, links, release map[string]string
+		want                 []string // the problems, whole
+		notes                []string // the ends of the notes
+	}{
+		{name: "the variable is set elsewhere", lines: "Environment=A=1\n" + line + needsA, want: create},
+		{name: "the variable is set elsewhere, optional", lines: "Environment=A=1\nEnvironmentFile=-/etc/app.env\n" + needsA},
+		{name: "no variable", lines: line + exec, want: create},
+		{name: "no variable, optional", lines: "EnvironmentFile=-/etc/app.env\n" + exec},
+		{name: "the file exists", lines: line + exec, host: map[string]string{"etc/app.env": "A=1\n"}},
+		{name: "an empty file", lines: line + exec, host: map[string]string{"etc/app.env": ""}},
+		{name: "a link to /dev/null", lines: line + exec, links: map[string]string{"etc/app.env": "/dev/null"}},
+		{name: "a link to nothing", lines: line + exec, links: map[string]string{"etc/app.env": "/srv/gone.env"}, want: create},
+		{name: "a link to nothing, optional", lines: "EnvironmentFile=-/etc/app.env\n" + exec, links: map[string]string{"etc/app.env": "/srv/gone.env"}},
+		{name: "a glob", lines: "EnvironmentFile=/etc/app.d/*.env\n" + exec, host: map[string]string{"etc/app.d/x.txt": ""},
+			want: []string{absent("/etc/app.d/*.env", unit, noMatch, "create it")}},
+		{name: "a glob, optional", lines: "EnvironmentFile=-/etc/app.d/*.env\n" + exec},
+		{name: "a glob that matches", lines: "EnvironmentFile=/etc/app.d/*.env\n" + exec, host: map[string]string{"etc/app.d/x.env": ""}},
+		{name: "the same path twice", lines: line + "EnvironmentFile=/etc//app.env\n" + exec, want: create},
+		{name: "the same path optional and required", lines: "EnvironmentFile=-/etc/app.env\n" + line + exec, want: create},
+		{name: "two files", lines: line + "EnvironmentFile=/etc/b.env\n" + exec,
+			want: append(create[:1:1], absent("/etc/b.env", unit, noFile, "create it"))},
+		{name: "an empty line after it", lines: line + "EnvironmentFile=\n" + exec},
+		{name: "an empty line of a drop-in after it", lines: line + exec, host: map[string]string{zconf: "[Service]\nEnvironmentFile=\n"}},
+		{name: "a folder", lines: line + exec, host: map[string]string{"etc/app.env/x": ""}, want: []string{"unit app.service: /etc/app.env cannot be read: \"is a folder\""}},
+		{name: "a folder, named twice", lines: line + line + exec, host: map[string]string{"etc/app.env/x": ""}, want: []string{"unit app.service: /etc/app.env cannot be read: \"is a folder\""}},
+		{name: "a folder, and a file that is missing", lines: line + "EnvironmentFile=/etc/b.env\n" + needsA, host: map[string]string{"etc/app.env/x": ""},
+			want: []string{"unit app.service: /etc/app.env cannot be read: \"is a folder\"", absent("/etc/b.env", unit, noFile, "create it")}},
+		{name: "a folder, optional", lines: "EnvironmentFile=-/etc/app.env\n" + exec, host: map[string]string{"etc/app.env/x": ""}},
+		{name: "a relative path", lines: "EnvironmentFile=app.env\n" + exec,
+			want: []string{relative(unit, "take a release that names an absolute path")}},
+		{name: "a relative path, optional", lines: "EnvironmentFile=-app.env\n" + exec},
+		{name: "a relative path in a drop-in of the host", lines: exec, host: map[string]string{zconf: "[Service]\nEnvironmentFile=app.env\n"},
+			want: []string{relative("/"+zconf, "correct the line")}},
+
+		{name: "a drop-in of the host", lines: exec, host: map[string]string{zconf: "[Service]\n" + line},
+			want: []string{absent("/etc/app.env", "/"+zconf, noFile, "create it or take the line out of that drop-in")}},
+		{name: "a drop-in of the host, optional", lines: exec, host: map[string]string{zconf: "[Service]\nEnvironmentFile=-/etc/app.env\n"}},
+		{name: "a drop-in link into the release", lines: exec,
+			links: map[string]string{zconf: base + "current/etc/extra.conf"}, release: map[string]string{"etc/extra.conf": "[Service]\n" + line},
+			want: []string{absent("/etc/app.env", "/"+zconf+" (after the switch "+place+"etc/extra.conf)", noFile, "create it")}},
+
+		{name: "a specifier", lines: "EnvironmentFile=%h/app.env\n" + exec,
+			notes: []string{"EnvironmentFile= %h/app.env uses a specifier the switch does not resolve; whether it exists and the variables it may set are not checked"}},
+		{name: "a specifier, optional", lines: "EnvironmentFile=-%h/app.env\n" + exec},
+		{name: "a specifier and a variable", lines: "EnvironmentFile=%h/app.env\nEnvironmentFile=-%t/b.env\n" + needsA,
+			notes: []string{"%h/app.env uses a specifier the switch does not resolve; whether it exists and the variables it may set are not checked",
+				"%t/b.env uses a specifier the switch does not resolve; the variables it may set are not checked"}},
+
+		// Globs that path.Match does not read as systemd does: whether a file
+		// matches is not known, and none is asked for.
+		{name: "a negated bracket", lines: "EnvironmentFile=/etc/app.d/[!_]*.env\n" + exec, host: map[string]string{"etc/app.d/x.env": ""},
+			notes: []string{"[!_]*.env uses a pattern the switch does not read as systemd does; whether it exists and the variables it may set are not checked"}},
+		{name: "a negated bracket and a variable", lines: "EnvironmentFile=/etc/app.d/[!_]*.env\n" + needsA, host: map[string]string{"etc/app.d/x.env": "A=1\n"},
+			notes: []string{"whether it exists and the variables it may set are not checked"}},
+		{name: "a negated bracket and a variable, optional", lines: "EnvironmentFile=-/etc/app.d/[!_]*.env\n" + needsA, host: map[string]string{"etc/app.d/x.env": "A=1\n"},
+			notes: []string{"uses a pattern the switch does not read as systemd does; the variables it may set are not checked"}},
+		{name: "a negated bracket, optional", lines: "EnvironmentFile=-/etc/app.d/[!_]*.env\n" + exec},
+		{name: "a character class in a folder", lines: "EnvironmentFile=/etc/app[[:digit:]]/x.env\n" + exec, host: map[string]string{"etc/app1/x.env": ""},
+			notes: []string{"whether it exists and the variables it may set are not checked"}},
+		{name: "an unclosed bracket", lines: "EnvironmentFile=/etc/app.d/[a.env\n" + exec, host: map[string]string{"etc/app.d/[a.env": ""},
+			notes: []string{"[a.env uses a pattern the switch does not read as systemd does; whether it exists and the variables it may set are not checked"}},
+		// A file that is not looked at may give a value to what is empty before
+		// it, and not to what a later file empties.
+		{name: "an empty variable before a negated bracket", lines: "Environment=A=\nEnvironmentFile=/etc/app.d/[!_]*.env\n" + needsA, host: map[string]string{"etc/app.d/x.env": "A=1\n"},
+			notes: []string{"the variables it may set are not checked"}},
+		{name: "an empty variable before a negated bracket, optional", lines: "Environment=A=\nEnvironmentFile=-/etc/app.d/[!_]*.env\n" + needsA, host: map[string]string{"etc/app.d/x.env": "A=1\n"},
+			notes: []string{"the variables it may set are not checked"}},
+		{name: "an empty variable before a specifier", lines: "Environment=A=\nEnvironmentFile=%h/app.env\n" + needsA,
+			notes: []string{"the variables it may set are not checked"}},
+		{name: "a file that empties a variable before a negated bracket", lines: line + "EnvironmentFile=/etc/app.d/[!_]*.env\n" + needsA, host: map[string]string{"etc/app.env": "A=\n"},
+			notes: []string{"the variables it may set are not checked"}},
+		{name: "a file that empties a variable after a negated bracket", lines: "EnvironmentFile=/etc/app.d/[!_]*.env\n" + line + needsA, host: map[string]string{"etc/app.d/x.env": "A=1\n", "etc/app.env": "A=\n"},
+			want:  []string{"unit app.service: ExecStart refers to $A, which /etc/app.env sets empty; give it a value"},
+			notes: []string{"the variables it may set are not checked"}},
+		{name: "a plain bracket", lines: "EnvironmentFile=/etc/app.d/[a-x]*.env\n" + exec, host: map[string]string{"etc/app.d/x.env": ""}},
+
+		// Paths that lead into the base folder.
+		{name: "through current", lines: "EnvironmentFile=" + base + "current/etc/x.env\n" + exec,
+			want: []string{absent(base+"current/etc/x.env (after the switch "+place+"etc/x.env)", unit, noFile, "take a release that ships it")}},
+		{name: "through current, shipped", lines: "EnvironmentFile=" + base + "current/etc/x.env\n" + exec, release: map[string]string{"etc/x.env": ""}},
+		{name: "through current, optional", lines: "EnvironmentFile=-" + base + "current/etc/x.env\n" + exec},
+		{name: "a glob through current", lines: "EnvironmentFile=" + base + "current/etc/*.env\n" + exec,
+			want: []string{absent(base+"current/etc/*.env (after the switch "+place+"etc/*.env)", unit, noMatch, "take a release that ships it")}},
+		{name: "a link into current", lines: line + exec, links: map[string]string{"etc/app.env": base + "current/etc/x.env"},
+			want: []string{absent("/etc/app.env (after the switch "+place+"etc/x.env)", unit, noFile, "correct the link that leads there or take a release that ships it")}},
+		{name: "a folder link into current", lines: "EnvironmentFile=/etc/app/x.env\n" + exec, links: map[string]string{"etc/app": base + "current/etc"},
+			want: []string{absent("/etc/app/x.env (after the switch "+place+"etc/x.env)", unit, noFile, "correct the link that leads there or take a release that ships it")}},
+		{name: "a drop-in of the host with a path through current", lines: exec,
+			host: map[string]string{zconf: "[Service]\nEnvironmentFile=" + base + "current/etc/x.env\n"},
+			want: []string{absent(base+"current/etc/x.env (after the switch "+place+"etc/x.env)", "/"+zconf, noFile, "take a release that ships it or correct the line")}},
+		{name: "a drop-in of the host with a link into current", lines: exec,
+			host: map[string]string{zconf: "[Service]\n" + line}, links: map[string]string{"etc/app.env": base + "current/etc/x.env"},
+			want: []string{absent("/etc/app.env (after the switch "+place+"etc/x.env)", "/"+zconf, noFile, "correct the link that leads there or take a release that ships it or correct the line")}},
+		{name: "through previous", lines: "EnvironmentFile=" + base + "previous/etc/x.env\n" + exec,
+			want: []string{absent(base+"previous/etc/x.env (after the switch "+base+"previous)", unit, noFile, "take a release that names another path")}},
+		{name: "through previous, to an older release", lines: "EnvironmentFile=" + base + "previous/etc/x.env\n" + exec,
+			host: map[string]string{BaseDir + "/releases/0000-eeeeeee/MANIFEST": ""}, links: map[string]string{BaseDir + "/previous": "releases/0000-eeeeeee"},
+			want: []string{absent(base+"previous/etc/x.env (after the switch "+base+"releases/0000-eeeeeee/etc)", unit, noFile, "take a release that names another path")}},
+		{name: "another folder of the base folder", lines: "EnvironmentFile=" + base + "shared/x.env\n" + exec, host: map[string]string{BaseDir + "/shared/y.env": ""},
+			want: []string{absent(base+"shared/x.env", unit, noFile, "take a release that names another path")}},
+		{name: "a link into previous", lines: line + exec, links: map[string]string{"etc/app.env": base + "previous/etc/x.env"},
+			want: []string{absent("/etc/app.env (after the switch "+base+"previous)", unit, noFile, "correct the link that leads there")}},
+		{name: "a drop-in of the host with a path through previous", lines: exec,
+			host: map[string]string{zconf: "[Service]\nEnvironmentFile=" + base + "previous/etc/x.env\n"},
+			want: []string{absent(base+"previous/etc/x.env (after the switch "+base+"previous)", "/"+zconf, noFile, "correct the line")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			problems, notes, _, err := problemsWith(t, "app.service", "[Service]\n"+tc.lines, tc.host, tc.links, tc.release)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(problems, tc.want) {
+				t.Errorf("problems\n%q, want\n%q", problems, tc.want)
+			}
+			for _, p := range problems {
+				if named, _, _ := strings.Cut(p, ", which "); strings.Contains(named, base) && strings.Contains(p, "create") {
+					t.Errorf("the owner is told to create a file of the base folder: %q", p)
+				}
+			}
+			if !slices.EqualFunc(notes, tc.notes, strings.HasSuffix) {
+				t.Errorf("notes\n%q, want the ends\n%q", notes, tc.notes)
+			}
+		})
+	}
+}
+
+// The ways a new release reaches the unit environment check of a command.
+const (
+	wayInPlace = "in place"
+	wayFrom    = "from"
+	wayDry     = "from, dry"
+	wayStage   = "stage"
+)
+
+var ways = []string{wayInPlace, wayFrom, wayDry, wayStage}
+
+// offer puts release rel3 with the given files where the command of way reads
+// it, beside the live rel2 of active, and returns that command. A stage reads
+// the archive with its digest, as a matching second build gives it: the
+// release then passes whatever it changes.
+func (e *env) offer(way string, files map[string]string) (command func() int) {
+	e.t.Helper()
+	const snapshot = "2026-11-01"
+	var dir string
+	if way == wayInPlace {
+		dir = e.release(rel3, snapshot)
+	} else {
+		dir = e.incoming(rel3, snapshot)
+	}
+	for p, text := range files {
+		e.write(filepath.Join(dir, p), text, 0o644)
+	}
+	e.sums(dir)
+	switch way {
+	case wayInPlace:
+		return func() int { return e.switchTo(rel3) }
+	case wayFrom:
+		return func() int { return e.switchTo(rel3, from(dir)) }
+	case wayDry:
+		return func() int { return e.switchTo(rel3, from(dir), func(c *Config) { c.Dry = true }) }
+	}
+	archive, data := e.archiveOf(dir)
+	return func() int {
+		return e.stage(rel3, archive, func(c *Config) { c.SecondBuilderDigest = sha256Hex(data) })
+	}
+}
+
+// refused runs command, which offer gave for way, and checks that the unit
+// environment check refuses it with wants in its output, and that nothing was
+// run, moved, imported or kept.
+func (e *env) refused(way string, command func() int, wants ...string) {
+	e.t.Helper()
+	e.runner.reset()
+	before := e.outside()
+	if code := command(); code != ExitFailed {
+		e.t.Fatalf("exit %d, want %d\n%s", code, ExitFailed, e.last)
+	}
+	step := "step 1/9 verify: FAILED: "
+	if way == wayStage {
+		step = "stage: FAILED: "
+	}
+	for _, w := range append(wants, step+CodeUnitEnv) {
+		if !strings.Contains(e.last, w) {
+			e.t.Errorf("the refusal lacks %q:\n%s", w, e.last)
+		}
+	}
+	if len(e.runner.calls) != 0 {
+		e.t.Errorf("the refusal ran commands: %v", e.runner.calls)
+	}
+	if cur, prev := e.link("current"), e.link("previous"); cur != "releases/"+rel2 || prev != "releases/"+rel1 {
+		e.t.Errorf("links moved: current -> %q, previous -> %q", cur, prev)
+	}
+	if _, err := os.Lstat(e.relDir(rel3)); way != wayInPlace && err == nil {
+		e.t.Errorf("the refused release was imported")
+	}
+	if got := e.stages(); len(got) != 0 {
+		e.t.Errorf("stages %v", got)
+	}
+	if (way == wayDry || way == wayStage) && e.outside() != before {
+		e.t.Errorf("%s changed the host", way)
+	}
+}
+
+// TestUnitEnvRequiredFileRemedy: every command that takes a new release
+// refuses one with a unit whose required environment file does not exist, and
+// passes once the owner has made that file, be it an empty one. A rollback
+// warns and goes on.
+func TestUnitEnvRequiredFileRemedy(t *testing.T) {
+	const (
+		unit    = "etc/systemd/system/app.service"
+		text    = "[Service]\nEnvironmentFile=/etc/app.env\nExecStart=/bin/app\n"
+		problem = "unit app.service: /etc/app.env, which EnvironmentFile= of " + unit + " of the release requires, does not exist, so systemd would not start the unit: create it"
+	)
+	for _, way := range ways {
+		t.Run(way, func(t *testing.T) {
+			e := active(t)
+			command := e.offer(way, map[string]string{unit: text})
+			e.refused(way, command, problem)
+			e.write(filepath.Join(e.root, "etc/app.env"), "", 0o600)
+			if code := command(); code != ExitOK {
+				t.Fatalf("with an empty file: exit %d\n%s", code, e.last)
+			}
+		})
+	}
+	t.Run("rollback", func(t *testing.T) {
+		e := newEnv(t)
+		file := filepath.Join(e.root, "etc/app.env")
+		e.write(file, "", 0o600)
+		dir := e.release(rel1, "s")
+		e.write(filepath.Join(dir, unit), text, 0o644)
+		e.sums(dir)
+		if code := e.switchTo(rel1); code != ExitOK {
+			t.Fatalf("switch 1: exit %d\n%s", code, e.last)
+		}
+		e.release(rel2, "s")
+		if code := e.switchTo(rel2); code != ExitOK {
+			t.Fatalf("switch 2: exit %d\n%s", code, e.last)
+		}
+		if err := os.Remove(file); err != nil {
+			t.Fatal(err)
+		}
+		if code := e.rollBack("previous"); code != ExitOK {
+			t.Fatalf("rollback: exit %d\n%s", code, e.last)
+		}
+		if !strings.Contains(e.last, "step 1/9 verify: unit environment: WARNING: "+problem) {
+			t.Errorf("no warning in the rollback output:\n%s", e.last)
+		}
+		if got := e.link("current"); got != "releases/"+rel1 {
+			t.Errorf("current -> %q", got)
+		}
+	})
+}
+
+// TestUnitEnvUnreadableFileOfOneUnit: a required file that cannot be read is a
+// problem of its unit alone. The others are judged too, so a refusal names what
+// is wrong with each, and a rollback warns about each and goes on.
+func TestUnitEnvUnreadableFileOfOneUnit(t *testing.T) {
+	const units = "etc/systemd/system/"
+	wants := []string{"unit first.service: /etc/first.env cannot be read: \"is a folder\"", "unit second.service: ExecStart refers to $A, which nothing sets"}
+	e := newEnv(t)
+	first, second := filepath.Join(e.root, "etc/first.env"), filepath.Join(e.root, "etc/second.env")
+	e.write(first, "A=1\n", 0o600)
+	e.write(second, "A=1\n", 0o600)
+	dir := e.release(rel1, "s")
+	for _, n := range []string{"first", "second"} {
+		e.write(filepath.Join(dir, units+n+".service"), "[Service]\nEnvironmentFile=/etc/"+n+".env\n"+needsA, 0o644)
+	}
+	e.sums(dir)
+	breaks := func() {
+		e.write(second, "B=1\n", 0o600)
+		if err := os.Remove(first); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(first, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mends := func() {
+		if err := os.Remove(first); err != nil {
+			t.Fatal(err)
+		}
+		e.write(first, "A=1\n", 0o600)
+		e.write(second, "A=1\n", 0o600)
+	}
+
+	breaks()
+	if code := e.switchTo(rel1); code != ExitFailed {
+		t.Fatalf("exit %d, want %d\n%s", code, ExitFailed, e.last)
+	}
+	for _, w := range append(wants, "FAILED: "+CodeUnitEnv, "nothing was stopped or changed: correct what is named here") {
+		if !strings.Contains(e.last, w) {
+			t.Errorf("the refusal lacks %q:\n%s", w, e.last)
+		}
+	}
+	if len(e.runner.calls) != 0 || e.link("current") != "" {
+		t.Errorf("the refusal ran %v, current -> %q", e.runner.calls, e.link("current"))
+	}
+
+	mends()
+	if code := e.switchTo(rel1); code != ExitOK {
+		t.Fatalf("switch 1: exit %d\n%s", code, e.last)
+	}
+	e.release(rel2, "s")
+	if code := e.switchTo(rel2); code != ExitOK {
+		t.Fatalf("switch 2: exit %d\n%s", code, e.last)
+	}
+	breaks()
+	if code := e.rollBack("previous"); code != ExitOK {
+		t.Fatalf("rollback: exit %d\n%s", code, e.last)
+	}
+	for _, w := range wants {
+		if !strings.Contains(e.last, "unit environment: WARNING: "+w) {
+			t.Errorf("the rollback lacks the warning %q:\n%s", w, e.last)
+		}
+	}
+}
+
+// TestUnitEnvReleaseDropin: systemd reads the drop-ins of its own folders and
+// none beside the target of a unit's link. A drop-in the release ships counts
+// when a link of the host leads to it, whatever its name and folder there; one
+// that no link leads to sets, drops, requires and hides nothing. A refusal
+// names it when it would set the variable, and says which link to make.
+func TestUnitEnvReleaseDropin(t *testing.T) {
+	const (
+		own      = afterDir + "/a.conf" // in the release, and by its name on the host
+		zconf    = afterDir + "/z.conf"
+		vendor   = "usr/lib/systemd/system/app.service.d/a.conf"
+		current  = "/" + BaseDir + "/current/"
+		sets     = "[Service]\nEnvironment=A=1\n"
+		drops    = "[Service]\nEnvironment=\n"
+		setsIt   = own + " of the release sets it, but "
+		noLink   = "no link of the host leads to it, so systemd does not read it"
+		linkHint = "link /" + own + " to " + current + own
+		elseSet  = "set it in a drop-in of the host or take a release that sets it"
+	)
+	for _, tc := range []struct {
+		name        string
+		lines       string // of the unit, besides its ExecStart=
+		text        string // of the release's drop-in own
+		host, links map[string]string
+		release     map[string]string // more files of the release
+		want        []string          // strings the problem of $A holds; nil: there is none
+		not         string
+		hint        string // its last words
+	}{
+		// No link leads to it.
+		{name: "sets it", text: sets, want: []string{setsIt + noLink}, hint: linkHint},
+		{name: "passes it", text: "[Service]\nPassEnvironment=A\n", want: []string{setsIt + noLink}, hint: linkHint},
+		{name: "drops it", lines: "Environment=A=1\n", text: drops},
+		{name: "replaces the command", lines: "Environment=A=1\n", text: "[Service]\nExecStart=\nExecStart=/bin/app $A $B\n"},
+		{name: "requires a missing file", lines: "Environment=A=1\n", text: "[Service]\nEnvironmentFile=/etc/gone.env\n"},
+		{name: "requires a file by a specifier", lines: "Environment=A=1\n", text: "[Service]\nEnvironmentFile=%h/gone.env\n"},
+		{name: "drops the environment files", lines: "EnvironmentFile=/etc/app.env\n", text: "[Service]\nEnvironmentFile=\n",
+			host: map[string]string{"etc/app.env": "A=1\n"}},
+		{name: "declares it optional", text: "# " + OptionalEnvComment + " A\n", want: []string{"no Environment= line of the unit gives it"}, not: own, hint: elseSet},
+		{name: "names environment files", text: "[Service]\nEnvironmentFile=/etc/app.env\n", host: map[string]string{"etc/app.env": "A=1\n"},
+			want: []string{own + " of the release names environment files, but " + noLink}, hint: elseSet},
+		{name: "sets another variable", text: "[Service]\nEnvironment=B=1\n", want: []string{"$A"}, not: own, hint: elseSet},
+		{name: "sets it empty", text: "[Service]\nEnvironment=A=\n", want: []string{setsIt + noLink}, hint: elseSet},
+		{name: "sets it empty, and the next one to a value", text: "[Service]\nEnvironment=A=\n", release: map[string]string{zconf: sets},
+			want: []string{setsIt + noLink, zconf + " of the release sets it, but " + noLink}, hint: "link /" + zconf + " to " + current + zconf},
+		{name: "sets it, and a file lacks it", lines: "EnvironmentFile=/etc/app.env\n", text: sets, host: map[string]string{"etc/app.env": "B=1\n"},
+			want: []string{setsIt + noLink, "/etc/app.env has no A line"}, hint: linkHint},
+		{name: "sets it, and a drop-in of the host dropped it", lines: "Environment=A=1\n", text: sets, host: map[string]string{zconf: drops},
+			want: []string{"line of /" + zconf + " drops it", setsIt + noLink}, hint: "change or remove /" + zconf},
+		// A link would not help: the later drop-in drops it again.
+		{name: "sets it, and a later drop-in of the host would drop it", text: sets, host: map[string]string{zconf: drops},
+			want: []string{setsIt + noLink}, hint: elseSet},
+		// There the owner would write into the live release.
+		{name: "sets it, and the host's folder is linked elsewhere in the release", text: sets, links: map[string]string{afterDir: current + "etc/extra"},
+			want: []string{setsIt + noLink}, hint: "take a release that sets it"},
+		{name: "sets it, beside a drop-in of the host with its name", text: sets, host: map[string]string{own: "[Service]\nEnvironment=B=1\n"},
+			want: []string{setsIt + "/" + own + " of the host has its name"}, not: "no link", hint: elseSet},
+		{name: "sets it, and its link is hidden", text: sets, host: map[string]string{own: "[Service]\nEnvironment=B=1\n"}, links: map[string]string{vendor: current + own},
+			want: []string{setsIt + "/" + own + " of the host has its name"}, not: "no link", hint: elseSet},
+		{name: "sets it, beside a masked name", text: sets, links: map[string]string{own: "/dev/null"},
+			want: []string{setsIt + "/" + own + " of the host has its name"}, hint: elseSet},
+		{name: "sets it, beside a dangling link with its name", text: sets, links: map[string]string{own: "/srv/gone.conf"},
+			want: []string{setsIt + noLink}, hint: "make the link /" + own + " lead to " + current + own},
+		{name: "sets it, beside a dangling link into the release", text: sets, links: map[string]string{vendor: current + "etc/gone.conf"},
+			want: []string{setsIt + noLink}, hint: "make the link /" + vendor + " lead to " + current + own},
+		// Other units read that folder too.
+		{name: "sets it, beside a dangling link with its name in the folder of the type", text: sets, links: map[string]string{"etc/systemd/system/service.d/a.conf": "/srv/gone.conf"},
+			want: []string{setsIt + noLink}, not: "make the link", hint: linkHint},
+		{name: "sets it, and the unit sets it empty", lines: "Environment=A=\n", text: sets,
+			want: []string{"which etc/systemd/system/app.service of the release sets empty, and " + setsIt + noLink}, hint: linkHint},
+		{name: "sets it, and an earlier drop-in of the host sets it empty", text: sets, host: map[string]string{afterDir + "/0.conf": "[Service]\nEnvironment=A=\n"},
+			want: []string{"which /" + afterDir + "/0.conf sets empty, and " + setsIt + noLink}, hint: linkHint},
+		{name: "sets it, and a drop-in of the host with its name sets it empty", text: sets, host: map[string]string{own: "[Service]\nEnvironment=A=\n"},
+			want: []string{setsIt + "/" + own + " of the host has its name"}, hint: "give it a value"},
+		// There its value would not be the last one.
+		{name: "sets it, and a later drop-in of the host sets it empty", text: sets, host: map[string]string{zconf: "[Service]\nEnvironment=A=\n"},
+			want: []string{"which /" + zconf + " sets empty; "}, not: own, hint: "give it a value"},
+		{name: "sets it, and an environment file sets it empty", lines: "EnvironmentFile=/etc/app.env\n", text: sets, host: map[string]string{"etc/app.env": "A=\n"},
+			want: []string{"which /etc/app.env sets empty; "}, not: own, hint: "give it a value"},
+		{name: "sets it empty, and so does the unit", lines: "Environment=A=\n", text: "[Service]\nEnvironment=A=\n",
+			want: []string{"of the release sets empty; "}, not: own, hint: "take a release that gives it a value"},
+
+		// A link leads to it.
+		{name: "linked", text: sets, links: map[string]string{own: current + own}},
+		{name: "linked under another name", text: sets, links: map[string]string{afterDir + "/10-b.conf": current + own}},
+		{name: "linked by the folder", text: sets, links: map[string]string{afterDir: current + afterDir}},
+		{name: "linked by its release", text: sets, links: map[string]string{own: "/" + BaseDir + "/releases/" + rel1 + "/" + own}},
+		{name: "linked from /usr/lib", text: sets, links: map[string]string{vendor: current + own}},
+		{name: "linked, declares it optional", text: "# " + OptionalEnvComment + " A\n", links: map[string]string{own: current + own}},
+		{name: "linked, drops it", lines: "Environment=A=1\n", text: drops, links: map[string]string{own: current + own},
+			want: []string{"an empty Environment= line of /" + own + " (after the switch /" + BaseDir + "/releases/" + rel1 + "/" + own + ") drops it"}, hint: elseSet},
+		{name: "linked under another name, drops it", lines: "Environment=A=1\n", text: drops, links: map[string]string{zconf: current + own},
+			want: []string{"an empty Environment= line of /" + zconf + " (after the switch /" + BaseDir + "/releases/" + rel1 + "/" + own + ") drops it"}, hint: elseSet},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			release := map[string]string{own: tc.text}
+			maps.Copy(release, tc.release)
+			problems, notes, _, err := problemsWith(t, "app.service", "[Service]\n"+tc.lines+needsA, tc.host, tc.links, release)
+			t.Logf("problems %q", problems)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(notes) != 0 {
+				t.Errorf("notes %q", notes)
+			}
+			if tc.want == nil {
+				if len(problems) != 0 {
+					t.Errorf("problems, want none")
+				}
+				return
+			}
+			if len(problems) != 1 {
+				t.Fatalf("%d problems, want 1", len(problems))
+			}
+			for _, w := range append(tc.want, "$A") {
+				if !strings.Contains(problems[0], w) {
+					t.Errorf("the problem lacks %q", w)
+				}
+			}
+			if tc.not != "" && strings.Contains(problems[0], tc.not) {
+				t.Errorf("the problem holds %q", tc.not)
+			}
+			if hint := problems[0][strings.LastIndex(problems[0], "; ")+2:]; hint != tc.hint {
+				t.Errorf("hint %q, want %q", hint, tc.hint)
+			}
+		})
+	}
+	t.Run("linked, requires a missing file", func(t *testing.T) {
+		problems, _, _, err := problemsWith(t, "app.service", "[Service]\nExecStart=/bin/app\n", nil,
+			map[string]string{own: current + own}, map[string]string{own: "[Service]\nEnvironmentFile=/etc/gone.env\n"})
+		if err != nil || len(problems) != 1 || !strings.Contains(problems[0], "/etc/gone.env, which EnvironmentFile= of /"+own+" (after") {
+			t.Errorf("problems %q, err %v", problems, err)
+		}
+	})
+}
+
+// TestUnitEnvReleaseDropinRemedy: every command that takes a new release
+// refuses one that needs a drop-in of its own to which no link of the host
+// leads, and passes once the owner has made the very link it names, while
+// current still leads to the live release, which has no such file.
+func TestUnitEnvReleaseDropinRemedy(t *testing.T) {
+	const (
+		units = "etc/systemd/system/"
+		app   = "app.service"
+	)
+	// shipped is the release's files for unit: its unit file and the drop-in it
+	// needs, whose path is own.
+	shipped := func(unit string) (files map[string]string, own string) {
+		own = units + unit + ".d/a.conf"
+		return map[string]string{units + unit: "[Service]\n" + needsA, own: "[Service]\nEnvironment=A=1\n"}, own
+	}
+	for _, tc := range []struct {
+		name, unit   string
+		dangling     string // a link of the host to nothing, with the drop-in's name
+		link         string // the link the refusal names, "" for the drop-in's own path
+		before, then string // the words around it
+	}{
+		{"no link", app, "", "", "; link ", " to "},
+		{"a dangling link", app, "usr/lib/systemd/system/app.service.d/a.conf", "usr/lib/systemd/system/app.service.d/a.conf", "; make the link ", " lead to "},
+		// Links several units read are left alone.
+		{"a dangling link of the type", app, units + "service.d/a.conf", "", "; link ", " to "},
+		{"a dangling link of a prefix", "ataniq-x.service", units + "ataniq-.service.d/a.conf", "", "; link ", " to "},
+	} {
+		for _, way := range ways {
+			t.Run(tc.name+", "+way, func(t *testing.T) {
+				files, own := shipped(tc.unit)
+				e := active(t)
+				if tc.dangling != "" {
+					e.symlink("/srv/gone.conf", tc.dangling)
+				}
+				command := e.offer(way, files)
+				e.refused(way, command, "$A", own+" of the release sets it, but no link of the host leads to it")
+
+				_, rest, _ := strings.Cut(e.last, tc.before)
+				link, rest, _ := strings.Cut(rest, tc.then)
+				target, _, ok := strings.Cut(rest, ";")
+				if !ok {
+					t.Fatalf("the refusal names no link:\n%s", e.last)
+				}
+				if want := "/" + orDefault(tc.link, own); link != want {
+					t.Errorf("the refusal names the link %q, want %q", link, want)
+				}
+				if tc.link != "" {
+					if err := os.Remove(filepath.Join(e.root, link)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				e.symlink(target, strings.TrimPrefix(link, "/"))
+				if code := command(); code != ExitOK {
+					t.Fatalf("with the link: exit %d\n%s", code, e.last)
+				}
+				if way == wayInPlace || way == wayFrom {
+					if got := e.link("current"); got != "releases/"+rel3 {
+						t.Errorf("current -> %q", got)
+					}
+					if problems := e.unitProblems(rel3); len(problems) != 0 {
+						t.Errorf("the live release is judged otherwise: %q", problems)
+					}
+				}
+			})
+		}
+	}
+	t.Run("rollback", func(t *testing.T) {
+		files, own := shipped(app)
+		e := newEnv(t)
+		link := filepath.Join(e.root, own)
+		e.symlink("/"+BaseDir+"/current/"+own, own)
+		dir := e.release(rel1, "s")
+		for p, text := range files {
+			e.write(filepath.Join(dir, p), text, 0o644)
+		}
+		e.sums(dir)
+		if code := e.switchTo(rel1); code != ExitOK {
+			t.Fatalf("switch 1: exit %d\n%s", code, e.last)
+		}
+		e.release(rel2, "s")
+		if code := e.switchTo(rel2); code != ExitOK {
+			t.Fatalf("switch 2: exit %d\n%s", code, e.last)
+		}
+		if err := os.Remove(link); err != nil {
+			t.Fatal(err)
+		}
+		if code := e.rollBack("previous"); code != ExitOK {
+			t.Fatalf("rollback: exit %d\n%s", code, e.last)
+		}
+		if !strings.Contains(e.last, "unit environment: WARNING: ") || !strings.Contains(e.last, own+" of the release sets it, but no link") {
+			t.Errorf("no warning in the rollback output:\n%s", e.last)
+		}
+	})
+}
+
 // TestUnitEnvDanglingDropin: a drop-in link of the host to nothing is passed
 // over when the unit's text is the same whichever way systemd reads it, and
 // refused, with both files named, when it is not. No other drop-in that
@@ -511,8 +1095,8 @@ func TestUnitEnvDanglingDropin(t *testing.T) {
 		{name: "a link to a link to nothing", links: map[string]string{etc + "z.conf": "/srv/step.conf", "srv/step.conf": "gone.conf"},
 			host: map[string]string{etc + "a.conf": setsA}},
 		{name: "it gives no variable", links: map[string]string{etc + "z.conf": "/srv/gone.conf"}, unset: true},
-		{name: "the release's drop-in of another name counts", links: map[string]string{etc + "z.conf": "/srv/gone.conf"},
-			release: map[string]string{etc + "a.conf": setsA}},
+		{name: "the release's drop-in of another name is not read", links: map[string]string{etc + "z.conf": "/srv/gone.conf"},
+			release: map[string]string{etc + "a.conf": setsA}, unset: true},
 
 		{name: "the same name with text later on the host", links: map[string]string{etc + "z.conf": "/srv/gone.conf"},
 			host: map[string]string{lib + "z.conf": setsA}, wantErr: both("/"+etc+"z.conf", "/"+lib+"z.conf")},
@@ -520,8 +1104,8 @@ func TestUnitEnvDanglingDropin(t *testing.T) {
 			host: map[string]string{lib + "z.conf": setsA}, wantErr: both("/"+etc+"z.conf", "/"+lib+"z.conf")},
 		{name: "of two such names the first in order is reported", links: map[string]string{etc + "z.conf": "/srv/gone.conf", etc + "b.conf": "/srv/gone.conf"},
 			host: map[string]string{lib + "z.conf": setsA, lib + "b.conf": setsA}, wantErr: both("/"+etc+"b.conf", "/"+lib+"b.conf")},
-		{name: "the same name with text in the release", links: map[string]string{lib + "z.conf": "/srv/gone.conf"},
-			release: map[string]string{etc + "z.conf": setsA}, wantErr: both("/"+lib+"z.conf", etc+"z.conf of the release")},
+		{name: "the release's drop-in of the same name is not read", links: map[string]string{lib + "z.conf": "/srv/gone.conf"},
+			release: map[string]string{etc + "z.conf": setsA}, unset: true},
 
 		{name: "the same name empty later on the host", links: map[string]string{etc + "z.conf": "/srv/gone.conf"},
 			host: map[string]string{lib + "z.conf": "", etc + "a.conf": setsA}},
@@ -624,11 +1208,11 @@ func (e *env) unitProblems(id string) []string {
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	problems, _, _, err := e.switcher().unitEnvProblems(rel)
+	problems, _, _, err := e.switcher().unitEnvProblems(rel, 0)
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	return problems
+	return problems.lines
 }
 
 // symlink makes the link p of the host, a path below the root, to target.
@@ -926,6 +1510,9 @@ func TestUnitEnvNamesWhatDropsIt(t *testing.T) {
 		want                 []string // strings the problem holds; nil: there is none
 		not                  string
 		hint                 string // its last words
+		// absent: the last words of the problem of a required file that does
+		// not exist, which comes first; "" when there is none.
+		absent string
 	}{
 		{name: "a host drop-in with an empty Environment=", lines: sets,
 			host: map[string]string{zconf: "[Service]\nEnvironment=\n"},
@@ -947,15 +1534,14 @@ func TestUnitEnvNamesWhatDropsIt(t *testing.T) {
 		{name: "an empty EnvironmentFile=, and a file that lacks it", lines: "EnvironmentFile=/etc/app.env\n",
 			host: map[string]string{"etc/app.env": "A=1\n", "etc/b.env": "B=1\n", zconf: "[Service]\nEnvironmentFile=\nEnvironmentFile=/etc/b.env\n"},
 			want: []string{"an empty EnvironmentFile= line of /" + zconf, "/etc/b.env has no A line"}, hint: "add A=... to /etc/b.env"},
-		{name: "a drop-in of the release drops it", lines: sets,
-			release: map[string]string{zconf: "[Service]\nEnvironment=\n"},
-			want:    []string{"an empty Environment= line of " + zconf + " of the release drops it"}, hint: elseSet},
+		{name: "a drop-in of the release that no link leads to drops nothing", lines: sets,
+			release: map[string]string{zconf: "[Service]\nEnvironment=\n"}},
 		{name: "a drop-in link through current drops it", lines: sets,
 			links: map[string]string{zconf: current + extra}, release: map[string]string{extra: "[Service]\nEnvironment=\n"},
 			want: []string{"line of /" + zconf + " (after the switch " + place + extra + ") drops it"},
 			hint: "remove the link that leads from /" + zconf + " to " + place + extra},
-		// The host's link to the release's own drop-in: without it the check
-		// counts that drop-in all the same.
+		// The host's link to a drop-in the release ships for the unit: the
+		// owner is not told to undo what the release means to apply.
 		{name: "a link to the release's own drop-in", lines: sets,
 			links: map[string]string{zconf: current + zconf}, release: map[string]string{zconf: "[Service]\nEnvironment=\n"},
 			want: []string{"line of /" + zconf + " (after the switch " + place + zconf + ") drops it"}, hint: elseSet},
@@ -1000,11 +1586,12 @@ func TestUnitEnvNamesWhatDropsIt(t *testing.T) {
 			want: []string{"which /etc/app.env sets empty"}, hint: "give it a value"},
 		{name: "a required file through current is missing", lines: "EnvironmentFile=/etc/app.env\n",
 			links: map[string]string{"etc/app.env": current + extra},
-			want:  []string{"/etc/app.env (after the switch " + place + extra + "), which the unit requires, does not exist"}, hint: elseSet},
+			want:  []string{"/etc/app.env (after the switch " + place + extra + "), which the unit requires, does not exist"}, hint: elseSet,
+			absent: "unit: correct the link that leads there or take a release that ships it"},
 		{name: "a required file named through current is missing", lines: "EnvironmentFile=" + current + extra + "\n",
-			want: []string{current + extra + " (after the switch " + place + extra + "), which the unit requires, does not exist"}, hint: elseSet},
+			want: []string{current + extra + " (after the switch " + place + extra + "), which the unit requires, does not exist"}, hint: elseSet, absent: "unit: take a release that ships it"},
 		{name: "a required file of the host is missing", lines: "EnvironmentFile=/etc/app.env\n",
-			want: []string{"/etc/app.env, which the unit requires, does not exist"}, hint: "create /etc/app.env with the line A=..."},
+			want: []string{"/etc/app.env, which the unit requires, does not exist"}, hint: "create /etc/app.env with the line A=...", absent: "unit: create it"},
 		{name: "no source at all", want: []string{"no Environment= line of the unit gives it"}, hint: elseSet},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1018,6 +1605,12 @@ func TestUnitEnvNamesWhatDropsIt(t *testing.T) {
 					t.Errorf("problems %q", problems)
 				}
 				return
+			}
+			if tc.absent != "" && len(problems) > 0 {
+				if !strings.HasSuffix(problems[0], tc.absent) {
+					t.Errorf("the first problem does not end in %q", tc.absent)
+				}
+				problems = problems[1:]
 			}
 			if len(problems) != 1 {
 				t.Fatalf("%d problems, want 1", len(problems))
@@ -1676,6 +2269,35 @@ func TestUnitEnvManyProblemsAreBounded(t *testing.T) {
 	}
 	if !strings.Contains(e.last, "and 4 more") || strings.Contains(e.last, "$V_J") {
 		t.Errorf("the refusal is not bounded:\n%s", e.last)
+	}
+}
+
+// TestUnitEnvProblemsPastTheBound: the problems a refusal does not show are
+// counted and get no line, and those it shows are the first of all.
+func TestUnitEnvProblemsPastTheBound(t *testing.T) {
+	made := 0
+	p := envProblems{max: 2}
+	for _, s := range []string{"a", "b", "c", "d"} {
+		p.add(func() string { made++; return s })
+	}
+	if made != 2 || !slices.Equal(p.lines, []string{"a", "b"}) || p.more != 2 {
+		t.Errorf("%d lines made, %+v", made, p)
+	}
+
+	e := newEnv(t)
+	dir := e.release(rel1, "s")
+	e.write(filepath.Join(dir, "etc/systemd/system/app.service"), "[Service]\nEnvironmentFile=/etc/gone.env\nEnvironment=B=\nExecStart=/bin/app $A $B $C $D $E $F $G\n", 0o644)
+	e.write(filepath.Join(dir, afterDir+"/a.conf"), "[Service]\nEnvironment=A=1 C=1\n", 0o644)
+	e.sums(dir)
+	all := e.unitProblems(rel1)
+	if len(all) != 8 {
+		t.Fatalf("%d problems, want 8: %q", len(all), all)
+	}
+	if code := e.switchTo(rel1); code != ExitFailed {
+		t.Fatalf("exit %d", code)
+	}
+	if want := strings.Join(all[:maxEnvProblems], "; ") + "; and 2 more; nothing was stopped"; !strings.Contains(e.last, want) {
+		t.Errorf("the refusal lacks %q:\n%s", want, e.last)
 	}
 }
 
