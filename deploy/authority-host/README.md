@@ -668,8 +668,8 @@ are stopped and decisions stay inhibited, see step 4).
    with a usage error, after the switch has stopped the services. A unit
    that requires an environment file which does not exist would not start at
    all. The check refuses both before anything is stopped or moved:
-   `step 1/9 verify: FAILED: unit-env-missing: unit ataniq-seat.service: ExecStart refers to
-   $SEAT_GATE_ARGS, which nothing sets: ...`, naming the unit, the variable
+   `step 1/9 verify: FAILED: unit-env-missing: unit ataniq-seat.service:
+   ExecStart refers to $SEAT_GATE_ARGS, which nothing sets: ...`, naming the unit, the variable
    and what to correct: a file of the host, a drop-in or link of the host to
    change or remove, or that it takes a release that sets the variable. With
    `--from` the refused release is not imported, so the same command runs
@@ -708,13 +708,14 @@ are stopped and decisions stay inhibited, see step 4).
      `ln -s /opt/authority-host/current/etc/systemd/system/UNIT.d/NAME.conf
      /etc/systemd/system/UNIT.d/NAME.conf`. For a link of the file, make the
      folder `/etc/systemd/system/UNIT.d` first when it is missing. The link can
-     be made before the switch, while it still leads to nothing: the check reads `current` as the
-     switch will leave it, and the no-AI check passes over a drop-in link that
-     dangles until then. A drop-in to which no link leads sets, drops,
-     requires and hides nothing, and is not refused by itself. When it would
-     set a missing variable, the message names it and, when that link alone
-     would set the variable, the link to make. It does the same for a variable
-     that the unit or a drop-in sets empty, when the link would give it a value.
+     be made before the switch, while it still leads to nothing: the check reads
+     `current` as the switch will leave it, and the no-AI check passes over a
+     drop-in link that dangles until then. A drop-in to which no link leads
+     sets, drops, requires and hides nothing, and is not refused by itself. When
+     it would set a missing variable, the message names it and, when that link
+     alone would set the variable, the link to make. It does the same for a
+     variable that the unit or a drop-in sets empty, when the link would give it
+     a value.
    - The check does not read the environment of the manager itself:
      `DefaultEnvironment=` of `system.conf` and its drop-ins and what
      `systemctl set-environment` set are state of the running manager. A
@@ -763,26 +764,27 @@ are stopped and decisions stay inhibited, see step 4).
    - An `EnvironmentFile=` whose path begins with `-` is optional: when it
      is missing, or cannot be resolved or read for any reason (a folder, a
      relative path, a link that leaves the root, a permission), it sets
-     nothing and is not refused by itself, as systemd ignores it. The path
-     of a required one must be absolute, or it is refused. A required
-     one that cannot be read is refused as unreadable, and the variables of
-     that unit are judged once it can be read. A required one that
-     does not exist, or a required glob that matches no file, is refused by
-     itself, also in a unit whose command lines refer to no variable, because
-     systemd would not start the unit: `unit UNIT: /etc/x.env, which
-     EnvironmentFile= of FILE requires, does not exist, so systemd would not
-     start the unit: create it`. When no variable is missing, an empty file is
-     enough to start the unit. For a path that leads into
-     `/opt/authority-host` the message names a link or a drop-in line of the
-     host to correct or says which release it takes. It never says to create
-     that file. A glob may stand in any component of the path (`/etc/app*/x.env`)
-     and is matched on the host; a wildcard does not match a name that begins
-     with a dot, nor a folder. A path with a specifier other than `%%` cannot be
-     resolved, nor can a glob that the switch does not read as systemd does: a
-     negated bracket (`[!a]`, `[^a]`), a character class (`[[:digit:]]`) or an
-     unclosed `[`. The check says so and refuses no variable of that unit. It says
-     so of a required path in a unit without a variable too, since it cannot
-     tell whether the file exists. A stage then fails, and a switch goes on.
+     nothing and is not refused by itself, as systemd ignores it. The path of
+     a required one must be absolute, or it is refused. A required one that
+     cannot be read is refused as unreadable, and the variables of that unit
+     are judged once it can be read. A required one that does not exist, or a
+     required glob that matches no file, is refused by itself, also in a unit
+     whose command lines refer to no variable, because systemd would not start
+     the unit: `unit UNIT: /etc/x.env, which EnvironmentFile= of FILE
+     requires, does not exist, so systemd would not start the unit: create
+     it`. When no variable is missing, an empty file is enough to start the
+     unit. For a path that leads into `/opt/authority-host`, with no wildcard
+     before the link that leads there, the message names a link or a drop-in
+     line of the host to correct or says which release it takes. It never says
+     to create that file. A glob may stand in any component of the path
+     (`/etc/app*/x.env`) and is matched on the host; a wildcard does not match
+     a name that begins with a dot, nor a folder. A path with a specifier other
+     than `%%` cannot be resolved, nor can a glob that the switch does not read
+     as systemd does: a negated bracket (`[!a]`, `[^a]`), a character class
+     (`[[:digit:]]`) or an unclosed `[`. The check says so and refuses no
+     variable of that unit. It says so of a required path in a unit without a
+     variable too, since it cannot tell whether the file exists. A stage then
+     fails, and a switch goes on.
    - An environment file is read as systemd reads it: blank lines and lines
      starting with `#` or `;` are skipped, a line is `NAME=VALUE`, and a
      value may be quoted (across lines) with `'` or `"` when the quote
