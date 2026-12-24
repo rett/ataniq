@@ -1148,7 +1148,8 @@ judge_memory_list() {
     ERR='refused: memory the list is empty or holds a byte that is not printable ASCII or LF'
     return 1
   fi
-  # The dot keeps the final LFs, so that a blank last line is a line.
+  # From here on the text held here is judged, the one the names come from. The
+  # dot keeps the final LFs, so that a blank last line is a line.
   _mleft=$(cat < "$MEMORY_LIST" && printf .) || _mleft=.
   _mleft=${_mleft%.}
   case $_mleft in
@@ -1158,15 +1159,15 @@ judge_memory_list() {
       return 1
       ;;
   esac
-  if [ "$(($(tr -cd '\012' < "$MEMORY_LIST" | wc -c)))" -gt "$K_MEMORY_NAMES" ]; then
-    ERR='refused: memory the list names more than 128 files'
-    return 1
-  fi
   _mseen=' ' _mi=0
   while [ -n "$_mleft" ]; do
     _mname=${_mleft%%"$NL"*}
     _mleft=${_mleft#*"$NL"}
     _mi=$((_mi + 1))
+    if [ "$_mi" -gt "$K_MEMORY_NAMES" ]; then
+      ERR='refused: memory the list names more than 128 files'
+      return 1
+    fi
     _mok=0
     case $_mname in
       [!A-Za-z0-9]* | *[!A-Za-z0-9._-]*) ;;
