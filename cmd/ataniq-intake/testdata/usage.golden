@@ -207,12 +207,13 @@ created. It refuses when the mirror exists.
 
   --readers   make a mirror that a group may read. Root has prepared DIR for
               it: it belongs to you, has the group of the readers, of which
-              you are a member, and has mode 02750. A DIR without the setgid
-              bit, or one that gives others anything, is refused and nothing
-              is made. DIR/mirrors is created with mode 02750; one that exists
-              with another mode is refused. Everybody in the group reads all
-              the collected commits of the project and can write nothing. An
-              existing mirror is never changed into this form.
+              you are a member, and has mode 02750. A DIR of another mode,
+              such as one without the setgid bit or one that gives others
+              anything, is refused and nothing is made. DIR/mirrors is created
+              with mode 02750; one that exists with another mode, or with
+              another group than DIR, is refused. Everybody in the group reads
+              all the collected commits of the project and can write nothing.
+              An existing mirror is never changed into this form.
 
 === ataniq-intake help integrate
 Usage: ataniq-intake integrate --state DIR --project NAME --role ROLE --branch BRANCH

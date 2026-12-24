@@ -110,6 +110,8 @@ type world struct {
 	putVer    func(*intake.Store, string, verify.Result, []verify.Gate) (intake.VerificationRecord, error)
 	// loadPolicy replaces the policy's loader, when set.
 	loadPolicy func(string) (*policy.Policy, error)
+	// chmod replaces the chmod of init's mirrors folder, when set.
+	chmod func(string, os.FileMode) error
 }
 
 func newWorld(t *testing.T) *world {
@@ -156,7 +158,7 @@ func (w *world) run(args ...string) (code int, stdout, stderr string) {
 	w.t.Helper()
 	var out, errb bytes.Buffer
 	d := deps{Git: w.git, LoadPlanner: w.loader, Runner: w.runner, Now: func() time.Time { return w.now },
-		Integrate: w.integrate, PutVerification: w.putVer, LoadPolicy: w.loadPolicy}
+		Integrate: w.integrate, PutVerification: w.putVer, LoadPolicy: w.loadPolicy, Chmod: w.chmod}
 	code = run(context.Background(), args, failOnRead{w.t}, &out, &errb, d)
 	return code, out.String(), errb.String()
 }

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -15,9 +16,6 @@ import (
 // These tests know one account only, the one that runs them. That a second
 // account reads through the group needs root and a host, and is not shown
 // here.
-
-// readersMode is the mode of a folder that a group may read.
-const readersMode = os.ModeSetgid | 0o750
 
 // setMode sets the mode of a file or folder and checks that it was kept.
 func setMode(t *testing.T, p string, mode fs.FileMode) {
@@ -99,37 +97,114 @@ func TestInitReaders(t *testing.T) {
 		for _, tc := range []struct {
 			mode   fs.FileMode
 			reason string
+			found  string
 		}{
-			{0o700, "setgid"},
-			{0o750, "setgid"},
-			{os.ModeSetgid | 0o755, "others"},
-			{os.ModeSetgid | 0o751, "others"},
-			{os.ModeSetgid | 0o770, "writable"},
+			{0o700, "setgid", "0700"},
+			{0o750, "setgid", "0750"},
+			{os.ModeSetgid | 0o755, "others", "02755"},
+			{os.ModeSetgid | 0o751, "others", "02751"},
+			{os.ModeSetgid | 0o770, "writable", "02770"},
+			{os.ModeSetgid | 0o700, "must have the mode 02750", "02700"},
+			{os.ModeSetgid | 0o710, "must have the mode 02750", "02710"},
+			{os.ModeSetgid | os.ModeSticky | 0o750, "must have the mode 02750", "03750"},
 		} {
 			w := newWorld(t)
 			setMode(t, w.state, tc.mode)
 			code, out, errb := w.sub("init", "--readers")
-			if code != exitUsage || out != "" || !strings.Contains(errb, tc.reason) {
-				t.Errorf("mode %v: exit %d, want %d and %q\n%s\n%s", tc.mode, code, exitUsage, tc.reason, out, errb)
+			if code != exitUsage || out != "" || !strings.Contains(errb, tc.reason) || !strings.Contains(errb, "it has "+tc.found) {
+				t.Errorf("mode %v: exit %d, want %d, %q and %q\n%s\n%s", tc.mode, code, exitUsage, tc.reason, tc.found, out, errb)
 			}
 			isEmpty(t, tc.mode.String(), w.state)
 		}
 	})
-	t.Run("a mirrors folder of another mode", func(t *testing.T) {
+	// refusedMirrors runs init --readers on an existing mirrors folder and
+	// wants a refusal that says why and leaves the folder as it is.
+	refusedMirrors := func(t *testing.T, w *world, reason string) {
+		t.Helper()
+		mirrors := filepath.Dir(w.mirrorPath())
+		before, err := os.Lstat(mirrors)
+		if err != nil {
+			t.Fatal(err)
+		}
+		code, out, errb := w.sub("init", "--readers")
+		if code != exitRefused || out != "" || !strings.Contains(errb, reason) {
+			t.Errorf("exit %d, want %d and %q\n%s\n%s", code, exitRefused, reason, out, errb)
+		}
+		after, err := os.Lstat(mirrors)
+		if err != nil || !os.SameFile(before, after) || after.Mode() != before.Mode() {
+			t.Errorf("init changed the mirrors folder: %v, %v", after, err)
+		}
+		isEmpty(t, "a refused mirrors folder", mirrors)
+	}
+	mkMirrors := func(t *testing.T, mode fs.FileMode) *world {
+		t.Helper()
 		w := newReadersWorld(t)
 		mirrors := filepath.Dir(w.mirrorPath())
 		if err := os.Mkdir(mirrors, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		setMode(t, mirrors, 0o700)
-		code, out, errb := w.sub("init", "--readers")
-		if code == exitOK || out != "" || !strings.Contains(errb, "setgid") {
-			t.Errorf("exit %d\n%s\n%s", code, out, errb)
+		setMode(t, mirrors, mode)
+		return w
+	}
+	t.Run("a mirrors folder of another mode", func(t *testing.T) {
+		// 02700 is what a run leaves that was stopped before its chmod.
+		for mode, found := range map[fs.FileMode]string{
+			0o700: "0700", 0o750: "0750",
+			os.ModeSetgid | 0o700: "02700", os.ModeSetgid | 0o710: "02710", os.ModeSetgid | 0o740: "02740",
+			os.ModeSetgid | 0o755: "02755",
+		} {
+			refusedMirrors(t, mkMirrors(t, mode), "has the mode "+found+";")
 		}
-		if got := modeOf(t, mirrors); got != 0o700 {
-			t.Errorf("init changed the mode of the folder to %v", got)
+	})
+	t.Run("a mirrors folder of another group", func(t *testing.T) {
+		w := mkMirrors(t, readersMode)
+		mirrors := filepath.Dir(w.mirrorPath())
+		groups, err := os.Getgroups()
+		if err != nil {
+			t.Fatal(err)
 		}
-		isEmpty(t, "a refused mirrors folder", mirrors)
+		fi, err := os.Lstat(mirrors)
+		if err != nil {
+			t.Fatal(err)
+		}
+		own, _ := ownerGID(fi)
+		for _, gid := range groups {
+			if uint32(gid) != own && os.Chown(mirrors, -1, gid) == nil {
+				setMode(t, mirrors, readersMode)
+				refusedMirrors(t, w, "has the group "+strconv.Itoa(gid)+";")
+				return
+			}
+		}
+		t.Log("this account has no second group: only TestReadersFolderComparison shows the refusal of another group")
+	})
+	t.Run("a link in the place of the mirrors folder", func(t *testing.T) {
+		w := newReadersWorld(t)
+		target := filepath.Join(w.other, "target")
+		if err := os.Mkdir(target, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		setMode(t, target, readersMode)
+		if err := os.Symlink(target, filepath.Dir(w.mirrorPath())); err != nil {
+			t.Fatal(err)
+		}
+		refusedMirrors(t, w, "symlink")
+	})
+	t.Run("a chmod that fails or loses the setgid bit", func(t *testing.T) {
+		w := newReadersWorld(t)
+		w.chmod = func(string, os.FileMode) error { return errors.New("sample chmod failure") }
+		if code, out, errb := w.sub("init", "--readers"); code != exitFailed || out != "" || !strings.Contains(errb, "sample chmod failure") {
+			t.Errorf("a failed chmod: exit %d\n%s\n%s", code, out, errb)
+		}
+		isEmpty(t, "after a failed chmod", w.state)
+		// The kernel does this for a caller outside the folder's group.
+		w.chmod = func(p string, mode os.FileMode) error { return os.Chmod(p, mode&^os.ModeSetgid) }
+		if code, out, errb := w.sub("init", "--readers"); code != exitRefused || out != "" || !strings.Contains(errb, "must be a member of the state root's group") {
+			t.Errorf("a lost setgid bit: exit %d\n%s\n%s", code, out, errb)
+		}
+		isEmpty(t, "after a lost setgid bit", w.state)
+		// Nothing is in the way of the next init.
+		w.chmod = nil
+		w.mustOK(w.sub("init", "--readers"))
 	})
 	t.Run("a mirror that was not made leaves no folder", func(t *testing.T) {
 		w := newReadersWorld(t)
@@ -139,6 +214,45 @@ func TestInitReaders(t *testing.T) {
 		}
 		isEmpty(t, "after a failed init", w.state)
 	})
+}
+
+// folderFacts is a folder with a mode, an owner and a group that the test
+// chooses.
+type folderFacts struct {
+	fs.FileInfo
+	mode     fs.FileMode
+	Uid, Gid uint32
+}
+
+func (f folderFacts) Mode() fs.FileMode { return f.mode }
+func (f folderFacts) Sys() any          { return f }
+
+// TestReadersFolderComparison holds the comparison of the mirrors folder with
+// the state root, for owners and groups that the test account cannot give.
+func TestReadersFolderComparison(t *testing.T) {
+	me := uint32(os.Geteuid())
+	state := folderFacts{mode: fs.ModeDir | readersMode, Uid: me, Gid: 7}
+	for _, tc := range []struct {
+		name    string
+		mirrors folderFacts
+		reason  string
+	}{
+		{"as init makes it", folderFacts{mode: fs.ModeDir | readersMode, Uid: me, Gid: 7}, ""},
+		{"another group", folderFacts{mode: fs.ModeDir | readersMode, Uid: me, Gid: 8}, "has the group 8; for --readers it must have the group of the state root, 7"},
+		{"another owner", folderFacts{mode: fs.ModeDir | readersMode, Uid: me + 1, Gid: 7}, "must belong to the calling user"},
+		{"another mode", folderFacts{mode: fs.ModeDir | fs.ModeSetgid | 0o700, Uid: me, Gid: 7}, "has the mode 02700"},
+	} {
+		err := checkReadersFolder(tc.mirrors, state)
+		if tc.reason == "" {
+			if err != nil {
+				t.Errorf("%s: %v", tc.name, err)
+			}
+			continue
+		}
+		if err == nil || classify(err) != exitRefused || !strings.Contains(err.Error(), tc.reason) {
+			t.Errorf("%s: %v, want a refusal with %q", tc.name, err, tc.reason)
+		}
+	}
 }
 
 // own is the number of the account that runs the test, as a flag's value.

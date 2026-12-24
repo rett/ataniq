@@ -1,10 +1,11 @@
 - `ataniq-intake init --readers` makes an exchange mirror that a group may read.
   Root prepares the state root for it, with the group of the readers and mode
-  02750; one without the setgid bit, or that gives others anything, is refused
-  and nothing is made. The mirrors folder gets mode 02750. Everybody in the
-  group reads all the collected commits of the project and can write nothing.
-  Without the flag `init` makes a mirror for the calling account alone, as
-  before, and no existing mirror changes.
+  02750; one of any other mode is refused and nothing is made. The mirrors
+  folder gets mode 02750, and one that exists with another mode, or with another
+  group than the state root, is refused. Everybody in the group reads all the
+  collected commits of the project and can write nothing. Without the flag
+  `init` makes a mirror for the calling account alone, as before, and no
+  existing mirror changes.
 - `ataniq-intake branches`, `review` and `verify` take `--state-owner UID` and
   then read the state root and the mirror of that account, which must belong to
   it, must not be writable by their group and must give others nothing. The

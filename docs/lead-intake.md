@@ -65,9 +65,10 @@ may write it. It has one of two forms: for you alone, which is the usual one,
 or for a group of readers, which `init --readers` needs. For the second, root
 prepares `STATE` before `init`: it belongs to you, its group is the group of the
 readers, of which you are a member, and its mode is 02750. `init --readers`
-refuses a `STATE` without the setgid bit, or one that gives others anything,
-and makes nothing. A reader does not own `STATE` and names its owner instead
-(see [Reading with another account](#reading-with-another-account)).
+refuses a `STATE` of any other mode, such as one without the setgid bit or one
+that gives others anything, and makes nothing. A reader does not own `STATE` and
+names its owner instead (see
+[Reading with another account](#reading-with-another-account)).
 
 ```text
 STATE/
@@ -85,10 +86,12 @@ STATE/
   which project it belongs to.
 - With `init --readers`, `mirrors` and every folder of the mirror have mode
   02750, and the files of the mirror give the group read access only. A
-  `mirrors` folder that exists with another mode is refused. So is a caller who
-  is not in the group: the kernel then drops the setgid bit without an error,
-  and `init` finds that. No subcommand changes an existing mirror from one form
-  into the other; a mirror for readers is made anew.
+  `mirrors` folder that exists with another mode, or with another group than
+  `STATE`, is refused and stays as it is. A caller who is not in the group is
+  refused too: the kernel then drops the setgid bit without an error, and `init`
+  finds that and removes the folder that it made. No subcommand changes an
+  existing mirror from one form into the other; a mirror for readers is made
+  anew.
 - `leads/<role>/tree` is the lead's clone. The lead writes all of it, `.git`
   included. Owner-side code never runs git in it.
 - The lock file and the staging folders sit beside the mirror, not inside it,
