@@ -66,7 +66,8 @@ are the same folder or one is inside the other, with symlinks resolved. --state
 must be a real folder that you own.
 
 Exit status: 0 success (also with a warning on standard error); 1 a refusal you
-can act on (sign-off incomplete, not verified, not ordinary, moved, nothing to
+can act on (sign-off incomplete, not verified, a failed check that is final,
+not ordinary, moved, a tip that is not the one asked for, nothing to
 integrate, a limit, a hostile tree, a commit that names an encoding other than
 UTF-8 or is not in the form git writes, a template path that exists on the
 host, busy, no usable sandbox, a policy, template or target that is refused);
@@ -232,10 +233,15 @@ It refuses, and lists everything missing with the exact arguments to add,
 when the sign-off is incomplete. A missing --accept-change is such a refusal,
 not a usage error: exit status 1 lists everything that is missing, this flag
 among it. It refuses when the tip or the upstream branch moved since the
-review, or when the newest verification of the tip is not a pass. Exit status
-1 for a refusal, also when the lead branch is at the upstream branch already
-("nothing to integrate"). After a success it prints the gates of the
-verification that allowed it.
+review, or when the newest verification of the tip is not a pass. Under a
+policy a check that failed on the files of the tip is final (see 'verify -h'),
+and both forms refuse it with "refused: check-failed-final: ...", the commit
+and the time of the failed run, whatever the newest record says. The ordinary
+form looks for it before it judges the change, so that the reader is not sent
+to the owner's form, which refuses it too. Exit status 1 for a refusal, also
+when the lead branch is at the upstream branch already ("nothing to
+integrate"). After a success it prints the gates of the verification that
+allowed it.
 
 Warnings are exit status 0, with the record printed and a line on standard
 error: the update ended unclearly but the branch is at the tip and the intake
@@ -298,7 +304,15 @@ with its count. The exit status is 0 in both cases. The reasons:
   target     the policy does not allow the upstream branch as a target
   gates      the pass ran other gates than the policy's
   no-pass    the newest verification of the tip is no clean pass made under this
-             policy, or --records was not given
+             policy, or --records was not given, or a check of the policy
+             failed on the files of the tip (see below)
+
+With --records, a check of the policy that failed on the files of the tip, on
+this commit or another with the same tree, is final (see 'verify -h'). The
+review then prints one line of its own before the verdict: "Failed check:
+commit ID at TIME; final for this tree under this policy". The verdict has no
+pass, whatever the newest record says, and the line of the newest record says
+that it decides only when no check failed.
 
 Names and paths are printed escaped, and the command unescapes what you type
 for --branch, --target and --accept-path, so that a name with odd bytes can be
@@ -324,7 +338,7 @@ A refusal writes "refused CODE" to standard error and exit status 1.
 === ataniq-intake help verify
 Usage: ataniq-intake verify --state DIR --project NAME --role ROLE --branch BRANCH
                            {--gate NAME=COMMAND... | --policy FILE} --sandbox FILE
-                           --records DIR --work DIR [--timeout D]
+                           --records DIR --work DIR [--timeout D] [--tip ID]
 
 Run the gates on the tip of the lead branch in the verification sandbox of the
 template FILE, in a scratch clone taken from the mirror. Each COMMAND is run
@@ -346,5 +360,21 @@ folder and the outcome and the tail of the output are printed, escaped.
                        template is refused before anything runs. The record
                        holds the policy's digest, which is printed too. Without
                        it at least one --gate is required.
+  --tip ID             the full commit id that you mean to check. When the
+                       branch is at another commit the command refuses with
+                       "refused: tip-moved: the branch is at ID", before
+                       anything starts. Any other form of the id is a usage
+                       error.
+
+Under a policy a failed check is final for its tree: a run that ended by itself
+with a status other than 0 after a gate had begun. The command prints one more
+line for it, "Final: ...", and a later verify of any commit with the same files
+is refused before anything starts, with "refused: check-failed-final: ...", the
+commit and the time of the failed run; nothing is written. A change to the files
+is checked on its own. These give no verdict and are run again: a run that was
+stopped (a time limit, the output limit, an error of the sandbox), one that
+ended before its first gate, and a pass whose output was cut. A new policy file
+starts anew, also with the same gates, and so does a records folder that is
+empty or another. Without --policy nothing of this applies.
 
 Exit status 0 only for a pass. A pass is evidence, not proof.

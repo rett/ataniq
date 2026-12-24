@@ -373,7 +373,7 @@ func TestReviewPolicyNamesAnotherPass(t *testing.T) {
 		return lines
 	}
 	r := s.reviewPolicy("--records", s.records)
-	if got := passes(r.text); len(got) != 1 || !strings.HasSuffix(got[0], words+", the newest, which decides") {
+	if got := passes(r.text); len(got) != 1 || !strings.HasSuffix(got[0], words+", the newest, which decides only when no check failed") {
 		t.Errorf("a pass without the policy: %q", got)
 	}
 	code, out, errb := s.sub("integrate", s.signedArgs(r)...)

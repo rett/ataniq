@@ -492,7 +492,8 @@ It prints:
   sign-off, and a count of the earlier ones that are not shown; or a line that
   says that none is recorded. The newest record decides, as for `integrate`.
   Under a policy, the line of a pass that does not count for it says "not made
-  under this policy";
+  under this policy", and the newest record decides only when no check failed
+  (see below);
 - the section **Needs your sign-off**: each path that needs its own sign-off,
   with the kind of each flag, its reason and the exact `--accept-path`
   argument to type.
@@ -558,7 +559,18 @@ status is 0 in both cases. The reasons, in the order they are printed:
 | `too-large` | The bounds of the policy's small change that are passed: commits, paths, bytes of patch, and bytes of the largest new file. A change too large to measure passes the bound it was measured for. So does one whose measurement was stopped by its time limit, so running the command again can change the verdict. |
 | `target` | 1 when the policy does not allow the upstream branch as a target. |
 | `gates` | 1 when the pass ran other gates than the policy's. |
-| `no-pass` | 1 when the newest verification of the tip is not a clean pass made under this very policy. Without `--records` the review sees no pass, and this reason is always there. |
+| `no-pass` | 1 when the newest verification of the tip is not a clean pass made under this very policy, or when a check of the policy failed on the files of the tip (see below). Without `--records` the review sees no pass, and this reason is always there. |
+
+**A failed check.** With `--records`, the review asks the records for a check
+of the policy that failed on the files of the tip, on this commit or on another
+with the same tree, and that is final (see [verify](#verify)). When there is
+one, the verdict has no pass, whatever the newest record says, and the review
+prints one line of its own, in the first column, before the line `Verdict:`:
+`Failed check: commit HEX at TIME; final for this tree under this policy`. HEX
+is the commit of the failed run and TIME its start. The newest of the records
+shown is then not the one that decides. The reason is `no-pass`, and the six
+reasons are the same. Without `--records` the review sees neither a pass nor a
+failure.
 
 A path can carry several flags. These are the kinds:
 
@@ -601,14 +613,45 @@ ends the run.
   digest after the line of the gates, and the record holds it. It says which
   policy the command was given; a run made without `--policy`, with the same
   gates, has none and does not count under the policy.
+- **A failed check is final.** Under a policy, a run that ends by itself with a
+  status other than 0, after a gate has begun, is final for the files it ran
+  on. The record then also holds the tree of the tip, the id of its files,
+  whatever the commit's message, author, date and parents are. A later
+  `verify --policy` of that tip, or of another commit with the same tree, is
+  refused before anything starts: `refused: check-failed-final:`, the commit
+  and the start time of the failed run, and status 1. The command makes no
+  scratch folder, runs nothing and writes no record. A change to the files has
+  another tree and is checked on its own. Before it looks, the command reads
+  every verification record of the records folder, also those of other tips:
+  one that cannot be read stops it with exit status 3 before anything runs. A
+  failed run prints one more line of the command's own, `Final: this failure is
+  final for this tree under this policy; it is not repeated`, which it takes
+  from the record it stored. The line comes right after `Outcome: fail` and
+  before the exit status, the duration, the stored line and the output tail; it
+  does not end the output. Without `--policy` nothing of this applies: the record holds no tree,
+  and a failure may be run again as before. What gives no verdict is not final
+  and may be repeated: a run that was stopped (the time limit, the output limit
+  or an error), a run that ended before its first gate (no line
+  `ataniq-verify: gate NAME` in its output), and a pass whose output was cut.
+  A gate that hangs or floods therefore gives no verdict. The limits of this
+  are in [policy mode](#policy-mode-and-the-merge-listing).
+- **`--tip ID`.** Optional, with a policy and without one. It is the full
+  commit id that the caller means to check, 40 or 64 lower-case hexadecimal
+  digits; any other form is a usage error. When the lead branch is at another
+  commit the command refuses with `refused: tip-moved: the branch is at ID`
+  and status 1, before anything starts. A caller that decided on a commit, and
+  must not check another that the branch has moved to, gives it. The check of
+  the tip in the script of the run (status 90) stays.
 - **The records.** The result is written to the records folder as a JSON file
   named `<UTC time>-verification-<id>.json`. It holds the project, the lead ref,
   the tip, the gates, the digest of the plan, the digest of the policy when
-  there was one, the outcome and the hash and length of the output. The raw output, if there was any, is written beside it
-  with the suffix `.out`. Nothing ever overwrites or deletes a record. The
+  there was one and then also the tree of the tip and whether a gate began, the
+  outcome and the hash and length of the output. The raw output, if there was
+  any, is written beside it with the suffix `.out`. Nothing ever overwrites or deletes a record. The
   command prints the outcome and the last 40 lines of the output, escaped. A
   failed run is recorded too: the newest record decides, so a later failure
-  withdraws an earlier pass.
+  withdraws an earlier pass. Under a policy the newest record decides only when
+  no check failed on these files (see above).
 
 The exit status is 0 only for a pass. A pass whose record was stored but could
 not be synced to disk is still a pass: the command exits 0 and warns on
@@ -673,8 +716,9 @@ fails:
 3. The sign-off must be complete: the change accepted, every flagged path
    accepted, and no accepted path that is not flagged. It lists everything
    wrong at once, with the exact arguments to add or to remove.
-4. The newest verification record for this project and this tip must be a
-   clean pass. A pass whose output was cut, or that was stopped, is not clean.
+4. Under a policy, no check may have failed on the files of the tip (see
+   below). The newest verification record for this project and this tip must
+   be a clean pass. A pass whose output was cut, or that was stopped, is not clean.
    Any pass for this tip counts, whatever gates it ran: the command does not
    compare the record's gates with anything. (Under a policy it does: see
    below.) `review --records` shows the
@@ -696,6 +740,17 @@ review under the policy, so the digest of a review made without it, or under
 another one, is refused in step 2. In step 4 the newest verification record
 must be a pass with the policy's gates that was made under this very policy: a
 later run without the policy takes the place of an earlier pass under it.
+
+In step 4 a failed check comes first. When a check of the policy failed on the
+files of the tip, on this commit or on another with the same tree, whatever
+record came after it, both forms refuse with
+`refused: check-failed-final:`, the commit and the start time of the failed run,
+and "nothing was moved", and exit with status 1. That check is final
+(see [verify](#verify)), so the advice is that the lead has to commit a change
+to the files, and not to run `verify` again. The ordinary form looks for it
+before it computes its verdict: `needs-owner: no-pass` would send the reader
+to the owner's form, which refuses it too. In the owner's form the library
+refuses and the command prints the same words.
 
 - **The owner's form**, `--policy FILE` alone, wants the sign-off of step 3, one
   `--accept-path` for each flagged path. The size of the change does not
@@ -1038,6 +1093,25 @@ record hold it.
   `integrate` moves it. The coordinating lead's own commits go on its feature
   branch, never on the accepted line.
 - **The two forms of `integrate`** are described [above](#integrate).
+- **A failed check is final** for the files it ran on, under the policy it ran
+  under ([verify](#verify) says what counts). `verify` does not repeat it,
+  [review](#review) shows it and gives the verdict no pass, and both forms of
+  `integrate` refuse it. Its limits:
+  - A gate that hangs or floods gives no verdict, and the run can be repeated.
+  - A gate that fails because of the machine, such as a full disk or a kill
+    for memory, is final like any other failure. The ways on are a change to
+    the files or a new policy file.
+  - A gate that reads the pipe of its own output back before the host does can
+    take away the line that says it began. Its failure then counts as a run
+    that ended before its first gate, and can be repeated.
+  - A failure whose record could not be written is not remembered.
+  - A new policy file, also one with the same gates, has another digest and
+    starts anew.
+  - The records folder is where the failure is remembered. A folder that was
+    moved or emptied forgets it, and so does the use of another one.
+  - The records belong to the account that runs the command, so this is a rule
+    that keeps a slip or a retry from passing a failed tree. It is no fence
+    against that account.
 
 What the forms do not do: the command cannot tell who typed it, and the mirror
 and the records belong to the account that runs it. That account can name the

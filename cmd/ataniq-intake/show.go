@@ -144,6 +144,7 @@ func classify(err error) int {
 		errors.Is(err, intake.ErrCommitEncoding),
 		errors.Is(err, intake.ErrCommitFormat),
 		errors.Is(err, intake.ErrNotVerified),
+		errors.Is(err, intake.ErrCheckFailed),
 		errors.Is(err, intake.ErrNotOrdinary),
 		errors.Is(err, intake.ErrMoved),
 		errors.Is(err, intake.ErrNothingToIntegrate),
@@ -172,6 +173,8 @@ func hintFor(sub string, err error) string {
 		return "Run '" + program + " init' first."
 	case errors.Is(err, intake.ErrNotVerified):
 		return "Run '" + program + " verify' for this branch, and then integrate again. An intake under a policy needs a verify with the same --policy."
+	case errors.Is(err, intake.ErrCheckFailed):
+		return "The check failed for the files of this tree, and the policy does not repeat it. The lead has to commit a change to the files. A commit with another tree is checked on its own."
 	case errors.Is(err, intake.ErrMoved):
 		return "Run '" + program + " review' again and sign off the new review."
 	case errors.Is(err, mirror.ErrRepositoryPath):

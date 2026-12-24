@@ -51,7 +51,11 @@
 // under a policy: the owner's, with a sign-off of each flagged path, and with
 // --ordinary one that takes only a change whose verdict is ordinary. Both
 // refuse a target that the policy does not allow, and a pass that was not made
-// under the policy. The flag selects the form by being given; without it the
+// under the policy. A failed check of the policy is final for the files it ran
+// on: verify does not repeat it, review shows it and counts no pass, and both
+// forms of integrate refuse it. A run that gave no verdict (stopped, ended
+// before its first gate, or a pass with cut output) may be repeated. The flag
+// selects the form by being given; without it the
 // three work as they do without a policy. The command cannot tell who typed
 // it, and the mirror and the records belong to the account that runs it: the
 // ordinary form guards against a slip or a misled caller, and is no fence.
@@ -64,8 +68,9 @@
 // Exit statuses: 0 success, also when the branch moved and the intake is
 // recorded but the update ended unclearly or the records folder could not be
 // synced (a warning on standard error); 1 a refusal that the owner can act on
-// (sign-off incomplete, not verified, not ordinary, moved, nothing to
-// integrate, a limit, a
+// (sign-off incomplete, not verified, a failed check that is final, not
+// ordinary, moved, a tip that is not the one asked for with verify --tip,
+// nothing to integrate, a limit, a
 // hostile tree, a commit that names an encoding other than UTF-8 or is not in
 // the form git writes, a template path that exists on the host, busy, no
 // usable sandbox, a policy or a template that is refused); 2 usage; 3 any other failure, among them an update whose

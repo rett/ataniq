@@ -141,6 +141,8 @@ func TestUsageErrors(t *testing.T) {
 		"review policy and rule": {"review", "--state", s, "--project", p, "--role", testRole, "--branch", "main", "--target", "main", "--policy", "x", "--path-rule", "a"},
 		"verify empty policy":    {"verify", "--state", s, "--project", p, "--role", testRole, "--branch", "main", "--policy", "", "--gate", "a=true", "--sandbox", "x", "--records", w.records, "--work", w.work},
 		"verify policy and gate": {"verify", "--state", s, "--project", p, "--role", testRole, "--branch", "main", "--policy", "x", "--gate", "a=true", "--sandbox", "x", "--records", w.records, "--work", w.work},
+		"verify short tip":       {"verify", "--state", s, "--project", p, "--role", testRole, "--branch", "main", "--gate", "a=true", "--sandbox", "x", "--records", w.records, "--work", w.work, "--tip", "abc123"},
+		"verify empty tip":       {"verify", "--state", s, "--project", p, "--role", testRole, "--branch", "main", "--gate", "a=true", "--sandbox", "x", "--records", w.records, "--work", w.work, "--tip", ""},
 		"verify gate no equals":  {"verify", "--state", s, "--project", p, "--role", testRole, "--branch", "main", "--gate", "true", "--sandbox", "x", "--records", w.records, "--work", w.work},
 		"verify gate bad name":   {"verify", "--state", s, "--project", p, "--role", testRole, "--branch", "main", "--gate", "Bad=true", "--sandbox", "x", "--records", w.records, "--work", w.work},
 		"verify gate empty":      {"verify", "--state", s, "--project", p, "--role", testRole, "--branch", "main", "--gate", "a=", "--sandbox", "x", "--records", w.records, "--work", w.work},

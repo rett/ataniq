@@ -36,6 +36,39 @@ func policyForm(given map[string]bool, path string) (bool, error) {
 	return given["policy"], nil
 }
 
+// finalFailure is the one lookup of a failed check that is final for the files
+// of a commit, for verify, review and integrate: it reads the tree of tip and
+// asks the store ([intake.Store.FailedCheck]) under the policy with this
+// digest. It returns the tree too, which verify records. tip is a full commit
+// id.
+func (e *env) finalFailure(src intake.Source, store *intake.Store, project, policyDigest, tip string) (tree string, failed intake.VerificationRecord, found bool, err error) {
+	if tree, err = intake.TreeOf(e.ctx, src, tip); err != nil {
+		return "", intake.VerificationRecord{}, false, err
+	}
+	failed, found, err = store.FailedCheck(project, policyDigest, tip, tree)
+	return tree, failed, found, err
+}
+
+// checkFailedError is the refusal of a final failure. It is an
+// [intake.ErrCheckFailed] and carries the command's own words, so that the
+// forms of integrate and verify read alike, whatever the library says.
+type checkFailedError struct{ msg string }
+
+func (e *checkFailedError) Error() string { return e.msg }
+
+func (e *checkFailedError) Is(target error) bool { return target == intake.ErrCheckFailed }
+
+// checkFailed is the refusal for the failed run, as the store found it. what
+// says what was not done: "nothing was run" or "nothing was moved". A zero
+// failed record leaves out the run.
+func checkFailed(failed intake.VerificationRecord, what string) error {
+	run := "a check of the policy failed on these files"
+	if failed.Tip != "" {
+		run = fmt.Sprintf("a check of the policy failed on commit %s (run started at %s)", failed.Tip, utc(failed.Started))
+	}
+	return &checkFailedError{msg: "refused: check-failed-final: " + run + ", and that is final for this tree under this policy; " + what}
+}
+
 // policyRequest is the review request under a policy: the policy's rules and
 // ordinary list, named by its digest, and the strict review.
 func policyRequest(pol *policy.Policy, baseRef, tipRef string) intake.Request {
@@ -43,11 +76,26 @@ func policyRequest(pol *policy.Policy, baseRef, tipRef string) intake.Request {
 		Ordinary: pol.Ordinary(), OrdinaryID: pol.Digest(), Strict: true}
 }
 
+// integrateCheckFailed is the refusal of an integration that the library
+// refused with [intake.ErrCheckFailed], in the command's words, which are those
+// of verify. tip is the tip that the sign-off names, which the library has
+// found to be the lead branch's. When the failed run cannot be found again,
+// the refusal leaves it out.
+func (e *env) integrateCheckFailed(src intake.Source, store *intake.Store, project, policyDigest, tip string) error {
+	_, failed, found, err := e.finalFailure(src, store, project, policyDigest, tip)
+	if err != nil || !found {
+		failed = intake.VerificationRecord{}
+	}
+	return checkFailed(failed, "nothing was moved")
+}
+
 // policyVerdict is the policy's verdict on a review made under it. store may
 // be nil: there is then no pass to see. A pass counts only when it is the
 // newest one of the tip and was made under this policy, as intake.Integrate
-// wants it.
-func (e *env) policyVerdict(src intake.Source, rev *intake.Review, pol *policy.Policy, store *intake.Store) (policy.Verdict, error) {
+// wants it. failed says that a check of the policy failed on the files of the
+// tip ([env.finalFailure]): whatever the newest record says, there is then no
+// pass.
+func (e *env) policyVerdict(src intake.Source, rev *intake.Review, pol *policy.Policy, store *intake.Store, failed bool) (policy.Verdict, error) {
 	in := policy.VerdictInput{
 		Flags: map[intake.FlagKind]int{}, Commits: len(rev.Commits), Paths: len(rev.Changes), TargetRef: rev.BaseRef,
 	}
@@ -59,7 +107,7 @@ func (e *env) policyVerdict(src intake.Source, rev *intake.Review, pol *policy.P
 	if err := changeSizes(&in, sum, sumErr, diffErr); err != nil {
 		return policy.Verdict{}, err
 	}
-	if store != nil {
+	if store != nil && !failed {
 		rec, err := intake.NewestVerification(store, pol.Project(), rev)
 		if err != nil && !errors.Is(err, intake.ErrNotVerified) {
 			return policy.Verdict{}, err

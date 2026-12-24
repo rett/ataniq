@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"ataniq/internal/exchange/gitenv"
 	"ataniq/internal/exchange/leadtext"
 	"ataniq/internal/exchange/sandboxplan"
 	"ataniq/internal/intake"
@@ -42,9 +43,9 @@ func (e *env) cmdVerify(args []string) int {
 	var c common
 	c.bind(fs)
 	var (
-		role, branch, sandbox, records, work, policyPath string
-		gates                                            listFlag
-		timeout                                          time.Duration
+		role, branch, sandbox, records, work, policyPath, tip string
+		gates                                                 listFlag
+		timeout                                               time.Duration
 	)
 	fs.StringVar(&role, "role", "", "")
 	fs.StringVar(&branch, "branch", "", "")
@@ -54,6 +55,7 @@ func (e *env) cmdVerify(args []string) int {
 	fs.StringVar(&work, "work", "", "")
 	fs.DurationVar(&timeout, "timeout", 0, "")
 	fs.StringVar(&policyPath, "policy", "", "")
+	fs.StringVar(&tip, "tip", "", "")
 	if code, done := e.parse("verify", fs, args); done {
 		return code
 	}
@@ -68,6 +70,9 @@ func (e *env) cmdVerify(args []string) int {
 	b, err := branchArg("branch", branch)
 	if err != nil {
 		return e.fail("verify", err)
+	}
+	if given["tip"] && !gitenv.IsObjectID(tip) {
+		return e.fail("verify", usagef("--tip must be the full commit id of the commit to check"))
 	}
 	underPolicy, err := policyForm(given, policyPath)
 	if err != nil {
@@ -133,11 +138,29 @@ func (e *env) cmdVerify(args []string) int {
 	if ref.Type != "commit" {
 		return e.fail("verify", refusalf("the lead branch does not point at a commit"))
 	}
+	if given["tip"] && ref.ID != tip {
+		return e.fail("verify", refusalf("refused: tip-moved: the branch is at %s, not at the commit asked for with --tip; nothing was run", ref.ID))
+	}
 	store, err := intake.OpenStore(records)
 	if err != nil {
 		return e.fail("verify", err)
 	}
 	defer store.Close()
+	// Under a policy a failed check of these files is final: a run is not
+	// started, as it could not count, and nothing is written.
+	var tree string
+	if underPolicy {
+		var (
+			failed intake.VerificationRecord
+			found  bool
+		)
+		if tree, failed, found, err = e.finalFailure(sourceOf(e, m), store, c.project, policyDigest, ref.ID); err != nil {
+			return e.fail("verify", err)
+		}
+		if found {
+			return e.fail("verify", checkFailed(failed, "nothing was run"))
+		}
+	}
 
 	res, runErr := verify.Run(e.ctx, verify.Request{
 		Project:  c.project,
@@ -151,6 +174,7 @@ func (e *env) cmdVerify(args []string) int {
 		Limits:   verify.Limits{Timeout: timeout},
 
 		PolicyDigest: policyDigest,
+		Tree:         tree,
 	})
 	// A run that started has a result, also when its folders could not be
 	// removed afterwards. The result is stored whatever it says: a failure
@@ -182,6 +206,9 @@ func (e *env) cmdVerify(args []string) int {
 		p.f("Outcome: pass")
 	} else {
 		p.f("Outcome: fail")
+	}
+	if putErr == nil && rec.FinalFailure() {
+		p.f("Final: this failure is final for this tree under this policy; it is not repeated")
 	}
 	p.f("Exit status: %d", res.Exit)
 	if res.Stopped != "" {

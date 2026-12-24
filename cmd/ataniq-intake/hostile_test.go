@@ -32,7 +32,8 @@ var patchLine = regexp.MustCompile(`^(diff --git |new file mode |deleted file mo
 // ownLines match the lines of the command's own text, in the first column.
 var ownLines = regexp.MustCompile(`^(Review of a lead branch|Verification of a lead branch|Fetched the branches|Lead object store|` +
 	`Mirror (before|after)|Added by this fetch|Duration:|Base: [0-9a-f]+$|Tip: [0-9a-f]+$|Digest: [0-9a-f]{64}$|` +
-	`Gates: |Outcome: (pass|fail)$|Exit status: |Stopped: |Output: cut$|Stored: |Path rules added|` +
+	`Failed check: commit [0-9a-f]+ at [-0-9TZ:]+; final for this tree under this policy$|` +
+	`Gates: |Outcome: (pass|fail)$|Final: this failure is final for this tree under this policy; it is not repeated$|Exit status: |Stopped: |Output: cut$|Stored: |Path rules added|` +
 	`To sign off the change|To integrate, give|Give integrate the same|The first line below|Upstream branches:|` +
 	`Policy digest: [0-9a-f]{64}$|Form: (ordinary|owner)$|Verdict: (ordinary|needs-owner: [-a-z0-9, ]+)$|` +
 	`Listed: \d+ of \d+ changed paths|Intake records of another policy \(your records, shown escaped\):$|` +
