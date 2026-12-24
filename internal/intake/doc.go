@@ -125,7 +125,9 @@
 //
 // A record made under a project's policy holds the policy's digest: an
 // [IntakeRecord] with its form, a [VerificationRecord] as the policy that its
-// gates and its template were taken from. Without a policy the fields are left
+// gates and its template were taken from. Such a [VerificationRecord] also
+// holds the tree of the tip, when the caller read it, and says when the run
+// ended before its first gate. Without a policy the fields are left
 // out, so such a record is written as it was before they existed, and an older
 // record reads with them empty.
 //

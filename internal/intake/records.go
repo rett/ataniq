@@ -44,12 +44,21 @@ type VerificationRecord struct {
 	// empty for a run made without a policy, and the JSON then leaves it out,
 	// as a record written before it existed has it.
 	PolicyDigest string
+	// Tree is the tree of Tip, a full object id ([verify.Request.Tree]). It
+	// is only in a record made under a policy, and the JSON leaves it out
+	// when it is empty, as an older record has it.
+	Tree string
 	// Gates are the gates that were run, in order.
 	Gates []verify.Gate
 	// Passed, Exit, Stopped, OutputCut, Started and DurationMS are the
 	// result of the run as [verify.Result] gave them.
 	Passed bool
 	Exit   int
+	// NoGateRan is true when the run ended before its first gate
+	// ([verify.Result.NoGateRan]). It is only in a record made under a
+	// policy, and the JSON leaves it out when it is false: false means that
+	// a gate may have run.
+	NoGateRan bool
 	// Stopped is "", "timeout", "output-limit" or "error".
 	Stopped string
 	// OutputSHA256 is the hex SHA-256 of the whole output, and OutputBytes
@@ -163,9 +172,11 @@ type verificationJSON struct {
 	Base         string     `json:"base,omitempty"`
 	PlanDigest   string     `json:"plan_digest"`
 	PolicyDigest string     `json:"policy_digest,omitempty"`
+	Tree         string     `json:"tree,omitempty"`
 	Gates        []gateJSON `json:"gates"`
 	Passed       bool       `json:"passed"`
 	Exit         int        `json:"exit"`
+	NoGateRan    bool       `json:"no_gate_ran,omitempty"`
 	Stopped      string     `json:"stopped"`
 	OutputSHA256 string     `json:"output_sha256"`
 	OutputBytes  int64      `json:"output_bytes"`
@@ -178,8 +189,8 @@ type verificationJSON struct {
 func (v VerificationRecord) MarshalJSON() ([]byte, error) {
 	j := verificationJSON{
 		Version: v.Version, Project: v.Project, TipRef: rawText(v.TipRef), Tip: v.Tip,
-		Merge: v.Merge, Base: v.Base, PlanDigest: v.PlanDigest, PolicyDigest: v.PolicyDigest,
-		Passed: v.Passed, Exit: v.Exit, Stopped: v.Stopped,
+		Merge: v.Merge, Base: v.Base, PlanDigest: v.PlanDigest, PolicyDigest: v.PolicyDigest, Tree: v.Tree,
+		Passed: v.Passed, Exit: v.Exit, NoGateRan: v.NoGateRan, Stopped: v.Stopped,
 		OutputSHA256: v.OutputSHA256, OutputBytes: v.OutputBytes, OutputCut: v.OutputCut,
 		Started: v.Started, DurationMS: v.DurationMS,
 		Gates: make([]gateJSON, 0, len(v.Gates)),
@@ -199,8 +210,8 @@ func (v *VerificationRecord) UnmarshalJSON(data []byte) error {
 	}
 	rec := VerificationRecord{
 		Version: j.Version, Project: j.Project, TipRef: string(j.TipRef), Tip: j.Tip,
-		Merge: j.Merge, Base: j.Base, PlanDigest: j.PlanDigest, PolicyDigest: j.PolicyDigest,
-		Passed: j.Passed, Exit: j.Exit, Stopped: j.Stopped,
+		Merge: j.Merge, Base: j.Base, PlanDigest: j.PlanDigest, PolicyDigest: j.PolicyDigest, Tree: j.Tree,
+		Passed: j.Passed, Exit: j.Exit, NoGateRan: j.NoGateRan, Stopped: j.Stopped,
 		OutputSHA256: j.OutputSHA256, OutputBytes: j.OutputBytes, OutputCut: j.OutputCut,
 		Started: j.Started, DurationMS: j.DurationMS,
 	}
@@ -244,6 +255,12 @@ func (v VerificationRecord) check() error {
 		return errors.New("verification record plan digest is not a SHA-256")
 	case v.PolicyDigest != "" && !isHex64(v.PolicyDigest):
 		return errors.New("verification record policy digest is not a SHA-256")
+	case v.PolicyDigest == "" && (v.Tree != "" || v.NoGateRan):
+		return errors.New("verification record without a policy digest has a tree or says that no gate ran")
+	case v.Tree != "" && (!gitenv.IsObjectID(v.Tree) || len(v.Tree) != len(v.Tip)):
+		return errors.New("verification record tree is not a full object id of the format of the tip")
+	case v.NoGateRan && v.Passed:
+		return errors.New("verification record of a pass says that no gate ran")
 	case len(v.Gates) == 0:
 		return errors.New("verification record has no gates")
 	case !isHex64(v.OutputSHA256):

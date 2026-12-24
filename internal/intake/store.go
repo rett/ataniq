@@ -204,6 +204,7 @@ func (s *Store) put(name string, data []byte) error {
 // the Base the merge was built against. The other combinations are refused,
 // so that a record never names a ref of the other mode. The record keeps
 // Merge and Base, and the digest of the policy that the result names, if any.
+// Only with such a digest does it also keep the result's Tree and NoGateRan.
 //
 // PutVerification records what it is given, also a failure. Whether a record
 // allows an integration is decided by [Integrate].
@@ -221,6 +222,9 @@ func (s *Store) PutVerification(project string, res verify.Result, gates []verif
 		Passed: res.Passed, Exit: res.Exit, Stopped: res.Stopped,
 		OutputSHA256: hex.EncodeToString(sum[:]), OutputBytes: int64(len(res.Output)), OutputCut: res.OutputCut,
 		Started: res.Started, DurationMS: res.Duration.Milliseconds(),
+	}
+	if res.PolicyDigest != "" {
+		rec.Tree, rec.NoGateRan = res.Tree, res.NoGateRan
 	}
 	if err := rec.check(); err != nil {
 		return VerificationRecord{}, fmt.Errorf("%w: %w", ErrStore, err)
