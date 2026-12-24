@@ -34,11 +34,13 @@ const (
 	// segment from its start, as the holder's recorder names it.
 	recordingSegmentLayout = "20060102T150405.000Z"
 	recordingSegmentSuffix = ".seg"
-	// maxRecordingEntries is the most entries a project's folder may hold.
+	// maxRecordingEntries is the most entries a project's folder may hold for
+	// the row to give its state; playing has a bound of its own.
 	// A segment ends after at most an hour and the age rule keeps 30 days,
 	// so a folder of a lead that ran all that time holds 720 segments.
 	maxRecordingEntries = 4096
-	// maxRecordingHeaders is the most segment files opened in one listing.
+	// maxRecordingHeaders is the most segment files opened in one listing for
+	// the row.
 	maxRecordingHeaders = 8
 	// maxRecordingHeader is the most bytes read of a segment: more than its
 	// longest header, 197 bytes with a lead name of 128 bytes.
