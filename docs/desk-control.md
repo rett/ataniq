@@ -349,6 +349,7 @@ is used or forgotten.
 | `x` | Review a seat or root window stop for the recorded launch and its reported coordinator count. |
 | `b` | Review a brake-stop from the view tier, with the same launch and count checks. |
 | `s` | Request a start card. After seat approval, press `s` again to review the start. |
+| `m` | Write a message to the lead where the window holds send, and review it before sending; see [writing a message at the desk](#writing-a-message-at-the-desk-m). |
 | `r` | Read the receipt for the displayed unresolved command ID. |
 | `n` | Cycle through unresolved IDs or show one after a settled result. |
 | `c` | Close the seat-approved window or withdraw its pending request after confirmation. |
@@ -414,7 +415,9 @@ later. If that key would have done something, the footer starts with
 `Key missed. Press again.`: a `y` for the prompt that is still shown, or a key
 that the desk offers. The prompt stays as it is, and nothing was sent. Press the
 key again. At a prompt on a terminal narrower than 60 columns the footer is
-`Missed. y again, other key cancels`. The note goes when the desk takes a key,
+`Missed. y again, other key cancels`. On the compose screen the note comes
+before the shortest help that fits beside it, and on a terminal narrower than
+45 columns the footer is `Key missed. ^C quit`. The note goes when the desk takes a key,
 when the missed key would no longer do anything, or when the prompt no longer
 fits. A dropped key without a meaning shows nothing, nor does a repeat of a key
 that the desk has taken, typed before the desk showed the result. The keys
@@ -452,8 +455,18 @@ cannot rule out an effect. If the outcome stays unresolved, have the
 operator check the control journal and launch evidence before deciding
 what to do.
 
-While any ID remains unresolved, the broker withholds both uses of `s`
-and ordinary stop (`x`). You can still view, close or lock when offered.
+While a start, stop or brake-stop ID remains unresolved, the broker
+withholds both uses of `s`, ordinary stop (`x`) and `m`. An unresolved send
+withholds no key by itself. `m` is withheld once six sends are unresolved, so
+sends alone never take the last two places. Those two places go to other
+commands. After one unresolved stop or start no further stop or start is
+offered, so the other place can go only to a brake-stop of another lead, and
+two brake-stops can take both. An unresolved send stays in the list, and
+counts toward the six, also after its lead was stopped and started again,
+until a receipt settles it or you leave the desk and log in again. At eight
+unresolved commands the broker offers no `s`, `x`, `m` or `b` until one
+settles. You can still view,
+close or lock when offered.
 For example, to brake a different lead, select it with `j` or `k`, press
 `b` if offered, check the launch and coordinator count and confirm with
 `y`. This brake gets its own ID. The broker blocks brakes on each unresolved
@@ -823,6 +836,88 @@ To recover a lost reply, send `lead.receipt` with `op` `lead.send` and the
 send's record as `command`: the same fields with `text_sha256`, the SHA-256 of
 the text in lower-case hexadecimal, in place of `text`. See
 [recover a lost desk reply](desk-receipts.md).
+
+### Writing a message at the desk (`m`)
+
+When the status of the selected row offers send, `w` asks for stop, start
+and send, so the seat card lists send. Press `m` to write a message to the
+selected lead. The footer shows `m message` only while this desk's window is
+open on that lead's launch, its status offers send and the window holds send.
+At any other time `m` does nothing.
+
+The compose screen takes every key as text, except these:
+
+| Key | Action |
+| --- | --- |
+| Enter | Start a new line. |
+| Backspace, Delete, arrows, Home, End | Edit and move the cursor. |
+| Ctrl-S | Review the message for sending. |
+| Ctrl-X | Close the compose screen. The draft is kept for that lead and launch, and `m` opens it again. |
+| Ctrl-C, Ctrl-D | Leave the desk. |
+
+A paste (bracketed by the terminal) is taken whole or refused whole, also
+when it holds a sequence. The line under the draft counts its bytes, up to
+3840, or says why the last input was refused. After `Character not allowed.`
+the screen lists the kinds the draft refuses: characters that draw nothing,
+controls such as tab and escape, format characters such as a bidirectional
+mark, line and paragraph separators, and spaces other than the plain space.
+The screen also says, above the draft, that nothing here can answer a prompt
+of the lead or approve anything. On a narrow screen that sentence wraps. On a
+low screen it takes only the rows that leave one for the draft's cursor, and
+its last row shown is cut at the edge.
+
+Ctrl-S shows the confirmation: the lead and the launch on the last line but
+one, and above it the whole text as the lead receives it, the header line with
+the send's new command ID first. A reversed cell starts each line of the text;
+a row without one continues the line above. If the text holds combining marks,
+which this screen does not draw, a line says how many. The whole text must
+fit on the screen. Otherwise the footer says `Enlarge terminal to confirm`.
+A resize lays the text out again, and a key read across a resize cancels the
+prompt. Then `y` sends, with the same guard
+against an early, held or crossed key as a stop: the 600 ms wait, the input
+flush and the size checks. Any other key cancels, and the draft is kept. The
+request carries the draft as its text. Its command ID is the message ID.
+
+The result shows as a receipt of `lead.send`:
+
+- `sent`: the draft is cleared.
+- `not sent`, with a plain reason: nothing was written. The draft is kept,
+  and the next try gets a new command ID.
+- `uncertain: look at the view; it is not sent again`: the draft is cleared
+  and the desk keeps the command ID for that launch, as an unresolved
+  command. `r` reads its receipt. The desk never sends a message again by
+  itself.
+
+While a send to that launch is unresolved (its reply was lost, or it is
+uncertain), the next confirmation for the launch names its command ID and
+says that sending this one says you have looked at it. Only when you press
+`y` does the request name it in `uncertain_id`. A send that reaches the
+holder settles it, and the desk drops it. The result
+`not sent: an earlier message's outcome is uncertain; look at it first`
+means that the daemon holds a send of the launch uncertain that this one did
+not name: look at the lead's view and the receipts first. An unresolved send
+withholds no key by itself: `m` stays offered, and the next send names the
+uncertain one once you confirm. `m` is withheld once six sends are
+unresolved. Sending also waits while a start, stop or brake-stop is
+unresolved. At eight
+unresolved commands, sends among them, the desk offers no stop, start, send
+or brake-stop until one settles (see
+[recovering a lost reply](#recovering-a-lost-reply)).
+
+Two limits:
+
+- The desk keeps the uncertain message's command ID in its own process only.
+  After a new login it can no longer name it, and every later send to that
+  launch ends with
+  `not sent: an earlier message's outcome is uncertain; look at it first`
+  until the lead has been stopped and started again.
+- Keys typed while the screen changes are dropped, as on every desk screen:
+  right after `m`, after Ctrl-S or Ctrl-X, and when a refresh closes the
+  compose screen.
+
+The text of a message stays on the compose and confirmation screens. A
+receipt, a note, an error and the exit diagnostic name the command ID only.
+A reconnect drops the draft, as it drops every key.
 
 ### What the holder must hold
 

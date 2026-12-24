@@ -111,6 +111,13 @@ type controlFixture struct {
 	omitHeldLaunch bool
 	windowLaunch   *string // window reference independent of the listing
 	rootStatus     *clientapi.DeskStopStatus
+	// sendOffered makes window.status offer send (offered_ops), and
+	// sendGranted gives an open window's row lead.send, as a window whose
+	// request named send has it. No daemon handler is used: lead.send is
+	// answered with the next of sendReceipts, or done.
+	sendOffered, sendGranted bool
+	sendReceipts             []clientapi.LeadReceipt
+	terminal                 *deskTerminal // the session's, with startTerminal
 }
 
 func newControlPeer(t *testing.T) *controlFixture {
@@ -147,6 +154,7 @@ func (f *controlFixture) startTerminal() {
 	f.client = client
 	done := make(chan error, 1)
 	var terminal deskTerminal
+	f.terminal = &terminal
 	f.ticks = make(chan time.Time)
 	terminal.ticks = f.ticks
 	f.advancePrompt = advanceAndArm(t, &terminal, fakePromptClock(&terminal))
@@ -304,6 +312,9 @@ func (f *controlFixture) resultLocked(r clientapi.Request) any {
 	if f.approved {
 		ops = append(ops, "lead.start")
 	}
+	if f.epoch != 0 && f.sendGranted {
+		ops = append(ops, clientapi.OpLeadSend)
+	}
 	switch r.Op {
 	case clientapi.OpReceiptLookup:
 		return f.lookupReply
@@ -382,6 +393,9 @@ func (f *controlFixture) resultLocked(r clientapi.Request) any {
 			}
 		}
 		status := map[string]any{"v": 1, "target": row.Target, "launch": launch, "window_epoch": epoch, "window_request_id": opened, "pending_id": pending, "dialog_waiting": f.dialog, "coordinator_count": f.count, "locked": f.locked}
+		if f.sendOffered && row.Target == f.row.Target {
+			status["offered_ops"] = []string{"stop", "start", clientapi.WindowOpSend}
+		}
 		if epoch != 0 {
 			if !f.omitHeldLaunch {
 				status["window_launch"] = launch
@@ -446,6 +460,17 @@ func (f *controlFixture) resultLocked(r clientapi.Request) any {
 			result = "done"
 		}
 		return clientapi.Admitted{CommandID: cmd.CommandID, Admission: "admission", Receipt: clientapi.LeadReceipt{Result: result, Launch: cmd.Launch}}
+	case clientapi.OpLeadSend:
+		s, err := clientapi.DecodeLeadSend(r.Params)
+		if err != nil {
+			return clientapi.ErrorBody{Code: clientapi.CodeForbidden, Message: "the desk operation is not authorized"}
+		}
+		receipt := clientapi.LeadReceipt{Result: "done"}
+		if len(f.sendReceipts) > 0 {
+			receipt, f.sendReceipts = f.sendReceipts[0], f.sendReceipts[1:]
+		}
+		receipt.Launch = s.Launch
+		return clientapi.Admitted{CommandID: s.CommandID, Admission: "admission", Receipt: receipt}
 	}
 	return nil
 }

@@ -57,6 +57,16 @@ type deskState struct {
 	// connection's window request is live they stand in for a selection that
 	// a vanished row emptied, so the row finds its lead again when it returns.
 	lastTarget, lastLaunch string
+
+	// compose is the compose screen while it is shown (see openCompose). The
+	// draft is kept for the lead and launch of draftRow when that screen
+	// closes and after a send that was not sent; a reconnect drops it, as it
+	// drops all keyboard input.
+	compose  *composeSession
+	draft    desk.Draft
+	draftRow clientapi.WindowTarget
+	// send is the send a confirmation of lead.send shows.
+	send sendPrompt
 }
 
 // Screens derived from the same prompt share this cancellation flag. A new
@@ -118,8 +128,10 @@ func (s deskState) viewInput(now time.Time) viewInput {
 	}
 	return viewInput{
 		Selected:       selected,
-		AwaitReceipt:   s.pending.count != 0,
+		AwaitReceipt:   s.pending.awaits(),
+		TableFull:      s.pending.full(),
 		BrakeBlocked:   s.pending.blocksBrake(row.Target),
+		SendBlocked:    s.pending.blocksSend(),
 		Confirmable:    confirmable(row.LeadRole),
 		Rows:           len(s.rows),
 		StaleFirst:     row.Stale && row.Launch == nil,
@@ -159,6 +171,8 @@ func (s *deskState) forgetSelection() {
 	s.status = statusRead{}
 	s.root = clientapi.DeskStopStatus{}
 	s.confirm = desk.Confirmation{}
+	s.send = sendPrompt{}
+	s.closeCompose()
 	if s.requestID == "" || s.card.ID != s.requestID {
 		s.clearCard()
 	}
@@ -290,6 +304,10 @@ func (s *deskState) refresh(ctx context.Context, c deskRPC) error {
 			s.confirm = desk.Confirmation{}
 		}
 	}
+	if s.compose != nil && !s.can(clientapi.OpLeadSend) {
+		s.closeCompose()
+		s.note = sendNotOfferedNote
+	}
 	return nil
 }
 
@@ -401,7 +419,13 @@ func (s *deskState) request(ctx context.Context, c deskRPC, op string) error {
 	switch op {
 	case clientapi.OpWindowRequest:
 		params["targets"] = []map[string]string{{"target": sel.Target, "launch_id": sel.Launch}}
-		params["ops"] = []string{"stop", "start"}
+		ops := []string{"stop", "start"}
+		// Send only where the row's status offers it: a daemon refuses a
+		// request that names an operation it does not offer.
+		if s.status.Outcome == readOK && s.status.Offers(clientapi.WindowOpSend) {
+			ops = append(ops, clientapi.WindowOpSend)
+		}
+		params["ops"] = ops
 	case clientapi.OpStartRequest:
 		params["v"] = 1
 		params["launch"], params["window_epoch"] = sel.Launch, sel.Epoch
@@ -444,6 +468,8 @@ func (s deskState) canSubmit(c desk.Confirmation) bool {
 		if s.generation == nil || !s.generation.rootExpires.Equal(s.root.ExpiresAt) {
 			return false
 		}
+	case clientapi.OpLeadSend:
+		return s.sendStillShown(c)
 	}
 	return s.selectionFor(c.Op) == c.Selection && s.can(c.Op)
 }
@@ -479,7 +505,7 @@ func (p *pendingCommands) blocksBrake(target string) bool {
 		return true
 	}
 	for _, item := range p.items[:p.count] {
-		if item.target == target {
+		if item.target == target && item.Op != clientapi.OpLeadSend {
 			return true
 		}
 	}
@@ -505,11 +531,18 @@ func (p *pendingCommands) next() {
 }
 
 // The submission gate has checked capacity and target before dispatch.
-func (p *pendingCommands) add(item pendingCommand) {
+// add reports false, and adds nothing, when the table is full.
+func (p *pendingCommands) add(item pendingCommand) bool {
+	if p.full() {
+		return false
+	}
 	p.cursor = p.count
 	p.items[p.cursor] = item
 	p.count++
+	return true
 }
+
+func (p *pendingCommands) full() bool { return p.count >= len(p.items) }
 
 func (p *pendingCommands) settle() {
 	copy(p.items[p.cursor:], p.items[p.cursor+1:p.count])
@@ -522,12 +555,17 @@ func (p *pendingCommands) settle() {
 // submit uses the worker's refreshed facts and checks time-sensitive permissions
 // again after the verified screen has been published.
 func (s *deskState) submit(ctx context.Context, c deskRPC, shown desk.Confirmation, outcome *string) error {
-	if s.generation.cancelled.Load() || !s.canSubmit(shown) {
+	// A command needs a place for its unresolved ID: nothing is added to a
+	// full table, whatever the view offered.
+	if s.generation.cancelled.Load() || !s.canSubmit(shown) || (!revocation(shown.Op) && s.pending.full()) {
 		s.note = "Selection or permission changed. Action cancelled."
 		return nil
 	}
 	if revocation(shown.Op) {
 		return s.revoke(ctx, c, shown.Op, outcome)
+	}
+	if shown.Op == clientapi.OpLeadSend {
+		return s.submitSend(ctx, c, shown, outcome)
 	}
 	id := freshID()
 	cmd := clientapi.LeadCommand{Version: 1, CommandID: id, Launch: shown.Launch}
@@ -551,24 +589,25 @@ func (s *deskState) submit(ctx context.Context, c deskRPC, shown desk.Confirmati
 		}
 		return err
 	}
-	return s.readReceipt(raw, outcome)
+	_, err := s.readReceipt(raw, outcome)
+	return err
 }
 
-func (s *deskState) readReceipt(raw json.RawMessage, outcome *string) error {
+func (s *deskState) readReceipt(raw json.RawMessage, outcome *string) (clientapi.LeadReceipt, error) {
 	item := &s.pending.items[s.pending.cursor]
 	receipt, err := clientapi.DecodeDeskReceipt(raw, item.Command.CommandID)
 	if err != nil {
-		return err
+		return receipt, err
 	}
 	item.result = deskReceiptResult(item.Op, receipt)
 	s.note, *outcome = "", ""
 	if receipt.Result == "uncertain" {
-		return nil
+		return receipt, nil
 	}
 	s.note = item.message()
 	*outcome = s.note
 	s.pending.settle()
-	return nil
+	return receipt, nil
 }
 
 // Only the explicit lookup key calls this. A refusal, malformed reply or
@@ -578,7 +617,7 @@ func (s *deskState) lookupReceipt(ctx context.Context, c deskRPC, outcome *strin
 	item := s.pending.current()
 	err := c.Call(ctx, item.target, clientapi.OpReceiptLookup, item.ReceiptLookup, &raw)
 	if err == nil {
-		err = s.readReceipt(raw, outcome)
+		_, err = s.readReceipt(raw, outcome)
 	}
 	if err != nil {
 		s.note = "Receipt unavailable."
@@ -592,6 +631,9 @@ func (s *deskState) lookupReceipt(ctx context.Context, c deskRPC, outcome *strin
 
 // deskReceiptResult displays only refusal words the desk knows.
 func deskReceiptResult(op string, receipt clientapi.LeadReceipt) string {
+	if op == clientapi.OpLeadSend {
+		return sendResultWords(receipt)
+	}
 	if op == clientapi.OpLeadStart && receipt.Result == "not-done" {
 		if receipt.Reason == wire.PreflightRefused {
 			return "refused"

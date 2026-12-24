@@ -186,7 +186,7 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 	defer tick.Stop()
 	for {
 		if !s.promptLive() {
-			s.confirm = desk.Confirmation{}
+			s.confirm, s.send = desk.Confirmation{}, sendPrompt{}
 		}
 		shown := s
 		if !publish(ctx, updates, &shown) {
@@ -217,6 +217,17 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 			// A key for a superseded screen never acts. The terminal's loop
 			// drops such keys before this and tells the user (see missedKey).
 			if k.screen != &shown {
+				continue
+			}
+			// The keyboard reader has applied the text to the compose
+			// screen's draft. Only its two keys come here.
+			if s.compose != nil {
+				switch k.key {
+				case keyReview:
+					s.review()
+				case keyComposeClose:
+					s.closeCompose()
+				}
 				continue
 			}
 			if s.promptLive() {
@@ -312,6 +323,8 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 					if err == nil {
 						err = readOnce(call)
 					}
+				case clientapi.OpLeadSend:
+					s.openCompose()
 				default:
 					s.generation = new(confirmationGeneration)
 					if b.op == clientapi.OpLeadStop {
