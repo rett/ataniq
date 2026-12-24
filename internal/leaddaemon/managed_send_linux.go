@@ -52,6 +52,22 @@ import (
 // any minute.
 const maxSendsPerMinute = 6
 
+// sendQuestionBound is the one bound of the question whether a lead takes
+// messages, asked for window.status, for a window request that names send and
+// before a send's admission. It cuts off the dial and the holder's exchange
+// (the authenticated greeting and the status answer) together. The reads
+// before them, of the in-memory directory and registry, take no context: they
+// are short reads under the registry's mutex, and the bound does not cut them
+// off; a question whose reads ran past the bound is answered "takes no
+// messages" (asks checks the context after each holder). Under the bound the
+// dial tries once (withSingleTry): a missing, refused or busy control socket
+// is a no at once. A holder that answers too late, or not at all, counts as
+// one that takes no messages. The desk's refresh of the status has 5 s for all
+// its reads; the dial timeout (20 s) and the control timeout (30 s) of every
+// other holder call (stop, the inject request after admission, a view) are
+// untouched.
+const sendQuestionBound = 300 * time.Millisecond
+
 // sendUnproven is the reason of an uncertain send for which the holder gave no
 // result that says what happened: a lost connection after the request left, a
 // timeout, an answer that cannot be read, or a refusal that the daemon does not
@@ -66,7 +82,11 @@ var errSendNotPermitted = errors.New("leaddaemon: the waiver does not permit sen
 // cannot be resolved.
 type sendHolders interface {
 	// takesMessages reports whether the holder's status says it takes
-	// messages. Any failure is false.
+	// messages. Any failure is false. The daemon calls it only through
+	// [managedSends.asks], whose context carries sendQuestionBound and
+	// withSingleTry; its dial and its exchange with the holder must give up
+	// when that context ends. Its reads of the directory and the registry
+	// take no context and are not cut off.
 	takesMessages(ctx context.Context, p clientapi.Principal, target string, launch deskcontrol.LaunchID) bool
 	// inject sends one inject request with the message ID and the text and
 	// returns the holder's answer as it gave it. An error says that no
@@ -87,9 +107,10 @@ type managedSends struct {
 	// mu serializes sends, so that a send sees the result of the one before
 	// it. It is one mutex for the daemon, held across the holder's status
 	// call, the admission and the inject call: one holder that does not
-	// answer delays every lead's send, from any principal, by up to twice
-	// managedControlTimeout plus the dial, and a request that waits for mu
-	// does not watch its context.
+	// answer delays every lead's send, from any principal, by up to
+	// sendQuestionBound and then managedControlTimeout plus the dial, and a
+	// request that waits for mu does not watch its context. The window
+	// status and the window request never take it.
 	mu sync.Mutex
 	// locks holds, for each locked launch, the command ID of the launch's
 	// latest send that the journal holds uncertain, whether or not it
@@ -103,6 +124,56 @@ type managedSends struct {
 	// spent holds the admission times of each principal's sends in the last
 	// minute.
 	spent map[clientapi.Principal][]time.Time
+
+	// busyMu guards busy, which counts, for each principal and command ID,
+	// the sends in the handler now, from the decode of the request to its
+	// answer, also while they wait for mu: RefuseSend answers none of them
+	// "not sent". busyMu is never held across a holder call or a wait for
+	// mu.
+	busyMu sync.Mutex
+	busy   map[sendCommand]int
+}
+
+// sendCommand is one principal's command ID.
+type sendCommand struct {
+	p  clientapi.Principal
+	id string
+}
+
+// enter counts a send of p with the command ID id in the handler, until the
+// returned function runs.
+func (s *managedSends) enter(p clientapi.Principal, id string) func() {
+	k := sendCommand{p, id}
+	s.busyMu.Lock()
+	defer s.busyMu.Unlock()
+	if s.busy == nil {
+		s.busy = map[sendCommand]int{}
+	}
+	s.busy[k]++
+	return func() {
+		s.busyMu.Lock()
+		defer s.busyMu.Unlock()
+		if s.busy[k]--; s.busy[k] <= 0 {
+			delete(s.busy, k)
+		}
+	}
+}
+
+// known reports whether the command ID id of p may name a send that the desk
+// admitted, or may still admit: a send with that ID is in the handler now,
+// the journal holds the ID in any form (this send's binding or another
+// epoch, launch, operation or payload), or the journal cannot be read. The
+// handler is asked first and the journal under busyMu: a send leaves the
+// handler only after its admission record is in the journal, so a send that
+// leaves between the two reads is still seen.
+func (s *managedSends) known(j *managedJournal, p clientapi.Principal, id string) bool {
+	s.busyMu.Lock()
+	defer s.busyMu.Unlock()
+	if s.busy[sendCommand{p, id}] > 0 || !j.Available() {
+		return true
+	}
+	_, found := j.Lookup(controljournal.Principal(p), id)
+	return found || !j.Available()
 }
 
 // newManagedSends makes the send state, with the locks read back from the
@@ -173,6 +244,32 @@ func (j *managedJournal) sendLocks() (map[sendLaunch]string, error) {
 	return locks, nil
 }
 
+// asks reports whether every one of refs is a launch whose holder says it
+// takes messages, asked within one sendQuestionBound for all of them together
+// and with one try for each dial. A ref named twice is asked once. The refs
+// are asked in turn, and the first no ends the question, so a ref never waits
+// for another's holder longer than the one bound. A holder that has not
+// answered when the bound passes is a no, and its call has ended, its
+// connection and dial closed, when asks returns.
+func (s *managedSends) asks(ctx context.Context, p clientapi.Principal, refs ...deskcontrol.TargetRef) bool {
+	if len(refs) == 0 {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(withSingleTry(ctx), sendQuestionBound)
+	defer cancel()
+	asked := map[deskcontrol.TargetRef]bool{}
+	for _, ref := range refs {
+		if asked[ref] {
+			continue
+		}
+		asked[ref] = true
+		if ref.Launch == "" || !s.holders.takesMessages(ctx, p, string(ref.Target), ref.Launch) || ctx.Err() != nil {
+			return false
+		}
+	}
+	return true
+}
+
 // allow reports whether p may have one more send admitted at now.
 func (s *managedSends) allow(p clientapi.Principal, now time.Time) bool {
 	kept := s.spent[p][:0]
@@ -225,6 +322,10 @@ func (h *deskOperations) send(ctx context.Context, target string, raw json.RawMe
 		h.m.desk.NoteRefusal(p, conn)
 		return nil, controlForbidden
 	}
+	// Counted from here, before the first journal lookup, to the answer: a
+	// request with the same command ID that the capability check sends to
+	// RefuseSend meanwhile is not told "not sent".
+	defer ss.enter(p, s.CommandID)()
 	cmd := s.Command()
 	req := commandAdmission(cmd, target, deskcontrol.OpSend)
 	// There is no turn source in this version: the expected turn is zero.
@@ -238,23 +339,33 @@ func (h *deskOperations) send(ctx context.Context, target string, raw json.RawMe
 	if old, ok := h.previous(p, req, ""); ok {
 		return old.reply(h.m.desk, p, conn)
 	}
+	// Every refusal from here to the admission is one of its own, which says
+	// that nothing was admitted, with its reason: the desk keeps the draft.
 	if ss.permit() != nil {
-		return nil, controlForbidden
+		return nil, clientapi.SendRefusal(clientapi.SendRefusedWaiver)
 	}
 	now := ss.now()
 	if !ss.allow(p, now) {
 		h.m.desk.NoteRefusal(p, conn)
-		return nil, controlForbidden
+		return nil, clientapi.SendRefusal(clientapi.SendRefusedRate)
 	}
-	if !ss.holders.takesMessages(ctx, p, target, req.Ref.Launch) {
-		return nil, controlForbidden
+	if !ss.asks(ctx, p, req.Ref) {
+		return nil, clientapi.SendRefusal(clientapi.SendRefusedNotOffered)
 	}
 	adm, err := h.m.desk.Admit(p, conn, req)
 	if err != nil {
 		if old, ok := h.previous(p, req, ""); ok {
 			return old.reply(h.m.desk, p, conn)
 		}
-		return nil, controlForbidden
+		// ErrJournal: the admitted record may have reached the journal, and
+		// a restart would hold the send uncertain. It, and every refusal
+		// that admitRefusal does not name, answers forbidden: the desk
+		// reads its outcome as unknown.
+		reason, before := admitRefusal(err)
+		if !before {
+			return nil, controlForbidden
+		}
+		return nil, clientapi.SendRefusal(reason)
 	}
 	ss.spent[p] = append(ss.spent[p], now)
 	at := sendLaunch{req.Ref.Target.JournalID(), string(req.Ref.Launch)}
@@ -281,6 +392,76 @@ func (h *deskOperations) send(ctx context.Context, target string, raw json.RawMe
 		ss.settle(at, s.CommandID, result)
 	}
 	return receipt, nil
+}
+
+// admitRefusal reads a refusal of [deskcontrol.Desk.Admit] for a send. before
+// is true only for the errors listed by name that Admit returns before it
+// appends the admitted record, so that nothing was admitted: the home has no
+// session; no window of the connection allows send on the launch (none,
+// expired or closed, a locked desk, another connection, launch or epoch, an
+// operation the window does not hold); a request that is malformed; or no
+// randomness for the admission ID. Every other error is false and answers
+// forbidden: ErrJournal (the record may be in the journal), ErrAlreadyAdmitted
+// and ErrCommandConflict (the desk holds the command ID, which the handler's
+// journal lookup before Admit missed), and any error not listed here, also
+// one that a later Admit adds.
+func admitRefusal(err error) (reason string, before bool) {
+	switch {
+	case errors.Is(err, deskcontrol.ErrJournal), errors.Is(err, deskcontrol.ErrAlreadyAdmitted), errors.Is(err, deskcontrol.ErrCommandConflict):
+		return "", false
+	case errors.Is(err, deskcontrol.ErrNoHomeSession):
+		return clientapi.SendRefusedNoSession, true
+	case errors.Is(err, deskcontrol.ErrNoWindow), errors.Is(err, deskcontrol.ErrTargetNotHeld),
+		errors.Is(err, deskcontrol.ErrOpNotAllowed), errors.Is(err, deskcontrol.ErrLocked), errors.Is(err, deskcontrol.ErrNoConnection):
+		return clientapi.SendRefusedWindow, true
+	case errors.Is(err, deskcontrol.ErrBadRequest), errors.Is(err, deskcontrol.ErrRandomness):
+		return clientapi.SendRefusedAdmission, true
+	}
+	return "", false
+}
+
+// RefuseSend answers a send that is not offered now and that has no
+// admission (clientapi.SendRefuser): its capability is gone, because no window
+// of the connection allows send on the launch, the desk is locked, or the
+// lead's row or launch changed. A send that does not decode, one under root's
+// break-glass window, and every request of a desk composed without send keep
+// the answer forbidden, as before.
+//
+// It never says "not sent" for a command ID that may have been admitted: when
+// a send with the ID is in the handler now (between its decode and its
+// answer, also between the holder's status and the admission on another
+// connection), when the journal holds the ID in any form, and when the
+// journal cannot be read, the answer stays forbidden, which the desk reads as
+// an unknown outcome. That covers an admission whose journal write failed
+// (ErrJournal) while the journal stays unusable; a journal that works again
+// and holds no record of the ID shows that it was not admitted, and the
+// refusal is then true. What the daemon cannot see is a request with the same
+// ID that it has not yet read, or that has passed the capability check and
+// not yet reached the handler's decode: such a request is admitted, or
+// refused, by its own answer.
+func (h *deskOperations) RefuseSend(ctx context.Context, target string, raw json.RawMessage) *clientapi.ErrorBody {
+	p, pok := clientapi.PrincipalFromContext(ctx)
+	ss := h.sends
+	if !pok || ss == nil {
+		return nil
+	}
+	s, err := clientapi.DecodeLeadSend(raw)
+	if err == nil {
+		_, err = clientapi.SendText(s)
+	}
+	if err != nil || ss.known(h.m.journal, p, s.CommandID) {
+		return nil
+	}
+	if w := h.m.desk.State(p).Window; w != nil && w.BreakGlass {
+		return nil
+	}
+	if ss.permit() != nil {
+		return clientapi.SendRefusal(clientapi.SendRefusedWaiver)
+	}
+	if launch, ok := (managedDeskDirectory{h.m}).Launch(p, deskcontrol.Target(target)); !ok || "launch/"+string(launch) != s.Launch {
+		return clientapi.SendRefusal(clientapi.SendRefusedNotOffered)
+	}
+	return clientapi.SendRefusal(clientapi.SendRefusedWindow)
 }
 
 // sendResult reads the holder's answer to an inject request. done is only
@@ -316,12 +497,13 @@ func sendResult(resp wire.Response, err error) (result, reason string) {
 	return resultUncertain, sendUnproven
 }
 
-// offersSend reports whether a window request for the target at its launch
-// may name send now: the waiver permits it, the target has a launch, and the
-// holder's status says it takes messages.
-func (h *deskOperations) offersSend(ctx context.Context, p clientapi.Principal, target string, launch deskcontrol.LaunchID) bool {
+// offersSend reports whether a window request for the targets at their
+// launches may name send now: the waiver permits it, every target has a
+// launch, and each holder's status says, within the one sendQuestionBound of
+// the question, that it takes messages.
+func (h *deskOperations) offersSend(ctx context.Context, p clientapi.Principal, refs ...deskcontrol.TargetRef) bool {
 	ss := h.sends
-	return ss != nil && launch != "" && ss.permit() == nil && ss.holders.takesMessages(ctx, p, target, launch)
+	return ss != nil && ss.permit() == nil && ss.asks(ctx, p, refs...)
 }
 
 // managedSendHolders reaches a lead's holder as the managed view does: the

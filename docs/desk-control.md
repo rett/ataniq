@@ -537,7 +537,10 @@ request ID, or a reply with conflicting or misspelled members, requires
 reconciliation.
 A submitted start, stop or brake-stop
 can receive `forbidden` or `internal` after admission. The desk reports its
-outcome as unknown and names the local command ID.
+outcome as unknown and names the local command ID. So does a send, except for
+the one refusal that says it was never admitted, `send-refused` (see
+[refused before admission](#refused-before-admission)). The desk reads
+`send-refused` on any other command as an outcome unknown.
 
 ### Window requests and status
 
@@ -819,6 +822,28 @@ card then says that the desk may send messages to the leads it names. A send
 to a lead whose holder does not take messages is refused before admission and
 spends nothing.
 
+The daemon asks the holder whether it takes messages with one bound of
+300 ms, which cuts off the connection and the holder's exchange (its greeting
+and its status answer) together. The daemon's reads of its directory and
+registry before them are short reads in memory under the registry's lock. The
+bound does not cut them off, and a question whose reads ran past the bound is
+answered "takes no messages". It connects once: a missing control socket
+(the holder ended by itself and removed it), a refused or busy one, a holder
+that accepts and does not answer, an answer it cannot read and the bound
+passing all count as "takes no messages". The status read then answers at once
+without `offered_ops`, with every other member as for a healthy holder that
+takes no messages. It never fails, never ends the connection and writes
+nothing because of the holder. A status read is of one row and asks only that
+row's holder. A window request that names `send` asks each of its targets'
+holders once, under one bound of 300 ms for all of them, and is refused as
+`forbidden`, as for a holder that takes no messages, when one of them does not
+say yes in time. The desk refreshes its status every 2 seconds with 5 seconds
+for all the reads of a refresh, so a stuck or vanished holder no longer ends
+the desk's session: the desk keeps the row, its stop, brake-stop and window
+request, and shows no `m`. Every other holder call keeps its own bounds: 20
+seconds to connect and 30 seconds for the control exchange, for a stop, the
+inject request of an admitted send and a view.
+
 ### The request
 
 On the authenticated control stream, call `lead.send` on the directory target
@@ -840,8 +865,57 @@ of the admission is zero. A principal may have six sends admitted in any
 minute; this count starts again at a daemon restart. A refused, malformed or
 unoffered send writes nothing to the lead. The daemon takes one send at a
 time for all leads, so a holder that does not answer delays every other
-send, for up to twice the holder's 30-second control timeout plus the
+send: for up to the 300 ms of the question before the admission, and after
+the admission for up to the holder's 30-second control timeout plus the
 connect.
+
+### Refused before admission
+
+A send that the daemon refuses before its admission is answered with an error
+of its own, code `send-refused`, whose `message` is exactly one reason word.
+Nothing was admitted, nothing reached the lead, and the control journal holds
+nothing of it but what any refusal leaves. The rate is not spent. The reasons
+are a closed list:
+
+- `waiver`: the installed waiver no longer permits send.
+- `rate`: the principal had six sends admitted in the last minute.
+- `not-offered`: the lead does not take messages now: its holder said no, did
+  not answer within the 300 ms, or has gone (the lead ended between the last
+  status read and the send), or the send names a launch that is no longer the
+  row's.
+- `no-session`: the home has no session (the home service is down or
+  restarting).
+- `window`: no open window of this connection allows send on the launch: it
+  was never opened with send, expired or closed, the desk is locked, or the
+  window holds another launch or epoch.
+- `admission`: the desk refused the request as malformed, or had no randomness
+  for the admission ID. Either refusal comes before the admitted record.
+
+A newer daemon may add a word; a desk that does not know it shows the plain
+refusal. A request that does not decode, including a text or command ID that
+the strict decode refuses, is still `forbidden`, and so is a send under root's
+break-glass window. `forbidden` after admission stays ambiguous, as for a stop:
+the daemon answers it when it cannot report an admitted send, when the
+admission's record could not be written (the record may have reached the
+journal, so the outcome is unknown), and for every refusal of the admission
+that is not one of the named ones above, such as a command ID the desk already
+holds. The desk reads that as an outcome unknown, as before.
+
+The daemon never answers `send-refused` for a command ID that may have been
+admitted. A request whose window no longer allows send is answered from the
+journal first, as any retry is. When the journal holds the command ID in any
+form (this send, or one with another epoch, launch or text), when a send with
+that ID is in the daemon's hands on another connection, and when the journal
+cannot be read, the answer stays `forbidden`. A journal that works again and
+holds no record of the ID shows that the send was not admitted, and the
+refusal is then true.
+
+The answer is additive. A desk of this version gets `send-refused` from its
+client as a refusal with its reason and never as an outcome unknown. An older
+desk shows `clientapi: server answered "send-refused" (COMMAND_ID)`, keeps the
+draft and the session, and gives the next try a new command ID. A desk of this
+version against an older daemon gets `forbidden` for these sends, and ends the
+session with the outcome unknown, as before.
 
 The text exists only for the length of the request. The control journal, the
 receipt, the log and every error hold the command ID, the launch, the SHA-256
@@ -928,6 +1002,18 @@ The result shows as a receipt of `lead.send`:
 - `sent`: the draft is cleared.
 - `not sent`, with a plain reason: nothing was written. The draft is kept,
   and the next try gets a new command ID.
+- One line `not sent: REASON WORDS`, without a command ID, for a send that the
+  daemon [refused before admission](#refused-before-admission). Nothing was
+  admitted, so there is nothing to look up. The draft, the session and the
+  window stay; `m`, Ctrl-S and `y` send the same draft with a new command ID.
+  The words are the desk's own, never the daemon's text:
+  - `waiver`: `not sent: the waiver does not permit messages now`
+  - `rate`: `not sent: six messages a minute at most; send it again later`
+  - `not-offered`: `not sent: this lead does not take messages now`
+  - `no-session`: `not sent: the home has no session`
+  - `window`: `not sent: no open window allows messages to this lead`
+  - `admission`, or a word the desk does not know:
+    `not sent: refused before it was admitted`
 - `uncertain: look at the view; it is not sent again`: the draft is cleared
   and the desk keeps the command ID for that launch, as an unresolved
   command. `r` reads its receipt. The desk never sends a message again by

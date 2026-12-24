@@ -404,6 +404,16 @@ func (s *deskState) submitSend(ctx context.Context, c deskRPC, shown desk.Confir
 	s.note, *outcome = "", ""
 	var raw json.RawMessage
 	if err := c.Call(ctx, shown.Target, clientapi.OpLeadSend, req, &raw); err != nil {
+		if reason, before := clientapi.SendRefusalReason(err); before {
+			// The daemon refused the send before its admission: nothing was
+			// admitted or written. The draft, the session and the window stay,
+			// and the uncertain send it named stays unresolved. The next try
+			// gets a new command ID.
+			s.pending.settle()
+			*outcome = sendRefusedWords(reason)
+			s.note = *outcome
+			return nil
+		}
 		var refused *clientapi.Error
 		if errors.As(err, &refused) {
 			// Nothing was admitted: the draft stays for another try.
@@ -462,6 +472,25 @@ func sendResultWords(r clientapi.LeadReceipt) string {
 		return "not sent"
 	}
 	return r.Result
+}
+
+// sendRefusedWords is the one line of a send that the daemon refused before
+// its admission (clientapi.CodeSendRefused), by its reason. A reason the desk
+// does not know gets the plain words; the daemon's text is never shown.
+func sendRefusedWords(reason string) string {
+	switch reason {
+	case clientapi.SendRefusedWaiver:
+		return "not sent: the waiver does not permit messages now"
+	case clientapi.SendRefusedRate:
+		return "not sent: six messages a minute at most; send it again later"
+	case clientapi.SendRefusedNotOffered:
+		return "not sent: this lead does not take messages now"
+	case clientapi.SendRefusedNoSession:
+		return "not sent: the home has no session"
+	case clientapi.SendRefusedWindow:
+		return "not sent: no open window allows messages to this lead"
+	}
+	return "not sent: refused before it was admitted"
 }
 
 // uncertainSend is the command ID of the latest send to target at launch

@@ -117,7 +117,11 @@ type controlFixture struct {
 	// answered with the next of sendReceipts, or done.
 	sendOffered, sendGranted bool
 	sendReceipts             []clientapi.LeadReceipt
-	terminal                 *deskTerminal // the session's, with startTerminal
+	// sendRefusals, while it has any, answers lead.send with the next as
+	// the daemon's refusal before admission: clientapi.SendRefusal of the
+	// word, or the raw word when it is not one of the list.
+	sendRefusals []string
+	terminal     *deskTerminal // the session's, with startTerminal
 }
 
 func newControlPeer(t *testing.T) *controlFixture {
@@ -464,6 +468,13 @@ func (f *controlFixture) resultLocked(r clientapi.Request) any {
 		s, err := clientapi.DecodeLeadSend(r.Params)
 		if err != nil {
 			return clientapi.ErrorBody{Code: clientapi.CodeForbidden, Message: "the desk operation is not authorized"}
+		}
+		if len(f.sendRefusals) > 0 {
+			reason := f.sendRefusals[0]
+			f.sendRefusals = f.sendRefusals[1:]
+			body := *clientapi.SendRefusal(reason)
+			body.Message = reason
+			return body
 		}
 		receipt := clientapi.LeadReceipt{Result: "done"}
 		if len(f.sendReceipts) > 0 {

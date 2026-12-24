@@ -9,6 +9,7 @@ import (
 	"go/parser"
 	"go/token"
 	"maps"
+	"net"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -57,7 +58,9 @@ type sendHolderFake struct {
 func (f *sendHolderFake) takesMessages(ctx context.Context, _ clientapi.Principal, _ string, _ deskcontrol.LaunchID) bool {
 	f.mu.Lock()
 	f.statuses++
-	f.ctx = ctx
+	// The question's own context ends with its bound; the kept one has its
+	// principal and connection and no deadline.
+	f.ctx = context.WithoutCancel(ctx)
 	takes, hook := f.takes, f.inStatus
 	f.mu.Unlock()
 	if hook != nil {
@@ -212,10 +215,35 @@ func (f *sendFixture) want(id, uncertain, result, reason string) {
 	}
 }
 
+// refused holds a send that is refused: forbidden, or refused before its
+// admission with a reason of the list. forbidden and refusedBefore say which.
 func (f *sendFixture) refused(r clientapi.Response) {
 	f.t.Helper()
+	ok := r.Error != nil && r.Error.Code == clientapi.CodeForbidden
+	if !r.OK && r.Error != nil && !ok {
+		reason, before := clientapi.SendRefusalReason(&clientapi.Error{Code: r.Error.Code, Message: r.Error.Message})
+		ok = before && reason != ""
+	}
+	if r.OK || !ok {
+		f.t.Fatalf("a send that should be refused: %+v %+v", r, r.Error)
+	}
+}
+
+// forbidden holds a send that is refused as forbidden, as a request that
+// does not decode is.
+func (f *sendFixture) forbidden(r clientapi.Response) {
+	f.t.Helper()
 	if r.OK || r.Error == nil || r.Error.Code != clientapi.CodeForbidden {
-		f.t.Fatalf("a send that should be refused: %+v", r)
+		f.t.Fatalf("a send that should be forbidden: %+v %+v", r, r.Error)
+	}
+}
+
+// refusedBefore holds a send refused before its admission for reason: the
+// refusal of its own, whose message is the reason.
+func (f *sendFixture) refusedBefore(r clientapi.Response, reason string) {
+	f.t.Helper()
+	if r.OK || r.Error == nil || r.Error.Code != clientapi.CodeSendRefused || r.Error.Message != reason {
+		f.t.Fatalf("a send that should be refused before its admission for %q: %+v %+v", reason, r, r.Error)
 	}
 }
 
@@ -287,6 +315,39 @@ func TestManagedSend(t *testing.T) {
 	t.Run("NoDecisionStartEnrolmentOrIntake", testSendPorts)
 	t.Run("HolderRequests", testSendHolders)
 	t.Run("Imports", testSendImports)
+	t.Run("AdmitRefusals", testSendAdmitRefusals)
+}
+
+// testSendAdmitRefusals holds which refusals of the admission are a send's
+// refusal before admission: only those named, which Admit returns before it
+// appends the admitted record. Every other one answers forbidden.
+func testSendAdmitRefusals(t *testing.T) {
+	before := map[error]string{
+		deskcontrol.ErrNoHomeSession: clientapi.SendRefusedNoSession,
+		deskcontrol.ErrNoWindow:      clientapi.SendRefusedWindow,
+		deskcontrol.ErrTargetNotHeld: clientapi.SendRefusedWindow,
+		deskcontrol.ErrOpNotAllowed:  clientapi.SendRefusedWindow,
+		deskcontrol.ErrLocked:        clientapi.SendRefusedWindow,
+		deskcontrol.ErrNoConnection:  clientapi.SendRefusedWindow,
+		deskcontrol.ErrBadRequest:    clientapi.SendRefusedAdmission,
+		deskcontrol.ErrRandomness:    clientapi.SendRefusedAdmission,
+	}
+	for err, want := range before {
+		if got, ok := admitRefusal(err); !ok || got != want {
+			t.Errorf("%v: %q %v, want %q", err, got, ok, want)
+		}
+	}
+	for _, err := range []error{
+		deskcontrol.ErrAlreadyAdmitted, deskcontrol.ErrCommandConflict, deskcontrol.ErrRate,
+		fmt.Errorf("%w: %w", deskcontrol.ErrJournal, errors.New("disk")),
+		// ErrJournal wraps the log's error, which may itself name a listed one.
+		fmt.Errorf("%w: %w", deskcontrol.ErrJournal, deskcontrol.ErrNoWindow),
+		errors.New("an error a later Admit adds"), nil,
+	} {
+		if got, ok := admitRefusal(err); ok || got != "" {
+			t.Errorf("%v: %q %v, want forbidden", err, got, ok)
+		}
+	}
 }
 
 func testSendDone(t *testing.T) {
@@ -803,7 +864,7 @@ func testSendNotOffered(t *testing.T) {
 	f.holder.set(false, nil)
 	before := f.journalBytes()
 	for i := range 3 {
-		f.refused(f.send("n"+strconv.Itoa(i), "", "hello"))
+		f.refusedBefore(f.send("n"+strconv.Itoa(i), "", "hello"), clientapi.SendRefusedNotOffered)
 	}
 	if !bytes.Equal(before, f.journalBytes()) || len(f.holder.calls()) != 0 {
 		t.Fatal("a send to a lead that is not offered wrote or reached the holder")
@@ -821,7 +882,7 @@ func testSendPermit(t *testing.T) {
 	f.want("s1", "", resultDone, "")
 	f.setPermit(errSendNotPermitted)
 	before := f.journalBytes()
-	f.refused(f.send("s2", "", "hello"))
+	f.refusedBefore(f.send("s2", "", "hello"), clientapi.SendRefusedWaiver)
 	if !bytes.Equal(before, f.journalBytes()) || len(f.holder.calls()) != 1 {
 		t.Fatal("a send that the waiver does not permit wrote or reached the holder")
 	}
@@ -837,7 +898,7 @@ func testSendRate(t *testing.T) {
 		f.want("r"+strconv.Itoa(i), "", resultNotDone, clientapi.SendNotReady)
 	}
 	before := f.commands()
-	f.refused(f.send("over", "", "hello"))
+	f.refusedBefore(f.send("over", "", "hello"), clientapi.SendRefusedRate)
 	if f.commands() != before || len(f.holder.calls()) != maxSendsPerMinute {
 		t.Fatal("a seventh send in a minute wrote or reached the holder")
 	}
@@ -905,8 +966,8 @@ func testSendRepeat(t *testing.T) {
 	if n := len(f.holder.calls()); n != 1 {
 		t.Fatalf("%d holder requests, want 1", n)
 	}
-	// With the window closed, a new send is refused.
-	f.refused(f.send("s2", "", "hello"))
+	// With the window closed, a new send is refused before its admission.
+	f.refusedBefore(f.send("s2", "", "hello"), clientapi.SendRefusedWindow)
 }
 
 func testSendMalformed(t *testing.T) {
@@ -920,7 +981,7 @@ func testSendMalformed(t *testing.T) {
 		strings.Replace(f.params("m1", "", "hello"), `}`, `,"extra":1}`, 1),
 		f.params("m1", "m1", "hello"),
 	} {
-		f.refused(f.ask(clientapi.OpLeadSend, params))
+		f.forbidden(f.ask(clientapi.OpLeadSend, params))
 	}
 	if f.commands() != before || len(f.holder.calls()) != 0 {
 		t.Fatal("a malformed send wrote or reached the holder")
@@ -1155,6 +1216,336 @@ func testSendHolders(t *testing.T) {
 	if (managedSendHolders{views: unreleased.source}).takesMessages(ctx, vrOwner, unreleased.target, launch) || len(unreleased.opened) != 0 {
 		t.Fatal("a holder that was not released was asked")
 	}
+}
+
+// deskClient makes the desk's own client (clientapi.OpenDesk) the owner's
+// control connection of the composed desk, in place of the fixture's raw one,
+// whose window ends with it.
+func (f *sendFixture) deskClient() (*clientapi.DeskClient, net.Conn) {
+	f.t.Helper()
+	f.c.Close()
+	return f.deskClientAgain()
+}
+
+// sendBy sends "hello" as id through the desk client.
+func (f *sendFixture) sendBy(d *clientapi.DeskClient, id string) (clientapi.LeadReceipt, error) {
+	return f.sendTextBy(d, id, "hello")
+}
+
+// sendTextBy sends text as id through the desk client.
+func (f *sendFixture) sendTextBy(d *clientapi.DeskClient, id, text string) (clientapi.LeadReceipt, error) {
+	var raw json.RawMessage
+	err := d.Call(context.Background(), f.target, clientapi.OpLeadSend,
+		clientapi.LeadSend{Version: 1, CommandID: id, Launch: f.launch, WindowEpoch: f.epoch, Text: text}, &raw)
+	if err != nil {
+		return clientapi.LeadReceipt{}, err
+	}
+	return clientapi.DecodeDeskReceipt(raw, id)
+}
+
+// TestManagedSendRefusedDeskClient holds, through the desk's own client
+// against the daemon's handler, that every send refused before its admission
+// is the typed refusal with its reason, which admits and writes nothing and
+// leaves the connection and the window, and that an admitted send whose
+// answer is lost is still one whose outcome the desk does not know.
+func TestManagedSendRefusedDeskClient(t *testing.T) {
+	// refusedFor sends id and holds the refusal: its reason, and nothing
+	// admitted, written or sent.
+	refusedFor := func(t *testing.T, f *sendFixture, d *clientapi.DeskClient, id, reason string) {
+		t.Helper()
+		before, calls := f.journalBytes(), len(f.holder.calls())
+		_, err := f.sendBy(d, id)
+		got, refused := clientapi.SendRefusalReason(err)
+		var typed *clientapi.Error
+		if !refused || got != reason || !errors.As(err, &typed) || errors.Is(err, clientapi.ErrBadResponse) {
+			t.Fatalf("send %s: %v, want the refusal %q", id, err, reason)
+		}
+		if !bytes.Equal(before, f.journalBytes()) || len(f.holder.calls()) != calls {
+			t.Fatalf("send %s: the refusal wrote to the journal or reached the holder", id)
+		}
+		if strings.Contains(err.Error(), "hello") {
+			t.Fatalf("send %s: the error holds the text: %v", id, err)
+		}
+	}
+	// open is the desk client with a window that allows send.
+	open := func(t *testing.T) (*sendFixture, *clientapi.DeskClient) {
+		f := newSendFixture(t)
+		d, _ := f.deskClient()
+		f.openWindow(deskcontrol.OpStop, deskcontrol.OpSend)
+		return f, d
+	}
+	// unknown holds the answer the desk reads as an outcome unknown: the
+	// client's ErrBadResponse that names the command, never a refusal.
+	unknown := func(t *testing.T, err error, id string) {
+		t.Helper()
+		var typed *clientapi.Error
+		_, refused := clientapi.SendRefusalReason(err)
+		if refused || errors.As(err, &typed) || !errors.Is(err, clientapi.ErrBadResponse) || !strings.Contains(err.Error(), "Outcome unknown for command "+id) {
+			t.Fatalf("send %s: %v, want an outcome unknown", id, err)
+		}
+		if strings.Contains(err.Error(), "hello") || strings.Contains(err.Error(), "another text") {
+			t.Fatalf("send %s: the error holds the text: %v", id, err)
+		}
+	}
+	// sendsAgain holds that the connection and the window went on: the next
+	// send with a new command ID is done.
+	sendsAgain := func(t *testing.T, f *sendFixture, d *clientapi.DeskClient, id string) {
+		t.Helper()
+		if got, err := f.sendBy(d, id); err != nil || got.Result != resultDone {
+			t.Fatalf("send %s after the refusal: %+v, %v", id, got, err)
+		}
+	}
+
+	t.Run("Waiver", func(t *testing.T) {
+		f, d := open(t)
+		f.setPermit(errSendNotPermitted)
+		refusedFor(t, f, d, "w1", clientapi.SendRefusedWaiver)
+		f.setPermit(nil)
+		sendsAgain(t, f, d, "w2")
+	})
+	t.Run("SeventhInAMinute", func(t *testing.T) {
+		f, d := open(t)
+		for i := range maxSendsPerMinute {
+			if got, err := f.sendBy(d, "r"+strconv.Itoa(i)); err != nil || got.Result != resultDone {
+				t.Fatalf("send %d: %+v, %v", i, got, err)
+			}
+		}
+		refusedFor(t, f, d, "r6", clientapi.SendRefusedRate)
+		f.x.cfg.Clock.(*leadunit.FakeClock).Advance(time.Minute)
+		sendsAgain(t, f, d, "r7")
+	})
+	t.Run("NotOffered", func(t *testing.T) {
+		f, d := open(t)
+		f.holder.set(false, nil)
+		refusedFor(t, f, d, "n1", clientapi.SendRefusedNotOffered)
+		f.holder.set(true, nil)
+		sendsAgain(t, f, d, "n2")
+	})
+	t.Run("NoHomeSession", func(t *testing.T) {
+		f, d := open(t)
+		f.m.home.Close()
+		refusedFor(t, f, d, "h1", clientapi.SendRefusedNoSession)
+	})
+	t.Run("WindowClosed", func(t *testing.T) {
+		f, d := open(t)
+		f.m.desk.CloseFromSeat(f.x.r.owner())
+		refusedFor(t, f, d, "c1", clientapi.SendRefusedWindow)
+		f.openWindow(deskcontrol.OpSend)
+		sendsAgain(t, f, d, "c2")
+	})
+	t.Run("WindowExpired", func(t *testing.T) {
+		f, d := open(t)
+		f.x.cfg.Clock.(*leadunit.FakeClock).Advance(24 * time.Hour)
+		if f.m.desk.State(f.x.r.owner()).Window != nil {
+			t.Fatal("the window did not expire")
+		}
+		refusedFor(t, f, d, "e1", clientapi.SendRefusedWindow)
+	})
+	t.Run("WindowWithoutSend", func(t *testing.T) {
+		f, d := open(t)
+		f.m.desk.CloseFromSeat(f.x.r.owner())
+		f.openWindow(deskcontrol.OpStop)
+		refusedFor(t, f, d, "o1", clientapi.SendRefusedWindow)
+	})
+	t.Run("LeadEndedAfterTheStatus", func(t *testing.T) {
+		// The daemon's own holders: the status offered send, and then the
+		// lead ended, its holder's registry entry closed and its socket gone.
+		x := newSBRig(t)
+		d, _ := x.deskClient()
+		x.openWindow(deskcontrol.OpSend)
+		x.set(sbTakes)
+		if s, _ := x.sbStatusOn(d); !s.Offers(clientapi.WindowOpSend) {
+			t.Fatalf("the status offered %v", s.OfferedOps)
+		}
+		x.endLead()
+		x.set(sbMissing)
+		refusedFor(t, x.sendFixture, d, "l1", clientapi.SendRefusedNotOffered)
+	})
+	t.Run("LostAnswerAfterAdmission", func(t *testing.T) {
+		f := newSendFixture(t)
+		var withhold atomic.Bool
+		d := f.deskClientWithheld(&withhold)
+		f.openWindow(deskcontrol.OpSend)
+		// The answer is withheld: the principal check after the handler
+		// fails while the holder takes the message.
+		f.holder.set(true, func(id, text string) (wire.Response, error) {
+			withhold.Store(true)
+			return injectSubmitted(id, text)
+		})
+		_, err := f.sendBy(d, "x1")
+		unknown(t, err, "x1")
+		if c := f.command("x1"); c.Op != controljournal.OpSend || c.State != controljournal.StateDone {
+			t.Fatalf("journal %+v", c)
+		}
+	})
+	t.Run("JournalFailsAtTheAdmission", func(t *testing.T) {
+		f, d := open(t)
+		j := f.m.journal
+		j.mu.Lock()
+		j.fault = func(stage string) error {
+			// The admission's pin check, before its record: commit holds
+			// j.mu, and the failure breaks the journal.
+			if stage == "read" {
+				j.fault = nil
+				return errors.New("the pin cannot be read")
+			}
+			return nil
+		}
+		j.mu.Unlock()
+		before := f.journalBytes()
+		_, err := f.sendBy(d, "j1")
+		unknown(t, err, "j1")
+		if !bytes.Equal(before, f.journalBytes()) || len(f.holder.calls()) != 0 || j.Available() {
+			t.Fatal("the failed admission wrote, reached the holder or left the journal usable")
+		}
+		// The same ID again, and a new one, while the journal stays unusable:
+		// the daemon cannot say that they were not admitted.
+		_, err = f.sendBy(d, "j1")
+		unknown(t, err, "j1")
+		f.m.desk.CloseFromSeat(f.x.r.owner())
+		_, err = f.sendBy(d, "j1")
+		unknown(t, err, "j1")
+		_, err = f.sendBy(d, "j2")
+		unknown(t, err, "j2")
+		if len(f.holder.calls()) != 0 {
+			t.Fatal("a send reached the holder")
+		}
+	})
+	t.Run("BreakGlass", func(t *testing.T) {
+		f := newSendFixture(t)
+		d, _ := f.deskClient()
+		p := f.x.r.owner()
+		_, err := f.m.desk.BreakGlass(deskcontrol.BreakGlassRequest{Principal: p, ConnHash: deskcontrol.HashConn(f.m.desk.State(p).Conn),
+			Targets: []deskcontrol.Target{deskcontrol.Target(f.target)}, Ops: []deskcontrol.Op{deskcontrol.OpStop}, Duration: time.Minute},
+			func(deskcontrol.Window) error { return nil })
+		if w := f.m.desk.State(p).Window; err != nil || w == nil || !w.BreakGlass {
+			t.Fatalf("no break-glass window: %v", err)
+		}
+		before := f.journalBytes()
+		_, err = f.sendBy(d, "b1")
+		unknown(t, err, "b1")
+		if !bytes.Equal(before, f.journalBytes()) || len(f.holder.calls()) != 0 {
+			t.Fatal("the send under break-glass wrote to the journal or reached the holder")
+		}
+	})
+	t.Run("WindowEndsWhileTheHolderIsAsked", func(t *testing.T) {
+		// The window offered send at the capability check and ended while
+		// the handler asked the holder: the refusal keeps its reason.
+		for _, tc := range []struct {
+			takes  bool
+			reason string
+		}{{false, clientapi.SendRefusedNotOffered}, {true, clientapi.SendRefusedWindow}} {
+			f, d := open(t)
+			f.holder.set(tc.takes, nil)
+			f.holder.inStatus = func() {
+				f.holder.inStatus = nil
+				f.m.desk.CloseFromSeat(f.x.r.owner())
+			}
+			// The window's close is journaled; no command is.
+			commands := f.commands()
+			_, err := f.sendBy(d, "q1")
+			var typed *clientapi.Error
+			if got, refused := clientapi.SendRefusalReason(err); !refused || got != tc.reason || !errors.As(err, &typed) {
+				t.Fatalf("q1: %v, want the refusal %q", err, tc.reason)
+			}
+			if f.commands() != commands || len(f.holder.calls()) != 0 {
+				t.Fatal("q1 was admitted or reached the holder")
+			}
+			if f.m.desk.State(f.x.r.owner()).Window != nil {
+				t.Fatal("the window did not end")
+			}
+		}
+	})
+	t.Run("ReusedCommandID", func(t *testing.T) {
+		f, d := open(t)
+		if got, err := f.sendTextBy(d, "s1", "hello"); err != nil || got.Result != resultDone {
+			t.Fatalf("s1: %+v, %v", got, err)
+		}
+		f.m.desk.CloseFromSeat(f.x.r.owner())
+		// Without a window the send goes to the journal's answer: the same
+		// send gets its receipt, the same ID with another text is not told
+		// "not sent", and an ID the journal does not know is.
+		if got, err := f.sendTextBy(d, "s1", "hello"); err != nil || got.Result != resultDone {
+			t.Fatalf("s1 again: %+v, %v", got, err)
+		}
+		_, err := f.sendTextBy(d, "s1", "another text")
+		unknown(t, err, "s1")
+		refusedFor(t, f, d, "s2", clientapi.SendRefusedWindow)
+		if n := len(f.holder.calls()); n != 1 {
+			t.Fatalf("%d holder requests, want 1", n)
+		}
+	})
+	t.Run("SendInTheHandler", func(t *testing.T) {
+		f, d := open(t)
+		sendsAgain(t, f, d, "a1")
+		ctx := f.holder.ctx
+		f.m.desk.CloseFromSeat(f.x.r.owner())
+		ops := f.x.desk.h.(*deskOperations)
+		// A send of b1 is in the handler (on a connection that ended, say):
+		// a request for b1 that RefuseSend gets is not told "not sent".
+		leave := f.sends().enter(f.x.r.owner(), "b1")
+		if got := ops.RefuseSend(ctx, f.target, json.RawMessage(f.params("b1", "", "hello"))); got != nil {
+			t.Fatalf("a send in the handler was refused: %+v", got)
+		}
+		if got := ops.RefuseSend(ctx, f.target, json.RawMessage(f.params("b2", "", "hello"))); got == nil || got.Message != clientapi.SendRefusedWindow {
+			t.Fatalf("another command ID: %+v", got)
+		}
+		leave()
+		if got := ops.RefuseSend(ctx, f.target, json.RawMessage(f.params("b1", "", "hello"))); got == nil || got.Message != clientapi.SendRefusedWindow {
+			t.Fatalf("b1 once it left the handler: %+v", got)
+		}
+	})
+}
+
+// deskClientAgain opens a desk client once the last control connection ended.
+func (f *sendFixture) deskClientAgain() (*clientapi.DeskClient, net.Conn) {
+	f.t.Helper()
+	return f.deskClientOn(f.x.desk.srv)
+}
+
+// deskClientWithheld closes the fixture's connection and opens a desk client
+// over a server of the daemon's own handler and desk whose principal check
+// fails once withhold is set: an answer the handler gives after that is
+// withheld, as after a withdrawn enrolment, and the desk gets forbidden.
+func (f *sendFixture) deskClientWithheld(withhold *atomic.Bool) *clientapi.DeskClient {
+	f.t.Helper()
+	f.c.Close()
+	srv := clientapi.NewManagedServer(f.x.desk.h, clientapi.ManagedOptions{
+		ResolvePrincipal: func(_ context.Context, c net.Conn) (clientapi.Principal, error) {
+			if withhold.Load() {
+				return clientapi.Principal{}, errors.New("the enrolment was withdrawn")
+			}
+			return c.(mrConn).p, nil
+		},
+		Gate: f.m.desk, OnClose: f.m.desk.OnClose, LivenessInterval: time.Hour,
+	})
+	d, _ := f.deskClientOn(srv)
+	return d
+}
+
+// deskClientOn opens a desk client served by srv once the last control
+// connection ended.
+func (f *sendFixture) deskClientOn(server *clientapi.ManagedServer) (*clientapi.DeskClient, net.Conn) {
+	f.t.Helper()
+	p := f.x.r.owner()
+	for deadline := time.Now().Add(10 * time.Second); f.m.desk.State(p).HasConn; {
+		if time.Now().After(deadline) {
+			f.t.Fatal("the last control connection did not end")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	conn, cli := net.Pipe()
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		server.ServeConn(context.Background(), mrConn{conn, p})
+	}()
+	d, err := clientapi.OpenDesk(cli)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.t.Cleanup(func() { d.Close(); <-ended })
+	return d, cli
 }
 
 // testSendImports holds what the send file may reach: the imports of the

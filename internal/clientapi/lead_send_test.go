@@ -237,6 +237,45 @@ func TestLeadSendLostReplyKeepsCommandID(t *testing.T) {
 	}
 }
 
+// A send refused before its admission reaches the caller as the typed
+// refusal with its reason, and never as an outcome unknown; the same code on
+// another command, which has no such refusal, is unknown.
+func TestLeadSendRefusedBeforeAdmission(t *testing.T) {
+	const prefix = `{"protocol":"ataniq.client/2","request_id":"c-1",`
+	answer := func(reason string) string {
+		return prefix + `"ok":false,"error":{"code":"send-refused","message":"` + reason + `"}}`
+	}
+	for _, reason := range sendRefusals {
+		t.Run(reason, func(t *testing.T) {
+			_, _, err := deskCall(t, OpLeadSend, testSend(), answer(reason))
+			got, refused := SendRefusalReason(err)
+			var typed *Error
+			if !refused || got != reason || !errors.As(err, &typed) || typed.Code != CodeSendRefused || errors.Is(err, ErrBadResponse) {
+				t.Fatalf("error %v, want the refusal %q", err, reason)
+			}
+			if body := SendRefusal(reason); body.Code != CodeSendRefused || body.Message != reason || !sendRefused(OpLeadSend, body) {
+				t.Fatalf("the daemon's body %+v", body)
+			}
+		})
+	}
+	t.Run("a word of a newer daemon", func(t *testing.T) {
+		_, _, err := deskCall(t, OpLeadSend, testSend(), answer("later-word"))
+		if got, refused := SendRefusalReason(err); !refused || got != "" {
+			t.Fatalf("error %v: reason %q, refused %v", err, got, refused)
+		}
+		if body := SendRefusal("later-word"); body.Message != SendRefusedAdmission || sendRefused(OpLeadStop, body) {
+			t.Fatalf("a word off the list gives %+v", body)
+		}
+	})
+	t.Run("another command", func(t *testing.T) {
+		stop := LeadCommand{Version: 1, CommandID: sendID, Launch: sendLaunch, WindowEpoch: 8}
+		_, _, err := deskCall(t, OpLeadStop, stop, answer(SendRefusedRate))
+		if _, refused := SendRefusalReason(err); refused || !errors.Is(err, ErrBadResponse) || !strings.Contains(err.Error(), "Outcome unknown for command "+sendID) {
+			t.Fatalf("a stop answered send-refused: %v", err)
+		}
+	})
+}
+
 // The encoder would replace invalid bytes, and the lead would then get another
 // text than the one whose digest the desk keeps.
 func TestLeadSendRefusesTextBeforeSending(t *testing.T) {

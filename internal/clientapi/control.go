@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -127,6 +128,22 @@ type LeadReceipt struct {
 // is still offered. Recovery must never dispatch an effect.
 type ReceiptReader interface {
 	RecoverReceipt(ctx context.Context, target, op string, params json.RawMessage) *Admitted
+}
+
+// SendRefuser is a [ReceiptReader] that also answers an [OpLeadSend] that is
+// not offered now and that RecoverReceipt found no admission for: the send
+// was never admitted, so its answer is [CodeSendRefused] with a reason of
+// [SendRefusalReason]'s list, not a refusal whose outcome the desk cannot
+// tell. A nil body keeps the answer forbidden, as for a request that does not
+// decode. The server takes no other code from it.
+type SendRefuser interface {
+	RefuseSend(ctx context.Context, target string, params json.RawMessage) *ErrorBody
+}
+
+// sendRefused reports whether fail is the answer of a send refused before its
+// admission: [CodeSendRefused] with a reason of the list, for [OpLeadSend].
+func sendRefused(op string, fail *ErrorBody) bool {
+	return fail != nil && op == OpLeadSend && fail.Code == CodeSendRefused && slices.Contains(sendRefusals, fail.Message)
 }
 
 func controlHex(s string, min, max int) bool {

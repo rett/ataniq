@@ -54,6 +54,11 @@ only) it is the send's record: the same fields with `text_sha256`, the SHA-256
 of the text, in place of the text, and `uncertain_id` when the send named one.
 See [desk control](desk-control.md) for the command fields.
 
+A send that shows one line `not sent: ...` without a command ID right after
+`y` was refused before its admission (`send-refused`, see
+[refused before admission](desk-control.md#refused-before-admission)): it has
+no admission, so it is not kept as unresolved and has no receipt to read.
+
 The daemon reads the admission for the authenticated issuer, client and
 command ID. It checks the operation, target, launch, epoch and payload digest.
 An absent or mismatched record yields the same refusal. A pending admission
