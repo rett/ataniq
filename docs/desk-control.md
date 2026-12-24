@@ -1038,12 +1038,13 @@ A paste (bracketed by the terminal) is taken whole or refused whole, also
 when it holds a sequence. While a paste is open, every key goes into it, Ctrl-C
 included. The footer then says `Pasting: every key goes into the paste`, or only
 `Pasting` below 38 columns, in place of the keys and of the missed key note. If
-the terminal never ends the paste, close the terminal: that ends it. The line under
-the draft counts its bytes, up to
-3840, or says why the last input was refused. After `Character not allowed.`
-the screen lists the kinds the draft refuses: characters that draw nothing,
-controls such as tab and escape, format characters such as a bidirectional
-mark, line and paragraph separators, and spaces other than the plain space.
+the terminal never ends the paste, close the terminal: that ends it. An open paste
+goes on taking keys after the compose screen has closed, until its end arrives. The
+line under the draft counts its bytes, up to 3840, or says why the last input was
+refused. After `Character not allowed.` the screen lists the kinds the draft
+refuses: characters that draw nothing, controls such as tab and escape, format
+characters such as a bidirectional mark, line and paragraph separators, and spaces
+other than the plain space.
 The screen also says, above the draft, that nothing here can answer a prompt
 of the lead or approve anything. On a narrow screen that sentence wraps. On a
 low screen it takes only the rows that leave one for the draft's cursor, and

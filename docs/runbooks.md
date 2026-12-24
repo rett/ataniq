@@ -394,20 +394,21 @@ This part is about the managed desk, not the console's leads view.
 
 - You see: a managed lead runs and its control window is open, but the desk's
   footer has no `m message`, and `m` does nothing.
-- It proves: one of two things, and the footer does not say which. The window is
-  from before the lead started, so it holds only stop and start. Or the daemon
-  offers no sending for this lead.
-- Do: press `c` and `y` to close the window. Press `w` to ask for a new one. Read
-  the seat card before you approve it. If it says that the desk may send
+- It proves: one of three things. Unresolved commands withhold `m`: six messages,
+  or one stop, start or brake-stop. Or the window is from before the lead started,
+  so it holds only stop and start. Or the daemon offers no sending for this lead.
+- Do: first look at the footer. If it shows `n pending` or `r receipt`, the desk
+  has unresolved commands. Press `n` to show each ID and `r` to read its receipt.
+  Once enough of them are settled, the footer shows `m message` again. If it
+  shows neither, or if fewer commands than those are left and `m` is still
+  missing, press `c` and `y` to close the window. Press `w` to ask for a new one.
+  Read the seat card before you approve it. If it says that the desk may send
   messages, approve it: the footer then shows `m message`.
 - If it does not work: if the card says nothing about messages, the daemon offers
   no sending, and another window will not help. Only a daemon of the dev launch
   build with a phase 2 waiver offers it, and only for a lead whose holder takes
   messages (see
-  [when send is offered](desk-control.md#when-send-is-offered)). If the card did
-  say it and `m` is still missing, look for unresolved commands: press `n` and
-  read each receipt with `r`. Six unresolved messages, or one unresolved stop,
-  start or brake-stop, withhold `m`.
+  [when send is offered](desk-control.md#when-send-is-offered)).
 
 ## 3. A revoked or expired agent login
 
