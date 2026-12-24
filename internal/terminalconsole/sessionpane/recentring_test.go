@@ -102,8 +102,9 @@ func TestCF04Recent(t *testing.T) {
 		if r.Next != scrolled {
 			t.Fatal("a copy of the ring changed")
 		}
-		// A sequence that scrolls more rows at once than the ring's window
-		// holds keeps the newest rows and says the numbers are lower bounds.
+		// A sequence that scrolls more rows at once than the ring holds keeps
+		// the newest rows and counts the others; a slice that scrolls more rows
+		// than the ring's window holds says the numbers are lower bounds.
 		q := sessionpane.New(20, 20, sessionpane.Options{RecentRows: 5})
 		defer q.Close()
 		var burst bytes.Buffer
@@ -116,8 +117,12 @@ func TestCF04Recent(t *testing.T) {
 		}
 		q.Write([]byte("\x1b[20S"))
 		rb := q.Recent()
-		if got := ringRows(t, rb); len(got) != 5 || got[0] != "r15" || got[4] != "r19" || !rb.Approximate {
-			t.Fatalf("burst: %q approximate %v", got, rb.Approximate)
+		if got := ringRows(t, rb); len(got) != 5 || got[0] != "r15" || got[4] != "r19" || rb.Next != 20 || rb.Approximate {
+			t.Fatalf("burst: %q next %d approximate %v", got, rb.Next, rb.Approximate)
+		}
+		q.Write(bytes.Repeat([]byte("\x1b[20S"), 205)) // 4100 rows
+		if rb = q.Recent(); len(rb.Entries) != 5 || rb.Next != 20+4097 || !rb.Approximate {
+			t.Fatalf("a burst over the window: %d entries, next %d, approximate %v", len(rb.Entries), rb.Next, rb.Approximate)
 		}
 		// A pane without the option keeps nothing, and a closed one releases it.
 		none := sessionpane.New(20, 4, sessionpane.Options{})
@@ -364,7 +369,10 @@ func TestRecentCapsAgreeWithTheFrame(t *testing.T) {
 // holderSlice is the most output the holder's session gives its pane under one
 // hold of its output lock (session.OutputSlice, which this package's tests do
 // not import): the holder reads its screen, for a check, a snapshot or a send,
-// only between two such slices.
+// only between two such slices. One reader does not take that lock: the timer
+// that finds out when the screen was last changed reads the digest between any
+// two slices of the pane. Those are the same with a ring and without one, and
+// as long as the holder's (OneSlice below).
 const holderSlice = 4 << 10
 
 // ringScreenStep is a resize, when cols is not 0, and then output.
@@ -452,17 +460,25 @@ func ringScreens(t *testing.T, cols, rows int, steps []ringScreenStep) (seen rin
 	return seen
 }
 
-// TestRecentRingKeepsTheScreen: a pane that keeps a ring feeds the emulator
-// smaller slices and takes the scrolled rows out of it, and shows what a pane
-// without one shows, wherever the holder can read it. So what a check, a
-// snapshot or a send reads does not move when a holder keeps recent rows.
-//
-// The output here is well formed. Malformed output can make the parser swallow
-// the reset of a frame of synchronized output (see the comment on the pane's
-// write), and the slices then decide whether the pane holds the screen before
-// that frame or shows the screen as it is. So the text as it is drawn (Text)
-// may then differ for as long as a frame is held.
+// TestRecentRingKeepsTheScreen: a pane that keeps a ring takes the scrolled
+// rows out of the emulator, feeds it the slices a pane without one does, and
+// shows what that pane shows, wherever the holder can read it. So what a
+// check, a snapshot or a send reads does not move when a holder keeps recent
+// rows, also for output that shows the place where a slice ends.
 func TestRecentRingKeepsTheScreen(t *testing.T) {
+	// The holder's slice is one slice of the pane, whatever the ring holds.
+	t.Run("OneSlice", func(t *testing.T) {
+		for _, rows := range []int{0, 1, sessionpane.DefaultRecentRows, sessionpane.MaxRecentRows} {
+			p := newPane(t, 80, 24, sessionpane.Options{RecentRows: rows})
+			if rest := sessionpane.Feed(p, bytes.Repeat([]byte("\n"), holderSlice)); len(rest) != 0 {
+				t.Errorf("a ring of %d rows: %d bytes of a slice are left for the next one", rows, len(rest))
+			}
+			if r := p.Recent(); rows != 0 && (r.Approximate || r.Next != holderSlice-23) {
+				t.Errorf("a ring of %d rows counts %d rows, approximate %v, want exactly %d", rows, r.Next, r.Approximate, holderSlice-23)
+			}
+		}
+	})
+
 	t.Run("Stream", func(t *testing.T) {
 		// The tokens and the seed of TestSlicesDoNotChangeWhatTheEmulatorShows.
 		tokens := []string{"a", "bcd", "hello world ", "\n", "\r\n", "\t", "世", "é", "\x1b[1m", "\x1b[0m", "\x1b[31m",
@@ -515,8 +531,33 @@ func TestRecentRingKeepsTheScreen(t *testing.T) {
 	}
 	const set, reset = "\x1b[?2026h", "\x1b[?2026l"
 
-	// The frame is longer than a slice of the pane with the ring, which holds
-	// it for a while, and ends inside the holder's slice.
+	// A cut character swallows the ESC of the frame's reset, so the frame stays
+	// open, over 2000 bytes after it began and in the same slice. A pane that
+	// took a slice to end between the two would hold the screen before it.
+	t.Run("SwallowedReset", func(t *testing.T) {
+		out := scrolling("before", 900) + set + scrolling("frame", 2100) + "\xe4" + reset
+		if len(out) >= holderSlice {
+			t.Fatalf("the output is %d bytes, it should fit one slice", len(out))
+		}
+		if seen := ringScreens(t, 80, 24, []ringScreenStep{{out: []byte(out)}}); seen.points != 1 || seen.held != 0 || seen.rows == 0 {
+			t.Errorf("the open frame should not be held, and rows scroll off: %+v", seen)
+		}
+	})
+
+	// The 2000th byte is a letter, its accent follows and is then repeated with
+	// it. A slice that ended between the two would repeat something else.
+	t.Run("AccentAtByte2000", func(t *testing.T) {
+		out := scrolling("before", 1800)
+		out += strings.Repeat("\x00", 1999-len(out)) + "e\u0301\x1b[3b"
+		if out[1999] != 'e' {
+			t.Fatalf("byte 2000 is %q", out[1999])
+		}
+		if seen := ringScreens(t, 80, 24, []ringScreenStep{{out: []byte(out)}}); seen.rows == 0 {
+			t.Errorf("rows should scroll off: %+v", seen)
+		}
+	})
+
+	// The frame is over 2000 bytes long and ends inside the holder's slice.
 	t.Run("LongFrame", func(t *testing.T) {
 		out := scrolling("before", 300) + set + scrolling("frame", 3000) + reset
 		if len(out) >= holderSlice {
