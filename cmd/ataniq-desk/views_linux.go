@@ -594,6 +594,13 @@ func (v *View) display() (string, *deskgrid.Grid) {
 	return v.state, v.grid
 }
 
+// settled reports whether the renderer has answered every operation it was given.
+func (v *View) settled() bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.sent == v.seen
+}
+
 // hear notes that a frame of the holder came at now.
 func (v *View) hear(now time.Time) {
 	v.mu.Lock()

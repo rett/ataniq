@@ -90,6 +90,8 @@ type recordings struct {
 	mu sync.Mutex
 	// since is when the running listing started, and zero while none runs.
 	since time.Time
+	// playing is whether a player's goroutine is alive (see openPlayback).
+	playing bool
 }
 
 func newRecordings(path string, owner uint32) *recordings {
