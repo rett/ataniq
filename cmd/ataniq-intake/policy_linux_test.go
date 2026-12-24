@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -110,7 +111,7 @@ func TestReviewPolicyPrintsVerdictAndDigest(t *testing.T) {
 	if plain.digest == r.digest {
 		t.Error("the digest does not cover the policy")
 	}
-	if strings.Contains(plain.text, "Policy digest") || strings.Contains(plain.text, "Verdict") {
+	if strings.Contains(plain.text, "Policy digest") || strings.Contains(plain.text, "Verdict") || strings.Contains(plain.text, "--policy") {
 		t.Errorf("a review without a policy has one of the lines:\n%s", plain.text)
 	}
 
@@ -125,6 +126,7 @@ func TestReviewPolicyPrintsVerdictAndDigest(t *testing.T) {
 	r = s.reviewPolicy("--records", s.records)
 	checkOwnLines(t, "review --policy", r.text)
 	if !strings.HasSuffix(r.text, s.verdictLines("needs-owner: flagged 2, no-pass 1")) ||
+		!strings.Contains(r.text, "\nGive integrate the same --policy.\n") ||
 		!strings.Contains(r.text, "  path: src/a.go\n    exec-config: not on the project's ordinary list\n    to accept it, add: --accept-path 'src/a.go'\n") {
 		t.Errorf("flagged paths:\n%s", r.text)
 	}
@@ -181,7 +183,7 @@ func TestPolicyVerdictNumbers(t *testing.T) {
 // error and never the form without a policy.
 func TestPolicyFormsRefuseAnotherPolicy(t *testing.T) {
 	s := newPolicyScene(t)
-	s.change(map[string]string{"docs/a.md": "a\n"})
+	tip := s.change(map[string]string{"docs/a.md": "a\n"})
 	other := func(name string, set map[string]any) string {
 		p := map[string]any{}
 		for k, v := range s.policy {
@@ -195,10 +197,14 @@ func TestPolicyFormsRefuseAnotherPolicy(t *testing.T) {
 	}
 	junk, _ := s.writeJSON("junk.json", map[string]any{"version": 1})
 	before := s.refs()
-	for sub, args := range map[string][]string{
-		"review": {"--target", acceptedTopic, "--records", s.records},
-		"verify": {"--sandbox", s.template, "--records", s.records, "--work", s.work},
+	signed := []string{"--target", acceptedTopic, "--records", s.records, "--accept-change", "--tip", tip, "--digest", s.review(testRole, "feature", acceptedTopic).digest}
+	for form, args := range map[string][]string{
+		"review":               {"--target", acceptedTopic, "--records", s.records},
+		"verify":               {"--sandbox", s.template, "--records", s.records, "--work", s.work},
+		"integrate":            signed,
+		"integrate --ordinary": append([]string{"--ordinary"}, signed...),
 	} {
+		sub, _, _ := strings.Cut(form, " ")
 		for name, c := range map[string]struct {
 			path, words string
 			code        int
@@ -212,7 +218,7 @@ func TestPolicyFormsRefuseAnotherPolicy(t *testing.T) {
 			all := append([]string{"--role", testRole, "--branch", "feature", "--policy", c.path}, args...)
 			code, out, errb := s.sub(sub, all...)
 			if code != c.code || out != "" || !strings.Contains(errb, c.words) || (code == exitRefused) != strings.Contains(errb, "refused: policy") {
-				t.Errorf("%s, %s: exit %d\n%s\n%s", sub, name, code, out, errb)
+				t.Errorf("%s, %s: exit %d\n%s\n%s", form, name, code, out, errb)
 			}
 		}
 	}
@@ -268,5 +274,321 @@ func TestVerifyPolicyRefusesAnotherTemplate(t *testing.T) {
 	}
 	if recs, err := s.store().Verifications(tip); err != nil || len(recs) != 0 {
 		t.Errorf("records: %+v %v", recs, err)
+	}
+}
+
+// signedArgs are the arguments of an integrate under the policy that signs
+// the change of the review as a whole.
+func (s *policyScene) signedArgs(r reviewOut, extra ...string) []string {
+	return s.policyArgs(append([]string{"--target", acceptedTopic, "--tip", r.tip, "--digest", r.digest,
+		"--accept-change", "--records", s.records}, extra...)...)
+}
+
+// countIntegrate makes the world count the calls of the integration.
+func (s *policyScene) countIntegrate() *int {
+	calls := 0
+	s.integrate = func(ctx context.Context, src intake.Source, req intake.IntegrateRequest) (intake.IntakeRecord, error) {
+		calls++
+		return intake.Integrate(ctx, src, req)
+	}
+	return &calls
+}
+
+// target is where the upstream branch accepted/topic is.
+func (s *policyScene) target() string { return refLines(s.refs())[acceptedTopicRef] }
+
+func (s *policyScene) intakes() []intake.IntakeRecord {
+	s.t.Helper()
+	recs, err := s.store().Intakes()
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	return recs
+}
+
+// unmoved fails the test when the target moved or an intake was recorded.
+func (s *policyScene) unmoved(name string) {
+	s.t.Helper()
+	if got := s.target(); got != s.base {
+		s.t.Errorf("%s: the target is at %s, want the base %s", name, got, s.base)
+	}
+	if n := len(s.intakes()); n != 0 {
+		s.t.Errorf("%s: %d intake records", name, n)
+	}
+}
+
+func TestIntegrateOrdinaryAccepts(t *testing.T) {
+	s := newPolicyScene(t)
+	tip := s.change(map[string]string{"docs/a.md": "a\n"})
+	s.mustOK(s.verifyPolicy())
+	r := s.reviewPolicy()
+	out := s.mustOK(s.sub("integrate", s.signedArgs(r, "--ordinary")...))
+	checkOwnLines(t, "integrate --ordinary", out)
+	if want := "\nReview digest: " + r.digest + "\nForm: ordinary\nPolicy digest: " + s.digest + "\nVerification: a pass of "; !strings.Contains(out, want) {
+		t.Errorf("the output lacks %q:\n%s", want, out)
+	}
+	if got := s.target(); got != tip {
+		t.Errorf("the target is at %s, want %s", got, tip)
+	}
+	recs := s.intakes()
+	if len(recs) != 1 || recs[0].Form != "ordinary" || recs[0].PolicyDigest != s.digest || recs[0].Verification.PolicyDigest != s.digest || len(recs[0].SignedPaths) != 0 {
+		t.Fatalf("records %+v", recs)
+	}
+
+	// Again: the lead branch is at the target.
+	code, out, errb := s.sub("integrate", s.signedArgs(r, "--ordinary")...)
+	want := "ataniq-intake integrate: nothing to integrate: the lead branch lead/feature is at the upstream branch accepted/topic already. Nothing was moved.\n"
+	if code != exitRefused || out != "" || errb != want {
+		t.Errorf("a second time: exit %d\n%s\n%s", code, out, errb)
+	}
+}
+
+func TestIntegrateOrdinaryNeedsTheChangeSignOff(t *testing.T) {
+	s := newPolicyScene(t)
+	s.change(map[string]string{"docs/a.md": "a\n"})
+	s.mustOK(s.verifyPolicy())
+	r := s.reviewPolicy()
+	code, out, errb := s.sub("integrate", s.policyArgs("--ordinary", "--target", acceptedTopic, "--tip", r.tip, "--digest", r.digest, "--records", s.records)...)
+	if code != exitRefused || out != "" || !strings.Contains(errb, "add --accept-change\n") {
+		t.Errorf("exit %d\n%s\n%s", code, out, errb)
+	}
+	s.unmoved("no --accept-change")
+}
+
+// TestIntegrateOrdinaryNeedsOwner: every reason of the verdict refuses the
+// ordinary form before the integration is called.
+func TestIntegrateOrdinaryNeedsOwner(t *testing.T) {
+	small := func(key string, v int) func(*policyScene) {
+		return func(s *policyScene) {
+			bounds := s.policy["small"].(map[string]any)
+			bounds[key] = v
+			s.path, s.digest = s.writePolicy(s.policy)
+		}
+	}
+	for name, c := range map[string]struct {
+		setup  func(*policyScene) // before the change is fetched
+		files  map[string]string
+		verify []string // the flags of the verify; nil for one under the policy
+		noPass bool     // no verify at all
+		want   string
+	}{
+		"a path off the list": {files: map[string]string{"src/a.go": "package a\n"}, want: "flagged 1"},
+		"an executable file": {
+			setup: func(s *policyScene) {
+				s.write(testRole, map[string]string{"docs/run.md": "run\n"})
+				if err := os.Chmod(filepath.Join(s.tree(testRole), "docs", "run.md"), 0o700); err != nil {
+					s.t.Fatal(err)
+				}
+			},
+			want: "flagged 1",
+		},
+		"a binary file": {files: map[string]string{"docs/a.md": "a\x00b\n"}, want: "binary 1"},
+		"too many commits": {
+			setup: func(s *policyScene) {
+				small("max_commits", 1)(s)
+				s.write(testRole, map[string]string{"docs/first.md": "first\n"})
+				s.commit(testRole, "a first commit")
+			},
+			files: map[string]string{"docs/a.md": "a\n"}, want: "too-large 1",
+		},
+		"too large a file":  {setup: small("max_file_bytes", 10), files: map[string]string{"docs/a.md": "eleven byte\n"}, want: "too-large 1"},
+		"too large a patch": {setup: small("max_patch_bytes", 50), files: map[string]string{"docs/a.md": "a\n"}, want: "too-large 1"},
+		"two reasons": {
+			setup: small("max_patch_bytes", 50), files: map[string]string{"src/a.go": "package a\n"}, want: "flagged 1, too-large 1",
+		},
+		"no pass": {files: map[string]string{"docs/a.md": "a\n"}, noPass: true, want: "no-pass 1"},
+		"a pass with the same gates and no policy": {
+			files: map[string]string{"docs/a.md": "a\n"}, verify: []string{"--gate", "build=make build", "--gate", "test=make test"}, want: "no-pass 1",
+		},
+	} {
+		s := newPolicyScene(t)
+		calls := s.countIntegrate()
+		if c.setup != nil {
+			c.setup(s)
+		}
+		s.change(c.files)
+		switch {
+		case c.noPass:
+		case c.verify != nil:
+			s.mustOK(s.sub("verify", append(c.verify, "--role", testRole, "--branch", "feature", "--sandbox", s.template, "--records", s.records, "--work", s.work)...))
+		default:
+			s.mustOK(s.verifyPolicy())
+		}
+		r := s.reviewPolicy("--records", s.records)
+		if !strings.HasSuffix(r.text, s.verdictLines("needs-owner: "+c.want)) {
+			t.Errorf("%s: the review's verdict is not %q:\n%s", name, c.want, r.text)
+		}
+		code, out, errb := s.sub("integrate", s.signedArgs(r, "--ordinary")...)
+		if code != exitRefused || out != "" || errb != "ataniq-intake integrate: refused: needs-owner: "+c.want+"; nothing was moved\n" {
+			t.Errorf("%s: exit %d\n%s\n%s", name, code, out, errb)
+		}
+		if *calls != 0 {
+			t.Errorf("%s: the integration was called", name)
+		}
+		s.unmoved(name)
+	}
+}
+
+// TestIntegrateOrdinaryRefusesAMovedReview: a digest of a review made without
+// the policy, a lead branch that moved after the review and a target that
+// moved off its line are refused before the integration is called.
+func TestIntegrateOrdinaryRefusesAMovedReview(t *testing.T) {
+	s := newPolicyScene(t)
+	calls := s.countIntegrate()
+	s.change(map[string]string{"docs/a.md": "a\n"})
+	s.mustOK(s.verifyPolicy())
+	r := s.reviewPolicy()
+	refused := func(name string, r reviewOut) {
+		t.Helper()
+		code, out, errb := s.sub("integrate", s.signedArgs(r, "--ordinary")...)
+		if code != exitRefused || out != "" || !strings.Contains(errb, "a branch moved after the sign-off") || !strings.Contains(errb, "review' again and sign off the new review") {
+			t.Errorf("%s: exit %d\n%s\n%s", name, code, out, errb)
+		}
+		if *calls != 0 {
+			t.Errorf("%s: the integration was called", name)
+		}
+	}
+	refused("a review without the policy", s.review(testRole, "feature", acceptedTopic))
+	s.unmoved("a review without the policy")
+
+	s.change(map[string]string{"docs/b.md": "b\n"})
+	s.mustOK(s.verifyPolicy())
+	refused("the lead branch moved", r)
+	s.unmoved("the lead branch moved")
+
+	r = s.reviewPolicy()
+	other := s.mirrorGit("commit-tree", "-m", "another line", s.base+"^{tree}")
+	s.mirrorGit("update-ref", acceptedTopicRef, other)
+	refused("the target moved", r)
+	if s.target() != other || len(s.intakes()) != 0 {
+		t.Errorf("the target is at %s with %d records", s.target(), len(s.intakes()))
+	}
+}
+
+func TestIntegrateOrdinaryUsage(t *testing.T) {
+	s := newPolicyScene(t)
+	s.change(map[string]string{"docs/a.md": "a\n"})
+	s.mustOK(s.verifyPolicy())
+	r := s.reviewPolicy()
+	for name, c := range map[string]struct {
+		args []string
+		want string
+	}{
+		"--accept-path":             {s.signedArgs(r, "--ordinary", "--accept-path", "docs/a.md"), "--accept-path does not go with --ordinary"},
+		"an empty --accept-path":    {s.signedArgs(r, "--ordinary", "--accept-path", ""), "--accept-path does not go with --ordinary"},
+		"--path-rule":               {s.signedArgs(r, "--ordinary", "--path-rule", "src/"), "--path-rule does not go with --policy"},
+		"--path-rule, owner's form": {s.signedArgs(r, "--path-rule", "src/"), "--path-rule does not go with --policy"},
+		"without --policy":          {append(s.integrateArgs(testRole, "feature", acceptedTopic, r), "--ordinary"), "--ordinary needs --policy"},
+	} {
+		code, out, errb := s.sub("integrate", c.args...)
+		if code != exitUsage || out != "" || !strings.Contains(errb, c.want) {
+			t.Errorf("%s: exit %d\n%s\n%s", name, code, out, errb)
+		}
+		s.unmoved(name)
+	}
+}
+
+// TestIntegrateOwnerFormNeedsEachPath: the owner's form wants an argument for
+// each flagged path and a pass under the policy; the size does not bind it.
+func TestIntegrateOwnerFormNeedsEachPath(t *testing.T) {
+	s := newPolicyScene(t)
+	s.policy["small"].(map[string]any)["max_patch_bytes"] = 1
+	s.path, s.digest = s.writePolicy(s.policy)
+	tip := s.change(map[string]string{"src/a.go": "package a\n", "docs/a.md": "a\n"})
+	s.mustOK(s.sub("verify", "--role", testRole, "--branch", "feature", "--gate", "build=make build", "--gate", "test=make test",
+		"--sandbox", s.template, "--records", s.records, "--work", s.work))
+	r := s.reviewPolicy()
+
+	code, out, errb := s.sub("integrate", s.signedArgs(r, "--accept-path", "src/a.go")...)
+	if code != exitRefused || out != "" || !strings.Contains(errb, "not made under the policy "+s.digest) {
+		t.Errorf("a pass without the policy: exit %d\n%s\n%s", code, out, errb)
+	}
+	s.unmoved("a pass without the policy")
+
+	s.mustOK(s.verifyPolicy())
+	code, out, errb = s.sub("integrate", s.signedArgs(r)...)
+	if code != exitRefused || out != "" || !strings.Contains(errb, "a flagged path is not accepted (exec-config): add --accept-path 'src/a.go'\n") {
+		t.Errorf("a path not accepted: exit %d\n%s\n%s", code, out, errb)
+	}
+	s.unmoved("a path not accepted")
+
+	out = s.mustOK(s.sub("integrate", s.signedArgs(r, "--accept-path", "src/a.go")...))
+	checkOwnLines(t, "integrate --policy", out)
+	if want := "\nForm: owner\nPolicy digest: " + s.digest + "\n"; !strings.Contains(out, want) {
+		t.Errorf("the output lacks %q:\n%s", want, out)
+	}
+	recs := s.intakes()
+	if s.target() != tip || len(recs) != 1 || recs[0].Form != "owner" || recs[0].PolicyDigest != s.digest || len(recs[0].SignedPaths) != 1 {
+		t.Errorf("the target is at %s, records %+v", s.target(), recs)
+	}
+}
+
+// TestIntegratePolicyRefusesTargets: a target that the policy does not allow
+// is refused in both forms before the mirror or the records are opened: the
+// state root of this test has no mirror and the store refuses the records
+// folder.
+func TestIntegratePolicyRefusesTargets(t *testing.T) {
+	s := newPolicyScene(t)
+	s.state = filepath.Join(s.other, "empty-state")
+	if err := os.Mkdir(s.state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(s.records, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	args := func(target string, extra ...string) []string {
+		return s.policyArgs(append([]string{"--target", target, "--tip", s.base, "--digest", strings.Repeat("a", 64), "--accept-change", "--records", s.records}, extra...)...)
+	}
+	for _, target := range []string{"develop", "master", "main", "release/1", "hotfix/1", "feature/x", "accepted", "accepted/a/b", `accepted/\u{202E}x`} {
+		for _, form := range [][]string{nil, {"--ordinary"}} {
+			code, out, errb := s.sub("integrate", args(target, form...)...)
+			want := `ataniq-intake integrate: refused: target: the policy does not allow an intake into the upstream branch "` + target + `"; nothing was moved` + "\n"
+			if code != exitRefused || out != "" || errb != want {
+				t.Errorf("%s %q: exit %d\n%s\n%s", target, form, code, out, errb)
+			}
+		}
+	}
+	// An allowed target gets as far as the mirror.
+	if code, _, errb := s.sub("integrate", args(acceptedTopic)...); code != exitRefused || !strings.Contains(errb, "Run 'ataniq-intake init' first.") {
+		t.Errorf("an allowed target: exit %d\n%s", code, errb)
+	}
+}
+
+// TestIntegrateWithoutPolicyIsUnchanged: without --policy the output and both
+// record files are what they were before the forms existed.
+func TestIntegrateWithoutPolicyIsUnchanged(t *testing.T) {
+	r := newReady(t)
+	code, out, errb := r.integrateNow()
+	if code != exitOK || errb != "" {
+		t.Fatalf("exit %d\n%s\n%s", code, out, errb)
+	}
+	rec := r.recorded()[0]
+	want := "Integrated: the upstream branch moved, fast-forward only.\n" +
+		"Branches (unverified lead data):\n" +
+		"  upstream branch: main\n" +
+		"  lead branch: lead/feature\n" +
+		"Old: " + r.base + "\n" +
+		"New: " + r.tip + "\n" +
+		"Record: intake of 2026-02-03T04:05:06Z, 1 commits, 1 changed paths, 0 signed paths\n" +
+		"Review digest: " + r.rev.digest + "\n" +
+		"Verification: a pass of " + utc(rec.Verification.Started) + ", plan digest " + rec.Verification.PlanDigest + ", output sha256 " + rec.Verification.OutputSHA256 + "\n" +
+		"Gates that the pass stands for (your records, shown escaped):\n" +
+		"  gate check: make check\n" +
+		"Your working checkout was not touched. It gets the commits with its own fetch from the mirror at " + r.mirrorPath() + ".\n"
+	if out != want {
+		t.Errorf("the output is\n%s\nwant\n%s", out, want)
+	}
+	files, err := filepath.Glob(filepath.Join(r.records, "*.json"))
+	if err != nil || len(files) != 2 {
+		t.Fatalf("%v, record files %q", err, files)
+	}
+	for _, f := range files {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(data), `"form"`) || strings.Contains(string(data), `"policy_digest"`) {
+			t.Errorf("%s names a form or a policy:\n%s", filepath.Base(f), data)
+		}
 	}
 }

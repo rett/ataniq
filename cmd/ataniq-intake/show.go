@@ -144,6 +144,7 @@ func classify(err error) int {
 		errors.Is(err, intake.ErrCommitEncoding),
 		errors.Is(err, intake.ErrCommitFormat),
 		errors.Is(err, intake.ErrNotVerified),
+		errors.Is(err, intake.ErrNotOrdinary),
 		errors.Is(err, intake.ErrMoved),
 		errors.Is(err, intake.ErrNothingToIntegrate),
 		errors.Is(err, sandboxplan.ErrNotConfigured),

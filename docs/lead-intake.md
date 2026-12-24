@@ -536,7 +536,7 @@ commits with `git rev-list`, checks the size of each object with
 
 **Under a policy.** `review --policy FILE` reviews the change under the
 project's intake policy, the file that root owns (see
-[a remote source](#a-remote-source)). A policy that cannot be read, or is for
+[policy mode](#policy-mode)). A policy that cannot be read, or is for
 another project or role, is refused ("refused: policy"). The execution-config
 rules are then the policy's, the built-in ones and its `owner_first` patterns,
 so `--path-rule` does not go with it. A changed path that is not on the
@@ -671,7 +671,8 @@ fails:
 4. The newest verification record for this project and this tip must be a
    clean pass. A pass whose output was cut, or that was stopped, is not clean.
    Any pass for this tip counts, whatever gates it ran: the command does not
-   compare the record's gates with anything. `review --records` shows the
+   compare the record's gates with anything. (Under a policy it does: see
+   below.) `review --records` shows the
    gates of the records before you sign off, and `integrate` prints the gates
    of the pass it used after the move. Read them; the command cannot judge
    them.
@@ -681,6 +682,28 @@ fails:
    forces, and writes no ref but the target.
 6. An intake record is written to the records folder, with the digest, the
    signed paths and the verification record that allowed the move.
+
+**Under a policy.** `integrate --policy FILE` has two forms. Both take the
+policy that `review` and `verify` were given, and `--path-rule` does not go
+with it. Before the mirror and the records are opened, both refuse a target
+that the policy does not allow ("refused: target"). The review of step 1 is the
+review under the policy, so the digest of a review made without it, or under
+another one, is refused in step 2. In step 4 the newest verification record
+must be a pass with the policy's gates that was made under this very policy: a
+later run without the policy takes the place of an earlier pass under it.
+
+- **The owner's form**, `--policy FILE` alone, wants the sign-off of step 3, one
+  `--accept-path` for each flagged path. The size of the change does not
+  matter.
+- **The ordinary form**, `--policy FILE --ordinary`, takes only a change that
+  the policy's verdict calls ordinary (see [review](#review)). Any other change
+  is refused with the reasons, such as "refused: needs-owner: flagged 1,
+  too-large 1; nothing was moved". There is no path to accept, so
+  `--accept-path` does not go with it. `--accept-change` is still needed, and a
+  tip or digest that is not the reviewed one is refused before the verdict.
+
+The intake record holds the form (`ordinary` or `owner`) and the policy's
+digest, and the command prints both after the review digest.
 
 If the branch moved and the record cannot be written, the command says so and
 prints the record: keep that output.
@@ -980,6 +1003,45 @@ own checkout then gets the commit with its own fetch from the mirror.
 The records folder now holds a verification record, its `.out` file and an
 intake record.
 
+## Policy mode
+
+A policy is one file for each project and lead role. It says which changes are
+ordinary and which come to the owner first. `fetch --remote`, `review`,
+`verify` and `integrate` take it with `--policy FILE`. Root owns the file and
+its folder, and neither may be writable by their group or others; the command
+refuses any other file. Its format is in the package comment of
+`internal/intake/policy`. A policy is named by its digest, the SHA-256 of its
+bytes. The review digest covers it, and the verification record and the intake
+record hold it.
+
+- **An allow list.** A path is the owner's unless it is on the policy's
+  `ordinary` list. A pattern of the list is anchored at the root of the
+  repository and matches a whole path. The execution-config rules, with the
+  policy's `owner_first` patterns, flag a path also when it is on the list.
+- **The targets.** A target is a branch name of one or more elements separated
+  by `/`, each of the letters `a` to `z`, digits and dashes, at most 200 bytes in
+  all. A pattern of the policy's `targets` must match it: `NAME` exactly, or
+  `NAME/*` with exactly one more element, so `accepted/*` matches
+  `accepted/one`, and neither `accepted/a/b` nor `accepted`. `develop`,
+  `master`, `main` and every branch below `release/` or `hotfix/` are refused
+  whatever the policy says. A merge into those is never an intake under a
+  policy.
+- **The accepted line.** `accepted/TOPIC` is the line of the reviewed commits
+  of one topic. Its first commit is put there by a plain `git fetch` of your own
+  repository into the mirror, as in [the worked example](#a-worked-example),
+  with `refs/heads/accepted/TOPIC` as the destination. After that only
+  `integrate` moves it. The coordinating lead's own commits go on its feature
+  branch, never on the accepted line.
+- **The two forms of `integrate`** are described [above](#integrate).
+
+What the forms do not do: the command cannot tell who typed it, and the mirror
+and the records belong to the account that runs it. That account can name the
+owner's form, move a branch without the command, or write a record. The
+ordinary form keeps an agent from integrating an owner-first change by a slip
+or by being misled. It is not a fence against an agent that means to pass it.
+The fence is the owner's own merge into `develop`, with a look at what the
+merge changes.
+
 ## Limits, and what is not built
 
 - **No quota.** The size of the mirror is a check made before and after a
@@ -990,9 +1052,12 @@ intake record.
   objects came from that role's clone. A lead can point a ref at any commit in
   the mirror, such as another lead's, because the mirror is readable by every
   lead and a check would protect nothing. Commit authorship is lead text.
-- **A pass is evidence, not proof.** The record of a pass is not compared with
-  your project's gates. `review --records` shows the gates before the sign-off
-  and `integrate` prints them after the move. Read them yourself.
+- **A pass is evidence, not proof.** Without a policy, the record of a pass is
+  not compared with your project's gates. `review --records` shows the gates
+  before the sign-off and `integrate` prints them after the move. Read them
+  yourself. Under a policy the newest pass must have run the policy's gates and
+  name the policy. It is still evidence only: the tip's own files decide what
+  a gate does, and the record is a file of the account that ran `verify`.
 - **After "outcome unknown", the branch may have moved without a record.** When
   `integrate` says the outcome of the update is unknown (exit status 3), look
   at the upstream branch with `ataniq-intake branches`. If it is at the tip,
@@ -1001,9 +1066,14 @@ intake record.
 - **Intermediate commits enter history.** A fast-forward brings every commit of
   the branch, not only the net change. That is why `history-only` exists.
 - **No project registry.** The execution-config additions are options you must
-  repeat on `review` and `integrate`. Nothing stores them for a project.
+  repeat on `review` and `integrate`. Nothing stores them for a project. A
+  policy holds a project's rules, ordinary paths, targets and gates in one
+  file, but nothing says that a project has one: you give its path each time,
+  and a command without `--policy` does not know that there is a policy.
 - **No owner channel.** The sign-off is typed arguments, and the command cannot
-  tell who typed them. The lead cannot run `integrate`, because the mirror is
+  tell who typed them. That holds for both forms under a policy: a record with
+  the form `owner` says which form was typed, not who typed it. The lead whose
+  work it is cannot run `integrate`, because the mirror is
   read-only in its sandbox and the records folder is not mounted there. That is
   a job of the sandbox profile and is not checked here. The profile that
   [the lead sandbox guide](lead-sandbox.md) proposes binds the mirror

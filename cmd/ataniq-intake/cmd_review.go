@@ -152,7 +152,7 @@ func (e *env) cmdReview(args []string) int {
 	if store != nil {
 		printVerifications(p, vers)
 	}
-	printSignOff(p, rev, rules)
+	printSignOff(p, rev, rules, underPolicy)
 	if pol != nil {
 		p.f("Policy digest: %s", pol.Digest())
 		p.f("Verdict: %s", verdictText(v))
@@ -237,8 +237,9 @@ func verdict(v intake.VerificationRecord) string {
 	return "fail"
 }
 
-// printSignOff prints the section of paths that need their own sign-off.
-func printSignOff(p *printer, rev *intake.Review, rules []string) {
+// printSignOff prints the section of paths that need their own sign-off, and
+// what integrate must be given for this very review.
+func printSignOff(p *printer, rev *intake.Review, rules []string, underPolicy bool) {
 	paths := signPaths(rev)
 	p.f("%s", heading("Needs your sign-off"))
 	for _, sp := range paths {
@@ -255,6 +256,9 @@ func printSignOff(p *printer, rev *intake.Review, rules []string) {
 	p.f("To integrate, give integrate this tip and this digest: --tip %s --digest %s", rev.Tip, rev.Digest())
 	if len(rules) > 0 {
 		p.f("Give integrate the same --path-rule list.")
+	}
+	if underPolicy {
+		p.f("Give integrate the same --policy.")
 	}
 }
 

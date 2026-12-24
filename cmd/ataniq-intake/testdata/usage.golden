@@ -38,6 +38,13 @@ the paths that the rules flag and the rule that flagged each. A list that
 flags other paths makes the digest differ, and integrate refuses. A rule that
 flags nothing changes nothing.
 
+Policy: with --policy FILE, review, verify and integrate work under the
+project's intake policy, a file that root owns. It lists the paths that are
+ordinary, and every other changed path is the owner's; it also holds the gates,
+the template, the targets and the bounds of a small change. Give the same
+policy to all three: the review digest and the verification record name it.
+The flag selects the form by being given, and an empty path is a usage error.
+
 Text from a lead is shown escaped, on indented lines, under a heading that
 says "unverified lead data". A line that starts in the first column is the
 command's own. There is one exception: the patch that review --diff prints. It
@@ -56,10 +63,11 @@ are the same folder or one is inside the other, with symlinks resolved. --state
 must be a real folder that you own.
 
 Exit status: 0 success (also with a warning on standard error); 1 a refusal you
-can act on (sign-off incomplete, not verified, moved, nothing to integrate, a
-limit, a hostile tree, a commit that names an encoding other than UTF-8 or is
-not in the form git writes, a template path that exists on the host, busy, no
-usable sandbox); 2 usage; 3 any other failure, among them an update whose
+can act on (sign-off incomplete, not verified, not ordinary, moved, nothing to
+integrate, a limit, a hostile tree, a commit that names an encoding other than
+UTF-8 or is not in the form git writes, a template path that exists on the
+host, busy, no usable sandbox, a policy, template or target that is refused);
+2 usage; 3 any other failure, among them an update whose
 outcome is unknown.
 
 Run 'ataniq-intake <subcommand> -h' for the flags of a subcommand.
@@ -136,6 +144,7 @@ created. It refuses when the mirror exists.
 Usage: ataniq-intake integrate --state DIR --project NAME --role ROLE --branch BRANCH
                               --target TARGET --tip ID --digest DIGEST --accept-change
                               [--accept-path PATH]... [--path-rule PATTERN]... --records DIR
+                              [--policy FILE [--ordinary]]
 
 Move the upstream branch TARGET to the tip of the lead branch, fast-forward
 only, in the mirror. Your working checkout is not touched.
@@ -148,6 +157,22 @@ only, in the mirror. Your working checkout is not touched.
                       one for each path under "Needs your sign-off"
   --path-rule PATTERN the same list that you gave to review
   --records DIR       your records folder (required)
+  --policy FILE       integrate under the project's intake policy, owned by
+                      root: the one that review and verify were given. A target
+                      that it does not allow is refused before anything else,
+                      and develop, master, main and every branch below release/
+                      or hotfix/ always are. The newest verification of the tip
+                      must be a pass made under this policy. --path-rule does
+                      not go with it.
+  --ordinary          with --policy: the ordinary form. It integrates only a
+                      change whose verdict is ordinary (see 'review -h') and
+                      takes no --accept-path; --accept-change is still needed.
+                      Any other change is refused, with the reasons:
+                      "refused: needs-owner: flagged 1, too-large 1".
+
+Under a policy without --ordinary it is the owner's form: each flagged path
+needs its --accept-path, and the size of the change does not matter. The record
+holds the form and the policy's digest, and both are printed.
 
 It refuses, and lists everything missing with the exact arguments to add,
 when the sign-off is incomplete. A missing --accept-change is such a refusal,

@@ -153,6 +153,8 @@ func TestUsageErrors(t *testing.T) {
 		"integrate bad digest":   {"integrate", "--state", s, "--project", p, "--role", testRole, "--branch", "main", "--target", "main", "--tip", strings.Repeat("a", 40), "--digest", strings.Repeat("A", 64), "--accept-change", "--records", w.records},
 		"integrate no records":   {"integrate", "--state", s, "--project", p, "--role", testRole, "--branch", "main", "--target", "main", "--tip", strings.Repeat("a", 40), "--digest", strings.Repeat("a", 64), "--accept-change"},
 		"integrate bad path":     {"integrate", "--state", s, "--project", p, "--role", testRole, "--branch", "main", "--target", "main", "--tip", strings.Repeat("a", 40), "--digest", strings.Repeat("a", 64), "--accept-change", "--accept-path", `a\q`, "--records", w.records},
+		"integrate empty policy": {"integrate", "--state", s, "--project", p, "--role", testRole, "--branch", "main", "--target", "main", "--policy", "", "--tip", strings.Repeat("a", 40), "--digest", strings.Repeat("a", 64), "--accept-change", "--records", w.records},
+		"ordinary, no policy":    {"integrate", "--state", s, "--project", p, "--role", testRole, "--branch", "main", "--target", "main", "--ordinary", "--tip", strings.Repeat("a", 40), "--digest", strings.Repeat("a", 64), "--accept-change", "--records", w.records},
 		"branches bad role":      {"branches", "--state", s, "--project", p, "--role", "Bad"},
 	}
 	names := make([]string, 0, len(cases))
