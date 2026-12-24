@@ -1065,7 +1065,8 @@ gate key and holds no passkey. Count the cost before you choose it:
   ([Upgrades](../../deploy/ai-host/svc-users/INSTALL.md#upgrades-are-not-this-kits)).
 - **The launcher** can hold open names of the old incarnation, which refuse the
   next start of their role. Once the new instance file is in place, root stops
-  the launcher's socket and service and runs its `settle --instance INST16`
+  the launcher's socket and service, runs its `settle --instance INST16` and
+  starts the socket again; the next connection starts the service
   ([launcher](../../internal/launcher/doc.go)).
 - **The seat** pins the old gate key. Write the new fingerprint to its
   `gate.pin` before the seat starts (steps `gate-listener` and `gate-pin` of
