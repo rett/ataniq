@@ -683,7 +683,7 @@ func pqFlat(s string) string {
 }
 
 func TestPullQualifAgentRule(t *testing.T) {
-	requireInstructionImport(t, "CLAUDE.md")
+	requireInstructionImport(t, instructionEntry)
 	row := instructionRow(t, "qualification/pull-deploy/qualify.sh")
 	requireAgentModeDeclaration(t, row, "`--dry` or `--self-test` only")
 	requirePhrases(t, row,
