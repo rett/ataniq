@@ -18,7 +18,7 @@ func (e *env) check(c common) error {
 	if err := need("state", c.state, "project", c.project); err != nil {
 		return err
 	}
-	if err := checkState(c.state); err != nil {
+	if err := checkState(c); err != nil {
 		return err
 	}
 	if !sandboxplan.ValidName(c.project) {

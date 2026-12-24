@@ -61,7 +61,12 @@ specification.
 
 Everything is under one state root, `STATE`, for example `/srv/ataniq-state`.
 `STATE` must be a real folder that you own, and neither its group nor others
-may write it.
+may write it. It has one of two forms: for you alone, which is the usual one,
+or for a group of readers, which `init --readers` needs. For the second, root
+prepares `STATE` before `init`: it belongs to you, its group is the group of the
+readers, of which you are a member, and its mode is 02750. `init --readers`
+refuses a `STATE` without the setgid bit, or one that gives others anything,
+and makes nothing.
 
 ```text
 STATE/
@@ -74,12 +79,19 @@ STATE/
       tree/                   the clone of the lead "coder"
 ```
 
-- `mirrors` has mode 0700. `init` creates it, and the mirror inside it.
-  The mirror holds a marker file, `ataniq-mirror`, that says which project it
-  belongs to.
+- `mirrors` has mode 0700. `init` creates it, and the mirror inside it, also
+  with mode 0700. The mirror holds a marker file, `ataniq-mirror`, that says
+  which project it belongs to.
+- With `init --readers`, `mirrors` and every folder of the mirror have mode
+  02750, and the files of the mirror give the group read access only. A
+  `mirrors` folder that exists with another mode is refused. So is a caller who
+  is not in the group: the kernel then drops the setgid bit without an error,
+  and `init` finds that. No subcommand changes an existing mirror from one form
+  into the other; a mirror for readers is made anew.
 - `leads/<role>/tree` is the lead's clone. The lead writes all of it, `.git`
   included. Owner-side code never runs git in it.
-- The lock file and the staging folders sit beside the mirror, not inside it.
+- The lock file and the staging folders sit beside the mirror, not inside it,
+  and are yours alone in both forms (modes 0600 and 0700).
   A staging folder exists only while a fetch runs, or after a crash (see
   [What a refused fetch and a crash leave](#what-a-refused-fetch-and-a-crash-leave)).
 

@@ -82,11 +82,20 @@ Run 'ataniq-intake <subcommand> -h' for the flags of a subcommand.
 
 // subUsage is the usage of each subcommand.
 var subUsage = map[string]string{
-	"init": `Usage: ataniq-intake init --state DIR --project NAME
+	"init": `Usage: ataniq-intake init --state DIR --project NAME [--readers]
 
 Create the exchange mirror of the project at DIR/mirrors/NAME.git. The folder
 DIR/mirrors is created, with mode 0700, if it is missing. No other folder is
 created. It refuses when the mirror exists.
+
+  --readers   make a mirror that a group may read. Root has prepared DIR for
+              it: it belongs to you, has the group of the readers, of which
+              you are a member, and has mode 02750. A DIR without the setgid
+              bit, or one that gives others anything, is refused and nothing
+              is made. DIR/mirrors is created with mode 02750; one that exists
+              with another mode is refused. Everybody in the group reads all
+              the collected commits of the project and can write nothing. An
+              existing mirror is never changed into this form.
 `,
 	"fetch": `Usage: ataniq-intake fetch --state DIR --project NAME --role ROLE --sandbox FILE
                            [--timeout D] [--max-source N] [--max-staged N] [--max-mirror N]

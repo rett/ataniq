@@ -168,8 +168,14 @@ func flagSet(name string) *flag.FlagSet {
 	return fs
 }
 
-// common holds the two flags that every subcommand has.
-type common struct{ state, project string }
+// common holds the two flags that every subcommand with a state root has, and
+// what a subcommand's own flags ask of the state root.
+type common struct {
+	state, project string
+	// readers is init --readers: the state root must be one whose group may
+	// read it, as root prepares it.
+	readers bool
+}
 
 func (c *common) bind(fs *flag.FlagSet) {
 	fs.StringVar(&c.state, "state", "", "")

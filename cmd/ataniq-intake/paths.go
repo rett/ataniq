@@ -68,12 +68,13 @@ func openFolder(flagName, p string) (fs.FileInfo, error) {
 }
 
 // checkState checks the state root: a real folder that the caller owns and
-// that nobody else can write.
-func checkState(state string) error {
-	if err := absClean("state", state); err != nil {
+// that nobody else can write. For init --readers it must also hand its group
+// down, by the setgid bit, and be closed to others.
+func checkState(c common) error {
+	if err := absClean("state", c.state); err != nil {
 		return err
 	}
-	fi, err := openFolder("state", state)
+	fi, err := openFolder("state", c.state)
 	if err != nil {
 		return err
 	}
@@ -82,6 +83,14 @@ func checkState(state string) error {
 	}
 	if fi.Mode().Perm()&0o022 != 0 {
 		return usagef("--state: the folder must not be writable by its group or by others")
+	}
+	if c.readers {
+		if fi.Mode()&fs.ModeSetgid == 0 {
+			return usagef("--state: for --readers the folder must have the setgid bit, so that what is made in it gets its group (mode 02750, prepared by root)")
+		}
+		if fi.Mode().Perm()&0o007 != 0 {
+			return usagef("--state: for --readers the folder must give others nothing (mode 02750, prepared by root)")
+		}
 	}
 	return nil
 }
