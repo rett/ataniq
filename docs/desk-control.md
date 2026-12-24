@@ -1023,6 +1023,11 @@ recorded, is uncertain and moves the lock to itself. A new launch has no
 lock. The daemon rebuilds the same locks from the control journal at a
 restart.
 
+A `not-done` receipt with `unsettled` names, in its own `uncertain_id`, the
+message that the daemon waits for. No other receipt has this member, and
+neither has the same receipt read again: the journal does not keep it. The
+refusal settles nothing, and the launch stays locked.
+
 To recover a lost reply, send `lead.receipt` with `op` `lead.send` and the
 send's record as `command`: the same fields with `text_sha256`, the SHA-256 of
 the text in lower-case hexadecimal, in place of `text`. See
