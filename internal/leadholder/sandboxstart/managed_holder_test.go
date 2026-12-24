@@ -16,6 +16,7 @@ import (
 
 	"ataniq/internal/leadholder/wire"
 	"ataniq/internal/leadsandbox/assert"
+	"ataniq/internal/leadsandbox/profile"
 	"ataniq/internal/leadsandbox/sandboxnet"
 	"ataniq/internal/leadsandbox/startwire"
 	"ataniq/internal/managedprovision"
@@ -206,6 +207,25 @@ func TestCheckReadyRefusesADropLocalPin(t *testing.T) {
 	}
 }
 
+// checkNetwork compares the allowed address itself, for a spec value that no
+// decoder has checked: the managed policy's own sentinels pass, and the same
+// ones with another allowed address are refused.
+func TestCheckNetworkComparesTheAllowedAddress(t *testing.T) {
+	policy := managedPolicyOf(t)
+	h := &holder{pin: profile.Inputs{Network: policy.Name()}}
+	spec := assert.Spec{NetworkPolicy: policy.Name()}
+	spec.NetworkDenied, spec.NetworkAllowed = assert.NetworkSentinels(policy)
+	if err := h.checkNetwork(spec); err != nil {
+		t.Fatalf("the policy's own sentinels: %v", err)
+	}
+	spec.NetworkAllowed = "192.0.2.2"
+	var re *refusal
+	if err := h.checkNetwork(spec); !errors.As(err, &re) || re.reason != wire.StartSpecRefused ||
+		!strings.Contains(err.Error(), "does not hold the network policy's sentinels") {
+		t.Errorf("another allowed address: %v", err)
+	}
+}
+
 // networkLock passes a policy that a check from inside can prove, whatever its
 // name, and refuses one that gives such a check nothing.
 func TestNetworkLockRefusesWhatCannotBeChecked(t *testing.T) {
@@ -268,6 +288,9 @@ func TestManagedHolderStart(t *testing.T) {
 		{"SpecWithTheOpenPolicyRefused", wire.StartSpecRefused, func(t *testing.T, r *hRig) {
 			r.editReady = editSpec(t, openNetwork)
 		}},
+		// Under a policy with an egress proxy a spec may name no allowed address,
+		// so the decoder refuses this one before checkNetwork compares it:
+		// TestCheckNetworkComparesTheAllowedAddress holds that comparison.
 		{"SpecWithAnotherAllowedAddressRefused", wire.StartSpecRefused, func(t *testing.T, r *hRig) {
 			r.editReady = editSpecUnchecked(t, func(s *assert.Spec) { s.NetworkAllowed = "192.0.2.2" })
 		}},

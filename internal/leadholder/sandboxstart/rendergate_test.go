@@ -197,9 +197,12 @@ func TestRenderGateScratchStartRefused(t *testing.T) {
 
 // The holder pins the folder to the layout's: the file's folder must be
 // exactly HolderConfig.RenderGateDir. Another folder, or any folder when the
-// holder was given none, is refused at validate, before any connection. Under a
-// managed policy with an egress proxy the layout's own folder is refused there
-// too, since the profile takes none.
+// holder was given none, is refused at validate, before any connection.
+//
+// Under a managed policy with an egress proxy these cases do not reach that
+// comparison: JudgeManaged, which runs first, refuses every file that names a
+// folder, the layout's own too. They then show only that no such file starts a
+// lead. The comparison is held only under a policy without a proxy.
 func TestRenderGateHolderPinsTheLayoutsFolder(t *testing.T) {
 	for _, c := range []struct {
 		name, cfg string
