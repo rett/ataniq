@@ -80,6 +80,7 @@ var codecs = []codec{
 	wrapCodec("request status", wire.TypeRequest, wire.Request{Op: wire.OpStatus, Epoch: 1}, wire.EncodeRequest, wire.DecodeRequest),
 	wrapCodec("request inject", wire.TypeRequest, wire.Request{Op: wire.OpInject, Epoch: 3, CommandID: "inj-1", MessageID: "m-0001", Text: "[ataniq-msg id=m-0001 from=a]\nhello \u2014 <world> & \"you\"\n"}, wire.EncodeRequest, wire.DecodeRequest),
 	wrapCodec("request inject old form", wire.TypeRequest, wire.Request{Op: wire.OpInject, Epoch: 3, CommandID: "inj-1"}, wire.EncodeRequest, wire.DecodeRequest),
+	wrapCodec("request interrupt", wire.TypeRequest, wire.Request{Op: wire.OpInterrupt, Epoch: 3, CommandID: "int-1"}, wire.EncodeRequest, wire.DecodeRequest),
 	wrapCodec("response inject", wire.TypeResponse, wire.Response{OK: true, Inject: &wire.InjectResult{Outcome: wire.InjectOutcomeUncertain, Reason: wire.InjectReasonDied, Written: wire.InjectWrittenUnknown, Detail: "died | readings"}}, wire.EncodeResponse, wire.DecodeResponse),
 	wrapCodec("response inject submitted", wire.TypeResponse, wire.Response{OK: true, Inject: &wire.InjectResult{Outcome: wire.InjectOutcomeSubmitted, Written: wire.InjectWrittenWhole}}, wire.EncodeResponse, wire.DecodeResponse),
 	wrapCodec("response ok", wire.TypeResponse, wire.Response{OK: true}, wire.EncodeResponse, wire.DecodeResponse),
@@ -522,7 +523,7 @@ func withStatus(f func(*wire.Status)) *wire.Status {
 }
 
 func TestControlRules(t *testing.T) {
-	for _, op := range []wire.Operation{wire.OpStatus, wire.OpStop, wire.OpReleaseWriter, wire.OpInject} {
+	for _, op := range []wire.Operation{wire.OpStatus, wire.OpStop, wire.OpReleaseWriter, wire.OpInject, wire.OpInterrupt} {
 		if _, err := wire.EncodeRequest(wire.Request{Op: op, Epoch: 1}); err != nil {
 			t.Errorf("%s: %v", op, err)
 		}
