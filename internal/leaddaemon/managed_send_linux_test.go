@@ -53,18 +53,23 @@ type sendHolderFake struct {
 	ctx context.Context
 	// inStatus, when set, runs in each status request before it answers.
 	inStatus func()
+	// atStatus is as inStatus, with the target of the request.
+	atStatus func(target string)
 }
 
-func (f *sendHolderFake) takesMessages(ctx context.Context, _ clientapi.Principal, _ string, _ deskcontrol.LaunchID) bool {
+func (f *sendHolderFake) takesMessages(ctx context.Context, _ clientapi.Principal, target string, _ deskcontrol.LaunchID) bool {
 	f.mu.Lock()
 	f.statuses++
 	// The question's own context ends with its bound; the kept one has its
 	// principal and connection and no deadline.
 	f.ctx = context.WithoutCancel(ctx)
-	takes, hook := f.takes, f.inStatus
+	takes, hook, atStatus := f.takes, f.inStatus, f.atStatus
 	f.mu.Unlock()
 	if hook != nil {
 		hook()
+	}
+	if atStatus != nil {
+		atStatus(target)
 	}
 	return takes
 }
@@ -106,12 +111,18 @@ type sendFixture struct {
 	mu     sync.Mutex
 	permit error
 	epoch  uint64
+	// others holds the launched leads beside alpha, by project.
+	others map[string]sendLead
 }
+
+// sendLead is a lead as a send names it.
+type sendLead struct{ target, launch string }
 
 // newSendFixture composes the managed desk with send among its operations,
 // through the test seam of the waiver check, and a launched lead whose holder
-// takes messages and submits every message.
-func newSendFixture(t *testing.T) *sendFixture {
+// takes messages and submits every message, and one more such lead for each
+// project of more.
+func newSendFixture(t *testing.T, more ...string) *sendFixture {
 	t.Helper()
 	f := newSendFixtureWith(t, func(x *mrRun, f *sendFixture) {
 		x.cfg.sendPermit = func() error {
@@ -119,28 +130,35 @@ func newSendFixture(t *testing.T) *sendFixture {
 			defer f.mu.Unlock()
 			return f.permit
 		}
-	})
+	}, more...)
 	if !f.m.sendBuilt {
 		t.Fatalf("the desk was composed without send\nlog:\n%s", f.x.log)
 	}
 	return f
 }
 
-// newSendFixtureWith is the managed desk over a launched lead, with the fake
-// holders of a send and the run's configuration changed by before.
-func newSendFixtureWith(t *testing.T, before func(*mrRun, *sendFixture)) *sendFixture {
+// newSendFixtureWith is the managed desk over a launched lead, and one for
+// each project of more, with the fake holders of a send and the run's
+// configuration changed by before.
+func newSendFixtureWith(t *testing.T, before func(*mrRun, *sendFixture), more ...string) *sendFixture {
 	t.Helper()
 	r := newControlRig(t)
 	r.define("alpha")
 	_, in := r.requested("alpha")
+	others := map[string]sendLead{}
+	for _, project := range more {
+		r.define(project)
+		_, in := r.requested(project)
+		others[project] = sendLead{string(r.target(project)), fmt.Sprintf("launch/%d/%s", in.Epoch, in.ID)}
+	}
 	x := newMRRun(t, r)
-	f := &sendFixture{holder: &sendHolderFake{takes: true, answer: injectSubmitted}}
+	f := &sendFixture{holder: &sendHolderFake{takes: true, answer: injectSubmitted}, others: others}
 	before(x, f)
 	x.cfg.sendHolders = f.holder
 	w := &mrWitness{}
 	w.sess.SessionKeyID, w.sess.Fence = x.home.session()
 	x.cfg.Home.Witness = w
-	f.windowFixture = composeWindowFixture(t, x, fmt.Sprintf("launch/%d/%s", in.Epoch, in.ID))
+	f.windowFixture = composeWindowFixture(t, x, fmt.Sprintf("launch/%d/%s", in.Epoch, in.ID), more...)
 	f.homeSession()
 	return f
 }
@@ -184,7 +202,14 @@ func (f *sendFixture) openWindow(ops ...deskcontrol.Op) {
 }
 
 func (f *sendFixture) params(id, uncertain, text string) string {
-	b, err := json.Marshal(clientapi.LeadSend{Version: 1, CommandID: id, Launch: f.launch, WindowEpoch: f.epoch, UncertainID: uncertain, Text: text})
+	f.t.Helper()
+	return f.paramsTo(f.launch, id, uncertain, text)
+}
+
+// paramsTo is params for a lead's launch.
+func (f *sendFixture) paramsTo(launch, id, uncertain, text string) string {
+	f.t.Helper()
+	b, err := json.Marshal(clientapi.LeadSend{Version: 1, CommandID: id, Launch: launch, WindowEpoch: f.epoch, UncertainID: uncertain, Text: text})
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -305,6 +330,7 @@ func TestManagedSend(t *testing.T) {
 	t.Run("RestartReadsTheLocks", testSendRestart)
 	t.Run("LockAfterALostOutcome", testSendLockLostOutcome)
 	t.Run("TwoSendsAtOnce", testSendAtOnce)
+	t.Run("EndLetsGo", testSendEndLetsGo)
 	t.Run("NotOfferedSpendsNothing", testSendNotOffered)
 	t.Run("WaiverCheckedAtEachSend", testSendPermit)
 	t.Run("SixAMinute", testSendRate)
@@ -469,10 +495,14 @@ func testSendLock(t *testing.T) {
 		t.Fatalf("%d holder requests, want 4", n)
 	}
 
-	// The lock belongs to the launch: a send of the target's current launch
-	// drops the locks of its other launches, which have ended, and leaves
-	// the other targets' alone.
+	// The lock belongs to the launch: an admission of the target's current
+	// launch drops the locks of its other launches, which have ended, and
+	// it and the send's result leave the other targets' alone.
 	ss := &managedSends{locks: map[sendLaunch]string{{"t", "1/a"}: "old", {"u", "1/a"}: "other"}}
+	ss.dropEnded(sendLaunch{"t", "2/b"})
+	if !reflect.DeepEqual(ss.locks, map[sendLaunch]string{{"u", "1/a"}: "other"}) {
+		t.Fatalf("locks %v", ss.locks)
+	}
 	ss.settle(sendLaunch{"t", "2/b"}, "new", resultDone)
 	if !reflect.DeepEqual(ss.locks, map[sendLaunch]string{{"u", "1/a"}: "other"}) {
 		t.Fatalf("locks %v", ss.locks)
@@ -577,7 +607,9 @@ func (f *sendFixture) keepJournal() {
 // was not recorded.
 func testSendLockLostOutcome(t *testing.T) {
 	// lockedThenLost leaves u1 uncertain and then s2, which the lock refused
-	// and whose outcome is lost.
+	// and whose outcome is lost: the running daemon's lock names s2. In the
+	// journal s2 is admitted with no outcome record at all, as the daemon's
+	// stop between its admission and its outcome leaves it.
 	lockedThenLost := func(t *testing.T) *sendFixture {
 		f := newSendFixture(t)
 		f.openWindow(deskcontrol.OpSend)
@@ -593,14 +625,14 @@ func testSendLockLostOutcome(t *testing.T) {
 		if n := len(f.holder.calls()); n != 1 {
 			t.Fatalf("%d holder requests, want 1", n)
 		}
+		if got := f.locks(); !reflect.DeepEqual(got, f.lockOf("s2")) {
+			t.Fatalf("locks %v, want s2", got)
+		}
 		return f
 	}
 
 	t.Run("Running", func(t *testing.T) {
 		f := lockedThenLost(t)
-		if got := f.locks(); !reflect.DeepEqual(got, f.lockOf("s2")) {
-			t.Fatalf("locks %v, want s2", got)
-		}
 		// A send that names u1 is refused; its recorded refusal leaves the
 		// lock on s2.
 		f.want("s3", "u1", resultNotDone, clientapi.SendUnsettled)
@@ -616,30 +648,6 @@ func testSendLockLostOutcome(t *testing.T) {
 
 	t.Run("Restart", func(t *testing.T) {
 		f := lockedThenLost(t)
-		f.restart()
-		if got := f.locks(); !reflect.DeepEqual(got, f.lockOf("s2")) {
-			t.Fatalf("locks after the restart %v, want s2", got)
-		}
-		f.openWindow(deskcontrol.OpSend)
-		f.want("r1", "u1", resultNotDone, clientapi.SendUnsettled)
-		if n := len(f.holder.calls()); n != 1 {
-			t.Fatalf("%d holder requests, want 1", n)
-		}
-		f.want("r2", "s2", resultDone, "")
-	})
-
-	// A send that the lock refused, admitted with no outcome record at all,
-	// as the daemon's stop between its admission and its outcome leaves it:
-	// the restart's lock names it.
-	t.Run("NoOutcomeRecord", func(t *testing.T) {
-		f := newSendFixture(t)
-		f.openWindow(deskcontrol.OpSend)
-		f.holder.set(true, func(string, string) (wire.Response, error) { return wire.Response{}, errors.New("lost") })
-		f.want("u1", "", resultUncertain, sendUnproven)
-		f.holder.set(true, injectSubmitted)
-		f.loseNextOutcome()
-		f.send("s2", "", "hello")
-		f.keepJournal()
 		before := f.kinds()
 		f.restart()
 		if c := f.command("s2"); c.State != controljournal.StateUncertain || c.Reason != controljournal.ReasonRestart {
@@ -651,6 +659,12 @@ func testSendLockLostOutcome(t *testing.T) {
 		if got := f.locks(); !reflect.DeepEqual(got, f.lockOf("s2")) {
 			t.Fatalf("locks after the restart %v, want s2", got)
 		}
+		f.openWindow(deskcontrol.OpSend)
+		f.want("r1", "u1", resultNotDone, clientapi.SendUnsettled)
+		if n := len(f.holder.calls()); n != 1 {
+			t.Fatalf("%d holder requests, want 1", n)
+		}
+		f.want("r2", "s2", resultDone, "")
 	})
 }
 
@@ -660,26 +674,42 @@ type sendReply struct {
 	admission string
 }
 
-// sendWait reads ch, or fails the test after ten seconds of real time.
+// sendWaitLimit is the real time that a wait of a test's own goroutine may
+// take: ten seconds, as the messages say.
+const sendWaitLimit = 10 * time.Second
+
+// sendWait reads ch, or fails the test after sendWaitLimit.
 func sendWait[T any](t *testing.T, ch <-chan T, what string) T {
 	t.Helper()
 	select {
 	case v := <-ch:
 		return v
-	case <-time.After(10 * time.Second):
+	case <-time.After(sendWaitLimit):
 		t.Fatalf("no %s within ten seconds", what)
 		panic("unreachable")
 	}
 }
 
-// sendWaitIn reads ch in a goroutine that is not the test's, or reports an error
-// after ten seconds of real time and returns false.
-func sendWaitIn[T any](t *testing.T, ch <-chan T, what string) (T, bool) {
+// sendGive gives v to ch, or fails the test after sendWaitLimit: nobody waited
+// for it.
+func sendGive[T any](t *testing.T, ch chan<- T, v T, what string) {
+	t.Helper()
+	select {
+	case ch <- v:
+	case <-time.After(sendWaitLimit):
+		t.Fatalf("nobody took %s within ten seconds", what)
+	}
+}
+
+// sendWaitIn reads ch in a goroutine that is not the test's, or returns false
+// once ended is closed (atOnce.ended). It has no testing.T, which such a
+// goroutine could use after the test, and no time limit of its own: every wait
+// of the test's own goroutine has one, and when that fails, ended closes.
+func sendWaitIn[T any](ended <-chan struct{}, ch <-chan T) (T, bool) {
 	select {
 	case v := <-ch:
 		return v, true
-	case <-time.After(10 * time.Second):
-		t.Errorf("no %s within ten seconds", what)
+	case <-ended:
 		var zero T
 		return zero, false
 	}
@@ -704,13 +734,27 @@ type atOnce struct {
 	ctx context.Context
 	ops *deskOperations
 	// entered gets the message ID of each inject request that blocks, and
-	// release its answer.
+	// release its answer, by sendGive. release has no buffer: an answer that
+	// nobody waits for must fail the test and not lie there unseen.
 	entered chan string
 	release chan func(string, string) (wire.Response, error)
+	// ended is closed when the test ends, by a failure too: whatever holds a
+	// send for the test then lets it go. A cleanup closes it and not a defer,
+	// since a constructor cannot defer for its caller.
+	ended chan struct{}
+	// sent holds the sends that callTo started. Only the test's own goroutine
+	// calls callTo, and the cleanup runs after it, so sent needs no lock.
+	sent []sentCall
 }
 
-func newAtOnce(t *testing.T) *atOnce {
-	f := newSendFixture(t)
+// sentCall is a send that callTo started: done is closed once it has answered.
+type sentCall struct {
+	id   string
+	done chan struct{}
+}
+
+func newAtOnce(t *testing.T, more ...string) *atOnce {
+	f := newSendFixture(t, more...)
 	f.openWindow(deskcontrol.OpSend)
 	f.want("w0", "", resultDone, "")
 	f.holder.mu.Lock()
@@ -720,19 +764,34 @@ func newAtOnce(t *testing.T) *atOnce {
 	if ctx == nil || !ok {
 		t.Fatal("no request context or no handler")
 	}
-	a := &atOnce{sendFixture: f, ctx: ctx, ops: ops, entered: make(chan string, 4), release: make(chan func(string, string) (wire.Response, error))}
+	a := &atOnce{sendFixture: f, ctx: ctx, ops: ops, entered: make(chan string, 4),
+		release: make(chan func(string, string) (wire.Response, error)), ended: make(chan struct{})}
+	// Registered after the fixture's cleanups, so it runs before them: every
+	// send has its outcome in a journal that is still open.
+	t.Cleanup(func() {
+		close(a.ended)
+		limit := time.After(sendWaitLimit)
+		for _, c := range a.sent {
+			select {
+			case <-c.done:
+			case <-limit:
+				t.Errorf("the send %s did not end within ten seconds after its test", c.id)
+				return
+			}
+		}
+	})
 	return a
 }
 
-// blockInject makes the inject request for id wait for release; every other
-// is submitted.
+// blockInject makes the inject request for id wait for release, or for the end
+// of the test; every other is submitted.
 func (a *atOnce) blockInject(id string) {
 	a.holder.set(true, func(got, text string) (wire.Response, error) {
 		if got != id {
 			return injectSubmitted(got, text)
 		}
 		a.entered <- got
-		answer, ok := sendWaitIn(a.t, a.release, "release of "+got)
+		answer, ok := sendWaitIn(a.ended, a.release)
 		if !ok {
 			return wire.Response{}, errors.New("never released")
 		}
@@ -740,14 +799,25 @@ func (a *atOnce) blockInject(id string) {
 	})
 }
 
-// call runs one send in its own goroutine.
+// call runs one send to alpha in its own goroutine.
 func (a *atOnce) call(id, uncertain string) <-chan sendReply {
+	a.t.Helper()
+	return a.callTo(sendLead{a.target, a.launch}, id, uncertain)
+}
+
+// callTo runs one send to lead in its own goroutine. A refusal is answered as
+// a receipt whose result names its code and whose reason is its message.
+func (a *atOnce) callTo(lead sendLead, id, uncertain string) <-chan sendReply {
+	a.t.Helper()
 	out := make(chan sendReply, 1)
-	raw := json.RawMessage(a.params(id, uncertain, "hello"))
+	raw := json.RawMessage(a.paramsTo(lead.launch, id, uncertain, "hello"))
+	done := make(chan struct{})
+	a.sent = append(a.sent, sentCall{id, done})
 	go func() {
-		v, fail := a.ops.send(a.ctx, a.target, raw)
+		defer close(done)
+		v, fail := a.ops.send(a.ctx, lead.target, raw)
 		if fail != nil {
-			out <- sendReply{receipt: clientapi.LeadReceipt{Result: "refused " + string(fail.Code)}}
+			out <- sendReply{receipt: clientapi.LeadReceipt{Result: "refused " + string(fail.Code), Reason: fail.Message}}
 			return
 		}
 		b, err := json.Marshal(v)
@@ -780,7 +850,7 @@ func testSendAtOnce(t *testing.T) {
 			a.holder.inStatus = nil
 			a.holder.mu.Unlock()
 			close(inStatus)
-			sendWaitIn(t, out, "the end of the status call")
+			sendWaitIn(a.ended, out)
 		}
 		a.holder.mu.Unlock()
 		first := a.call("c1", "")
@@ -810,7 +880,7 @@ func testSendAtOnce(t *testing.T) {
 		if r2.receipt != (clientapi.LeadReceipt{Result: resultUncertain, Reason: "in-progress"}) {
 			t.Fatalf("the second reply %+v", r2)
 		}
-		a.release <- injectSubmitted
+		sendGive(t, a.release, injectSubmitted, "the answer to c1")
 		r1 := sendWait(t, first, "the first reply")
 		done.Launch = a.launch
 		if r1.receipt != done || r2.admission != r1.admission {
@@ -845,7 +915,7 @@ func testSendAtOnce(t *testing.T) {
 			sendWait(t, a.entered, "the inject request")
 			second := a.call("d2", "")
 			sendQuiet(t, second, "the second send")
-			a.release <- c.answer
+			sendGive(t, a.release, c.answer, "the answer to d1")
 			r1, r2 := sendWait(t, first, "the first reply"), sendWait(t, second, "the second reply")
 			c.first.Launch, c.second.Launch = a.launch, a.launch
 			if r1.receipt != c.first || r2.receipt != c.second {
@@ -856,6 +926,71 @@ func testSendAtOnce(t *testing.T) {
 			}
 		})
 	}
+}
+
+// testSendEndLetsGo holds that a test which ends with sends still held leaves
+// none behind: each is let go and has answered before the stores close. The
+// inner test returns in the middle, which stands for a failure there: a return
+// and a Fatal run the same cleanups.
+func testSendEndLetsGo(t *testing.T) {
+	// left is the reply of a send whose test has ended. It is there at once or
+	// the send still runs.
+	left := func(t *testing.T, ch <-chan sendReply, id string) clientapi.LeadReceipt {
+		t.Helper()
+		select {
+		case r := <-ch:
+			return r.receipt
+		default:
+			t.Fatalf("a send outlived its test: %s", id)
+			panic("unreachable")
+		}
+	}
+
+	// One send waits in the holder, another for the launch's lock.
+	t.Run("InHolder", func(t *testing.T) {
+		var launch string
+		var first, second <-chan sendReply
+		if !t.Run("Middle", func(t *testing.T) {
+			a := newAtOnce(t)
+			launch = a.launch
+			a.blockInject("c1")
+			first = a.call("c1", "")
+			sendWait(t, a.entered, "the inject request")
+			second = a.call("c2", "")
+			sendQuiet(t, second, "the second send")
+		}) {
+			return
+		}
+		// The reason journal-unavailable would say that the journal was closed
+		// before the send had its outcome.
+		if got, want := left(t, first, "c1"), (clientapi.LeadReceipt{Result: resultUncertain, Reason: sendUnproven, Launch: launch}); got != want {
+			t.Errorf("the send in the holder: %+v, want %+v", got, want)
+		}
+		if got, want := left(t, second, "c2"), (clientapi.LeadReceipt{Result: resultNotDone, Reason: clientapi.SendUnsettled, Launch: launch}); got != want {
+			t.Errorf("the send that waited for it: %+v, want %+v", got, want)
+		}
+	})
+
+	// The send waits in the question, and takes a while to end once it is let
+	// go: an end that does not wait for it is seen.
+	t.Run("InQuestion", func(t *testing.T) {
+		var reply <-chan sendReply
+		if !t.Run("Middle", func(t *testing.T) {
+			a := newAtOnce(t)
+			asked, never := make(chan struct{}), make(chan struct{})
+			a.setAtStatus(func(string) {
+				close(asked)
+				sendWaitIn(a.ended, never)
+				time.Sleep(500 * time.Millisecond)
+			})
+			reply = a.call("c1", "")
+			sendWait(t, asked, "the question")
+		}) {
+			return
+		}
+		// Its result is not judged: the question ran past its bound.
+		left(t, reply, "c1")
+	})
 }
 
 func testSendNotOffered(t *testing.T) {
@@ -897,11 +1032,20 @@ func testSendRate(t *testing.T) {
 	for i := range maxSendsPerMinute {
 		f.want("r"+strconv.Itoa(i), "", resultNotDone, clientapi.SendNotReady)
 	}
-	before := f.commands()
+	// The rate is checked before the question: a holder that takes no messages
+	// is not asked, and the reason is the rate.
+	statuses := func() int {
+		f.holder.mu.Lock()
+		defer f.holder.mu.Unlock()
+		return f.holder.statuses
+	}
+	f.holder.set(false, nil)
+	before, asked := f.commands(), statuses()
 	f.refusedBefore(f.send("over", "", "hello"), clientapi.SendRefusedRate)
-	if f.commands() != before || len(f.holder.calls()) != maxSendsPerMinute {
+	if f.commands() != before || len(f.holder.calls()) != maxSendsPerMinute || statuses() != asked {
 		t.Fatal("a seventh send in a minute wrote or reached the holder")
 	}
+	f.holder.set(true, nil)
 	f.x.cfg.Clock.(*leadunit.FakeClock).Advance(time.Minute)
 	f.want("later", "", resultNotDone, clientapi.SendNotReady)
 }

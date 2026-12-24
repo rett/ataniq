@@ -143,8 +143,14 @@ func (r *journalReader) checkRollback(res *replay, out, errout io.Writer) int {
 		fmt.Fprintln(errout, "ataniq-seat check-journal-rollback: the marker cannot be checked")
 		return 1
 	}
-	if err == nil || res.keyAddUsed {
+	keyAdd := err == nil || res.keyAddUsed
+	if keyAdd {
 		fmt.Fprintln(errout, "refused: legacy-rollback the seat journal holds key-add words")
+	}
+	if res.newerMode {
+		fmt.Fprintln(errout, "refused: legacy-rollback the seat journal holds a start card with a permission mode an older seat cannot read")
+	}
+	if keyAdd || res.newerMode {
 		return 1
 	}
 	fmt.Fprintln(out, "journal rollback check passed: no key-add marker or words")

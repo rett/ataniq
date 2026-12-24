@@ -637,7 +637,7 @@ lead's view ends with `no-launch` and the broker shows `View unavailable` (see
 shows anything but `stopped`, `desired` or `ended`, the daemon answers a start
 request with `lead-running` ("the target must be stopped"). Once it shows
 `stopped` but the close is still held, the daemon refuses a start card with
-`restart-closing` and logs `managed start of ROLE: no card is asked for: restart-closing`.
+`restart-closing` and logs `start plan of ROLE: refused restart-closing`.
 A desk command admitted before the daemon went away and without an outcome is
 shown `uncertain` with the reason `daemon-restart` in the control journal. The
 close writes nothing there; keep the command's ID as
@@ -679,17 +679,22 @@ the daemon asks again.
 (`launcher-unavailable`, `close-failed`, `still-open`, `name-open` or
 `close-unproven`) and shows the role `unknown` with the reason `stop-unproven`,
 or `unbound-unit` when a loaded unit of the launch's name is not shown to be the
-recorded one (it then gets no signal). The detail names the unit and the check
-that failed. The daemon tries again every 10 s while it runs, and a desk stop of
-that launch runs the same sequence. Either moves the role from `unknown` to
-`stopped` once the proof is made, and nothing else does: no command reaches
-`ResolveUnknown` (see [`ResolveUnknown`](#resolveunknown)). So a unit that stays
-loaded and unbound keeps its role `unknown` until it is gone; report it, and do
-not remove it by hand. A launcher that reports its consumed record as not
-trusted refuses the consumed question, so the close cannot finish until root has
-repaired that record, which this guide does not cover. A role that stays
-`starting` with the reason `launch-intent` is not `unknown`: see "A launch that
-was bound and never sent" above.
+recorded one (it then gets no signal). The detail names the unit and the request
+that was refused or failed, not the property that did not match. Who tries again
+depends on who stopped the launch. A launch that the daemon closes by itself,
+after a start that failed or after a restart of the daemon, is tried again every
+10 s while the daemon runs. After the deadline of a dev waiver every open launch
+is stopped again each minute. A stop from the desk is not tried again by itself:
+stop the same launch once more for that. Each runs the same sequence and moves
+the role from `unknown` to `stopped` once the proof is made, and nothing else
+does: no command reaches `ResolveUnknown` (see
+[`ResolveUnknown`](#resolveunknown)). So a unit that stays loaded and unbound
+keeps its role `unknown` until it is gone. How the owner ends it is in
+[the next section](#ending-a-unit-that-does-not-match-its-launch). A launcher
+that reports its consumed record as not trusted refuses the consumed question,
+so the close cannot finish until root has repaired that record, which this guide
+does not cover. A role that stays `starting` with the reason `launch-intent` is
+not `unknown`: see "A launch that was bound and never sent" above.
 
 **A state this procedure does not clear.** Everything above assumes that the
 daemon which comes back has the incarnation and the home log that the launcher's
@@ -712,8 +717,11 @@ systemctl start LAUNCHER_SOCKET
 For each open name of the instance that belongs to another incarnation or
 log, it removes the go-file and closes the name `fenced` when its unit is not
 loaded; it reports a loaded unit, and a unit it cannot inspect, and leaves the
-name open (see [the settle](../internal/launcher/settle_linux.go)). No guide
-describes it yet. A home enrolled again leaves the instance file naming another
+name open (see [the settle](../internal/launcher/settle_linux.go)). One guide
+covers it for a dev host whose daemon folder was restored and whose home was
+enrolled again, under "The launcher" in [a daemon folder from before
+`control.pin`](../qualification/devlaunch/README.md#a-daemon-folder-from-before-controlpin).
+No guide describes the step for a production host. A home enrolled again leaves the instance file naming another
 log in the same way; this guide does not follow what the daemon's registry then
 shows.
 
@@ -726,6 +734,131 @@ control journal and its pin, the launcher's consumed record or the waiver-uses
 record: each is chained or pinned, and a changed one stops the daemon or makes
 the launcher refuse every start (see [managed control journal recovery](#managed-control-journal-recovery)).
 Do not stop `ataniq.slice`, `ataniq-dev.slice` or a pattern of slice names.
+
+### Ending a unit that does not match its launch
+
+This is a runbook for the owner. **It has not been run on a host.** What it says
+about the daemon and the launcher comes from the code and from tests against
+fakes. No test of this repository covers how systemd ends and forgets these
+units. A release daemon runs no managed lead yet, the dev launch build does.
+
+**When.** The daemon runs, a lead was stopped or its start failed, and its role
+stays `unknown` with the reason `unbound-unit`: a unit with the launch's name is
+loaded, but it is not shown to be the unit of the launch. The launcher then
+sends it no signal and does not fence it, on purpose. So the lead may still run,
+and its role takes no start. For another reason see "When a role stays
+`unknown`" above. If the daemon cannot be started, use
+[the section above](#ending-the-managed-leads-of-one-instance-while-the-daemon-is-down).
+
+**Who.** The owner, by hand: step 6 at the desk, every other step as root on the
+AI host. An agent never runs it. For the scratch machine see "Who" in the
+section above.
+
+The names in capitals are those of the table in the section above. `UNIT` is one
+whole unit name. A step marked read-only changes nothing.
+
+1. **Read what the daemon shows (read-only).**
+
+   ```sh
+   runuser -u DAEMON_USER -- LIB_DIR/DAEMON_EXE status --socket DAEMON_RUN/daemon.sock
+   ```
+
+   Find the role's line: `kind=lead state=unknown reason=unbound-unit`. Its
+   `detail` names each unit that the stop could not close. Copy the line. At the
+   desk, copy the launch's epoch and its full intent, 32 digits. The detail is
+   that of the first stop that met such a unit: the daemon does not write it
+   again while the reason stays the same. So a unit that it names can be gone by
+   now. Step 2 shows that.
+2. **Write down why the unit does not match (read-only).** For each unit that
+   the detail names:
+
+   ```sh
+   systemctl show -p Id -p Names -p LoadState -p ActiveState -p Slice -p User -p Transient -p FragmentPath -p SourcePath -p DropInPaths -p BindsTo -p InvocationID -p ControlGroup UNIT
+   ```
+
+   Copy the whole output now: systemd forgets it when the unit ends. A unit that
+   matches shows this:
+
+   | Property | Value of a unit that matches |
+   | --- | --- |
+   | `Names` | `UNIT` and no other name |
+   | `Transient` | `yes` |
+   | `FragmentPath` | empty, or `/run/systemd/transient/UNIT` |
+   | `SourcePath`, `DropInPaths` | empty |
+   | `Slice` | `INSTANCE_SLICE` |
+   | `User` | the project's holder account, or its workload account |
+   | `BindsTo` | empty for a lead's holder; the holder's name for a workload |
+   | `InvocationID`, `ControlGroup` | not empty |
+
+   Mark each value that differs. A drop-in is one thing that makes a unit not
+   match. Whether it is the usual one is not known. If no value differs, note
+   that too: the name can run under another invocation than the recorded one,
+   which the status does not show. `LoadState=not-found` means that the unit has
+   ended by now: leave it out of step 4.
+3. **Decide (read-only).** Go on only with a unit that the detail names and
+   whose `Slice` is `INSTANCE_SLICE`. The `identity export` command in step 1 of
+   the section above gives `INST16` for that name. It changes nothing and works
+   while the daemon runs, so leave the daemon running. In any other case stop
+   here and report what you copied.
+4. **End the units (this changes the host).** First the workload, then the
+   holder, each by its whole name:
+
+   ```sh
+   systemctl stop UNIT
+   ```
+
+   The holder can end by itself once the workload is gone. `systemctl` then says
+   that it is not loaded, which is no fault here: the check below decides. This
+   ends the lead. What is lost and what is kept is the same as in the section
+   above, for this one lead. Then check, which is read-only:
+
+   ```sh
+   systemctl show -p LoadState -p ActiveState UNIT
+   ```
+
+   Each unit must show `LoadState=not-found`. The folder that `ControlGroup`
+   named in step 2, below `/sys/fs/cgroup`, must be gone, or its file
+   `cgroup.events` must say `populated 0`. If step 2 showed no `ControlGroup`,
+   only `LoadState` is checked. If the unit is gone and the folder still says
+   `populated 1`, a process of the lead is still there: report it, and do not go
+   on to step 6. If a unit is still loaded, stop it once more. If it stays,
+   report it and do not go on by other means.
+5. **Wait two minutes and read the status again (read-only)**, as in step 1. If
+   the role is `stopped`, go to step 7. That happens when the daemon was closing
+   the launch by itself, and its log (`journalctl -u DAEMON_UNIT`) then has a
+   line `managed close of` with the role and `closed`, or, after a dev waiver's
+   deadline, `stop ROLE who=expiry: stopped`. A stop from the desk is not tried
+   again by itself: then the role is still `unknown`, and step 6 is needed.
+6. **Stop the same launch once more, at the desk (this changes the role's
+   record).** The login that sent the first stop cannot do it: its receipt stays
+   `uncertain`, also after `r`, and the desk offers no `x` and no `b` for this
+   lead meanwhile. Copy the command's ID, leave the desk with `q` and log in
+   again. Select the lead and compare the epoch and the intent with your copy
+   from step 1. If they differ, stop and report. Then press `b`, which needs no
+   window but at least a minute since the last brake-stop of this lead, or `x` in
+   a newly approved window. The desk guide says not to submit a command again
+   after a lost reply. Here a second stop is safe: it names exactly this launch,
+   the daemon refuses it for any other, and nothing of the launch is loaded any
+   more. The daemon asks the launcher for the proof and sends no signal. You see
+   `done`, and the role is `stopped`. If it is `unknown` again, look once more at
+   each unit of step 4 with its read-only command. If one is loaded, begin again
+   at step 2. If none is, report the role's line. With `not-done` nothing was
+   stopped: report that too.
+
+   A restart of the daemon closes the launch too, but it also ends every other
+   managed lead. Use it only when no other lead runs.
+7. **Before the next start, remove the reason (this can change the host).** A
+   reason that is still there makes the next launch fail in the same way. If
+   step 2 showed a drop-in, look at the file and at who put it there, which is
+   read-only. A file that somebody placed by hand on this host: move it out of
+   systemd's folders and run `systemctl daemon-reload`, which reads all unit
+   files again and stops nothing. A file that belongs to a package: leave it and
+   report it. If something else differed, or nothing, report what you copied in
+   step 2 before anybody starts this lead.
+
+**What not to do.** "What not to do" of the section above holds here too. Do not
+stop `INSTANCE_SLICE` while the daemon runs: that ends every lead of the
+instance. Do not use a pattern of unit names.
 
 ## The managed configuration and the activation record
 
@@ -1757,8 +1890,9 @@ feature. Its record carries:
 
 - the **parent**: the lead of its project, and the parent's epoch at launch;
 - the **feature**;
-- the **launch profile**: runtime and model, `claude` and `fable` when left
-  empty; the other profile fields are optional;
+- the **launch profile**: runtime and model, both required with no default:
+  a coordinator defined without one of them is refused and the message names
+  the field. The other profile fields are optional;
 - the **instance number** `n`, which is the coordinator's epoch: it grows by
   one for every launch and is never reused;
 - the **identity** `<project>-lead@e<parent epoch>:coord:<feature>:<n>`, for

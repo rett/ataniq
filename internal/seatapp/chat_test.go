@@ -249,9 +249,16 @@ func TestChatFailurePages(t *testing.T) {
 		s := r.login(t)
 		w := r.getWith("/leads/daemon/"+tc.path, s)
 		body := w.Body.String()
-		if w.Code != tc.status || len(f.calls) != tc.calls || !strings.Contains(body, tc.words) || strings.Contains(body, "private diagnostic") || strings.Contains(body, "waiting-for-password") || strings.Contains(body, "<ol") || hasNav(body) {
+		if w.Code != tc.status || len(f.calls) != tc.calls || !strings.Contains(body, tc.words) || strings.Contains(body, "private diagnostic") || strings.Contains(body, "waiting-for-password") || strings.Contains(body, "<ol") {
 			t.Fatalf("failure page: %d %s", w.Code, body)
 		}
+		// The session is live: the page keeps the navigation, with the Leads
+		// link while chat is offered.
+		links, here := []string{"nav-cards"}, ""
+		if f.offered {
+			links, here = append(links, "nav-leads"), "nav-leads"
+		}
+		checkProblemNav(t, tc.words, body, links, here)
 		if tc.calls == 2 && (strings.Count(body, chatBanner) != 1 || strings.Contains(body, "Scratch only")) {
 			t.Error("lost trial banner")
 		}
@@ -305,7 +312,8 @@ func TestChatCockpitHeadingOrder(t *testing.T) {
 // TestChatLinkDropAfterDirectory: a link that drops after the directory
 // was read ends the page as the unavailable page. The chat's STAND-IN
 // banner is on it exactly once while the session lives, and not when the
-// session ended.
+// session ended. So is the navigation, without the Leads link, which is no
+// longer offered.
 func TestChatLinkDropAfterDirectory(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -329,6 +337,13 @@ func TestChatLinkDropAfterDirectory(t *testing.T) {
 			}
 			if w.Code != 503 || !strings.Contains(body, problemUnavailable.message) || strings.Count(body, chatBanner) != want || strings.Contains(body, "chat-body") {
 				t.Fatalf("%d, banners %d, %s", w.Code, strings.Count(body, chatBanner), body)
+			}
+			if tc.ending {
+				if hasNav(body) {
+					t.Errorf("the navigation without a session: %s", body)
+				}
+			} else {
+				checkProblemNav(t, tc.name, body, []string{"nav-cards"}, "")
 			}
 		})
 	}

@@ -189,6 +189,9 @@ func TestBoundDeskViewLongRole(t *testing.T) {
 func TestDeskIdentityDetachAndReopen(t *testing.T) {
 	f := newControlPeer(t)
 	f.row.DisplayName = "Provider verified"
+	// Only key-driven reads: a new screen drains the keys typed at the last
+	// one, so a timed refresh could swallow the v that follows.
+	f.tuneViews = func(v *Views) { v.refreshEvery = time.Hour }
 	f.startTerminal()
 	f.ready()
 	want := "Recorded launch epoch 12  intent " + f.row.Launch.Intent + "  Provider unverified"
@@ -225,7 +228,11 @@ func TestDeskIdentityDetachAndReopen(t *testing.T) {
 }
 
 func TestDeskIdentityStaleReplacement(t *testing.T) {
-	f := newControlFixture(t)
+	f := newControlPeer(t)
+	// Only key-driven reads: a new screen drains the keys typed at the last
+	// one, so a timed refresh could swallow the v and w that follow.
+	f.tuneViews = func(v *Views) { v.refreshEvery = time.Hour }
+	f.startTerminal()
 	f.ready()
 	f.key("v")
 	f.sees(4, paneText)

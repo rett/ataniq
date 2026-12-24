@@ -222,8 +222,23 @@ func TestProbeObservationCancellation(t *testing.T) {
 	}
 }
 
+// An observed process runs or sleeps. A stopped, traced, dying, parked or idle
+// task is refused, and so is a state that is not one letter.
+func TestProbeObservationStates(t *testing.T) {
+	for _, state := range []string{"R", "S", "D"} {
+		if !probeStateOK(state) {
+			t.Errorf("refused state %q", state)
+		}
+	}
+	for _, state := range []string{"T", "t", "P", "I", "X", "Z", "", "RS", "SS", "R ", "r"} {
+		if probeStateOK(state) {
+			t.Errorf("accepted state %q", state)
+		}
+	}
+}
+
 func TestProbeObservationRecords(t *testing.T) {
-	const status = "Pid:\t7\nTgid:\t7\nUid:\t1\t1\t1\t1\nGid:\t2\t2\t2\t2\nGroups:\t3 4 \n"
+	const status = "Pid:\t7\nTgid:\t7\nTracerPid:\t0\nUid:\t1\t1\t1\t1\nGid:\t2\t2\t2\t2\nGroups:\t3 4 \n"
 	if got, err := probeStatus(status, 7); err != nil || got != (probeCredentials{1, 2, "3 4"}) {
 		t.Fatal(got, err)
 	}
@@ -234,6 +249,15 @@ func TestProbeObservationRecords(t *testing.T) {
 		strings.Replace(status, "1\t1", "1\t3", 1),
 		strings.Replace(status, "2\t2", "2", 1),
 		strings.Replace(status, "3 4", "4294967296", 1),
+		// A tracer's pid, the line missing, the line twice, an empty value,
+		// two values, a value that is not the plain zero, a space for the tab.
+		strings.Replace(status, "TracerPid:\t0", "TracerPid:\t4242", 1),
+		strings.Replace(status, "TracerPid:\t0\n", "", 1),
+		status + "TracerPid:\t0\n",
+		strings.Replace(status, "TracerPid:\t0", "TracerPid:\t", 1),
+		strings.Replace(status, "TracerPid:\t0", "TracerPid:\t0 0", 1),
+		strings.Replace(status, "TracerPid:\t0", "TracerPid:\t00", 1),
+		strings.Replace(status, "TracerPid:\t0", "TracerPid: 0", 1),
 	} {
 		if _, err := probeStatus(bad, 7); err == nil {
 			t.Error("accepted inconsistent credentials")

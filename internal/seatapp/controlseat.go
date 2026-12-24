@@ -62,9 +62,10 @@ type controlMemory struct {
 type controlBanner struct {
 	Windows []bannerWindow
 	// NewKeys is how many paired credentials the owner has not seen since
-	// they were paired: each is a notice on every page, since a credential
-	// is what decides, and one the owner did not pair is the first sign that
-	// the pairing was taken.
+	// they were paired: each is a notice on every page behind a session but a
+	// problem page (which has no banner), since a credential is what decides,
+	// and one the owner did not pair is the first sign that the pairing was
+	// taken.
 	NewKeys int
 }
 
@@ -111,8 +112,9 @@ func (a *app) controlForget() {
 	a.ctl.mu.Unlock()
 }
 
-// banner returns the banner every page behind a session shows while a
-// control window is open, or nil.
+// banner returns the banner every page behind a session but a problem page
+// (which has the navigation without the banner) shows while a control window
+// is open or a paired passkey is new, or nil.
 func (a *app) banner() *controlBanner {
 	c, ok := a.controlPort()
 	if !ok {

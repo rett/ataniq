@@ -369,7 +369,8 @@ type holderRig struct {
 	attach *attachConn // the latest connection to the service
 }
 
-func newHolderRig(t *testing.T, exe string) *holderRig {
+// mods change the service's Config.
+func newHolderRig(t *testing.T, exe string, mods ...func(*serve.Config)) *holderRig {
 	t.Helper()
 	noLeaks(t)
 	r := &holderRig{t: t, root: shortDir(t), clock: newTestClock()}
@@ -379,7 +380,7 @@ func newHolderRig(t *testing.T, exe string) *holderRig {
 		Launch:          &clientapi.DirectoryLaunch{Epoch: epoch, Intent: strings.Repeat("a", 32)},
 	}
 	r.row.Target = r.row.DirectoryTarget.ID()
-	r.startHolder(lead, epoch)
+	r.startHolder(lead, epoch, mods...)
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Log(r.frameLog())
@@ -415,7 +416,7 @@ func newHolderRig(t *testing.T, exe string) *holderRig {
 
 // startHolder starts the lead in a session and the service on it, with this
 // process as the daemon that the service's control socket accepts.
-func (r *holderRig) startHolder(lead string, epoch uint64) {
+func (r *holderRig) startHolder(lead string, epoch uint64, mods ...func(*serve.Config)) {
 	t := r.t
 	t.Helper()
 	check := func(err error) {
@@ -445,12 +446,18 @@ func (r *holderRig) startHolder(lead string, epoch uint64) {
 	_, err = fmt.Fprintln(lock, os.Getpid())
 	check(err)
 	check(unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB))
-	srv, err := serve.New(serve.Config{
+	cfg := serve.Config{
 		Session: r.sess, Dir: r.sockets(), Lead: lead, Epoch: epoch, Runtime: "fake", Log: events, DaemonLock: lock.Name(),
 		CheckInterval: holderCheck, PollInterval: holderCheck, QueueBytes: holderQueue,
 		// A loaded host must not end the window between two overflows.
 		HandshakeTimeout: holderPatience, Stall: time.Hour, OverflowWindow: time.Hour,
-	})
+		// Nor may a sequence that a test holds open there give a still picture.
+		SnapshotStill: time.Hour,
+	}
+	for _, mod := range mods {
+		mod(&cfg)
+	}
+	srv, err := serve.New(cfg)
 	check(err)
 	r.srv = srv
 	served := make(chan error, 1)

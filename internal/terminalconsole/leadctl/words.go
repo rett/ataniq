@@ -170,6 +170,7 @@ var reasonWords = map[string]string{
 	"start-not-built":   "this daemon does not carry out this start; nothing was started",
 	"not-an-approval":   "the seat's answer was not an approval; nothing was started",
 	"ptrace-scope":      "the host's ptrace floor is below 2; nothing was started",
+	"vsock-mode":        "the host's vsock mode for new namespaces is not local; nothing was started",
 	"restart-closing":   "the daemon restarted and still closes this lead's last launch; try later",
 	"holder-peer":       "the holder's folder or peer is not the launch's; the start was closed",
 	"spec-missing":      "this build has no launch spec to agree; the start was closed",

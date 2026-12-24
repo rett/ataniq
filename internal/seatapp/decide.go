@@ -308,17 +308,17 @@ func (ss *sessions) readingOf(k tokenKey, id string) (cardReading, bool) {
 }
 
 // keepDecision keeps the session's one decision; a new one replaces the old,
-// which is returned, and whether there was one.
-func (ss *sessions) keepDecision(k tokenKey, d pendingDecision) (pendingDecision, bool) {
-	var old pendingDecision
-	replaced := false
-	ss.with(k, func(s *session) {
+// which is returned, and whether there was one. live is false when the
+// session is gone: d is not kept then, and its challenge is the caller's to
+// drop.
+func (ss *sessions) keepDecision(k tokenKey, d pendingDecision) (old pendingDecision, replaced, live bool) {
+	live = ss.with(k, func(s *session) {
 		if s.decision != nil {
 			old, replaced = *s.decision, true
 		}
 		s.decision = &d
 	})
-	return old, replaced
+	return old, replaced, live
 }
 
 // dropChallenge tells the port, when it keeps room for a decision's
@@ -652,8 +652,15 @@ func (a *app) decideChallenge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The session keeps one decision: the one this tap replaces is never
-	// sent.
-	if old, ok := a.sess.keepDecision(s.key, pendingDecision{card: in.Card, challengeID: ch.ID, frame: f, expires: expires}); ok {
+	// sent. A session that ended while the challenge was drawn keeps none,
+	// so this one is never sent either.
+	old, replaced, live := a.sess.keepDecision(s.key, pendingDecision{card: in.Card, challengeID: ch.ID, frame: f, expires: expires})
+	if !live {
+		a.dropChallenge(ch.ID)
+		writeDecideError(w, errDecideNoSession)
+		return
+	}
+	if replaced {
 		a.dropChallenge(old.challengeID)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
