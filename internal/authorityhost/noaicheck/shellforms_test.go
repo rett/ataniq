@@ -370,14 +370,15 @@ func TestShellFishCommandSubstitution(t *testing.T) {
 // A folder that a command prints cannot be looked into, in fish's PATH too.
 func TestFishPathOfACommand(t *testing.T) {
 	inc := []Hit{{Kind: KindIncomplete, Path: PathPATH, Detail: "/" + fishFile}}
+	ai := testLists().AINames[0]
 	runCases(t, []checkCase{
 		{"the whole value", func(f *fixture) { f.file(fishFile, "export PATH=(cmd)\n") }, inc},
 		{"the end of the value", func(f *fixture) { f.file(fishFile, "export PATH=/usr/bin:(cmd)\n") }, inc},
 		{"before a command", func(f *fixture) { f.file(fishFile, "PATH=(cmd) ls\n") }, inc},
 		{"a folder before it", func(f *fixture) {
 			f.file(fishFile, "export PATH=/srv/x:(cmd)\n")
-			f.file("srv/x/claude", "x")
-		}, append(slices.Clone(inc), Hit{Kind: KindBinary, Path: "/srv/x/claude"})},
+			f.file("srv/x/"+ai, "x")
+		}, append(slices.Clone(inc), Hit{Kind: KindBinary, Path: "/srv/x/" + ai})},
 		{"after another value", func(f *fixture) { f.file(fishFile, "export A=(cmd) PATH=$X/a\n") }, inc},
 		{"another variable", func(f *fixture) { f.file(fishFile, "export A=(cmd)\n") }, nil},
 	}, (*Checker).CheckBinaries)
