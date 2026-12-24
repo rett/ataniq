@@ -2254,7 +2254,8 @@ link above the last component does not change the ID and is not refused.
   `'` holds a `}`, `"`, `$` or a backquote, or ends in a backslash, is
   `HIT incomplete env-syntax <file>`, and a `[[ ... ]]` conditional
   is one expression up to its `]]` (a parenthesis of a regular
-  expression in it starts no command). A word `NAME=value` among the
+  expression in it starts no command), and a command right after the `]]` is
+  read. A word `NAME=value` among the
   arguments of any other command counts too, whatever the command is
   (`nohup env NAME=value cmd`, `$cmd NAME=value`, and so `echo NAME=value`);
   only those of `alias` do not. A command behind `builtin`, `command`, `exec`,

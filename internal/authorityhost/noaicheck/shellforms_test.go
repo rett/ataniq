@@ -354,6 +354,18 @@ func TestFishPathOfACommand(t *testing.T) {
 	}, (*Checker).CheckBinaries)
 }
 
+// A command may follow the ]] of a conditional with nothing between them.
+func TestShellCommandAfterAConditional(t *testing.T) {
+	checkShellForms(t, bashFile, []shellForm{
+		{"an export", "if [[ -z $FOO ]] export SEAT_API_KEY=v\n", "SEAT_API_KEY"},
+		{"an eval", "if [[ -r x ]] eval \"$(cat x)\"\n", "bad"},
+		{"a group", "if [[ -r x ]] { export SEAT_API_KEY=v }\n", "SEAT_API_KEY"},
+		{"the end of a function", "f() { [[ -n $1 ]] }\ndeclare SEAT_API_KEY=v\n", "SEAT_API_KEY"},
+		{"a list", "[[ -r x ]] && [[ -n $1 ]] || echo x\nif [[ a == b ]]; then echo; fi\n", ""},
+		{"a function's own variable after one", "f() { [[ -n $1 ]] && local SEAT_API_KEY=v; }\n", ""},
+	})
+}
+
 // What a command prints or a descriptor holds is no file of the host: a
 // source of it cannot be resolved, and one that names nothing cannot be read.
 func TestShellSourceOfNoFile(t *testing.T) {

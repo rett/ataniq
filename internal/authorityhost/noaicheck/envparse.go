@@ -1316,7 +1316,8 @@ type forList struct {
 //
 // A [[ ... ]] conditional is one expression up to its closing ]]: a
 // parenthesis or operator in it (a regular expression's) does not start a
-// command.
+// command. One may follow it at once (zsh's "if [[ ... ]] cmd"), and so may
+// the } of a function's body.
 //
 // The parse is charged to the run's budget as it goes (see parseMeter):
 // a profile whose source references or loop words do not fit, or whose
@@ -1441,7 +1442,7 @@ loop:
 			// newline, ';' or '&' (which cannot be in one) ends it too,
 			// and is read as usual.
 			if op == "" && !w.exp && w.lit == "]]" {
-				cond, cmdPos, args = false, false, argNone
+				cond, cmdPos, args = false, true, argNone
 				continue
 			}
 			if op != "\n" && op != ";" && op != "&" {
