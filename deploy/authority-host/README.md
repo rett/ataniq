@@ -2292,7 +2292,8 @@ link above the last component does not change the ID and is not refused.
   `HIT incomplete env-syntax <file>`, and a `[[ ... ]]` conditional
   is one expression up to its `]]` (a parenthesis of a regular
   expression in it starts no command), and a command right after the `]]` is
-  read. A word `NAME=value` among the
+  read. A `<(` or `>(` in it that is not closed before the `]]` is `HIT
+  incomplete env-syntax <file>`, and the lines after it are read. A word `NAME=value` among the
   arguments of any other command counts too, whatever the command is
   (`nohup env NAME=value cmd`, `$cmd NAME=value`, and so `echo NAME=value`);
   only the words of `alias`, of sh's `set` and of a `for` list, and those after

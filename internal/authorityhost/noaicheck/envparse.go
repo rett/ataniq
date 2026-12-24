@@ -1,6 +1,7 @@
 package noaicheck
 
 import (
+	"regexp"
 	"strings"
 )
 
@@ -705,6 +706,7 @@ type shLexer struct {
 	depth    int          // the expansions open (see group)
 	fish     bool         // the file is fish's: \' and \\ are escapes in '...'
 	dq       bool         // in a double-quoted text, but not in a $(...) of it: see group
+	cond     bool         // in a [[ ... ]] conditional (see parseShell)
 	assigned func(string) // called with the name each assigning expansion sets (see assigningName)
 }
 
@@ -778,10 +780,15 @@ func descriptor(raw string) bool {
 
 // procSubst reports whether a process substitution, "<(" or ">(", starts at
 // the lexer's position. fish has none: there the target of the redirection is
-// what a command prints.
+// what a command prints. Nor is one taken in a conditional once the file is bad:
+// there the < and the ( are passed over, so that a conditional with many a "<("
+// that is not closed (see word) is not searched to its end for each.
 func (l *shLexer) procSubst() bool {
-	return !l.fish && (strings.HasPrefix(l.s[l.i:], "<(") || strings.HasPrefix(l.s[l.i:], ">("))
+	return !l.fish && !(l.cond && l.bad) && (strings.HasPrefix(l.s[l.i:], "<(") || strings.HasPrefix(l.s[l.i:], ">("))
 }
+
+// condEnd matches a ]] that may be the word that ends a conditional.
+var condEnd = regexp.MustCompile(`[\s;&|()<>]\]\]([\s;&|()<>\\]|$)`)
 
 // bodies skips the here-documents whose operator was on the line just
 // ended. The shell expands one whose delimiter is not quoted: an assigning
@@ -849,7 +856,9 @@ var inFishQuotes = strings.NewReplacer(`\\`, `\`, `\'`, `'`)
 
 // word reads the word that starts at the lexer's position. A process
 // substitution is an expansion in it, skipped as $(...) is: what it stands
-// for is no file the check can read.
+// for is no file the check can read. In a conditional, one that is not closed
+// before a ]] (or not at all) would hide the lines up to its ")": the file is
+// bad, and the reading goes on right after the "<(".
 func (l *shLexer) word() shWord {
 	var lit strings.Builder
 	w := shWord{expAt: -1, eq: -1}
@@ -885,6 +894,10 @@ func (l *shLexer) word() shWord {
 				plain = false
 				start := l.i
 				l.i = l.group(l.i+1, '(', ')')
+				if l.cond && (l.bad || condEnd.MatchString(l.s[start:l.i])) {
+					l.bad, l.i = true, start+2
+					break
+				}
 				mark(l.i - start)
 				lit.WriteString(l.s[start:l.i])
 				continue
@@ -1392,7 +1405,6 @@ func parseShell(r *envParse, data string, fish bool, funcs map[string]bool, m *p
 	banged := false    // the word before is that !
 	envValue := false  // the next word is the value of an option of env (argEnv)
 	setAt := setOption // what the next word of a set is (argSetOpt)
-	cond := false      // in a [[ ... ]] conditional
 	prefix := ""       // the word of shPrefixes read before the command word
 	// set records the name n a word assigns or exports, and the value it
 	// gives PATH or XDG_CONFIG_HOME. In a fish file a "(" right after the word
@@ -1458,19 +1470,19 @@ loop:
 			r.bad = r.bad || len(parens) > 0 // a command substitution never ended
 			break loop
 		}
-		if cond {
+		if l.cond {
 			// Inside [[ ... ]]: its operators, parentheses and words are
 			// one conditional expression, up to the closing ]]. A
 			// newline, ';' or '&' (which cannot be in one) ends it too,
 			// and is read as usual.
 			if op == "" && !w.exp && w.lit == "]]" {
-				cond, cmdPos, args = false, true, argNone
+				l.cond, cmdPos, args = false, true, argNone
 				continue
 			}
 			if op != "\n" && op != ";" && op != "&" {
 				continue
 			}
-			cond = false
+			l.cond = false
 		}
 		if op != "" {
 			banged = false // the ! of >! was the file's name
@@ -1592,7 +1604,7 @@ loop:
 				continue
 			}
 			if !w.exp && w.lit == "[[" {
-				cond = true
+				l.cond = true
 				continue
 			}
 			if n, known := w.name(); known && w.eq >= 0 && validName(n) {

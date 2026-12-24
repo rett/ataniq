@@ -3,7 +3,8 @@
   NAME=value`) is read, and a source of what a command prints (`. <(cmd)`,
   `. /dev/stdin`, fish's `cmd | source`) is `incomplete`. So is a word behind
   `>!`, `>>!` or `>&!` (`. >! file`), which is the redirection's file for zsh and
-  csh and a word of the command for bash and sh. Where a written name
+  csh and a word of the command for bash and sh, and a `<(` in a `[[ ... ]]`
+  conditional that is not closed before the `]]`. Where a written name
   is a finding, a name the check cannot know is `incomplete`: `declare "$n=v"`,
   `env "$n=v" cmd`, csh's `setenv $n v`, fish's `set $n v` and `${!n:=v}`, and
   so is an option that is an expansion (`set $x`). `${NAME[0]:=v}` and zsh's

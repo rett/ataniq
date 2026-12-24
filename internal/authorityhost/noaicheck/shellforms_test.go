@@ -414,6 +414,26 @@ func TestShellCommandAfterAConditional(t *testing.T) {
 	})
 }
 
+// A "<(" in a conditional that is not closed before the ]] hides nothing: the
+// file is incomplete and the lines after it are read.
+func TestShellProcessSubstitutionInAConditional(t *testing.T) {
+	const after = "\nexport SEAT_API_KEY=v\ncase x in x) ;; esac\n" // its ) would close the "<("
+	checkShellForms(t, bashFile, []shellForm{
+		{"not closed before the ]]", "[[ a == [<(] ]]" + after, "SEAT_API_KEY bad"},
+		{"a >( not closed before the ]]", "[[ a == [>(] ]]" + after, "SEAT_API_KEY bad"},
+		{"not closed, right before the ]]", "[[ a == <( ]]" + after, "SEAT_API_KEY bad"},
+		{"not closed, before a ]] and an operator", "[[ a == <( b ]]&& x" + after, "SEAT_API_KEY bad"},
+		{"not closed at all", "[[ a == <( b ]]\nexport SEAT_API_KEY=v\n", "SEAT_API_KEY bad"},
+		{"not closed, in a second conditional", "[[ a == <( b ]]\n[[ a == <( b ]]" + after, "SEAT_API_KEY bad"},
+		{"many that are not closed", strings.Repeat("[[ a == <( <( b ]]\n", 1<<15) + "export SEAT_API_KEY=v\n", "SEAT_API_KEY bad"},
+
+		{"a command", "[[ -r <(cmd) ]] && x\n", ""},
+		{"a list of commands", "[[ -r <(a; eval b\neval c) && -n $(<(d)) ]] && x\n", ""},
+		{"a command with a class in a pattern", "[[ -s <(grep '[[:digit:]]' f) ]] && x\n", ""},
+		{"a name after a command", "[[ -r <(a; b) ]]\nexport SEAT_API_KEY=v\n", "SEAT_API_KEY"},
+	})
+}
+
 // What a command prints or a descriptor holds is no file of the host: a
 // source of it cannot be resolved, and one that names nothing cannot be read.
 func TestShellSourceOfNoFile(t *testing.T) {
