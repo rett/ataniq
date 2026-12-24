@@ -73,13 +73,16 @@ const (
 )
 
 // Mirror is an exchange mirror that [Create] made or [Open] checked. The
-// check is a snapshot: the methods do not repeat it. A Mirror is safe for
-// concurrent use.
+// check is a snapshot: the methods do not repeat it. A Mirror that was opened
+// with [OwnedBy] is for reading: [Mirror.Fetch] and every other method that
+// writes return [ErrReadOnly]. A Mirror is safe for concurrent use.
 type Mirror struct {
 	git     gitenv.Git
 	path    string
 	project string
 	limits  Limits
+	// readOnly is set for a mirror opened with OwnedBy.
+	readOnly bool
 }
 
 // Path returns the absolute path of the mirror's folder.
@@ -89,7 +92,8 @@ func (m *Mirror) Path() string { return m.path }
 func (m *Mirror) Git() gitenv.Git { return m.git }
 
 // WithLimits returns a copy of the mirror with the given limits. A zero field
-// keeps the default; a negative one is an error.
+// keeps the default; a negative one is an error. The copy of a mirror that is
+// for reading only is for reading only.
 func (m *Mirror) WithLimits(l Limits) (*Mirror, error) {
 	if err := l.check(); err != nil {
 		return nil, err
@@ -161,6 +165,9 @@ func Create(ctx context.Context, git gitenv.Git, path string, opts ...Option) (*
 	}
 	if int(uid) != os.Geteuid() {
 		return nil, errors.New("mirror: the parent folder does not belong to the calling user")
+	}
+	if o.owner != nil {
+		return nil, errors.New("mirror: OwnedBy is an option of Open, not of Create")
 	}
 	var gid uint32
 	if o.readers {
@@ -354,6 +361,10 @@ func populate(ctx context.Context, git gitenv.Git, path, project string, o optio
 // copy; git does not read the repository before the config is accepted. The
 // options can set the limits of the mirror and of the git runs of Open: see
 // [UseLimits].
+//
+// With [OwnedBy] the folder must belong to the account that the option names,
+// and not to the calling user, must not be writable by its group and must give
+// others nothing. The mirror returned is for reading only.
 func Open(ctx context.Context, git gitenv.Git, path string, opts ...Option) (*Mirror, error) {
 	project, err := projectOf(path)
 	if err != nil {
@@ -380,7 +391,7 @@ func Open(ctx context.Context, git gitenv.Git, path string, opts ...Option) (*Mi
 		return nil, notMirror("the path is not a folder that can be opened")
 	}
 	defer root.Close()
-	if reason, err := checkFolder(root, project); err != nil {
+	if reason, err := checkFolder(root, project, o.owner); err != nil {
 		return nil, err
 	} else if reason != "" {
 		return nil, notMirror(reason)
@@ -404,7 +415,7 @@ func Open(ctx context.Context, git gitenv.Git, path string, opts ...Option) (*Mi
 	if strings.TrimSpace(string(out)) != "true" {
 		return nil, notMirror("the repository is not bare")
 	}
-	return &Mirror{git: git, path: path, project: project, limits: o.limits}, nil
+	return &Mirror{git: git, path: path, project: project, limits: o.limits, readOnly: o.owner != nil}, nil
 }
 
 // checkConfigFile reads the file "config" of the repository folder that root
@@ -432,8 +443,9 @@ func checkConfigFile(ctx context.Context, git gitenv.Git, root *safefs.Root, tim
 }
 
 // checkFolder runs the checks that need only the folder handle. It returns a
-// reason for a refusal, or an error for a failure that is not a refusal.
-func checkFolder(root *safefs.Root, project string) (string, error) {
+// reason for a refusal, or an error for a failure that is not a refusal. owner
+// is the account of [OwnedBy], or nil for the calling user.
+func checkFolder(root *safefs.Root, project string, owner *uint32) (string, error) {
 	fi, err := root.Lstat(".")
 	if err != nil {
 		return "", fmt.Errorf("mirror: %w", err)
@@ -442,11 +454,20 @@ func checkFolder(root *safefs.Root, project string) (string, error) {
 	if !ok {
 		return "", safefs.ErrUnsupported
 	}
-	if int(uid) != os.Geteuid() {
-		return "the folder does not belong to the calling user", nil
-	}
-	if fi.Mode().Perm()&0o022 != 0 {
-		return "the folder is writable by group or others", nil
+	if owner != nil {
+		if uid != *owner {
+			return "the folder does not belong to the named account", nil
+		}
+		if fi.Mode().Perm()&0o027 != 0 {
+			return "the folder is writable by its group or open to others", nil
+		}
+	} else {
+		if int(uid) != os.Geteuid() {
+			return "the folder does not belong to the calling user", nil
+		}
+		if fi.Mode().Perm()&0o022 != 0 {
+			return "the folder is writable by group or others", nil
+		}
 	}
 
 	data, err := root.ReadFile(markerName, maxMarker)

@@ -161,6 +161,8 @@ type options struct {
 	limits Limits
 	// readers is set by [ForReaders].
 	readers bool
+	// owner is the account that [OwnedBy] names, or nil.
+	owner *uint32
 }
 
 // UseLimits gives the mirror the limits l, for the git runs of [Create] and
@@ -189,6 +191,24 @@ func UseLimits(l Limits) Option {
 // lost.
 func ForReaders() Option {
 	return func(o *options) { o.readers = true }
+}
+
+// OwnedBy makes [Open] accept a mirror that belongs to the account uid, and to
+// no other, for reading only. It is an option of Open only; [Create] refuses
+// it. The folder must then give its group no write and others nothing, which
+// is what Create with [ForReaders] makes. Everything else that Open checks
+// stays as it is.
+//
+// The mirror that Open returns is read-only, also when uid is the calling
+// user: what would write it returns [ErrReadOnly]. That holds for the methods
+// of a [Mirror]; what keeps an account from writing the folder by other means
+// is its mode.
+//
+// The caller names the account. There is no default and no way to accept any
+// owner. By naming it the caller trusts it: see "What a reader trusts" in the
+// package comment.
+func OwnedBy(uid uint32) Option {
+	return func(o *options) { o.owner = &uid }
 }
 
 // applyOptions returns what the options set, or the error for limits that are

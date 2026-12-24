@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"syscall"
 	"testing"
@@ -323,7 +324,121 @@ func TestOptionsOfTheOtherCall(t *testing.T) {
 	if _, err := Open(ctx, g, absent, ForReaders()); err == nil || errors.Is(err, ErrNotMirror) || !strings.Contains(err.Error(), "an option of Create") {
 		t.Errorf("Open for readers = %v", err)
 	}
+	if _, err := Create(ctx, g, absent, OwnedBy(uint32(os.Geteuid()))); err == nil || !strings.Contains(err.Error(), "an option of Open") {
+		t.Errorf("Create of a mirror of a named account = %v", err)
+	}
 	if entries, err := os.ReadDir(filepath.Dir(absent)); err != nil || len(entries) != 0 {
 		t.Errorf("a refused call left %v (%v)", entries, err)
+	}
+}
+
+// TestOpenOwnedBy holds what Open accepts for a named account. The mirror
+// belongs to the caller in every case; the number of another account is the
+// case of a wrong owner, which needs no root this way.
+func TestOpenOwnedBy(t *testing.T) {
+	self := uint32(os.Geteuid())
+	for _, tc := range []struct {
+		name   string
+		plant  plant
+		uid    uint32
+		reason string // a part of the refusal's text, or "" when it opens
+	}{
+		{"the mirror of the named account", nil, self, ""},
+		{"closed to the group", chmod(0o700), self, ""},
+		{"another account", nil, self + 1, "does not belong to the named account"},
+		{"group writable", chmod(os.ModeSetgid | 0o770), self, "writable by its group or open to others"},
+		{"others may read", chmod(os.ModeSetgid | 0o754), self, "writable by its group or open to others"},
+		{"others may enter", chmod(os.ModeSetgid | 0o751), self, "writable by its group or open to others"},
+		{"planted hook", writeFile("hooks/pre-receive", "#!/bin/sh\nexit 0\n"), self, "hooks folder is not empty"},
+		{"planted setting", appendConfig("[core]\n\thooksPath = /x\n"), self, "core.hookspath"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g, m := newReadersMirror(t)
+			if tc.plant != nil {
+				tc.plant(t, g, m.Path())
+			}
+			_, err := Open(context.Background(), g, m.Path(), OwnedBy(tc.uid))
+			if tc.reason == "" {
+				if err != nil {
+					t.Errorf("Open: %v", err)
+				}
+				return
+			}
+			if !errors.Is(err, ErrNotMirror) || !strings.Contains(err.Error(), tc.reason) {
+				t.Errorf("Open = %v, want ErrNotMirror that says %q", err, tc.reason)
+			}
+		})
+	}
+}
+
+// TestReadOnlyMirrorWritesNothing holds that a mirror opened with OwnedBy
+// refuses to write before it does anything, although the test's account could
+// write the folder, and that it can be read.
+func TestReadOnlyMirrorWritesNothing(t *testing.T) {
+	ctx := context.Background()
+	g, m := newReadersMirror(t)
+	state := stateOf(m)
+	lead := newLeadClone(t, g, state, "coder")
+	tip := lead.git(t, "rev-parse", "HEAD")
+	req := FetchRequest{StateRoot: state, Role: "coder", Project: "proj", Planner: newPlanner(t)}
+	if _, err := m.Fetch(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	// A new commit, so that a fetch would have something to write. The lock
+	// file of the first fetch goes, so that a new one would show.
+	lead.commit(t, "more.txt", "more\n", "more")
+	if err := os.Remove(m.lockPath()); err != nil {
+		t.Fatal(err)
+	}
+	was := mirrorRefs(t, m)
+
+	ro, err := Open(ctx, g, m.Path(), OwnedBy(uint32(os.Geteuid())))
+	if err != nil {
+		t.Fatal(err)
+	}
+	limited, err := ro.WithLimits(Limits{Timeout: time.Minute, MaxRefs: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, r := range map[string]*Mirror{"as opened": ro, "after WithLimits": limited} {
+		if _, err := r.Fetch(ctx, req); !errors.Is(err, ErrReadOnly) {
+			t.Errorf("%s: Fetch = %v, want ErrReadOnly", name, err)
+		}
+		// The two steps of a fetch that write the mirror refuse by themselves.
+		if err := r.updateRefs(ctx, ""); !errors.Is(err, ErrReadOnly) {
+			t.Errorf("%s: updateRefs = %v, want ErrReadOnly", name, err)
+		}
+		if err := r.fetchObjects(ctx, nil, nil); !errors.Is(err, ErrReadOnly) {
+			t.Errorf("%s: fetchObjects = %v, want ErrReadOnly", name, err)
+		}
+		// No lock file and no staging folder.
+		entries, err := os.ReadDir(filepath.Dir(m.Path()))
+		if err != nil || len(entries) != 1 {
+			t.Errorf("%s: the folder of the mirrors holds %v (%v), want the mirror alone", name, entries, err)
+		}
+		if got := mirrorRefs(t, m); !reflect.DeepEqual(got, was) {
+			t.Errorf("%s: the refs are %v, want %v", name, got, was)
+		}
+
+		const branch = "refs/leads/coder/heads/main"
+		if ref, err := r.Resolve(ctx, branch); err != nil || ref.ID != tip {
+			t.Errorf("%s: Resolve = %+v, %v", name, ref, err)
+		}
+		if refs, err := r.LeadBranches(ctx, "coder"); err != nil || !reflect.DeepEqual(names(refs), []string{branch}) {
+			t.Errorf("%s: LeadBranches = %v, %v", name, refs, err)
+		}
+		if roles, err := r.Roles(ctx); err != nil || !reflect.DeepEqual(roles, []string{"coder"}) {
+			t.Errorf("%s: Roles = %v, %v", name, roles, err)
+		}
+		if up, err := r.Upstream(ctx); err != nil || len(up) != 0 {
+			t.Errorf("%s: Upstream = %v, %v", name, up, err)
+		}
+	}
+	// The control: the same request on the mirror as its owner opens it.
+	if _, err := m.Fetch(ctx, req); err != nil {
+		t.Errorf("the owner's fetch: %v", err)
+	}
+	if got := mirrorRefs(t, m); reflect.DeepEqual(got, was) {
+		t.Error("the owner's fetch changed no ref, so the refusals above prove nothing")
 	}
 }
