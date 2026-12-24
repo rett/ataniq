@@ -1865,7 +1865,10 @@ too little space) then comes while no login is on the host.
   folder may belong to an earlier lead whose recording period is over (the period
   starts with its `period-start` file): stop and tell the lead; only the owner
   decides to remove it. At the first start the record line of the holder journal
-  must show the state `recording`. On any other state (`switch-off`,
+  must show the state `recording`. It shows `snapshot-wait` before that, until
+  the first screen is written, for 30 seconds at most. On `no-snapshot` the
+  recorder tries again a minute later: read the line again then, and if it shows
+  `no-snapshot` once more, stop and tell the lead. On any other state (`switch-off`,
   `period-over`, `folder`, `start-file`, `low-space`, `disk-full`, `disk-hung`,
   `disk-failed`, `not-attached`, or `desk-group` of the record part) stop and tell
   the lead the code word, never a path. The desk shows a recording word for the

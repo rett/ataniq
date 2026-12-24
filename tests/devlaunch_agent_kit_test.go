@@ -5167,7 +5167,8 @@ func dlakRecWords(t *testing.T) {
 			}
 		}
 		for id, phrases := range map[string][]string{
-			"recordings": {"must show the state recording", "stop and tell the lead the code word, never a path", "and the mkdir fails when the folder exists",
+			"recordings": {"must show the state recording", "It shows snapshot-wait before that, until the first screen is written, for 30 seconds at most.", "On no-snapshot the recorder tries again a minute later: read the line again then",
+				"stop and tell the lead the code word, never a path", "and the mkdir fails when the folder exists",
 				"If stat then prints 0:0 700 directory, it is this step's own half (the chown or the chmod failed)", "which fails unless it is empty, and types the step again",
 				"only the owner decides to remove it, by recordings-remove", "The second must print 0:0 755 directory twice", "must print space: enough",
 				"The desk shows a recording word for this project only once the configuration kit's desk.conf with the recordings line is installed."},
