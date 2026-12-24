@@ -333,9 +333,11 @@ func (c *canaryRig) noAgentNoClaim() {
 const zombieReapBound = 2 * time.Second
 
 // waitProcessGone reports whether the process is gone. A process that is
-// still present is read from /proc/<pid>/stat: a zombie (state Z) is polled
-// until it is reaped or the bound passes, and any other state is not gone at
-// once. It returns the last state read.
+// still present is read from /proc/<pid>/stat. Two states are a process that
+// is leaving, and each is polled until the process is gone or the bound
+// passes: a zombie (state Z), which has ended and is not yet reaped, and a dead
+// process (state X), which has been reaped and is not yet removed from /proc.
+// Any other state is not gone at once. It returns the last state read.
 func waitProcessGone(pid int, bound time.Duration) (state string, gone bool) {
 	deadline := time.Now().Add(bound)
 	for {
@@ -350,7 +352,7 @@ func waitProcessGone(pid int, bound time.Duration) (state string, gone bool) {
 			}
 			state = "unreadable"
 		}
-		if state != "Z" || time.Now().After(deadline) {
+		if state != "Z" && state != "X" || time.Now().After(deadline) {
 			return state, false
 		}
 		time.Sleep(10 * time.Millisecond)
