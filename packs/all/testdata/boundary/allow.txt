@@ -160,7 +160,6 @@ internal/leadsandbox/profile/nevermounted_test.go claude codex # Migration: Repl
 internal/leadsandbox/profile/runtime.go claude codex # Migration: Replace the sandbox enum, paths and fixtures with declared pack inputs at cutover.
 internal/managedprovision/agentkit_golden_linux_test.go claude # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
 internal/terminalconsole/live_test.go claude # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
-internal/terminalconsole/panels.go codex # Migration: Use provider-neutral console help at cutover.
 qualification/codex/catalog_test.go codex # Migration: Move this runtime qualification case into the pack at cutover.
 qualification/codex/command_test.go codex # Migration: Move this runtime qualification case into the pack at cutover.
 qualification/codex/external_test.go codex gpt openai # Migration: Move this runtime qualification case into the pack at cutover.
