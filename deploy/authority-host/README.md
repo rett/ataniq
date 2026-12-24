@@ -1927,7 +1927,9 @@ It prints one line per hit and the exit status:
     `HIT unreadable ...`: the check could not read or resolve what the file
     names. Change the file (a plain `PATH` or a literal path in place of a
     built one, an `eval` or a glob option taken out, a file made readable), or
-    remove it, and run the check again. The check does not read these forms as
+    remove it, and run the check again. A name the check reports in a word
+    that sets nothing (`echo NAME=value`) is a finding as well: take the line
+    out. The check does not read these forms as
     the shell may, so write the literal name in their place, or take the line
     out:
     - a glob with a negated bracket (`[!a]`, `[^a]`) or a class in a bracket
@@ -2239,8 +2241,12 @@ link above the last component does not change the ID and is not refused.
   `~` (`${=NAME:=...}`); comments, single-quoted text, other values, substitutions and
   here-documents are never read for names, and a `[[ ... ]]` conditional
   is one expression up to its `]]` (a parenthesis of a regular
-  expression in it starts no command). A command behind `builtin` or
-  `command` (`command -p` and `--` included) is read as if it stood alone;
+  expression in it starts no command). A word `NAME=value` among the
+  arguments of any other command counts too, whatever the command is
+  (`nohup env NAME=value cmd`, `$cmd NAME=value`, and so `echo NAME=value`);
+  only those of `alias` do not. A command behind `builtin`, `command`, `exec`,
+  `time` or zsh's `noglob`, `nocorrect` and `-` (`command -p` and `--`
+  included) is read as if it stood alone;
   `command -v` and `command -V` only look one up and set nothing. A
   redirection before or between the words of a command (`2>/dev/null export
   NAME=value`, `{fd}>file`) is passed over with its descriptor and its target,
@@ -2261,6 +2267,12 @@ link above the last component does not change the ID and is not refused.
   `typeset` or `readonly` in a function, that starts with an expansion or
   holds one. A word with no `=` after `declare -f`, `-F` or `-p` sets nothing
   and is passed over, and so is a `local` outside a function.
+
+  Still not found: what `read` and `printf -v` set, a name reference
+  (`declare -n`), the variable of a `for`, an option of `local` built from an
+  expansion, a built name in an argument of another command
+  (`nohup env "$n=v" cmd`), and what a command named by an expansion does with
+  words other than `NAME=value`.
 
   The startup files are read as one scan: the system's
   (`/etc/environment`, `/etc/profile`, `/etc/bash.bashrc`, the zsh system

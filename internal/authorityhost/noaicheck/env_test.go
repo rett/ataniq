@@ -77,7 +77,7 @@ func TestParseEnv(t *testing.T) {
 		{"fish set after a query", sh, "set -q OPENAI_API_KEY; or set -gx OPENAI_API_KEY x\nnot set -q CODEX_HOME; and begin set -gx CODEX_HOME y; end\n",
 			[]string{"OPENAI_API_KEY", "CODEX_HOME"}, nil, nil, false},
 		{"fish set of ZDOTDIR after a query", sh, "set -q ZDOTDIR; or set -gx ZDOTDIR /z\n", nil, nil, nil, true},
-		{"or is a plain word in the other shells", sh, "or export OPENAI_API_KEY=x\n", nil, nil, nil, false},
+		{"or is a plain word in the other shells", sh, "or export OPENAI_API_KEY=x\n", []string{"OPENAI_API_KEY"}, nil, nil, false},
 		{"a commented-out assignment", sh, "# OPENAI_API_KEY=x\n   # export CODEX_HOME=x\nLANG=C # ANTHROPIC_API_KEY=x\n", nil, nil, nil, false},
 		{"a value like a name", sh, "A=\"OPENAI_API_KEY=x\"\nexport B=OPENAI_API_KEY C='x OPENAI_ORG=y'\nalias k='ANTHROPIC_API_KEY=1 cmd'\n", nil, nil, nil, false},
 		{"a quote across lines", sh, "PS1='\nOPENAI_API_KEY=x\n'\n", nil, nil, nil, false},

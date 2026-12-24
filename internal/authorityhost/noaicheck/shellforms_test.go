@@ -182,6 +182,43 @@ func TestShellNameTheCheckCannotKnow(t *testing.T) {
 	})
 }
 
+// A NAME=value among the words of any command counts, whatever the command
+// is, and a command behind a word that runs it is read as if it stood alone.
+func TestShellArgumentThatSetsAName(t *testing.T) {
+	checkShellForms(t, bashFile, []shellForm{
+		{"exec env", "exec env SEAT_API_KEY=v cmd\n", "SEAT_API_KEY"},
+		{"nohup env", "nohup env \"SEAT_API_KEY=v\" cmd\n", "SEAT_API_KEY"},
+		{"a command named by an expansion", "$cmd SEAT_API_KEY=v\n", "SEAT_API_KEY"},
+		{"a command named by a quoted expansion", "\"${cmd}\" SEAT_API_KEY=\"$v\"\n", "SEAT_API_KEY"},
+		{"zsh's integer", "integer SEAT_API_KEY=v\n", "SEAT_API_KEY"},
+		{"an argument with a subscript", "integer SEAT_API_KEY[0]=v\n", "SEAT_API_KEY"},
+		{"echo", "echo \"SEAT_API_KEY=v\"\n", "SEAT_API_KEY"},
+		{"ZDOTDIR for another command", "nohup env ZDOTDIR=/z zsh\n", "bad"},
+		{"an assignment to an element", "SEAT_API_KEY[0]=v\n", "SEAT_API_KEY"},
+		{"an assignment to a computed element", "SEAT_API_KEY[$i]=v\n", "SEAT_API_KEY"},
+		{"a command behind an assignment to an element", "a[0]=v eval x\n", "bad"},
+		{"exec -a", "exec -a x env SEAT_API_KEY=v cmd\n", "SEAT_API_KEY"},
+		{"exec of an export", "exec export \"$n\"\n", "bad"},
+		{"nocorrect export", "nocorrect export \"$n\"\n", "bad"},
+		{"noglob eval", "noglob eval x\n", "bad"},
+		{"zsh's - before eval", "- eval x\n", "bad"},
+		{"time -p eval", "time -p eval x\n", "bad"},
+		{"time and a group", "time { export SEAT_API_KEY=v; }\n", "SEAT_API_KEY"},
+		{"time and a subshell", "time (eval x)\n", "bad"},
+		{"two prefixes", "noglob command -p eval x\n", "bad"},
+		{"a source behind exec", "exec . ~/d/k.sh\n", "d/k.sh"},
+
+		{"alias", "alias SEAT_API_KEY=v\n", ""},
+		{"command -v", "command -v export SEAT_API_KEY=v\n", ""},
+		{"command -V", "command -V export SEAT_API_KEY=v\n", ""},
+		{"a name with no value", "echo SEAT_API_KEY\n", ""},
+		{"a name in a value", "echo a=SEAT_API_KEY=v\n", ""},
+		{"a name in an option", "cmd --SEAT_API_KEY=v\n", ""},
+		{"a built name", "echo \"$a=$b\" \"${a}[0]=$b\"\n", ""},
+		{"a command named by an expansion alone", "\"$BROWSER\" /x\n", ""},
+	})
+}
+
 // What a command prints is no file of the host: a source of it cannot be
 // resolved.
 func TestShellSourceOfNoFile(t *testing.T) {

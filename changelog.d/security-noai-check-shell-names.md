@@ -5,5 +5,8 @@
   know is `incomplete`: `declare "$n=v"`, `env "$n=v" cmd`, csh's `setenv $n v`,
   fish's `set $n v` and `${!n:=v}`, and so is an option that is an expansion
   (`set $x`). `${NAME[0]:=v}` and zsh's `${=NAME:=v}` name the variable. A
-  profile that uses such a form now fails the check, so run the boot check
-  after the update and before a reboot.
+  `NAME=value` among the words of any command but `alias` counts
+  (`nohup env NAME=value cmd`, also `echo NAME=value`), and a command behind
+  `exec`, `time`, `noglob`, `nocorrect` or `-` is read. A profile that uses
+  such a form now fails the check, so run the boot check after the update and
+  before a reboot.

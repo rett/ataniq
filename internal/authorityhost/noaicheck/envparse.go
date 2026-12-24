@@ -268,8 +268,9 @@ func wordsCost(ws []srcWord) int64 {
 // reads its startup files from a folder the check does not look in. It is
 // given the names of environment files, .pam_environment and units, and in a
 // shell file those of an assignment, export and the declarations, env,
-// setenv, fish's set and an assigning expansion (${NAME:=...}). What
-// "read NAME" and "printf -v NAME" set is not found.
+// setenv, fish's set, a NAME=value among the words of any other command and
+// an assigning expansion (${NAME:=...}). What "read NAME" and "printf -v
+// NAME" set is not found.
 func (r *envParse) add(n string) {
 	r.bad = r.bad || n == "ZDOTDIR"
 	if !validName(n) || !ProviderKeyName(n) {
@@ -1088,7 +1089,15 @@ func (l *shLexer) group(i int, open, close byte) int {
 // shReserved are the words after which a command starts again.
 var shReserved = map[string]bool{
 	"if": true, "then": true, "else": true, "elif": true, "fi": true, "do": true, "done": true,
-	"while": true, "until": true, "esac": true, "{": true, "}": true, "!": true, "time": true,
+	"while": true, "until": true, "esac": true, "{": true, "}": true, "!": true,
+}
+
+// shPrefixes are the words before a command that run it: time and zsh's
+// precommand modifiers, a closed list. They are passed over with their
+// options. The NAME of exec -a NAME is then read as the command, and the
+// command after it as its argument, in which a NAME=value counts too.
+var shPrefixes = map[string]bool{
+	"builtin": true, "command": true, "exec": true, "noglob": true, "nocorrect": true, "-": true, "time": true,
 }
 
 // fishReserved are fish's own words of that kind: "set -q X; or set -gx X v"
@@ -1129,9 +1138,16 @@ type forList struct {
 // and env set, the first argument of setenv (csh) and, in a fish file, of
 // set (not of a query or an erasure, set -q and set -e, which set
 // nothing), and the names an assigning expansion sets (${NAME:=...}, wherever it
-// is expanded). A value is not read for names otherwise. "builtin" and
-// "command" are passed over with their flags, and the command after them is
-// read as if they were not there; "command -v" and "command -V" run none.
+// is expanded). A value is not read for names otherwise. A word of
+// shPrefixes ("builtin", "command", "exec" ...) is passed over with its
+// flags, and the command after it is read as if it stood alone; "command -v"
+// and "command -V" run none.
+//
+// An argument NAME=value of any other command counts as well, whatever the
+// command is, also one named by an expansion: it may set the variable
+// (integer NAME=v) or run a command that does (nohup env NAME=v cmd). So an
+// echo NAME=v is a hit. A name the check cannot know is passed over there,
+// since echo "$a=$b" is common in clean files. An alias defines no variable.
 //
 // A function body (NAME() { ... }, function NAME { ... }) is followed by
 // its braces: local, declare and typeset in it declare the function's own
@@ -1190,7 +1206,8 @@ func parseShell(r *envParse, data string, fish bool, funcs map[string]bool, m *p
 	}
 	l := &shLexer{s: data, m: m, assigned: r.add}
 	const (
-		argNone = iota
+		argNone = iota // words that set nothing
+		argWord        // a command with no reading of its own: a NAME=value counts
 		argExport
 		argDeclare
 		argIgnore
@@ -1224,7 +1241,7 @@ func parseShell(r *envParse, data string, fish bool, funcs map[string]bool, m *p
 	valueEnd := -1     // where the last NAME=value of an export ends
 	setAt := setOption // what the next word of a set is (argSetOpt)
 	cond := false      // in a [[ ... ]] conditional
-	prefix := ""       // the "builtin" or "command" read before the command word
+	prefix := ""       // the word of shPrefixes read before the command word
 	// set records the name n a word assigns or exports, and the value it
 	// gives PATH or XDG_CONFIG_HOME.
 	set := func(n string, w shWord, fn string) {
@@ -1374,7 +1391,11 @@ loop:
 				cond = true
 				continue
 			}
-			cmdPos, args = false, argNone
+			if n, known := w.name(); known && w.eq >= 0 && validName(n) {
+				set(n, w, fn()) // NAME[0]=value, before a command too
+				continue
+			}
+			cmdPos, args = false, argWord
 			decl, declFlag, declX, declShow, optEnd = w.lit, false, false, false, false
 			setAt = setOption
 			if w.exp {
@@ -1384,10 +1405,13 @@ loop:
 				// The command word is still to come, but for command -v and
 				// -V, which only look one up.
 				cmdPos = prefix != "command" || !strings.ContainsAny(w.lit, "vV")
+				if !cmdPos {
+					args = argNone
+				}
 				continue
 			}
 			hdr, name = 1, w.lit // NAME of NAME ( ) { ... }, when "(" follows
-			if w.lit == "builtin" || w.lit == "command" {
+			if shPrefixes[w.lit] {
 				prefix, cmdPos = w.lit, true
 				continue
 			}
@@ -1432,10 +1456,16 @@ loop:
 				args = argFunc
 			case "for":
 				args = argForName
+			case "alias":
+				args = argNone
 			}
 			continue
 		}
 		switch args {
+		case argWord:
+			if n, known := w.name(); known && w.eq >= 0 {
+				r.add(n)
+			}
 		case argExport, argDeclare, argFuncDecl:
 			if !w.exp && (strings.HasPrefix(w.lit, "-") || strings.HasPrefix(w.lit, "+")) {
 				// +x takes a flag away: only a - gives one.
