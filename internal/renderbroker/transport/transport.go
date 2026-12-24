@@ -24,6 +24,13 @@
 // bounded by the broker's absolute deadline. The key header goes on submit
 // and poll only, never on a fetch.
 // Polls of one job are paced (pace.go).
+//
+// PinnedDialer (pinned.go) is the pinned dial on its own: the resolve,
+// address checks and dial above for a fixed list of exact host names on port
+// 443. It holds no key, ignores the proxy environment and takes its bound
+// from the caller's context. It is the dial of both the broker (the
+// Transport dials through the same code) and the egress proxy (ataniq-render
+// egress, a later task).
 package transport
 
 import (
