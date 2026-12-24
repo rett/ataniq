@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -440,5 +441,94 @@ func TestReadOnlyMirrorWritesNothing(t *testing.T) {
 	}
 	if got := mirrorRefs(t, m); reflect.DeepEqual(got, was) {
 		t.Error("the owner's fetch changed no ref, so the refusals above prove nothing")
+	}
+}
+
+// TestGitReadsAnotherAccountsMirrorByGitDir holds that git reads a mirror of
+// another account without a safe.directory setting, as this repository runs it.
+//
+// git refuses a repository of another account ("detected dubious ownership")
+// only when it discovers the repository. One that --git-dir or GIT_DIR names is
+// taken without that check, and gitenv always names it. git's own test variable
+// GIT_TEST_ASSUME_DIFFERENT_OWNER makes it take every repository for one of
+// another account. The control shows that the variable works in the git under
+// test. git's manual promises none of this, so the test asks the installed git;
+// it was written with git 2.56.1.
+//
+// The fetch of the verification script (package internal/intake/verify) goes
+// from the mirror's path and starts git-upload-pack in the mirror. That passes
+// here too. Some versions of git refuse it there; the check then gets no
+// commit and gives no pass. The script discovers its own scratch repository,
+// which the variable makes git doubt as well: without GIT_DIR the fetch fails,
+// and the message names the scratch repository and not the mirror. In a real run
+// the scratch repository belongs to the account that runs the check.
+//
+// What this does not show: two real accounts. That needs root and belongs to
+// the proof on the dev server.
+func TestGitReadsAnotherAccountsMirrorByGitDir(t *testing.T) {
+	const other = "GIT_TEST_ASSUME_DIFFERENT_OWNER=1"
+	f := newFixture(t)
+	mirror := f.m.Path()
+	run := func(dir string, env, argv []string) (int, string, string) {
+		t.Helper()
+		cmd := exec.Command(argv[0], argv[1:]...)
+		cmd.Dir, cmd.Env = dir, env
+		var out, errb strings.Builder
+		cmd.Stdout, cmd.Stderr = &out, &errb
+		if err := cmd.Run(); err != nil && cmd.ProcessState == nil {
+			t.Fatal(err)
+		}
+		return cmd.ProcessState.ExitCode(), strings.TrimSpace(out.String()), errb.String()
+	}
+	t.Logf("git: %s", fixtureGit(t, f.g, t.TempDir(), "version"))
+
+	// The control: git discovers the mirror.
+	discover := []string{f.g.Path, "-C", mirror, "-c", "safe.bareRepository=all", "rev-parse", "--is-bare-repository"}
+	if code, out, msg := run("", fixtureEnv(t), discover); code != 0 || out != "true" {
+		t.Fatalf("the control without the variable: status %d, %q, %s", code, out, msg)
+	}
+	if code, _, msg := run("", append(fixtureEnv(t), other), discover); code != 128 || !strings.Contains(msg, "dubious ownership") {
+		t.Fatalf("GIT_TEST_ASSUME_DIFFERENT_OWNER has no effect in this git, so this test proves nothing: status %d, %s", code, msg)
+	}
+
+	// The commands that read, as gitenv builds them.
+	for _, tc := range []struct {
+		args []string
+		want string // a part of the output
+	}{
+		{[]string{"rev-parse", "--verify", "--end-of-options", "refs/heads/main"}, f.first},
+		{[]string{"for-each-ref", listFormat, "--end-of-options", "refs/leads/"}, "refs/leads/coder/heads/feature/x"},
+		{[]string{"rev-list", "--end-of-options", f.second}, f.first},
+		{[]string{"cat-file", "commit", f.second}, "parent " + f.first},
+		{[]string{"diff-tree", "-r", "--name-only", f.first, f.second}, "file.txt"},
+	} {
+		c := gitenv.Cmd{GitDir: mirror, Args: tc.args}
+		argv, err := f.g.Argv(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		code, out, msg := run("", append(f.g.Env(c), other), argv)
+		if code != 0 || !strings.Contains(out, tc.want) {
+			t.Errorf("git %s: status %d, output %q without %q: %s", tc.args[0], code, out, tc.want, msg)
+		}
+	}
+
+	// The fetch of the verification script, in its words.
+	fresh, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixtureGit(t, f.g, fresh, "init", "--quiet", "--template=")
+	fetch := []string{f.g.Path, "fetch", "--quiet", "--no-tags", "--", mirror, "+refs/leads/coder/heads/develop:refs/verify/tip"}
+	env := append(fixtureEnv(t), other)
+	code, _, msg := run(fresh, env, fetch)
+	if code != 128 || !strings.Contains(msg, "dubious ownership") || !strings.Contains(msg, fresh) || strings.Contains(msg, mirror) {
+		t.Errorf("the fetch into a repository that git discovers: status %d, want 128 and a message about %s alone: %s", code, fresh, msg)
+	}
+	if code, _, msg := run(fresh, append(env, "GIT_DIR="+filepath.Join(fresh, ".git")), fetch); code != 0 {
+		t.Errorf("the fetch from the mirror: status %d: %s", code, msg)
+	}
+	if got := fixtureGit(t, f.g, fresh, "rev-parse", "refs/verify/tip"); got != f.second {
+		t.Errorf("the fetched tip is %s, want %s", got, f.second)
 	}
 }

@@ -52,6 +52,10 @@
 // the calling user. A mirror opened with it is for reading: a fetch or an
 // import returns [ErrReadOnly].
 //
+// git refuses a repository of another account only when it has to discover it.
+// Every run of this package names the mirror with --git-dir, so no
+// safe.directory setting is needed, and none may be added.
+//
 // # What a reader trusts
 //
 // The look of [Open] at the config is a snapshot. The account named in
