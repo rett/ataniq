@@ -5,6 +5,7 @@ package policy
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -110,6 +111,28 @@ func TestPolicyLoadChecks(t *testing.T) {
 		t.Fatal(err)
 	}
 	refusedWith(t, "a link as the folder", filepath.Join(dirLink, "ataniq.json"), "open the folder")
+	// A link in a folder above the policy's folder is followed, and the owner
+	// and the mode of the real folder still decide.
+	t.Run("a link in a folder above", func(t *testing.T) {
+		dir, _ := policyFolder(t, data)
+		via := filepath.Join(t.TempDir(), "via")
+		if err := os.Symlink(filepath.Dir(dir), via); err != nil {
+			t.Fatal(err)
+		}
+		through := filepath.Join(via, filepath.Base(dir), "ataniq.json")
+		p, err := Load(through)
+		if err != nil {
+			t.Fatalf("Load through a link in a folder above: %v", err)
+		}
+		if p.Digest() != hex.EncodeToString(sum[:]) {
+			t.Errorf("loaded %s through the link", p.Digest())
+		}
+		setWantedOwners(t, me, me+1)
+		refusedWith(t, "through the link, a folder owned by another", through, "folder is owned by uid")
+		setWantedOwners(t, me, me)
+		chmod(t, dir, 0o775)
+		refusedWith(t, "through the link, a group-writable folder", through, "folder is writable")
+	})
 	// A folder in the place of the file.
 	if err := os.Mkdir(filepath.Join(dir, "sub.json"), 0o755); err != nil {
 		t.Fatal(err)
@@ -130,4 +153,43 @@ func TestPolicyLoadChecks(t *testing.T) {
 	refusedWith(t, "a path that is not clean", filepath.Dir(file)+"/./ataniq.json", "absolute and clean")
 	refusedWith(t, "a path that names a folder", filepath.Dir(file)+"/", "absolute and clean")
 	refusedWith(t, "a missing file", filepath.Join(filepath.Dir(file), "none.json"), "open the file")
+}
+
+// sysInfo is a FileInfo whose Sys gives the value sys.
+type sysInfo struct {
+	fs.FileInfo
+	sys any
+}
+
+func (fi sysInfo) Sys() any { return fi.sys }
+
+// TestPolicyOwnerCannotBeRead: a file or a folder whose FileInfo does not say
+// who owns it is refused, also when root is the wanted owner, whose uid is the
+// zero value.
+func TestPolicyOwnerCannotBeRead(t *testing.T) {
+	_, file := policyFolder(t, render(t, sample()))
+	real, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The same FileInfo with its own Sys is accepted, so what is refused below
+	// is the value of Sys alone.
+	if err := checkOwned("file", sysInfo{real, real.Sys()}, uint32(os.Getuid())); err != nil {
+		t.Fatalf("the real value: %v", err)
+	}
+	for name, sys := range map[string]any{
+		"nil":                          nil,
+		"a number":                     7,
+		"a struct without Uid":         struct{ Mode uint32 }{0o644},
+		"a pointer to one without Uid": &struct{ Mode uint32 }{0o644},
+		"a nil pointer":                (*struct{ Uid uint32 })(nil),
+		"a Uid that is no number":      struct{ Uid string }{"0"},
+	} {
+		for _, what := range []string{"file", "folder"} {
+			err := checkOwned(what, sysInfo{real, sys}, 0)
+			if err == nil || !strings.Contains(err.Error(), "the owner of the "+what+" cannot be read") {
+				t.Errorf("%s, Sys gives %s: %v", what, name, err)
+			}
+		}
+	}
 }

@@ -32,6 +32,13 @@ var (
 // namespace that maps an account to 0, that account's own files read as
 // root's. The design does not rest on it alone; the digest of the bytes
 // ([Policy.Digest]) goes into the review's digest and the intake record.
+//
+// What is not checked: the folders above the policy's folder are resolved the
+// ordinary way, links followed, and their owner and mode are not judged.
+// Whoever can write one of them can make the path lead to another folder of
+// root's, as whoever types the path can. They cannot make Load take a file or
+// a folder that root does not own or that its group or others may write. The
+// digest says which bytes were read.
 func Load(path string) (*Policy, error) {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return nil, errors.New("policy: the path of the policy is not absolute and clean")

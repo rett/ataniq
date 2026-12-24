@@ -43,6 +43,12 @@
 // bound by its digest ([Policy.Digest], the SHA-256 of the bytes read), which
 // the command puts into the review's digest and the intake record.
 //
+// The folders above the policy's folder are resolved the ordinary way, links
+// followed, and their owner and mode are not judged. Whoever can write one of
+// them can make the path lead to another folder of root's, as whoever types the
+// path can, but not to a file or a folder that root does not own or that its
+// group or others may write.
+//
 // # The ordinary list
 //
 // [Policy.Ordinary] is a whole-path matcher of this package's own; it does
