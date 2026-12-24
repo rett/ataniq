@@ -393,9 +393,11 @@ The desk offers `p` only when all of this holds:
 
 A recorded screen can look like a live one, so it has a frame of its own. Two
 reversed bars, the first row and the row above the footer, start with
-`RECORDING   not live` at every size of the terminal. A live view never shows
-these bars. The recorded screen has only the rows between the third row and the
-launch bar. The frame shows nothing of the row's launch, notes, receipts or codes.
+`RECORDING   not live` at every size that the desk can draw, from 8 rows by 24
+columns. A smaller terminal shows only `terminal too small`. A live view never
+shows these bars. The recorded screen has only the rows between the third row and
+the launch bar. The frame shows nothing of the row's launch, notes, receipts or
+codes.
 
 ```text
  RECORDING   not live   2026-01-02T03:04:05Z   x1
@@ -427,7 +429,8 @@ come quickly, the desk opens only the last segment they lead to. On a narrow
 terminal the footer leaves out keys, but `p close` and `q quit` stay. The notes
 `Key waits.` and `Key missed. Press again.` (see
 [asking for control](#asking-for-control)) stand before the keys, or alone when
-there is no room for both.
+there is no room for both. While a `p` waits, the recording's other keys still act
+and the `p` goes on waiting.
 
 The first bar also shows a time and the speed, or `paused`. The time is that of
 the last record given to the renderer, in UTC. Before the first record of an
@@ -491,7 +494,9 @@ the recorded time of that place:
 Between two segments of a quiet lead, up to about a minute with nothing recorded is
 normal: the last thing recorded in a quiet segment is the holder's check, which
 comes once a minute. After a line that ends an entry the desk goes on to the next
-entry after two seconds, unless the recording is paused.
+entry after two seconds, unless the recording is paused. During those two seconds
+space, `+` and `-` go on to the next entry at once, and so does `[` on an entry
+that is no readable segment.
 
 The launch bar names the launch of the segment shown, as
 `Recording of launch epoch E   intent I`. It can be another launch than the row's.
@@ -510,7 +515,8 @@ that `p` would no longer be offered. The note is then
 when something waits for the owner, and when the desk can no longer read the row's
 status, for example while another connection holds the window. As long as that
 lasts, `p` is not offered. A lost connection and the end of the session close a
-recording too. A new launch of the same lead does not.
+recording too. A new launch of the same lead does not. Nor does a change of the
+window's size: it only changes how much of the recorded screen is shown.
 
 After `recording view failed`, a segment or launch key that has somewhere to go
 starts a new renderer. Otherwise, as with one entry in the list, press `p` twice to

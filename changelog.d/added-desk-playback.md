@@ -8,4 +8,4 @@
   play, the desk reads the header of every segment in the project's folder and
   the whole of the segment shown, without the deadline of one second. The
   recording state on the selection row keeps its own limits. The desk writes
-  nothing there.
+  nothing in the recordings folder.
