@@ -539,6 +539,34 @@ it was written. A refusal names the check and never a value. The daemon's
 proof alone opens `start.sock` only while the waiver lists `pk4-client`; the
 agreement opens it in every build. The release build has none of this.
 
+The dev launch build adds one optional part to the managed session, the
+capture (`managed_capture_linux.go`). It always attaches the OSC 7501
+status-report hook and its tracker to the session. So the holder answers the
+client's query and knows from its reports whether the client is idle, working
+or showing a dialog, and the session's counters count the queries and reports.
+It records only when root's capture switch for the project is on. The switch
+is a regular file named by the project key in the folder `capture` of the
+layout's recording switch folder. It must be owned by root, not a link and not
+writable by group or others, in folders that follow the same rule. Its content
+is not read. Once the start is released, the holder opens the recordings folder
+and the project's folder below it without following a link. The recordings
+folder must be root's and the project's folder the holder's own, and neither
+may be writable by group or others. If the `capture` folder is absent, the
+holder makes it below the project's folder, mode 0700. In every case that
+folder must be a folder of the holder's own account, not writable by group or
+others. The holder then runs the screen recorder of canary mode into a new
+folder named by the launch intent:
+`<recordings folder>/<project key>/capture/<launch intent>/`. The recorder
+refuses a folder that exists. A wrong folder means no capture, with one line.
+Each event line of the capture has the state `part-capture` and a code word as
+its reason:
+`capture-off`, `capture-on`, `capture-folder` (a wrong folder),
+`capture-recorder` (the launch's folder could not be made), `capture-stopped`
+(the recorder stopped early) or `capture-late` (it had not finished at the
+end's deadline). The capture holds everything the lead's screen showed, so it is
+meant only for making test fixtures from a disposable project. No captured byte
+and no path below the recordings folder goes into a log line.
+
 ## Input rules
 
 All bytes to the agent pass through one input lock, from three sources: the

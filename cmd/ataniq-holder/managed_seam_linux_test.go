@@ -424,8 +424,8 @@ const (
 )
 
 // partAddersWanted are the files that must add a part, so that the closure
-// test is not empty.
-var partAddersWanted []string
+// test is not empty: the dev launch build's capture part.
+var partAddersWanted = []string{"managed_capture_linux.go"}
 
 // partAdders lists the non-test Go files of the command that assign to
 // managedParts.
