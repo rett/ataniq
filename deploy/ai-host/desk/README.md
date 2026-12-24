@@ -653,9 +653,8 @@ configuration, and run the check again.
   for that version). As the main file the kit reads the first `logind.conf` of
   `/etc/systemd`, `/run/systemd`, `/usr/local/lib/systemd` and
   `/usr/lib/systemd`; the installed systemd may read only the one of
-  `/etc/systemd`, so make that comparison whenever the listing's `logind` records
-  name a main file of another folder. Beside it the kit reads the four
-  `logind.conf.d` folders, only.
+  `/etc/systemd`, so always make that comparison. Beside the main file the kit
+  reads the four `logind.conf.d` folders, only.
 - The kit does not work out that a link to the null device in the `socket.d` of
   one unit path hides the file of the same name in the `socket.d` of a later
   one: it reports that file, which can only make it refuse more.
