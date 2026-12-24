@@ -529,9 +529,11 @@ func TestRepoPolicyNoGoFileIsOrdinary(t *testing.T) {
 	}
 }
 
-// confinementFolders are the folders of the code that confines a managed lead:
-// the lead works on this repository and so edits the code that limits it. No
-// path below one of them may ever be on the ordinary list of
+// confinementFolders are the folders of the code that confines a managed lead
+// or holds authority over it (limits, approval, keys, gates, witnesses, a
+// lead's environment and its records): the lead works on this repository and
+// so edits the code that limits it. The list errs on the side of the owner's
+// sign-off. No path below one of them may ever be on the ordinary list of
 // ataniq.policy.json, whatever the list becomes. A new folder of this kind is
 // added here in the change that makes it. Each must be a folder of the tree,
 // so the list cannot rot when one is renamed.
@@ -553,6 +555,18 @@ var confinementFolders = []string{
 	"cmd/ataniq-render", "cmd/ataniq-seat", "cmd/ataniqd",
 	"deploy/ai-host", "packs", "qualification/devlaunch",
 	"qualification/exchange",
+	// Authority, gates, witnesses, keys, a lead's environment and its records.
+	"cmd/ah-noaicheck", "cmd/ah-release", "cmd/ah-switch",
+	"cmd/ataniq-witness", "cmd/ataniq-render-witness", "cmd/ataniq-home",
+	"cmd/ataniq-seat-notify", "cmd/ataniq-scratch", "cmd/ataniq-canary",
+	"cmd/ataniq-canary-standin",
+	"internal/homegate", "internal/homeserve", "internal/homeclient",
+	"internal/homewitness", "internal/homeproject", "internal/authorityhost",
+	"internal/checkpoint", "internal/enrollment", "internal/leadcontrol",
+	"internal/leadwire", "internal/leadlock", "internal/leadrecord",
+	"internal/leadattach", "internal/controljournal", "internal/instanceid",
+	"internal/seatapp", "internal/seatlink", "internal/seatnotice",
+	"internal/ownerlocal", "internal/viewdrain", "internal/webpush",
 }
 
 // plannedConfinementFolders are judged like confinementFolders but need not
