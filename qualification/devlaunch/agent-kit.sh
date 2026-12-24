@@ -1562,7 +1562,7 @@ steps() {
   cmd "mkdir -m 0700 -- $S_WS"
   cmd "chown -- $S_WUID:$S_WGID $S_WS"
   cmd "$S_W mkdir state run state/mirrors state/leads state/leads/$K_LAYOUT_ROLE state/mailbox state/mailbox/$K_LAYOUT_ROLE state/pub state/pub/$S_PROJECT"
-  step mirror "clone the disposable mirror project into the exchange mirror as the workload user, then drop its remote, so that the mirror names no host path. $S_UPSTREAM must be readable by the workload user."
+  step mirror "clone the disposable mirror project into the workspace mirror as the workload user, then drop its remote, so that the mirror names no host path. $S_UPSTREAM must be readable by the workload user."
   cmd "$S_W git clone --mirror --no-hardlinks --template= -- $S_UPSTREAM state/mirrors/$S_PROJECT.git"
   cmd "$S_W git -C state/mirrors/$S_PROJECT.git remote remove origin"
   step clone "clone the lead's own tree from the mirror as the workload user, on the branch $S_BRANCH, and point its remote at the mirror's place inside the sandbox ($K_MIRROR_INSIDE/$S_PROJECT.git). Create the empty .git/info/exclude file that prepare needs."

@@ -622,6 +622,9 @@ func dlakCheckSteps(t *testing.T, a dlakAgent, what string, got []dlakStep, v dl
 	if text := dlakStepByID(got, "agent").text; !strings.Contains(text, "the agent's copy: "+a.what+", the guard hook") {
 		t.Errorf("%s: the agent step does not name %s: %s", what, a.what, text)
 	}
+	if text := dlakStepByID(got, "mirror").text; !strings.Contains(text, "into the workspace mirror as the workload user") {
+		t.Errorf("%s: the mirror step does not call it the workspace mirror: %s", what, text)
+	}
 	const checked = "The step sign-in-check must have passed too."
 	if text := dlakStepByID(got, "stamp").text; !strings.Contains(text, "only after prepare exited 0") || strings.Contains(text, checked) != (a == dlakClaude) || strings.Contains(text, "does not print them yet") {
 		t.Errorf("%s: the stamp step says of the steps before it: %s", what, text)
