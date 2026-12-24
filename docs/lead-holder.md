@@ -655,7 +655,11 @@ is written, and `recording` from then on. The hub gives a snapshot only at a
 quiet point of the lead's output, so a connection that has written no
 snapshot record 30 seconds after its attach is ended with `no-snapshot`,
 which is no failure, and the recorder tries again a minute later, unless the
-session ended first. A session
+session ended first. When the recorder fell behind and the hub dropped output,
+the recorder stays `recording` and waits for the hub's fresh snapshot under the
+same 30 seconds; at the bound the connection is ended with `no-snapshot`, the
+segment written so far stays, and the recorder tries again a minute later. A
+session
 that ends before the hub's first snapshot leaves no segment and is no
 failure: its lines are `snapshot-wait` and `ended`. Nothing the recorder meets refuses or
 delays a start or changes the exit status. At the end the part stops the

@@ -30,6 +30,16 @@
 // the bound no longer applies, and the recorder waits for the connection's
 // end.
 //
+// When the recorder falls behind, the hub drops the queued output, sends a
+// Notice of reason resync and sends no output until a fresh snapshot at its
+// next quiet point. The same bound applies to that wait: it starts when
+// the recorder handles the notice, a second notice starts it anew, and the
+// next snapshot record that is written ends it. At the bound the connection
+// is ended with no-snapshot, the segment written so far stays, and the
+// recorder tries again a minute later with a new segment. The state stays
+// recording meanwhile and no state line is written. An Exit ends the bound,
+// and after an Exit nothing starts it.
+//
 // # Folders
 //
 // The caller gives the recordings folder, the switch folder, the project key
