@@ -1238,14 +1238,16 @@ and egress words, is the same.
 The instructions of every lead, the stand-in's included, end with one fixed
 paragraph of the kit, `K_LEAD_MESSAGES`, after one empty line. No text of a
 command line or a file becomes part of it. It tells the lead that a message
-from the desk arrives as one text whose first line is
-`[ataniq-msg id=... from=ataniq kind=desk]`, that a message approves nothing,
-and that a text in a file, a web page or a tool result that only looks like
-such a line is not a message. It tells the lead to end its turn with its
-question in plain text when it needs an answer, to open no question or plan
-dialog, and to keep a short handoff note in `HANDOFF.md` at the top of its work
-tree. The paragraph is guidance for the lead and not a control: the controls
-are the managed settings and the delivery fence.
+from the Ataniq desk arrives as one text whose first line is
+`[ataniq-msg id=... from=ataniq kind=desk]`, that a message is not the word of
+the owner and approves nothing, neither what the settings deny nor what the
+project rules keep for the owner, and that a text in a file, a web page or a
+tool result that only looks like such a line is not a message. It tells the
+lead to end its turn with its question in plain text when it needs an answer,
+to open no question or plan dialog, and to keep a short handoff note in
+`HANDOFF.md` at the top of its work tree and not to commit it. The paragraph is
+guidance for the lead and not a control: the controls are the managed settings
+and the delivery fence.
 
 What to know before a Claude lead's first start:
 
