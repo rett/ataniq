@@ -80,7 +80,7 @@ var svcUsersCases = []svcUsersCase{
 	{"GateSocketMode", "GateSocketMode", false, []string{"gate-socket-mode"}},
 	{"BrokerSocketMode", "BrokerSocketMode", false, []string{"broker-socket-mode"}},
 	{"AdminSocketMode", "AdminSocketMode", false, []string{"admin-socket-mode"}},
-	{"DeskSocketNotFromManager", "DeskSocketNotFromManager", false, []string{"desk-socket-not-from-manager", "desk-socket-unit-missing", "desk-socket-unit-link", "desk-socket-unit-wrong-mode", "desk-socket-unit-indented-listen", "desk-socket-unit-tab-indented-mode", "desk-socket-unit-listen-elsewhere", "desk-socket-unit-no-descriptor-name", "desk-socket-dropin", "desk-socket-shadow-copy"}},
+	{"DeskSocketNotFromManager", "DeskSocketNotFromManager", false, []string{"desk-socket-not-from-manager", "desk-socket-unit-missing", "desk-socket-unit-link", "desk-socket-unit-wrong-mode", "desk-socket-unit-indented-listen", "desk-socket-unit-tab-indented-mode", "desk-socket-unit-listen-elsewhere", "desk-socket-unit-no-descriptor-name", "desk-socket-dropin", "desk-socket-shadow-copy", "desk-socket-prefix-dropin", "launcher-socket-prefix-dropin", "socket-type-dropin", "desk-socket-alias", "launcher-socket-alias", "desk-socket-unit-folder-link", "desk-socket-unit-folder-writable", "desk-socket-unit-writable", "desk-socket-unit-not-root"}},
 	{"LaunchFolderNotRootOwned", "LaunchFolderNotRootOwned", false, []string{"launch-folder-not-root-owned", "launch-record-wrong-mode", "launch-definition-wrong-mode", "launch-record-not-holder-group", "launch-ctl-not-setgid", "launch-ctl-not-holder-owned", "launch-state-wrong-mode", "launch-hook-wrong-group"}},
 	{"UnexpectedLaunchEntry", "UnexpectedLaunchEntry", false, []string{"unexpected-launch-entry", "unexpected-hook-entry", "unexpected-launch-file"}},
 	{"SecondInstanceStops", "SecondInstanceStops", true, []string{"second-instance"}},
@@ -281,6 +281,10 @@ func TestAiHostSvcUsers(t *testing.T) {
 	t.Run("TreeNeverPrintsPasswordField", svcUsersTreeNeverPrintsPasswordField)
 	t.Run("SocketUnitIsReadAsSystemdReadsIt", svcUsersSocketUnitIsReadAsSystemdReadsIt)
 	t.Run("SocketUnitLinkIsNotRead", svcUsersSocketUnitLinkIsNotRead)
+	t.Run("SocketDropInFolders", svcUsersSocketDropInFolders)
+	t.Run("SocketAliases", svcUsersSocketAliases)
+	t.Run("SocketUnitFolderLinkIsNotRead", svcUsersSocketUnitFolderLinkIsNotRead)
+	t.Run("LinkedUnitPathIsSearched", svcUsersLinkedUnitPathIsSearched)
 	t.Run("TreeRefusesFilesystemRoot", svcUsersTreeRefusesFilesystemRoot)
 	t.Run("SelfTestWritesNothing", svcUsersSelfTestWritesNothing)
 	t.Run("EveryKindHasACase", svcUsersEveryKindHasACase)
@@ -1317,6 +1321,422 @@ func svcUsersSocketUnitLinkIsNotRead(t *testing.T) {
 		if got := svcUsersLines(report, "finding: ", "stop: "); code != 1 || !slices.Equal(got, want) {
 			t.Errorf("%s: exit %d, want 1 and the findings\n got  %q\n want %q", tc.name, code, got, want)
 		}
+	}
+}
+
+// svcUsersUnitsJudged runs the judges on the clean listing with the unit and
+// globaldropin records of a tree's listing added (the tree's own files are the
+// test user's, so the rest of its listing is not judged), and returns the
+// report and the exit status.
+func svcUsersUnitsJudged(t *testing.T, listing []string) (string, int) {
+	t.Helper()
+	host, err := os.ReadFile(filepath.Join(root(t), svcUsersDir, "self-test", "clean", "host.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := append(strings.Split(strings.TrimSuffix(string(host), "\n"), "\n"), svcUsersTreeRecords(listing)...)
+	dir := svcUsersCaseFiles(t, map[string]string{"host.txt": strings.Join(out, "\n") + "\n"})
+	return svcUsersRun(t, "--self-test", "--fixtures", dir)
+}
+
+// svcUsersTreeRecords returns the unit, globaldropin, badname and badline find
+// records of a tree's listing.
+func svcUsersTreeRecords(lines []string) []string {
+	var got []string
+	for _, l := range lines {
+		if strings.HasPrefix(l, "unit ") || strings.HasPrefix(l, "globaldropin ") || strings.HasPrefix(l, "badname ") || strings.HasPrefix(l, "badline find") {
+			got = append(got, l)
+		}
+	}
+	return got
+}
+
+// systemd applies the drop-ins of the folder socket.d, directly in a unit
+// search path, to every socket unit, and those of ataniqd-.socket.d and
+// ataniq-.socket.d to the sockets whose names start so. The listing has a
+// record for each: a *.conf file or link (not one to /dev/null) under socket.d
+// is a globaldropin, socket.d that is a link is a unit record, the prefix folders
+// are unit records; one that is lower down gives none. The judges report each.
+func svcUsersSocketDropInFolders(t *testing.T) {
+	svcUsersUnprivileged(t)
+	const finding = "finding: DeskSocketNotFromManager: "
+	const everySocket = "which could change what the desk and launcher sockets set"
+	for _, d := range []string{"/etc/systemd/system", "/usr/lib/systemd/system"} {
+		rel := strings.TrimPrefix(d, "/")
+		for _, tc := range []struct {
+			name  string
+			build func(tr *svcUsersTree)
+			want  []string // the records
+			found []string // the findings
+		}{
+			{"a socket.d with a .conf", func(tr *svcUsersTree) { tr.file(rel+"/socket.d/10-x.conf", "[Socket]\n", 0o644) },
+				[]string{"globaldropin " + d + "/socket.d/10-x.conf"},
+				[]string{finding + d + "/socket.d/10-x.conf is a drop-in of every socket unit of the host, " + everySocket}},
+			{"a socket.d with no .conf", func(tr *svcUsersTree) {
+				tr.dir(rel+"/socket.d", 0o755)
+				tr.file(rel+"/socket.d/README", "x", 0o644)
+				tr.file(rel+"/socket.d/10-x.conf.bak", "x", 0o644)
+			}, nil, nil},
+			{"a .conf that is a link to /dev/null", func(tr *svcUsersTree) { tr.link("/dev/null", rel+"/socket.d/10-x.conf") }, nil, nil},
+			{"a .conf that is a link to a file", func(tr *svcUsersTree) {
+				tr.link("/srv/units/x.conf", rel+"/socket.d/10-x.conf")
+			}, []string{"globaldropin " + d + "/socket.d/10-x.conf"},
+				[]string{finding + d + "/socket.d/10-x.conf is a drop-in of every socket unit of the host, " + everySocket}},
+			{"a socket.d that is a link", func(tr *svcUsersTree) {
+				tr.link("/srv/units/socket.d", rel+"/socket.d")
+			}, []string{"unit l " + d + "/socket.d -> /srv/units/socket.d"},
+				[]string{finding + d + "/socket.d is a link, and the check reads nothing through a link: the drop-ins of every socket unit in it cannot be judged"}},
+			{"a socket.d with a .conf and a name of the layout", func(tr *svcUsersTree) {
+				tr.file(rel+"/socket.d/ataniq-x.conf", "[Socket]\n", 0o644)
+			}, []string{"globaldropin " + d + "/socket.d/ataniq-x.conf", "unit f " + d + "/socket.d/ataniq-x.conf"},
+				[]string{finding + d + "/socket.d/ataniq-x.conf is a drop-in of every socket unit of the host, " + everySocket}},
+		} {
+			t.Run(strings.ReplaceAll(rel, "/", "-")+": "+tc.name, func(t *testing.T) {
+				tr := newSvcUsersTree(t)
+				tr.dir(rel, 0o755)
+				tc.build(tr)
+				_, lines := svcUsersListing(t, tr)
+				got := svcUsersTreeRecords(lines)
+				if !slices.Equal(got, tc.want) {
+					t.Errorf("records\n got  %q\n want %q", got, tc.want)
+				}
+				report, code := svcUsersUnitsJudged(t, lines)
+				wantCode := 0
+				if len(tc.found) > 0 {
+					wantCode = 1
+				}
+				if gotF := svcUsersLines(report, "finding: ", "stop: "); code != wantCode || !slices.Equal(gotF, tc.found) {
+					t.Errorf("exit %d, want %d, and the findings\n got  %q\n want %q", code, wantCode, gotF, tc.found)
+				}
+			})
+		}
+	}
+
+	t.Run("run-systemd-transient", func(t *testing.T) {
+		tr := newSvcUsersTree(t)
+		tr.file("run/systemd/transient/socket.d/10-x.conf", "[Socket]\n", 0o644)
+		tr.file("run/systemd/transient/service.d/10-x.conf", "[Service]\n", 0o644)
+		_, lines := svcUsersListing(t, tr)
+		want := []string{"globaldropin /run/systemd/transient/socket.d/10-x.conf"}
+		if got := svcUsersTreeRecords(lines); !slices.Equal(got, want) {
+			t.Errorf("records\n got  %q\n want %q", got, want)
+		}
+		report, code := svcUsersUnitsJudged(t, lines)
+		wantF := []string{finding + "/run/systemd/transient/socket.d/10-x.conf is a drop-in of every socket unit of the host, " + everySocket}
+		if got := svcUsersLines(report, "finding: ", "stop: "); code != 1 || !slices.Equal(got, wantF) {
+			t.Errorf("exit %d, want 1, and the findings\n got  %q\n want %q", code, got, wantF)
+		}
+	})
+
+	// A socket.d one level down is no drop-in folder of the search path.
+	t.Run("a socket.d one level deeper", func(t *testing.T) {
+		tr := newSvcUsersTree(t)
+		tr.file("etc/systemd/system/sub/socket.d/10-x.conf", "[Socket]\n", 0o644)
+		tr.link("/srv/units/socket.d", "etc/systemd/system/other/socket.d")
+		_, lines := svcUsersListing(t, tr)
+		if got := svcUsersTreeRecords(lines); len(got) != 0 {
+			t.Errorf("records %q, want none", got)
+		}
+		report, code := svcUsersUnitsJudged(t, lines)
+		if got := svcUsersLines(report, "finding: ", "stop: "); code != 0 || len(got) != 0 {
+			t.Errorf("exit %d, findings %q, want none", code, got)
+		}
+	})
+
+	t.Run("the two prefix folders", func(t *testing.T) {
+		tr := newSvcUsersTree(t)
+		tr.dir("etc/systemd/system/ataniqd-.socket.d", 0o755)
+		tr.dir("usr/lib/systemd/system/ataniq-.socket.d", 0o755)
+		_, lines := svcUsersListing(t, tr)
+		want := []string{"unit d /etc/systemd/system/ataniqd-.socket.d", "unit d /usr/lib/systemd/system/ataniq-.socket.d"}
+		if got := svcUsersTreeRecords(lines); !slices.Equal(got, want) {
+			t.Errorf("records\n got  %q\n want %q", got, want)
+		}
+		report, code := svcUsersUnitsJudged(t, lines)
+		wantF := []string{
+			finding + "/etc/systemd/system/ataniqd-.socket.d is a drop-in folder of every socket unit whose name starts with ataniqd-, which could change what the desk socket sets",
+			finding + "/usr/lib/systemd/system/ataniq-.socket.d is a drop-in folder of every socket unit whose name starts with ataniq-, which could change what the launcher socket sets",
+		}
+		if got := svcUsersLines(report, "finding: ", "stop: "); code != 1 || !slices.Equal(got, wantF) {
+			t.Errorf("exit %d, want 1, and the findings\n got  %q\n want %q", code, got, wantF)
+		}
+	})
+
+	// A socket.d on another filesystem is searched like the rest, and judged by
+	// what is in it: tf_find does not stay on one filesystem (no -xdev). A test
+	// cannot mount, so the script is read.
+	t.Run("tf_find has no -xdev", func(t *testing.T) {
+		data, err := os.ReadFile(filepath.Join(root(t), svcUsersScript))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, body, ok := strings.Cut(string(data), "\ntf_find() {\n")
+		if !ok {
+			t.Fatal("no function tf_find in the script")
+		}
+		body, _, _ = strings.Cut(body, "\n}\n")
+		if strings.Contains(body, "-xdev") || strings.Contains(body, "-mount") {
+			t.Errorf("tf_find stays on one filesystem: a socket.d that is a mount point would not be searched\n%s", body)
+		}
+	})
+
+	// A global drop-in for services stays a note.
+	t.Run("a service.d with a .conf is a note", func(t *testing.T) {
+		tr := newSvcUsersTree(t)
+		tr.file("etc/systemd/system/service.d/20-x.conf", "[Service]\n", 0o644)
+		_, lines := svcUsersListing(t, tr)
+		report, code := svcUsersUnitsJudged(t, lines)
+		if code != 0 || !strings.Contains(report, "\nnote: a global drop-in applies to every service: /etc/systemd/system/service.d/20-x.conf ") {
+			t.Errorf("exit %d, want 0 and the note\n%s", code, report)
+		}
+	})
+}
+
+// A link named *.socket directly in a search path, with one of the two socket
+// units as a part of its target, can be a second name of the unit: systemd
+// applies the drop-ins of that name to the unit too. The listing has a record
+// for it and the judges report it, in any search path; a link in a wants folder
+// is none, and neither is one named otherwise or to a name that only ends so.
+func svcUsersSocketAliases(t *testing.T) {
+	svcUsersUnprivileged(t)
+	const finding = "finding: DeskSocketNotFromManager: "
+	const tail = ": systemd applies the drop-ins of that name to the unit too"
+	const desk, launcher = "ataniqd-desk.socket", "ataniq-launcher.socket"
+	for _, tc := range []struct {
+		name  string
+		link  [][2]string // target, path
+		want  []string    // the records
+		found []string    // the findings
+	}{
+		{"an alias of the desk socket in each of three paths", [][2]string{
+			{"/etc/systemd/system/" + desk, "etc/systemd/system/other.socket"},
+			{"/etc/systemd/system/" + desk, "usr/lib/systemd/system/other.socket"},
+			{"/etc/systemd/system/" + desk, "run/systemd/transient/other.socket"},
+		}, []string{
+			"unit l /etc/systemd/system/other.socket -> /etc/systemd/system/" + desk,
+			"unit l /usr/lib/systemd/system/other.socket -> /etc/systemd/system/" + desk,
+			"unit l /run/systemd/transient/other.socket -> /etc/systemd/system/" + desk,
+		}, []string{
+			finding + "/etc/systemd/system/other.socket is a second name (an alias) of " + desk + tail,
+			finding + "/usr/lib/systemd/system/other.socket is a second name (an alias) of " + desk + tail,
+			finding + "/run/systemd/transient/other.socket is a second name (an alias) of " + desk + tail,
+		}},
+		{"an alias of the launcher socket in each of three paths", [][2]string{
+			{"/etc/systemd/system/" + launcher, "etc/systemd/system/other.socket"},
+			{"/etc/systemd/system/" + launcher, "usr/lib/systemd/system/other.socket"},
+			{"/etc/systemd/system/" + launcher, "run/systemd/transient/other.socket"},
+		}, []string{
+			"unit l /etc/systemd/system/other.socket -> /etc/systemd/system/" + launcher,
+			"unit l /usr/lib/systemd/system/other.socket -> /etc/systemd/system/" + launcher,
+			"unit l /run/systemd/transient/other.socket -> /etc/systemd/system/" + launcher,
+		}, []string{
+			finding + "/etc/systemd/system/other.socket is a second name (an alias) of " + launcher + tail,
+			finding + "/usr/lib/systemd/system/other.socket is a second name (an alias) of " + launcher + tail,
+			finding + "/run/systemd/transient/other.socket is a second name (an alias) of " + launcher + tail,
+		}},
+		{"a relative target, and one with /. at its end", [][2]string{
+			{desk, "etc/systemd/system/a.socket"},
+			{"../system/" + desk + "/.", "etc/systemd/system/b.socket"},
+		}, []string{
+			"unit l /etc/systemd/system/a.socket -> " + desk,
+			"unit l /etc/systemd/system/b.socket -> ../system/" + desk + "/.",
+		}, []string{
+			finding + "/etc/systemd/system/a.socket is a second name (an alias) of " + desk + tail,
+			finding + "/etc/systemd/system/b.socket is a second name (an alias) of " + desk + tail,
+		}},
+		{"an alias named ataniq-x.socket", [][2]string{{"/etc/systemd/system/" + desk, "etc/systemd/system/ataniq-x.socket"}},
+			[]string{"unit l /etc/systemd/system/ataniq-x.socket -> /etc/systemd/system/" + desk},
+			[]string{finding + "/etc/systemd/system/ataniq-x.socket is a second name (an alias) of " + desk + tail}},
+		{"the launcher socket as a link to the desk socket", [][2]string{{desk, "usr/lib/systemd/system/" + launcher}},
+			[]string{"unit l /usr/lib/systemd/system/" + launcher + " -> " + desk},
+			[]string{finding + "/usr/lib/systemd/system/" + launcher + " is a second name (an alias) of " + desk + tail}},
+		{"an alias named like a managed unit has both findings", [][2]string{{"/etc/systemd/system/" + desk, "etc/systemd/system/ataniq-m2-x.socket"}},
+			[]string{"unit l /etc/systemd/system/ataniq-m2-x.socket -> /etc/systemd/system/" + desk},
+			[]string{
+				finding + "/etc/systemd/system/ataniq-m2-x.socket is a second name (an alias) of " + desk + tail,
+				"finding: M2Alias: /etc/systemd/system/ataniq-m2-x.socket is a link named like a managed unit (to /etc/systemd/system/" + desk + ")",
+			}},
+		{"links that are no alias", [][2]string{
+			{"../" + desk, "etc/systemd/system/sub.wants/other.socket"},
+			{"../" + desk, "etc/systemd/system/sub.wants/ataniq-x.socket"},
+			{"/etc/systemd/system/" + desk, "etc/systemd/system/other.service"},
+			{"/nowhere/x" + desk, "etc/systemd/system/other.socket"},
+		}, []string{
+			"unit l /etc/systemd/system/sub.wants/ataniq-x.socket -> ../" + desk,
+			"unit l /etc/systemd/system/other.socket -> /nowhere/x" + desk,
+		}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := newSvcUsersTree(t)
+			for _, l := range tc.link {
+				tr.link(l[0], l[1])
+			}
+			_, lines := svcUsersListing(t, tr)
+			got := svcUsersTreeRecords(lines)
+			slices.Sort(got)
+			want := slices.Clone(tc.want)
+			slices.Sort(want)
+			if !slices.Equal(got, want) {
+				t.Errorf("records\n got  %q\n want %q", got, want)
+			}
+			report, code := svcUsersUnitsJudged(t, lines)
+			wantCode := 0
+			if len(tc.found) > 0 {
+				wantCode = 1
+			}
+			gotF := svcUsersLines(report, "finding: ", "stop: ")
+			slices.Sort(gotF)
+			wantF := slices.Clone(tc.found)
+			slices.Sort(wantF)
+			if code != wantCode || !slices.Equal(gotF, wantF) {
+				t.Errorf("exit %d, want %d, and the findings\n got  %q\n want %q", code, wantCode, gotF, wantF)
+			}
+		})
+	}
+}
+
+// The desk socket unit is not read through /etc/systemd or /etc/systemd/system
+// when that folder is a link: the listing holds no sockunit record and nothing
+// of the file. And a host whose unit folder is a link, or belongs to another
+// account, fails for the folder alone, with the unit's records left out.
+func svcUsersSocketUnitFolderLinkIsNotRead(t *testing.T) {
+	svcUsersUnprivileged(t)
+	const planted = "planted-value"
+	const text = "[Socket]\nListenStream=/run/" + planted + "\n" + planted + " and no equals sign\n"
+	host, err := os.ReadFile(filepath.Join(root(t), svcUsersDir, "self-test", "clean", "host.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, folder := range []string{"/etc/systemd", "/etc/systemd/system"} {
+		t.Run(strings.ReplaceAll(strings.TrimPrefix(folder, "/"), "/", "-"), func(t *testing.T) {
+			tr := newSvcUsersTree(t)
+			tr.fill()
+			tr.file("etc/systemd/system/ataniqd-desk.socket", text, 0o644)
+			// The folder is moved, and a link stands in its place.
+			rel := strings.TrimPrefix(folder, "/")
+			moved := "srv/moved-" + strings.ReplaceAll(rel, "/", "-")
+			tr.dir("srv", 0o755)
+			if err := os.Rename(tr.path(rel), tr.path(moved)); err != nil {
+				t.Fatal(err)
+			}
+			back, err := filepath.Rel(filepath.Dir(rel), moved)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tr.link(back, rel)
+			if data, err := os.ReadFile(tr.path("etc/systemd/system/ataniqd-desk.socket")); err != nil || string(data) != text {
+				t.Fatalf("the link does not lead to the planted file: %v", err)
+			}
+			out, lines := svcUsersListing(t, tr)
+			if got := svcUsersLines(out, "sockunit ", "badline sockunit"); len(got) != 0 {
+				t.Errorf("the unit was read through the link: %q", got)
+			}
+			if strings.Contains(out, planted) {
+				t.Errorf("the listing holds text of the file:\n%s", out)
+			}
+			var st string
+			for _, l := range lines {
+				if strings.HasPrefix(l, "stat ") && strings.HasSuffix(l, " "+folder) {
+					st = l
+				}
+			}
+			if !strings.HasPrefix(st, "stat l ") {
+				t.Fatalf("the listing has no link record of %s: %q", folder, st)
+			}
+
+			// The clean host, with the folder's record as a link, and as a folder of
+			// another account, and without the unit's own records.
+			for _, tc := range []struct{ name, stat, want string }{
+				{"a link", "stat l 0 0 777 " + folder, "finding: DeskSocketNotFromManager: " + folder + " is a link, and the check reads no unit through a link"},
+				{"a folder of another account", "stat d 1000 1000 755 " + folder, "finding: DeskSocketNotFromManager: " + folder + " is owned by uid 1000, not by root"},
+				{"a regular file", "stat f 0 0 644 " + folder, "finding: DeskSocketNotFromManager: " + folder + " is a regular file, not a folder"},
+				{"a folder others can write", "stat d 0 0 757 " + folder, "finding: DeskSocketNotFromManager: " + folder + " is writable by its group or by others (mode 757)"},
+			} {
+				var judged []string
+				for _, l := range strings.Split(strings.TrimSuffix(string(host), "\n"), "\n") {
+					switch {
+					case strings.HasPrefix(l, "sockunit "):
+					case strings.HasPrefix(l, "stat ") && strings.HasSuffix(l, " "+folder):
+						judged = append(judged, tc.stat)
+					default:
+						judged = append(judged, l)
+					}
+				}
+				report, code := svcUsersRun(t, "--self-test", "--fixtures", svcUsersCaseFiles(t, map[string]string{"host.txt": strings.Join(judged, "\n") + "\n"}))
+				if got := svcUsersLines(report, "finding: ", "stop: "); code != 1 || !slices.Equal(got, []string{tc.want}) {
+					t.Errorf("%s: exit %d, want 1 and the finding\n got  %q\n want %q", tc.name, code, got, []string{tc.want})
+				}
+			}
+		})
+	}
+
+	// The unit is not read either when a folder above it or the unit can be
+	// written by its group or by others (the owner is tested on a real host alone,
+	// the files of a tree belong to the test user).
+	for _, tc := range []struct {
+		name, path string
+		mode       os.FileMode
+	}{
+		{"nothing changed", "", 0},
+		{"/etc/systemd writable by its group", "etc/systemd", 0o775},
+		{"/etc/systemd/system writable by others", "etc/systemd/system", 0o757},
+		{"the unit writable by others", "etc/systemd/system/ataniqd-desk.socket", 0o666},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := newSvcUsersTree(t)
+			tr.fill()
+			tr.file("etc/systemd/system/ataniqd-desk.socket", text, 0o644)
+			if tc.path != "" {
+				if err := os.Chmod(tr.path(tc.path), tc.mode); err != nil {
+					t.Fatal(err)
+				}
+			}
+			out, _ := svcUsersListing(t, tr)
+			got := svcUsersLines(out, "sockunit ", "badline sockunit")
+			if (tc.path == "") != (len(got) > 0) || strings.Contains(strings.Join(got, "\n"), "badline") != (tc.path == "") {
+				t.Errorf("sockunit records %q", got)
+			}
+			if tc.path != "" && strings.Contains(out, planted) {
+				t.Errorf("the listing holds text of the file:\n%s", out)
+			}
+		})
+	}
+}
+
+// Systemd searches a unit path that is itself a link, and so does the listing:
+// what lies below it has its records under the path of the search path, and a
+// name there that cannot be listed gives a badname record of that path.
+func svcUsersLinkedUnitPathIsSearched(t *testing.T) {
+	svcUsersUnprivileged(t)
+	const d = "/usr/local/lib/systemd/system"
+	const to = "../../../../etc/elsewhere/units"
+	tr := newSvcUsersTree(t)
+	tr.file("etc/elsewhere/units/socket.d/10-x.conf", "[Socket]\n", 0o644)
+	tr.file("etc/elsewhere/units/service.d/10-x.conf", "[Service]\n", 0o644)
+	tr.dir("etc/elsewhere/units/ataniqd-desk.socket.d", 0o755)
+	tr.file("etc/elsewhere/units/ataniq-m2-x.service", "[Service]\n", 0o644)
+	tr.link(to, strings.TrimPrefix(d, "/"))
+	_, lines := svcUsersListing(t, tr)
+	got := svcUsersTreeRecords(lines)
+	want := []string{
+		"globaldropin " + d + "/socket.d/10-x.conf",
+		"globaldropin " + d + "/service.d/10-x.conf",
+		"unit d " + d + "/ataniqd-desk.socket.d",
+		"unit f " + d + "/ataniq-m2-x.service",
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("records\n got  %q\n want %q", got, want)
+	}
+
+	// A name with a blank below the link gives the badname record of the path.
+	bad := newSvcUsersTree(t)
+	bad.file("etc/elsewhere/units/ataniq x.service", "[Service]\n", 0o644)
+	bad.link(to, strings.TrimPrefix(d, "/"))
+	out, lines := svcUsersListing(t, bad)
+	if got := svcUsersTreeRecords(lines); !slices.Equal(got, []string{"badname " + d}) {
+		t.Errorf("records %q, want only badname %s\n%s", got, d, out)
 	}
 }
 
