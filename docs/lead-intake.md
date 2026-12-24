@@ -1218,7 +1218,7 @@ These flags name another account, or let one in:
 | --- | --- | --- |
 | `--state-owner UID` | `branches`, `review`, `verify` | The state root and the mirror belong to this account. |
 | `--records-readers` | `verify` | A group may read your records folder. |
-| `--records-owner UID` | `review`, `classify` | The folder of `--records` belongs to this account. |
+| `--records-owner UID` | `review` | The folder of `--records` belongs to this account. |
 | `--verifications DIR` with `--verifications-owner UID` | `integrate` | The verification records are in this folder, which belongs to this account. |
 
 `branches`, `review` and `verify` take `--state-owner UID`. The state root and
@@ -1280,7 +1280,7 @@ is root's work.
   Without the switch it refuses the folder, so that nobody shares their records
   by a slip, and with the switch it refuses a folder of mode 0700. `verify` does
   not write into the folder of another account.
-- **Reading.** `review` and `classify` take `--records-owner UID` together with
+- **Reading.** `review` takes `--records-owner UID` together with
   `--records DIR`. The folder must belong to exactly that account and have mode
   02750, and it is only read. The checking account reads its own shared folder
   in the same way, with its own number. A folder or a record that cannot be read
@@ -1315,10 +1315,8 @@ caller's own, with mode 0700, and the intake record goes there.
 After the move the command names the account in the heading of the gates. The
 intake record holds the verification record, and not whose folder it came from.
 
-`integrate` writes its intake records only into a folder of mode 0700, which no
-other account can read. So a folder that a checking account shares holds no intake
-record, and `classify --records-owner` finds none in it: "0 intake records of
-another policy" then says nothing about the intakes that were made.
+`classify` over intake records is run by the integrating account, on its own
+records.
 
 ## Limits, and what is not built
 

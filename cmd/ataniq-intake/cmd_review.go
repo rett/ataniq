@@ -87,8 +87,8 @@ func (e *env) cmdReview(args []string) int {
 	}
 	// The records folder is optional here: with it, review shows which
 	// gates a verification of the tip stands for.
-	if err := needRecords(recordsOwner, records); err != nil {
-		return e.fail("review", err)
+	if recordsOwner.given && records == "" {
+		return e.fail("review", usagef("--records-owner needs --records DIR: it names the account that the folder belongs to"))
 	}
 	if records != "" {
 		if err := owned("records", records, c.state); err != nil {

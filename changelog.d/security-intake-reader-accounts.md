@@ -3,9 +3,9 @@
   account as owner, the group of the readers and mode 02750. The group reads the
   records and not the raw output of a run, and can write nothing. Without the
   switch such a folder is refused, and with it one of any other mode is.
-  `review` and `classify` take `--records-owner UID` together with `--records`
-  and then read the shared folder of the account with that number, which must own
-  it. They write nothing there. Without the new flags every records folder must
+  `review` takes `--records-owner UID` together with `--records` and then reads
+  the shared folder of the account with that number, which must own it. It
+  writes nothing there. Without the new flags every records folder must
   belong to the caller and have mode 0700, as before.
 - `ataniq-intake integrate` takes `--verifications DIR` with
   `--verifications-owner UID`, both or neither, and then reads the verification

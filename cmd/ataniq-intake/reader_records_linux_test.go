@@ -229,8 +229,7 @@ func TestReaderRecordsFlagUsage(t *testing.T) {
 	cases := []usageCase{
 		{"review, an owner alone", with(review, "--records-owner", own()), "--records-owner needs --records"},
 		{"review, an owner of no folder", with(review, "--records", "", "--records-owner", own()), "--records-owner needs --records"},
-		{"classify, an owner alone", with(classify, "--records-owner", own()), "--records-owner needs --records"},
-		{"classify, two owners", with(classify, "--records", w.records, "--records-owner", own(), "--records-owner", own()), "records-owner"},
+		{"classify, an owner", with(classify, "--records", w.records, "--records-owner", own()), "not defined: -records-owner"},
 		{"verify, an owner", with(verify, "--records-owner", own()), "not defined: -records-owner"},
 		{"review, the switch of verify", with(review, "--records", w.records, "--records-readers"), "not defined: -records-readers"},
 		{"integrate, a folder without its owner", with(integrate, "--verifications", shared), "go together"},
@@ -245,7 +244,6 @@ func TestReaderRecordsFlagUsage(t *testing.T) {
 	for _, bad := range []string{"", "-1", "+1", "01", "4294967295", "owner"} {
 		cases = append(cases,
 			usageCase{"review, the number " + quote(bad), with(review, "--records", w.records, "--records-owner", bad), "not the number of an account"},
-			usageCase{"classify, the number " + quote(bad), with(classify, "--records", w.records, "--records-owner", bad), "not the number of an account"},
 			usageCase{"integrate, the number " + quote(bad), with(integrate, "--verifications", shared, "--verifications-owner", bad), "not the number of an account"})
 	}
 	for _, tc := range cases {
@@ -259,38 +257,30 @@ func TestReaderRecordsFlagUsage(t *testing.T) {
 	}
 }
 
-// TestReviewAndClassifyReadAnotherRecordsFolder: with --records-owner, review
-// and classify print what they print for the owner of the same records, and
-// refuse the folder of any account but the named one. They write nothing.
-func TestReviewAndClassifyReadAnotherRecordsFolder(t *testing.T) {
+// TestReviewReadsAnotherRecordsFolder: with --records-owner, review prints what
+// it prints for the owner of the same records, with and without a policy, and
+// refuses the folder of any account but the named one. It writes nothing.
+func TestReviewReadsAnotherRecordsFolder(t *testing.T) {
 	s := newPolicyScene(t)
-	s.change(map[string]string{"src/a.go": "package a\n"})
-	s.mustOK(s.verifyPolicy())
-	s.mustOK(s.sub("integrate", s.signedArgs(s.reviewPolicy(), "--accept-path", "src/a.go")...))
 	s.change(map[string]string{"docs/b.md": "b\n"})
 	s.mustOK(s.verifyPolicy())
 
 	readings := map[string]struct {
 		read func(extra ...string) (int, string, string)
-		code int
 		want string
 	}{
 		"review": {func(extra ...string) (int, string, string) {
 			return s.sub("review", append([]string{"--role", testRole, "--branch", "feature", "--target", acceptedTopic, "--records", s.records}, extra...)...)
-		}, exitOK, "\n  pass of "},
+		}, "\n  pass of "},
 		"review under the policy": {func(extra ...string) (int, string, string) {
 			return s.sub("review", s.policyArgs(append([]string{"--target", acceptedTopic, "--records", s.records}, extra...)...)...)
-		}, exitOK, "\nVerdict: ordinary\n"},
-		"classify": {func(extra ...string) (int, string, string) {
-			return classifyRaw(strings.NewReader(rawRecord("000000", "100644", "A", "src/a.go")),
-				append([]string{"--policy", s.path, "--records", s.records}, extra...)...)
-		}, exitRefused, "\n    signed in the intake of "},
+		}, "\nVerdict: ordinary\n"},
 	}
 	mine := map[string]string{}
 	for name, r := range readings {
 		code, out, errb := r.read()
-		if code != r.code || errb != "" || !strings.Contains(out, r.want) {
-			t.Fatalf("%s, my own folder: exit %d, want %d and %q\n%s\n%s", name, code, r.code, r.want, out, errb)
+		if code != exitOK || errb != "" || !strings.Contains(out, r.want) {
+			t.Fatalf("%s, my own folder: exit %d, want %q\n%s\n%s", name, code, r.want, out, errb)
 		}
 		mine[name] = out
 		if code, out, errb := r.read("--records-owner", own()); code != exitFailed || out != "" || !strings.Contains(errb, "mode 0700, not 2750") {
@@ -302,8 +292,8 @@ func TestReviewAndClassifyReadAnotherRecordsFolder(t *testing.T) {
 	before := listed(t, s.records)
 	for name, r := range readings {
 		code, out, errb := r.read("--records-owner", own())
-		if code != r.code || out != mine[name] || errb != "" {
-			t.Errorf("%s with --records-owner: exit %d, want %d\n%s\n%s\nwant\n%s", name, code, r.code, out, errb, mine[name])
+		if code != exitOK || out != mine[name] || errb != "" {
+			t.Errorf("%s with --records-owner: exit %d\n%s\n%s\nwant\n%s", name, code, out, errb, mine[name])
 		}
 		if code, out, errb := r.read("--records-owner", wrongOwner()); code != exitFailed || out != "" || !strings.Contains(errb, "the folder is owned by the user id "+own()) {
 			t.Errorf("%s, a wrong account: exit %d\n%s\n%s", name, code, out, errb)

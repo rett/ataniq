@@ -69,8 +69,8 @@
 //
 // The records can be shared in the same way. With --records-readers, verify
 // writes them into a folder of the caller that root prepared for a group to
-// read, and with --records-owner, review and classify read the folder of the
-// account with that number. integrate takes the checks from such a folder with
+// read, and with --records-owner, review reads the folder of the account with
+// that number. integrate takes the checks from such a folder with
 // --verifications and --verifications-owner: a pass counts from there alone, a
 // failed check that is final from there and from the caller's own records,
 // where the intake record goes. Without these flags a records folder belongs to

@@ -69,9 +69,9 @@ are the same folder or one is inside the other, with symlinks resolved. --state
 must be a real folder that you own. branches, review and verify can read the
 state of another account instead, named by its number: --state-owner UID. The
 records folder is yours alone, with mode 0700. verify can write one that a group
-may read (--records-readers), and review, classify and integrate can read such a
-folder of another account (--records-owner UID; for integrate --verifications DIR
-with --verifications-owner UID).
+may read (--records-readers), and review and integrate can read such a folder of
+another account (--records-owner UID; for integrate --verifications DIR with
+--verifications-owner UID).
 
 Exit status: 0 success (also with a warning on standard error); 1 a refusal you
 can act on (sign-off incomplete, not verified, a failed check that is final,
@@ -172,8 +172,7 @@ it refuses. It needs no state root and no template.
 
 A refusal writes "refused CODE" to standard error and exit status 1.
 `,
-	"classify": `Usage: ataniq-intake classify --policy FILE [--records DIR [--records-owner UID]]
-                              [--allow-empty] < FILE.raw
+	"classify": `Usage: ataniq-intake classify --policy FILE [--records DIR] [--allow-empty] < FILE.raw
 
 List the changed paths of a merge that come to the owner: every path that is
 not ordinary by itself under the policy, with its flags and their reasons. It
@@ -205,10 +204,6 @@ a whole one.
   --records DIR    a records folder: under each listed path, also name the
                    intakes that signed it, and list the intakes of the policy's
                    project that were made under another policy or under none
-  --records-owner UID  the records folder belongs to this account (see
-                   'review -h') and is only read. integrate writes its intake
-                   records only into a folder of mode 0700, which nobody else
-                   can read: a shared folder of checks names no intake.
   --allow-empty    take an input of no bytes as a merge that changes no path
 
 Each flag may be given once. The input is at most 16 MiB and 100000 records.
