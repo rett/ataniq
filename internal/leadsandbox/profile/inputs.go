@@ -125,9 +125,10 @@ type Inputs struct {
 
 	// Network names the network policy of the sandbox. Empty means
 	// sandboxnet.PolicyOpen, the policy of scratch, canary and qualification
-	// starts; a managed start names sandboxnet.PolicyDropLocal. Any other name
-	// is refused. NetworkPolicy resolves it: read the policy there and not
-	// from this field.
+	// starts; a managed start names sandboxnet.ManagedPolicy. The third name
+	// is sandboxnet.PolicyProviderOnly; any other name is refused.
+	// NetworkPolicy resolves it: read the policy there and not from this
+	// field.
 	Network sandboxnet.PolicyName
 
 	// RenderGateDir is the host folder of the render broker's gate socket
@@ -206,7 +207,8 @@ func (in Inputs) NetworkPolicy() (sandboxnet.Policy, error) {
 	}
 	p, err := sandboxnet.LookupPolicy(name)
 	if err != nil {
-		return sandboxnet.Policy{}, refuse("network policy", "must be %q or %q (empty means %q)", sandboxnet.PolicyOpen, sandboxnet.PolicyDropLocal, sandboxnet.PolicyOpen)
+		return sandboxnet.Policy{}, refuse("network policy", "must be %q, %q or %q (empty means %q)",
+			sandboxnet.PolicyOpen, sandboxnet.PolicyDropLocal, sandboxnet.PolicyProviderOnly, sandboxnet.PolicyOpen)
 	}
 	return p, nil
 }

@@ -588,6 +588,26 @@ func TestDigestCoversTheManagedSettingsAndTheNetwork(t *testing.T) {
 	}
 }
 
+// The refusal of an unknown name names every policy the package knows, and
+// what the empty name means.
+func TestNetworkPolicyRefusalNamesThree(t *testing.T) {
+	in := fixture(Claude)
+	in.Network = "drop-local/2"
+	_, err := in.NetworkPolicy()
+	r := refusalOf(t, err)
+	if r.Field != "network policy" {
+		t.Errorf("field = %q, want the network policy", r.Field)
+	}
+	for _, n := range []sandboxnet.PolicyName{sandboxnet.PolicyOpen, sandboxnet.PolicyDropLocal, sandboxnet.PolicyProviderOnly} {
+		if !strings.Contains(r.Reason, `"`+string(n)+`"`) {
+			t.Errorf("%q does not name %q", r.Reason, n)
+		}
+	}
+	if want := `(empty means "` + string(sandboxnet.PolicyOpen) + `")`; !strings.HasSuffix(r.Reason, want) {
+		t.Errorf("%q does not end %q", r.Reason, want)
+	}
+}
+
 // The empty name and "open" are one policy and one digest; drop-local/1 is
 // another profile; any other name is refused by its field.
 func TestTheNetworkPolicyOfTheInputs(t *testing.T) {
