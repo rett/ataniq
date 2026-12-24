@@ -147,8 +147,8 @@ with `#` are ignored):
 | `digest HEX NAME` | the SHA-256 of each regular file of `/usr/lib/ataniq` |
 | `pinned HEX NAME`, `pinbad N` | each line of the digest file, and a line that is not in `sha256sum` form |
 | `instkey KEY VALUE` | the `authority` and `incarnation` lines of the instance file |
-| `unit KIND PATH [-> TARGET]` | each `ataniq*` entry, and each link to an `ataniq-m2-` name, in the system unit search paths |
-| `globaldropin PATH` | each file under a `service.d` folder there |
+| `unit KIND PATH [-> TARGET]` | each `ataniq*` entry, each link to an `ataniq-m2-` name, and a `socket.d` directly in a search path when it is a link, in the system unit search paths |
+| `globaldropin PATH` | each file under a `service.d` folder there, and each `*.conf` file or link, except a link to `/dev/null`, under a `socket.d` folder directly in a search path |
 | `sockunit KEY VALUE` | the `[Socket]` lines of `ataniqd-desk.socket`, read as systemd reads them: blanks at either end of a line are stripped (an indented `ListenStream` or a tab-indented `SocketMode` is listed, and judged), blank lines and lines starting with `#` or `;` are skipped, a key starts with a letter and holds letters, digits, dashes and underscores, and an empty value is `-`; a unit that is a link is not read, and only its `unit l` record shows it; a line of that section that is not `KEY=VALUE` or ends in a backslash, and a section header that is not closed, is a `badline sockunit N` (a stop) |
 | `polkit SHA256 SYSTEMD1 ATANIQ PATH` | each polkit rule file, with whether it mentions `org.freedesktop.systemd1` and `ataniq` |
 | `yama N` | the Yama ptrace scope, or `yama missing` |
@@ -372,7 +372,16 @@ files. It refuses:
 
 A global drop-in (a file under a `service.d` folder) applies to every service;
 the allow-list of drop-ins the launcher accepts is the launcher's own check, so
-here it is only a note.
+here it is only a note. A global drop-in for sockets is a finding. Systemd
+applies the drop-ins of `ataniqd-.socket.d` to `ataniqd-desk.socket`, those of
+`ataniq-.socket.d` to `ataniq-launcher.socket` and those of `socket.d` to every
+socket unit. The check reports each `*.conf` file or link in a `socket.d`
+folder directly in a search path (`/run/systemd/transient` too), an
+`ataniqd-.socket.d` or `ataniq-.socket.d` folder even when it is empty, and a
+`socket.d` that is a link, which the check reads nothing through. A link to
+`/dev/null` in a `socket.d` sets nothing and gives no record; the check does
+not work out whether the same name in another folder would replace it.
+A `socket.d` lower than the search path is no drop-in folder.
 
 Polkit: the check reads each file of `/etc/polkit-1/rules.d`,
 `/usr/share/polkit-1/rules.d`, `/usr/local/share/polkit-1/rules.d` and
@@ -578,7 +587,9 @@ is missing, is a link or does not set `ListenStream` to the desk path,
 and `FileDescriptorName` to `ataniq-desk`. The check reads no unit through a
 link, so root makes a unit that is a link a regular file. The same finding names
 a drop-in folder (`ataniqd-desk.socket.d`, `ataniq-launcher.socket.d`) in a unit
-path, and a copy or a link of either socket unit in a path systemd reads before
+path, a prefix drop-in folder (`ataniqd-.socket.d`, `ataniq-.socket.d`, empty or
+not), a drop-in in a `socket.d` folder, which applies to every socket unit, a
+`socket.d` that is a link, and a copy or a link of either socket unit in a path systemd reads before
 `/etc/systemd/system` (`system.control`, `transient`, `generator.early`): any of
 them can change what the unit sets, and the check reads only the unit in
 `/etc/systemd/system`. Fix the unit as root, and have the system
@@ -700,7 +711,8 @@ boot; set a wrong one right in place, as the install says.
   starts, stops and queries nothing, so it cannot say that a unit loaded in
   memory matches its file, or that a process holds a descriptor.
 - The allow-list of global drop-ins that the launcher accepts is the launcher's
-  own check; here a global drop-in is only a note.
+  own check; here a global drop-in for services is only a note, and one for
+  sockets is a finding.
 - The rules of the desk account itself (its shell, keys, sshd settings, session
   end, `cron` and `at` deny, the persistent Yama setting) are the desk kit's.
 - The home, the daemon and the launcher need no unprivileged ptrace, so Yama
