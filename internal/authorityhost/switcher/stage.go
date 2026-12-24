@@ -53,7 +53,9 @@ const maxSummaryUnits = 8
 // an archive alone takes, is the SHA-256 of the
 // archive the stage read: the stage compares the two itself, as soon as the
 // archive is read, and fails with CodeBuilderDigestMismatch when they
-// differ. With a match every change is expected (the archive is what the
+// differ; a --from that is no regular file any more when it is opened fails
+// it with CodeFileChanged, so a digest that was given is never dropped.
+// With a match every change is expected (the archive is what the
 // tagged source builds); the summary says which applied. Any other added,
 // changed or removed path, in any folder, fails the stage with
 // CodeCompareFailed, naming the path: it needs a matching second build. A
@@ -91,8 +93,8 @@ func (s *Switcher) Stage(arg string) int {
 			return ExitUsage
 		}
 		// Only an archive has the digest a second builder's is compared
-		// with; the archive is found again below, and its digest is
-		// compared once it is read.
+		// with; the archive is found again below, where anything else
+		// fails the stage, and its digest is compared once it is read.
 		if seen, err := os.Lstat(s.cfg.From); err != nil || !seen.Mode().IsRegular() {
 			s.errorf("--second-builder-digest is only for a stage from a release archive: --from %s is not a regular file", q(s.cfg.From))
 			return ExitUsage
@@ -162,7 +164,9 @@ func (s *Switcher) Stage(arg string) int {
 	defer parent.Close()
 	parentPath := filepath.Join(s.stateDir(), StageDir)
 	// An archive is a regular file; anything else is opened as a folder,
-	// which refuses what is neither.
+	// which refuses what is neither. With a second builder's digest there
+	// must be an archive to compare it with: a --from that was swapped
+	// since the first look, above, fails here, before it is opened.
 	var src *os.Root
 	var archive *os.File
 	if seen, err := os.Lstat(s.cfg.From); err == nil && seen.Mode().IsRegular() {
@@ -178,6 +182,8 @@ func (s *Switcher) Stage(arg string) int {
 				return s.stageFailed(err)
 			}
 		}
+	} else if s.cfg.SecondBuilderDigest != "" {
+		return s.stageFailed(failf(CodeFileChanged, "--from %s is no longer the regular file it was when the stage began, so there is no archive to compare the second builder's digest with", q(s.cfg.From)))
 	} else {
 		if src, err = openIncoming(s.cfg.From); err != nil {
 			return s.stageFailed(err)

@@ -364,6 +364,9 @@ new files. ID is the release's id and is typed by the owner. `stage` takes only
   second builder printed it, 64 lowercase hex digits, and the stage compares
   it with the digest of the archive it read. An archive whose digest is not
   `HEX` is refused with `builder-digest-mismatch`, before anything is signed.
+  A `--from` that was the archive when the stage began and is a folder, or
+  anything else but a regular file, when it is opened fails the stage with
+  `file-changed`: a digest that was given is compared, or nothing is staged.
   An equal one means the archive is what the tagged source builds, so every
   change is expected.
 - **The summary and the digests.** One screen, every value quoted: the id, the
@@ -396,7 +399,8 @@ The failure codes of a stage and of the archive:
 
 Any other code of "Failure cases" applies to the copy too (`sums-mismatch`,
 `file-not-listed`, `file-missing`, `manifest-mismatch`, `list-invalid`,
-`unit-env-missing`, `too-many-entries`, `too-large`, `file-too-large`).
+`unit-env-missing`, `too-many-entries`, `too-large`, `file-too-large`,
+`file-changed`).
 
 ### The release archive
 
