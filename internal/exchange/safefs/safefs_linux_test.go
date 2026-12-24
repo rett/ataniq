@@ -713,10 +713,33 @@ func TestPlainTreeSize(t *testing.T) {
 					t.Errorf("from %s: want ErrNotPlain of d1/d2/planted, got %v", rel, err)
 				}
 			}
+			// The entry is refused before it is counted: as the starting name
+			// it leaves the size empty, and as the first entry over the limit
+			// it is still ErrNotPlain.
+			var got Size
+			withDeadline(t, func() { got, err = r.PlainTreeSize("d1/d2/planted", SizeLimits{1, 1}) })
+			if !errors.Is(err, ErrNotPlain) || got != (Size{}) {
+				t.Errorf("as the starting name: %+v, %v; want ErrNotPlain and nothing counted", got, err)
+			}
+			if err := os.Mkdir(filepath.Join(dir, "only"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(filepath.Join(dir, "d1", "d2", "planted"), filepath.Join(dir, "only", "planted")); err != nil {
+				t.Fatal(err)
+			}
+			withDeadline(t, func() { got, err = r.PlainTreeSize("only", SizeLimits{1 << 30, 1}) })
+			if want := (Size{blocks(t, filepath.Join(dir, "only")), 1}); !errors.Is(err, ErrNotPlain) || got != want {
+				t.Errorf("as the first entry over the limit: %+v, %v; want ErrNotPlain and %+v", got, err, want)
+			}
+			if err := os.Rename(filepath.Join(dir, "only", "planted"), filepath.Join(dir, "d1", "d2", "planted")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(filepath.Join(dir, "only")); err != nil {
+				t.Fatal(err)
+			}
 			if after := openFDs(t); after != before {
 				t.Errorf("descriptors: %d before, %d after", before, after)
 			}
-			var got Size
 			withDeadline(t, func() { got, err = r.TreeSize(".", lim) })
 			if want := (Size{plain.Bytes, plain.Entries + 1}); err != nil || got != want {
 				t.Errorf("TreeSize: %+v, %v; want %+v", got, err, want)

@@ -60,9 +60,11 @@
 //     limit and holds such an entry too gets the code of what the walk meets
 //     first; both are refusals. A walk that fails for another reason, as a
 //     walk may while the lead writes an object, is tried again, three walks in
-//     all; when the third fails too the code is hostile-tree. The rule on the
-//     entries is the serving side's own: clonecheck asks for single names and
-//     lists no folder.
+//     all; when the third fails too the code is hostile-tree. Check 6 has seen
+//     .git/objects as a real folder; a regular file put in its place since
+//     then passes as a tree of one file, in which git finds no object. The
+//     rule on the entries is the serving side's own: clonecheck asks for
+//     single names and lists no folder.
 //  8. git: /usr/bin/git-upload-pack is there and may be executed, checked
 //     in both modes so that a measure shows it too.
 //  9. A measure is answered with the size line and returns 0. A pack is
@@ -74,8 +76,11 @@
 //     to the socket: a start that still fails writes "refused git" to the
 //     error stream alone and returns 1. The --timeout of git-upload-pack
 //     does not bound a silent caller under protocol version 2 (tried with
-//     git 2.56: it waits for the end of the caller's stream); the
-//     launcher's idle limit and the unit's limits do.
+//     git 2.56: it waits for the end of the caller's stream). The
+//     launcher's idle limit closes the connection, which is that end, and
+//     git then ends. A caller that keeps its end open without such a limit
+//     is bounded only by a limit of the unit on its run time
+//     (RuntimeMaxSec).
 //
 // # What it writes
 //
@@ -93,14 +98,24 @@
 // socket: its owner and mode decide who may connect. The launcher of the
 // collecting side checks the listener's account the other way.
 //
+// The walk of check 7 holds for the moment it ran. The lead can change the
+// clone after it, before or while git reads it (git opens CLONE/.git by its
+// path). So the size limit and the rule on the entries refuse the plain cases
+// early and are not a wall. What bounds the rest is the view, the clone's own
+// account, the unit's limits, and the collecting side's limits and checks on
+// what arrives.
+//
 // Beyond the names that clonecheck looks at, only the entries of .git/objects
 // must be plain. HEAD, config, packed-refs and the refs may be links or FIFOs.
 // Git runs as the clone's own account in the view, and the clone's config can
 // name any file of the view by an include, so a link there reaches nothing
-// more. A FIFO there makes git wait: that costs the lead's own connection, and
-// the launcher's idle limit and the unit's limits end it. A check of a few
-// names beside a config that the lead writes would look like a wall and be
-// none.
+// more. A FIFO there makes git wait, which costs the lead's own connection.
+// The launcher's idle limit ends that connection but not the git that waits on
+// the FIFO, which does not see the end of the stream; only a limit of the unit
+// on its run time (RuntimeMaxSec) ends that process, and a limit on memory or
+// tasks does not. The unit is not part of this package: whoever writes it must
+// set that limit. A check of a few names beside a config that the lead writes
+// would look like a wall and be none.
 //
 // # The fields for tests
 //

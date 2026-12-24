@@ -213,7 +213,11 @@ func (s *server) checks() (exchangewire.Hello, exchangewire.Code) {
 // file or a real folder (a symlink, which git would follow out of the measured
 // tree, a FIFO, a socket or a device). A limit is source-size and an entry
 // that is not plain is hostile-tree, both at once; a tree with both faults
-// gives the code of the one the walk meets first.
+// gives the code of the one the walk meets first. clonecheck has seen the
+// object folder as a real folder; a regular file put in its place since then
+// passes as a tree of one file, in which git finds no object. The walk holds
+// for the moment it ran: see "What it does not check" in the package
+// documentation.
 //
 // A walk that fails for another reason (a running lead that writes an object
 // renames files during the walk) is tried again, [sizeWalks] walks in all; when
