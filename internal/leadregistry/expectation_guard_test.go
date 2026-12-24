@@ -258,6 +258,85 @@ var c StateChange
 	}
 }
 
+// walkProductionGo calls visit with the path of every non-test Go file under
+// root. It does not enter third_party, build, testdata or vendor, nor any
+// folder whose name starts with a dot: such a folder is not the repository's
+// code and may vanish while it is walked (the settlement tests make and remove
+// folders of that kind). The root is never skipped, whatever its name is. The
+// skip comes before the walk's error is looked at: the walk calls the function
+// with a folder and no error first, so a folder skipped there is never read.
+// Every other error ends the walk.
+func walkProductionGo(root string, visit func(path string) error) error {
+	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		// The entry is nil only for a root that cannot be read.
+		if d != nil && d.IsDir() && path != root {
+			switch name := d.Name(); name {
+			case "third_party", "build", "testdata", "vendor":
+				return filepath.SkipDir
+			default:
+				if strings.HasPrefix(name, ".") {
+					return filepath.SkipDir
+				}
+			}
+		}
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		return visit(path)
+	})
+}
+
+// TestStateChangeGuardSkipsDotFolders walks a made-up tree whose root has a
+// dot name: the file in the plain folder is read and the one in a dot folder
+// is not, nor is that folder listed.
+func TestStateChangeGuardSkipsDotFolders(t *testing.T) {
+	root := filepath.Join(t.TempDir(), ".checkout")
+	write := func(rel string) {
+		t.Helper()
+		p := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		// A StateChange declared without a value: the guard flags it.
+		if err := os.WriteFile(p, []byte("package leadregistry\n\nvar c StateChange\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("plain/a.go")
+	write(".dot/b.go")
+	write(".dot/.deeper/c.go")
+	write("plain/a_test.go")
+	var read, flagged []string
+	fset := token.NewFileSet()
+	err := walkProductionGo(root, func(path string) error {
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		f, err := parser.ParseFile(fset, path, nil, 0)
+		if err != nil {
+			return err
+		}
+		read = append(read, filepath.ToSlash(rel))
+		for range unstatedExpectations(fset, f) {
+			flagged = append(flagged, filepath.ToSlash(rel))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(read) != 1 || read[0] != "plain/a.go" {
+		t.Fatalf("read %v, want only plain/a.go", read)
+	}
+	if len(flagged) != 1 || flagged[0] != "plain/a.go" {
+		t.Fatalf("flagged %v, want only plain/a.go", flagged)
+	}
+}
+
 // TestProductionStateChangesStateTheirExpectation walks the module's
 // non-test Go files, whatever their build constraints, and requires every
 // StateChange literal to say what the writer observed of the shown value, or
@@ -281,20 +360,7 @@ func TestProductionStateChangesStateTheirExpectation(t *testing.T) {
 	var checked, literals int
 	var bad []string
 	fset := token.NewFileSet()
-	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			switch d.Name() {
-			case ".git", "third_party", "build", "testdata", "vendor":
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
-			return nil
-		}
+	err = walkProductionGo(root, func(path string) error {
 		f, err := parser.ParseFile(fset, path, nil, 0)
 		if err != nil {
 			t.Errorf("parse %s: %v", path, err)

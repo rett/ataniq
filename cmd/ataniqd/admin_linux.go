@@ -203,12 +203,14 @@ type adminRequest struct {
 	desk    string
 }
 
-// adminUsageExit prints the usage and returns the usage code.
+// adminUsageExit prints the usage and returns the usage code. It prints
+// usageText, as every other command of the daemon does, so the dev launch
+// build's refused admin command names that build's own admin commands.
 func (a *app) adminUsageExit(format string, args ...any) (adminRequest, int) {
 	if format != "" {
 		fmt.Fprintf(a.stderr, "ataniqd admin: "+format+"\n", args...)
 	}
-	fmt.Fprint(a.stderr, usage)
+	fmt.Fprint(a.stderr, usageText())
 	return adminRequest{}, leaddaemon.ExitUsage
 }
 

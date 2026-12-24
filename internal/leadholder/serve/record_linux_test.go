@@ -188,7 +188,7 @@ func TestRecordChecksEveryMinute(t *testing.T) {
 // What the recorder alone asks of the timekeeper: the snapshot poll while it
 // waits for a point, until the wait was noticed, then at most one look a
 // second, and while it streams its next check, never the PollInterval of the
-// consoles and never the 1 ms of an overdue check.
+// consoles and never the snapshot poll of a viewer's overdue check.
 func TestRecordAloneAsksForTheSlowPoll(t *testing.T) {
 	r := newHubRig(t, func(c *Config) { c.PollInterval = 20 * time.Millisecond })
 	rc := r.recorder()

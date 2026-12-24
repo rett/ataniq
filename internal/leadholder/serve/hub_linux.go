@@ -54,6 +54,16 @@ func (it *item) payload() ([]byte, error) {
 	return it.data, nil
 }
 
+// stillState is what became of the still picture of a client's wait for a
+// snapshot point.
+type stillState byte
+
+const (
+	stillNone   stillState = iota // none yet
+	stillQueued                   // the client gets one: a notice must go before the snapshot that follows it
+	stillFailed                   // it could not be taken; no other is tried in this wait
+)
+
 // client is one attached connection. Fields after mu's mark are guarded by
 // Server.mu.
 type client struct {
@@ -74,12 +84,13 @@ type client struct {
 	q            []item
 	qBytes       int
 	wake         chan struct{}
-	wantSnap     bool      // waiting for a snapshot point
-	snapSince    time.Time // when the wait began
-	qSince       time.Time // when the parser was first seen quiescent in this wait; never reset by a later point
-	noticed      bool      // the snapshot-waiting notice was sent
-	streaming    bool      // gets Output from now on
-	snapUnsent   bool      // a snapshot is queued or being written
+	wantSnap     bool       // waiting for a snapshot point
+	snapSince    time.Time  // when the wait began
+	qSince       time.Time  // when the parser was first seen quiescent in this wait; never reset by a later point
+	noticed      bool       // the snapshot-waiting notice was sent
+	still        stillState // what became of the still picture of this wait
+	streaming    bool       // gets Output from now on
+	snapUnsent   bool       // a snapshot is queued or being written
 	lastOverflow time.Time
 	nextCheck    time.Time
 	viewerLogged bool
@@ -239,7 +250,7 @@ func (s *Server) overflowLocked(c *client) {
 
 // startWaitLocked puts a client in the wait for a snapshot point.
 func (s *Server) startWaitLocked(c *client, now time.Time) {
-	c.wantSnap, c.snapSince, c.qSince, c.noticed = true, now, time.Time{}, false
+	c.wantSnap, c.snapSince, c.qSince, c.noticed, c.still = true, now, time.Time{}, false, stillNone
 	s.kickKeeper()
 }
 
@@ -280,7 +291,9 @@ func (s *Server) pointLocked(p *sessionpane.Pane, end uint64, now time.Time) {
 	}
 	var ready []*client
 	for c := range s.clients {
-		if !c.wantSnap {
+		// A client whose still picture is not written out yet is looked at
+		// later, so that no second screen is queued behind it.
+		if !c.wantSnap || c.snapUnsent {
 			continue
 		}
 		if isQuiescent() {
@@ -304,6 +317,14 @@ func (s *Server) pointLocked(p *sessionpane.Pane, end uint64, now time.Time) {
 			if it, ok := s.notice(wire.ReasonSnapshotWaiting, "waiting for a quiet point in the output to take a snapshot"); ok {
 				s.pushLocked(c, it, true)
 			}
+		}
+		// The output stands inside a sequence for a long time: show a viewer
+		// the screen as it is. A writer would type at it, and the recorder
+		// takes only screens that output can follow.
+		if c.still == stillNone && c.role == wire.RoleViewer && !c.recorder &&
+			now.Sub(c.snapSince) >= s.cfg.SnapshotStill && !isQuiescent() {
+			buf, err := p.AppendStill(make([]byte, 0, s.snapHint))
+			s.stillLocked(c, end, buf, err)
 		}
 	}
 	var digest string
@@ -344,14 +365,48 @@ func (s *Server) pushCheckLocked(c *client, end uint64, digest string, now time.
 	return s.pushLocked(c, item{typ: wire.TypeCheck, data: cp}, false)
 }
 
-// snapshotLocked takes one snapshot at the point and queues it, with the
-// frames that go with it, for each client in ready.
-func (s *Server) snapshotLocked(p *sessionpane.Pane, end uint64, now time.Time, ready []*client, getDigest func() string) {
-	buf, err := p.AppendSnapshot(make([]byte, 0, s.snapHint))
+// checkSnapshotLen is err, or an error when buf is over the frame cap.
+func checkSnapshotLen(buf []byte, err error) error {
 	if err == nil && len(buf) > wire.MaxSnapshotData {
 		err = fmt.Errorf("snapshot of %d bytes is over the frame cap of %d", len(buf), wire.MaxSnapshotData)
 	}
-	if err != nil {
+	return err
+}
+
+// stillLocked queues the still picture that AppendStill gave, buf and err, for
+// client c, which goes on waiting for its snapshot point: it does not stream
+// and gets no Check. A picture that failed costs the client nothing.
+func (s *Server) stillLocked(c *client, end uint64, buf []byte, err error) {
+	if checkSnapshotLen(buf, err) != nil {
+		c.still = stillFailed
+		s.count(cntSnapshotErrors)
+		return
+	}
+	c.still = stillQueued
+	s.count(cntStillPictures)
+	s.pushScreenLocked(c, end, buf)
+}
+
+// pushScreenLocked queues a screen of position end and the frames that go with
+// it.
+func (s *Server) pushScreenLocked(c *client, end uint64, buf []byte) {
+	c.snapUnsent = true
+	s.pushLocked(c, item{typ: wire.TypeSnapshot, pos: end, data: buf, snap: true}, true)
+	s.pushLocked(c, item{typ: wire.TypeModes, data: s.modesPayload}, true)
+	s.pushLocked(c, item{typ: wire.TypeSize, data: s.sizePayload}, true)
+	s.pushLocked(c, item{typ: wire.TypeState, data: s.statePayload}, true)
+	if it, ok := s.roleItemLocked(c); ok {
+		s.pushLocked(c, it, true)
+	}
+}
+
+// snapshotLocked takes one snapshot at the point and queues it, with the
+// frames that go with it, for each client in ready. A client that has a still
+// picture of this wait is told first that a new snapshot follows. One that has
+// none is not: the notice means that the screen it has is out of date.
+func (s *Server) snapshotLocked(p *sessionpane.Pane, end uint64, now time.Time, ready []*client, getDigest func() string) {
+	buf, err := p.AppendSnapshot(make([]byte, 0, s.snapHint))
+	if err = checkSnapshotLen(buf, err); err != nil {
 		if err == sessionpane.ErrNotQuiescent {
 			return // not at a point after all: the next one will do
 		}
@@ -365,15 +420,14 @@ func (s *Server) snapshotLocked(p *sessionpane.Pane, end uint64, now time.Time, 
 	s.snapHint = len(buf)
 	digest := getDigest()
 	for _, c := range ready {
-		c.wantSnap, c.streaming, c.snapUnsent = false, true, true
-		s.count(cntSnapshotsTaken)
-		s.pushLocked(c, item{typ: wire.TypeSnapshot, pos: end, data: buf, snap: true}, true)
-		s.pushLocked(c, item{typ: wire.TypeModes, data: s.modesPayload}, true)
-		s.pushLocked(c, item{typ: wire.TypeSize, data: s.sizePayload}, true)
-		s.pushLocked(c, item{typ: wire.TypeState, data: s.statePayload}, true)
-		if it, ok := s.roleItemLocked(c); ok {
-			s.pushLocked(c, it, true)
+		if c.still == stillQueued {
+			if it, ok := s.notice(wire.ReasonResync, "the output reached a quiet point; a new snapshot follows"); ok {
+				s.pushLocked(c, it, true)
+			}
 		}
+		c.wantSnap, c.streaming = false, true
+		s.count(cntSnapshotsTaken)
+		s.pushScreenLocked(c, end, buf)
 		if s.pushCheckLocked(c, end, digest, now) {
 			s.count(cntChecks)
 		}

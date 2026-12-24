@@ -196,7 +196,7 @@ func TestPlainTerminalIsRawAndRestored(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Run returned %v on a done context", err)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(testBound):
 		t.Fatal("Run did not return")
 	}
 	after, err := unix.IoctlGetTermios(int(p.slave.Fd()), unix.TCGETS)

@@ -556,6 +556,7 @@ func (s *Switcher) run(ctx context.Context, arg string, rollback bool) int {
 		argv := []string{filepath.Join(rel.dir, PackageStepProgram), "--release", rel.dir, "--from", from, "--to", manifest.PackageSnapshot}
 		if s.cfg.Dry {
 			s.step(3, "would run %s", qargv(argv))
+			s.step(3, "would check the unit environment again: this dry run cannot see what the packages change")
 		} else {
 			t.j.PackageFrom, t.j.PackageTo = from, manifest.PackageSnapshot
 			a.t = t
@@ -567,6 +568,12 @@ func (s *Switcher) run(ctx context.Context, arg string, rollback bool) int {
 			}
 			a.rec.PackageSnapshot = manifest.PackageSnapshot
 			s.step(3, "package step done: snapshot %s", q(manifest.PackageSnapshot))
+			// The packages may have brought a drop-in, an environment file
+			// or the target of a dangling link: the units are judged again
+			// on the host as it now is, before anything else runs.
+			if err := s.checkUnitEnv(a, rel); err != nil {
+				return s.fail(a, 3, err)
+			}
 		}
 		stepRan = true
 	}
@@ -1318,10 +1325,14 @@ func describe(err error) string {
 }
 
 // Status prints current, previous, the highest counter, the trust, a pending
-// journal and the last record to Out. It takes the lock shared, so that what
-// it prints is one state between two switches (a running switch makes it
-// exit with ExitLocked), checks the folders as a switch does, prints nothing
-// when any of it cannot be read, and changes nothing.
+// journal, the releases with a kept stage and the last record to Out. It
+// takes the lock shared, so that what it prints is one state between two
+// switches (a running switch makes it exit with ExitLocked), checks the
+// folders as a switch does, prints nothing when any of it cannot be read, and
+// changes nothing. Two parts cost only their own line, which says why, and
+// not the rest: a host stop list that cannot be used and a stage folder that
+// cannot be read. A stage takes the lock shared too, so one may be made or
+// removed meanwhile.
 func (s *Switcher) Status() int {
 	if !filepath.IsAbs(s.cfg.Root) {
 		s.errorf("--root %s is not an absolute path", q(s.cfg.Root))
@@ -1482,6 +1493,15 @@ func (s *Switcher) status(w io.Writer) error {
 	}
 	if rec.OutcomeAckedAt != "" {
 		fmt.Fprintf(w, "outcomes last acknowledged by the owner at %s (transactions %s), asked: %s\n", q(rec.OutcomeAckedAt), q(rec.OutcomeAckedTxn), q(rec.OutcomeAckedAsked))
+	}
+	if s.stateRoot != nil {
+		stages, err := s.keptStages()
+		if err != nil {
+			fmt.Fprintf(w, "kept stages: cannot be read: %s\n", describe(err))
+		}
+		for _, id := range stages {
+			fmt.Fprintf(w, "kept stage: %s: ah-fetch --resume %s goes on with a kept one, ah-fetch --drop %s removes it\n", id, id, id)
+		}
 	}
 	if !ok || rec.Txn == "" && rec.ID == "" {
 		fmt.Fprintln(w, "last switch: none recorded")

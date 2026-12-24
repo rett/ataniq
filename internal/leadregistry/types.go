@@ -502,27 +502,6 @@ type packSessionRef struct {
 	custody string
 }
 
-// Defaults of the launch profile of a coordinator, used by Define for the
-// runtime and the model when the caller leaves them empty.
-const (
-	// DefaultCoordinatorProvider is the runtime of a coordinator by default.
-	DefaultCoordinatorProvider = ProviderClaude
-	// DefaultCoordinatorModel is the model of a coordinator by default.
-	DefaultCoordinatorModel = "fable"
-)
-
-// withCoordinatorDefaults returns r with an empty provider and an empty model
-// replaced by the defaults of a coordinator.
-func (r Requested) withCoordinatorDefaults() Requested {
-	if r.Provider == "" {
-		r.Provider = DefaultCoordinatorProvider
-	}
-	if r.Model == "" {
-		r.Model = DefaultCoordinatorModel
-	}
-	return r
-}
-
 // validateFor checks the profile for the kind of role: a lead needs every
 // field; a coordinator needs the provider and the model, and the other fields
 // are optional.

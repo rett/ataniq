@@ -264,7 +264,7 @@ func restartCases(t *testing.T) {
 		if err := restartPass(x.r.reg, x.closer, func(string, ...any) {}); err != nil {
 			t.Fatal(err)
 		}
-		d := newManagedDrive(&managedDrive{closer: x.closer, ptrace: func() ([]byte, error) { return []byte("2"), nil }})
+		d := newManagedDrive(&managedDrive{closer: x.closer, ptrace: func() ([]byte, error) { return []byte("2"), nil }, vsock: vsockLocal})
 		if err := d.Preflight(mrRole(t, "alpha")); err == nil || err.(*DriveRefusal).Code != codeRestartClosing {
 			t.Fatalf("alpha: %v", err)
 		}

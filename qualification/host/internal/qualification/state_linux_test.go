@@ -5,8 +5,11 @@ package qualification
 import (
 	"bytes"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"syscall"
 	"testing"
@@ -177,4 +180,121 @@ func TestFailedCreateCannotBeClearedByExistingCompletion(t *testing.T) {
 	if !c.Blocked {
 		t.Fatal("orphaned create lost restart fence")
 	}
+}
+
+// openOn counts the test process's open files that are the folder h holds.
+func openOn(t *testing.T, h *os.File) int {
+	t.Helper()
+	want, err := h.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	names, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, name := range names {
+		// The handle that lists /proc/self/fd is gone by now: skip what fails.
+		if fi, err := os.Stat(filepath.Join("/proc/self/fd", name.Name())); err == nil && os.SameFile(want, fi) {
+			n++
+		}
+	}
+	return n
+}
+
+func TestCampaignScan(t *testing.T) {
+	// folder makes a folder holding the named empty files and opens it.
+	folder := func(t *testing.T, names ...string) (string, *os.File) {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "campaign")
+		if err := os.Mkdir(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+		for _, n := range names {
+			if err := os.WriteFile(filepath.Join(path, n), nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		h, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { h.Close() })
+		return path, h
+	}
+	// scan runs scanCampaign and checks that it left no handle on the folder.
+	scan := func(t *testing.T, h *os.File) ([]string, error) {
+		t.Helper()
+		before := openOn(t, h)
+		entries, err := scanCampaign(h)
+		if after := openOn(t, h); after != before {
+			t.Errorf("%d open files on the folder after the scan, %d before", after, before)
+		}
+		var names []string
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		sort.Strings(names)
+		return names, err
+	}
+	t.Run("a handle already read to its end still lists every name", func(t *testing.T) {
+		_, h := folder(t, "controller.lock", "a", "b")
+		if _, err := h.ReadDir(-1); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.ReadDir(1); err != io.EOF {
+			t.Fatalf("a handle read to its end gave %v, want io.EOF", err)
+		}
+		names, err := scan(t, h)
+		if err != nil || strings.Join(names, " ") != "a b controller.lock" {
+			t.Fatalf("scan = %v, %v", names, err)
+		}
+	})
+	t.Run("a folder without controller.lock is refused", func(t *testing.T) {
+		_, h := folder(t, "a", "b")
+		if names, err := scan(t, h); err == nil {
+			t.Fatalf("scan = %v, want a refusal", names)
+		}
+	})
+	t.Run("an empty folder is refused and is not io.EOF taken for success", func(t *testing.T) {
+		_, h := folder(t)
+		if names, err := scan(t, h); err == nil {
+			t.Fatalf("scan = %v, want a refusal", names)
+		}
+	})
+	t.Run("MaxEntries entries pass and one more is refused", func(t *testing.T) {
+		names := []string{"controller.lock"}
+		for i := 1; i < MaxEntries; i++ {
+			names = append(names, fmt.Sprintf("e%03d", i))
+		}
+		path, h := folder(t, names...)
+		if got, err := scan(t, h); err != nil || len(got) != MaxEntries {
+			t.Fatalf("scan of %d entries = %d names, %v", MaxEntries, len(got), err)
+		}
+		if err := os.WriteFile(filepath.Join(path, "one-more"), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := scan(t, h); err == nil {
+			t.Fatalf("scan of %d entries = %d names, want a refusal", MaxEntries+1, len(got))
+		}
+	})
+	t.Run("the folder the handle holds is scanned after a rename", func(t *testing.T) {
+		path, h := folder(t, "controller.lock", "first")
+		if err := os.Rename(path, path+".held"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+		for _, n := range []string{"controller.lock", "second"} {
+			if err := os.WriteFile(filepath.Join(path, n), nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		names, err := scan(t, h)
+		if err != nil || strings.Join(names, " ") != "controller.lock first" {
+			t.Fatalf("scan = %v, %v; want the folder that was renamed", names, err)
+		}
+	})
 }

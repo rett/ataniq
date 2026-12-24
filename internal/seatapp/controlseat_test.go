@@ -97,6 +97,8 @@ func TestSectionPageAfterOfferIsWithdrawn(t *testing.T) {
 			if w.Code != tc.want.status || !strings.Contains(w.Body.String(), tc.want.message) {
 				t.Errorf("HTTP %d, want %d with %q", w.Code, tc.want.status, tc.want.message)
 			}
+			// The withdrawn section's link goes with it.
+			checkProblemNav(t, tc.path, w.Body.String(), []string{"nav-cards"}, "")
 		})
 	}
 }
@@ -448,6 +450,9 @@ func TestControlActRevocationEndsLogins(t *testing.T) {
 	w := r.postAct(url.Values{"act": {"lock"}, "principal": {"desk:owner"}}, s)
 	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "Use another paired key or owner recovery.") {
 		t.Errorf("revoked caller: HTTP %d %s", w.Code, w.Body)
+	}
+	if hasNav(w.Body.String()) || !strings.Contains(w.Body.String(), `<a id="back" href="/cards/">`) {
+		t.Errorf("the page after the key's revocation: %s", w.Body)
 	}
 	for _, cookie := range []*http.Cookie{s, second} {
 		if _, ok := r.sessionOf(cookie.Value); ok {
