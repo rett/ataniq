@@ -1214,8 +1214,12 @@ func deskKitDeskMapGrammarMatchesDaemon(t *testing.T) {
 }
 
 // The listing of desk.conf is judged as the desk binary's parseConf and
-// readConf judge the file, in the same way: the kit says DeskConfGrammar
-// exactly when the broker would refuse the file.
+// readConf judge the file, in the same way: for a file of printable ASCII,
+// tab, CR and LF, the kit says DeskConfGrammar exactly when the broker would
+// refuse the file. The listing turns every other byte into "?", so for a file
+// with such a byte the kit may differ from the desk: it may pass a file the
+// desk refuses at start (a NUL in a path) or find one the desk accepts (a
+// vertical tab that the desk trims).
 func deskKitDeskConfGrammarMatchesBroker(t *testing.T) {
 	deskKitUnprivileged(t)
 	sock := "/run/ataniq/" + deskKitInst + "/desk/desk.sock"

@@ -461,9 +461,9 @@ and must read it, and nobody may write it), or stands below a folder that is not
 root's or that others can write. Make it so.
 
 **27. DeskConfGrammar.** `desk.conf` breaks the grammar the desk binary reads:
-lines of `key=value` (blanks around both trimmed), blank lines and comments, the
-keys `socket` and `uid` once each, the optional key `recordings` at most once and
-nothing else, a socket that is an absolute path of at most 107 bytes with no
+lines of `key=value` (spaces, tabs and carriage returns around key and value
+trimmed), blank lines and comments, the keys `socket` and `uid` once each, the
+optional key `recordings` at most once and nothing else, a socket that is an absolute path of at most 107 bytes with no
 empty, `.` or `..` element and no trailing slash, a `recordings` path that is
 absolute and clean (no empty, `.` or `..` element, no trailing slash, not the
 root alone), a `uid` that is a positive number that fits 32 bits, at most 4 KiB.
