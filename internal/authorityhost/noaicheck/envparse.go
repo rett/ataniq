@@ -1219,6 +1219,21 @@ func fishSetsNothing(flag string) bool {
 	return strings.ContainsAny(flag, "qe")
 }
 
+// envTakesValue reports whether the option s of env has its value in the next
+// word: -u NAME, -C DIR, -S STRING, -a NAME (also at the end of a group, -iu)
+// and their long forms.
+func envTakesValue(s string) bool {
+	switch s {
+	case "--unset", "--chdir", "--split-string", "--argv0":
+		return true
+	}
+	switch strings.TrimLeft(s, "-i0v") {
+	case "u", "C", "S", "a":
+		return !strings.HasPrefix(s, "--")
+	}
+	return false
+}
+
 // srcWord is the path word of a "." or "source" command: its text with
 // quotes removed and expansions kept as written, and whether it holds an
 // expansion (a word without one is a literal path, "$" and all; a process
@@ -1269,7 +1284,7 @@ type forList struct {
 //
 // Where a written name would be kept, a name the check cannot know (see
 // shWord.name) is syntax it cannot parse too: one that export, setenv, fish's
-// set, env (before a '=') or a declaration sets, the last in a function only
+// set, env (before a '=' and the command it runs) or a declaration sets, the last in a function only
 // when it is global or exported. A declare outside a function needs no -x for
 // it, since a written declare NAME=v is kept without one. After the options
 // -f, -F and -p, which show something or name a function, a word with no '='
@@ -1353,6 +1368,7 @@ func parseShell(r *envParse, data string, fish bool, funcs map[string]bool, m *p
 		args   int
 	}
 	var parens []outer
+	envValue := false  // the next word is the value of an option of env (argEnv)
 	setAt := setOption // what the next word of a set is (argSetOpt)
 	cond := false      // in a [[ ... ]] conditional
 	prefix := ""       // the word of shPrefixes read before the command word
@@ -1584,7 +1600,7 @@ loop:
 					args = argFuncDecl
 				}
 			case "env":
-				args = argEnv
+				args, envValue = argEnv, false
 			case "setenv":
 				args = argSetenv
 			case "set":
@@ -1647,8 +1663,18 @@ loop:
 			}
 		case argEnv:
 			if w.eq < 0 {
+				// The first word that is no option and no value of one is the
+				// command env runs. An expansion may be anything.
+				if strings.HasPrefix(w.lit, "-") {
+					envValue = envTakesValue(w.lit)
+				} else if envValue {
+					envValue = false
+				} else if !w.exp {
+					args = argWord
+				}
 				continue
 			}
+			envValue = false
 			if n, known := w.name(); known {
 				r.add(n)
 			} else {

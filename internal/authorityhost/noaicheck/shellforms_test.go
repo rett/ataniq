@@ -167,6 +167,11 @@ func TestShellNameTheCheckCannotKnow(t *testing.T) {
 		{"zsh's ^ and ~ before the name", ": ${^SEAT_API_KEY:=v} ${~~SEAT_AUTH_TOKEN::=v}\n", "SEAT_API_KEY SEAT_AUTH_TOKEN"},
 
 		{"env of the arguments", "env \"$@\"\n", ""},
+		{"env of a built name after an option's value", "env -u A -iC /x --unset B \"$n=v\" cmd\n", "bad"},
+		{"env of a built name after an expansion", "env $x \"$n=v\" cmd\n", "bad"},
+		{"a name for a command that env runs", "env A=b nohup SEAT_API_KEY=v\n", "SEAT_API_KEY"},
+		{"the arguments of a command that env runs", "env LC_ALL=C awk '{ n=NR } END { print n }' /etc/x\n", ""},
+		{"the arguments of a command after an option's value", "env -u A awk '{ n=NR }' \"$n=v\"\n", ""},
 		{"env of an option with a value", "env --chdir=$d A=$x cmd\n", ""},
 		{"export of a function", "export -f my-func\n", ""},
 		{"export -p", "export -p\n", ""},
