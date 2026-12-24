@@ -352,8 +352,9 @@ func populate(ctx context.Context, git gitenv.Git, path, project string, o optio
 //     key), or a setting of
 //     core.hooksPath, core.fsmonitor, core.sshCommand,
 //     core.alternateRefsCommand, core.worktree, uploadpack.packObjectsHook,
-//     diff.external, or diff.<driver>.command or textconv, or any url.*,
-//     filter.*, remote.* or alias.* entry. Other sections are not looked at.
+//     diff.external, diff.<driver>.command or textconv, or
+//     merge.<driver>.driver, or any url.*, filter.*, remote.*, alias.* or
+//     hook.* entry. Other sections are not looked at.
 //
 // The mirror is Ataniq's own, so this is a consistency check that catches a
 // mirror somebody edited by hand. All file checks use safefs and follow no

@@ -70,8 +70,8 @@
 //     two options that it gives to "git diff" ("git diff-tree" runs none of
 //     them unless asked, and gitenv refuses the options that ask);
 //   - gitenv does not override include, includeIf, extensions.*, url.*,
-//     filter.*, remote.*, alias.*, core.worktree, core.bare and
-//     uploadpack.packObjectsHook.
+//     filter.*, remote.*, alias.*, hook.*, merge.<driver>.driver,
+//     core.worktree, core.bare and uploadpack.packObjectsHook.
 //
 // None of the second list starts a program in a command that only reads
 // (rev-parse, rev-list, for-each-ref, cat-file, diff-tree, diff, merge-base).
@@ -83,11 +83,14 @@
 // because gitenv sets GIT_NO_LAZY_FETCH. git reads the pack-objects hook from
 // protected configuration only, never from a repository. An include and
 // config.worktree only bring in more settings, and the command line wins over
-// those too. core.worktree and core.bare name no program. One setting that
-// starts a program is on neither list: hook.<name>.command, which newer
-// versions of git run for the events that it names. None of the commands above
-// has such an event, but a ref update has. What the owner of the mirror can
-// always do is change what a reader is shown.
+// those too. core.worktree and core.bare name no program. git runs a
+// hook.<name>.command for the events that the config names for it, such as a
+// ref update, and none of the commands above has one. A merge driver runs in
+// a merge.
+//
+// The two lists name what is known. Another setting of git, or of a later
+// version, may start a program too. What the owner of the mirror can always do
+// is change what a reader is shown.
 //
 // # The fetch
 //

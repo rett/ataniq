@@ -45,6 +45,15 @@ func checkConfig(listing []byte) string {
 			return "the config has a remote"
 		case "alias":
 			return "the config has an alias"
+		case "hook":
+			// git runs hook.<name>.command for the events that
+			// hook.<name>.event names, whatever core.hooksPath is.
+			return "the config has a hook"
+		case "merge":
+			// The name of a driver may be empty: "merge..driver".
+			if name == "driver" && name != rest {
+				return "the config sets a merge driver"
+			}
 		case "core":
 			switch name {
 			case "hookspath", "fsmonitor", "sshcommand", "alternaterefscommand", "worktree":
