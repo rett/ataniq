@@ -118,16 +118,23 @@ K_CAPTURE_IDS='capture-on capture-export capture-hand-over capture-off' # the st
 # Every other name calls bad with the name relative to the current folder. It
 # counts the launches in l and the files in m.
 K_CAPTURE_WALK='l=0; m=0; for x in .* *; do case $x in . | ..) continue ;; esac; test -e "$x" || test -L "$x" || continue; test "$x" = capture || bad "$x"; done; test ! -L capture && test -d capture || bad capture; for d in capture/.* capture/*; do case $d in capture/. | capture/..) continue ;; esac; test -e "$d" || test -L "$d" || continue; case ${d#capture/} in *[!0-9a-f]*) bad "$d" ;; esac; test "${#d}" = 40 && test ! -L "$d" && test -d "$d" || bad "$d"; l=$((l + 1)); for f in "$d"/.* "$d"/*; do case ${f##*/} in . | ..) continue ;; esac; test -e "$f" || test -L "$f" || continue; case ${f##*/} in README.txt | titles.jsonl | osc7501.jsonl | LIMIT.txt | [0-9][0-9][0-9][0-9].txt | [0-9][0-9][0-9][0-9].json) ;; *) bad "$f" ;; esac; test ! -L "$f" && test -f "$f" || bad "$f"; m=$((m + 1)); done; done'
-# The export, sh -c SCRIPT SWITCH SOURCE BASE: the switch a regular file of
-# root, the source a folder, then the next BASE-N, made root's with mode 0700,
-# entered with cd -P and checked there; from then on it names only . and the
-# source, but for its closing rmdir and its last line. A failed copy or walk
-# removes the copy from inside and the emptied folder from /.
-K_EXPORT_SCRIPT='own() { test "$(stat -c %u -- "$1")" = 0; }; gone() { cd / && rmdir -- "$e"; exit 1; }; fail() { rm -r -f -- capture; gone; }; bad() { printf "stop: the export holds %s\n" "$1" >&2; fail; }; test ! -L "$0" && test -f "$0" && own "$0" || { echo "stop: the switch is not a regular file of root" >&2; exit 1; }; test ! -L "$1" && test -d "$1" || { echo "stop: the capture is not a folder" >&2; exit 1; }; n=0; for x in "$2"-*; do k=${x#"$2"-}; case $k in "" | 0* | *[!0-9]* | ??????????*) continue ;; esac; test "$k" -gt "$n" && n=$k; done; e=$2-$((n + 1)); mkdir -m 0700 -- "$e" || exit 1; cd -P -- "$e" && own . && test "$(stat -c "%a %F" -- .)" = "700 directory" && test -z "$(ls -A -- .)" || gone; cp -R -P -T -- "$1" capture || fail; '"$K_CAPTURE_WALK"'; for d in capture/*; do test -d "$d" && printf "launch %s\n" "${d#capture/}"; done; printf "the capture is exported: %s, %s launches, %s files\n" "$e" "$l" "$m"'
+# The exports, EXPORTS/PROJECT-N: a folder of root's beside the recordings
+# folder, from the same layout value, which no other account can write, so no
+# other account can rename or link an export.
+K_EXPORTS=$L_RECORDINGS-exports # the recordings folder's path with -exports appended
+# The export, sh -c SCRIPT SWITCH SOURCE BASE (BASE is EXPORTS/PROJECT): the
+# switch a regular file of root, the source a folder, then the next BASE-N,
+# made root's with mode 0700, entered with cd -P, held to its own path by pwd -P
+# and checked there; from then on it names only . and the source, but for its
+# closing rmdir and its last line. A failed copy or walk removes the copy from
+# inside and the emptied folder from /. A name it stops at is shown with every
+# byte outside printable ASCII as ?.
+K_EXPORT_SCRIPT='own() { test "$(stat -c %u -- "$1")" = 0; }; gone() { cd / && rmdir -- "$e"; exit 1; }; fail() { rm -r -f -- capture; gone; }; bad() { printf "stop: the export holds %s\n" "$(printf "%s" "$1" | tr -c " -~" "?")" >&2; fail; }; test ! -L "$0" && test -f "$0" && own "$0" || { echo "stop: the switch is not a regular file of root" >&2; exit 1; }; test ! -L "$1" && test -d "$1" || { echo "stop: the capture is not a folder" >&2; exit 1; }; n=0; for x in "$2"-*; do k=${x#"$2"-}; case $k in "" | 0* | *[!0-9]* | ??????????*) continue ;; esac; test "$k" -gt "$n" && n=$k; done; e=$2-$((n + 1)); mkdir -m 0700 -- "$e" || exit 1; cd -P -- "$e" || gone; test "$(pwd -P)" = "$e" || { echo "stop: the export folder is not where it must be" >&2; gone; }; own . && test "$(stat -c "%a %F" -- .)" = "700 directory" && test -z "$(ls -A -- .)" || gone; cp -R -P -T -- "$1" capture || fail; '"$K_CAPTURE_WALK"'; for d in capture/*; do test -d "$d" && printf "launch %s\n" "${d#capture/}"; done; printf "the capture is exported: %s, %s launches, %s files\n" "$e" "$l" "$m"'
 # The hand-over, sh -c SCRIPT BASE UID GID: the highest-numbered BASE-N, a
-# folder of root with mode 0700 and no link, entered with cd -P, checked and
-# walked there, then given to UID:GID with no rights for the group and others.
-K_HANDOVER_SCRIPT='own() { test "$(stat -c %u -- "$1")" = 0; }; dir() { own "$1" && test "$(stat -c "%a %F" -- "$1")" = "700 directory"; }; bad() { printf "stop: the export holds %s\n" "$1" >&2; exit 1; }; n=0; for x in "$0"-*; do k=${x#"$0"-}; case $k in "" | 0* | *[!0-9]* | ??????????*) continue ;; esac; test "$k" -gt "$n" && n=$k; done; test "$n" != 0 || { echo "stop: there is no export" >&2; exit 1; }; e=$0-$n; test ! -L "$e" && dir "$e" || { echo "stop: the newest export is not a folder of root with mode 700" >&2; exit 1; }; cd -P -- "$e" && dir . || { echo "stop: the newest export is not a folder of root with mode 700" >&2; exit 1; }; '"$K_CAPTURE_WALK"'; chown -R -h -- "$1:$2" . && chmod -R go-rwx -- . && printf "the capture is handed over: %s\n" "$e"'
+# folder of root with mode 0700 and no link, entered with cd -P, held to its own
+# path by pwd -P, checked and walked there, then given to UID:GID with no rights
+# for the group and others.
+K_HANDOVER_SCRIPT='own() { test "$(stat -c %u -- "$1")" = 0; }; dir() { own "$1" && test "$(stat -c "%a %F" -- "$1")" = "700 directory"; }; bad() { printf "stop: the export holds %s\n" "$(printf "%s" "$1" | tr -c " -~" "?")" >&2; exit 1; }; n=0; for x in "$0"-*; do k=${x#"$0"-}; case $k in "" | 0* | *[!0-9]* | ??????????*) continue ;; esac; test "$k" -gt "$n" && n=$k; done; test "$n" != 0 || { echo "stop: there is no export" >&2; exit 1; }; e=$0-$n; test ! -L "$e" && dir "$e" || { echo "stop: the newest export is not a folder of root with mode 700" >&2; exit 1; }; cd -P -- "$e" && test "$(pwd -P)" = "$e" || { echo "stop: the export folder is not where it must be" >&2; exit 1; }; dir . || { echo "stop: the newest export is not a folder of root with mode 700" >&2; exit 1; }; '"$K_CAPTURE_WALK"'; chown -R -h -- "$1:$2" . && chmod -R go-rwx -- . && printf "the capture is handed over: %s\n" "$e"'
 
 # markers: hostlayout dev CheckHost, in its order
 L_MARKERS='
@@ -1437,20 +1444,24 @@ capture_on_step() {
   cmd "stat -c '%u:%g %a %F' -- $_cs/$S_PROJECT"
 }
 
-# capture_end_steps: the owner's export of the capture, its hand-over to the
-# lead's account and the capture switch off, which only --capture-disposable
-# prints, after remove-login. Each path comes as an argument after the script.
+# capture_end_steps: the owner's export of the capture into a folder of root's,
+# its hand-over to the lead's account and the capture switch off, which only
+# --capture-disposable prints, after remove-login. Each path of a chain comes
+# as an argument after the script.
 capture_end_steps() {
   _cs=$L_RECORDING_SWITCH/$K_CAPTURE_SWITCH/$S_PROJECT
-  _base=$S_OUT-capture
+  _base=$K_EXPORTS/$S_PROJECT
   _tail=" The recordings of every lead lie below $L_RECORDINGS. $K_RECORDING_WORDS"
-  step capture-export "after the lead's last run here, when its units are gone: the owner exports the capture of this disposable project into a new folder beside OUT, $_base-N, with the next N. It needs only that no managed unit is loaded, so it may be typed before end-login and remove-login, although it prints after them. The first command must print the line leads: listed and nothing else; on anything else stop, since a holder that still runs may still write its capture. The second stops with nothing made unless the switch is a regular file of root and the capture a folder, makes the export folder root's with mode 0700, enters it and checks that it is empty, copies the capture into it, root's, folders 0700 and files 0600, and walks the copy: only launch folders named by 32 hex digits, in them only the recorder's files, and nothing deeper. It prints a line launch INTENT for each launch, and its last line must be exactly the capture is exported: EXPORT, N launches, M files. On anything else it prints stop: the export holds NAME, the name only, or the copy's own error, removes the copy and its folder and exits 1. It reads no login, nothing of a workspace and nothing below the project's recording folder but the capture folder. A capture holds everything the lead's screen showed: a login address or code, the account's e-mail address and organisation name, tokens and file contents among it. It is exported only from a disposable project and only to make test fixtures. Until the hand-over the copy is root's, and no agent opens it. The export never enters a repository, a clone or the drafts, so the parent of OUT lies outside all three. The owner tells the lead the last line's words only. The switch stays on, and the step may be typed again: it makes the next folder. No agent types this step.$_tail"
+  step capture-export "after the lead's last run here, when its units are gone: the owner exports the capture of this disposable project into a new folder of root's, $_base-N, with N one more than the highest number there. It needs only that no managed unit is loaded, so it may be typed before end-login and remove-login, although it prints after them. The first command must print the line leads: listed and nothing else; on anything else stop, since a holder that still runs may still write its capture. The second makes the exports folder $K_EXPORTS root's with mode 0755, also a folder that exists, and the third must print 0:0 755 directory: no other account can write there, so no other account can rename or link an export. The fourth stops with nothing made unless the switch is a regular file of root and the capture a folder, makes the export folder root's with mode 0700, enters it, checks that it is where it must be and that it is empty, copies the capture into it, root's, folders 0700 and files 0600, and walks the copy: only launch folders named by 32 hex digits, in them only the recorder's files, and nothing deeper. It prints a line launch INTENT for each launch, and its last line must be exactly the capture is exported: EXPORT, N launches, M files. On anything else it prints stop: the export holds NAME, the name only with every byte outside printable ASCII shown as ?, or another stop line or the copy's own error, removes the copy and its folder and exits 1. It reads no login, nothing of a workspace and nothing below the project's recording folder but the capture folder. A capture holds everything the lead's screen showed: a login address or code, the account's e-mail address and organisation name, tokens and file contents among it. It is exported only from a disposable project and only to make test fixtures. Until the hand-over the copy is root's, and no agent opens it. The export never enters a repository, a clone or the drafts: it stays in the exports folder. The owner tells the lead the last line's words only. The switch stays on, and the step may be typed again: it makes the next folder. No agent types this step.$_tail"
   cmd "$_units"
+  cmd "test ! -L $K_EXPORTS && install -d -o root -g root -m 0755 -- $K_EXPORTS"
+  cmd "stat -c '%u:%g %a %F' -- $K_EXPORTS"
   cmd "sh -c '$K_EXPORT_SCRIPT' $_cs $L_RECORDINGS/$S_PROJECT/$K_CAPTURE_FOLDER $_base"
-  step capture-hand-over "the owner hands the newest export over to the lead's account, $S_LUID:$S_LGID, at once or after the owner's own look, as the owner decided. The command takes the highest-numbered $_base-N and stops unless it is a folder of root with mode 0700 and not a link, enters it and checks it again, walks it with the export's list, gives it to the lead's account and takes every right of the group and others away. Its last line must be exactly the capture is handed over: EXPORT. From then on the lead's sessions may read this one copy and nothing else of the capture. The lead's account removes the copy with rm -r -- EXPORT when the fixtures are merged, at the latest seven days after the export, and logs it. A copy that was never handed over is removed by the owner as root. No agent types this step.$_tail"
+  step capture-hand-over "the owner hands the newest export over to the lead's account, $S_LUID:$S_LGID, at once or after the owner's own look, as the owner decided. The command takes the highest-numbered $_base-N and stops unless it is a folder of root with mode 0700 and not a link, enters it, checks that it is where it must be and that it is root's again, walks it with the export's list, gives the folder and its content to the lead's account and takes every right of the group and others away. Its last line must be exactly the capture is handed over: EXPORT. A stop line shows a name only, with every byte outside printable ASCII as ?. From then on the lead's sessions may read this one copy and nothing else of the capture. The lead's account removes its content with rm -r -- EXPORT/capture when the fixtures are merged, at the latest seven days after the export, and logs it; the second command of capture-off then removes the emptied folder. A copy that was never handed over is removed by the owner as root. No agent types this step.$_tail"
   cmd "sh -c '$K_HANDOVER_SCRIPT' $_base $S_LUID $S_LGID"
-  step capture-off "only after the words of a good export were seen, or on the owner's word that no capture is wanted: switch the capture of this project off. It removes the switch and no capture.$_tail"
+  step capture-off "only after the words of a good export were seen, or on the owner's word that no capture is wanted: switch the capture of this project off. The first command removes the switch and no capture. The second is typed after the lead's account has removed the content of each handed-over export: it removes every emptied export folder of this project, and rmdir fails, and changes nothing, for an export that still holds its content, or when there is no export. A copy that was never handed over is removed by the owner as root.$_tail"
   cmd "rm -- $_cs"
+  cmd "rmdir -- $_base-*"
 }
 
 # recording_end_steps: the switch off, and on the owner's word the project's
@@ -1464,8 +1475,9 @@ recording_end_steps() {
   cmd "rm -- $_sw"
   step recordings-remove "only on the owner's word: remove this project's recording folder. This also removes every capture of the project: type it only after the owner's export showed its last words, or after the owner said that no capture is wanted. It is typed when a secret was shown, or when the owner ends the trial. It removes and never opens a recording.$_tail"
   cmd "rm -r -- $_rd"
-  step recordings-age-off "only when no project's folder is left below the recordings folder: remove the age rule. The rmdir fails while a project's folder is there, and then nothing is removed; otherwise the folder is put back at once, so that the desk reads not recorded and not recording state unknown. Removing the rule first would leave files for ever.$_tail"
+  step recordings-age-off "only when no project's folder is left below the recordings folder: remove the age rule. The rmdir fails while a project's folder is there, and then nothing is removed; otherwise the folder is put back at once, so that the desk reads not recorded and not recording state unknown. Removing the rule first would leave files for ever. The second command removes the exports folder $K_EXPORTS, which only the export of a capture makes: rmdir fails, and changes nothing, while an export is there, or when the folder was never made.$_tail"
   cmd "rmdir -- $L_RECORDINGS && install -d -o root -g root -m 0755 -- $L_RECORDINGS && rm -- $K_TMPFILES"
+  cmd "rmdir -- $K_EXPORTS"
 }
 
 # --- --dry ---------------------------------------------------------------------
@@ -1569,16 +1581,6 @@ check_out() {
       return 1
       ;;
   esac
-  # The export lands beside OUT: never in a folder that a lead's sandbox, the
-  # recorder or root's inputs use.
-  if [ -n "$A_CAPTURE" ]; then
-    for _d in "$S_WS" "$L_RECORDINGS" "$L_RECORDING_SWITCH" "$L_SANDBOX_INPUTS" "$L_AGENTS"; do
-      if below_or_equal "$_pp" "$_d"; then
-        ERR='refused: capture the parent of OUT is or lies below the workspace, the recordings folder, the switch folder, the sandbox inputs or the agents folder: the export lands beside OUT'
-        return 1
-      fi
-    done
-  fi
   return 0
 }
 

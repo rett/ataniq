@@ -1416,9 +1416,8 @@ value must be `--project`'s value again. It prints the four capture steps of
 the stand-in refuse it, and `--dry` takes no such option. With it the kit also
 refuses (`capture`) before anything is made: when the checkout's `AGENTS.md`
 does not hold the agent rule on recordings (the words `recording of a lead`),
-when the physical parent of `OUT` is or lies below the workspace, the
-recordings folder, the switch folder, the sandbox inputs or the agents folder,
-and when the kit runs as the project's holder or workload account. The
+and when the kit runs as the project's holder or workload account, to which
+the hand-over would then give the copy. The
 self-test's sample with the option, `sample-claude-capture/args`, renders
 `golden-claude-capture/STEPS`, that folder's one file.
 
@@ -1913,7 +1912,9 @@ too little space) then comes while no login is on the host.
   age rule. The `rmdir` fails while a project's folder is there, and then
   nothing is removed. The folder comes back so that the desk reads `not
   recorded` and not `recording state unknown`. Removing the rule first would
-  leave files for ever.
+  leave files for ever. Its second command, `rmdir` of the exports folder of
+  the capture, fails and changes nothing while an export is there or when no
+  capture was ever exported.
 
 The capture is for a disposable project only: a project that the owner has
 named disposable, for making test fixtures from a throwaway project. While root's
@@ -1934,47 +1935,61 @@ lead:
    the holder's event log names the code `capture-on` with the state
    `part-capture`; `capture-off` there means that the switch was not seen. The
    switch stays on until the words of a good export were seen.
-2. `capture-export` (root, owner): the owner's export into a new folder beside
-   `OUT`, `OUT-capture-N`, with N one more than the highest number there. It
-   needs only that no managed unit is loaded, so the owner may type it before
-   `end-login` and `remove-login`, although it prints after them. The first
-   command is the listing of `renew-sign-in` and must print only
-   `leads: listed`. The second, one `sh -c` with the switch, the capture folder
-   and `OUT-capture` as its arguments, stops with nothing made unless the
-   switch is a regular file of root's and the capture a folder, makes the
-   export folder root's with mode 0700, enters it with `cd -P` and checks that
-   it is empty and root's, copies the capture into it (`root:root`, folders
-   0700, files 0600, a link stays a link), and walks the copy: only `capture`,
-   below it only launch folders named by 32 lower-case hex digits, in them only
+2. `capture-export` (root, owner): the owner's export into a new folder of
+   root's, `/var/lib/ataniq-devlaunch-recordings-exports/PROJECT-N`, with N one
+   more than the highest number there. The exports folder is the recordings
+   folder's path with `-exports` appended, beside it and outside the age rule's
+   lines. It needs only that no managed unit is loaded, so the owner may type
+   it before `end-login` and `remove-login`, although it prints after them. The
+   first command is the listing of `renew-sign-in` and must print only
+   `leads: listed`. The second makes the exports folder `root:root` 0755 with
+   `install -d`, and the third, its `stat`, must print `0:0 755 directory`: no
+   other account can write there, so no other account can rename an export or plant
+   a link in its place. The fourth, one `sh -c` with the switch, the capture
+   folder and `EXPORTS/PROJECT` as its arguments, stops with nothing made
+   unless the switch is a regular file of root's and the capture a folder,
+   makes the export folder root's with mode 0700, enters it with `cd -P`,
+   checks with `pwd -P` that it is where it must be and that it is empty and
+   root's, copies the capture into it (`root:root`, folders 0700, files 0600,
+   a link stays a link), and walks the copy: only `capture`, below it only
+   launch folders named by 32 lower-case hex digits, in them only
    `README.txt`, `titles.jsonl`, `osc7501.jsonl`, `LIMIT.txt`, `NNNN.txt` and
    `NNNN.json`, and nothing deeper. It prints `launch INTENT` for each launch
    and, as its last line, `the capture is exported: EXPORT, N launches, M
    files`. On anything else it prints `stop: the export holds NAME` (the name
-   only) or the copy's own error, removes the copy from inside and the emptied
-   folder, and exits 1. It never changes the capture or the switch, reads no
-   login, nothing of a workspace and no segment, and may be typed again. Until
-   the hand-over the copy is root's and no agent opens it. The owner tells the
-   lead the last line's words only. The export never enters a repository, a
-   clone or the drafts, so the lead makes `OUT` in a folder outside all three;
-   the kit refuses only the checkout and the folders named under
-   [The arguments](#the-arguments).
+   only, every byte outside printable ASCII shown as `?`), another stop line or
+   the copy's own error, removes the copy from inside and the emptied folder,
+   and exits 1. It never changes the capture or the switch, reads no login,
+   nothing of a workspace and no segment, and may be typed again. Until the
+   hand-over the copy is root's and no agent opens it. The owner tells the lead
+   the last line's words only. The export never enters a repository, a clone
+   or the drafts: it stays in the exports folder.
 3. `capture-hand-over` (root, owner): at once or after the owner's own look,
-   as the owner decides. One `sh -c` with `OUT-capture` and the uid and gid of
-   the account that ran `--write` as its arguments takes the highest-numbered
-   `OUT-capture-N`, stops unless it is a folder of root's with mode 0700 and
-   not a link, enters it with `cd -P`, checks it again and walks it with the
-   export's list, so that a link planted beside `OUT` cannot lead the `chown`
-   to another folder. Then `chown -R -h` gives it to the lead's account,
-   `chmod -R go-rwx` takes every right of the group and others away, and its
-   last line is `the capture is handed over: EXPORT`. From then on the lead's
-   sessions may read this one copy and nothing else of the capture. The lead's
-   account removes it with `rm -r -- EXPORT` when the fixtures are merged, at
-   the latest seven days after the export, and logs it. A copy that was never
-   handed over is removed by the owner as root.
+   as the owner decides. One `sh -c` with `EXPORTS/PROJECT` and the uid and gid
+   of the account that ran `--write` as its arguments takes the
+   highest-numbered `PROJECT-N` there, stops unless it is a folder of root's
+   with mode 0700 and not a link, enters it with `cd -P`, checks with `pwd -P`
+   that it is where it must be and that it is root's again, and walks it with
+   the export's list. Since only root writes the exports folder, no other
+   account can steer the `chown` to another folder. Then `chown -R -h` gives
+   the folder and its content to the lead's account, `chmod -R go-rwx` takes
+   every right of the group and others away, and its last line is `the capture
+   is handed over: EXPORT`. A stop line shows a name the same way as the
+   export's. From then on the lead's sessions may read this one copy and
+   nothing else of the capture. The lead's account removes its content with
+   `rm -r -- EXPORT/capture` when the fixtures are merged, at the latest seven
+   days after the export, and logs it. A copy that was never handed over is
+   removed by the owner as root.
 4. `capture-off` (root, lead): `rm` of the capture switch, only after the words
    of a good export were seen or on the owner's word that no capture is
    wanted. It removes the switch and no capture; `recordings-remove` and the
-   age rule remove the capture with the project's recordings.
+   age rule remove the capture with the project's recordings. Its second
+   command, `rmdir` of `EXPORTS/PROJECT-*`, is typed after the lead's account
+   has removed the content of each handed-over export: it removes the emptied
+   export folders, which stay entries of root's folder, and fails, changing
+   nothing, for an export that still holds its content. `recordings-age-off`
+   removes the exports folder itself with `rmdir`, which fails while an export
+   is there.
 
 No agent types `capture-export` or `capture-hand-over`, the lead included.
 
@@ -1982,9 +1997,10 @@ Every command of these steps that names the recordings folder or the switch
 folder starts with `test`, `install`, `stat`, `mkdir`, `chown`, `chmod`,
 `printf`, `rm`, `rmdir`, `df` or `systemd-tmpfiles`, and none reads a recording,
 but for the two chains of the export and the hand-over, which name every path
-only as an argument after the script. The dry run of the age rule is the only
-command that lists names there: what it would remove, segment names (their
-times) and capture file names, never content.
+only as an argument after the script. The exports folder's path starts with
+the recordings folder's, so its commands are held to the same list. The dry
+run of the age rule is the only command that lists names there: what it would
+remove, segment names (their times) and capture file names, never content.
 
 ### The update mode
 
@@ -2066,10 +2082,8 @@ A refusal prints `refused: CODE DETAIL` before anything was made:
   name is `capture`, the name of the capture switch folder;
 - `capture`: `--capture-disposable` is not the `--project` value, is given
   with `--update` or for the stand-in, the checkout's `AGENTS.md` does not
-  hold the agent rule on recordings, the parent of `OUT` is or lies below the
-  workspace, the recordings folder, the switch folder, the sandbox inputs or
-  the agents folder, or the kit runs as the project's holder or workload
-  account;
+  hold the agent rule on recordings, or the kit runs as the project's holder
+  or workload account;
 - `workspace`, `upstream`, `branch`, `provider-host`, `revision`, `tool`,
   `standin`, `agent`, `model`, `task` and `budget`: the rule of that argument or
   file;

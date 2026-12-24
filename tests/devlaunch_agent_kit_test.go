@@ -438,7 +438,7 @@ func dlakRecordingWant(t *testing.T, v dlakVals) map[string][]string {
 		},
 		"recordings-off":     {"rm -- " + swf},
 		"recordings-remove":  {"rm -r -- " + rd},
-		"recordings-age-off": {"rmdir -- " + rec + " && install -d -o root -g root -m 0755 -- " + rec + " && rm -- " + dlakTmpfiles},
+		"recordings-age-off": {"rmdir -- " + rec + " && install -d -o root -g root -m 0755 -- " + rec + " && rm -- " + dlakTmpfiles, "rmdir -- " + rec + "-exports"},
 	}
 }
 
@@ -5043,7 +5043,9 @@ func dlakRecProjectCapture(t *testing.T) {
 // or the capture switch folder, and df only the recordings folder.
 func dlakRecPhraseFaults(rec, sw, project, cmd string) []string {
 	var faults []string
-	statOK := []string{rec, sw, rec + "/" + project, sw + "/" + project, sw + "/capture", sw + "/capture/" + project}
+	// The exports folder of the capture, beside the recordings folder, is the
+	// one more folder that stat may name.
+	statOK := []string{rec, sw, rec + "/" + project, sw + "/" + project, sw + "/capture", sw + "/capture/" + project, rec + "-exports"}
 	for _, part := range regexp.MustCompile(`&&|;|\|`).Split(cmd, -1) {
 		f := strings.Fields(part)
 		if len(f) == 0 || (!strings.Contains(part, rec) && !strings.Contains(part, sw)) {
@@ -5181,10 +5183,11 @@ func dlakRecWords(t *testing.T) {
 				"on the day of the step the dry run lists nothing, because no file is 30 days old", "names a line it cannot parse",
 				"the first command fails at test ! -e: that is expected", "A host whose systemd-tmpfiles knows no age-by prefix must not keep this file",
 				"The second must print 0:0 644 regular file.", "The fourth must print static and the fifth active", "Nothing here starts or reloads a unit"},
-			"recordings-on":      {"The file holds a length, never an end date", "the week starts with the project's first segment, not with this step", "Removing the file stops a recording within a minute.", "must print 0:0 644 regular file."},
-			"recordings-off":     {"The recorder stops within a minute."},
-			"recordings-remove":  {"only on the owner's word", "This also removes every capture of the project", "only after the owner's export showed its last words, or after the owner said that no capture is wanted", "when a secret was shown, or when the owner ends the trial", "It removes and never opens a recording."},
-			"recordings-age-off": {"only when no project's folder is left", "The rmdir fails while a project's folder is there, and then nothing is removed", "the folder is put back at once, so that the desk reads not recorded and not recording state unknown", "Removing the rule first would leave files for ever."},
+			"recordings-on":     {"The file holds a length, never an end date", "the week starts with the project's first segment, not with this step", "Removing the file stops a recording within a minute.", "must print 0:0 644 regular file."},
+			"recordings-off":    {"The recorder stops within a minute."},
+			"recordings-remove": {"only on the owner's word", "This also removes every capture of the project", "only after the owner's export showed its last words, or after the owner said that no capture is wanted", "when a secret was shown, or when the owner ends the trial", "It removes and never opens a recording."},
+			"recordings-age-off": {"only when no project's folder is left", "The rmdir fails while a project's folder is there, and then nothing is removed", "the folder is put back at once, so that the desk reads not recorded and not recording state unknown", "Removing the rule first would leave files for ever.",
+				"The second command removes the exports folder " + rec + "-exports, which only the export of a capture makes: rmdir fails, and changes nothing, while an export is there, or when the folder was never made."},
 		} {
 			for _, p := range phrases {
 				if text := dlakStepByID(steps, id).text; !strings.Contains(text, p) {
@@ -5261,8 +5264,9 @@ func dlakRecGuide(t *testing.T) {
 		t.Errorf("the README's capture part lists %v, want %v, and no table row", listed, want)
 	}
 	for _, w := range []string{"With `--capture-disposable` it prints four more: `capture-on` before the stamp, and `capture-export`, `capture-hand-over` and `capture-off` after the start.",
-		"[--bwrap PATH] [--capture-disposable PROJECT]\nagent-kit.sh --update", "`OUT-capture-N`", "`the capture is exported: EXPORT, N launches, M files`",
-		"`the capture is handed over: EXPORT`", "`rm -r -- EXPORT`", "at the latest seven days after the export"} {
+		"[--bwrap PATH] [--capture-disposable PROJECT]\nagent-kit.sh --update", "`/var/lib/ataniq-devlaunch-recordings-exports/PROJECT-N`", "`the capture is exported: EXPORT, N launches, M files`",
+		"checks with `pwd -P` that it is where it must be", "`rm -r -- EXPORT/capture`",
+		"`the capture is handed over: EXPORT`", "at the latest seven days after the export"} {
 		if !strings.Contains(flat, strings.Join(strings.Fields(w), " ")) && !strings.Contains(readme, w) {
 			t.Errorf("the README's agent kit section does not say: %s", w)
 		}
@@ -5308,10 +5312,10 @@ func dlakCaptureChains(t *testing.T) (export, handOver string) {
 	t.Helper()
 	steps := dlakCaptureSteps(t)
 	e, h := dlakStepByID(steps, "capture-export").cmds, dlakStepByID(steps, "capture-hand-over").cmds
-	if len(e) != 2 || len(h) != 1 {
-		t.Fatalf("capture-export has %d commands and capture-hand-over %d, want 2 and 1", len(e), len(h))
+	if len(e) != 4 || len(h) != 1 {
+		t.Fatalf("capture-export has %d commands and capture-hand-over %d, want 4 and 1", len(e), len(h))
 	}
-	return e[1], h[0]
+	return e[3], h[0]
 }
 
 // dlakOwnAs is a chain's script with uid in place of the one uid 0.
@@ -5323,23 +5327,23 @@ func dlakOwnAs(t *testing.T, script, uid string) string {
 	return strings.Replace(script, dlakOwnPhrase, `-- "$1")" = `+uid+`; }`, 1)
 }
 
-// dlakChainRun runs a script with the arguments, in dir, with sh and the tools
-// on its PATH.
-func dlakChainRun(t *testing.T, dir, script string, args []string, tools ...string) (string, string, int) {
+// dlakChainRun runs a script with the arguments, in dir, with sh, the tools
+// and the stubs on its PATH.
+func dlakChainRun(t *testing.T, dir, script string, args []string, stubs map[string]string, tools ...string) (string, string, int) {
 	t.Helper()
-	return dlakRenewRun(t, dir, "sh -c '"+script+"' "+strings.Join(args, " "), nil, tools...)
+	return dlakRenewRun(t, dir, "sh -c '"+script+"' "+strings.Join(args, " "), stubs, tools...)
 }
 
 // dlakExportTools and dlakHandOverTools are the programs the two chains name.
 var (
-	dlakExportTools   = []string{"stat", "rmdir", "rm", "mkdir", "cp", "ls"}
-	dlakHandOverTools = []string{"stat", "chown", "chmod"}
+	dlakExportTools   = []string{"stat", "rmdir", "rm", "mkdir", "cp", "ls", "tr"}
+	dlakHandOverTools = []string{"stat", "chown", "chmod", "tr"}
 )
 
 // dlakCapTree is a temporary tree with root's capture switch of the sample
-// project, its capture folder with two launches, and the folder beside OUT that
-// the exports land in.
-type dlakCapTree struct{ root, sw, src, parent, base string }
+// project, its capture folder with two launches, and the exports folder beside
+// the recordings folder, as the layout has them: rec, switch and rec-exports.
+type dlakCapTree struct{ root, sw, src, exports, base string }
 
 func dlakCaptureTree(t *testing.T) dlakCapTree {
 	t.Helper()
@@ -5348,8 +5352,8 @@ func dlakCaptureTree(t *testing.T) dlakCapTree {
 		t.Fatal(err)
 	}
 	c := dlakCapTree{root: r, sw: filepath.Join(r, "switch/capture/sample"), src: filepath.Join(r, "rec/sample/capture"),
-		parent: filepath.Join(r, "drafts"), base: filepath.Join(r, "drafts/out-capture")}
-	for _, d := range []string{filepath.Dir(c.sw), c.parent} {
+		exports: filepath.Join(r, "rec-exports"), base: filepath.Join(r, "rec-exports/sample")}
+	for _, d := range []string{filepath.Dir(c.sw), c.exports} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -5371,24 +5375,56 @@ func dlakCaptureTree(t *testing.T) dlakCapTree {
 	return c
 }
 
-// export runs the printed export over the tree with the test's own uid.
-func (c dlakCapTree) export(t *testing.T) (string, string, int) {
+// dlakExportScript and dlakHandOverScript are the printed scripts with the
+// test's own uid as root's mark.
+func dlakExportScript(t *testing.T) string {
 	t.Helper()
 	printed, _ := dlakCaptureChains(t)
 	script, _ := dlakChain(t, printed)
-	return dlakChainRun(t, c.root, dlakOwnAs(t, script, strconv.Itoa(os.Getuid())), []string{c.sw, c.src, c.base}, dlakExportTools...)
+	return dlakOwnAs(t, script, strconv.Itoa(os.Getuid()))
+}
+
+func dlakHandOverScript(t *testing.T) string {
+	t.Helper()
+	_, printed := dlakCaptureChains(t)
+	script, _ := dlakChain(t, printed)
+	return dlakOwnAs(t, script, strconv.Itoa(os.Getuid()))
+}
+
+// export runs the printed export over the tree with the test's own uid.
+func (c dlakCapTree) export(t *testing.T) (string, string, int) {
+	t.Helper()
+	return c.exportWith(t, dlakExportScript(t), nil)
+}
+
+// exportWith runs an export script over the tree, with stubs beside the tools.
+func (c dlakCapTree) exportWith(t *testing.T, script string, stubs map[string]string, tools ...string) (string, string, int) {
+	t.Helper()
+	var linked []string
+	for _, n := range append(slices.Clone(dlakExportTools), tools...) {
+		if _, stubbed := stubs[n]; !stubbed {
+			linked = append(linked, n)
+		}
+	}
+	return dlakChainRun(t, c.root, script, []string{c.sw, c.src, c.base}, stubs, linked...)
 }
 
 // handOver runs the printed hand-over to the test's own uid and gid, with the
 // test's uid as root's mark, or with the printed uid 0 for printed.
 func (c dlakCapTree) handOver(t *testing.T, printed bool) (string, string, int) {
 	t.Helper()
-	_, cmd := dlakCaptureChains(t)
-	script, _ := dlakChain(t, cmd)
-	if !printed {
-		script = dlakOwnAs(t, script, strconv.Itoa(os.Getuid()))
+	script := dlakHandOverScript(t)
+	if printed {
+		_, cmd := dlakCaptureChains(t)
+		script, _ = dlakChain(t, cmd)
 	}
-	return dlakChainRun(t, c.root, script, []string{c.base, strconv.Itoa(os.Getuid()), strconv.Itoa(os.Getgid())}, dlakHandOverTools...)
+	return c.handOverWith(t, script)
+}
+
+// handOverWith runs a hand-over script over the tree.
+func (c dlakCapTree) handOverWith(t *testing.T, script string) (string, string, int) {
+	t.Helper()
+	return dlakChainRun(t, c.root, script, []string{c.base, strconv.Itoa(os.Getuid()), strconv.Itoa(os.Getgid())}, nil, dlakHandOverTools...)
 }
 
 // dlakRecCaptureSteps: the four steps, their places, marks, commands and words,
@@ -5420,16 +5456,25 @@ func dlakRecCaptureSteps(t *testing.T) {
 		}
 	}
 	cs := c.switches + "/capture"
+	exports := c.recordings + "-exports"
 	for id, cmds := range map[string][]string{
 		"capture-on":  {"test ! -L " + cs + " && install -d -o root -g root -m 0755 -- " + cs, "install -o root -g root -m 0644 /dev/null " + cs + "/sample", "stat -c '%u:%g %a %F' -- " + cs + "/sample"},
-		"capture-off": {"rm -- " + cs + "/sample"},
+		"capture-off": {"rm -- " + cs + "/sample", "rmdir -- " + exports + "/sample-*"},
 	} {
 		if got := dlakStepByID(steps, id).cmds; !slices.Equal(got, cmds) {
 			t.Errorf("the step %s prints %q, want %q", id, got, cmds)
 		}
 	}
-	if cmds := dlakStepByID(steps, "capture-export").cmds; len(cmds) == 0 || cmds[0] != dlakRenewUnits(t) {
-		t.Errorf("capture-export does not list the managed units first: %q", cmds)
+	// capture-export lists the managed units, then makes the exports folder
+	// root's and checks it, then exports.
+	if cmds := dlakStepByID(steps, "capture-export").cmds; len(cmds) != 4 || cmds[0] != dlakRenewUnits(t) ||
+		cmds[1] != "test ! -L "+exports+" && install -d -o root -g root -m 0755 -- "+exports || cmds[2] != "stat -c '%u:%g %a %F' -- "+exports {
+		t.Errorf("capture-export does not list the units, then make and check the exports folder: %q", cmds)
+	}
+	// The exports folder is the recordings folder's path with -exports, from the
+	// one layout value.
+	if got := dlakRecKit(t, string(dlakRead(t, dlakScript)), "K_EXPORTS"); got != "$L_RECORDINGS-exports" {
+		t.Errorf("K_EXPORTS is %q, want $L_RECORDINGS-exports", got)
 	}
 	export, handOver := dlakCaptureChains(t)
 	noPath := regexp.MustCompile(`(^|[\s'=(])/[A-Za-z]`)
@@ -5437,8 +5482,8 @@ func dlakRecCaptureSteps(t *testing.T) {
 		cmd  string
 		args []string
 	}{
-		{export, []string{cs + "/sample", c.recordings + "/sample/" + dlakGoConst(t, "cmd/ataniq-holder/managed_capture_linux.go", "captureFolderName"), "OUT-capture"}},
-		{handOver, []string{"OUT-capture", "LEAD_UID", "LEAD_GID"}},
+		{export, []string{cs + "/sample", c.recordings + "/sample/" + dlakGoConst(t, "cmd/ataniq-holder/managed_capture_linux.go", "captureFolderName"), exports + "/sample"}},
+		{handOver, []string{exports + "/sample", "LEAD_UID", "LEAD_GID"}},
 	} {
 		script, args := dlakChain(t, ch.cmd)
 		if !slices.Equal(args, ch.args) {
@@ -5447,9 +5492,14 @@ func dlakRecCaptureSteps(t *testing.T) {
 		if noPath.MatchString(script) || strings.Contains(script, c.recordings) || strings.Contains(script, c.switches) || strings.Contains(script, "OUT") {
 			t.Errorf("the chain's script names a path: %s", script)
 		}
+		// A name the chain stops at is shown with every byte outside printable
+		// ASCII as ?.
+		if !strings.Contains(script, `bad() { printf "stop: the export holds %s\n" "$(printf "%s" "$1" | tr -c " -~" "?")" >&2;`) {
+			t.Errorf("the chain prints a name it stops at unfiltered: %s", script)
+		}
 	}
-	if chains := dlakRecPhrase(t, "golden-claude-capture/STEPS", dlakSample, steps); !slices.Equal(chains, []string{export}) {
-		t.Errorf("the chains that name a recordings path are %q, want the export alone", chains)
+	if chains := dlakRecPhrase(t, "golden-claude-capture/STEPS", dlakSample, steps); !slices.Equal(chains, []string{export, handOver}) {
+		t.Errorf("the chains that name a recordings path are %q, want the export and the hand-over", chains)
 	}
 	for _, id := range dlakCaptureIDs() {
 		text := dlakStepByID(steps, id).text
@@ -5463,17 +5513,25 @@ func dlakRecCaptureSteps(t *testing.T) {
 			"for making test fixtures from a throwaway project only", "The owner exports it with the step capture-export",
 			"the holder's event log names the code capture-on with the state part-capture", "capture-off there means that the switch was not seen",
 			"The switch stays on until the words of a good export were seen", dlakEarly, "The third command must print 0:0 644 regular empty file."},
-		"capture-export": {"It needs only that no managed unit is loaded, so it may be typed before end-login and remove-login, although it prints after them",
-			"must print the line leads: listed and nothing else", "its last line must be exactly the capture is exported: EXPORT, N launches, M files",
-			"stop: the export holds NAME", "a login address or code, the account's e-mail address and organisation name, tokens and file contents among it",
+		"capture-export": {"into a new folder of root's, " + exports + "/sample-N, with N one more than the highest number there",
+			"It needs only that no managed unit is loaded, so it may be typed before end-login and remove-login, although it prints after them",
+			"must print the line leads: listed and nothing else", "the third must print 0:0 755 directory: no other account can write there",
+			"checks that it is where it must be and that it is empty", "its last line must be exactly the capture is exported: EXPORT, N launches, M files",
+			"stop: the export holds NAME, the name only with every byte outside printable ASCII shown as ?",
+			"a login address or code, the account's e-mail address and organisation name, tokens and file contents among it",
 			"only from a disposable project and only to make test fixtures", "Until the hand-over the copy is root's, and no agent opens it",
-			"The export never enters a repository, a clone or the drafts, so the parent of OUT lies outside all three",
+			"The export never enters a repository, a clone or the drafts: it stays in the exports folder.",
 			"The owner tells the lead the last line's words only", "The switch stays on", "No agent types this step."},
-		"capture-hand-over": {"at once or after the owner's own look, as the owner decided", "the highest-numbered OUT-capture-N",
-			"Its last line must be exactly the capture is handed over: EXPORT.", "From then on the lead's sessions may read this one copy and nothing else of the capture",
-			"removes the copy with rm -r -- EXPORT when the fixtures are merged, at the latest seven days after the export, and logs it",
+		"capture-hand-over": {"at once or after the owner's own look, as the owner decided", "the highest-numbered " + exports + "/sample-N",
+			"checks that it is where it must be", "gives the folder and its content to the lead's account",
+			"Its last line must be exactly the capture is handed over: EXPORT.", "with every byte outside printable ASCII as ?",
+			"From then on the lead's sessions may read this one copy and nothing else of the capture",
+			"removes its content with rm -r -- EXPORT/capture when the fixtures are merged, at the latest seven days after the export, and logs it",
+			"the second command of capture-off then removes the emptied folder",
 			"A copy that was never handed over is removed by the owner as root.", "No agent types this step."},
-		"capture-off": {"only after the words of a good export were seen, or on the owner's word that no capture is wanted", "It removes the switch and no capture."},
+		"capture-off": {"only after the words of a good export were seen, or on the owner's word that no capture is wanted", "The first command removes the switch and no capture.",
+			"The second is typed after the lead's account has removed the content of each handed-over export",
+			"rmdir fails, and changes nothing, for an export that still holds its content", "A copy that was never handed over is removed by the owner as root."},
 	} {
 		text, at := dlakStepByID(steps, id).text, 0
 		for _, p := range phrases {
@@ -5527,7 +5585,6 @@ func dlakRecCaptureOption(t *testing.T) {
 	const (
 		agentsWant  = "refused: capture the checkout's AGENTS.md does not hold the agent rule on recordings (recording of a lead)\n"
 		accountWant = "refused: capture the kit runs as the holder or the workload account of the project\n"
-		outWant     = "refused: capture the parent of OUT is or lies below the workspace, the recordings folder, the switch folder, the sandbox inputs or the agents folder: the export lands beside OUT\n"
 	)
 	dlakWriteRefused(t, "refused: capture --capture-disposable is not the --project value\n", claude("", "--capture-disposable", "other")...)
 	dlakWriteRefused(t, "refused: usage --capture-disposable is given twice\n", claude("", "--capture-disposable", dlakSample, "--capture-disposable", dlakSample)...)
@@ -5569,20 +5626,11 @@ func dlakRecCaptureOption(t *testing.T) {
 	}
 	dlakWrite(t, filepath.Join(tree, "AGENTS.md"), agents)
 	dlakWriteRefusedBy(t, kit, false, accountWant, claude(holder, "--capture-disposable", dlakSample)...)
-	// OUT's place: the workspace /var, and OUT below it. The other four folders
-	// do not exist on a test host; the text below names them.
-	if p, err := filepath.EvalSymlinks("/var"); err == nil && p == "/var" {
-		out := "/var/ataniq-agent-kit-test-" + strconv.Itoa(os.Getpid())
-		if _, err := os.Lstat(out); err == nil {
-			t.Fatalf("%s exists", out)
-		}
-		dlakWriteRefusedAt(t, "", false, out, outWant, claude(mine("workspace=/srv/ataniq-dev/sample", "workspace=/var"), "--capture-disposable", dlakSample)...)
-	} else {
-		t.Log("no physical /var: the OUT place case is judged by text only")
-	}
+	// The export lies in root's exports folder, not beside OUT: check_out holds
+	// OUT to no rule of the capture.
 	script := string(dlakRead(t, dlakScript))
-	if f := dlakFunc(script, "check_out"); !strings.Contains(f, `for _d in "$S_WS" "$L_RECORDINGS" "$L_RECORDING_SWITCH" "$L_SANDBOX_INPUTS" "$L_AGENTS"; do`) || !strings.Contains(f, `below_or_equal "$_pp" "$_d"`) {
-		t.Error("check_out does not hold the physical parent of OUT to the five folders")
+	if f := dlakFunc(script, "check_out"); strings.Contains(f, "A_CAPTURE") || strings.Contains(script, "refused: capture the parent of OUT") {
+		t.Error("check_out still judges OUT's place for the capture")
 	}
 	// The hand-over's account: the kit's own uid and the group of id -g, set
 	// where do_write fills OUT, and placeholders in --dry and the goldens.
@@ -5600,22 +5648,29 @@ func dlakRecCaptureOption(t *testing.T) {
 	}
 }
 
-// dlakRecChainText: after the cd -P into the export folder neither script
-// names the export folder, BASE or a BASE-N path, but in its last line (and the
-// export in its closing rmdir, which gone defines before).
+// dlakRecChainText: after the cd -P into the export folder each script holds
+// the folder to its own path with pwd -P, and then names the export folder,
+// BASE or a BASE-N path only in its last line (and the export in its closing
+// rmdir, which gone defines before).
 func dlakRecChainText(t *testing.T) {
 	export, handOver := dlakCaptureChains(t)
+	const pwd = ` test "$(pwd -P)" = "$e" || { echo "stop: the export folder is not where it must be" >&2; `
 	for _, c := range []struct {
-		name, cmd, base, last string
+		name, cmd, base, last, cd string
 	}{
-		{"the export", export, `$2`, `printf "the capture is exported: `},
-		{"the hand-over", handOver, `$0`, `printf "the capture is handed over: `},
+		{"the export", export, `$2`, `printf "the capture is exported: `, `cd -P -- "$e" || gone;`},
+		{"the hand-over", handOver, `$0`, `printf "the capture is handed over: `, `cd -P -- "$e" &&`},
 	} {
 		script, _ := dlakChain(t, c.cmd)
-		_, after, ok := strings.Cut(script, `cd -P -- "$e"`)
+		_, after, ok := strings.Cut(script, c.cd)
 		if !ok || strings.Count(script, "cd -P") != 1 {
 			t.Fatalf("%s does not enter the folder once with cd -P", c.name)
 		}
+		rest, ok := strings.CutPrefix(after, pwd)
+		if !ok || strings.Count(script, "pwd -P") != 1 {
+			t.Fatalf("%s does not hold the folder to its path with pwd -P right after cd -P: %s", c.name, after)
+		}
+		after = rest
 		i := strings.LastIndex(after, c.last)
 		if i < 0 || strings.Contains(after[i:], ";") {
 			t.Fatalf("%s does not end with its last line: %s", c.name, after)
@@ -5633,6 +5688,20 @@ func dlakRecChainText(t *testing.T) {
 	}
 }
 
+// dlakCut is the script with part removed, which it must hold once: a
+// throwaway copy that shows what a check does alone.
+func dlakCut(t *testing.T, script, part string) string {
+	t.Helper()
+	if strings.Count(script, part) != 1 {
+		t.Fatalf("the script does not hold %q once", part)
+	}
+	return strings.Replace(script, part, "", 1)
+}
+
+// dlakNotWhere is the stop line of both chains when the export folder is not
+// at its own path after cd -P.
+const dlakNotWhere = "stop: the export folder is not where it must be\n"
+
 // dlakRecExportChain: the export over temporary trees.
 func dlakRecExportChain(t *testing.T) {
 	c := dlakCaptureTree(t)
@@ -5642,12 +5711,14 @@ func dlakRecExportChain(t *testing.T) {
 		launches = append(launches, "launch "+l)
 	}
 	slices.Sort(launches)
+	last := func(e string) string {
+		return strings.Join(launches, "\n") + "\nthe capture is exported: " + e + ", 2 launches, 8 files\n"
+	}
 	for n := 1; n <= 2; n++ {
 		out, errOut, code := c.export(t)
 		e := c.base + "-" + strconv.Itoa(n)
-		want := strings.Join(launches, "\n") + "\nthe capture is exported: " + e + ", 2 launches, 8 files\n"
-		if code != 0 || out != want {
-			t.Fatalf("export %d: exit %d, %q (%s), want %q", n, code, out, errOut, want)
+		if code != 0 || out != last(e) {
+			t.Fatalf("export %d: exit %d, %q (%s), want %q", n, code, out, errOut, last(e))
 		}
 		if got := dlakSnapshot(t, filepath.Join(e, "capture")); !reflect.DeepEqual(got, dlakSnapshot(t, c.src)) {
 			t.Errorf("export %d: the copy is not the capture: %v", n, got)
@@ -5659,28 +5730,45 @@ func dlakRecExportChain(t *testing.T) {
 	if !reflect.DeepEqual(dlakSnapshot(t, filepath.Join(c.root, "rec")), rec) || !reflect.DeepEqual(dlakSnapshot(t, filepath.Join(c.root, "switch")), sw) {
 		t.Error("the export changed the capture or the switch")
 	}
+	// N is one more than the highest number there: with only PROJECT-2, PROJECT-3.
+	c = dlakCaptureTree(t)
+	if err := os.Mkdir(c.base+"-2", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if out, errOut, code := c.export(t); code != 0 || out != last(c.base+"-3") {
+		t.Errorf("the gap: exit %d, %q (%s), want %q", code, out, errOut, last(c.base+"-3"))
+	}
+	if _, err := os.Lstat(c.base + "-1"); err == nil {
+		t.Error("the gap: the export made PROJECT-1")
+	}
 	a := filepath.Join("capture", "0123456789abcdef0123456789abcdef")
 	for _, b := range []struct {
 		name, stop string
 		make       func(t *testing.T, c dlakCapTree)
 	}{
-		{"a link", a + "/0002.txt", func(t *testing.T, c dlakCapTree) {
+		{"a link", "stop: the export holds " + a + "/0002.txt\n", func(t *testing.T, c dlakCapTree) {
 			dlakLink(t, "README.txt", filepath.Join(c.src, "..", a, "0002.txt"))
 		}},
-		{"a fifo", a + "/0002.txt", func(t *testing.T, c dlakCapTree) {
+		{"a fifo", "stop: the export holds " + a + "/0002.txt\n", func(t *testing.T, c dlakCapTree) {
 			if out, err := exec.Command("mkfifo", filepath.Join(c.src, "..", a, "0002.txt")).CombinedOutput(); err != nil {
 				t.Fatalf("mkfifo: %v %s", err, out)
 			}
 		}},
-		{"an unknown name", a + "/notes.md", func(t *testing.T, c dlakCapTree) { dlakWrite(t, filepath.Join(c.src, "..", a, "notes.md"), "x\n") }},
-		{"a file one level too deep", a + "/sub", func(t *testing.T, c dlakCapTree) {
+		{"an unknown name", "stop: the export holds " + a + "/notes.md\n", func(t *testing.T, c dlakCapTree) { dlakWrite(t, filepath.Join(c.src, "..", a, "notes.md"), "x\n") }},
+		{"a name with an ESC byte", "stop: the export holds " + a + "/00?1.txt\n", func(t *testing.T, c dlakCapTree) {
+			dlakWrite(t, filepath.Join(c.src, "..", a, "00\x1b1.txt"), "x\n")
+		}},
+		{"a name with a newline", "stop: the export holds " + a + "/00?1.txt\n", func(t *testing.T, c dlakCapTree) {
+			dlakWrite(t, filepath.Join(c.src, "..", a, "00\n1.txt"), "x\n")
+		}},
+		{"a file one level too deep", "stop: the export holds " + a + "/sub\n", func(t *testing.T, c dlakCapTree) {
 			if err := os.Mkdir(filepath.Join(c.src, "..", a, "sub"), 0o700); err != nil {
 				t.Fatal(err)
 			}
 			dlakWrite(t, filepath.Join(c.src, "..", a, "sub", "0001.txt"), "x\n")
 		}},
-		{"a file beside the launches", "capture/README.txt", func(t *testing.T, c dlakCapTree) { dlakWrite(t, filepath.Join(c.src, "README.txt"), "x\n") }},
-		{"a launch folder of another name", "capture/0123", func(t *testing.T, c dlakCapTree) {
+		{"a file beside the launches", "stop: the export holds capture/README.txt\n", func(t *testing.T, c dlakCapTree) { dlakWrite(t, filepath.Join(c.src, "README.txt"), "x\n") }},
+		{"a launch folder of another name", "stop: the export holds capture/0123\n", func(t *testing.T, c dlakCapTree) {
 			if err := os.Mkdir(filepath.Join(c.src, "0123"), 0o700); err != nil {
 				t.Fatal(err)
 			}
@@ -5711,14 +5799,62 @@ func dlakRecExportChain(t *testing.T) {
 		if code != 1 || strings.Contains(out, "the capture is exported") {
 			t.Errorf("%s: exit %d, %q, want exit 1 without the last line", b.name, code, out)
 		}
-		if b.stop != "" && !strings.Contains(errOut, "stop: the export holds "+b.stop+"\n") {
-			t.Errorf("%s: the stop line is not of %s: %q", b.name, b.stop, errOut)
+		if b.stop != "" && !strings.Contains(errOut, b.stop) {
+			t.Errorf("%s: the stop line is not %q: %q", b.name, b.stop, errOut)
 		}
-		if entries, err := os.ReadDir(c.parent); err != nil || len(entries) != 0 {
-			t.Errorf("%s: a copy is left beside OUT: %v %v", b.name, entries, err)
+		if strings.ContainsAny(errOut, "\x1b") {
+			t.Errorf("%s: the stop line holds a byte outside printable ASCII: %q", b.name, errOut)
+		}
+		if entries, err := os.ReadDir(c.exports); err != nil || len(entries) != 0 {
+			t.Errorf("%s: a copy is left in the exports folder: %v %v", b.name, entries, err)
 		}
 		if !reflect.DeepEqual(dlakSnapshot(t, filepath.Join(c.root, "rec")), rec) || !reflect.DeepEqual(dlakSnapshot(t, filepath.Join(c.root, "switch")), sw) {
 			t.Errorf("%s: the export changed the capture or the switch", b.name)
+		}
+	}
+	// The exports folder a link: the export folder is made through it, the
+	// pwd -P check stops, and the emptied folder is removed again.
+	c = dlakCaptureTree(t)
+	real := filepath.Join(c.root, "real-exports")
+	if err := os.Rename(c.exports, real); err != nil {
+		t.Fatal(err)
+	}
+	dlakLink(t, real, c.exports)
+	if out, errOut, code := c.export(t); code != 1 || strings.Contains(out, "exported") || !strings.Contains(errOut, dlakNotWhere) {
+		t.Errorf("the exports folder a link: exit %d, %q, %q", code, out, errOut)
+	}
+	if entries, err := os.ReadDir(real); err != nil || len(entries) != 0 {
+		t.Errorf("the exports folder a link: something is left behind the link: %v %v", entries, err)
+	}
+	// The export folder's name turned into a link to another empty folder of
+	// root's form between the mkdir and the cd -P (a stub of mkdir makes the
+	// link): the pwd -P check alone stops it, and nothing lands in the other
+	// folder. The same script without the pwd -P check copies there, which
+	// shows the check is what bites.
+	for _, without := range []bool{false, true} {
+		c := dlakCaptureTree(t)
+		other := filepath.Join(c.root, "other")
+		if err := os.Mkdir(other, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		script := dlakExportScript(t)
+		if without {
+			script = dlakCut(t, script, `test "$(pwd -P)" = "$e" || { echo "stop: the export folder is not where it must be" >&2; gone; }; `)
+		}
+		stub := map[string]string{"mkdir": `ln -s '` + other + `' "$4"` + "\n"}
+		out, errOut, code := c.exportWith(t, script, stub, "ln")
+		entries, err := os.ReadDir(other)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if without {
+			if code != 0 || len(entries) == 0 {
+				t.Errorf("without the pwd -P check the export did not land in the other folder (exit %d, %q, %q): the case shows nothing", code, out, errOut)
+			}
+			continue
+		}
+		if code != 1 || strings.Contains(out, "exported") || !strings.Contains(errOut, dlakNotWhere) || len(entries) != 0 {
+			t.Errorf("the export folder a link: exit %d, %q, %q, the other folder holds %v", code, out, errOut, entries)
 		}
 	}
 }
@@ -5766,21 +5902,31 @@ func dlakRecHandOverChain(t *testing.T) {
 	}
 	// The printed uid 0 refuses a copy that is not root's.
 	c = exported(t, 1)
-	before := dlakSnapshot(t, c.parent)
-	if out, _, code := c.handOver(t, true); code != 1 || strings.Contains(out, "handed over") || !reflect.DeepEqual(dlakSnapshot(t, c.parent), before) {
+	before := dlakSnapshot(t, c.exports)
+	if out, _, code := c.handOver(t, true); code != 1 || strings.Contains(out, "handed over") || !reflect.DeepEqual(dlakSnapshot(t, c.exports), before) {
 		t.Errorf("the printed hand-over took a copy that is not root's: exit %d, %q", code, out)
 	}
 	// A BASE-N that is a link to another folder of the same uid, holding other
-	// names or a copy of the export's form, or a folder of other names: refused,
-	// with nothing changed there.
+	// names or a copy of the export's form, or a folder of other names (one
+	// with an ESC byte, one with a newline): refused, with nothing changed
+	// there. pre is the checks before cd -P; without them the pwd -P check
+	// alone refuses the link, and without that too the hand-over gives the
+	// other folder away, which shows the check is what bites.
+	const pre = `test ! -L "$e" && dir "$e" || { echo "stop: the newest export is not a folder of root with mode 700" >&2; exit 1; }; `
+	const pwd = ` && test "$(pwd -P)" = "$e"`
 	for _, k := range []struct {
 		name         string
 		linked, form bool
+		secret       string
+		cut          []string
 		stop         string
 	}{
-		{"a link to a folder of other names", true, false, "stop: the newest export is not a folder of root with mode 700\n"},
-		{"a link to a folder of the export's form", true, true, "stop: the newest export is not a folder of root with mode 700\n"},
-		{"a folder of other names", false, false, "stop: the export holds secret.txt\n"},
+		{"a link to a folder of other names", true, false, "secret.txt", nil, "stop: the newest export is not a folder of root with mode 700\n"},
+		{"a link to a folder of the export's form", true, true, "", nil, "stop: the newest export is not a folder of root with mode 700\n"},
+		{"a link to a folder of the export's form, without the checks before cd -P", true, true, "", []string{pre}, dlakNotWhere},
+		{"a folder of other names", false, false, "secret.txt", nil, "stop: the export holds secret.txt\n"},
+		{"a folder of a name with an ESC byte", false, false, "se\x1bcret", nil, "stop: the export holds se?cret\n"},
+		{"a folder of a name with a newline", false, false, "se\ncret", nil, "stop: the export holds se?cret\n"},
 	} {
 		c := exported(t, 1)
 		other := filepath.Join(c.root, "other")
@@ -5793,7 +5939,7 @@ func dlakRecHandOverChain(t *testing.T) {
 		if k.linked {
 			dlakLink(t, other, c.base+"-2")
 		}
-		secret := filepath.Join(other, "secret.txt")
+		secret := filepath.Join(other, k.secret)
 		if k.form {
 			secret = filepath.Join(other, "capture/0123456789abcdef0123456789abcdef/README.txt")
 			if err := os.MkdirAll(filepath.Dir(secret), 0o700); err != nil {
@@ -5803,13 +5949,36 @@ func dlakRecHandOverChain(t *testing.T) {
 		dlakWrite(t, secret, "x\n")
 		dlakChmod(t, secret, 0o640)
 		before, first := dlakSnapshot(t, other), dlakSnapshot(t, c.base+"-1")
-		out, errOut, code := c.handOver(t, false)
-		if code != 1 || strings.Contains(out, "handed over") || !strings.Contains(errOut, k.stop) {
+		script := dlakHandOverScript(t)
+		for _, p := range k.cut {
+			script = dlakCut(t, script, p)
+		}
+		out, errOut, code := c.handOverWith(t, script)
+		if code != 1 || strings.Contains(out, "handed over") || !strings.Contains(errOut, k.stop) || strings.ContainsAny(errOut, "\x1b") {
 			t.Errorf("%s: exit %d, %q, %q, want exit 1 with %q and without the last line", k.name, code, out, errOut, k.stop)
 		}
 		if !reflect.DeepEqual(dlakSnapshot(t, other), before) || !reflect.DeepEqual(dlakSnapshot(t, c.base+"-1"), first) {
 			t.Errorf("%s: the hand-over changed a folder", k.name)
 		}
+		if len(k.cut) != 0 {
+			// The same without the pwd -P check: the other folder is given away.
+			out, _, code := c.handOverWith(t, dlakCut(t, script, pwd))
+			if info, err := os.Stat(secret); code != 0 || !strings.Contains(out, "handed over") || err != nil || info.Mode().Perm() != 0o600 {
+				t.Errorf("%s: without the pwd -P check the hand-over did not take the other folder (exit %d, %q): the case shows nothing", k.name, code, out)
+			}
+		}
+	}
+	// The exports folder a link: the pwd -P check stops, nothing changes behind it.
+	c = exported(t, 1)
+	real := filepath.Join(c.root, "real-exports")
+	if err := os.Rename(c.exports, real); err != nil {
+		t.Fatal(err)
+	}
+	dlakLink(t, real, c.exports)
+	dlakChmod(t, filepath.Join(real, "sample-1/capture/0123456789abcdef0123456789abcdef/README.txt"), 0o640)
+	before = dlakSnapshot(t, real)
+	if out, errOut, code := c.handOver(t, false); code != 1 || strings.Contains(out, "handed over") || !strings.Contains(errOut, dlakNotWhere) || !reflect.DeepEqual(dlakSnapshot(t, real), before) {
+		t.Errorf("the exports folder a link: exit %d, %q, %q", code, out, errOut)
 	}
 	// No export at all.
 	c = dlakCaptureTree(t)

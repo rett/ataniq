@@ -14,12 +14,11 @@
   that the owner has named disposable, a Claude lead's `--write` with
   `--capture-disposable PROJECT` also prints `capture-on`, the capture
   switch, and after the start the owner's `capture-export`, which copies the
-  capture, root's, into a new folder `OUT-capture-N` beside `OUT` and walks
-  the copy, `capture-hand-over`, which gives the newest copy to the lead's
-  account, and `capture-off`. The kit refuses the option (`capture`) without
-  the agent rule on recordings in the checkout's `AGENTS.md`, for an `OUT`
-  in the workspace or in a folder of the recordings, the inputs or the
-  agents, and when it runs as the project's holder or workload account. The
+  capture, root's, into a new folder `PROJECT-N` of a root folder beside the
+  recordings folder and walks the copy, `capture-hand-over`, which gives the
+  newest copy to the lead's account, and `capture-off`. The kit refuses the
+  option (`capture`) without the agent rule on recordings in the checkout's
+  `AGENTS.md`, and when it runs as the project's holder or workload account. The
   dev configuration kit renders `desk.conf` with a third line, `recordings=`
   and the dev layout's recordings folder, so that the desk shows each lead's
   recording state. Since an older desk refuses that key, the kit prints a
