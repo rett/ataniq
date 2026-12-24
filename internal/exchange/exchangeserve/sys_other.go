@@ -29,6 +29,4 @@ func newHelloReader(f *os.File, deadline time.Time) io.Reader { return failReade
 
 func executable(path string) error { return errUnsupported }
 
-func plainObjects(clone string) error { return errNotPlain }
-
 func execFinal(argv, env []string, socket *os.File) error { return errUnsupported }

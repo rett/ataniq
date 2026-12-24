@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"os"
 	"os/exec"
@@ -377,7 +378,10 @@ func mkdir(t *testing.T, root, rel string) {
 	}
 }
 
-// TestServeNetworkCheck holds the network check.
+// TestServeNetworkCheck holds the network check, on lists that the test makes
+// and, with no list set, on the machine's own. Which answer the last case can
+// show depends on the machine: the size line where every interface is a
+// loopback device, a refusal elsewhere.
 func TestServeNetworkCheck(t *testing.T) {
 	lo := net.Interface{Index: 1, Name: "lo", Flags: net.FlagUp | net.FlagLoopback}
 	for name, tc := range map[string]struct {
@@ -402,6 +406,22 @@ func TestServeNetworkCheck(t *testing.T) {
 			t.Errorf("%s: checkNetwork = %v, want ok %v", name, err, tc.ok)
 		}
 	}
+
+	t.Run("the machine's own list", func(t *testing.T) {
+		root, clone := makeView(t, "p")
+		cfg, rec := passing(t, root, "p", "r")
+		cfg.Interfaces = nil
+		ifs, err := net.Interfaces()
+		status, want, last := 0, fmt.Sprintf("ataniq-exchange 1 size %d\n", objectsSize(t, clone)), "answer"
+		if err != nil || slices.ContainsFunc(ifs, func(i net.Interface) bool { return i.Flags&net.FlagLoopback == 0 }) {
+			status, want, last = 1, "ataniq-exchange 1 refused network\n", "network"
+		}
+		t.Logf("this machine lists %d interfaces (error %v): the case shows the step %q", len(ifs), err, last)
+		got := serve(t, cfg, "ataniq-exchange 1 measure p r\n")
+		if got.status != status || got.socket != want || !slices.Equal(got.trace, upTo(last)) || rec.calls != 0 {
+			t.Errorf("%+v, want status %d and %q", got, status, want)
+		}
+	})
 }
 
 // objectsSize is what the test itself counts of the clone's object folder.
@@ -444,6 +464,78 @@ func TestServeMeasureAnswersTheSize(t *testing.T) {
 	cfg.MaxSource = want - 1
 	if got := serve(t, cfg, "ataniq-exchange 1 measure p r\n"); got.socket != "ataniq-exchange 1 refused source-size\n" {
 		t.Errorf("below the limit: %+v", got)
+	}
+}
+
+// TestServeTriesTheWalkAgain holds that a walk of the object folder that fails
+// is tried again, that the answer is that of the walk that passed, that three
+// failed walks are a refusal, and that a refusal by a rule is not tried again.
+// A walk is made to fail by moving the object folder aside before it, after
+// clonecheck has seen it.
+func TestServeTriesTheWalkAgain(t *testing.T) {
+	const never = 0
+	for _, tc := range []struct {
+		name   string
+		aside  bool // the object folder is moved aside before walk 1
+		back   int  // the walk before which it is put back, or never
+		spoil  func(t *testing.T, cfg *Config, clone string)
+		refuse string // the code of the refusal; empty means the size line
+		walks  []int
+	}{
+		{name: "the first walk passes", walks: []int{1}},
+		{name: "one walk fails", aside: true, back: 2, walks: []int{1, 2}},
+		{name: "two walks fail", aside: true, back: 3, walks: []int{1, 2, 3}},
+		{name: "every walk fails", aside: true, back: never, refuse: "hostile-tree", walks: []int{1, 2, 3}},
+		{name: "a FIFO below the objects", refuse: "hostile-tree", walks: []int{1}, spoil: func(t *testing.T, _ *Config, clone string) {
+			if err := unix.Mkfifo(filepath.Join(clone, ".git", "objects", "pack", "fifo"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "over the limit", refuse: "source-size", walks: []int{1}, spoil: func(_ *testing.T, cfg *Config, _ string) {
+			cfg.MaxSource = 1
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, clone := makeView(t, "p")
+			cfg, rec := passing(t, root, "p", "r")
+			if tc.spoil != nil {
+				tc.spoil(t, &cfg, clone)
+			}
+			want := "ataniq-exchange 1 refused " + tc.refuse + "\n"
+			if tc.refuse == "" {
+				want = fmt.Sprintf("ataniq-exchange 1 size %d\n", objectsSize(t, clone))
+			}
+			objects := filepath.Join(clone, ".git", "objects")
+			move := func(from, to string) {
+				if err := os.Rename(from, to); err != nil {
+					t.Error(err)
+				}
+			}
+			var walks []int
+			cfg.beforeWalk = func(n int) {
+				walks = append(walks, n)
+				if tc.aside && n == 1 {
+					move(objects, objects+"-aside")
+				}
+				if tc.aside && n == tc.back {
+					move(objects+"-aside", objects)
+				}
+			}
+			got := serve(t, cfg, "ataniq-exchange 1 measure p r\n")
+			if got.socket != want || (got.status == 0) != (tc.refuse == "") {
+				t.Errorf("%+v, want the line %q", got, want)
+			}
+			if !slices.Equal(walks, tc.walks) {
+				t.Errorf("the walks %v, want %v", walks, tc.walks)
+			}
+			last := "answer"
+			if tc.refuse != "" {
+				last = "source-size"
+			}
+			if !slices.Equal(got.trace, upTo(last)) || rec.calls != 0 {
+				t.Errorf("steps %q, %d final steps", got.trace, rec.calls)
+			}
+		})
 	}
 }
 
@@ -733,12 +825,38 @@ func TestServeOnABlockingSocket(t *testing.T) {
 
 	t.Run("a pack hello", func(t *testing.T) {
 		// One more descriptor that the helper inherits, not close-on-exec:
-		// git must not hold it.
-		inherited, err := os.Create(filepath.Join(t.TempDir(), "inherited-descriptor"))
+		// git must not hold it. The file is made through a link, so its
+		// name is not the real path that /proc/PID/fd shows: only a
+		// comparison of the files themselves can find it.
+		link := filepath.Join(t.TempDir(), "link")
+		if err := os.Symlink(t.TempDir(), link); err != nil {
+			t.Fatal(err)
+		}
+		inherited, err := os.Create(filepath.Join(link, "inherited-descriptor"))
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer inherited.Close()
+		file, err := inherited.Stat()
+		if err != nil {
+			t.Fatal(err)
+		}
+		// isInherited reports whether the entry of /proc/PID/fd is that
+		// file. A descriptor that is gone is not.
+		isInherited := func(entry string) bool {
+			fi, err := os.Stat(entry)
+			if errors.Is(err, fs.ErrNotExist) {
+				return false
+			}
+			if err != nil {
+				t.Errorf("cannot look at %s: %v", entry, err)
+				return false
+			}
+			return os.SameFile(fi, file)
+		}
+		if own := fmt.Sprintf("/proc/self/fd/%d", inherited.Fd()); !isInherited(own) {
+			t.Fatalf("the comparison does not find the file at the test's own %s", own)
+		}
 		cmd, conn, errw := start(t, []*os.File{inherited})
 		conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 		if _, err := conn.Write([]byte("ataniq-exchange 1 pack p r\n")); err != nil {
@@ -800,7 +918,7 @@ func TestServeOnABlockingSocket(t *testing.T) {
 			t.Errorf("cannot list git's descriptors: %v", err)
 		}
 		for _, e := range fds {
-			if target, _ := os.Readlink(fmt.Sprintf("/proc/%d/fd/%s", pid, e.Name())); target == inherited.Name() {
+			if isInherited(fmt.Sprintf("/proc/%d/fd/%s", pid, e.Name())) {
 				t.Errorf("git holds the inherited descriptor as %s", e.Name())
 			}
 		}
