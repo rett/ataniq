@@ -26,13 +26,75 @@
 //     tested against git check-ref-format.
 //   - [Create] makes the repository with fixed settings and a marker file.
 //     [Open] checks that the folder is still what Create made. Both take
-//     options, for the limits: [UseLimits].
+//     options: [UseLimits] for the limits, [ForReaders] for a new mirror that
+//     a group may read, and [OwnedBy] to open the mirror of another account
+//     for reading.
 //   - Reading: [Mirror.Upstream], [Mirror.LeadBranches], [Mirror.Roles],
 //     [Mirror.Resolve] and [Mirror.Size]. A listing is capped; more refs than
 //     the cap is an error, never a cut list. [Mirror.Resolve] takes exact full
 //     ref names and does no search.
 //   - Fetching: [Mirror.Fetch] brings a lead's branches from its clone into
 //     the lead's namespace of the mirror.
+//
+// # Who may read
+//
+// Only the account that made a mirror can open its folder, unless [Create] got
+// the option [ForReaders]. Then the group of the parent folder may read it, and
+// nobody else. That group is root's choice, made when root prepares the parent
+// folder; this package names no group and changes none. Everybody in the group
+// reads all the collected commits of the project, of every lead, and can write
+// nothing. The staging folder of a fetch is not part of this: it stays 0700,
+// so what has arrived and is not checked yet is for the collecting account
+// alone.
+//
+// An account of that group opens the mirror with [OwnedBy] and the number of
+// the account that made it. Without the option [Open] accepts only a mirror of
+// the calling user. A mirror opened with it is for reading: a fetch or an
+// import returns [ErrReadOnly].
+//
+// git refuses a repository of another account only when it has to discover it.
+// Every run of this package names the mirror with --git-dir, so no
+// safe.directory setting is needed, and none may be added.
+//
+// # What a reader trusts
+//
+// The look of [Open] at the config is a snapshot. The account named in
+// [OwnedBy] owns the mirror and can change the config, the hooks and
+// everything else in it afterwards. So a reader trusts that account not to
+// attack it. The second layer is package gitenv, through which every git run
+// goes. Of the settings that Open refuses,
+//
+//   - gitenv overrides core.hooksPath, core.fsmonitor, core.sshCommand and
+//     core.alternateRefsCommand, on the command line of every run, and it
+//     switches off diff.external and diff.<driver>.command and textconv with
+//     two options that it gives to "git diff" ("git diff-tree" runs none of
+//     them unless asked, and gitenv refuses the options that ask);
+//   - gitenv does not override include, includeIf, extensions.*, url.*,
+//     filter.*, remote.*, alias.*, hook.*, merge.<driver>.driver,
+//     core.worktree, core.bare and uploadpack.packObjectsHook.
+//
+// None of the second list starts a program in a command that only reads
+// (rev-parse, rev-list, for-each-ref, cat-file, diff-tree, diff of two commits,
+// merge-base). A diff against a working tree is not for a reader: it could run
+// a clean filter. merge-tree is not one of these commands either: it writes
+// objects and can run a merge driver.
+//
+// git takes no alias for the name of a built-in command. A filter runs when
+// git writes or reads a file of a working tree, or hands one to an external
+// diff program. url and remote matter to a transport, and gitenv allows none
+// that the caller does not name; a remote that extensions.partialClone or
+// remote.<name>.promisor makes the source of missing objects is not asked,
+// because gitenv sets GIT_NO_LAZY_FETCH. git reads the pack-objects hook from
+// protected configuration only, never from a repository. An include and
+// config.worktree only bring in more settings, and the command line wins over
+// those too. core.worktree and core.bare name no program. git runs a
+// hook.<name>.command for the events that the config names for it, such as a
+// ref update, and none of the commands above has one. A merge driver runs in
+// a merge.
+//
+// The two lists name what is known. Another setting of git, or of a later
+// version, may start a program too. What the owner of the mirror can always do
+// is change what a reader is shown.
 //
 // # The fetch
 //

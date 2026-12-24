@@ -21,6 +21,9 @@ var (
 	// ErrBusy is returned by a fetch when another fetch into the same mirror
 	// holds the lock.
 	ErrBusy = errors.New("mirror: another fetch into this mirror is running")
+	// ErrReadOnly is returned by a method that would write a mirror that was
+	// opened with [OwnedBy], before it does anything.
+	ErrReadOnly = errors.New("mirror: the mirror is open for reading only")
 	// ErrHostileTree is returned by a fetch when the owner-side check of the
 	// lead's clone refuses it: a folder on the way that is not a real folder,
 	// a ".git" that is not a real folder, or a file that sends git
@@ -185,7 +188,8 @@ func (m *Mirror) lockPath() string { return m.path + ".lock" }
 // leaves and what the next fetch does.
 //
 // The steps are, in this order:
-//  1. The request is checked and an exclusive, non-blocking lock beside the
+//  1. A mirror opened with [OwnedBy] is [ErrReadOnly], and nothing else
+//     happens. The request is checked and an exclusive, non-blocking lock beside the
 //     mirror is taken, so that two fetches into one mirror cannot overlap
 //     ([ErrBusy]). A remote request without a screen is an error before the
 //     lock. A staging folder that a crashed fetch left is removed.
@@ -278,6 +282,9 @@ func (m *Mirror) Fetch(ctx context.Context, req FetchRequest) (FetchReport, erro
 
 func (m *Mirror) fetch(ctx context.Context, req FetchRequest, rep *FetchReport) (err error) {
 	// Step 1.
+	if m.readOnly {
+		return ErrReadOnly
+	}
 	if m.project == "" {
 		return errors.New("mirror: the mirror was not made by Create or Open")
 	}
@@ -922,6 +929,9 @@ func (m *Mirror) changeNamespace(ctx context.Context, prefix string, from, to []
 // updateRefs runs one transaction of git update-ref --no-deref --stdin -z. The
 // text is the commands, each ending in NUL: all of them apply or none.
 func (m *Mirror) updateRefs(ctx context.Context, tx string) error {
+	if m.readOnly {
+		return ErrReadOnly
+	}
 	_, err := m.run(ctx, gitenv.Cmd{
 		GitDir: m.path,
 		Args:   []string{"update-ref", "--no-deref", "--stdin", "-z"},
@@ -942,6 +952,9 @@ func (m *Mirror) updateRefs(ctx context.Context, tx string) error {
 // works here because gitenv selects protocol version 2, where upload-pack
 // serves any object that it has; the staging repository has every tip.
 func (m *Mirror) fetchObjects(ctx context.Context, st *staging, tips map[string]bool) error {
+	if m.readOnly {
+		return ErrReadOnly
+	}
 	if len(tips) == 0 {
 		return nil
 	}
