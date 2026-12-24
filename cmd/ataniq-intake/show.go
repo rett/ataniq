@@ -133,6 +133,7 @@ func classify(err error) int {
 		errors.Is(err, mirror.ErrBusy),
 		errors.Is(err, mirror.ErrHostileTree),
 		errors.Is(err, mirror.ErrRepositoryPath),
+		errors.Is(err, mirror.ErrRemotePlan),
 		errors.Is(err, mirror.ErrRefused),
 		errors.Is(err, mirror.ErrFetchTimeout),
 		errors.Is(err, mirror.ErrNotMirror),
@@ -180,6 +181,8 @@ func hintFor(sub string, err error) string {
 		return "A commit object of the branch is not in the form this command reads. The lead has to commit the branch again with git."
 	case errors.Is(err, sandboxplan.ErrNotConfigured):
 		return "The sandbox template has no section for this step. Nothing was run."
+	case errors.Is(err, mirror.ErrRemotePlan):
+		return "The sandbox template serves a local tree: its serve section names the lead's clone on this host. A remote fetch needs a template whose launcher reaches the serving side. Nothing was run and the mirror was not changed."
 	}
 	return ""
 }

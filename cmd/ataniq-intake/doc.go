@@ -11,6 +11,12 @@
 // upstream branch to the reviewed tip, fast-forward only. The sign-off is made
 // of arguments. The command never asks a question and never reads a terminal.
 //
+// It has eight subcommands. Besides those six, connect and serve are the two
+// halves of a remote fetch, which the owner does not type: git starts connect
+// as the launcher that a sandbox template names, and a unit starts serve on
+// the lead's side, inside its view, for each connection. Those two alone read
+// standard input, which carries git's stream; the other six never read it.
+//
 // Everything a lead wrote is hostile. Every line of output that holds lead
 // text is escaped with the leadtext package, sits on an indented line, and is
 // under a heading that carries leadtext.Label. A line that starts in the first
@@ -21,8 +27,12 @@
 //
 // The command only parses its arguments and calls the packages of the
 // exchange, the mirror and the intake. It starts no process and opens no
-// socket itself, and an import test keeps it that way. Git runs only through
-// those packages, in the mirror, never in a lead's tree. Sandbox commands come
+// socket itself, and an import test keeps it that way: connect and serve
+// only build the configuration of exchangeconnect and exchangeserve from
+// their flags and call them. As the owner, git runs only through those
+// packages, in the mirror, never in a lead's tree; serve runs as the lead's
+// account and hands the connection to git-upload-pack in the lead's clone,
+// through exchangeserve. Sandbox commands come
 // from a template file that the owner wrote; without a usable template the
 // commands that need a sandbox refuse, and nothing runs unsandboxed. No
 // sandbox is shipped or qualified with this command.

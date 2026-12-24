@@ -16,7 +16,11 @@ Subcommands:
   verify    run gates on a lead branch in the verification sandbox
   integrate move an upstream branch to a reviewed, verified lead tip
 
-Flags of every subcommand:
+The two halves of a remote fetch, which you do not type:
+  connect   the collecting side's launcher; git starts it from the template
+  serve     serve one exchange connection on the lead's side; a unit starts it
+
+Flags of init, fetch, branches, review, verify and integrate:
   --state DIR      the Ataniq state root, an absolute path (required)
   --project NAME   the project name (required)
 
@@ -74,6 +78,7 @@ created. It refuses when the mirror exists.
 `,
 	"fetch": `Usage: ataniq-intake fetch --state DIR --project NAME --role ROLE --sandbox FILE
                            [--timeout D] [--max-source N] [--max-staged N] [--max-mirror N]
+                           [--remote --policy FILE]
 
 Fetch the branches of a lead from its clone, DIR/leads/ROLE/tree, into the
 lead's namespace of the mirror. The serving half of the fetch runs in the
@@ -86,11 +91,59 @@ nothing runs without a usable template.
   --max-source N   most bytes the lead's object store may measure
   --max-staged N   most bytes one fetch may add
   --max-mirror N   most bytes the mirror may hold
+  --remote         the clone belongs to another account and this account
+                   cannot read it: the template's launcher reaches the
+                   serving side, and what arrives is screened before it
+                   enters the mirror (needs --policy)
+  --policy FILE    the project's intake policy, owned by root (needs
+                   --remote). The template must be the one it names, its
+                   limits hold and a limit flag may only lower one, and its
+                   numbers, login names and markers make the screen.
 
 Prints the sizes, each ref update, and any ref outside the lead's namespace
-that changed meanwhile. Exit status 1 when a limit is passed, the clone is
-refused, the template's serve.repository path exists on this host or cannot be
-checked here, or another fetch is running.
+that changed meanwhile, and for a remote fetch the policy's digest. Exit
+status 1 when a limit is passed, the clone is refused, the template's
+serve.repository path exists on this host or cannot be checked here, or
+another fetch is running; for a remote fetch also when the policy or the
+template is refused, the template serves a local tree, the screen refuses
+what arrived (it names kinds and counts only), or the serving side refuses
+the measure ("refused by the serving side: CODE"). Without --remote, a
+template whose serve section names the lead's clone nowhere serves a remote
+source and is refused before anything runs.
+`,
+	"connect": `Usage: ataniq-intake connect --socket PATH --project NAME --role NAME [--measure] [REPOSITORY]
+
+The launcher of the collecting side of a remote fetch. The sandbox template's
+serve section names it in place of git-upload-pack, and git starts it; the
+fetch's measure starts it with --measure. It connects to the serving side's
+socket PATH, checks that root owns the socket's folder and listens on it,
+sends the project and the role, and then relays git's stream, or prints the
+size of the lead's object store. It needs no state root, no git and no
+template. REPOSITORY is the path that git appends; it is not used.
+
+  --socket PATH    the serving side's socket: an absolute, clean path of at
+                   most 107 bytes (required)
+  --project NAME   the project (required)
+  --role NAME      the lead's role (required)
+  --measure        print the size instead of relaying git's stream
+
+A refusal prints "ataniq-intake connect: refused: CODE" and exit status 1.
+`,
+	"serve": `Usage: ataniq-intake serve --project NAME --role NAME --clone PATH --max-source BYTES
+
+Serve one connection of the exchange on the lead's side, with the connection
+as standard input and output: check the view, the account and the clone,
+measure it, and then answer a measure or start git-upload-pack. Only a unit
+file starts it, as the lead's account inside its view, and outside that view
+it refuses. It needs no state root and no template.
+
+  --project NAME      the project (required)
+  --role NAME         the lead's role (required)
+  --clone PATH        the clone inside the view: /ataniq/clone/ and the project
+                      name, and no other path (required)
+  --max-source BYTES  most bytes of the clone's .git/objects (required)
+
+A refusal writes "refused CODE" to standard error and exit status 1.
 `,
 	"branches": `Usage: ataniq-intake branches --state DIR --project NAME [--role ROLE]
 

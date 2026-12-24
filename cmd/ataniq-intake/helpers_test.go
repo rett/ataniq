@@ -18,6 +18,7 @@ import (
 	"ataniq/internal/exchange/sandboxplan"
 	"ataniq/internal/exchange/sandboxplan/plantest"
 	"ataniq/internal/intake"
+	"ataniq/internal/intake/policy"
 	"ataniq/internal/intake/verify"
 )
 
@@ -100,13 +101,15 @@ type world struct {
 	other   string // a folder for the owner's other files, outside the state
 	planner *plantest.Fake
 	runner  verify.Runner
-	loader  func(string) (sandboxplan.Planner, error)
+	loader  func(string) (sandboxplan.Planner, []byte, error)
 	now     time.Time
 	loads   []string
 	// integrate and putVer replace the integration and the storing of a
 	// verification record, when set.
 	integrate func(context.Context, intake.Source, intake.IntegrateRequest) (intake.IntakeRecord, error)
 	putVer    func(*intake.Store, string, verify.Result, []verify.Gate) (intake.VerificationRecord, error)
+	// loadPolicy replaces the policy's loader, when set.
+	loadPolicy func(string) (*policy.Policy, error)
 }
 
 func newWorld(t *testing.T) *world {
@@ -139,9 +142,10 @@ func newWorld(t *testing.T) *world {
 		runner: verify.ExecRunner{},
 		now:    time.Date(2026, 2, 3, 4, 5, 6, 0, time.UTC),
 	}
-	w.loader = func(path string) (sandboxplan.Planner, error) {
+	w.loader = func(path string) (sandboxplan.Planner, []byte, error) {
 		w.loads = append(w.loads, path)
-		return w.planner, nil
+		data, _ := os.ReadFile(path)
+		return w.planner, data, nil
 	}
 	return w
 }
@@ -152,7 +156,7 @@ func (w *world) run(args ...string) (code int, stdout, stderr string) {
 	w.t.Helper()
 	var out, errb bytes.Buffer
 	d := deps{Git: w.git, LoadPlanner: w.loader, Runner: w.runner, Now: func() time.Time { return w.now },
-		Integrate: w.integrate, PutVerification: w.putVer}
+		Integrate: w.integrate, PutVerification: w.putVer, LoadPolicy: w.loadPolicy}
 	code = run(context.Background(), args, failOnRead{w.t}, &out, &errb, d)
 	return code, out.String(), errb.String()
 }
