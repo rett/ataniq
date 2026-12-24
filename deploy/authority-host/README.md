@@ -303,7 +303,8 @@ new files. ID is the release's id and is typed by the owner. `stage` takes only
   release. A stage that passed stays, to be signed and switched from; the
   switch's own `--from` imports it into `releases/<id>` as new files. Only the
   owner's `ah-fetch --drop ID` and `ah-fetch --clean` remove a kept stage; a
-  stage that fails removes its own copy.
+  stage that fails removes its own copy. `ah-switch status` names each
+  release that has a stage there.
 - **The checks, on the copy only.** Folders and regular files with one link
   each (a link, device, fifo, socket or hard link is `bad-entry`); the path
   rules (`bad-name`); every name and sum of `SHA256SUMS`; no
@@ -366,6 +367,10 @@ new files. ID is the release's id and is typed by the owner. `stage` takes only
   `HEX` is refused with `builder-digest-mismatch`, before anything is signed.
   An equal one means the archive is what the tagged source builds, so every
   change is expected.
+  The stage looks at `--from` again before it opens it: when it finds no
+  regular file there any more, it fails with `file-changed`. A swap between
+  that look and the opening fails it too, with `file-changed`,
+  `release-not-folder` (a link) or `read-failed`.
 - **The summary and the digests.** One screen, every value quoted: the id, the
   counter, the commit, the build host's class, the Go version, the package
   snapshot, the components, the number of files, the services and the number
@@ -396,7 +401,8 @@ The failure codes of a stage and of the archive:
 
 Any other code of "Failure cases" applies to the copy too (`sums-mismatch`,
 `file-not-listed`, `file-missing`, `manifest-mismatch`, `list-invalid`,
-`unit-env-missing`, `too-many-entries`, `too-large`, `file-too-large`).
+`unit-env-missing`, `too-many-entries`, `too-large`, `file-too-large`,
+`file-changed`).
 
 ### The release archive
 
@@ -582,11 +588,23 @@ ah-switch [--root DIR] [--dry] ack --txn ID[,ID...] --asked WORDS
   still to resume, `outcome owed, not final (...)` and no `ack` command,
   since settling it may still change the outcome owed under the same
   transaction and `ack` is refused until then), the owner's last
-  acknowledgement, and the last outcome from `deploy.json`. It takes the
-  lock shared, so what it prints is
+  acknowledgement, the kept stages, and the last outcome from
+  `deploy.json`. It takes the lock shared, so what it prints is
   one state between two switches: while a switch runs it exits 3, and
-  while it reads, a switch is refused with exit 3. It prints all of it or
-  nothing, and it changes nothing.
+  while it reads, a switch is refused with exit 3. It changes nothing, and
+  it prints all of it or nothing, but for two parts that cost only their own
+  line: a host stop list that cannot be used (`host stop list: CODE: ...; a
+  switch is refused until it is usable`) and a stage folder that cannot be
+  opened, trusted or read (`kept stages: cannot be read: CODE: ...`).
+
+  Each release with a stage in `/var/lib/authority-host/stage/` has one line,
+  however many stages it has: `kept stage: ID: ah-fetch --resume ID goes on
+  with a kept one, ah-fetch --drop ID removes it`. A name there that is not of
+  the form `<id>.<16 hex digits>` is no stage and is not shown. The line says
+  that a stage is there, not that it passed: a stage takes the lock shared
+  too, so one that is still being made is listed, and so is the one just
+  switched to in the status that `ah-fetch` prints after its switch, before
+  it removes that stage as it ends.
 - `boot` qualifies `current` again after a reboot, with decisions
   inhibited meanwhile, and lifts only the inhibit it wrote itself; it takes
   only `--root` and `--allow-exec`. See "Boot requalification" under "The
