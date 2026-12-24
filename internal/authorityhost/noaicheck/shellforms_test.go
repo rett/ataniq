@@ -126,6 +126,7 @@ func TestShellCommandBehindARedirection(t *testing.T) {
 		{"zsh's and csh's >>!, whose file is bash's command", ">>! ~/f export SEAT_API_KEY\n", "SEAT_API_KEY bad"},
 		{"zsh's >&!, whose file is bash's command", ">&! ~/f export SEAT_API_KEY\n", "SEAT_API_KEY bad"},
 		{"zsh's source behind >! and a file, which bash sources", ". >! ~/f ~/d/k.sh\n", "bad d/k.sh"},
+		{"a word behind <>!", ". <>! ~/d/k.sh\n", "bad d/k.sh"},
 		{"an argument after >!, which is zsh's file", "echo x >! eval\n", "bad"},
 		{"an argument after >! and a file, which is bash's argument", "echo x >! ~/f eval\n", "bad"},
 		{"a file named !", "> ! export SEAT_API_KEY\n", "SEAT_API_KEY"},
@@ -143,6 +144,60 @@ func TestShellCommandBehindARedirection(t *testing.T) {
 		{"process substitutions", "diff <(a) <(b)\n", ""},
 		{"a process substitution as a target", "exec > >(tee x)\n", ""},
 	})
+}
+
+// zsh has operators that end in |, or in ! behind >>&, and no other shell reads
+// them so: dash reads &>| as a & and a >|, and bash and dash refuse the rest. A
+// file with one is incomplete. The command behind its file is read, but not
+// behind >>&!, where every shell that knows it reads words of the first command.
+func TestShellZshRedirectionOperators(t *testing.T) {
+	var forms []shellForm
+	for _, op := range []string{"&>|", ">>|", ">&|", ">>&|", ">>&!", "&>\\\n|", ">>&\\\n|"} {
+		source, export := "bad d/k.sh", "SEAT_API_KEY bad"
+		if op == ">>&!" {
+			source, export = "bad", "bad"
+		}
+		forms = append(forms,
+			shellForm{"a source behind " + op, "true " + op + " ~/f . ~/d/k.sh\n", source},
+			shellForm{"an eval behind " + op, "true " + op + " ~/f eval x\n", "bad"},
+			shellForm{"an export behind " + op, "true " + op + " ~/f export SEAT_API_KEY\n", export},
+			shellForm{"a source around " + op, ". " + op + " ~/f ~/d/k.sh\n", "bad d/k.sh"})
+	}
+	checkShellForms(t, bashFile, append(forms, []shellForm{
+		{"a pipe behind a redirection's file", "echo x >/x | cat\necho x &>/x | cat\necho x >&2 | cat\n", ""},
+		{"a pipe behind a file named !", "echo x >! | export SEAT_API_KEY\n", "SEAT_API_KEY"},
+		{"a >| of every shell", "echo x >| ~/f eval\n", ""},
+	}...))
+}
+
+// dash ends the command at the & of a &> or &>>, and the words behind the file
+// are another command; bash and zsh read them as words of the first one. Such a
+// file is incomplete, and what it sets in either reading is found. With no word
+// behind the file the shells set the same.
+func TestShellBothOutputsToAFile(t *testing.T) {
+	var forms []shellForm
+	for _, op := range []string{"&>", "&>>"} {
+		forms = append(forms,
+			shellForm{"a source that is dash's command behind " + op, "true " + op + "/x . ~/d/k.sh\n", "bad d/k.sh"},
+			shellForm{"an eval that is dash's command behind " + op, "true " + op + "/x eval x\n", "bad"},
+			shellForm{"an export that is dash's command behind " + op, "true " + op + "/x export SEAT_API_KEY\n", "SEAT_API_KEY bad"},
+			shellForm{"a source of bash's around " + op, ". " + op + "/x ~/d/k.sh\n", "bad d/k.sh"},
+			shellForm{"an export of bash's around " + op, "export " + op + "/x SEAT_API_KEY\n", "SEAT_API_KEY bad"},
+			shellForm{"a command of bash's that starts with " + op, op + "/x export SEAT_API_KEY\n", "SEAT_API_KEY bad"},
+			shellForm{"a word behind " + op + " and another redirection", "true " + op + "/x 2>/y . ~/d/k.sh\n", "bad d/k.sh"},
+			shellForm{"a word behind " + op + "!", "true " + op + "! ~/f eval x\n", "bad"},
+			shellForm{"zsh's source around " + op + "!", ". " + op + "! ~/f ~/d/k.sh\n", "bad d/k.sh"},
+
+			shellForm{"the end of the line behind " + op, "cmd a " + op + "/dev/null\n{ cmd; } " + op + " /x\nexec " + op + " >(tee x)\n", ""},
+			shellForm{"the end of the file behind " + op, "cmd a " + op + "/dev/null", ""},
+			shellForm{"an operator behind " + op, "cmd " + op + "/x; cmd " + op + "/x && cmd " + op + "/x || cmd " + op + "/x | cmd " + op + "/x &\n", ""},
+			shellForm{"the end of a group behind " + op, "(cmd " + op + "/x)\nf() { cmd " + op + "/x }\n", ""},
+			shellForm{"a condition with " + op, "if cmd a " + op + "/dev/null; then x; fi\n", ""},
+			shellForm{"another redirection behind " + op, "cmd " + op + "/x </y 2>&1\ncat " + op + "/x <<E\na b\nE\n", ""},
+			shellForm{"a command on the next line of " + op, "cmd " + op + "/x\nexport SEAT_API_KEY\n", "SEAT_API_KEY"})
+	}
+	checkShellForms(t, bashFile, forms)
+	checkShellForms(t, fishFile, []shellForm{{"fish's &>", "cmd &>/x eval\n", ""}})
 }
 
 // Where a written name is a finding, one the check cannot know makes the file

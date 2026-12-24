@@ -301,11 +301,12 @@ func parseEnvFuncs(s envSyntax, data string, fish bool, funcs map[string]bool, b
 	switch s {
 	case syntaxShell:
 		m := &parseMeter{b: b}
-		if parseShell(&r, data, fish, funcs, m, false) {
+		if parseShell(&r, data, fish, funcs, m, likeBash) {
 			// Which shell reads the file is not known: what it sets in
-			// either reading counts, and neither is the whole answer.
+			// any reading counts, and none is the whole answer.
 			r.bad = true
-			parseShell(&r, data, fish, funcs, m, true)
+			parseShell(&r, data, fish, funcs, m, likeDash)
+			parseShell(&r, data, fish, funcs, m, likeZsh)
 		}
 		m.done()
 	case syntaxEnvFile:
@@ -790,6 +791,29 @@ func (l *shLexer) procSubst() bool {
 // condEnd matches a ]] that may be the word that ends a conditional, also one
 // with a continued line in it.
 var condEnd = regexp.MustCompile(`[\s;&|()<>]\](\\\n)*\]([\s;&|()<>\\]|$)`)
+
+// clobber returns the position after a |, &| or &! at the lexer's position, over
+// continued lines, or -1. Behind a redirection's operator it is a part of it for
+// zsh (>>|, >&|, &>|, >>&|, >>&!), which then writes over a file, or makes it, in
+// spite of its noclobber option.
+func (l *shLexer) clobber() int {
+	skip := func(i int) int {
+		for strings.HasPrefix(l.s[i:], "\\\n") {
+			i += 2
+		}
+		return i
+	}
+	i := skip(l.i)
+	if strings.HasPrefix(l.s[i:], "|") {
+		return i + 1
+	}
+	if strings.HasPrefix(l.s[i:], "&") {
+		if i = skip(i + 1); strings.HasPrefix(l.s[i:], "|") || strings.HasPrefix(l.s[i:], "!") {
+			return i + 1
+		}
+	}
+	return -1
+}
 
 // bodies skips the here-documents whose operator was on the line just
 // ended. The shell expands one whose delimiter is not quoted: an assigning
@@ -1277,6 +1301,16 @@ type forList struct {
 	ok    bool
 }
 
+// shReading is the shell a file that is not fish's is read as, where shells
+// differ on a redirection (see parseShell).
+type shReading int
+
+const (
+	likeBash shReading = iota
+	likeDash
+	likeZsh // and csh
+)
+
 // parseShell reads a shell profile as a token stream (quotes may span
 // lines; comments start at a word; a here-document is looked through for
 // assigning expansions only, see bodies). It keeps the names of the
@@ -1345,17 +1379,28 @@ type forList struct {
 // command. One may follow it at once (zsh's "if [[ ... ]] cmd"), and so may
 // the } of a function's body.
 //
-// Shells differ on a word behind the ! of a >!, >>! or >&! with no space in
-// it. For zsh and csh it is the target of the redirection; for bash, dash and sh
-// the target is a file named !, and the word is one of the command. bang asks
-// for the first reading, and the result says that the file has such a word:
-// parseEnvFuncs then makes the file bad and has it read in both ways.
+// Shells differ on some redirections, and as says which one's reading is asked
+// for:
+//   - a word behind the ! of a >!, >>!, >&!, &>!, &>>! or <>! with no space in
+//     it is the target for zsh and csh (but for <>!). For bash and dash the
+//     target is a file named !, and the word is one of the command (dash refuses
+//     >&!);
+//   - >>|, >&|, &>|, >>&| and >>&! are operators of zsh's (see clobber). dash
+//     reads &>| as a & and a >|, and bash and dash refuse the others;
+//   - &> and &>> send both outputs to a file for bash and zsh, and the command
+//     goes on behind the target. For dash the & ends the command, and a > or >>
+//     starts another one.
+//
+// The result says that the file, read as bash does, has one of these, of the last
+// kind only with a word of the command behind the target: with none, as in
+// "cmd &>/dev/null", the shells set the same. parseEnvFuncs then makes the file
+// bad and has it read in each way.
 //
 // The parse is charged to the run's budget as it goes (see parseMeter):
 // a profile whose source references or loop words do not fit, or whose
 // expansions or brace groups nest deeper than maxNesting, stops the parse
 // at once and ends the run with "incomplete budget".
-func parseShell(r *envParse, data string, fish bool, funcs map[string]bool, m *parseMeter, bang bool) (differs bool) {
+func parseShell(r *envParse, data string, fish bool, funcs map[string]bool, m *parseMeter, as shReading) (differs bool) {
 	if m == nil {
 		m = &parseMeter{}
 	}
@@ -1404,6 +1449,7 @@ func parseShell(r *envParse, data string, fish bool, funcs map[string]bool, m *p
 	var parens []outer
 	force := -1        // where a ! after a redirection's operator may be a part of it
 	banged := false    // the word before is that !
+	both := false      // a &> is behind the command, or the part of it read
 	envValue := false  // the next word is the value of an option of env (argEnv)
 	setAt := setOption // what the next word of a set is (argSetOpt)
 	prefix := ""       // the word of shPrefixes read before the command word
@@ -1485,11 +1531,17 @@ loop:
 			}
 			l.cond = false
 		}
+		if op == "&>" && as == likeDash && !fish {
+			op = "&"
+			l.i-- // the > is read next
+		}
 		if op != "" {
 			banged = false // the ! of >! was the file's name
 			if !strings.ContainsAny(op, "<>") {
-				prefix = ""    // any operator but a redirection ends the command
-				if op != "&" { // csh's >>& is a > and a &
+				prefix, both = "", false // any operator but a redirection ends the command
+				// csh's >>& is a > and a &, and so is the | of zsh's >>|
+				// where it is not read as zsh does.
+				if op != "&" && (op != "|" || fish) {
 					redirect = false
 				}
 			}
@@ -1498,8 +1550,15 @@ loop:
 				here, strip = true, op == "<<-"
 			case "<", ">", ">>", "<&", ">&", "<>", ">|", "&>", "<<<":
 				redirect, force = true, -1
+				both = both || op == "&>" && !fish
 				if !fish && (op[len(op)-1] == '>' || op == ">&") {
 					force = l.i
+					if end := l.clobber(); end >= 0 {
+						differs = true
+						if as == likeZsh {
+							l.i, force = end, -1
+						}
+					}
 				}
 			case "(":
 				if hdr == 1 && !fish { // fish has no NAME ( )
@@ -1555,8 +1614,11 @@ loop:
 			continue
 		}
 		hdr = 0
-		target := banged && bang
+		target := banged && as == likeZsh
 		differs, banged = differs || banged, false
+		if both && !target && !here && !redirect && (w.lit != "}" || w.quoted) {
+			differs = true
+		}
 		switch {
 		case target:
 			continue // the file of zsh's and csh's >!

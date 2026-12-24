@@ -1982,8 +1982,14 @@ It prints one line per hit and the exit status:
       `${(U)n::=v}`): `env-syntax`; write the assignment plainly (`n=v`);
     - a `'` in a `${...}` inside double quotes that shells read differently
       (`"${X:-it's}"`): `env-syntax`; put the text in a variable of its own;
-    - a word behind `>!`, `>>!` or `>&!` (`cmd >! file`), which shells read
-      differently: `env-syntax`; leave the `!` out;
+    - a word behind `>!`, `>>!`, `>&!`, `&>!`, `&>>!` or `<>!` (`cmd >! file`),
+      which shells read differently: `env-syntax`; write `>|`, which writes over
+      the file under `noclobber` too in bash, dash and zsh, or a plain `>`;
+    - zsh's `>>|`, `>&|`, `&>|`, `>>&|` and `>>&!`: `env-syntax`; write `>|` or
+      `>>`, and `2>&1` behind the file for both outputs;
+    - a word of the command behind the file of `&>` or `&>>` (`cmd &>file arg`,
+      `&>file cmd`), which starts another command in dash: `env-syntax`; put the
+      redirection last (`cmd arg &>file`), or write `>file 2>&1`;
     - a `<(...)` or `>(...)` in a `[[ ... ]]` that is not closed before the `]]`,
       or that holds a `]]` itself: `env-syntax`; run the command before the
       conditional;
@@ -2308,10 +2314,16 @@ link above the last component does not change the ID and is not refused.
   redirection before or between the words of a command (`2>/dev/null export
   NAME=value`, `{fd}>file`) is passed over with its descriptor and its target,
   and a process substitution (`<(cmd)`) is one word, whose commands are not
-  read. Shells differ on a word behind `>!`, `>>!` or `>&!`: for zsh and csh it
-  is the file, for bash, dash and sh the file is named `!` and the word belongs
-  to the command (`. >! ~/x` sources `~/x`). A file with such a word is read in
-  both ways and is `HIT incomplete env-syntax <file>` as well. A function
+  read. Shells differ on some redirections. A word behind `>!`, `>>!` or `>&!`
+  is the file for zsh and csh. For bash the file is named `!` and the word
+  belongs to the command (`. >! ~/x` sources `~/x`), and so it is for dash, which
+  refuses only `>&!`. The same goes for `&>!` and `&>>!`, and `<>!` is treated
+  alike. `>>|`, `>&|`, `&>|`, `>>&|` and `>>&!` are zsh's own, and dash reads
+  `&>|` as a `&` and a `>|`. A `&>` or `&>>` ends the command in dash, so a word
+  behind its file starts another one (`cmd &>file . ~/x` sources `~/x`); with no
+  such word, as in `cmd &>/dev/null`, nothing differs. A file with one of these
+  is read as bash, dash and zsh each do and is `HIT incomplete env-syntax <file>`
+  as well. A function
   body (`NAME() { ... }`, `function NAME { ... }`) is followed by its braces:
   a plain `local`, `declare` or `typeset` in it is the function's own
   variable and is passed over, but one with a global or export flag
