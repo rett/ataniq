@@ -3231,6 +3231,7 @@ func dlakUpdateInstalledRefused(t *testing.T) {
 	const (
 		noStamp   = "refused: not-provisioned the lead has no stamp: --update is for a lead that --write provisioned and root stamped\n"
 		badStamp  = "refused: stamp the stamp is a link or not an empty regular file\n"
+		stampRule = "refused: stamp the stamp is not root's with one link and mode 0644 or stricter, or has a setuid, setgid or sticky bit\n"
 		noFile    = "refused: installed lead.json is missing, a link or not a readable regular file\n"
 		notForm   = "refused: installed lead.json is not in the form this kit writes\n"
 		project   = "refused: installed lead.json names another project than --project\n"
@@ -3264,6 +3265,20 @@ func dlakUpdateInstalledRefused(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, badStamp},
+		// The daemon's rules of the stamp (managedprovision CheckStamp). In a
+		// sample the stamp's owner is the user the kit runs as: a file of another
+		// owner cannot be made here without privilege, so the owner rule is held
+		// only by reading the kit.
+		{"a stamp that the group can write", good, func(t *testing.T, dir string) { dlakChmod(t, dir+"/lead.provisioned", 0o664) }, stampRule},
+		{"a stamp that others can read and write", good, func(t *testing.T, dir string) { dlakChmod(t, dir+"/lead.provisioned", 0o646) }, stampRule},
+		{"a stamp that can be run", good, func(t *testing.T, dir string) { dlakChmod(t, dir+"/lead.provisioned", 0o744) }, stampRule},
+		{"a stamp with the setuid bit", good, func(t *testing.T, dir string) { dlakChmod(t, dir+"/lead.provisioned", 0o644|os.ModeSetuid) }, stampRule},
+		{"a stamp with the sticky bit", good, func(t *testing.T, dir string) { dlakChmod(t, dir+"/lead.provisioned", 0o644|os.ModeSticky) }, stampRule},
+		{"a stamp with two links", good, func(t *testing.T, dir string) {
+			if err := os.Link(dir+"/lead.provisioned", dir+"/lead.provisioned.second"); err != nil {
+				t.Fatal(err)
+			}
+		}, stampRule},
 		{"no lead.json", "-", nil, noFile},
 		{"a lead.json that is a link", good, func(t *testing.T, dir string) {
 			if err := os.Rename(dir+"/lead.json", dir+"/aside.json"); err != nil {
@@ -3314,6 +3329,14 @@ func dlakUpdateInstalledRefused(t *testing.T) {
 			p.noStubCalled(t, c.name)
 		})
 	}
+	// A stricter mode than 0644 is taken, as the daemon takes it.
+	for _, mode := range []os.FileMode{0o600, 0o400, 0o000} {
+		r, dir := dlakUpdateRoot(t, dlakRootOpts{}, []byte(good))
+		dlakChmod(t, dir+"/lead.provisioned", mode)
+		if text, code, _ := dlakUpdateRun(t, "", r, filepath.Join(r, "out"), "fresh"); code != 0 {
+			t.Errorf("a stamp of mode %04o: exit %d, %q", mode, code, text)
+		}
+	}
 	// A file the kit may not read. This test does not run as root, who could.
 	r, dir := dlakUpdateRoot(t, dlakRootOpts{}, []byte(good))
 	if err := os.Chmod(dir+"/lead.json", 0); err != nil {
@@ -3327,6 +3350,13 @@ func dlakUpdateInstalledRefused(t *testing.T) {
 func dlakRemove(t *testing.T, p string) {
 	t.Helper()
 	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func dlakChmod(t *testing.T, p string, mode os.FileMode) {
+	t.Helper()
+	if err := os.Chmod(p, mode); err != nil {
 		t.Fatal(err)
 	}
 }

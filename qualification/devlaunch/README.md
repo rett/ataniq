@@ -1701,7 +1701,10 @@ environment. Beyond `--write`'s checks of the host the kit reads two files of
 root's below `/etc/ataniq-devlaunch/sandbox-inputs/PROJECT`, and nothing of the
 workspace:
 
-- the stamp `lead.provisioned`, which must be an empty regular file, not a link;
+- the stamp `lead.provisioned`, judged as the daemon's stamp check judges it: an
+  empty regular file of root, not a link, with one link and mode 0644 or
+  stricter, without a setuid, setgid or sticky bit. One `stat` reads it. In a
+  sample run the owner is the user the kit runs as;
 - the installed `lead.json`, which must be one line in the form this kit writes,
   for the project of `--project`, the layout role `lead` and the workspace of
   the project's line in the projects file, with a card for the provider
@@ -1768,7 +1771,9 @@ A refusal prints `refused: CODE DETAIL` before anything was made:
 - `agent` with `--update`: the agent is not `claude`;
 - `start`: `--start` is not `fresh` or `continue`;
 - `not-provisioned`: `--update` for a lead without its stamp;
-- `stamp`: the stamp is a link or not an empty regular file;
+- `stamp`: the stamp is a link or not an empty regular file, or it is not
+  root's with one link and mode 0644 or stricter, or has a setuid, setgid or
+  sticky bit;
 - `installed`: the installed `lead.json` is missing, a link or not readable, is
   not in the form this kit writes, names another project, layout role or
   workspace, or is not a Claude lead's;

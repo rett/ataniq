@@ -68,8 +68,9 @@ set -fu
 umask 077
 
 # The programs the kit may run: id, awk, sed, tr, cat, wc, find and sha256sum to
-# render and to self-test; mkdir, cp, chmod, stat and ls only in --write and the
-# sample write (stat and ls only through marker_hit).
+# render and to self-test; mkdir, cp, chmod, stat and ls only in --write,
+# --update and their sample runs (ls only through marker_hit, stat only through
+# marker_hit and judge_stamp).
 TOOLS='id awk sed tr cat wc find sha256sum mkdir cp chmod stat ls'
 
 # The paths dev.names does not hold, each from its source.
@@ -1342,15 +1343,34 @@ check_out() {
 }
 
 # judge_stamp: the update mode's stamp, an empty presence file that names
-# nothing (managedprovision CheckStamp). It must be there, not as a link.
+# nothing, judged as the daemon's CheckStamp (internal/managedprovision) judges
+# it: a regular file of root with one link, size 0, and mode 0644 or stricter
+# with no setuid, setgid or sticky bit. In a sample the owner is the user the
+# kit runs as, since a sample tree is not root's. One stat of fixed fields
+# reads the name itself: a link is judged, never followed.
 judge_stamp() {
   _st=$ROOTP$L_SANDBOX_INPUTS/$S_PROJECT/lead.provisioned
   if [ ! -e "$_st" ] && [ ! -L "$_st" ]; then
     ERR='refused: not-provisioned the lead has no stamp: --update is for a lead that --write provisioned and root stamped'
     return 1
   fi
-  if [ -L "$_st" ] || [ ! -f "$_st" ] || [ -s "$_st" ]; then
+  _sto=0
+  [ "$SAMPLE" = 0 ] || _sto=$MY_UID
+  _stf=$(stat -c '%s %h %u %a %F' -- "$_st" 2>/dev/null) || _stf=''
+  # The type, %F, is the rest after the four numbers: regular empty file for
+  # an empty regular file, symbolic link for a link.
+  _stt=${_stf#* * * * }
+  set -- $_stf x x x x
+  if [ "$1" != 0 ] || [ "$_stt" != 'regular empty file' ]; then
     ERR='refused: stamp the stamp is a link or not an empty regular file'
+    return 1
+  fi
+  case $4 in
+    '' | *[!0-7]*) _stm=1 ;;
+    *) _stm=$((0$4 & ~0644)) ;;
+  esac
+  if [ "$2" != 1 ] || [ "$3" != "$_sto" ] || [ "$_stm" != 0 ]; then
+    ERR="refused: stamp the stamp is not root's with one link and mode 0644 or stricter, or has a setuid, setgid or sticky bit"
     return 1
   fi
   return 0
@@ -1825,6 +1845,8 @@ _uid=$(id -u 2>/dev/null) || _uid=''
 case $_uid in
   '' | *[!0-9]* | 0) refuse root "this kit never runs as root (user id '$_uid')" ;;
 esac
+# The user the kit runs as: the stamp's owner in a sample (judge_stamp).
+MY_UID=$_uid
 case $0 in
   */*) _dir=${0%/*} ;;
   *) _dir=. ;;
