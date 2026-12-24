@@ -124,8 +124,8 @@ func TestRetireOlderOrderAndLimit(t *testing.T) {
 	l := withRetire(x)
 	ids := retireLaunches(x, 3)
 	retired, left, err := x.d.retireOlder(context.Background(), x.role, 2, "test")
-	if err != nil || retired != 2 || left != 1 {
-		t.Fatalf("retireOlder = %d retired, %d left, %v; want 2, 1, nil", retired, left, err)
+	if err != nil || retired != 2 || !slices.Equal(left, []string{"over-limit"}) {
+		t.Fatalf("retireOlder = %d retired, %q left, %v; want 2, over-limit, nil", retired, left, err)
 	}
 	calls := l.calls()
 	if len(calls) != 1 || !reflect.DeepEqual(retireIDs(calls[0]), []assignment.LaunchID{ids[2], ids[1]}) {
@@ -151,8 +151,8 @@ func TestRetireOlderSkipsOtherBoot(t *testing.T) {
 	l.answer = retireByLaunch(map[assignment.LaunchID]string{ids[1]: "still-open"})
 	for try := 1; try <= 2; try++ {
 		retired, left, err := x.d.retireOlder(context.Background(), x.role, 8, "test")
-		if err != nil || retired != 0 || left != 1 {
-			t.Fatalf("try %d: %d retired, %d left, %v; want 0, 1, nil", try, retired, left, err)
+		if err != nil || retired != 0 || !slices.Equal(left, []string{"still-open"}) {
+			t.Fatalf("try %d: %d retired, %q left, %v; want 0, still-open, nil", try, retired, left, err)
 		}
 	}
 	calls := l.calls()
@@ -174,12 +174,12 @@ func TestRetireOlderRemembersFinished(t *testing.T) {
 	// has a name still open.
 	l.answer = retireByLaunch(map[assignment.LaunchID]string{ids[2]: "still-open", ids[1]: "not-consumed"})
 	retired, left, err := x.d.retireOlder(context.Background(), x.role, 8, "test")
-	if err != nil || retired != 1 || left != 1 {
-		t.Fatalf("first: %d retired, %d left, %v; want 1, 1, nil", retired, left, err)
+	if err != nil || retired != 1 || !slices.Equal(left, []string{"still-open"}) {
+		t.Fatalf("first: %d retired, %q left, %v; want 1, still-open, nil", retired, left, err)
 	}
 	retired, left, err = x.d.retireOlder(context.Background(), x.role, 8, "test")
-	if err != nil || retired != 0 || left != 1 {
-		t.Fatalf("second: %d retired, %d left, %v; want 0, 1, nil", retired, left, err)
+	if err != nil || retired != 0 || !slices.Equal(left, []string{"still-open"}) {
+		t.Fatalf("second: %d retired, %q left, %v; want 0, still-open, nil", retired, left, err)
 	}
 	calls := l.calls()
 	if len(calls) != 2 || !reflect.DeepEqual(retireIDs(calls[0]), []assignment.LaunchID{ids[2], ids[1], ids[0]}) ||
@@ -194,8 +194,8 @@ func TestRetireOlderWithoutTheMethod(t *testing.T) {
 	asked := false
 	x.d.bootID = func() (string, error) { asked = true; return mrBoot, nil }
 	retired, left, err := x.d.retireOlder(context.Background(), x.role, 8, "test")
-	if retired != 0 || left != 0 || err != nil {
-		t.Fatalf("retireOlder = %d, %d, %v; want 0, 0, nil", retired, left, err)
+	if retired != 0 || len(left) != 0 || err != nil {
+		t.Fatalf("retireOlder = %d, %q, %v; want 0, none, nil", retired, left, err)
 	}
 	if asked || len(x.life.calls) != 0 || x.log() != "" {
 		t.Fatalf("a drive without the retire read the boot (%t), called the lifecycle (%+v) or logged %q", asked, x.life.calls, x.log())
@@ -225,8 +225,8 @@ func TestRetireOlderLogsCodesOnly(t *testing.T) {
 	l.answer = func(context.Context, []leadlifecycle.RetireTarget) ([]leadlifecycle.RetireOutcome, error) {
 		return nil, fmt.Errorf("%w: %s", leadlifecycle.ErrRoleOpen, secret)
 	}
-	if _, left, err := x.d.retireOlder(context.Background(), x.role, 8, "test"); !errors.Is(err, leadlifecycle.ErrRoleOpen) || left != 2 {
-		t.Fatalf("retireOlder of an open role: %d left, %v", left, err)
+	if _, left, err := x.d.retireOlder(context.Background(), x.role, 8, "test"); !errors.Is(err, leadlifecycle.ErrRoleOpen) || !slices.Equal(left, []string{"unavailable", "unavailable"}) {
+		t.Fatalf("retireOlder of an open role: %q left, %v", left, err)
 	}
 	want = append(want, fmt.Sprintf("managed retire of %s (test): the role holds an open entry", who))
 	x.d.bootID = func() (string, error) { return "", errors.New(secret) }

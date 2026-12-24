@@ -19,7 +19,8 @@ import (
 // retire them here. Only the launches of the running boot are asked: the
 // launcher refuses a line of another boot, and the reboot emptied its
 // folders. What it writes: lines in the daemon's log, codes only. It writes no
-// registry entry, takes no arm and draws no secret.
+// registry entry, takes no arm and draws no secret. The dev launch build's
+// admin retire (retireManaged) is the second caller of retireOlder.
 
 // The bounds of the retire before a start's bind: at most startRetireLimit
 // launches, newest first, within startRetireTimeout. The rest wait for the
@@ -82,29 +83,38 @@ func retireFinal(o leadlifecycle.RetireOutcome) bool {
 	return false
 }
 
+// The codes of the launches retireOlder leaves without an outcome of the
+// lifecycle: a line that does not decode, a launch past the limit, and one the
+// lifecycle returned nothing for.
+const (
+	retireLeftLine       = "line-unread"
+	retireLeftLimit      = "over-limit"
+	retireLeftUnanswered = "unavailable"
+)
+
 // retireOlder asks the lifecycle to retire the role's earlier launches of the
 // running boot, at most limit of them, newest first, and returns how many were
-// retired and how many are left for a later retire. A launch retired, or one
-// no retire can succeed for, is remembered and not asked again; a launch of
-// another boot is remembered without being asked. A lifecycle without
+// retired and, for each launch left for a later retire, its code. A launch
+// retired, or one no retire can succeed for, is remembered and not asked again;
+// a launch of another boot is remembered without being asked. A lifecycle without
 // RetireClosed is no retire: nothing is read and nothing logged. A boot that
 // cannot be read retires nothing, with one log line. Each outcome is one log
 // line by its code; the lifecycle's error is returned after the outcomes were
 // kept, and its text is never logged. why names the caller in the log.
-func (d *managedDrive) retireOlder(ctx context.Context, role leadrole.Role, limit int, why string) (retired, left int, err error) {
+func (d *managedDrive) retireOlder(ctx context.Context, role leadrole.Role, limit int, why string) (retired int, left []string, err error) {
 	life, ok := d.life.(retireLife)
 	if !ok || d.reg == nil {
-		return 0, 0, nil
+		return 0, nil, nil
 	}
 	who := SafeText(role.String())
 	boot, err := d.bootID()
 	if err != nil {
 		d.logf("managed retire of %s (%s): the boot cannot be read; nothing is retired", who, SafeText(why))
-		return 0, 0, errors.New("leaddaemon: the boot cannot be read")
+		return 0, nil, errors.New("leaddaemon: the boot cannot be read")
 	}
 	ls, err := d.reg.BoundLaunches()
 	if err != nil {
-		return 0, 0, fmt.Errorf("leaddaemon: the bound launches: %w", err)
+		return 0, nil, fmt.Errorf("leaddaemon: the bound launches: %w", err)
 	}
 	var targets []leadlifecycle.RetireTarget
 	for i := len(ls) - 1; i >= 0; i-- {
@@ -113,7 +123,7 @@ func (d *managedDrive) retireOlder(ctx context.Context, role leadrole.Role, limi
 		}
 		rec, err := launchrec.Decode(ls[i].Line)
 		if err != nil {
-			left++
+			left = append(left, retireLeftLine)
 			continue
 		}
 		k := retireKey{role: role, intent: rec.LaunchIntent}
@@ -124,7 +134,7 @@ func (d *managedDrive) retireOlder(ctx context.Context, role leadrole.Role, limi
 			d.finished.add(k)
 		case d.finished.has(k):
 		case len(targets) >= limit:
-			left++
+			left = append(left, retireLeftLimit)
 		default:
 			targets = append(targets, leadlifecycle.RetireTarget{Launch: rec.LaunchID(), Line: ls[i].Line})
 		}
@@ -143,14 +153,14 @@ func (d *managedDrive) retireOlder(ctx context.Context, role leadrole.Role, limi
 		case retireFinal(o):
 			d.finished.add(retireKey{role: role, intent: o.Launch.Intent})
 		default:
-			left++
+			left = append(left, code)
 		}
 		if o.Retired {
 			retired++
 		}
 	}
-	if n := len(targets) - len(outs); n > 0 {
-		left += n
+	for range len(targets) - len(outs) {
+		left = append(left, retireLeftUnanswered)
 	}
 	if errors.Is(err, leadlifecycle.ErrRoleOpen) {
 		d.logf("managed retire of %s (%s): the role holds an open entry", who, SafeText(why))

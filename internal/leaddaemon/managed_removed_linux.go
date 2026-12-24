@@ -51,6 +51,10 @@ type removedMarks struct {
 	check func(project string) (bool, string)
 	logf  func(format string, a ...any)
 
+	// reloading is held by one reload from its check to its store. The desk
+	// never waits for it: has and clear take mu alone.
+	reloading sync.Mutex
+
 	mu     sync.Mutex
 	marked map[string]bool
 	// clears counts the clears of a project, so that a reload sees one that ran
@@ -62,13 +66,16 @@ func newRemovedMarks(check func(project string) (bool, string), logf func(format
 	return &removedMarks{check: check, logf: logf, marked: map[string]bool{}, clears: map[string]uint64{}}
 }
 
-// reload asks the check, with no lock held, and stores its answer. A clear of
-// the project that runs meanwhile wins: the check may have read the folder
-// before the inputs file came back.
+// reload asks the check, with the set's mutex not held, and stores its answer.
+// A clear of the project that runs meanwhile wins: the check may have read the
+// folder before the inputs file came back. Reloads run one after another, each
+// with its check and its store, so an older answer never replaces a later one.
 func (s *removedMarks) reload(project string) {
 	if s == nil {
 		return
 	}
+	s.reloading.Lock()
+	defer s.reloading.Unlock()
 	s.mu.Lock()
 	before := s.clears[project]
 	s.mu.Unlock()
