@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"ataniq/internal/inject/screen"
 	"ataniq/internal/terminalconsole/sessionpane"
 )
@@ -236,6 +238,140 @@ func TestOpenRefusesAnExistingFolderOrALink(t *testing.T) {
 	}
 }
 
+// openFolderFD opens the folder dir for OpenAt and closes it at the end.
+func openFolderFD(t *testing.T, dir string) int {
+	t.Helper()
+	fd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { unix.Close(fd) })
+	return fd
+}
+
+// stillOpen fails the test when fd was closed.
+func stillOpen(t *testing.T, fd int) {
+	t.Helper()
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		t.Fatalf("the caller's descriptor: %v", err)
+	}
+}
+
+// OpenAt makes the folder in the folder its descriptor names, also when that
+// folder was renamed and another put at its path, with the files and modes of
+// Open, and leaves the caller's descriptor open.
+func TestOpenAtMakesTheFolderInTheDescriptorsFolder(t *testing.T) {
+	base := t.TempDir()
+	checked, moved := filepath.Join(base, "checked"), filepath.Join(base, "moved")
+	if err := os.Mkdir(checked, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fd := openFolderFD(t, checked)
+	if err := os.Rename(checked, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(checked, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	x := newRec(t, nil)
+	x.dir = filepath.Join(moved, DirName)
+	if err := x.r.OpenAt(fd, DirName); err != nil {
+		t.Fatal(err)
+	}
+	x.r.Title("a title")
+	x.r.Close()
+	stillOpen(t, fd)
+	if ents, _ := os.ReadDir(checked); len(ents) != 0 {
+		t.Fatalf("written in the folder now at the path: %v", ents)
+	}
+	fi, err := os.Lstat(x.dir)
+	if err != nil || !fi.IsDir() || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("the folder: %v %v", fi, err)
+	}
+	want := []string{ReadmeName, OSCName, TitlesName}
+	if got := x.names(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("names %v, want %v", got, want)
+	}
+	for _, n := range want {
+		fi, err := os.Lstat(filepath.Join(x.dir, n))
+		if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm() != 0o600 {
+			t.Errorf("%s: %v %v", n, fi, err)
+		}
+	}
+	if !strings.Contains(x.read(TitlesName), "a title") {
+		t.Fatalf("titles: %s", x.read(TitlesName))
+	}
+}
+
+// OpenAt refuses a name that is not one entry, a name that exists and a
+// descriptor that is not a folder; each refusal stops the recorder, makes
+// nothing and leaves the caller's descriptor open.
+func TestOpenAtRefuses(t *testing.T) {
+	parent := t.TempDir()
+	fd := openFolderFD(t, parent)
+	if err := os.Mkdir(filepath.Join(parent, "there"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(parent, "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"", ".", "..", "sub/record", "/record", "record/", "rec\x00ord", "there"} {
+		r := New(Config{})
+		if err := r.OpenAt(fd, bad); err == nil {
+			t.Errorf("OpenAt(%q) passed", bad)
+		}
+		if !r.Stopped() {
+			t.Errorf("OpenAt(%q) failed and left the recorder taking items", bad)
+		}
+		stillOpen(t, fd)
+	}
+	if got := dirNames(t, parent); !reflect.DeepEqual(got, []string{"sub", "there"}) {
+		t.Fatalf("the parent holds %v", got)
+	}
+	if got := dirNames(t, filepath.Join(parent, "sub")); len(got) != 0 {
+		t.Fatalf("made below sub: %v", got)
+	}
+	if got := dirNames(t, filepath.Join(parent, "there")); len(got) != 0 {
+		t.Fatalf("written in the existing folder: %v", got)
+	}
+
+	file := filepath.Join(parent, "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ffd, err := unix.Open(file, unix.O_RDONLY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { unix.Close(ffd) })
+	r := New(Config{})
+	if err := r.OpenAt(ffd, DirName); err == nil {
+		t.Fatal("OpenAt on a file's descriptor passed")
+	}
+	stillOpen(t, ffd)
+	if _, err := os.Lstat(filepath.Join(parent, DirName)); err == nil {
+		t.Fatal("a folder was made beside the file")
+	}
+	if err := r.OpenAt(fd, DirName); err == nil {
+		t.Fatal("a second open after a failed one passed")
+	}
+}
+
+// dirNames lists the names in dir, sorted.
+func dirNames(t *testing.T, dir string) []string {
+	t.Helper()
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range ents {
+		names = append(names, e.Name())
+	}
+	return names
+}
+
 // One pair per distinct screen, in order, named by a counter, in the fixture
 // format: the text with a final newline, the fields of the snapshot, "source":
 // "recorded", an empty description and no "want".
@@ -345,6 +481,45 @@ func TestPairLimitStopsPairsOnly(t *testing.T) {
 	}
 	if osc := x.lines(OSCName); len(osc) != 1 || osc[0]["payload"] != "state=idle" {
 		t.Errorf("payloads after the limit: %v", osc)
+	}
+}
+
+// OnLog is given the kind of each line, in the order of the lines: the end of
+// the screens, then the stop at the byte bound.
+func TestOnLogGivesTheKindOfEachLine(t *testing.T) {
+	var mu sync.Mutex
+	var kinds []LogKind
+	x := newRec(t, func(c *Config) {
+		c.MaxPairs, c.MaxBytes = 2, 4096
+		c.OnLog = func(k LogKind) {
+			mu.Lock()
+			defer mu.Unlock()
+			kinds = append(kinds, k)
+		}
+	})
+	x.open()
+	for i := 0; i < 3; i++ {
+		x.r.Screen(sample(fmt.Sprintf("screen %d", i)))
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for x.r.takesPairs() {
+		if time.Now().After(deadline) {
+			t.Fatal("the pairs did not stop")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	for i := 0; i < 10; i++ {
+		x.r.OSC7501([]byte(strings.Repeat("p", 1000)))
+	}
+	x.r.Close()
+	mu.Lock()
+	got := append([]LogKind(nil), kinds...)
+	mu.Unlock()
+	if want := []LogKind{LogScreensEnded, LogStopped}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("kinds %v, want %v", got, want)
+	}
+	if l := x.log.all(); len(l) != 2 || !strings.Contains(l[0], "no more screens") || !strings.Contains(l[1], "stopped") {
+		t.Fatalf("log %q", l)
 	}
 }
 
