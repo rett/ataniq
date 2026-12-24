@@ -242,6 +242,52 @@ func TestManagedInterrupt(t *testing.T) {
 		x.advance(time.Nanosecond)
 		x.intrWant("i3", resultDone, "")
 	})
+	t.Run("MalformedIsCounted", func(t *testing.T) {
+		x := newIntrFixture(t, errSendNotPermitted)
+		x.openWindow(deskcontrol.OpInterrupt)
+		before := x.commands()
+		params := strings.Replace(x.intrParams(x.intrCommand("i1")), `}`, `,"extra":1}`, 1)
+		if r := x.ask(clientapi.OpLeadInterrupt, params); r.OK || r.Error == nil || r.Error.Code != clientapi.CodeForbidden {
+			t.Fatalf("a malformed interrupt = %+v %+v", r, r.Error)
+		}
+		if asked, keys := x.keys.seen(); x.commands() != before || asked != 0 || len(keys) != 0 {
+			t.Fatal("a malformed interrupt wrote a command or reached the holder")
+		}
+		// It was counted once: one refusal fewer than the limit now closes
+		// the window, and two fewer do not.
+		p := x.x.r.owner()
+		conn := x.m.desk.State(p).Conn
+		for range deskcontrol.DefaultRefusalsToClose - 2 {
+			x.m.desk.NoteRefusal(p, conn)
+		}
+		if x.m.desk.State(p).Window == nil {
+			t.Fatal("the malformed interrupt was counted more than once")
+		}
+		x.m.desk.NoteRefusal(p, conn)
+		if x.m.desk.State(p).Window != nil {
+			t.Fatal("the malformed interrupt was not counted")
+		}
+	})
+	t.Run("JournalRefusesTheAdmission", func(t *testing.T) {
+		x := newIntrFixture(t, errSendNotPermitted)
+		x.openWindow(deskcontrol.OpInterrupt)
+		j := x.m.journal
+		j.mu.Lock()
+		j.fault = func(stage string) error {
+			// The admission's pin check, before its record: commit holds
+			// j.mu, and the failure breaks the journal.
+			if stage == "read" {
+				j.fault = nil
+				return errors.New("the pin cannot be read")
+			}
+			return nil
+		}
+		j.mu.Unlock()
+		x.intrRefused(x.keys, "i1", "")
+		if asked, _ := x.keys.seen(); asked != 1 || j.Available() {
+			t.Fatalf("the interrupt did not fail at its admission: asked %d, journal available %v", asked, j.Available())
+		}
+	})
 	t.Run("RepeatAndRecovery", testIntrRepeat)
 	t.Run("NotBehindASend", testIntrNotBehindASend)
 	t.Run("WindowOffersInterrupt", testIntrOffer)
@@ -322,19 +368,37 @@ func testIntrRepeat(t *testing.T) {
 	params := x.intrParams(cmd)
 	lookup := x.intrParams(clientapi.ReceiptLookup{Op: clientapi.OpLeadInterrupt, Command: cmd})
 
-	// While the request asks the holder, another with the same ID is admitted
-	// and answered. Admit refuses the first, which then reads the receipt.
+	// A status read gives the context of an authenticated request.
+	var authenticated context.Context
+	x.keys.set(func(ctx context.Context, _ string) bool { authenticated = context.WithoutCancel(ctx); return true }, nil)
+	if s, _ := x.status(); !s.Offers(clientapi.WindowOpInterrupt) || authenticated == nil {
+		t.Fatalf("offered %v", s.OfferedOps)
+	}
+	x.keys.set(nil, nil)
+	// Between the request's first journal lookup and its question, at its
+	// first waiver check, another with the same ID is admitted and answered.
+	// That runs outside the question, whose bound is real time. The request
+	// then asks the holder, Admit refuses it, and it reads the receipt.
 	ops := x.x.desk.h.(*deskOperations)
+	permit := ops.interrupts.permit
+	var once bool
 	var inner any
 	var fail *clientapi.ErrorBody
-	x.keys.set(func(ctx context.Context, _ string) bool {
-		x.keys.set(nil, nil)
-		inner, fail = ops.interrupt(context.WithoutCancel(ctx), x.target, json.RawMessage(params))
-		return true
-	}, nil)
+	ops.interrupts.permit = func() error {
+		if !once {
+			once = true
+			inner, fail = ops.interrupt(authenticated, x.target, json.RawMessage(params))
+		}
+		return permit()
+	}
 	first := x.ask(clientapi.OpLeadInterrupt, params)
 	if b, err := json.Marshal(inner); !first.OK || fail != nil || err != nil || !bytes.Equal(b, first.Result) {
 		t.Fatalf("two requests at once = %+v %+v and %s %+v", first, first.Error, b, fail)
+	}
+	// The status read and both requests asked, so the outer one passed the
+	// question and reached Admit; only the inner one wrote a key.
+	if asked, keys := x.keys.seen(); asked != 3 || len(keys) != 1 {
+		t.Fatalf("the holder was asked %d times and got %+v", asked, keys)
 	}
 	if got, err := clientapi.DecodeDeskReceipt(first.Result, "i1"); err != nil || got.Result != resultDone {
 		t.Fatalf("receipt %+v, %v", got, err)
@@ -350,6 +414,12 @@ func testIntrRepeat(t *testing.T) {
 		}
 	}
 	same("under the window")
+	// The receipt is read before the waiver and before the question.
+	x.setRefusal(errInterruptNotPermitted)
+	x.keys.set(intrSaysNo, nil)
+	same("while the waiver refuses and the holder takes none")
+	x.setRefusal(nil)
+	x.keys.set(nil, nil)
 	other := cmd
 	other.WindowEpoch++
 	if r := x.ask(clientapi.OpLeadInterrupt, x.intrParams(other)); r.OK || r.Error == nil || r.Error.Code != "command-conflict" {
