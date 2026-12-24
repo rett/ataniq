@@ -2177,8 +2177,9 @@ folder whose `share/` holds the lists (and, in `pre` and `post`, whose
   Each file is read in its own syntax. A shell profile is read as shell
   words: an assignment at the start of a command, the names `export`,
   `declare`, `typeset`, `readonly` and `env` set, `setenv` (csh) and, in
-  a `.fish` file, `set`, and the name an assigning expansion sets
-  (`${NAME=...}`, `${NAME:=...}`, zsh's `${NAME::=...}`), also in double
+  a `.fish` file, `set` (a query, `set -q`, and an erasure, `set -e`, set
+  nothing; a command after `and`, `or`, `not` or `begin` is read), and the
+  name an assigning expansion sets (`${NAME=...}`, `${NAME:=...}`, zsh's `${NAME::=...}`), also in double
   quotes; comments, single-quoted text, other values, substitutions and
   here-documents are never read for names, and a `[[ ... ]]` conditional
   is one expression up to its `]]` (a parenthesis of a regular

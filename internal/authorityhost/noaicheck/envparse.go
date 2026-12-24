@@ -962,6 +962,19 @@ var shReserved = map[string]bool{
 	"while": true, "until": true, "esac": true, "{": true, "}": true, "!": true, "time": true,
 }
 
+// fishReserved are fish's own words of that kind: "set -q X; or set -gx X v"
+// sets X.
+var fishReserved = map[string]bool{"and": true, "or": true, "not": true, "begin": true}
+
+// fishSetsNothing reports whether the flag of fish's set makes it a query or
+// an erasure: --query, --erase, or a q or e among short flags (-gq).
+func fishSetsNothing(flag string) bool {
+	if strings.HasPrefix(flag, "--") {
+		return flag == "--query" || flag == "--erase"
+	}
+	return strings.ContainsAny(flag, "qe")
+}
+
 // srcWord is the path word of a "." or "source" command: its text with
 // quotes removed and expansions kept as written, and whether it holds an
 // expansion (a word without one is a literal path, "$" and all). A command
@@ -985,7 +998,8 @@ type forList struct {
 // the names of the assignments at the start of a command (NAME=value
 // cmd ... included), the names that export, declare, typeset, readonly
 // and env set, the first argument of setenv (csh) and, in a fish file, of
-// set, and the names an assigning expansion sets (${NAME:=...}, wherever it
+// set (not of a query or an erasure, set -q and set -e, which set
+// nothing), and the names an assigning expansion sets (${NAME:=...}, wherever it
 // is expanded). A value is not read for names otherwise. "builtin" and
 // "command" are passed over with their flags, and the command after them is
 // read as if they were not there; "command -v" and "command -V" run none.
@@ -1207,7 +1221,7 @@ loop:
 				set(w.assign, w, fn())
 				continue
 			}
-			if !w.exp && shReserved[w.lit] {
+			if !w.exp && (shReserved[w.lit] || (fish && fishReserved[w.lit])) {
 				continue
 			}
 			if !w.exp && w.lit == "[[" {
@@ -1315,6 +1329,9 @@ loop:
 			}
 		case argFirst, argSetenv:
 			if !w.exp && strings.HasPrefix(w.lit, "-") {
+				if args == argFirst && fishSetsNothing(w.lit) {
+					args = argNone
+				}
 				continue
 			}
 			if !w.exp {
