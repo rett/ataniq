@@ -863,11 +863,14 @@ a durable admitted record in the control journal. The daemon never sends a
 message again by itself: there is no retry, queue or timer. The expected turn
 of the admission is zero. A principal may have six sends admitted in any
 minute; this count starts again at a daemon restart. A refused, malformed or
-unoffered send writes nothing to the lead. The daemon takes one send at a
-time for all leads, so a holder that does not answer delays every other
-send: for up to the 300 ms of the question before the admission, and after
-the admission for up to the holder's 30-second control timeout plus the
-connect.
+unoffered send writes nothing to the lead.
+
+The daemon takes one send at a time for each lead. A holder that does not
+answer delays the other sends to that lead, and a repeat of the same command
+ID: for up to the 300 ms of the question before the admission, and after the
+admission for up to the holder's 30-second control timeout plus the connect.
+Sends to other leads do not wait for it in the daemon. One desk connection
+still has its requests answered one at a time.
 
 ### Refused before admission
 
