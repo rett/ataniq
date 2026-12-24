@@ -1371,7 +1371,8 @@ func dlakClaudeInputs(t *testing.T) {
 		"Do the task in your user instructions now. Commit the result on this branch, show the commit and the check result, then stop."}; !slices.Equal(lead.Agent.Argv, want) {
 		t.Errorf("the arguments are %q, want %q", lead.Agent.Argv, want)
 	}
-	if want := []string{"DISABLE_UPDATES=1", "DISABLE_INSTALLATION_CHECKS=1", "DISABLE_TELEMETRY=1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "CLAUDE_CODE_NO_FLICKER=1"}; !slices.Equal(lead.Agent.Env, want) {
+	if want := []string{"DISABLE_UPDATES=1", "DISABLE_INSTALLATION_CHECKS=1", "DISABLE_TELEMETRY=1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
+		"CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1", "DISABLE_ERROR_REPORTING=1", "BUN_ENABLE_CRASH_REPORTING=0", "CLAUDE_CODE_NO_FLICKER=1"}; !slices.Equal(lead.Agent.Env, want) {
 		t.Errorf("the environment is %q, want %q", lead.Agent.Env, want)
 	}
 	if want := map[string]string{"term": "xterm-256color", "colorterm": "truecolor", "lang": "C.UTF-8"}; !maps.Equal(lead.Inputs.Terminal, want) {

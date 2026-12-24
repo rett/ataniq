@@ -236,7 +236,11 @@ K_CLAUDE_EFFORT=medium # agent.argv
 K_CLAUDE_MODE=acceptEdits # agent.argv, the card's provider.permission_mode and the settings' defaultMode
 K_CLAUDE_CLASS=accept-edits # the card's provider.class: the launch policy's class of that mode
 K_CLAUDE_PROMPT='Do the task in your user instructions now. Commit the result on this branch, show the commit and the check result, then stop.' # agent.argv, last
-K_CLAUDE_ENV='"DISABLE_UPDATES=1","DISABLE_INSTALLATION_CHECKS=1","DISABLE_TELEMETRY=1","CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1","CLAUDE_CODE_NO_FLICKER=1"' # agent.env; the last selects the renderer the screen recogniser reads (canary-prepare.sh, pass B)
+# Three of the switches below turn off the automatic plugin marketplace of the
+# client, its error reports and the crash uploads of its runtime. The last of
+# the three is an enable switch, so it is 0. They bind the client, not a
+# program the lead runs.
+K_CLAUDE_ENV='"DISABLE_UPDATES=1","DISABLE_INSTALLATION_CHECKS=1","DISABLE_TELEMETRY=1","CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1","CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1","DISABLE_ERROR_REPORTING=1","BUN_ENABLE_CRASH_REPORTING=0","CLAUDE_CODE_NO_FLICKER=1"' # agent.env; the last selects the renderer the screen recogniser reads (canary-prepare.sh, pass B)
 K_CLAUDE_COLORTERM=truecolor # terminal.colorterm of canary pass B
 K_CLAUDE_LANG=C.UTF-8 # terminal.lang of canary pass B
 K_CLAUDE_WORK_INSIDE=/work # internal/leadsandbox/profile WorkRootInside; the lead's tree is WorkRootInside/PROJECT, the folder that the trust entry names
@@ -281,7 +285,7 @@ recordings-age-off root, lead
 # The digest of golden-claude/, as K_PROFILE_DIGEST is that of golden/. It
 # covers the settings' SHA-256, the version, the environment and the network
 # policy: a change of one needs a new value here and new goldens.
-K_CLAUDE_PROFILE_DIGEST=32d1664610cef1f972695fb635fd95d72c7cc181ef63a7d660e229b601d6cd29
+K_CLAUDE_PROFILE_DIGEST=8ca873dd9e07932597ce18f9516624bfa0fc040d938e114a546930e10a5ff752
 
 # The values of the update mode (--update). The prompt of --start continue is
 # this constant alone: no text of a command line or a file becomes part of it.
