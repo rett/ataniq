@@ -171,7 +171,7 @@ func hintFor(sub string, err error) string {
 	case errors.Is(err, mirror.ErrNotMirror):
 		return "Run '" + program + " init' first."
 	case errors.Is(err, intake.ErrNotVerified):
-		return "Run '" + program + " verify' for this branch, and then integrate again."
+		return "Run '" + program + " verify' for this branch, and then integrate again. An intake under a policy needs a verify with the same --policy."
 	case errors.Is(err, intake.ErrMoved):
 		return "Run '" + program + " review' again and sign off the new review."
 	case errors.Is(err, mirror.ErrRepositoryPath):

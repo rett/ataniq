@@ -355,6 +355,42 @@ func TestIntegrateOrdinaryNeedsTheChangeSignOff(t *testing.T) {
 	s.unmoved("no --accept-change")
 }
 
+// TestReviewPolicyNamesAnotherPass: under a policy the line of a pass that was
+// made without it says so, and the refused integration says which verify it
+// needs. The same review without a policy has no such words.
+func TestReviewPolicyNamesAnotherPass(t *testing.T) {
+	s := newPolicyScene(t)
+	s.change(map[string]string{"docs/a.md": "a\n"})
+	s.mustOK(s.sub("verify", "--gate", "build=make build", "--gate", "test=make test", "--role", testRole, "--branch", "feature",
+		"--sandbox", s.template, "--records", s.records, "--work", s.work))
+	const words = ", not made under this policy"
+	passes := func(text string) (lines []string) {
+		for _, l := range strings.Split(text, "\n") {
+			if strings.HasPrefix(l, "  pass of ") {
+				lines = append(lines, l)
+			}
+		}
+		return lines
+	}
+	r := s.reviewPolicy("--records", s.records)
+	if got := passes(r.text); len(got) != 1 || !strings.HasSuffix(got[0], words+", the newest, which decides") {
+		t.Errorf("a pass without the policy: %q", got)
+	}
+	code, out, errb := s.sub("integrate", s.signedArgs(r)...)
+	if code != exitRefused || out != "" || !strings.HasSuffix(errb, "An intake under a policy needs a verify with the same --policy.\n") {
+		t.Errorf("integrate: exit %d\n%s\n%s", code, out, errb)
+	}
+	plain := s.review(testRole, "feature", acceptedTopic, "--records", s.records)
+	if got := passes(plain.text); len(got) != 1 || strings.Contains(plain.text, words) {
+		t.Errorf("a review without a policy:\n%s", plain.text)
+	}
+	s.mustOK(s.verifyPolicy())
+	r = s.reviewPolicy("--records", s.records)
+	if got := passes(r.text); len(got) != 2 || strings.Contains(got[0], words) || !strings.HasSuffix(got[1], words) {
+		t.Errorf("a pass under the policy, then the older one: %q", got)
+	}
+}
+
 // TestIntegrateOrdinaryNeedsOwner: every reason of the verdict refuses the
 // ordinary form before the integration is called.
 func TestIntegrateOrdinaryNeedsOwner(t *testing.T) {

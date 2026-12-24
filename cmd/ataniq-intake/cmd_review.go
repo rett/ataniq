@@ -150,7 +150,7 @@ func (e *env) cmdReview(args []string) int {
 	printCommits(p, rev)
 	printChanges(p, rev)
 	if store != nil {
-		printVerifications(p, vers)
+		printVerifications(p, vers, pol)
 	}
 	printSignOff(p, rev, rules, underPolicy)
 	if pol != nil {
@@ -199,8 +199,9 @@ func printChanges(p *printer, rev *intake.Review) {
 // printVerifications prints the verification records of the tip, newest
 // first, with the gates that each stands for. The newest record decides
 // whether integrate accepts the tip. It is printed before the sign-off, so
-// that the owner sees which gates a pass stands for.
-func printVerifications(p *printer, vers []intake.VerificationRecord) {
+// that the owner sees which gates a pass stands for. Under a policy, pol, a
+// pass that was not made under it does not count, and its line says so.
+func printVerifications(p *printer, vers []intake.VerificationRecord, pol *policy.Policy) {
 	if len(vers) == 0 {
 		p.f("Verification: no verification recorded for this tip")
 		return
@@ -211,8 +212,11 @@ func printVerifications(p *printer, vers []intake.VerificationRecord) {
 		v := vers[i]
 		shown++
 		note := ""
+		if pol != nil && v.Passed && v.PolicyDigest != pol.Digest() {
+			note = ", not made under this policy"
+		}
 		if i == len(vers)-1 {
-			note = ", the newest, which decides"
+			note += ", the newest, which decides"
 		}
 		p.f("%s%s of %s, plan digest %s%s", indent, verdict(v), utc(v.Started), v.PlanDigest, note)
 		printGates(p, indent+indent, v.Gates)

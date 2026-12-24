@@ -4,6 +4,7 @@
   the policy. The review also prints `Policy digest: HEX` and a verdict,
   `Verdict: ordinary` or `Verdict: needs-owner:` with each reason and its
   count (`flagged`, `binary`, `too-large`, `target`, `gates`, `no-pass`).
+  The line of a recorded pass that was not made under the policy says so.
   `--path-rule` does not go with it.
 - `ataniq-intake verify --policy FILE` runs exactly the policy's gates with the
   sandbox template that the policy names, and refuses another template

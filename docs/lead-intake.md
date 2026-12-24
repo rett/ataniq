@@ -490,7 +490,9 @@ It prints:
   the project for this tip, newest first, each with its outcome, its start
   time, its plan digest and its **gates** (name and command), before the
   sign-off, and a count of the earlier ones that are not shown; or a line that
-  says that none is recorded. The newest record decides, as for `integrate`;
+  says that none is recorded. The newest record decides, as for `integrate`.
+  Under a policy, the line of a pass that does not count for it says "not made
+  under this policy";
 - the section **Needs your sign-off**: each path that needs its own sign-off,
   with the kind of each flag, its reason and the exact `--accept-path`
   argument to type.
