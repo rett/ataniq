@@ -1304,10 +1304,10 @@ What to know before a Claude lead's first start:
 agent-kit.sh --dry
 agent-kit.sh --self-test
 agent-kit.sh --self-test case DIR
-agent-kit.sh --self-test write ROOT OUT [standin|claude]
+agent-kit.sh --self-test write ROOT OUT [standin|claude|claude-memory]
 agent-kit.sh --self-test update ROOT OUT fresh|continue
 agent-kit.sh --write OUT --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH] [--standin PATH]
-agent-kit.sh --write OUT --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH] [--capture-disposable PROJECT]
+agent-kit.sh --write OUT --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH] [--capture-disposable PROJECT] [--memory-dir DIR --memory-list FILE]
 agent-kit.sh --update OUT --start fresh|continue --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --provider-host NAME [--revision N] [--pasta PATH] [--bwrap PATH]
 ```
 
@@ -1327,7 +1327,8 @@ agent-kit.sh --update OUT --start fresh|continue --agent claude --agent-file PAT
   `bad/`; it writes nothing. `--self-test case DIR` runs one case folder from
   anywhere. `--self-test write ROOT OUT` is the code of `--write` over a
   sample root, with the sample's arguments and the reserved provider host, for
-  the stand-in or the agent named after `OUT`:
+  the stand-in or the agent named after `OUT`, or with `claude-memory` for the
+  Claude lead with the sample's memory files:
   `ROOT` must hold the regular file `.devlaunch-agent-kit-sample`, and `OUT`
   lies below it. `--self-test update ROOT OUT fresh|continue` is the code of
   `--update` in the same way, with the arguments of `sample-update/args`, over a
@@ -1337,12 +1338,13 @@ agent-kit.sh --update OUT --start fresh|continue --agent claude --agent-file PAT
   first mode's `golden-claude/lead.json`, and `golden-update-version` over
   `sample-update/lead.json`, which names another client version.
 - With `--write`, in order and with nothing made before the last check passed:
-  the arguments, the projects file, the task and the pack's files are judged
-  first (a refusal there reads nothing else of the host); then `OUT`; then the
-  host, with the hash of a Claude lead's agent last; then `OUT` is made (mode
-  0700), the agent is copied into it (mode 0600) and hashed there, and the
-  files, `SHA256SUMS` (in the form `sha256sum -c` takes, in the order of the
-  table below) and `STEPS` are written, each mode 0600.
+  the arguments, the projects file, the task, the memory list with its files and
+  the pack's files are judged first (a refusal there reads nothing else of the
+  host); then `OUT`; then the host, with the hash of a Claude lead's agent last;
+  then `OUT` is made (mode 0700), the agent is copied into it (mode 0600) and
+  hashed there, the memory files are copied and hashed there in the same way,
+  and the files, `SHA256SUMS` (in the form `sha256sum -c` takes, in the order of
+  the table below) and `STEPS` are written, each mode 0600.
 
 ### The arguments
 
@@ -1421,6 +1423,32 @@ the hand-over would then give the copy. The
 self-test's sample with the option, `sample-claude-capture/args`, renders
 `golden-claude-capture/STEPS`, that folder's one file.
 
+`--memory-dir DIR` and `--memory-list FILE` are for `--write` with
+`--agent claude` only, both or neither. They seed a new lead's project memory:
+the kit copies the files that the list names, and no other file of `DIR`. The
+stand-in refuses them because a trial lead gets nothing real, and the update mode
+refuses them because the memory is seeded once: from then on it is the lead's
+own. `--dry` takes no such option. The kit prints no step for these files yet.
+
+- `--memory-dir DIR`: an absolute clean path to a folder, not a link, that is not
+  the workspace and does not lie below it, also not through a link on the way.
+- `--memory-list FILE`: an absolute clean path, not in the workspace either, to a
+  regular file, not a link, of at most 16 KiB of printable ASCII and LF, every
+  line ending in LF. Each line is the name of one file directly in `DIR`: at most
+  128 names, none twice, each at most 100 bytes of letters, digits and `. _ -`,
+  starting with a letter or a digit and ending in `.md`. There is no blank line,
+  no comment and no subfolder, so that the digest covers exactly what is copied.
+  `MEMORY.md` must be among the names: it is the index the client reads first, and
+  without it the others are never found.
+- Each file is a readable regular file, not a link, of 1 byte to 64 KiB, and all
+  of them together are at most 1 MiB. A file holds no control byte but LF and
+  tab (no CR, no DEL). Text that is not ASCII is allowed.
+
+A refusal (`memory`) of a line or of its file names the line's number and never
+the name. The self-test's sample with the options, `sample-claude-memory/`,
+renders `golden-claude-memory/memory.sha256`, that folder's one file; every other
+file is `golden-claude`'s.
+
 ### The files
 
 Each file is rendered whole or not at all. In `OUT` each is mode 0600 and
@@ -1461,6 +1489,21 @@ hook has its own folder, so the stand-in's is never replaced:
 | `guard-hook` | `/usr/lib/ataniq-devlaunch-agents/qargi-claude-2.1.351/guard-hook` | `root:root` 0555 |
 | `claude` | `/usr/lib/ataniq-devlaunch-agents/claude-2.1.351/claude` | `root:root` 0555 |
 
+With `--memory-dir` and `--memory-list`, `OUT` also holds these two, which no row
+above lists:
+
+- `OUT/memory`, mode 0700: the copies of the listed files, each mode 0600.
+- `OUT/memory.sha256`, mode 0600: one line `HEX  NAME` for each copy, in the
+  order of the list, as `sha256sum` prints them. The hashes are those of the
+  copies. The SHA-256 of this file itself is the digest the owner is shown, and
+  the kit prints it as `wrote memory.sha256 sha256 HEX`. It covers the names,
+  their order and the bytes.
+
+`SHA256SUMS` does not list them: it holds what the `check` step finds installed.
+The kit prints the names and the hashes and never a word of a file's content,
+and nothing of these files gets into `STEPS`. `OUT` then holds private notes.
+Remove `OUT/memory` after the lead's first start.
+
 The holder hashes the agent and the settings at each start. It does not hash the
 guard hook: only the `check` step compares that.
 
@@ -1478,10 +1521,11 @@ inputs (`PROJECT`, `lead.d`, `lead.d/git-identity` and the empty
 folder with the agent's folder, the guard hook's and `tools` (all `root:root` 0755),
 `tools/pasta` (`root:root` 0555), the lock `lead.lock` (`root`, the workload
 user's group, 0640, empty) and the stamp `lead.provisioned` (`root:root` 0644,
-empty). `OUT` holds no secret but a copy of the agent, and it stays out of
-the repository: the kit refuses an `OUT` that lies in its checkout, that
-exists, or whose parent is not an existing folder. The inputs and their
-sources are public on the host (N7 4.1).
+empty). `OUT` holds no secret but a copy of the agent and, with the memory
+options, the private notes in `OUT/memory`, and it stays out of the repository:
+the kit refuses an `OUT` that lies in its checkout, that exists, or whose parent
+is not an existing folder. The inputs and their sources are public on the host
+(N7 4.1).
 
 ### The gate peers entry of a lead
 
@@ -2112,6 +2156,8 @@ A refusal prints `refused: CODE DETAIL` before anything was made:
   with `--update` or for the stand-in, the checkout's `AGENTS.md` does not
   hold the agent rule on recordings, or the kit runs as the project's holder
   or workload account;
+- `memory`: a rule of `--memory-dir`, of `--memory-list`, of the list or of a
+  file it names, or the options are given with `--update` or for the stand-in;
 - `workspace`, `upstream`, `branch`, `provider-host`, `revision`, `tool`,
   `standin`, `agent`, `model`, `task` and `budget`: the rule of that argument or
   file;
