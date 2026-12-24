@@ -2998,6 +2998,7 @@ func TestDevLaunchAgentKitUpdate(t *testing.T) {
 		{"StepsAreInputsOnly", dlakUpdateSteps},
 		{"NoStepWritesIntoTheWorkspace", dlakUpdateNoWorkspace},
 		{"InstalledFilesRefused", dlakUpdateInstalledRefused},
+		{"LiveStampOwnerIsRoot", dlakUpdateStampOwner},
 		{"HostRefused", dlakUpdateHostRefused},
 		{"ArgumentsRefused", dlakUpdateArgsRefused},
 		{"SelfTestRendersTheUpdateGoldens", dlakUpdateSelfTest},
@@ -3317,10 +3318,13 @@ func dlakUpdateInstalledRefused(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, badStamp},
-		// The daemon's rules of the stamp (managedprovision CheckStamp). In a
-		// sample the stamp's owner is the user the kit runs as: a file of another
-		// owner cannot be made here without privilege, so the owner rule is held
-		// only by reading the kit.
+		// The daemon's rules of the stamp (managedprovision CheckStamp): the link
+		// count and the mode are run here. In a sample the stamp's owner is the
+		// user the kit runs as, so these runs take the test's own file. A file of
+		// another owner cannot be made here without privilege, and the live mode
+		// is refused before it reads the host, so neither a refusal for the owner
+		// nor the live owner root is run: dlakUpdateStampOwner holds the live
+		// rule by reading the kit.
 		{"a stamp that the group can write", good, func(t *testing.T, dir string) { dlakChmod(t, dir+"/lead.provisioned", 0o664) }, stampRule},
 		{"a stamp that others can read and write", good, func(t *testing.T, dir string) { dlakChmod(t, dir+"/lead.provisioned", 0o646) }, stampRule},
 		{"a stamp that can be run", good, func(t *testing.T, dir string) { dlakChmod(t, dir+"/lead.provisioned", 0o744) }, stampRule},
@@ -3403,6 +3407,33 @@ func dlakRemove(t *testing.T, p string) {
 	t.Helper()
 	if err := os.Remove(p); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// dlakUpdateStampOwner: by the kit's text, the stamp's owner is root in a live
+// run. judge_stamp wants uid 0 and takes the kit's own user only in a sample;
+// SAMPLE is 0 by default and in the live write and update, and only the sample
+// root and the self-test's own renders set it to 1.
+func dlakUpdateStampOwner(t *testing.T) {
+	script := string(dlakRead(t, dlakScript))
+	judge := dlakFunc(script, "judge_stamp")
+	if !strings.Contains(judge, "\n  _sto=0\n  [ \"$SAMPLE\" = 0 ] || _sto=$MY_UID\n") || strings.Count(judge, "_sto=") != 2 ||
+		!strings.Contains(judge, `[ "$3" != "$_sto" ]`) || strings.Count(judge, "$_sto") != 1 {
+		t.Errorf("judge_stamp does not want owner 0 with the sample's user as the only other owner:\n%s", judge)
+	}
+	if !regexp.MustCompile(`(?m)^SAMPLE=0$`).MatchString(script) || !strings.Contains(dlakFunc(script, "real_write"), "\n  ROOT=/ ROOTP='' SAMPLE=0 LIVE=1 ST_MODE=0\n") ||
+		!strings.Contains(dlakFunc(script, "real_update"), "\n  real_write \"$@\"\n") {
+		t.Error("the live write and update do not run with SAMPLE=0")
+	}
+	var sets []string
+	for _, f := range []string{"sample_root", "st_golden", "st_golden_update", "st_bad_one"} {
+		sets = append(sets, regexp.MustCompile(`SAMPLE=1`).FindAllString(dlakFunc(script, f), -1)...)
+	}
+	if n := strings.Count(script, "SAMPLE=1"); n != len(sets) || n == 0 {
+		t.Errorf("SAMPLE=1 is set %d times, %d of them in the sample root and the self-test", n, len(sets))
+	}
+	if !strings.Contains(dlakFunc(script, "sample_root"), "/.devlaunch-agent-kit-sample") {
+		t.Error("the sample root does not require its marker file")
 	}
 }
 
