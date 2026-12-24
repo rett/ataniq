@@ -17,6 +17,8 @@ type tunnel struct {
 	br   *bufio.Reader // the client's reader, holding its early bytes
 	up   net.Conn
 	host string
+	// hello is set once the first record was an accepted ClientHello.
+	hello bool
 
 	upBytes, downBytes atomic.Int64
 	base               time.Time    // the monotonic origin of last
@@ -38,6 +40,7 @@ func (t *tunnel) run() string {
 	if end != "" {
 		return end
 	}
+	t.hello = true
 	client.SetReadDeadline(time.Time{})
 
 	t.base = time.Now()
