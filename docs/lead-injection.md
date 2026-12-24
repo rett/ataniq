@@ -260,16 +260,22 @@ and never guesses.
 
 A payload is either a query (it starts with `?`) or a report. A report is
 fields separated by `:`, each `key=value`, with no key twice. `state` is
-required: `idle`, `working`, `done`, `blocked`, `error` or `clear`. `app` and
-`kind` are tokens of letters, digits, `-` and `_` up to 64 bytes. `msg` and
+required: `idle`, `working`, `done`, `blocked`, `error` or `clear`. `app`,
+`kind` and `id` are tokens of letters, digits, `-` and `_` up to 64 bytes; a
+report in which one of them is empty or anything else is unreadable. `msg` and
 `title` are base64 of valid UTF-8, decoded with control and bidirectional
 characters replaced and cut to 1024 bytes. Other keys are ignored and counted.
 
-The report forms recorded from the two agents:
+`id` names a background task of the agent. A report with an `id` is about that
+task; a report without one is about the session.
+
+The report forms recorded from the two agents. claude 2.1.351 is not a tested
+version; its row only shows the form of a report with an `id`:
 
 | Agent | Payloads recorded |
 | --- | --- |
 | claude 2.1.325 | `state=idle:app=claude-code`, `state=working:app=claude-code`, `state=done:app=claude-code`, `state=blocked:app=claude-code:kind=permission:msg=<base64>`, `state=clear` |
+| claude 2.1.351 | `state=working:app=claude-code:id=b5en3r2bz:title=<base64>` (a task opens), `state=clear:id=b5en3r2bz` (it closes, with no app), `state=done:app=claude-code` (the session) |
 | codex 0.169 | `state=idle:app=codex`, `state=working:app=codex`, `state=done:app=codex`, `state=blocked:app=codex:kind=permission`, `state=clear` |
 
 `state=clear` has no app. The tracker keeps it as the last report.
