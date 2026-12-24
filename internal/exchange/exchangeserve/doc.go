@@ -47,7 +47,12 @@
 //     2 000 000 entries ([safefs.Root.TreeSize]). A walk that fails for
 //     another reason than a limit, as a walk may while the lead writes an
 //     object, is tried again, three walks in all; when the third fails too
-//     the code is hostile-tree.
+//     the code is hostile-tree. Every entry below .git/objects must be a
+//     regular file or a real folder: a symlink (which the size walk counts
+//     as 0 bytes and git would follow out of the measured tree), a FIFO, a
+//     socket or a device is refused with hostile-tree. This walk is the
+//     serving side's own: clonecheck reads through safefs, which lists no
+//     folder.
 //  8. git: /usr/bin/git-upload-pack is there and may be executed, checked
 //     in both modes so that a measure shows it too.
 //  9. A measure is answered with the size line and returns 0. A pack is

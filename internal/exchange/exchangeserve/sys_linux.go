@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"ataniq/internal/exchange/safefs"
 )
 
 // errSocket is the refusal of the socket test.
@@ -142,6 +144,72 @@ func (r *helloReader) read(fd int, p []byte) (int, error) {
 			return 0, io.EOF
 		}
 		return n, nil
+	}
+}
+
+// plainObjects walks clone/.git/objects by descriptors, never through a
+// symlink, and returns [errNotPlain] for the first entry that is neither a
+// regular file nor a real folder, or for folders nested deeper than
+// [safefs.MaxDepth]. Any other error is the walk's own (a lead that changes
+// the folder during the walk). It runs after the size walk has bounded the
+// number of entries.
+func plainObjects(clone string) error {
+	fd, err := openDir(unix.AT_FDCWD, clone+"/.git/objects")
+	if err != nil {
+		if err == unix.ELOOP || err == unix.ENOTDIR {
+			return errNotPlain
+		}
+		return err
+	}
+	return walkPlain(fd, 0)
+}
+
+func openDir(dirfd int, name string) (int, error) {
+	for {
+		fd, err := unix.Openat(dirfd, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		if err != unix.EINTR {
+			return fd, err
+		}
+	}
+}
+
+// walkPlain checks the folder fd, which it closes, and the folders below it.
+func walkPlain(fd, depth int) error {
+	dir := os.NewFile(uintptr(fd), "objects")
+	defer dir.Close()
+	for {
+		names, rerr := dir.Readdirnames(256)
+		for _, n := range names {
+			var st unix.Stat_t
+			if err := unix.Fstatat(fd, n, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+				return err
+			}
+			switch st.Mode & unix.S_IFMT {
+			case unix.S_IFREG:
+			case unix.S_IFDIR:
+				if depth+1 >= safefs.MaxDepth {
+					return errNotPlain
+				}
+				cfd, err := openDir(fd, n)
+				if err == unix.ELOOP || err == unix.ENOTDIR {
+					return errNotPlain // swapped for a link or a file since the stat
+				}
+				if err != nil {
+					return err
+				}
+				if err := walkPlain(cfd, depth+1); err != nil {
+					return err
+				}
+			default:
+				return errNotPlain
+			}
+		}
+		if rerr == io.EOF {
+			return nil
+		}
+		if rerr != nil {
+			return rerr
+		}
 	}
 }
 

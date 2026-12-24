@@ -114,6 +114,19 @@ func makeView(t *testing.T, project string) (root, clone string) {
 	return root, clone
 }
 
+// swapForLink moves the folder p to a place outside the clone and puts a
+// symlink to it in its place.
+func swapForLink(t *testing.T, p string) {
+	t.Helper()
+	elsewhere := filepath.Join(t.TempDir(), "elsewhere")
+	if err := os.Rename(p, elsewhere); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, p); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // recorder is a final step that records what it got.
 type recorder struct {
 	calls      int

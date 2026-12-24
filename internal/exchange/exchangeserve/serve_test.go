@@ -78,6 +78,40 @@ func refusalRows() []refusalRow {
 			}
 			t.Cleanup(func() { os.Chmod(dir, 0o700) })
 		}},
+		{name: "hostile-tree: a link to a file below the objects", code: "hostile-tree", last: "source-size", spoil: func(t *testing.T, cfg *Config, clone string) {
+			outside := filepath.Join(t.TempDir(), "outside")
+			writeFile(t, outside, "a file the walk never saw\n")
+			fanout := filepath.Join(clone, ".git", "objects", "ab")
+			mkdir(t, fanout, "")
+			if err := os.Symlink(outside, filepath.Join(fanout, strings.Repeat("0", 38))); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "hostile-tree: objects/pack a link", code: "hostile-tree", last: "source-size", spoil: func(t *testing.T, cfg *Config, clone string) {
+			swapForLink(t, filepath.Join(clone, ".git", "objects", "pack"))
+		}},
+		{name: "hostile-tree: a fan-out folder a link", code: "hostile-tree", last: "source-size", spoil: func(t *testing.T, cfg *Config, clone string) {
+			entries, err := os.ReadDir(filepath.Join(clone, ".git", "objects"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, e := range entries {
+				if len(e.Name()) == 2 {
+					swapForLink(t, filepath.Join(clone, ".git", "objects", e.Name()))
+					return
+				}
+			}
+			t.Fatal("the clone has no fan-out folder")
+		}},
+		{name: "hostile-tree: objects/info a link", code: "hostile-tree", spoil: func(t *testing.T, cfg *Config, clone string) {
+			// clonecheck refuses a link on the way to alternates first.
+			swapForLink(t, filepath.Join(clone, ".git", "objects", "info"))
+		}},
+		{name: "hostile-tree: a FIFO below the objects", code: "hostile-tree", last: "source-size", spoil: func(t *testing.T, cfg *Config, clone string) {
+			if err := unix.Mkfifo(filepath.Join(clone, ".git", "objects", "pack", "fifo"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
 		{name: "source-size: bytes", code: "source-size", spoil: func(t *testing.T, cfg *Config, _ string) {
 			cfg.MaxSource = 1
 		}},
