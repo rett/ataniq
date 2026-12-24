@@ -132,8 +132,9 @@ const (
 	// launch: it was never opened, it expired or closed, the desk is locked,
 	// or the window holds another launch or epoch.
 	SendRefusedWindow = "window"
-	// SendRefusedAdmission: the desk refused the admission for another
-	// reason that leaves nothing recorded.
+	// SendRefusedAdmission: the desk refused the admission, before any
+	// record, for another reason that the daemon names (a malformed request,
+	// no randomness for the admission ID).
 	SendRefusedAdmission = "admission"
 )
 

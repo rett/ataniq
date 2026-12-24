@@ -133,6 +133,8 @@ reads the waiver again at each send and refuses the send when the waiver no
 longer permits it. The question whether a lead's holder takes messages, asked
 for `window.status`, for a window request that names send and before a send's
 admission, has one bound of 300 ms for the connection and the answer together
+(the in-memory reads of the directory and the registry before them are not cut
+off, and a question whose reads ran past the bound is a no)
 and connects once, without the 20-second retries of the dial: a missing,
 refused or silent holder is "takes no messages" at once. The status read then
 offers no send and fails for nothing, so the desk keeps its session and its

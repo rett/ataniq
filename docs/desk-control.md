@@ -823,8 +823,11 @@ to a lead whose holder does not take messages is refused before admission and
 spends nothing.
 
 The daemon asks the holder whether it takes messages with one bound of
-300 ms for the whole question: the registry read, the connection and the
-holder's status answer together. It connects once: a missing control socket
+300 ms, which cuts off the connection and the holder's exchange (its greeting
+and its status answer) together. The daemon's reads of its directory and
+registry before them are short reads in memory under the registry's lock. The
+bound does not cut them off, and a question whose reads ran past the bound is
+answered "takes no messages". It connects once: a missing control socket
 (the holder ended by itself and removed it), a refused or busy one, a holder
 that accepts and does not answer, an answer it cannot read and the bound
 passing all count as "takes no messages". The status read then answers at once
@@ -885,17 +888,27 @@ are a closed list:
 - `window`: no open window of this connection allows send on the launch: it
   was never opened with send, expired or closed, the desk is locked, or the
   window holds another launch or epoch.
-- `admission`: the desk refused the admission for another reason, which left
-  nothing recorded.
+- `admission`: the desk refused the request as malformed, or had no randomness
+  for the admission ID. Either refusal comes before the admitted record.
 
 A newer daemon may add a word; a desk that does not know it shows the plain
 refusal. A request that does not decode, including a text or command ID that
 the strict decode refuses, is still `forbidden`, and so is a send under root's
 break-glass window. `forbidden` after admission stays ambiguous, as for a stop:
-the daemon answers it when it cannot report an admitted send, and when the
+the daemon answers it when it cannot report an admitted send, when the
 admission's record could not be written (the record may have reached the
-journal, so the outcome is unknown). The desk reads that as an outcome unknown,
-as before.
+journal, so the outcome is unknown), and for every refusal of the admission
+that is not one of the named ones above, such as a command ID the desk already
+holds. The desk reads that as an outcome unknown, as before.
+
+The daemon never answers `send-refused` for a command ID that may have been
+admitted. A request whose window no longer allows send is answered from the
+journal first, as any retry is. When the journal holds the command ID in any
+form (this send, or one with another epoch, launch or text), when a send with
+that ID is in the daemon's hands on another connection, and when the journal
+cannot be read, the answer stays `forbidden`. A journal that works again and
+holds no record of the ID shows that the send was not admitted, and the
+refusal is then true.
 
 The answer is additive. A desk of this version gets `send-refused` from its
 client as a refusal with its reason and never as an outcome unknown. An older
