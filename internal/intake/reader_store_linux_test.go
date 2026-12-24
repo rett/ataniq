@@ -4,6 +4,7 @@ package intake
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -284,7 +285,12 @@ func TestIntegrateReadsChecksFromTheSecondStore(t *testing.T) {
 		g, req := build(t)
 		pass := g.check(func(r *verify.Result) { r.Output = []byte("exchange-sample-marker\n") })
 		before := mustReadDir(t, g.checksDir)
-		if _, err := Integrate(context.Background(), g.source(), req); err != nil {
+		// Another number than the caller's, so that the record's number can
+		// only come from the Store.
+		other := uint32(os.Geteuid()) + 7
+		g.reader.owner = other
+		ret, err := Integrate(context.Background(), g.source(), req)
+		if err != nil {
 			t.Fatal(err)
 		}
 		if got := g.id(upstreamRef); got != g.tip {
@@ -294,8 +300,56 @@ func TestIntegrateReadsChecksFromTheSecondStore(t *testing.T) {
 		if len(recs) != 1 || recs[0].Tip != g.tip || recs[0].Verification.OutputSHA256 != pass.OutputSHA256 {
 			t.Errorf("intake records %+v, want one that holds %+v", recs, pass)
 		}
+		for what, rec := range map[string]IntakeRecord{"returned": ret, "stored": recs[0]} {
+			if rec.VerificationOwner == nil || *rec.VerificationOwner != other {
+				t.Errorf("the %s record holds the owner %v, want %d", what, rec.VerificationOwner, other)
+			}
+		}
 		if after := mustReadDir(t, g.checksDir); !slices.Equal(after, before) {
 			t.Errorf("files of the second store %q, want %q", after, before)
+		}
+	})
+	t.Run("Verifications is Store", func(t *testing.T) {
+		// The pass is in the folder of the intake record itself, with or
+		// without Verifications, and the record has no such member.
+		for name, same := range map[string]bool{"set to Store": true, "not set": false} {
+			t.Run(name, func(t *testing.T) {
+				g, req := build(t)
+				g.record(nil)
+				req.Verifications = nil
+				if same {
+					req.Verifications = g.store
+				}
+				g.store.owner = uint32(os.Geteuid()) + 9
+				ret, err := Integrate(context.Background(), g.source(), req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				recs := g.intakes()
+				if len(recs) != 1 || ret.VerificationOwner != nil || recs[0].VerificationOwner != nil {
+					t.Errorf("returned %v, stored %+v, want no owner", ret.VerificationOwner, recs)
+				}
+				files, err := filepath.Glob(filepath.Join(g.dir, "*-intake-*.json"))
+				if err != nil || len(files) != 1 {
+					t.Fatalf("%v, intake files %q", err, files)
+				}
+				if data, err := os.ReadFile(files[0]); err != nil || strings.Contains(string(data), "verification_owner") {
+					t.Errorf("%v, the file holds the member:\n%s", err, data)
+				}
+			})
+		}
+	})
+	t.Run("an owner that is no account", func(t *testing.T) {
+		// The member is in the record before the move, where its form and
+		// size are checked, so a number that is no account stops it there.
+		g, req := build(t)
+		g.check(nil)
+		g.reader.owner = 4294967295
+		if err := g.refuse("no account", req); !errors.Is(err, ErrStore) || errors.Is(err, ErrRecordMissing) || !strings.Contains(err.Error(), "the verification owner is no account") {
+			t.Errorf("%v, want an ErrStore from before the move that names the owner, not ErrRecordMissing", err)
+		}
+		if got := g.id(upstreamRef); got != g.base {
+			t.Errorf("the target is at %s, want %s", got, g.base)
 		}
 	})
 	t.Run("a pass in Store alone", func(t *testing.T) {
@@ -513,6 +567,77 @@ func TestIntegrateRefusesAnIntakeRecordTooLarge(t *testing.T) {
 		t.Errorf("%v, want an ErrStore from before the move that says more than 1048576", err)
 	}
 	if after := mustReadDir(t, g.dir); !slices.Equal(after, before) {
+		t.Errorf("files %q, want %q", after, before)
+	}
+}
+
+// TestIntakeRecordVerificationOwner: the number of the account is written and
+// read back, also 0 and the largest that is an account. A record of the form
+// before it reads with nil and is written with the same bytes. A value that is
+// no number of an account is refused at read, and at write.
+func TestIntakeRecordVerificationOwner(t *testing.T) {
+	s, dir := newTestStore(t)
+	ver, err := s.PutVerification(testProject, passResult(idOf('a')), testGates)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []uint32{0, 4294967294} {
+		rec := sampleIntake(ver)
+		rec.VerificationOwner = &n
+		if err := s.putIntake(rec); err != nil {
+			t.Fatalf("owner %d: %v", n, err)
+		}
+		data, err := json.Marshal(rec)
+		if err != nil || !strings.Contains(string(data), fmt.Sprintf(`"verification_owner":%d`, n)) {
+			t.Errorf("owner %d: %s, %v", n, data, err)
+		}
+		var back IntakeRecord
+		if err := json.Unmarshal(data, &back); err != nil || back.VerificationOwner == nil || *back.VerificationOwner != n {
+			t.Errorf("owner %d read back as %v, %v", n, back.VerificationOwner, err)
+		}
+	}
+	stored, err := s.Intakes()
+	if err != nil || len(stored) != 2 || *stored[0].VerificationOwner != 0 || *stored[1].VerificationOwner != 4294967294 {
+		t.Errorf("stored records %+v, %v, want the owners 0 and 4294967294", stored, err)
+	}
+
+	// An intake record as the base wrote it.
+	old := `{"version":1,"time":"2026-11-17T12:30:00Z","project":"ataniq",` +
+		`"target_ref":"refs/heads/main","tip_ref":"refs/leads/role/heads/work",` +
+		`"base":"` + idOf('c') + `","tip":"` + idOf('a') + `","review_digest":"` + strings.Repeat("d", 64) + `",` +
+		`"commits":1,"paths":2,"signed_paths":["a.md"],"verification":{"version":1,"project":"ataniq",` +
+		`"tip_ref":"refs/leads/role/heads/work","tip":"` + idOf('a') + `","plan_digest":"` + strings.Repeat("e", 64) + `",` +
+		`"gates":[{"name":"test","argv":["make","test"]}],"passed":true,"exit":0,"stopped":"",` +
+		`"output_sha256":"` + strings.Repeat("f", 64) + `","output_bytes":0,"output_cut":false,` +
+		`"started":"2026-11-17T09:00:00Z","duration_ms":1500}}`
+	var rec IntakeRecord
+	if err := json.Unmarshal([]byte(old), &rec); err != nil || rec.VerificationOwner != nil || rec.Commits != 1 {
+		t.Fatalf("a record of the old form: %v, %+v", err, rec)
+	}
+	if data, err := json.Marshal(rec); err != nil || string(data) != old {
+		t.Errorf("an old record is written as\n%s\nwant\n%s\n%v", data, old, err)
+	}
+
+	withOwner := func(value string) string {
+		return strings.TrimSuffix(old, "}") + `,"verification_owner":` + value + `}`
+	}
+	for _, value := range []string{"-1", "1.5", `"1000"`, "4294967295", "4294967296", "true"} {
+		if err := json.Unmarshal([]byte(withOwner(value)), &IntakeRecord{}); err == nil {
+			t.Errorf("the owner %s was read", value)
+		}
+	}
+	if err := json.Unmarshal([]byte(withOwner("1000")), &rec); err != nil || rec.VerificationOwner == nil || *rec.VerificationOwner != 1000 {
+		t.Errorf("an owner of 1000: %v, %v", err, rec.VerificationOwner)
+	}
+
+	none := uint32(4294967295)
+	bad := sampleIntake(ver)
+	bad.VerificationOwner = &none
+	before := mustReadDir(t, dir)
+	if err := s.putIntake(bad); !errors.Is(err, ErrStore) {
+		t.Errorf("putIntake of the owner 4294967295: %v, want ErrStore", err)
+	}
+	if after := mustReadDir(t, dir); !slices.Equal(after, before) {
 		t.Errorf("files %q, want %q", after, before)
 	}
 }

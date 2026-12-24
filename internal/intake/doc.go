@@ -103,9 +103,11 @@
 // a folder with mode 02750 and the group of the readers, which root prepares.
 // Its owner opens it with [OpenStoreForReaders] and its records have mode
 // 0640; a reader opens it with [OpenStoreReadOnly], which names the account
-// that must own it and refuses every write. No command uses this form yet. A
-// reader trusts that account: it can write any record, so its pass is its
-// word. A record that the reader cannot open is an error, not a missing
+// that must own it and refuses every write. Verify, review and integrate use
+// this form. A reader trusts that account: it can write any record, so its pass
+// is its word, and an intake record whose pass was read from such a folder
+// holds the number of that account ([IntakeRecord.VerificationOwner]). A record
+// that the reader cannot open is an error, not a missing
 // record. Everybody in the group sees the names of the lead refs and the
 // commands of the gates, but not the raw output of a run. A reader cannot
 // change or remove a record. It can hold the lock of the folder, and then every

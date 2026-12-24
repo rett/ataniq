@@ -109,7 +109,9 @@ type IntegrateRequest struct {
 	// [OpenStoreReadOnly]. Integrate never writes there. A pass counts from
 	// this store alone, and it is the word of the account that owns the
 	// folder. A failed check of the policy counts from both: Store can hold
-	// the records of a time when one account did everything.
+	// the records of a time when one account did everything. The intake
+	// record then holds the owner of this folder
+	// ([IntakeRecord.VerificationOwner]).
 	Verifications *Store
 	// Now gives the time of the record. Nil means time.Now.
 	Now func() time.Time
@@ -335,6 +337,13 @@ func Integrate(ctx context.Context, src Source, req IntegrateRequest) (IntakeRec
 		SignedPaths: signed, Verification: ver,
 		Form: req.Form, PolicyDigest: req.PolicyDigest,
 	}
+	// A pass from the folder of another account names its owner, as the Store
+	// has it, so the caller cannot name another. It is set before the check of
+	// the size, which must count it.
+	if checks != req.Store {
+		owner := checks.owner
+		rec.VerificationOwner = &owner
+	}
 	// Only the time is not known yet, and no time is written longer than this
 	// one, so a record that passes here is not refused for its size later.
 	if _, err := encodeIntake(rec); err != nil {
@@ -391,23 +400,23 @@ func Integrate(ctx context.Context, src Source, req IntegrateRequest) (IntakeRec
 // under a policy: [Store.FailedCheck] does.
 func NewestVerification(st *Store, project string, rev *Review) (VerificationRecord, error) {
 	tip := rev.Tip
-	all, err := st.Verifications(tip)
+	// One record is held, and the number of all that count is kept.
+	last, count, err := st.lastVerifications(1, func(v VerificationRecord) bool {
+		return v.Tip == tip && v.Project == project && v.Merge == rev.Merge && (!rev.Merge || v.Base == rev.Base)
+	})
 	if err != nil {
 		return VerificationRecord{}, err
 	}
-	all = slices.DeleteFunc(all, func(v VerificationRecord) bool {
-		return v.Project != project || v.Merge != rev.Merge || (rev.Merge && v.Base != rev.Base)
-	})
-	if len(all) == 0 {
+	if count == 0 {
 		if rev.Merge {
 			return VerificationRecord{}, fmt.Errorf("%w: no merge-mode verification record for merge %s on base %s", ErrNotVerified, tip, rev.Base)
 		}
 		return VerificationRecord{}, fmt.Errorf("%w: no verification record for tip %s", ErrNotVerified, tip)
 	}
-	newest := all[len(all)-1]
+	newest := last[0]
 	if !newest.passing() {
 		return VerificationRecord{}, fmt.Errorf("%w: the newest of %d record(s) for tip %s is not a clean pass (passed %v, exit %d, stopped %q, output cut %v)",
-			ErrNotVerified, len(all), tip, newest.Passed, newest.Exit, newest.Stopped, newest.OutputCut)
+			ErrNotVerified, count, tip, newest.Passed, newest.Exit, newest.Stopped, newest.OutputCut)
 	}
 	return newest, nil
 }

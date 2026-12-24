@@ -136,16 +136,15 @@ func (e *env) cmdReview(args []string) int {
 		}
 	}
 
-	var vers []intake.VerificationRecord
+	// Only the newest few are held, whatever the folder has; versTotal is the
+	// number of all the records of the project for the tip.
+	var (
+		vers      []intake.VerificationRecord
+		versTotal int
+	)
 	if store != nil {
-		all, err := store.Verifications(rev.Tip)
-		if err != nil {
+		if vers, versTotal, err = store.LastVerifications(c.project, rev.Tip, maxShownVerifications); err != nil {
 			return e.fail("review", err)
-		}
-		for _, v := range all {
-			if v.Project == c.project {
-				vers = append(vers, v)
-			}
 		}
 	}
 
@@ -170,7 +169,7 @@ func (e *env) cmdReview(args []string) int {
 		if recordsOwner.given {
 			title = fmt.Sprintf(verificationsOfHeading, recordsOwner.uid)
 		}
-		printVerifications(p, title, vers, pol)
+		printVerifications(p, title, vers, versTotal, pol)
 	}
 	printSignOff(p, rev, rules, underPolicy)
 	if pol != nil {
@@ -220,15 +219,17 @@ func printChanges(p *printer, rev *intake.Review) {
 }
 
 // printVerifications prints the verification records of the tip, newest
-// first, with the gates that each stands for. title is the heading, which says
+// first, with the gates that each stands for. vers are the newest records,
+// oldest first, and total the number of all the records of the tip, so the
+// others are counted and not held. title is the heading, which says
 // whose records they are. The newest record decides
 // whether integrate accepts the tip. It is printed before the sign-off, so
 // that the owner sees which gates a pass stands for. Under a policy, pol, a
 // pass that was not made under it does not count, and its line says so. There
 // the newest record decides only when no check failed on the files of the tip,
 // which the line of the verdict's section says.
-func printVerifications(p *printer, title string, vers []intake.VerificationRecord, pol *policy.Policy) {
-	if len(vers) == 0 {
+func printVerifications(p *printer, title string, vers []intake.VerificationRecord, total int, pol *policy.Policy) {
+	if total == 0 {
 		p.f("Verification: no verification recorded for this tip")
 		return
 	}
@@ -250,7 +251,7 @@ func printVerifications(p *printer, title string, vers []intake.VerificationReco
 		p.f("%s%s of %s, plan digest %s%s", indent, verdict(v), utc(v.Started), v.PlanDigest, note)
 		printGates(p, indent+indent, v.Gates)
 	}
-	if n := len(vers) - shown; n > 0 {
+	if n := total - shown; n > 0 {
 		p.f("%d earlier records are not shown.", n)
 	}
 }

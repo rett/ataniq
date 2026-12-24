@@ -103,7 +103,20 @@ type IntakeRecord struct {
 	// without a policy, and the JSON then leaves them out, as a record
 	// written before they existed has them.
 	Form, PolicyDigest string
+	// VerificationOwner is the user id of the owner of the folder that the
+	// passing record was read from, set only when that is another folder than
+	// the one the intake record is in ([IntegrateRequest.Verifications]). It is
+	// nil when the pass is in the folder of the intake record itself, and the
+	// JSON then leaves it out, as in a record written before it existed.
+	// It is a pointer because 0 is an account too. The number comes from the
+	// folder, which was opened only because it belongs to exactly that account.
+	// It is information: it names the owner of the folder and is no proof of who
+	// ran the checks, and nothing reads it to decide anything.
+	VerificationOwner *uint32
 }
+
+// noAccount is the user id that the system calls take for no account.
+const noAccount = 1<<32 - 1
 
 // rawText is a string that survives JSON: valid UTF-8 is written as a JSON
 // string; bytes that are not valid UTF-8 (a path or a ref name of a lead may
@@ -294,20 +307,21 @@ func (v VerificationRecord) FinalFailure() bool {
 }
 
 type intakeJSON struct {
-	Version      int                `json:"version"`
-	Time         time.Time          `json:"time"`
-	Project      string             `json:"project"`
-	TargetRef    rawText            `json:"target_ref"`
-	TipRef       rawText            `json:"tip_ref"`
-	Base         string             `json:"base"`
-	Tip          string             `json:"tip"`
-	ReviewDigest string             `json:"review_digest"`
-	Commits      int                `json:"commits"`
-	Paths        int                `json:"paths"`
-	SignedPaths  []rawText          `json:"signed_paths"`
-	Verification VerificationRecord `json:"verification"`
-	Form         string             `json:"form,omitempty"`
-	PolicyDigest string             `json:"policy_digest,omitempty"`
+	Version           int                `json:"version"`
+	Time              time.Time          `json:"time"`
+	Project           string             `json:"project"`
+	TargetRef         rawText            `json:"target_ref"`
+	TipRef            rawText            `json:"tip_ref"`
+	Base              string             `json:"base"`
+	Tip               string             `json:"tip"`
+	ReviewDigest      string             `json:"review_digest"`
+	Commits           int                `json:"commits"`
+	Paths             int                `json:"paths"`
+	SignedPaths       []rawText          `json:"signed_paths"`
+	Verification      VerificationRecord `json:"verification"`
+	Form              string             `json:"form,omitempty"`
+	PolicyDigest      string             `json:"policy_digest,omitempty"`
+	VerificationOwner *uint32            `json:"verification_owner,omitempty"`
 }
 
 // MarshalJSON writes the record with snake_case names.
@@ -319,6 +333,7 @@ func (r IntakeRecord) MarshalJSON() ([]byte, error) {
 		Commits: r.Commits, Paths: r.Paths, Verification: r.Verification,
 		SignedPaths: make([]rawText, 0, len(r.SignedPaths)),
 		Form:        r.Form, PolicyDigest: r.PolicyDigest,
+		VerificationOwner: r.VerificationOwner,
 	}
 	for _, p := range r.SignedPaths {
 		j.SignedPaths = append(j.SignedPaths, rawText(p))
@@ -337,7 +352,7 @@ func (r *IntakeRecord) UnmarshalJSON(data []byte) error {
 		TargetRef: string(j.TargetRef), TipRef: string(j.TipRef),
 		Base: j.Base, Tip: j.Tip, ReviewDigest: j.ReviewDigest,
 		Commits: j.Commits, Paths: j.Paths, Verification: j.Verification,
-		Form: j.Form, PolicyDigest: j.PolicyDigest,
+		Form: j.Form, PolicyDigest: j.PolicyDigest, VerificationOwner: j.VerificationOwner,
 	}
 	for _, p := range j.SignedPaths {
 		rec.SignedPaths = append(rec.SignedPaths, string(p))
@@ -365,6 +380,9 @@ func (r IntakeRecord) check() error {
 	}
 	if err := checkPolicyFields(r.Form, r.PolicyDigest); err != nil {
 		return fmt.Errorf("intake record: %w", err)
+	}
+	if r.VerificationOwner != nil && *r.VerificationOwner == noAccount {
+		return errors.New("intake record: the verification owner is no account")
 	}
 	return r.Verification.check()
 }

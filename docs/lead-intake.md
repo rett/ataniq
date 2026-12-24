@@ -1371,7 +1371,11 @@ accounts is root's work.
   strict review, the allowed targets and, in the ordinary form, the bounds of a
   small change stand before the move. The checking account can also stop or slow
   an integration, by removing its passes, by a malformed record or by filling the
-  folder, so root sets a quota on it.
+  folder, so root sets a quota on it. `review` and `integrate` hold only a few
+  records in memory, however many the folder has: the newest three, and one for
+  the pass. They still read and decode every verification record, because one
+  that cannot be read could be the failure that withdraws a pass. So the time
+  grows with the folder, and the quota is what bounds it.
 
 `integrate` takes the verification records of the checking account with
 `--verifications DIR --verifications-owner UID`. Neither flag goes alone. DIR
@@ -1389,7 +1393,12 @@ caller's own, with mode 0700, and the intake record goes there.
   run in the caller's own records withdraws nothing.
 
 After the move the command names the account in the heading of the gates. The
-intake record holds the verification record, and not whose folder it came from.
+intake record holds the verification record and, as `verification_owner`, the
+number of the account that owns DIR. The command takes it from the folder it
+opened, which it opened only because that account owns it, and the caller cannot
+give another. It is information: it names the owner of the folder and proves
+nothing of who ran the checks, and nothing reads it to decide. A record without
+that member has its pass in the folder it is in itself.
 
 `classify` over intake records is run by the integrating account, on its own
 records: in a folder of another account, a line that says who signed a path
