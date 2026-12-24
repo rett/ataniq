@@ -1981,10 +1981,12 @@ lead:
    the export's list. Since only root writes the exports folder, no other
    account can steer the `chown` to another folder. Then `chmod -R go-rwx`
    takes every right of the group and others away while root still owns all of
-   it, and only after it `chown -R -h` gives the folder and its content to the
-   lead's account: a `chmod -R` after the `chown` would walk a tree that the
-   lead's account could already change under it, and could be led by a link to
-   a file outside the export. Its last line is `the capture is handed over:
+   it, and only after it `chown -R -h` gives the content to the lead's account
+   and then `chown -h` the export folder itself, last: a `chmod -R` after the
+   `chown` would walk a tree that the lead's account could already change under
+   it, and could be led by a link to a file outside the export, and while the
+   export folder is still root's with mode 0700 no other account can reach
+   anything below it during the recursive `chown`. Its last line is `the capture is handed over:
    EXPORT`. A stop line shows a name the same way as the export's. From then on
    the lead's sessions may read this one copy and nothing else of the capture.
    The lead's account removes its content with `rm -r -- EXPORT/capture` when

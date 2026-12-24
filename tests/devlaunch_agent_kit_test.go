@@ -5558,7 +5558,7 @@ func dlakRecCaptureSteps(t *testing.T) {
 			"The export never enters a repository, a clone or the drafts: it stays in the exports folder.",
 			"The owner tells the lead the last line's words only", "The switch stays on", "No agent types this step."},
 		"capture-hand-over": {"at once or after the owner's own look, as the owner decided", "the highest-numbered " + exports + "/sample-N",
-			"checks that it is where it must be", "takes every right of the group and others away while root still owns all of it, and only then gives the folder and its content to the lead's account",
+			"checks that it is where it must be", "takes every right of the group and others away while root still owns all of it, and only then gives the folder and its content to the lead's account, the export folder itself last",
 			"Its last line must be exactly the capture is handed over: EXPORT.", "with every byte outside printable ASCII as ?",
 			"From then on the lead's sessions may read this one copy and nothing else of the capture",
 			"removes its content with rm -r -- EXPORT/capture when the fixtures are merged, at the latest seven days after the export, and logs it",
@@ -5734,9 +5734,11 @@ func dlakRecChainText(t *testing.T) {
 	// only after: a chmod -R after the chown walks a tree the lead's account can
 	// already change.
 	script, _ = dlakChain(t, handOver)
-	if strings.Count(script, "chmod") != 1 || strings.Count(script, "chown") != 1 ||
-		!strings.HasSuffix(script, `; chmod -R go-rwx -- . && chown -R -h -- "$1:$2" . && printf "the capture is handed over: %s\n" "$e"`) {
-		t.Errorf("the hand-over does not run chmod -R before chown -R -h, as its last commands: %s", script)
+	// The export folder itself changes owner last, after the recursive chown of
+	// capture, so nothing below it is reachable by another account meanwhile.
+	if strings.Count(script, "chmod") != 1 || strings.Count(script, "chown") != 2 ||
+		!strings.HasSuffix(script, `; chmod -R go-rwx -- . && chown -R -h -- "$1:$2" capture && chown -h -- "$1:$2" . && printf "the capture is handed over: %s\n" "$e"`) {
+		t.Errorf("the hand-over does not run chmod -R, then chown -R -h of capture, then chown -h of ., as its last commands: %s", script)
 	}
 }
 
@@ -5986,6 +5988,26 @@ func dlakRecHandOverChain(t *testing.T) {
 	}
 	if !reflect.DeepEqual(dlakSnapshot(t, c.base+"-1"), older) {
 		t.Error("the hand-over changed the older copy")
+	}
+	// The calls in their order, recorded by stubs that then run the real tools:
+	// the chmod of the whole export while root owns it, the recursive chown of
+	// capture, and the export folder itself last.
+	c = exported(t, 1)
+	log := filepath.Join(c.root, "calls")
+	stubs := map[string]string{}
+	for _, n := range []string{"chmod", "chown"} {
+		p, err := exec.LookPath(n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stubs[n] = `printf '%s\n' "` + n + ` $*" >> '` + log + `'` + "\nexec '" + p + `' "$@"` + "\n"
+	}
+	if out, errOut, code := dlakChainRun(t, c.root, dlakHandOverScript(t), []string{c.base, strconv.Itoa(os.Getuid()), strconv.Itoa(os.Getgid())}, stubs, "stat", "tr"); code != 0 || !strings.Contains(out, "handed over") {
+		t.Fatalf("the recorded hand-over: exit %d, %q (%s)", code, out, errOut)
+	}
+	want := "chmod -R go-rwx -- .\nchown -R -h -- " + me + " capture\nchown -h -- " + me + " .\n"
+	if got, err := os.ReadFile(log); err != nil || string(got) != want {
+		t.Errorf("the hand-over's calls are %q, want %q: the export folder must change owner last", got, want)
 	}
 	// The printed uid 0 refuses a copy that is not root's.
 	c = exported(t, 1)
