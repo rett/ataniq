@@ -33,6 +33,7 @@ import (
 	"ataniq/internal/leadregistry"
 	"ataniq/internal/leadrole"
 	"ataniq/internal/leadunit"
+	"ataniq/internal/pidfd"
 	"ataniq/internal/unitid"
 )
 
@@ -170,6 +171,10 @@ type managedDrive struct {
 	nonce   io.Reader
 	timeout time.Duration
 	closer  *launchCloser
+	// bootID reads the running boot, whose launches alone retireOlder asks
+	// to retire (managed_retire_linux.go); finished is its memory.
+	bootID   func() (string, error)
+	finished retireMemory
 
 	mu      sync.Mutex
 	armed   map[string]armedStart
@@ -213,6 +218,9 @@ func newManagedDrive(d *managedDrive) *managedDrive {
 	}
 	if d.logf == nil {
 		d.logf = func(string, ...any) {}
+	}
+	if d.bootID == nil {
+		d.bootID = pidfd.BootID
 	}
 	if d.closer == nil {
 		d.closer = newLaunchCloser(d.life, d.clock, d.logf)
@@ -713,6 +721,9 @@ func (d *managedDrive) driveGranted(ctx context.Context, g StartGrant, rechecks 
 		errors.As(err, &dr)
 		return DriveResult{Result: resultNotDone, Reason: dr.Code}
 	}
+	rctx, cancel := context.WithTimeout(ctx, startRetireTimeout)
+	d.retireOlder(rctx, role, startRetireLimit, "next-start")
+	cancel()
 	d.bindLane.Lock()
 	bound := r.bind(ctx, rechecks, adm)
 	d.bindLane.Unlock()

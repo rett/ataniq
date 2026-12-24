@@ -20,8 +20,9 @@ const (
 	RetireWhenClosed RetireRule = iota + 1
 	// RetireIfNeverSent retires only a launch whose workload name the
 	// launcher says was never sent: the rule of the restart pass. A launch
-	// that ran keeps its folders for root's look until the role's next start
-	// or an owner's stop (N7 6 and 7).
+	// that ran keeps its folders for root's look until the role's next start,
+	// which retires them before its bind (the daemon's retireOlder, through
+	// [Controller.RetireClosed]; N7 6 and 7).
 	RetireIfNeverSent
 )
 
