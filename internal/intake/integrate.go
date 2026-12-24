@@ -20,6 +20,11 @@ var (
 	// is missing, or is not a clean pass. A later failed run withdraws an
 	// earlier pass.
 	ErrNotVerified = errors.New("intake: the tip has no passing verification")
+	// ErrNotOrdinary means that an integration asked for with [FormOrdinary]
+	// is not one: its review is not the strict one, its sign-off names a
+	// path, or the fresh review flags a path. Nothing was moved and no record
+	// was written.
+	ErrNotOrdinary = errors.New("intake: the change is not an ordinary one")
 	// ErrMoved means that the lead branch or the upstream branch is not
 	// where the owner looked when the sign-off was made, or that the
 	// upstream branch moved while the integration was under way. The
@@ -95,7 +100,11 @@ type IntegrateRequest struct {
 	// empty for an intake without a policy, or both are set; PolicyDigest
 	// must then equal Review.OrdinaryID, the name of the list the review was
 	// judged by, and PlanDigest must be set. A value that is not well formed
-	// is refused before anything is done.
+	// is refused before anything is done. Integrate holds FormOrdinary to
+	// what it says, as far as the review shows it: Review.Strict must be set,
+	// SignOff.Paths must be empty and the fresh review must flag nothing, else
+	// [ErrNotOrdinary]. The bounds of a small change and the targets are the
+	// policy's verdict, which the caller asks for. FormOwner adds no check.
 	Form, PolicyDigest string
 	// PlanDigest, when set, is the [verify.PlanDigest] that the newest
 	// verification record must have (the policy's gates): a newest record
@@ -122,7 +131,10 @@ type IntegrateRequest struct {
 //     never creates a branch.
 //  2. The fresh review's tip and digest must equal the sign-off's, else
 //     [ErrMoved]; the error names the old and the new commit ids.
-//  3. [Review.CheckSignOff] must pass.
+//  3. [Review.CheckSignOff] must pass. With [FormOrdinary] the fresh review
+//     must flag no path, whatever the sign-off names, else [ErrNotOrdinary];
+//     that a review of this form is strict and its sign-off names no path is
+//     checked before step 1.
 //  4. The newest verification record of the store for this project and tip
 //     must be a clean pass, else [ErrNotVerified]. Without req.PlanDigest any
 //     passing record for the project and the tip counts, whatever gates it
@@ -186,6 +198,12 @@ func Integrate(ctx context.Context, src Source, req IntegrateRequest) (IntakeRec
 	if req.PolicyDigest != "" && req.PlanDigest == "" {
 		return IntakeRecord{}, errors.New("intake: an intake under a policy needs the plan digest of its gates")
 	}
+	if req.Form == FormOrdinary && !req.Review.Strict {
+		return IntakeRecord{}, fmt.Errorf("%w: its review is not the strict one", ErrNotOrdinary)
+	}
+	if req.Form == FormOrdinary && len(req.SignOff.Paths) > 0 {
+		return IntakeRecord{}, fmt.Errorf("%w: its sign-off names %d path(s), and an ordinary change has none to sign", ErrNotOrdinary, len(req.SignOff.Paths))
+	}
 	now := req.Now
 	if now == nil {
 		now = time.Now
@@ -214,6 +232,9 @@ func Integrate(ctx context.Context, src Source, req IntegrateRequest) (IntakeRec
 	if digest := rev.Digest(); digest != req.SignOff.Digest {
 		return IntakeRecord{}, fmt.Errorf("%w: the sign-off is for review %s and the review of tip %s against the target at %s is now %s",
 			ErrMoved, req.SignOff.Digest, rev.Tip, rev.Base, digest)
+	}
+	if req.Form == FormOrdinary && len(rev.Flagged) > 0 {
+		return IntakeRecord{}, fmt.Errorf("%w: the review of tip %s has %d flag(s)", ErrNotOrdinary, rev.Tip, len(rev.Flagged))
 	}
 	if err := rev.CheckSignOff(req.SignOff); err != nil {
 		return IntakeRecord{}, err

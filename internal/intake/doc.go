@@ -236,8 +236,13 @@
 // the review's OrdinaryID, and the plan digest of the policy's gates in
 // PlanDigest; [Integrate] holds the newest pass to that plan and writes form
 // and digest into the [IntakeRecord]. A record without them, as every older
-// one is, reads as before. The policy itself, and the verdict whether a change is ordinary, are
-// package policy's; this package does not import it.
+// one is, reads as before. [Integrate] also holds [FormOrdinary] to the
+// review: it refuses with [ErrNotOrdinary] a review that is not strict, a
+// sign-off that names a path and a fresh review that flags one, so no record
+// calls a change ordinary that needed a path signed. The policy itself, and
+// the verdict whether a change is ordinary, which also covers its size, its
+// binary files and its target, are package policy's; this package does not
+// import it.
 //
 // # The summary
 //
