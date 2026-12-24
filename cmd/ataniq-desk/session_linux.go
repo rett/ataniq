@@ -437,8 +437,9 @@ func bar(dst []byte, row, cols int, text string) []byte {
 	return deskgrid.Draw(dst, deskgrid.Rect{Row: row, Col: 1, Rows: 1, Cols: cols}, &deskgrid.Grid{Rows: [][]deskgrid.Cell{cells}})
 }
 
-// Each published screen belongs to one reading of one connection. A key for
-// a superseded screen cannot act on a new selection or survive a reconnect.
+// Each published screen belongs to one reading of one connection, and to the
+// later ones that changed nothing (see unchanged). A key for a superseded
+// screen cannot act on a new selection or survive a reconnect.
 type deskScreen struct {
 	deskState
 	view       *View
@@ -881,9 +882,11 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 	var painted *deskScreen
 	var paintedPrompt inputPrompt
 	var changed <-chan struct{}
-	var held deskKey           // a key the worker was not yet waiting for
-	var heldAt uint64          // the paint that held was typed at
-	var deliver chan<- deskKey // actions while held waits, otherwise nil
+	var held deskKey                       // a key the worker was not yet waiting for
+	var heldAt uint64                      // the paint that held was typed at
+	var heldDraft desk.Draft               // the compose screen's draft that held was typed at
+	var heldPrompt *confirmationGeneration // the prompt that held was typed at, if any
+	var deliver chan<- deskKey             // actions while held waits, otherwise nil
 	ticks := t.ticks
 	if ticks == nil {
 		tick := time.NewTicker(time.Second)
@@ -906,6 +909,7 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 	// while the worker acts on that, and also later if it was typed at that paint,
 	// before its result was shown: pressed once more, a v would close its view.
 	var missed missedKey
+	var lost missedKey // a later key, dropped while held waited; missed once held is taken
 	var taken deskKey
 	var takenAt uint64
 	drop := func(k missedKey) bool {
@@ -988,18 +992,38 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 		if prompt.generation != nil && prompt.resize != t.resize.Load() {
 			continue // the flush observed another resize during this paint
 		}
-		// This is the loop's own rule and is not complete by itself. Without a live
-		// prompt prompt.resize is 0, so the y of a dismissed prompt can still reach
-		// the worker, and so can one with a resize notice pending. The worker refuses
-		// it: by its current screen, promptLive and the resize of the verified paint.
-		if deliver != nil && (held.screen != s || held.resize != prompt.resize) {
-			deliver = nil // a new screen, or a resize at a prompt, retires the key that waits
+		// A new screen retires the key that waits. A key typed at a prompt also goes
+		// with that prompt and with a resize, seen or still pending. A cancel (key 0)
+		// stays: it wakes the worker, which then clears the dismissed prompt. A
+		// signal or a cancellation can still come after this look, so the worker
+		// refuses such a key too: by its current screen, promptLive and the resize of
+		// the verified paint.
+		if deliver != nil && held.screen != s {
+			deliver = nil
+		}
+		if deliver != nil && heldPrompt != nil && held.key != 0 {
+			if heldPrompt.cancelled.Load() || held.resize != prompt.resize {
+				deliver = nil
+			} else if sig, pending := pendingSignal(); pending {
+				if sig != syscall.SIGWINCH {
+					return nil
+				}
+				t.resize.Add(1)
+				deliver = nil
+				continue
+			}
+		}
+		if deliver != nil && s.compose != nil {
+			// The reader puts text in the draft before its message comes here.
+			if draft, _, _ := s.compose.state(); draft != heldDraft {
+				deliver = nil
+			}
 		}
 		select {
 		case deliver <- held:
 			deliver = nil
 			if held.key != 0 {
-				taken, takenAt, missed = held, heldAt, missedKey{}
+				taken, takenAt, missed = held, heldAt, lost
 			}
 		case <-dwell:
 		case sig := <-sigs:
@@ -1052,20 +1076,39 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 				key = 0 // this key cancels the prompt; it cannot open another
 			}
 			if s.compose != nil && key != keyReview && key != keyComposeClose {
-				continue // the reader put any text in the draft: paint it
+				// The reader put any text in the draft: paint it. A key that
+				// waits must not change the screen under someone who types on.
+				deliver = nil
+				continue
 			}
 			if deskFrameFits(rows, cols) {
 				action := deskKey{s, key, rows, cols, prompt.resize}
-				deliver = nil // a key that gets this far replaces one that still waits
+				typed := missedKey{key, k.prompt, k.generation}
+				if waits := deliver != nil && held.key != 0; !waits {
+					lost = missedKey{}
+				} else if key != 0 && key != held.key {
+					// Another key does not replace the one that waits: after a
+					// j, an x would act on the row that the j was to leave.
+					if drop(typed) {
+						lost = typed
+					}
+					continue
+				}
+				// The same key again takes the place of the first, and a cancel
+				// that of any key.
+				deliver = nil
 				select {
 				case actions <- action:
 					if key != 0 {
-						taken, takenAt, missed = action, k.generation, missedKey{}
+						taken, takenAt, missed = action, k.generation, lost
 					}
 				default:
 					// The worker is reading, acts on an earlier key, or does not wait yet.
-					held, heldAt, deliver = action, k.generation, actions
-					drop(missedKey{key, k.prompt, k.generation})
+					held, heldAt, heldPrompt, deliver = action, k.generation, prompt.generation, actions
+					if s.compose != nil {
+						heldDraft, _, _ = s.compose.state()
+					}
+					drop(typed)
 				}
 			}
 		case s = <-updates:

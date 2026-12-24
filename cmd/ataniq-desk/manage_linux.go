@@ -123,6 +123,9 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 		s.viewError = ""
 	}
 	defer endView()
+	// shown is the screen last published, and nil once a screen that is not
+	// made from s has replaced it.
+	var shown *deskScreen
 	// Every read reconciles the output stream against its previous binding
 	// before the worker can publish the new row.
 	readOnce := func(read context.Context) error {
@@ -149,6 +152,7 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 		for retries := 0; errors.Is(err, errStaleDirectory) && retries < maxRetries; retries++ {
 			s.confirm = desk.Confirmation{}
 			endView()
+			shown = nil
 			if !publish(read, updates, &deskScreen{deskState: deskState{note: s.note, pending: s.pending}, waiting: "refreshing directory"}) {
 				return read.Err()
 			}
@@ -188,10 +192,9 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 	watch.poll(&s.deskState, views.now())
 	tick := time.NewTicker(views.refreshEvery)
 	defer tick.Stop()
-	// shown is the screen last published. A recording answer or deadline
-	// that changes nothing publishes none, since each new screen drains
-	// the keys typed at the last one.
-	var shown *deskScreen
+	// A periodic read, a recording answer or a deadline that changes nothing
+	// publishes no screen, since each new one drains the keys typed at the
+	// last one. A key typed during such a read then acts after it.
 	republish := true
 	for {
 		if !s.promptLive() {
@@ -232,6 +235,7 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 				return refreshError(err)
 			}
 			watch.poll(&s.deskState, views.now())
+			republish = !s.unchanged(shown)
 		case r := <-watch.result:
 			republish = watch.take(&s.deskState, r, views.now())
 		case <-watch.late:

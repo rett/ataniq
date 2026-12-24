@@ -411,9 +411,10 @@ flushing input. While the prompt fits, the desk silently drops all keys during
 this initial wait, including quit and keys read across a resize. Before arming
 the prompt it also discards input still queued at the terminal.
 Afterward, `y` confirms and any other key cancels. A cancelling key works at any
-time, also while the desk refreshes its data. A `y` pressed during a refresh can
-be dropped. Then nothing is sent, the prompt stays, and you press `y` again (see
-the missed key note below).
+time, also while the desk refreshes its data. A `y` pressed during a refresh
+waits, and confirms if the refresh changed nothing. If it changed anything, the
+`y` is dropped and nothing is sent. If the prompt is still there, press `y`
+again (see the missed key note below).
 Over SSH the broker cannot observe when the client draws a frame.
 The broker samples the output size before and after each key read. If either
 sample differs from the painted size, it drops that `y`. If the full operation
@@ -439,10 +440,13 @@ finished writing. When a new screen or prompt is painted, the desk discards
 queued input, checking for an empty queue twice in succession. A cancellation
 in the flush still belongs to the preceding prompt. If continuous input prevents
 the flush from finishing, the desk cancels the confirmation and retries the flush. Type the key after its
-prompt appears. A key read just before the desk is ready for it waits, for that
-same screen only. A new screen or, at a prompt, a resize notice discards it. A
-later key takes its place, unless a resize, a newer paint or a terminal that is
-too small stops that key first. The desk re-reads the selection, count,
+prompt appears. A key read before the desk is ready for it waits, for that
+same screen only. A new screen discards it. A resize notice or the end of the
+prompt also discards a key that was typed at a prompt. Only a cancelling key or
+the same key again takes the place of a key that waits, unless a resize, a newer
+paint or a terminal that is too small stops it first. Another key is dropped: the
+first one acts, and an `x` typed after a `j` cannot act on the row that the `j`
+leaves. The desk re-reads the selection, count,
 epoch and capabilities before submitting. It publishes the result of those
 reads and clears the confirmation before waiting for the receipt. Every read,
 including the one after a card request, closes a pane whose target, launch or
@@ -453,18 +457,35 @@ If the daemon refuses a directory list because its target changed, the
 desk clears the confirmation and refreshes on the same connection. It
 tries up to two fresh listings before ending the login on another refusal.
 
-The desk takes no key while it reads the directory and status again, about every
-two seconds, or while it still acts on an earlier key. A key that comes then, or
-that was typed at a screen the desk has replaced since, is dropped and never acts
-later. If that key would have done something, the footer starts with
-`Key missed. Press again.`: a `y` for the prompt that is still shown, or a key
-that the desk offers. The prompt stays as it is, and nothing was sent. Press the
-key again. At a prompt on a terminal narrower than 60 columns the footer is
+A key typed while the desk reads the directory and status again, about every two
+seconds, waits for the end of the read. If nothing changed on the screen, or in
+what a key could act on, the key acts then. If anything changed, the desk shows
+a new screen and drops the key. A key typed while the desk acts on an earlier
+one is dropped too, because a new screen follows. A dropped key never acts
+later: a key acts only on the screen it was typed at. A window request that
+waits for the seat can count as a change at any read.
+
+While a key waits, and after it was dropped, the footer starts with
+`Key missed. Press again.` if the key would do something: a `y` for the prompt
+that is still shown, or a key that the desk offers. So the note alone does not
+prove that the key was dropped. A read can take up to about five seconds, and
+until it ends the key can still act. The note goes when the desk takes the key.
+If it stays after the read, a key was dropped and the desk sent nothing for it:
+press that key again. Pressing the same key while it still waits is safe. The
+second takes the place of the first, and the desk acts once. If you typed another
+key while the first one waited, the note stays after the first one acted, as long
+as the other key would do something on the screen that follows. On the compose
+screen, typing on drops a Ctrl-S or Ctrl-X that still waits, so that no review
+opens while you type. The text stays in the draft and the note stays: press the
+key again when you are done.
+
+At a prompt on a terminal narrower than 60 columns the footer is
 `Missed. y again, other key cancels`. On the compose screen the note comes
 before the shortest help that fits beside it, and on a terminal narrower than
-45 columns the footer is `Key missed. ^C quit`. The note goes when the desk takes a key,
-when the missed key would no longer do anything, or when the prompt no longer
-fits. A dropped key without a meaning shows nothing, nor does a repeat of a key
+45 columns the footer is `Key missed. ^C quit`. The note goes when the desk takes
+a key and no other was typed while that one waited, when the missed key would no
+longer do anything, or when the prompt no longer fits. A dropped key without a
+meaning shows nothing, nor does a repeat of a key
 that the desk has taken, typed before the desk showed the result. The keys
 dropped in the first 600 ms of a prompt or because of a resize show nothing
 either. One case differs: a `y` that the desk had already read when the terminal
