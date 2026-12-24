@@ -252,15 +252,86 @@ func TestManagedSeamNote(t *testing.T) {
 	}
 }
 
-// TestManagedSeamJournal: a part's journal line is one line of the holder's
-// journal with the part's own name, its code word and its counts in key order;
-// a code or a key that is not a code word is written as bad-line and never as
-// given. In a released start each of two parts writes under its own name, from
+// journalSocket is a holder's standard error that is a socket, as the
+// journal's stream is, so that the parts' journal lines (partSend) are sent.
+// The test reads what came through it.
+type journalSocket struct {
+	w    *os.File
+	buf  syncBuf
+	done chan struct{}
+}
+
+// newJournalSocket makes a socket pair and reads its other end until the
+// test ends.
+func newJournalSocket(t *testing.T) *journalSocket {
+	t.Helper()
+	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := &journalSocket{w: os.NewFile(uintptr(fds[0]), "journal"), done: make(chan struct{})}
+	rd := os.NewFile(uintptr(fds[1]), "journal-reader")
+	go func() {
+		defer close(j.done)
+		b := make([]byte, 4096)
+		for {
+			n, err := rd.Read(b)
+			j.buf.Write(b[:n])
+			if err != nil {
+				return
+			}
+		}
+	}()
+	t.Cleanup(func() { j.w.Close(); <-j.done; rd.Close() })
+	return j
+}
+
+// journalFlush is the line the test sends last, so that what came before it
+// has been read once it is.
+const journalFlush = "\x00flush\n"
+
+// text returns what came through the socket so far: it sends journalFlush
+// and waits, for at most 10 s, until it was read.
+func (j *journalSocket) text(t *testing.T) string {
+	t.Helper()
+	if _, err := j.w.Write([]byte(journalFlush)); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		if s := j.buf.String(); strings.HasSuffix(s, journalFlush) {
+			return strings.ReplaceAll(s, journalFlush, "")
+		}
+	}
+	t.Fatal("the journal's socket was not read")
+	return ""
+}
+
+// rigJournal gives the rig's holder a journal socket as its standard error.
+// Call it before the rig begins; the holder's output is then in the socket,
+// not in the rig's stderr.
+func rigJournal(t *testing.T, r *srig) *journalSocket {
+	t.Helper()
+	j := newJournalSocket(t)
+	inner := r.mfix.tweak
+	r.mfix.tweak = func(d *deps) {
+		if inner != nil {
+			inner(d)
+		}
+		d.stderr = j.w
+	}
+	return j
+}
+
+// TestManagedSeamJournal: a part's journal line is one send on a holder's
+// standard error that is a socket, with the part's own name, its code word and
+// its counts in key order; a code or a key that is not a code word is written
+// as bad-line and never as given; a standard error that is not a file gets no
+// line. In a released start each of two parts writes under its own name, from
 // its prepare and from its start, and the exit status is the one without the
 // parts.
 func TestManagedSeamJournal(t *testing.T) {
-	var buf bytes.Buffer
-	j := partJournal(holderOut{&buf})
+	sock := newJournalSocket(t)
+	j := partJournal(holderOut{sock.w})
 	j("fake", "recording", map[string]uint64{"segments": 2, "bytes": 1024, "bytes-per-hour": 7})
 	j("fake", "ended", nil)
 	j("fake", "Not A Word", map[string]uint64{"bytes": 1})
@@ -275,14 +346,20 @@ func TestManagedSeamJournal(t *testing.T) {
 		"ataniq-holder: part-fake: bad-line\n" +
 		"ataniq-holder: part-fake: bad-line\n" +
 		"ataniq-holder: part-bad-line\n"
-	if got := buf.String(); got != want {
+	if got := sock.text(t); got != want {
 		t.Errorf("the journal holds\n%s\nwant\n%s", got, want)
+	}
+	var buf bytes.Buffer
+	partJournal(holderOut{&buf})("fake", "recording", nil)
+	if buf.Len() != 0 {
+		t.Errorf("a standard error that is not a file got %q", buf.String())
 	}
 
 	r, _ := seamRig(t, nil)
 	if r == nil {
 		return
 	}
+	journal := rigJournal(t, r)
 	part := func(name string) managedPart {
 		return managedPart{name: name, prepare: func(cfg *session.Config, l partLaunch) (partSteps, error) {
 			l.Journal("prepared", nil)
@@ -299,9 +376,9 @@ func TestManagedSeamJournal(t *testing.T) {
 	r.stillServing()
 	r.slave.Close()
 	if code := r.ended(); code != exitOK {
-		t.Errorf("exit %d, want %d; stderr %q", code, exitOK, r.stderr())
+		t.Errorf("exit %d, want %d; the journal %q", code, exitOK, journal.text(t))
 	}
-	lines := strings.Split(strings.TrimSuffix(r.stderr(), "\n"), "\n")
+	lines := strings.Split(strings.TrimSuffix(journal.text(t), "\n"), "\n")
 	slices.Sort(lines)
 	if want := []string{
 		"ataniq-holder: part-fake: prepared",
@@ -310,6 +387,9 @@ func TestManagedSeamJournal(t *testing.T) {
 		"ataniq-holder: part-other: started n=1",
 	}; !slices.Equal(lines, want) {
 		t.Errorf("the journal holds %q, want %q", lines, want)
+	}
+	if r.stderr() != "" {
+		t.Errorf("the rig's stderr holds %q", r.stderr())
 	}
 	if got := partLines(r); len(got) != 0 {
 		t.Errorf("the event log holds the part's lines %v", got)

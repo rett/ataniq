@@ -49,10 +49,13 @@ import (
 	"errors"
 	"maps"
 	"net"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"ataniq/internal/activation"
 	"ataniq/internal/assignment/launchrec"
@@ -97,9 +100,9 @@ type partLaunch struct {
 	// that was read. It may be called from any goroutine; once the event log
 	// is closed it writes nothing.
 	Note func(code string)
-	// Journal writes one line of the part to the holder's journal (stderr),
-	// which outlives the launch folder: the part's name, the code word and
-	// the counts in key order, as
+	// Journal writes one line of the part to the holder's journal, which
+	// outlives the launch folder: the part's name, the code word and the
+	// counts in key order, as
 	//
 	//	ataniq-holder: part-<name>: <code> <key>=<value> ...
 	//
@@ -107,8 +110,11 @@ type partLaunch struct {
 	// hyphens), and each value is decimal. It never carries a path or a
 	// value that was read. A line whose code or a key is not a code word is
 	// not written as given: the line is the fixed word bad-line, without
-	// counts. It may be called from any goroutine, also once the event log
-	// is closed.
+	// counts. The line is one send on the holder's standard error that does
+	// not wait (partSend): it is dropped when standard error is not a socket,
+	// as the journal's stream is, or has no room, so it never delays the
+	// holder and never mixes into the holder's own output elsewhere. It may
+	// be called from any goroutine, also once the event log is closed.
 	Journal func(code string, counts map[string]uint64)
 }
 
@@ -191,11 +197,31 @@ func partNote(log *eventlog.Log, role, epoch string) func(name, code string) {
 }
 
 // partJournal is the journal of the parts of a launch: one line of the
-// holder's journal in out, of the form that partLaunch.Journal names.
+// holder's journal in out, of the form that partLaunch.Journal names, sent by
+// partSend.
 func partJournal(out holderOut) func(name, code string, counts map[string]uint64) {
 	return func(name, code string, counts map[string]uint64) {
-		out.line("%s", partJournalLine(name, code, counts))
+		partSend(out, "ataniq-holder: "+partJournalLine(name, code, counts)+"\n")
 	}
+}
+
+// partSend sends line as one message on out's stream when it is a file, with
+// MSG_DONTWAIT and MSG_NOSIGNAL, as the optional dev lines are sent
+// (tryDevJournalText). It is dropped when the stream is not a file or not a
+// socket, or when the send fails, and never waits.
+func partSend(out holderOut, line string) {
+	f, ok := out.w.(*os.File)
+	if !ok {
+		return
+	}
+	raw, err := f.SyscallConn()
+	if err != nil {
+		return
+	}
+	msg := []byte(line)
+	_ = raw.Control(func(fd uintptr) {
+		_ = unix.Sendmsg(int(fd), msg, nil, nil, unix.MSG_DONTWAIT|unix.MSG_NOSIGNAL)
+	})
 }
 
 // partJournalLine is the text of a part's journal line, after the holder's

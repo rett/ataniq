@@ -520,12 +520,15 @@ steps is taken once they have returned or their 100 ms are over. So the
 longest end of a released start, with a live terminal, is 1.45 s of the 2 s.
 A part writes its own lines in one of two ways. A note is an event line of
 the state `part-<name>` with a code word of the part as its reason. A journal
-line goes to the holder's journal (standard error), which outlives the launch
-folder and its event log: `ataniq-holder: part-<name>: <code> <key>=<value>
-...`, with the counts in key order. The code and each key are code words
-(lower-case letters, digits and hyphens) and each value is decimal, so a
-journal line never carries a path or a value that was read. A line whose code
-or key is not a code word is written as `bad-line`, without its counts.
+line goes to the holder's journal, which outlives the launch folder and its
+event log: `ataniq-holder: part-<name>: <code> <key>=<value> ...`, with the
+counts in key order. The code and each key are code words (lower-case
+letters, digits and hyphens) and each value is decimal, so a journal line
+never carries a path or a value that was read. A line whose code or key is
+not a code word is written as `bad-line`, without its counts. The line is one
+send on standard error that does not wait. It is dropped when standard error
+is not a socket, as the journal's stream is, or has no room, so it never
+delays the holder.
 
 A drain on the authenticated control connection fences the named views and
 waits for their senders to finish. The holder reports command completion
