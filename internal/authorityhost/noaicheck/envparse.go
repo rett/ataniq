@@ -966,10 +966,16 @@ type forList struct {
 // sets the login's variable, and an exported one reaches every program the
 // function starts); then each name they assign is kept. readonly in a
 // function sets a global, so each name it assigns is kept too. A local
-// outside a function (an error in bash) and a declare, typeset or
-// readonly whose name is an expansion are passed over. An export whose
-// name is an expansion, an unclosed quote or substitution, or a
-// here-document that never ends is syntax the check cannot parse.
+// outside a function (an error in bash) is passed over, and so is a
+// declare, typeset, readonly or local whose name is an expansion, unless
+// -x exports it. An export, or a declaration with -x, whose name is an
+// expansion, an unclosed quote or substitution, or a here-document that
+// never ends is syntax the check cannot parse.
+//
+// A command that changes what a glob matches (shopt, setopt, unsetopt and
+// set -o or +o with an option of changesGlob, an assignment to GLOBIGNORE),
+// or may, because the option it names is an expansion, is syntax the check
+// cannot parse too, and so is an eval with an argument.
 //
 // The value given to PATH (PATH=..., PATH+=..., export PATH=..., csh's
 // setenv PATH ...) is returned split into its elements (paths, see
@@ -1017,11 +1023,18 @@ func parseShell(r *envParse, data string, fish bool, funcs map[string]bool, m *p
 		argFuncDecl
 		argEval    // eval: what it runs is not read
 		argGlobOpt // shopt, setopt, unsetopt: an option that changes a glob
-		argSetOpt  // set (not fish's): the same, an expansion allowed
+		argSetOpt  // set (not fish's): the same, an expansion bad only as the name after -o (see setAt)
+	)
+	const (
+		setOption = iota // the next word of set may be an option
+		setName          // it is the name of the option an -o or +o sets
+		setRest          // it is a positional parameter, and so are the ones after it
 	)
 	cmdPos, args, redirect, here, strip := true, argNone, false, false, false
-	declFlag := false // a function's declaration is global or exported (argFuncDecl)
-	cond := false     // in a [[ ... ]] conditional
+	declFlag := false  // a function's declaration is global or exported (argFuncDecl)
+	declX := false     // a declaration has -x (argDeclare, argFuncDecl)
+	setAt := setOption // what the next word of a set is (argSetOpt)
+	cond := false      // in a [[ ... ]] conditional
 	// set records the name n a word assigns or exports, and the value it
 	// gives PATH or XDG_CONFIG_HOME.
 	set := func(n string, w shWord, fn string) {
@@ -1166,6 +1179,7 @@ loop:
 				continue
 			}
 			cmdPos, args = false, argNone
+			declX, setAt = false, setOption
 			if w.exp {
 				continue
 			}
@@ -1216,13 +1230,16 @@ loop:
 		switch args {
 		case argExport, argDeclare:
 			if !w.exp && (strings.HasPrefix(w.lit, "-") || strings.HasPrefix(w.lit, "+")) {
+				if w.lit[0] == '-' && strings.Contains(w.lit, "x") {
+					declX = true
+				}
 				continue
 			}
 			n, known := w.name()
 			switch {
 			case known:
 				set(n, w, fn())
-			case args == argExport:
+			case args == argExport || declX:
 				r.bad = true
 			}
 		case argFuncDecl:
@@ -1233,10 +1250,17 @@ loop:
 				if strings.ContainsAny(w.lit[1:], "gx") {
 					declFlag = true
 				}
+				if strings.Contains(w.lit, "x") {
+					declX = true
+				}
 				continue
 			}
-			if n, known := w.name(); declFlag && known && strings.Contains(w.lit, "=") {
+			n, known := w.name()
+			switch {
+			case known && declFlag && strings.Contains(w.lit, "="):
 				set(n, w, fn())
+			case !known && declX:
+				r.bad = true
 			}
 		case argEnv:
 			if w.assign != "" {
@@ -1274,8 +1298,21 @@ loop:
 			r.bad = true // a command the check does not read, which can set anything
 			args = argNone
 		case argGlobOpt, argSetOpt:
-			if (w.exp && args == argGlobOpt) || changesGlob(w.lit) {
+			if (w.exp && (args == argGlobOpt || setAt == setName)) || changesGlob(w.lit) {
 				r.bad = true
+			}
+			// Where a set is in its words: its options come first, up to a
+			// "--" or a word that is none. An expansion may be an option.
+			flag := !w.exp && len(w.lit) > 1 && (w.lit[0] == '-' || w.lit[0] == '+')
+			switch {
+			case setAt == setRest || w.lit == "--":
+				setAt = setRest
+			case flag && strings.Contains(w.lit, "o"):
+				setAt = setName
+			case flag || w.exp || setAt == setName:
+				setAt = setOption
+			default:
+				setAt = setRest
 			}
 		case argSource:
 			// A '(' right after the word is a glob qualifier (zsh) or an

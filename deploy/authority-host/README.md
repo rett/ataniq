@@ -1899,7 +1899,11 @@ It prints one line per hit and the exit status:
     - a glob with a negated bracket (`[!a]`, `[^a]`) or a class in a bracket
       (`[[:alpha:]]`): `env-source` for a profile, `env-syntax` for a unit,
       `release-syntax` for a Caddyfile;
-    - a brace list (`{a,b}`, `x{1..3}`) in a sourced path: `env-source`.
+    - a brace list (`{a,b}`, `x{1..3}`) in a sourced path: `env-source`;
+    - an option named by an expansion (`set -o $opt`, `set +o "$opt"`):
+      `env-syntax`;
+    - an exported variable named by an expansion (`declare -x "$n=v"`, and
+      `typeset`, `readonly` and `local` with `-x`): `env-syntax`.
 
     A package whose profile needs such a form, or cannot be read by the check
     for another reason, is not installed on this host: remove it.
@@ -2181,8 +2185,10 @@ folder whose `share/` holds the lists (and, in `pre` and `post`, whose
   sees, so each name it assigns counts, and so does each name a
   `readonly` in a function assigns (it is global). An `export` keeps
   counting everywhere, and one whose name is an expansion cannot be
-  parsed. A `local` outside a function and a `declare`, `typeset` or
-  `readonly` whose name is an expansion are passed over.
+  parsed; nor can a `declare`, `typeset` or `readonly` with `-x`, or a
+  `local -x` in a function, whose name is an expansion. Without `-x` such a
+  declaration is passed over (`-g` alone and `+x` included), and so is a
+  `local` outside a function.
 
   The startup files are read as one scan: the system's
   (`/etc/environment`, `/etc/profile`, `/etc/bash.bashrc`, the zsh system
@@ -2236,13 +2242,14 @@ folder whose `share/` holds the lists (and, in `pre` and `post`, whose
   `/etc/environment`, `environment.d` and the files `EnvironmentFile=`
   names are `KEY=VALUE` lines; `~/.pam_environment` is read by its first
   word. What the check cannot parse (an unclosed quote or substitution, a
-  here-document that never ends, an `export` whose name is an expansion,
-  another specifier, a line that is not `KEY=VALUE`) is
+  here-document that never ends, an `export` or a declaration with `-x` whose
+  name is an expansion, another specifier, a line that is not `KEY=VALUE`) is
   `HIT incomplete env-syntax <file>`; so is a profile that changes what a
   glob matches or runs a command the check does not read: `shopt`, `setopt`,
   `unsetopt` or `set -o` naming an option with `glob` in its name (`dotglob`,
   `globdots`, `extglob`, `extendedglob`, `nocaseglob`; not `nullglob` or
-  `failglob`) or an expansion, an assignment to `GLOBIGNORE`, a `(` right
+  `failglob`) or an expansion (for `set`, only as the word right after `-o`,
+  `+o` or a group such as `-eo`), an assignment to `GLOBIGNORE`, a `(` right
   after a sourced path (zsh's glob qualifier `*(D)`, bash's `!(x)`), and
   `eval` with an argument. The check matches a glob as the shell does with
   none of these set, so a profile that sets one is not read as it would run.

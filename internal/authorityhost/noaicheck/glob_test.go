@@ -88,10 +88,11 @@ func TestEnvironmentFileGlobAppliesTheLeadingDotRule(t *testing.T) {
 	}
 }
 
-// A profile that changes what a glob matches, or runs eval, is not read as
-// the shell would run it: the check reports "incomplete env-syntax" for it,
-// and a provider assignment in a file such a glob reads, or in what eval
-// runs, which the check does not see, cannot pass as read.
+// A profile that changes what a glob matches, runs eval, or gives set -o or
+// an exporting declaration a name that is an expansion, is not read as the
+// shell would run it: the check reports "incomplete env-syntax" for it, and
+// a provider assignment in a file such a glob reads, in what eval runs or
+// under such a name, which the check does not see, cannot pass as read.
 func TestProfileThatChangesAGlobIsIncomplete(t *testing.T) {
 	for name, tc := range map[string]struct {
 		profile string
@@ -118,6 +119,30 @@ func TestProfileThatChangesAGlobIsIncomplete(t *testing.T) {
 		"a plain glob":              {". ~/d/*\n", false},
 		"another variable":          {"GLOBAL=x\n. ~/d/*\n", false},
 		"a parenthesis after a gap": {". ~/d/* (echo x)\n", false},
+
+		"set -o of an expansion":              {"set -o $opt\n. ~/d/*\n", true},
+		"set +o of a quoted expansion":        {"set +o \"$opt\"\n. ~/d/*\n", true},
+		"set -o in a group":                   {"set -eo $opt\n. ~/d/*\n", true},
+		"set -o after another -o":             {"set -o pipefail -o $opt\n. ~/d/*\n", true},
+		"set -o after an expansion":           {"set $x -o $opt\n. ~/d/*\n", true},
+		"set of the positional parameters":    {"set -- \"$@\"\n", false},
+		"set of an expansion":                 {"set \"$x\"\n", false},
+		"set -o of a literal":                 {"set -o pipefail \"$x\"\n", false},
+		"set with an -o after --":             {"set -- -o \"$x\"\n", false},
+		"set with an -o after a parameter":    {"set a -o \"$x\"\n", false},
+		"set -o alone, then another set":      {"set -o\nset \"$x\"\n", false},
+		"declare -x of an expansion":          {"declare -x \"$n=v\"\n", true},
+		"declare -x of a name built from one": {"declare -x \"A_$n=v\"\n", true},
+		"typeset -gx of an expansion":         {"typeset -gx \"$n\"\n", true},
+		"readonly -x of an expansion":         {"readonly -x \"$n=v\"\n", true},
+		"a function's local -x":               {"f() { local -x \"$n=v\"; }\n", true},
+		"a function's declare -gx":            {"f() { declare -gx \"$n=v\"; }\n", true},
+		"declare of an expansion":             {"declare \"$n=v\"\n", false},
+		"declare +x of an expansion":          {"declare +x \"$n\"\n", false},
+		"declare -x of a literal name":        {"declare -x N=\"$v\"\ndeclare \"$n=v\"\n", false},
+		"a function's plain local":            {"f() { local -r \"$n=v\"; }\n", false},
+		"a function's declare +x":             {"f() { declare +x \"$n\"; }\n", false},
+		"a function's declare -g":             {"f() { declare -g \"$n=v\"; }\n", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := cleanFixture(t)
