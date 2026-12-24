@@ -3,6 +3,7 @@ package leaddaemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"reflect"
@@ -249,4 +250,70 @@ func TestInterruptOffers(t *testing.T) {
 			t.Fatalf("%d connections, want 1", n)
 		}
 	})
+}
+
+// TestInterruptResult holds the reading of each answer: done only for an ok
+// answer, not-done only for a refusal that says nothing was written, and
+// uncertain for everything else.
+func TestInterruptResult(t *testing.T) {
+	lost := errors.New("connection reset")
+	for _, tc := range []struct {
+		name           string
+		resp           wire.Response
+		err            error
+		result, reason string
+	}{
+		{"ok", wire.Response{OK: true}, nil, resultDone, ""},
+		{"disabled", wire.Response{Code: wire.CodeDisabled}, nil, resultNotDone, clientapi.InterruptDisabled},
+		{"busy", wire.Response{Code: wire.CodeBusy}, nil, resultNotDone, clientapi.InterruptBusy},
+		{"wrong epoch", wire.Response{Code: wire.CodeWrongEpoch}, nil, resultNotDone, "launch-changed"},
+		{"unproven", wire.Response{Code: wire.CodeInterruptUnproven}, nil, resultUncertain, clientapi.InterruptUnproven},
+		{"bad request", wire.Response{Code: wire.CodeBadRequest}, nil, resultUncertain, clientapi.InterruptUnproven},
+		{"another code", wire.Response{Code: "a-later-code"}, nil, resultUncertain, clientapi.InterruptUnproven},
+		{"empty answer", wire.Response{}, nil, resultUncertain, clientapi.InterruptUnproven},
+		{"lost", wire.Response{}, lost, resultUncertain, clientapi.InterruptUnproven},
+		{"ok with an error", wire.Response{OK: true}, lost, resultUncertain, clientapi.InterruptUnproven},
+		{"busy with an error", wire.Response{Code: wire.CodeBusy}, lost, resultUncertain, clientapi.InterruptUnproven},
+	} {
+		if result, reason := interruptResult(tc.resp, tc.err); result != tc.result || reason != tc.reason {
+			t.Errorf("%s: %q %q, want %q %q", tc.name, result, reason, tc.result, tc.reason)
+		}
+	}
+}
+
+// TestInterruptRefusal holds which refusals of the admission are an
+// interrupt's refusal before its admission: the rate and those that
+// admitRefusal names. No other error is one, and none of those has a body.
+func TestInterruptRefusal(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{deskcontrol.ErrRate, clientapi.SendRefusedRate},
+		{fmt.Errorf("refused: %w", deskcontrol.ErrRate), clientapi.SendRefusedRate},
+		{deskcontrol.ErrNoHomeSession, clientapi.SendRefusedNoSession},
+		{deskcontrol.ErrNoWindow, clientapi.SendRefusedWindow},
+		{deskcontrol.ErrTargetNotHeld, clientapi.SendRefusedWindow},
+		{deskcontrol.ErrOpNotAllowed, clientapi.SendRefusedWindow},
+		{deskcontrol.ErrLocked, clientapi.SendRefusedWindow},
+		{deskcontrol.ErrNoConnection, clientapi.SendRefusedWindow},
+		{deskcontrol.ErrBadRequest, clientapi.SendRefusedAdmission},
+		{deskcontrol.ErrRandomness, clientapi.SendRefusedAdmission},
+	} {
+		body, before := interruptRefusal(tc.err)
+		if !before || body == nil || body.Code != clientapi.CodeInterruptRefused || body.Message != tc.want {
+			t.Errorf("%v: %+v %v, want the refusal %q", tc.err, body, before, tc.want)
+		}
+	}
+	for _, err := range []error{
+		deskcontrol.ErrJournal, deskcontrol.ErrAlreadyAdmitted, deskcontrol.ErrCommandConflict,
+		// ErrJournal wraps the log's error, which may itself name a listed one.
+		fmt.Errorf("%w: %w", deskcontrol.ErrJournal, deskcontrol.ErrRate),
+		fmt.Errorf("%w: %w", deskcontrol.ErrJournal, deskcontrol.ErrNoWindow),
+		errors.New("an error a later Admit adds"), nil,
+	} {
+		if body, before := interruptRefusal(err); before || body != nil {
+			t.Errorf("%v: %+v %v, want no refusal before the admission", err, body, before)
+		}
+	}
 }

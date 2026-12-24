@@ -2,6 +2,7 @@ package leaddaemon
 
 import (
 	"context"
+	"errors"
 
 	"ataniq/internal/clientapi"
 	"ataniq/internal/deskcontrol"
@@ -9,9 +10,10 @@ import (
 )
 
 // The daemon's parts of an interrupt: the question whether a lead's holder
-// takes one, and the one request that asks the holder to write its interrupt
-// key. No build composes them yet, so no desk operation, status or log line
-// comes from this file. Nothing here writes a journal, a log line or a card.
+// takes one, the one request that asks the holder to write its interrupt key,
+// and the reading of the holder's answer and of a refused admission. No build
+// composes them yet, so no desk operation, status or log line comes from this
+// file. Nothing here writes a journal, a log line or a card.
 
 // interruptHolders is the daemon's way to the holder of a lead at one launch,
 // for an interrupt. Each method makes one authenticated request, or none when
@@ -63,6 +65,44 @@ func (i *managedInterrupts) offers(ctx context.Context, p clientapi.Principal, r
 		}
 	}
 	return true
+}
+
+// interruptRefusal reads a refusal of [deskcontrol.Desk.Admit] for an
+// interrupt. before is true only when the refusal is certainly from before the
+// admission, so that nothing was admitted; the body is then the refusal to
+// answer. The rate is one: Admit tests the spacing of interrupts before it
+// appends the admitted record. Every other error is read as [admitRefusal]
+// reads it. ErrJournal is ruled out first, because it wraps the log's own
+// error, which may itself name the rate, and the record may be in the journal.
+func interruptRefusal(err error) (body *clientapi.ErrorBody, before bool) {
+	if !errors.Is(err, deskcontrol.ErrJournal) && errors.Is(err, deskcontrol.ErrRate) {
+		return clientapi.InterruptRefusal(clientapi.SendRefusedRate), true
+	}
+	reason, before := admitRefusal(err)
+	if !before {
+		return nil, false
+	}
+	return clientapi.InterruptRefusal(reason), true
+}
+
+// interruptResult reads the holder's answer to an interrupt request. done is
+// only an ok answer: the key was written. not-done is only a refusal that says
+// nothing was written. Anything else, an error with any answer included, is
+// uncertain: the key may have reached the lead.
+func interruptResult(resp wire.Response, err error) (result, reason string) {
+	switch {
+	case err != nil:
+		return resultUncertain, clientapi.InterruptUnproven
+	case resp.OK:
+		return resultDone, ""
+	case resp.Code == wire.CodeDisabled:
+		return resultNotDone, clientapi.InterruptDisabled
+	case resp.Code == wire.CodeBusy:
+		return resultNotDone, clientapi.InterruptBusy
+	case resp.Code == wire.CodeWrongEpoch:
+		return resultNotDone, "launch-changed"
+	}
+	return resultUncertain, clientapi.InterruptUnproven
 }
 
 var _ interruptHolders = managedSendHolders{}
