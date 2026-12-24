@@ -85,7 +85,8 @@ var seatAllowedImports = map[string]bool{
 
 // testSeatImportsAllowList: the seat command, which runs on the authority
 // host, imports the standard library and the seat's own packages only (no
-// package of the AI host), has no cgo and no build constraint.
+// package of the AI host but the one shared reader of the origin file,
+// internal/ownerlocal), has no cgo and no build constraint.
 func testSeatImportsAllowList(t *testing.T) {
 	files, err := filepath.Glob("*.go")
 	if err != nil {

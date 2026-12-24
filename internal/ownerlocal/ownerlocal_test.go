@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -175,6 +176,12 @@ func TestFirstLineOfAPath(t *testing.T) {
 		{"a dangling link", link(true), "", ErrNotRegular},
 		{"a folder", func(t *testing.T, path string) {
 			if err := os.Mkdir(path, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}, "", ErrNotRegular},
+		// It has no writer: a read that waited for one would never end.
+		{"a FIFO", func(t *testing.T, path string) {
+			if err := syscall.Mkfifo(path, 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}, "", ErrNotRegular},

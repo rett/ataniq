@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 )
 
 // SeatOriginName is the file that holds the seat origin, the address of the
@@ -90,7 +91,9 @@ func ReadFirstLine(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	f, err := os.Open(path)
+	// A link or a FIFO put here since the look above is not followed and does
+	// not block the open.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return "", ErrUnreadable
 	}
