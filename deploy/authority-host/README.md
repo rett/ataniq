@@ -1894,8 +1894,23 @@ It prints one line per hit and the exit status:
     `HIT unreadable ...`: the check could not read or resolve what the file
     names. Change the file (a plain `PATH` or a literal path in place of a
     built one, an `eval` or a glob option taken out, a file made readable), or
-    remove it, and run the check again. A package whose profile cannot be read
-    by the check is not installed on this host.
+    remove it, and run the check again. The check does not read these forms as
+    the shell may, so write the literal name in their place:
+    - a glob with a negated bracket (`[!a]`, `[^a]`) or a class in a bracket
+      (`[[:alpha:]]`): `env-source` for a profile, `env-syntax` for a unit,
+      `release-syntax` for a Caddyfile;
+    - a brace list (`{a,b}`, `x{1..3}`) in a sourced path: `env-source`;
+    - an option named by an expansion (`set -o $opt`, `set +o "$opt"`):
+      `env-syntax`;
+    - an exported variable named by an expansion (`declare -x "$n=v"`, and
+      `typeset`, `readonly` and `local` with `-x`): `env-syntax`.
+
+    A file that sets `ZDOTDIR`, an assigning expansion such as
+    `${ZDOTDIR:=...}` included, is `env-syntax` too: take the setting out and
+    keep zsh's startup files in the home.
+
+    A package whose profile needs such a form, or cannot be read by the check
+    for another reason, is not installed on this host: remove it.
   - `HIT incomplete budget`, `depth`, `input`, `proc`, `env-file`, `env-xdg`,
     `caddy-import`, `caddy-import-depth`, `packages`, `nft`, a `HIT policy`:
     fix what it names (a tree too wide or deep, a missing file or listing) and
@@ -1991,8 +2006,9 @@ This run covers the check only, not the reload list and the health check that
     placeholder stands for or a `dynamic` line finds at run time, is
     `HIT proxy <file> outbound-target`, never the target's text. Its own
     imports are followed in turn, down to 8 levels. An imported file that
-    is not there is `HIT incomplete caddy-import <path>`, a placeholder
-    or a relative path with a separator in an `import`, is incomplete too
+    is not there is `HIT incomplete caddy-import <path>`, a placeholder,
+    a relative path with a separator, or a glob with a negated bracket or a
+    class in a bracket in an `import` is incomplete too
     (`release-syntax <file>`), a file past 8 levels is `HIT incomplete
     caddy-import-depth <file>`, and one that cannot be read is `HIT unreadable`: the
     import is a pass only when the file was read. The release's own files
@@ -2161,11 +2177,16 @@ folder whose `share/` holds the lists (and, in `pre` and `post`, whose
   Each file is read in its own syntax. A shell profile is read as shell
   words: an assignment at the start of a command, the names `export`,
   `declare`, `typeset`, `readonly` and `env` set, `setenv` (csh) and, in
-  a `.fish` file, `set`; comments, quoted values, substitutions and
+  a `.fish` file, `set` (a query, `set -q`, and an erasure, `set -e`, set
+  nothing; a command after `and`, `or`, `not` or `begin` is read), and the
+  name an assigning expansion sets (`${NAME=...}`, `${NAME:=...}`, zsh's `${NAME::=...}`), also in double
+  quotes; comments, single-quoted text, other values, substitutions and
   here-documents are never read for names, and a `[[ ... ]]` conditional
   is one expression up to its `]]` (a parenthesis of a regular
-  expression in it starts no command). A function body
-  (`NAME() { ... }`, `function NAME { ... }`) is followed by its braces:
+  expression in it starts no command). A command behind `builtin` or
+  `command` (`command -p` and `--` included) is read as if it stood alone;
+  `command -v` and `command -V` only look one up and set nothing. A function
+  body (`NAME() { ... }`, `function NAME { ... }`) is followed by its braces:
   a plain `local`, `declare` or `typeset` in it is the function's own
   variable and is passed over, but one with a global or export flag
   (`declare -g`, `declare -x`, `declare -gx`, `typeset -x`, `local -x`)
@@ -2173,8 +2194,10 @@ folder whose `share/` holds the lists (and, in `pre` and `post`, whose
   sees, so each name it assigns counts, and so does each name a
   `readonly` in a function assigns (it is global). An `export` keeps
   counting everywhere, and one whose name is an expansion cannot be
-  parsed. A `local` outside a function and a `declare`, `typeset` or
-  `readonly` whose name is an expansion are passed over.
+  parsed; nor can a `declare`, `typeset` or `readonly` with `-x`, or a
+  `local -x` in a function, whose name is an expansion. Without `-x` such a
+  declaration is passed over (`-g` alone and `+x` included), and so is a
+  `local` outside a function.
 
   The startup files are read as one scan: the system's
   (`/etc/environment`, `/etc/profile`, `/etc/bash.bashrc`, the zsh system
@@ -2192,6 +2215,11 @@ folder whose `share/` holds the lists (and, in `pre` and `post`, whose
   matched only by a pattern that begins with an explicit dot (`.*.conf`), never
   by `*`, `?` or a bracket (a profile that sets an option, `GLOBIGNORE` or a
   qualifier that changes that is `HIT incomplete env-syntax`, see below).
+  Two forms of a path are not resolved, because the check and the shell may
+  read them differently: a glob with a negated bracket (`[!a]`, `[^a]`) or
+  with a class in a bracket (`[[:alpha:]]`, `[[.a.]]`, `[[=a=]]`), and a brace
+  list (`{a,b}`, `x{1..3}`), a quoted one, which the shell reads literally,
+  included. Each is `HIT incomplete env-source <file>`.
   `$XDG_CONFIG_HOME` stands for the home's `.config` and for every folder
   a startup file gives `XDG_CONFIG_HOME` (`export XDG_CONFIG_HOME=...`,
   `XDG_CONFIG_HOME=...` in an environment file), resolved like a source's
@@ -2215,23 +2243,33 @@ folder whose `share/` holds the lists (and, in `pre` and `post`, whose
   keys (systemd's quoting) and `EnvironmentFile=` (quoted or not, a
   leading `-` for an optional file, the specifiers above, a glob in the
   last component matched within the root, a name that begins with a dot only
-  by a pattern that begins with an explicit dot). A required file that is not
-  there, or a required glob that matches nothing, is
+  by a pattern that begins with an explicit dot; a glob with a negated bracket
+  or a class in a bracket is `HIT incomplete env-syntax <unit>`). A required
+  file that is not there, or a required glob that matches nothing, is
   `HIT incomplete env-file <path>`: systemd would not start the unit,
   and the check cannot know what the file would set once it is there.
   `/etc/environment`, `environment.d` and the files `EnvironmentFile=`
   names are `KEY=VALUE` lines; `~/.pam_environment` is read by its first
   word. What the check cannot parse (an unclosed quote or substitution, a
-  here-document that never ends, an `export` whose name is an expansion,
-  another specifier, a line that is not `KEY=VALUE`) is
+  here-document that never ends, an `export` or a declaration with `-x` whose
+  name is an expansion, another specifier, a line that is not `KEY=VALUE`) is
   `HIT incomplete env-syntax <file>`; so is a profile that changes what a
   glob matches or runs a command the check does not read: `shopt`, `setopt`,
   `unsetopt` or `set -o` naming an option with `glob` in its name (`dotglob`,
   `globdots`, `extglob`, `extendedglob`, `nocaseglob`; not `nullglob` or
-  `failglob`) or an expansion, an assignment to `GLOBIGNORE`, a `(` right
+  `failglob`) or an expansion (for `set`, only as the word right after `-o`,
+  `+o` or a group such as `-eo`), an assignment to `GLOBIGNORE`, a `(` right
   after a sourced path (zsh's glob qualifier `*(D)`, bash's `!(x)`), and
   `eval` with an argument. The check matches a glob as the shell does with
   none of these set, so a profile that sets one is not read as it would run.
+  A file that sets or passes on `ZDOTDIR` is `HIT incomplete env-syntax
+  <file>` too: zsh then reads its startup files from another folder, where the
+  check does not look. That is an environment file, `.pam_environment` or a
+  unit that names it, and a profile that sets it by an assignment, `export` or
+  a declaration, `env`, `setenv`, fish's `set` or an assigning expansion
+  (`${ZDOTDIR=...}`, `${ZDOTDIR:=...}`, zsh's `${ZDOTDIR::=...}`). A `read
+  ZDOTDIR` and a `printf -v ZDOTDIR` are not found. An `unset ZDOTDIR` and a
+  plain use (`$ZDOTDIR`, `${ZDOTDIR:-...}`) are no hit.
 - `process`: a running process whose name or executable is named like an
   executable of `ai-names.list`. A process that ends while it is read (its
   `/proc` folder is gone) and a kernel thread are passed over. Only a
