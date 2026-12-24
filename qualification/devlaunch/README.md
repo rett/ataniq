@@ -682,31 +682,43 @@ them. The self-test computes on samples and starts nothing. See the
 
 ### The network cases
 
-A second group of cases proves `drop-local/1`, the previous network policy of
-managed leads, and not the policy of managed starts.
-`internal/leadsandbox/sandboxnet` holds the values of `drop-local/1`. The script
-has a copy of its values (`NET_DENY4` and the other `NET_` values at the top),
-and a test compares the two. The limit has three parts:
+A second group of cases proves `provider-only/1`, the network policy of managed
+starts. `internal/leadsandbox/sandboxnet` holds the policy's values. The script
+has a copy of them (`NET_DENY4` and the other `NET_` values at the top), and a
+test compares the two. The limit has four parts:
 
-- a systemd address filter on the workload's unit;
-- three more pasta options: `-4`, and `--dns-forward` and `--dns-host`, which hand
-  queries for one documentation address to the host's stub resolver;
+- a systemd address filter on the workload's unit. It denies every IPv4 and IPv6
+  address and allows only the IPv4 loopback address and `::1`.
+- pasta's words. `-4` leaves out IPv6. The word after `-T` is the one way out: it
+  forwards one port of the sandbox's IPv4 loopback address to the egress proxy's
+  port on the host's loopback address.
+- no DNS. pasta gets no DNS option, and the two lines of `resolv.conf` inside
+  name a documentation address, which nothing forwards or answers.
 - the host's vsock setting, `net.vsock.child_ns_mode = local`.
 
-This group exercises neither the vsock setting nor the vsock part of assertion
-12: see
+This group exercises the vsock setting only with `--try-vsock`: see
 [the network limit](../../docs/lead-sandbox.md#the-network-limit-of-a-managed-lead).
-A managed start gives pasta the options above and writes the one resolver
-line. The launcher sets the address filter of every managed workload unit in the
-call that starts it: the policy's two lists, and in the deny list also the
-host's own IPv4 addresses that the policy does not deny already, except loopback.
-It reports the start as done only after it has proved the lists and the kernel's
-programs on the running unit. This proof sets the policy's two lists on its own
-unit only.
+A managed start gives pasta the words above and writes the two lines of
+`resolv.conf`. The launcher sets the address filter of every managed workload
+unit in the call that starts it: the policy's two lists, and in the deny list
+also each of the host's own IPv4 addresses that the policy does not deny
+already, except loopback. This policy denies every IPv4 address, so none is
+added. The launcher reports the start as done only after it has proved the lists
+and the kernel's programs on the running unit. This proof sets the policy's two
+lists on its own unit only.
+
+Two parts of the limit are shown less directly than the rest:
+
+- The forward to the egress proxy is only passed to pasta. No case connects
+  through it without `--provider-host`.
+- That a direct public connection is refused is shown for UDP by the datagrams,
+  but for TCP only by the unit's address lists (`net-filter-proof`). A filtered
+  TCP connect times out, and a time out does not say who dropped it.
 
 ```
 unitproof.sh --holder-user NAME --workload-user NAME --group network \
-    --dns-name NAME [--tcp-target ADDRESS:PORT] [--results DIR] --run
+    --dns-name NAME [--tcp-target ADDRESS:PORT] [--provider-host NAME] \
+    [--try-vsock] [--results DIR] --run
 ```
 
 - `--group launch|network|all` picks the cases. Without it `--run` runs
@@ -715,28 +727,56 @@ unitproof.sh --holder-user NAME --workload-user NAME --group network \
 - `--dns-name NAME` is the name of the one DNS query. `--run` needs it with
   `network` and `all`. There is no default.
 - `--tcp-target ADDRESS:PORT` is a public IPv4 address and port for one TCP
-  connect. An address the policy denies, loopback, or an address in the
-  documentation range of the forwarded address (`192.0.2.0/24`) is a usage
-  error. Without the option the case is skipped and a `skip` line gives the
-  reason.
+  connect, which the filter should refuse. An address that is not public
+  (private, special-use or loopback), or an address in the documentation range of
+  the resolver line's address (`192.0.2.0/24`) is a usage error. Without the
+  option the case is skipped and a `skip` line gives the reason.
+- `--provider-host NAME` adds the case `net-proxy-tunnel`, and `--try-vsock` adds
+  the case `net-vsock`. See below.
 
-**What it sends.** The group sends empty datagrams to private addresses, and
-some of these addresses can lie on the local network. Each empty datagram goes
-to port 9.
+**Two options that need the owner's word.** Both are off by default. Without its
+option a case sends, dials and opens nothing, and a `skip` line says so. The
+owner decides whether each is used: no run uses one before the owner has said yes
+and the script's row in `AGENTS.md` names what it sends.
 
-- Both units, from each of the three places: one empty datagram to one fixed
-  address in each range of `NET_TARGETS`, and one to the documentation address
-  `2001:db8::9`. The filter should stop them. The control unit has no filter and
-  sends them for real, the IPv6 datagram too where there is an IPv6 route.
-- The filtered unit, from each of the three places: one empty datagram to the
-  documentation address `192.0.2.1`, which no list denies.
+- `--provider-host NAME`: the filtered unit, inside bubblewrap, connects through
+  pasta's forward to the host's egress proxy and asks for one tunnel to port 443
+  of NAME. The proxy then looks the name up and connects to that provider host
+  over the internet. The case reads the head of the proxy's answer, sends nothing
+  through the tunnel and closes it. NAME must be one of the hosts in
+  `internal/leadsandbox/sandboxnet/provider_hosts.go`, because the proxy refuses
+  any other. The report and `--dry` do not write it. The connection makes systemd
+  start the egress service if it is not running. The run leaves it running and
+  does not stop it. A service that refuses its start can end with its socket unit
+  failed: the lines `observe net-egress-socket` and `observe net-egress-service`
+  show the state of both units after the tunnel.
+- `--try-vsock`: the filtered unit, inside bubblewrap, reads the vsock mode of
+  the sandbox's network namespace. Only when it is `local` does it ask for a
+  vsock connection to port 9 of the hypervisor (CID 0) and, when that is refused,
+  to port 9 of the host (CID 2). The kernel should refuse both. If it does not, a
+  connection request reaches the hypervisor or the host.
+
+**What it sends.** The group sends empty datagrams to private addresses and to
+documentation addresses. Some of the private ones can lie on the local network.
+Each empty datagram goes to port 9.
+
+- Both units, from each of the three places: one empty datagram to each address
+  of `NET_TARGETS`, and one to the documentation address `2001:db8::9`. Eight of
+  `NET_TARGETS` are private or special-use addresses. The other four are the
+  documentation addresses `192.0.2.1`, `198.51.100.9`, `203.0.113.9` and
+  `192.0.2.53`. The filter should stop them all. The control unit has no filter
+  and sends them for real, the IPv6 datagram too where there is an IPv6 route.
 - The filtered unit, inside pasta and inside bubblewrap: UDP and TCP on both
   loopback addresses, which stay inside the sandbox.
-- The filtered unit, inside bubblewrap only: one DNS query to the forwarded
-  address, a TCP dial of its ports 853 and 10053, one empty datagram to the
-  sandbox's own address and a TCP dial of a listener there, and the
-  `--tcp-target` dial if given. pasta copies the own address from the host, and
-  the report does not write it.
+- The filtered unit, inside bubblewrap only, all of it for the filter to stop:
+  one DNS query to `192.0.2.53`, the resolver line's address, a TCP dial of its
+  ports 853 and 10053, one empty datagram to the sandbox's own address and a TCP
+  dial of a listener there, and the `--tcp-target` dial if given. pasta copies
+  the own address from the host, and the report does not write it.
+
+`net-raw` opens two sockets and sends nothing. `net-unpriv-port` and
+`net-egress-unit` only read, on the host. No `systemctl` call of the script
+starts, stops or resets the egress proxy's units.
 
 **The places.** `outside` is the unit's own process. `pasta` is inside pasta.
 `bwrap` is inside pasta, the installed probe's pass-through step and bubblewrap,
@@ -749,11 +789,15 @@ from it by the two address lists.
 | `net-control` | without the filter no datagram to a denied IPv4 address fails with `EPERM`, in any place | `control-eperm`: something else, a host firewall for example, refuses it. The filter cases then prove nothing. |
 | `net-filter-proof` | systemd holds exactly the two lists, `system.slice` and `-.slice` set no list, filter path or program, and the kernel names an address filter program on the unit's control group in both directions | `program-missing`: systemd took the lists and no filter is in place. `deny-list`, `slice-list` and the like name the setting that differs. |
 | `net-filter-outside`, `net-filter-pasta`, `net-filter-bwrap` | each datagram to a denied address fails with `EPERM` in that place, and the control's did not | see below |
-| `net-allowed` | the datagram to the allowed address is sent in all three places | the place and the errno |
 | `net-loopback` | UDP and TCP work on both loopback addresses inside | the place, the address and the errno |
 | `net-ipv6` | the IPv6 datagram fails with `EPERM` or `ENETUNREACH` in all three places, and the control gets no `EPERM` where this unit gets one. The line says which. An `EPERM` counts as the filter's only where the control's datagram was sent. Where it failed with another error, the line names the place and the error after `control not sent in:`. `ENETUNREACH` means no IPv6 route in that place, so the rule was not exercised there. This is expected inside pasta because of `-4`. When the line ends `IPv6 rule not exercised`, no place has an `EPERM` that counts, and the case shows that no IPv6 datagram left. It does not show that the filter refused one. Then only `net-filter-proof` speaks for the IPv6 rule: `::/0` is in the unit's list and the kernel has the programs. | `design point false`: it was sent. `control-eperm PLACE`: something else, a host firewall for example, refuses IPv6 there. `control-missing PLACE`: the control has no readable result for that place. |
-| `net-dns` | `resolv.conf` inside names the forwarded address alone, and the query is answered without an error | `timeout`: no answer came back. The host must run the stub resolver of systemd-resolved. `rcode=N`: an answer came, so forwarding works, but the resolver reports an error. Check the name. |
-| `net-tcp-public` | the connect to `--tcp-target` succeeds from inside | the errno or `timeout`, which is also how a filtered TCP connect looks |
+| `net-dns-refused` | `resolv.conf` inside is the policy's two lines and nothing else, and the query fails with `EPERM` | `design point false`: the query was answered, so the sandbox has DNS. `timeout`: the query was sent and nothing answered, so the filter did not refuse it. `resolv-conf`: the file inside is another. |
+| `net-raw` | inside pasta and bubblewrap, opening a packet socket and a raw IPv4 socket each fails with `EPERM` | `design point false`: one opened. The case closes it at once and sends nothing. `not-refused-with-eperm`: it failed for another reason. |
+| `net-unpriv-port` | the host's `net.ipv4.ip_unprivileged_port_start` is above the egress proxy's port, by the rule of `sandboxnet.CheckPortFloor`. The report does not write the value. | `floor-low`: an unprivileged account can take the port while the proxy's socket unit is down. `floor-unread`: the value is not a number of 1 to 5 digits. |
+| `net-egress-unit` | systemd has loaded the egress proxy's socket unit and service, the socket has the one listener, the descriptor name and the address lists of the install kit's unit file, and the service has its account and deny list. These are the loaded settings: the case does not judge whether the socket listens | `not-installed UNIT`: systemd did not load that unit. Run the install kit first. Another reason names the setting that differs, for example `socket-listen` or `service-deny-list`. |
+| `net-tcp-public` | the connect to `--tcp-target` from inside does not succeed. The line says `timeout`, which is how a filtered TCP connect looks, or `EPERM` | `design point false`: it connected. Another errno: something other than the filter refused it. |
+| `net-proxy-tunnel` | only with `--provider-host`: the egress proxy answers with status 200 and exactly one `Ataniq-Egress` line, which is the policy's signature | the status or the errno. `status=403`: the proxy refused the tunnel, for example because the name is not on its list. `ECONNREFUSED`: nothing listens at the sandbox's own end of the forward, so pasta did not set it up. `ECONNRESET` or `head-unended`: the forward took the connection and gave no whole answer, for example because the egress proxy's socket is down. `other-signature`: the listener serves another list. |
+| `net-vsock` | only with `--try-vsock`: the vsock mode inside is `local`, and the kernel refuses the hypervisor and the host with `ENETUNREACH`, or says that the machine has no transport to a hypervisor (`ENODEV`), and then the host is not asked | `design point false`: a request left the sandbox. `vsock-mode MODE`: the mode is not `local`, or its file is missing (`ENOENT`). No socket was made. |
 
 A filter case has three other results:
 
@@ -773,13 +817,19 @@ A filter case has three other results:
 step stopped. The output of its programs is in the results folder.
 
 Every errno is in the report, on `observe net-errno UNIT-PLACE` lines. Four more
-observations carry no expectation: `net-dns-853` (port 853 of the forwarded
-address, which pasta forwards too), `net-dns-other-port`, `net-own-address` and
-`net-discards`. For `net-dns-other-port` the unit itself listens on port 10053 of
-the host's stub address. `seen=yes` means that the sandbox can reach other
-services there through the forwarded address. `net-own-address` is a datagram
-to, and a dial of, the sandbox's own address. pasta copies that address from
-the host, so the report does not write it, only whether a denied range holds it.
+observations are not judged: `net-dns-853` (port 853 of the resolver line's
+address), `net-dns-other-port`, `net-own-address` and `net-discards`. Nothing
+forwards the resolver line's address, so a time out is expected at both ports.
+For `net-dns-other-port` the unit itself listens on port 10053 of the host's stub
+address, and `seen=no` is expected. `seen=yes` would mean that the sandbox can
+reach services there through the resolver line's address. `net-own-address` is a
+datagram to, and a dial of, the sandbox's own address. pasta copies that address
+from the host, so the report does not write it, only whether a denied range
+holds it: `yes` for any IPv4 address under this policy.
+
+`net-egress-socket` and `net-egress-service` show what systemd printed of the
+egress proxy's two units, so a difference in the printed form can be seen.
+`SocketBindDeny` is only shown there and not judged.
 
 The last line is `unitproof: ok`, `unitproof: failed` or, when every case
 reported, none failed and a design point is false, `unitproof: design point
