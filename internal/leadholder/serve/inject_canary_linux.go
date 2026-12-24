@@ -37,7 +37,10 @@ type InjectConfig struct {
 	// was given and this says yes. Nil is no, so a status without it is the
 	// one a holder wrote before the member existed: the canary holder gives
 	// none. It must be cheap, safe from any goroutine and never call back
-	// into the server: the status calls it outside the server's lock.
+	// into the server: the status calls it outside the server's lock. The
+	// server does not add its own state to the answer: while it is closing
+	// or finishing the status can still say takes_messages, and a send is
+	// then refused busy.
 	TakesMessages func() bool
 }
 

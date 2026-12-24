@@ -605,10 +605,18 @@ answers `disabled` as before. The send table has no row yet, so no holder
 takes messages yet.
 
 With a match, the part turns sending on once the start was released. The
-status says `takes_messages` exactly while sending is on, the start was not
-judged unsuccessful, and the session lives. At any other time the deliverer
-writes nothing and answers `not-now`, `not-ready`, written `nothing`. Before
-the fence the holder checks, in this order:
+status says `takes_messages` exactly while sending is on, the start has not
+been judged unsuccessful, and the session lives. This includes the time while
+the service is closing or finishing, when it refuses a send as `busy`. At any
+other time the deliverer writes nothing and answers `not-now`, `not-ready`,
+written `nothing`. A start that turns sending on just before the holder's wait
+ends, and returns just after, is judged late. Sending stops once the holder
+has judged the start not successful. A delivery that began before that
+judgement may still be written, through the whole fence. The mode check knows
+no grammar of the agent's arguments, so it cannot tell which option a word
+belongs to. The fence's comparison with the mode on the screen is what binds
+the real mode. A row with a mode needs such a grammar first. Before the fence
+the holder checks, in this order:
 
 1. The message ID was not used before in this launch. A repeated ID writes
    nothing and is answered `refused`, `text`, written `nothing`, with the

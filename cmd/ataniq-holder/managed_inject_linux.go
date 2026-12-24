@@ -27,11 +27,20 @@ package main
 // With a match the deliverer is set before the service is made, and sending
 // is turned on only by the part's start, once the start was released: it
 // makes the bridge over the session and the fence's deliverer
-// (injectbridge.NewDeliverer) with the same mode. Until then, after a start
-// the seam judged not successful (partStart.Stopped), and once the session is
-// done, the deliverer writes nothing and answers not-now, not-ready, nothing,
-// and the status says no. The status says takes_messages exactly while
-// sending is on, the start was not judged unsuccessful and the session lives.
+// (injectbridge.NewDeliverer) with the same mode. Until then, once the seam
+// has judged the start not successful (partStart.Stopped), and once the
+// session is done, the deliverer writes nothing and answers not-now,
+// not-ready, nothing, and the status says no. The status says
+// takes_messages exactly while sending is on, the start has not been judged
+// unsuccessful and the session's Done is open: also while the server is
+// closing or finishing, when it refuses a send busy itself.
+//
+// A start step that turns sending on just before the seam's deadline and
+// returns just after it is judged late. Between the moment it turned sending
+// on and the seam's closing of Stopped, a delivery can begin and the status
+// can say takes_messages. Sending stops once the seam has judged the start not
+// successful; a delivery that began before that judgement may still be
+// written, through the whole fence.
 //
 // Before the fence, in this order, the deliverer
 //
@@ -158,8 +167,11 @@ func injectKey(mi sandboxstart.ManagedInputs) (sendtable.SendKey, bool) {
 	if err != nil || m.Card == nil {
 		return sendtable.SendKey{}, false
 	}
+	// The mode is never empty here: Decode refuses a card whose mode does
+	// not follow the card's grammar (one to 32 bytes), and Sendable refuses
+	// a key with an empty part in any case.
 	mode := m.Card.Provider.PermissionMode
-	if mode == "" || !modeInArgv(mode, mi.Inputs.AgentArgv) {
+	if !modeInArgv(mode, mi.Inputs.AgentArgv) {
 		return sendtable.SendKey{}, false
 	}
 	in := mi.Inputs
@@ -172,7 +184,12 @@ func injectKey(mi sandboxstart.ManagedInputs) (sendtable.SendKey, bool) {
 // modeInArgv reports whether an argument of the agent after the first is the
 // mode or ends in "=" and the mode: the rule of devModeInArgv in the daemon
 // (internal/leaddaemon/devlaunch_define_linux.go), which this command may not
-// import.
+// import. It knows no grammar of the provider's arguments, so it does not know
+// which option a word belongs to: a word equal to the mode may be the value of
+// another option, and the agent may run in another mode than the card names.
+// What binds the real mode is the fence's comparison with the mode the lead's
+// screen shows. A grammar of the provider's arguments is needed before a row
+// with a mode is added to the send table.
 func modeInArgv(mode string, argv []string) bool {
 	if len(argv) < 2 {
 		return false

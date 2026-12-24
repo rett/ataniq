@@ -265,29 +265,62 @@ func TestManagedInjectPartOrder(t *testing.T) {
 	}
 }
 
-// TestManagedInjectNotSendable: without a card, with an empty mode, with the
+// TestManagedInjectNotSendable: with a table that takes one key, each of the
+// four parts of the key changed alone in what the start verified (the
+// inputs' runtime, version and settings digest, the card's mode) is not
+// sendable; and so is a launch without a card, with an empty mode, with the
 // mode missing from the agent's arguments or only in its first, without the
 // one status-report hook (none or two), without a handed-over tracker, and
-// with the real send table, which has no row, the part gives no deliverer and
-// no status answer, so the handler answers disabled and the status says no. A
-// launch that matches is the control. A full run with the real table gives
-// its service no deliverer either.
+// one under the real send table, which has no row. The part then gives no
+// deliverer, no status answer and no start step, so the handler answers
+// disabled and the status says no. A launch that matches is the control, with
+// the mode in an argument of the form OPTION=MODE and as an argument of its
+// own. A full run with the real table gives its service no deliverer either.
 func TestManagedInjectNotSendable(t *testing.T) {
 	tracker := &osc7501.Tracker{}
 	hook := injectbridge.Hook(tracker, nil)
 	other := session.OSCHook{Cmd: fakePartOSC, Fn: func([]byte) ([]byte, bool) { return nil, false }}
+	tested := injTested()
+	var otherRuntime string
+	for _, e := range versions.Tested() {
+		if e.Runtime != tested.Runtime {
+			otherRuntime = e.Runtime
+			break
+		}
+	}
+	if otherRuntime == "" {
+		t.Fatal("the tested table has one runtime: the case of another runtime proves nothing")
+	}
 	for _, c := range []struct {
 		name     string
 		edit     func(m *managedprovision.Managed)
 		raw      func(raw []byte) []byte
+		inputs   func(in *sandboxstart.Inputs)
 		hooks    []session.OSCHook
 		noTrack  bool
 		realOnly bool
 		sendable bool
 	}{
 		{name: "matching", hooks: []session.OSCHook{other, hook}, sendable: true},
+		{name: "matching, the mode its own argument after an option word", edit: func(m *managedprovision.Managed) {
+			m.Agent.Argv = []string{m.Agent.Argv[0], "--permission-mode", m.Card.Provider.PermissionMode}
+		}, sendable: true},
+		// Each of the four parts of the key changed alone, in what the start
+		// verified, while the table takes the unchanged key.
+		{name: "another runtime", inputs: func(in *sandboxstart.Inputs) { in.Runtime = otherRuntime }},
+		{name: "another version", inputs: func(in *sandboxstart.Inputs) { in.RuntimeVersion = tested.Version + ".1" }},
+		{name: "another settings digest", inputs: func(in *sandboxstart.Inputs) { in.Sources.ManagedSettingsSHA256 = hexOf('e', 64) }},
+		{name: "another mode on the card, also in the arguments", edit: func(m *managedprovision.Managed) {
+			// The arguments still carry the unchanged mode first, so a key
+			// whose mode came from the arguments would be the table's.
+			m.Card.Provider.PermissionMode = "plan"
+			m.Agent.Argv = append(m.Agent.Argv, injModeOption+"plan")
+		}},
 		{name: "no card", edit: func(m *managedprovision.Managed) { m.Card = nil }},
-		{name: "an empty mode", raw: func(raw []byte) []byte {
+		// The decode of the managed file refuses an empty mode (the card's
+		// mode grammar), so the file of this case is not sendable before
+		// its mode is looked at.
+		{name: "an empty mode, which the managed file's decode refuses", raw: func(raw []byte) []byte {
 			return bytes.Replace(raw, []byte(`"permission_mode":"default"`), []byte(`"permission_mode":""`), 1)
 		}},
 		{name: "a mode missing from the arguments", edit: func(m *managedprovision.Managed) { m.Agent.Argv = m.Agent.Argv[:1] }},
@@ -315,11 +348,14 @@ func TestManagedInjectNotSendable(t *testing.T) {
 				raw = c.raw(raw)
 			}
 			l, key := injLaunchRaw(m, raw)
+			if c.inputs != nil {
+				c.inputs(&l.Inputs.Inputs)
+			}
 			if !c.realOnly {
 				// The table takes the key of the unchanged launch.
 				_, want := injLaunch(t, injManaged(t))
 				injWithSendable(t, want)
-				if c.name == "matching" && key != want {
+				if c.sendable && key != want {
 					t.Fatalf("the matching launch's key %+v is not the table's %+v", key, want)
 				}
 			}
@@ -366,8 +402,9 @@ func TestManagedInjectNotSendable(t *testing.T) {
 
 // TestManagedInjectDelivers: in a full run of a matching launch, the part's
 // start makes the fence's deliverer over the session with the runtime, the
-// version, the capture's tracker and the card's mode, and a good message
-// reaches it once, whole, with its message id; its answer is the answer.
+// version, the capture's tracker (a status report written on the terminal
+// reaches it) and the card's mode, and a good message reaches it once, whole,
+// with its message id; its answer is the answer.
 func TestManagedInjectDelivers(t *testing.T) {
 	fake := &injFake{}
 	r := injRig(t, fake)
@@ -398,6 +435,15 @@ func TestManagedInjectDelivers(t *testing.T) {
 	}
 	if m := goldenInputs(t); mode != m.Card.Provider.PermissionMode {
 		t.Errorf("the fence's mode is %q, want the card's", mode)
+	}
+	// The tracker is the one the session's status-report hook feeds: a report
+	// the lead writes on its terminal reaches it.
+	if cfg.Tracker != nil {
+		before := injectbridge.Counts(cfg.Tracker).Reports
+		if _, err := r.slave.Write([]byte("\x1b]7501;state=idle:app=sample-app\x07")); err != nil {
+			t.Fatal(err)
+		}
+		injAwait(t, "the report reaching the fence's tracker", func() bool { return injectbridge.Counts(cfg.Tracker).Reports > before })
 	}
 	r.slave.Close()
 	r.endedWith(exitOK, "", "")
