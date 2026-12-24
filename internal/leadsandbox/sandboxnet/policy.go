@@ -27,9 +27,9 @@ const (
 	PolicyDropLocal PolicyName = "drop-local/1"
 	// PolicyProviderOnly limits a lead to the provider's servers: no address
 	// but loopback is reachable, there is no DNS, and the one way out is
-	// HTTPS through the host's egress proxy to the hosts of its list. It is
-	// data that nothing selects yet, and it is not [Policy.Ready] while its
-	// list holds placeholders.
+	// HTTPS through the host's egress proxy to the hosts of its list. Nothing
+	// selects it yet. It is ready and its values are frozen: a changed value
+	// is another policy with another name.
 	PolicyProviderOnly PolicyName = "provider-only/1"
 )
 

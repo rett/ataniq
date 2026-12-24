@@ -10,10 +10,8 @@ import (
 	"time"
 )
 
-// testHosts is a list under .test. Every test here but
-// TestProviderOnlyNotReadyWithPlaceholders takes the hosts of the real list
-// from the policy's accessors, or uses names like these, so that the task
-// that writes the real list changes no other test.
+// testHosts is a list under .test. Every test here takes the hosts of the
+// real list from the policy's accessors, or uses names like these.
 var testHosts = []string{"api.one.test", "login.one.test"}
 
 func testPolicy(t *testing.T, hosts ...string) Policy {
@@ -255,16 +253,16 @@ func TestProviderOnlyTunnelDigest(t *testing.T) {
 	}
 }
 
-// The one test that may depend on the placeholders of providerHosts; the task
-// that writes the real list changes it.
-func TestProviderOnlyNotReadyWithPlaceholders(t *testing.T) {
+// The looked-up policy is ready: its list holds no placeholder, a host under
+// .invalid. A list with one, or a proxy without a list, is not ready.
+func TestProviderOnlyIsReady(t *testing.T) {
 	p := mustPolicy(t, PolicyProviderOnly)
-	if p.Ready() || p.Provable() {
-		t.Errorf("with placeholders: ready %v, provable %v", p.Ready(), p.Provable())
+	if !p.Ready() || !p.Provable() {
+		t.Errorf("the looked-up policy: ready %v, provable %v", p.Ready(), p.Provable())
 	}
 	for _, h := range p.TunnelHosts() {
-		if !strings.HasSuffix(h, ".invalid") {
-			t.Errorf("%q is not a placeholder", h)
+		if strings.HasSuffix(h, ".invalid") {
+			t.Errorf("%q is a placeholder", h)
 		}
 	}
 	if q := testPolicy(t, testHosts...); !q.Ready() || !q.Provable() {
