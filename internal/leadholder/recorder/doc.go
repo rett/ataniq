@@ -35,11 +35,14 @@
 // folders are hostlayout RecordingsDir and RecordingSwitchDir.
 //
 // Exactly one recorder uses a project's folder at a time, and the caller must
-// hold that: in the holder, one holder per project and one recorder per
-// holder. The recorder takes no lock of its own. A second recorder on the
-// same folder would see the first one's open segment as a closed one, so its
-// size cap could remove it while it is written: the first recorder would
-// write on into a file that no longer has a name, and that recording is lost.
+// hold that. The recorder takes no lock of its own, and nothing here makes it
+// so: a project's lead and its coordinators would share the folder, so the
+// wiring of the recorders decides. A second recorder on the same folder has
+// two consequences. It would see the first one's open segment as a closed one,
+// so its size cap could remove it while it is written: the first recorder
+// would write on into a file that no longer has a name, and that recording is
+// lost. And two starts of period-start would unlink and link each other's
+// period-start.tmp.
 //
 // # The switch
 //
@@ -51,25 +54,35 @@
 // malformed, wrongly owned or linked switch file means "not recorded".
 //
 // The recording runs while the time is before the start of the project's
-// recording period plus that length. The start of the period is the header
-// time of the project's first segment. The recorder keeps it in the file
-// period-start ([StartFileName]) in the project's folder: one line of the UTC
-// time to the millisecond, as 2026-01-02T03:04:05.678Z, owned by the holder,
-// mode 0640, made when the first segment is made and never changed. The size
-// cap never removes it, so deleting old segments never moves the start. When
-// it is missing, the next segment starts a new period; when it is malformed,
-// wrongly owned or a link, nothing is recorded.
+// recording period plus that length. The recorder keeps the start of the
+// period in the file period-start ([StartFileName]) in the project's folder:
+// one line of the UTC time to the millisecond, as 2026-01-02T03:04:05.678Z,
+// owned by the holder, mode 0640, never changed. The file is made before the
+// first segment of the period, from the time of its first snapshot, so it is
+// never later than that segment's header time. It is earlier in two cases.
+// The period stays once the file is made, while the size cap, the creation of
+// the segment or the write of its header or snapshot fails or hangs; the
+// recorder tries again a minute later and reads the same period-start, so the
+// file is earlier than the segment by the failed or hung tries before the one
+// that makes it. A name collision that moves the header time on makes it
+// earlier by some milliseconds. The period is therefore never longer than the
+// switch grants. The size cap never removes the file, so deleting old
+// segments never moves the start. When it is missing, the next segment starts
+// a new period; when it is malformed, wrongly owned or a link, nothing is
+// recorded.
 //
 // The file appears whole or not at all. The line is written to the temporary
 // name period-start.tmp ([StartTempName]) in the project's folder, created
 // exclusively and without following a link, mode 0640, synced and closed, and
 // then hard-linked to period-start, which fails when period-start exists:
 // then the existing one is read and judged as above, and never replaced. The
-// temporary name is unlinked after the link. A temporary name left by a crash,
-// a link or a file of another owner included, is unlinked before the write and
-// the write is done again; it is never a period-start, a segment or a failure.
-// An age rule that removes old files in the folder must leave period-start
-// and period-start.tmp alone, or it starts a new period.
+// temporary name is unlinked after the link. A file or a link left there, by a
+// crash or otherwise and whoever owns it, is unlinked before the write; it is
+// never a period-start, a segment or a failure. A folder there cannot be
+// unlinked: the recording stops with start-file until the folder is removed.
+// Any other failure of that unlink is a disk failure, as for every other file
+// operation. An age rule that removes old files in the folder must leave
+// period-start and period-start.tmp alone, or it starts a new period.
 //
 // The recorder reads the switch before each segment and once a minute while it
 // records, so a removed switch or a used-up length ends the recording within a
@@ -96,7 +109,14 @@
 // failed, full, hung or too full disk ends the segment and the connection and
 // turns the recording off with one state line, and the recorder tries again
 // once a minute. A segment file whose header or snapshot record could not be
-// written is removed, so every segment that stays starts with its snapshot. While a hung operation has not returned, no other one starts.
+// written is removed, but only as far as the worker gets to it: the removal
+// is tried through the worker after any hung operation, but in a goroutine of
+// its own, at once, when the worker's close queue is full; its error is not
+// reported, and a holder that ends first leaves the file. Such a file is
+// harmless because of the reader's rule that a segment's first record is a
+// snapshot (package leadrecord): a segment without one plays nothing. While a
+// hung operation has not returned, no other one starts, except the close and
+// the removal of such a goroutine.
 // [Recorder.Stop] closes the connection at once and waits at most the budget
 // the caller passes.
 //
