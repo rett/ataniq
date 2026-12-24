@@ -1473,7 +1473,8 @@ func TestManagedStartDrive(t *testing.T) {
 		if now, _ := x.broker.counts(); !reflect.DeepEqual(now, kinds) {
 			t.Fatalf("the launcher saw %v, %v before", now, kinds)
 		}
-		if !strings.Contains(x.log.String(), "no card is asked for: "+codePtraceScope) {
+		if !strings.Contains(x.log.String(), "start plan of alpha/lead: refused "+codePtraceScope) ||
+			strings.Contains(x.log.String(), "no card is asked for") {
 			t.Fatalf("log:\n%s", x.log)
 		}
 		mu.Lock()
@@ -1656,7 +1657,7 @@ func TestVsockModeBeforeCard(t *testing.T) {
 				t.Fatalf("the launcher saw %v, %v before", now, kinds)
 			}
 		}
-		const line = "no card is asked for: " + codeVsockMode
+		const line = "start plan of alpha/lead: refused " + codeVsockMode
 		bad := []struct {
 			b   string
 			err error

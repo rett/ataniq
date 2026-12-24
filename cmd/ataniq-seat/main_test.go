@@ -143,6 +143,7 @@ func TestOriginFileRules(t *testing.T) {
 		{"mode 0602", file("others", origin+"\n", 0o602), "ownerlocal: the file can be written by its group or by others"},
 		{"too big", file("big", origin+"\n"+strings.Repeat("x", 1<<10), 0o600), "ownerlocal: the file is larger than 1 KiB"},
 		{"an empty first line", file("empty", "\n"+origin+"\n", 0o600), "the first line is empty"},
+		{"a first line that is no origin", file("noorigin", "private-origin\n", 0o600), "the first line is not an origin"},
 		{"a missing file", filepath.Join(dir, "missing"), "file does not exist"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -165,6 +166,16 @@ func TestOriginFileRules(t *testing.T) {
 			}
 		})
 	}
+	// The flag that was given is the one named: --origin keeps its own words.
+	t.Run("the flag --origin", func(t *testing.T) {
+		var out bytes.Buffer
+		if _, code, ok := parse([]string{"--origin", "seat", "--socket", filepath.Join(dir, "sock"), "--client-addr-header", "X-Real-IP"}, &out); ok || code != 2 {
+			t.Fatalf("code %d, ok %v", code, ok)
+		}
+		if want := "ataniq-seat: --origin is not an origin\n" + usageLine + "\n"; out.String() != want {
+			t.Errorf("got %q, want %q", out.String(), want)
+		}
+	})
 }
 
 func TestRunRefusesNonLoopbackBeforeListening(t *testing.T) {

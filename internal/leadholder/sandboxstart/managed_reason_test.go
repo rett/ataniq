@@ -53,6 +53,15 @@ func (reasonReports) without(rep assert.Report, number int) assert.Report {
 	return rep
 }
 
+// reasonWords are the words of each reason of a refused judgement, as the
+// holder's error carries them. A reason that is not here fails the test, so a
+// new reason needs its words written out.
+var reasonWords = map[wire.StartReason]string{
+	wire.StartNotQualified:  "assertion 10 is not ok",
+	wire.StartInsideFailed:  "an inside check failed",
+	wire.StartOutsideFailed: "the outside checks do not allow the start",
+}
+
 func (x reasonReports) check(t *testing.T, cases []reasonCase) {
 	t.Helper()
 	for _, tc := range cases {
@@ -62,8 +71,12 @@ func (x reasonReports) check(t *testing.T, cases []reasonCase) {
 			if len(problems) == 0 {
 				t.Fatal("the judgement allows the start")
 			}
-			if got, words := refusalReason(tc.rep, x.inside, x.spec, problems); got != tc.want || words == "" {
-				t.Errorf("reason %s (%q), want %s; problems %v", got, words, tc.want, problems)
+			wantWords, ok := reasonWords[tc.want]
+			if !ok {
+				t.Fatalf("test bug: no words are written out for the reason %s", tc.want)
+			}
+			if got, words := refusalReason(tc.rep, x.inside, x.spec, problems); got != tc.want || words != wantWords {
+				t.Errorf("reason %s (%q), want %s (%q); problems %v", got, words, tc.want, wantWords, problems)
 			}
 			if !slices.Equal(tc.rep.Results, before) {
 				t.Error("the choice of the reason changed the report")

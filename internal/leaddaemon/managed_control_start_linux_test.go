@@ -524,6 +524,56 @@ func init() {
 			t.Fatal("pre-bind refusal reached the home or wrote a launch")
 		}
 	})
+	// Each admitted desk start leaves one result line, with codes only: the
+	// worker logs it, as the starter does for a root or seat start.
+	cgCase("StartResultIsLogged", func(t *testing.T) {
+		resultLines := func(f *startFixture, card string) (string, int) {
+			t.Helper()
+			f.m.startWorkers.Wait()
+			line := "managed start of alpha/lead, card " + card + ": not-done, "
+			return line, strings.Count(f.x.log.String(), line)
+		}
+		t.Run("PreflightRefused", func(t *testing.T) {
+			f := newStartFixture(t)
+			v := &vsockReader{}
+			v.set("local\n", nil)
+			f.drive.vsock = v.read
+			card := f.card()
+			f.approve(card)
+			v.set("global\n", nil)
+			r := f.start(card, "mode-after-card")
+			if !r.OK || !strings.Contains(string(r.Result), `"result":"not-done"`) || !strings.Contains(string(r.Result), `"reason":"`+codeVsockMode+`"`) {
+				t.Fatalf("receipt = %+v", r)
+			}
+			if len(f.home.calls) != 0 {
+				t.Fatal("a refused preflight reached the home")
+			}
+			line, n := resultLines(f, card)
+			if n != 1 || !strings.Contains(f.x.log.String(), line+codeVsockMode+", ") {
+				t.Fatalf("%d result lines, want one with %s:\n%s", n, codeVsockMode, f.x.log)
+			}
+		})
+		t.Run("WindowClosedBeforeBind", func(t *testing.T) {
+			f := newStartFixture(t)
+			card := f.card()
+			f.approve(card)
+			reads := 0
+			f.beforePlan = func() {
+				reads++
+				if reads == 2 {
+					f.m.desk.CloseFromSeat(f.x.r.owner())
+				}
+			}
+			r := f.start(card, "closed-before-bind")
+			if !r.OK || !strings.Contains(string(r.Result), `"reason":"window-closed"`) {
+				t.Fatalf("receipt = %+v", r)
+			}
+			line, n := resultLines(f, card)
+			if n != 1 || !strings.Contains(f.x.log.String(), line+string(leadregistry.OutcomeReasonWindowClosed)+", ") {
+				t.Fatalf("%d result lines, want one with window-closed:\n%s", n, f.x.log)
+			}
+		})
+	})
 	cgCase("StartCloseAfterBind", func(t *testing.T) {
 		f := newStartFixture(t)
 		card := f.card()

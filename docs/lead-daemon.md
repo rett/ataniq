@@ -637,7 +637,7 @@ lead's view ends with `no-launch` and the broker shows `View unavailable` (see
 shows anything but `stopped`, `desired` or `ended`, the daemon answers a start
 request with `lead-running` ("the target must be stopped"). Once it shows
 `stopped` but the close is still held, the daemon refuses a start card with
-`restart-closing` and logs `managed start of ROLE: no card is asked for: restart-closing`.
+`restart-closing` and logs `start plan of ROLE: refused restart-closing`.
 A desk command admitted before the daemon went away and without an outcome is
 shown `uncertain` with the reason `daemon-restart` in the control journal. The
 close writes nothing there; keep the command's ID as
