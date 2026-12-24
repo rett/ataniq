@@ -213,12 +213,13 @@ func TestDevRefusalCaptureStopsAtRelease(t *testing.T) {
 			if code := r.ended(); code != exitOK {
 				t.Errorf("holder exit %d, want %d", code, exitOK)
 			}
-			// A released start writes the record part's and the inject part's
-			// journal lines and nothing else: the refusal capture must stay
-			// silent after the release.
+			// A released start writes the record, the inject and the interrupt
+			// part's journal lines and nothing else: the refusal capture must
+			// stay silent after the release.
 			got := readJournal(t, w, reader)
 			for line := range strings.Lines(got) {
 				if !strings.HasPrefix(line, "ataniq-holder: "+partStatePrefix+"record: ") &&
+					!strings.HasPrefix(line, "ataniq-holder: "+partStatePrefix+"interrupt: ") &&
 					!strings.HasPrefix(line, "ataniq-holder: "+partStatePrefix+"inject: ") {
 					t.Errorf("successful holder wrote %q", got)
 					break
