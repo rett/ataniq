@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -400,6 +401,19 @@ func TestDeskRecordingsListing(t *testing.T) {
 		if got := f.list(); got != recordingOn {
 			t.Fatalf("%q", got)
 		}
+		// Of a header followed by much data at most the bound is read.
+		for _, data := range [][]byte{
+			append(b, bytes.Repeat([]byte{0xff}, 1<<20)...),
+			append(header(t, "tools/lead", f.wireLaunch(), start), make([]byte, 1<<20)...),
+			bytes.Repeat([]byte("x"), 1<<20),
+			make([]byte, 1<<20),
+		} {
+			r := &countingReader{r: bytes.NewReader(data)}
+			segmentHeader(r)
+			if r.n > maxRecordingHeader {
+				t.Errorf("read %d bytes, over the bound of %d", r.n, maxRecordingHeader)
+			}
+		}
 	})
 
 	t.Run("the listing writes nothing", func(t *testing.T) {
@@ -415,6 +429,18 @@ func TestDeskRecordingsListing(t *testing.T) {
 			t.Fatalf("before %q\nafter %q", before, after)
 		}
 	})
+}
+
+// countingReader counts the bytes read through it.
+type countingReader struct {
+	r io.Reader
+	n int
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += n
+	return n, err
 }
 
 func recordingsFixtureLaunch() wire.LaunchID {

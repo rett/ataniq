@@ -124,6 +124,25 @@ func TestDeskRecordingsRowWords(t *testing.T) {
 		}
 	})
 
+	t.Run("a send's confirmation replaces the label", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			_, w := composeStart(t)
+			w.compose("hello")
+			s := *w.screen
+			for _, text := range texts {
+				s.recording = recordingState{recordingTagOf(s.row()), text}
+				if s.recordingText() != text {
+					t.Fatalf("the state does not match the selection: %q", s.recordingText())
+				}
+				for _, cols := range []int{80, testCols} {
+					if label := s.painted(testRows, cols)[1]; label != "Review the message to tools/lead" {
+						t.Errorf("%q at %d columns: %q", text, cols, label)
+					}
+				}
+			}
+		})
+	})
+
 	t.Run("no text until one for the selection came", func(t *testing.T) {
 		screens := map[string]func(*testing.T) *deskScreen{
 			"live output": rowWordScreen,

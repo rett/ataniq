@@ -251,11 +251,21 @@ func readSegmentHeader(dir int, name string) (leadrecord.Header, time.Time, int)
 	if st.Mode&unix.S_IFMT != unix.S_IFREG {
 		return leadrecord.Header{}, time.Time{}, segmentNone
 	}
-	rd, err := leadrecord.NewReader(io.LimitReader(fdReader(fd), maxRecordingHeader))
+	h, err := segmentHeader(fdReader(fd))
 	if err != nil {
 		return leadrecord.Header{}, time.Time{}, segmentNone
 	}
-	return rd.Header(), time.Unix(st.Mtim.Unix()), segmentFound
+	return h, time.Unix(st.Mtim.Unix()), segmentFound
+}
+
+// segmentHeader reads a segment's header from r, at most maxRecordingHeader
+// bytes of it.
+func segmentHeader(r io.Reader) (leadrecord.Header, error) {
+	rd, err := leadrecord.NewReader(io.LimitReader(r, maxRecordingHeader))
+	if err != nil {
+		return leadrecord.Header{}, err
+	}
+	return rd.Header(), nil
 }
 
 // fdReader reads a descriptor that the caller closes.
