@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -269,15 +270,47 @@ func TestKernelCallerLeavesNoDescriptor(t *testing.T) {
 	_, open := accepted(t, l)
 	client, closed := accepted(t, l)
 	closeClient(t, client, closed)
+	// Only netlink sockets are counted. The lookup opens that one kind of
+	// socket and no other test of the package holds one, so nothing else can
+	// move the count. All descriptors cannot be counted: the connections and
+	// listeners that other tests leave close a little later, in goroutines,
+	// and one that closes between the two counts is no fault of the lookup.
 	count := func() int {
 		t.Helper()
 		entries, err := os.ReadDir("/proc/self/fd")
 		if err != nil {
 			t.Fatal(err)
 		}
-		return len(entries)
+		n := 0
+		for _, e := range entries {
+			fd, err := strconv.Atoi(e.Name())
+			if err != nil {
+				t.Fatalf("the descriptor entry %q is no number: %v", e.Name(), err)
+			}
+			// An error means no socket, or one that closed since the listing.
+			if domain, err := syscall.GetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_DOMAIN); err == nil && domain == syscall.AF_NETLINK {
+				n++
+			}
+		}
+		return n
 	}
+	// The count is normally 0 before and 0 after, so a count that found
+	// nothing would pass without a word. It must see one socket opened here.
 	before := count()
+	probe, err := syscall.Socket(syscall.AF_NETLINK, syscall.SOCK_RAW|syscall.SOCK_CLOEXEC, syscall.NETLINK_INET_DIAG)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := count(); got != before+1 {
+		syscall.Close(probe)
+		t.Fatalf("%d netlink sockets before one was opened and %d after: the count does not see it", before, got)
+	}
+	if err := syscall.Close(probe); err != nil {
+		t.Fatal(err)
+	}
+	if got := count(); got != before {
+		t.Fatalf("%d netlink sockets before one was opened and %d after it was closed", before, got)
+	}
 	for i := range 50 {
 		if _, err := kernelCaller(open); err != nil {
 			t.Fatalf("call %d: %v", 2*i, err)
@@ -287,6 +320,6 @@ func TestKernelCallerLeavesNoDescriptor(t *testing.T) {
 		}
 	}
 	if after := count(); after != before {
-		t.Fatalf("%d descriptors before the calls and %d after", before, after)
+		t.Fatalf("%d netlink sockets before the calls and %d after", before, after)
 	}
 }
