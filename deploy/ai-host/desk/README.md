@@ -138,12 +138,13 @@ options, the type, no `no-touch-required`, and no key on two accounts.
   there, root's, and sets its listen path, user, group, mode and descriptor name
   once each as the layout says; it hands its connections to the daemon (a
   `Service=` it gives is `ataniqd.service`, an `Accept=` it gives is `no`); and
-  there is no drop-in that reaches it (in its own folder
-  `ataniqd-desk.socket.d`, in `ataniqd-.socket.d`, which systemd applies to
-  every socket unit whose name starts with `ataniqd-`, or in `socket.d`, which
-  it applies to every socket unit) and no copy in a folder systemd reads first.
-  The desk map is a regular file `root:ataniqd` 0640 (N4's older `root:root`
-  0644 is refused, as readable by others), in folders only root can write, and its text is what the daemon reads; each of its lines
+  no unit path has a drop-in for it in one of the three folders the kit looks
+  for (its own `ataniqd-desk.socket.d`; `ataniqd-.socket.d`, which systemd
+  applies to every socket unit whose name starts with `ataniqd-`; and
+  `socket.d`, which it applies to every socket unit), nor a copy in a folder
+  systemd reads first. The desk map is a regular file `root:ataniqd` 0640 (N4's
+  older `root:root` 0644 is refused, as readable by others), in folders only
+  root can write, and its text is what the daemon reads; each of its lines
   names a desk account with that account's user number, and the desk owner is
   `desk:owner`. `desk.conf` is a regular file `root:root` 0644, in folders only
   root can write, its text is what the desk binary reads, and it names this
@@ -438,13 +439,13 @@ others cannot write, or does not set `ListenStream` to the desk socket's path,
 listen); or it gives a `Service` other than the daemon's unit, or an `Accept`
 other than no, so that another service, or one of its own for each connection,
 would get the desk (either may be left out, and an empty value is refused); or a
-drop-in that reaches the unit, or a copy or a link of it in a
-folder systemd reads before `/etc/systemd/system`, stands in a unit path. Three
-drop-in folders reach the unit: its own (`ataniqd-desk.socket.d`) and the one of
-every socket unit whose name starts with `ataniqd-` (`ataniqd-.socket.d`), both
-refused even when empty, and the one of all socket units (`socket.d`), refused
-for each `.conf` in it that is not a link to the null device, and when it is
-itself a link. Fix the unit as root, and have the system manager make the socket
+drop-in for the unit, or a copy or a link of it in a folder systemd reads before
+`/etc/systemd/system`, stands in a unit path. The kit looks for three drop-in
+folders: the unit's own (`ataniqd-desk.socket.d`) and the one of every socket
+unit whose name starts with `ataniqd-` (`ataniqd-.socket.d`), both refused even
+when empty, and the one of all socket units (`socket.d`), refused for each
+`.conf` in it that is not a link to the null device, and when it is itself a
+link. Fix the unit as root, and have the system manager make the socket
 again. An absent socket is only a note: it appears when the unit first listens.
 
 **22. DesksMapWorldReadable.** The desk map can be read by others. N4's older
@@ -658,6 +659,10 @@ configuration, and run the check again.
 - The kit does not work out that a link to the null device in the `socket.d` of
   one unit path hides the file of the same name in the `socket.d` of a later
   one: it reports that file, which can only make it refuse more.
+- The kit does not look for a second name (an alias) of the desk socket's unit,
+  nor for the drop-in folder of such a name, which systemd would apply to the
+  unit too. It does not search a `socket.d` that is a mount point of its own.
+  Neither gives a record, a finding or a stop.
 - The sudo rules of a desk account are AP14's check (`deploy/ai-host/ap14-level1.sh`),
   not this kit's. The trust root and the digest of the desk binary are the
   service-user kit's (`deploy/ai-host/svc-users`). Whether sshd needs the desk
