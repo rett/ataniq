@@ -1100,7 +1100,9 @@ What `classify` does with it:
   2: an error in the arguments. 3: everything else, with nothing on standard
   output, such as a policy or a record that cannot be read, an input in another
   form or over 16 MiB or 100 000 records, or an input of no bytes. For a merge
-  that changes no path, give `--allow-empty`.
+  that changes no path, give `--allow-empty`. One case of 3 can leave a part of
+  a listing: when standard output itself cannot be written. A whole listing ends
+  with its "Listed:" line.
 
 What `classify` does not see: it judges the net change, entry by entry. A path
 that was added and removed again inside the range, the folder that a symbolic

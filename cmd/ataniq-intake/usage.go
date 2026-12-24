@@ -202,7 +202,9 @@ Exit status, of classify alone and not of the git commands before it:
 0 nothing is listed; 1 something is: read the listing; 2 usage;
 3 everything else, with nothing on standard output: a policy, a records folder
 or a record that cannot be read, an input over its bounds or in another form,
-or an empty one without --allow-empty.
+or an empty one without --allow-empty. One case of 3 can leave a part of a
+listing: when standard output itself cannot be written. A whole listing ends
+with the line "Listed: ...".
 `,
 	"branches": `Usage: ataniq-intake branches --state DIR --project NAME [--role ROLE]
 

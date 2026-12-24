@@ -47,7 +47,8 @@ type mergeListing struct {
 // Its status 1 says only that the listing names something. So every error but
 // one in the arguments is status 3, whatever classify in show.go makes of it,
 // and nothing is written to standard output before everything was read and
-// judged.
+// judged. Only an output that fails can leave a part of a listing there, and
+// that part lacks the last line.
 func (e *env) cmdClassify(args []string) int {
 	fs := flagSet("classify")
 	var (
@@ -79,6 +80,7 @@ func (e *env) cmdClassify(args []string) int {
 	found, err := l.print(e.stdout)
 	switch {
 	case err != nil:
+		e.fail("classify", fmt.Errorf("the listing could not be written whole: %w", err))
 		return exitFailed
 	case found:
 		return exitRefused

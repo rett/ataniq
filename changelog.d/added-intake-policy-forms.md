@@ -25,6 +25,6 @@
   `--records` also names the intakes that signed a listed path and those made
   under another policy. Exit status 0 means that nothing is listed, 1 that
   something is, 2 a usage error and 3 any other failure, with nothing on
-  standard output. It starts nothing and needs neither git nor a state root.
+  standard output unless writing to it is what failed. It starts nothing and needs neither git nor a state root.
   Only `connect`, `serve` and `classify` read standard input; the other six
   subcommands never do.

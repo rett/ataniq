@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -274,6 +275,39 @@ func TestClassifyRefusesOtherInput(t *testing.T) {
 		t.Fatal(err)
 	}
 	refused("a record that does not decode", good, name, "--policy", path, "--records", w.records)
+}
+
+// failAfter is a standard output that takes some writes and then fails.
+type failAfter struct {
+	writes int
+	taken  bytes.Buffer
+}
+
+func (f *failAfter) Write(p []byte) (int, error) {
+	if f.writes == 0 {
+		return 0, errors.New("no space left")
+	}
+	f.writes--
+	return f.taken.Write(p)
+}
+
+// TestClassifySaysWhenItCannotWrite: an output that fails, at the first line
+// or at the last one, is status 3 with a message, also when nothing or
+// something is listed, and the cut listing has no last line.
+func TestClassifySaysWhenItCannotWrite(t *testing.T) {
+	path, _ := listingPolicy(t, newWorld(t))
+	for _, name := range []string{"docs/a.md", "src/a.go"} {
+		for _, writes := range []int{0, 3} { // of four lines
+			out := &failAfter{writes: writes}
+			code, errb := runStreams([]string{"classify", "--policy", path}, strings.NewReader(rawRecord("000000", "100644", "A", name)), out, deps{})
+			if code != exitFailed || errb != "ataniq-intake classify: the listing could not be written whole: no space left\n" {
+				t.Errorf("%s, %d lines: exit %d, stderr %q", name, writes, code, errb)
+			}
+			if got := out.taken.String(); strings.Count(got, "\n") != writes || strings.Contains(got, "Listed:") {
+				t.Errorf("%s, %d lines: wrote %q", name, writes, got)
+			}
+		}
+	}
 }
 
 // documentedListing returns the commands that the usage of classify gives to
