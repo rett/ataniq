@@ -712,8 +712,11 @@ systemctl start LAUNCHER_SOCKET
 For each open name of the instance that belongs to another incarnation or
 log, it removes the go-file and closes the name `fenced` when its unit is not
 loaded; it reports a loaded unit, and a unit it cannot inspect, and leaves the
-name open (see [the settle](../internal/launcher/settle_linux.go)). No guide
-describes it yet. A home enrolled again leaves the instance file naming another
+name open (see [the settle](../internal/launcher/settle_linux.go)). One guide
+covers it for a dev host whose daemon folder was restored and whose home was
+enrolled again, under "The launcher" in [a daemon folder from before
+`control.pin`](../qualification/devlaunch/README.md#a-daemon-folder-from-before-controlpin).
+No guide describes the step for a production host. A home enrolled again leaves the instance file naming another
 log in the same way; this guide does not follow what the daemon's registry then
 shows.
 

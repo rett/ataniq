@@ -22,9 +22,10 @@ No gate is delegated to a supervisor today. It will act only within gates the
 owner delegates, and never on its own project's gates. It does not run another
 project's lead-only commands.
 It relays no approval: an approval reaches a lead only as the owner's direct
-words or as a grant the gate verifies (see [approvals](approvals.md)). Whether a
-locally held supervisor is a grantee of such a grant at all is open, and it is
-the owner's decision; until then the supervisor holds no grant.
+words or as a grant the gate verifies (see [approvals](approvals.md)). The owner
+has ruled that Ataniq as the supervisor is such a grantee and passes narrower
+grants on to leads. Nothing of it is built, no supervisor grant exists today,
+and so the supervisor approves nothing.
 
 The agent that holds the supervisor role may run on any provider, local or
 cloud. A holder that runs on a provider's cloud, or anywhere else outside an

@@ -263,6 +263,11 @@
 // closes the service after the server has ended. A daemon without the hook
 // registers none of them, whatever the tag.
 //
+// [OwnerChannel].SeatOnly closes the desk's decision route. owner.decide is
+// refused to every connection with the code "seat-only", before its params are
+// read and before the service is asked. The reads, the beat, the limit and the
+// pairing and key operations stay. No command sets it yet.
+//
 // The extension seam does not tell an operation which connection it came from,
 // and the owner channel needs to know (the decider is one connection, and the
 // session of owner.decider belongs to it). The daemon therefore wraps the
