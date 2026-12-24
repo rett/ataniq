@@ -571,8 +571,10 @@ rec_sockunit() {
 # unit whose name starts with ataniqd-), down to two levels (a folder of links to
 # units, such as a wants folder, included); and, of the folder socket.d directly
 # in a search path (the drop-in folder of every socket unit), each *.conf file or
-# link, or socket.d itself when it is a link, which find does not follow. Two
-# search paths that are one folder (a link) are read once.
+# link, or socket.d itself when it is a link, which find does not follow. A
+# search path that is itself a link is searched through it, as systemd does: that
+# is what the /. after it is for, and no record holds it. Two search paths that
+# are one folder (a link) are read once, under the first of them.
 rec_units() {
   ru_seen=
   for ru_d in /etc/systemd/system /etc/systemd/system.control /etc/systemd/system.attached \
@@ -585,9 +587,9 @@ rec_units() {
       *" $ru_id "*) continue ;;
     esac
     ru_seen="$ru_seen $ru_id"
-    tf_find "$ru_d" 2 \( -name ataniqd-desk.socket -o -name ataniqd-desk.socket.d -o -name ataniqd-.socket.d \
+    tf_find "$ru_d/." 2 \( -name ataniqd-desk.socket -o -name ataniqd-desk.socket.d -o -name ataniqd-.socket.d \
       -o -name socket.d -type l -o -path '*/socket.d/*.conf' \( -type f -o -type l \) \) | RU_D=$ru_d awk -F'\t' '
-      /^badname / || /^badline / { print; next }
+      /^badname / || /^badline / { sub(/\/\.$/, ""); print; next }
       # A socket.d that is not directly in the search path is no drop-in folder.
       $2 ~ /\/socket\.d$/ { next }
       $2 ~ /\.conf$/ && $2 !~ /^socket\.d\// { next }

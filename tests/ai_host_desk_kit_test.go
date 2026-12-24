@@ -1718,8 +1718,28 @@ func deskKitSocketDropInFolders(t *testing.T) {
 				deskKitFileAt(tr, "elsewhere/10-x.conf", "[Socket]\n", 0o644)
 				deskKitLinkAt(tr, deskKitPath(tr, "elsewhere"), rel+"/socket.d")
 			}, []string{"unit l " + dir + "/socket.d -> TREE/elsewhere"}, dir + "/socket.d is a link"},
+			dropIn{"a prefix folder that is a link in " + dir, func(tr *deskKitTree) {
+				deskKitFileAt(tr, "elsewhere/10-x.conf", "[Socket]\n", 0o644)
+				deskKitLinkAt(tr, deskKitPath(tr, "elsewhere"), rel+"/ataniqd-.socket.d")
+			}, []string{"unit l " + prefix + " -> TREE/elsewhere"}, prefix + " is a drop-in folder"},
 		)
 	}
+	// A unit path that is itself a link is searched through the link, and a
+	// folder that two unit paths name is read once, under the first of them.
+	const local, vendor = "/usr/local/lib/systemd/system", "/usr/lib/systemd/system"
+	cases = append(cases,
+		dropIn{local + " is a link to " + vendor, func(tr *deskKitTree) {
+			deskKitFileAt(tr, vendor[1:]+"/socket.d/10-x.conf", "[Socket]\n", 0o644)
+			deskKitLinkAt(tr, deskKitPath(tr, vendor), local[1:])
+		}, []string{"unit f " + local + "/socket.d/10-x.conf"}, local + "/socket.d/10-x.conf is a drop-in of every socket unit"},
+		dropIn{"/etc/systemd/system is a link to another folder", func(tr *deskKitTree) {
+			if err := os.Rename(deskKitPath(tr, "etc/systemd/system"), deskKitPath(tr, "elsewhere")); err != nil {
+				t.Fatal(err)
+			}
+			deskKitDirAt(tr, "elsewhere/ataniqd-.socket.d", 0o755)
+			deskKitLinkAt(tr, deskKitPath(tr, "elsewhere"), "etc/systemd/system")
+		}, []string{"unit d /etc/systemd/system/ataniqd-.socket.d"}, "/etc/systemd/system/ataniqd-.socket.d is a drop-in folder"},
+	)
 	for _, tc := range cases {
 		tr := deskKitNewTree(t)
 		deskKitFileAt(tr, "etc/systemd/system/ataniqd-desk.socket", deskKitUnitText, 0o644)
@@ -1748,6 +1768,15 @@ func deskKitSocketDropInFolders(t *testing.T) {
 		if code != 1 || len(findings) != 1 || !strings.HasPrefix(findings[0], "finding: DeskSocketNotFromManager: "+tc.found) {
 			t.Errorf("%s: exit %d, findings %q, want one that starts %q", tc.name, code, findings, tc.found)
 		}
+	}
+	// A name that cannot be listed safely is a badname of the unit path as it is
+	// written above, a link or not.
+	tr := deskKitNewTree(t)
+	deskKitFileAt(tr, "elsewhere/a b.conf", "x", 0o644)
+	deskKitLinkAt(tr, deskKitPath(tr, "elsewhere"), "etc/systemd/system")
+	out, _ := deskKitListing(t, tr)
+	if got := deskKitLines(out, "unit ", "badname "); !slices.Equal(got, []string{"badname /etc/systemd/system"}) {
+		t.Errorf("a name with a blank in a unit path: the records are %q", got)
 	}
 }
 
