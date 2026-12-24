@@ -1270,11 +1270,13 @@ and is no pass.
 ### The shared records
 
 An account that checks can let others read its verification records. Root
-prepares the folder: it belongs to the checking account, has the group of the
-readers and has mode 02750. It lies outside the state root, and only root can
-write the folders above it. The command checks the owner and the mode and refuses
-any other. It does not check the group: that the group holds the right accounts
-is root's work.
+prepares a new, empty folder: it belongs to the checking account, has the group
+of the readers and has mode 02750. A folder that holds records already does not
+do: those written before it had readers keep mode 0600 and stop every reader
+with exit status 3. The folder lies outside the state root, and only root can
+write the folders above it. The command checks the owner and the mode and
+refuses any other. It does not check the group: that the group holds the right
+accounts is root's work.
 
 - **Writing.** `verify --records-readers` writes into such a folder of its own.
   Without the switch it refuses the folder, so that nobody shares their records
@@ -1283,8 +1285,12 @@ is root's work.
 - **Reading.** `review` takes `--records-owner UID` together with
   `--records DIR`. The folder must belong to exactly that account and have mode
   02750, and it is only read. The checking account reads its own shared folder
-  in the same way, with its own number. A folder or a record that cannot be read
-  is exit status 3. The heading of the records in the review names the account.
+  in the same way, with its own number. The heading of the records in the review
+  names the account.
+- **What is refused, for `review` and `integrate`.** A folder that cannot be
+  opened at all, for example because the caller is not in its group, is a usage
+  error, exit status 2. A folder that opens and has another owner or another
+  mode, and a record that cannot be read, are exit status 3.
 - **What a reader sees.** Every record in the folder, of every project, and so
   the ref names, the commit ids and the commands of the gates. It does not see
   the raw output of a gate: the `.out` files stay at mode 0600.
@@ -1294,7 +1300,14 @@ is root's work.
   record is made, also not that of a failed check, which is then not remembered.
   So only accounts that are trusted not to do that belong in the group.
 - **Whose word it is.** The records are the word of the account that you name.
-  It can write any record, and it can remove one, also that of a failure.
+  It can write any record, and it can remove one, also that of a failure. It
+  runs the lead's code in its gates, so its records are worth no more than the
+  sandbox of its verification. They do not decide alone. Under a policy a failed
+  check recorded in the integrating account's own folder still refuses, and the
+  strict review, the allowed targets and, in the ordinary form, the bounds of a
+  small change stand before the move. The checking account can also stop or slow
+  an integration, by removing its passes, by a malformed record or by filling the
+  folder, so root sets a quota on it.
 
 `integrate` takes the verification records of the checking account with
 `--verifications DIR --verifications-owner UID`. Neither flag goes alone. DIR
@@ -1315,7 +1328,8 @@ After the move the command names the account in the heading of the gates. The
 intake record holds the verification record, and not whose folder it came from.
 
 `classify` over intake records is run by the integrating account, on its own
-records.
+records: in a folder of another account, a line that says who signed a path
+would be that account's word only.
 
 ## Limits, and what is not built
 

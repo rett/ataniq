@@ -57,15 +57,15 @@
 // before its first gate, or a pass with cut output) may be repeated. The flag
 // selects the form by being given; without it the
 // three work as they do without a policy. The command cannot tell who typed
-// it, and the mirror and the records belong to the account that runs it: the
-// ordinary form guards against a slip or a misled caller, and is no fence.
+// it, and the mirror and the intake records belong to the account that runs it:
+// the ordinary form guards against a slip or a misled caller, and is no fence.
 //
 // With --state-owner, branches, review and verify read the state root and the
 // mirror of another account, named by its number, and write neither. A second
 // account can read only a mirror that init --readers made. The work folder
-// stays the caller's own, and so does the records folder of verify. fetch, integrate and init write into the
-// state and do not have the flag. Without it the state belongs to the caller,
-// as above.
+// stays the caller's own, and so does the records folder of verify. fetch,
+// integrate and init write into the state and do not have the flag. Without it
+// the state belongs to the caller, as above.
 //
 // The records can be shared in the same way. With --records-readers, verify
 // writes them into a folder of the caller that root prepared for a group to

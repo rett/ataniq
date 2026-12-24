@@ -134,6 +134,43 @@ func TestReadersFlow(t *testing.T) {
 	}
 }
 
+// TestUnreadableSharedRecords: a shared folder that cannot be opened at all is a
+// usage error, and a record in it that cannot be read is a failure, for review
+// and for integrate. A mode without read permission stands for an account
+// outside the group.
+func TestUnreadableSharedRecords(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a file of any mode")
+	}
+	w, _ := collected(t)
+	shared := w.sharedRecords()
+	w.mustOK(w.sub("verify", append(w.verifyArgs(testRole, "feature", "true"), "--records", shared, "--records-readers")...))
+	r := w.review(testRole, "feature", "main")
+	before := w.refs()
+	refused := func(what string, want int, words string) {
+		t.Helper()
+		for name, args := range map[string][]string{
+			"review":    {"--role", testRole, "--branch", "feature", "--target", "main", "--records", shared, "--records-owner", own()},
+			"integrate": append(w.integrateArgs(testRole, "feature", "main", r, "Makefile"), from(shared)...),
+		} {
+			code, out, errb := w.sub(name, args...)
+			if code != want || out != "" || !strings.Contains(errb, words) || w.refs() != before {
+				t.Errorf("%s, %s: exit %d, want %d and %q\n%s\n%s", name, what, code, want, words, out, errb)
+			}
+		}
+		isEmpty(t, what, w.records)
+	}
+	records, err := filepath.Glob(filepath.Join(shared, "*.json"))
+	if err != nil || len(records) != 1 {
+		t.Fatalf("records %q, %v", records, err)
+	}
+	setMode(t, records[0], 0)
+	refused("an unreadable record", exitFailed, "record "+filepath.Base(records[0]))
+	setMode(t, shared, 0)
+	refused("a folder that does not open", exitUsage, "cannot open the folder")
+	setMode(t, shared, 0o700)
+}
+
 // integrateForms are the two forms of integrate under a policy, as flags.
 var integrateForms = map[string][]string{"the owner's form": nil, "the ordinary form": {"--ordinary"}}
 
