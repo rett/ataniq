@@ -9,11 +9,18 @@ Review the assigned changes and report findings.
   "allowManagedHooksOnly": true,
   "allowManagedMcpServersOnly": true,
   "allowManagedPermissionRulesOnly": true,
+  "allowedMcpServers": [],
+  "disableClaudeAiConnectors": true,
   "disableRemoteControl": true,
   "disableSideloadFlags": true,
   "enableAllProjectMcpServers": false,
   "env": {
     "BASH_ENV": "",
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+    "CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL": "1",
+    "DISABLE_ERROR_REPORTING": "1",
+    "DISABLE_TELEMETRY": "1",
+    "DISABLE_UPDATES": "1",
     "ENV": "",
     "LD_LIBRARY_PATH": "",
     "LD_PRELOAD": ""
@@ -159,9 +166,14 @@ Review the assigned changes and report findings.
   },
   "permissions": {
     "defaultMode": "default",
+    "deny": [
+      "WebFetch",
+      "WebSearch"
+    ],
     "disableAutoMode": "disable",
     "disableBypassPermissionsMode": "disable"
-  }
+  },
+  "strictKnownMarketplaces": []
 }
 === user-settings /home/lead/.claude/settings.json ===
 {}
