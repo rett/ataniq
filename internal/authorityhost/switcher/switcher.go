@@ -1322,9 +1322,10 @@ func describe(err error) string {
 // takes the lock shared, so that what it prints is one state between two
 // switches (a running switch makes it exit with ExitLocked), checks the
 // folders as a switch does, prints nothing when any of it cannot be read, and
-// changes nothing. The stages alone are apart from that: a stage takes the
-// lock shared too, so one may be made or removed meanwhile, and a stage
-// folder that cannot be read costs one line that says so, not the rest.
+// changes nothing. Two parts cost only their own line, which says why, and
+// not the rest: a host stop list that cannot be used and a stage folder that
+// cannot be read. A stage takes the lock shared too, so one may be made or
+// removed meanwhile.
 func (s *Switcher) Status() int {
 	if !filepath.IsAbs(s.cfg.Root) {
 		s.errorf("--root %s is not an absolute path", q(s.cfg.Root))

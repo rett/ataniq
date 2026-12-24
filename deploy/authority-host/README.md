@@ -365,11 +365,12 @@ new files. ID is the release's id and is typed by the owner. `stage` takes only
   second builder printed it, 64 lowercase hex digits, and the stage compares
   it with the digest of the archive it read. An archive whose digest is not
   `HEX` is refused with `builder-digest-mismatch`, before anything is signed.
-  A `--from` that was the archive when the stage began and is a folder, or
-  anything else but a regular file, when it is opened fails the stage with
-  `file-changed`: a digest that was given is compared, or nothing is staged.
   An equal one means the archive is what the tagged source builds, so every
   change is expected.
+  The stage looks at `--from` again before it opens it: when it finds no
+  regular file there any more, it fails with `file-changed`. A swap between
+  that look and the opening fails it too, with `file-changed`,
+  `release-not-folder` (a link) or `read-failed`.
 - **The summary and the digests.** One screen, every value quoted: the id, the
   counter, the commit, the build host's class, the Go version, the package
   snapshot, the components, the number of files, the services and the number
@@ -591,9 +592,10 @@ ah-switch [--root DIR] [--dry] ack --txn ID[,ID...] --asked WORDS
   `deploy.json`. It takes the lock shared, so what it prints is
   one state between two switches: while a switch runs it exits 3, and
   while it reads, a switch is refused with exit 3. It changes nothing, and
-  it prints all of it or nothing, but for the stages: when the stage folder
-  cannot be opened, trusted or read, the one line `kept stages: cannot be
-  read: CODE: ...` stands in their place and the rest is printed.
+  it prints all of it or nothing, but for two parts that cost only their own
+  line: a host stop list that cannot be used (`host stop list: CODE: ...; a
+  switch is refused until it is usable`) and a stage folder that cannot be
+  opened, trusted or read (`kept stages: cannot be read: CODE: ...`).
 
   Each release with a stage in `/var/lib/authority-host/stage/` has one line,
   however many stages it has: `kept stage: ID: ah-fetch --resume ID goes on

@@ -1154,7 +1154,15 @@ func TestStatusKeptStages(t *testing.T) {
 				t.Fatal("the rollback did not fail")
 			}
 			const last = "\nlast switch: "
+			// No stage folder yet: the first status must not make it.
+			before := digest(t, e.root)
 			plain := e.status()
+			if digest(t, e.root) != before {
+				t.Errorf("status without a stage folder changed something below the root")
+			}
+			if _, err := os.Lstat(e.stageParent()); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("the stage folder after status: %v, want it missing", err)
+			}
 			above, below, ok := strings.Cut(plain, last)
 			if lines := strings.Split(above, "\n"); !ok || !strings.HasPrefix(lines[len(lines)-1], "outcomes last acknowledged by the owner") {
 				t.Fatalf("no ack right before the last switch:\n%s", plain)
@@ -1164,7 +1172,7 @@ func TestStatusKeptStages(t *testing.T) {
 			if tc.want != nil {
 				want = tc.want(e)
 			}
-			before := digest(t, e.root)
+			before = digest(t, e.root)
 			if got := e.status(); got != above+"\n"+want+last[1:]+below {
 				t.Errorf("status:\n%q\nwant before the last switch:\n%q", got, want)
 			}
