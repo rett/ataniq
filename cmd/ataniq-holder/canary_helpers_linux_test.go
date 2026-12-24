@@ -73,8 +73,16 @@ type canaryRig struct {
 	// they were before the fake agent replaced the plan.
 	launched []session.Config
 	pids     []int
-	systems  int
+	// agents are the pidfds of the agents the launcher seam started and the
+	// rig's cleanup has not yet looked at (see endLeftAgents).
+	agents  []rigAgent
+	systems int
 }
+
+// rigAgent is an agent the launcher seam started: its pid, for the report, and
+// a pidfd opened where the pid was recorded, the only handle the rig ever
+// signals through.
+type rigAgent struct{ pid, fd int }
 
 func newCanaryRig(t *testing.T) *canaryRig {
 	t.Helper()
@@ -84,6 +92,14 @@ func newCanaryRig(t *testing.T) *canaryRig {
 		t.Fatal(err)
 	}
 	c := &canaryRig{rig: r, base: filepath.Join(root, "c"), script: "wait", interval: 10 * time.Millisecond}
+	// Registered after newRig's cleanups, so it runs before them (last in,
+	// first out): the agent is gone before the temporary folder is removed. A
+	// cleanup of the test itself, registered later, runs before this one.
+	t.Cleanup(func() {
+		for _, pid := range c.endLeftAgents() {
+			t.Logf("the rig ended the agent %d that the test left running", pid)
+		}
+	})
 	c.stateRoot, c.runRoot = filepath.Join(c.base, "state"), filepath.Join(c.base, "run")
 	lead := filepath.Join(c.stateRoot, "leads", canaryLayoutRole)
 	r.state, r.tree = filepath.Join(lead, "holder"), filepath.Join(lead, "tree")
@@ -208,6 +224,7 @@ func (c *canaryRig) deps() deps {
 				c.mu.Lock()
 				c.pids = append(c.pids, s.Pid())
 				c.mu.Unlock()
+				c.watchAgent(s.Pid())
 			}
 			return s, err
 		},
@@ -332,6 +349,69 @@ func (c *canaryRig) noAgentNoClaim() {
 // not yet reaped or a dead process (state X) not yet removed from /proc, is
 // polled before it counts as still there.
 const zombieReapBound = 2 * time.Second
+
+// watchAgent opens a pidfd for the agent the launcher seam just started, where
+// its pid is recorded. When that fails because the process is gone, there is
+// nothing to end.
+func (c *canaryRig) watchAgent(pid int) {
+	fd, err := unix.PidfdOpen(pid, 0)
+	if err != nil {
+		if !errors.Is(err, unix.ESRCH) {
+			c.t.Errorf("pidfd_open of the agent %d: %v", pid, err)
+		}
+		return
+	}
+	c.mu.Lock()
+	c.agents = append(c.agents, rigAgent{pid: pid, fd: fd})
+	c.mu.Unlock()
+}
+
+// endLeftAgents ends the agents the launcher seam started that are still
+// there, and returns their pids; it is the rig's cleanup and runs once for
+// each agent. Each is asked through its pidfd with waitid (WNOHANG and WNOWAIT,
+// so the session's own wait still takes the exit): ECHILD says the process is
+// no child of the test's or was reaped, and it is left alone. Otherwise the
+// agent gets SIGKILL through the pidfd, which can never reach a pid that was
+// given to another process; the rig signals by no name and by no bare pid. The
+// agent is then waited for until the session's own wait reaped it, for the
+// bound of a zombie. The pidfd is closed in every case.
+func (c *canaryRig) endLeftAgents() (ended []int) {
+	c.mu.Lock()
+	agents := c.agents
+	c.agents = nil
+	c.mu.Unlock()
+	for _, a := range agents {
+		asked := func() error {
+			for {
+				err := unix.Waitid(unix.P_PIDFD, a.fd, nil, unix.WEXITED|unix.WNOHANG|unix.WNOWAIT, nil)
+				if !errors.Is(err, unix.EINTR) {
+					return err
+				}
+			}
+		}
+		switch err := asked(); {
+		case errors.Is(err, unix.ECHILD):
+		case err != nil:
+			c.t.Errorf("waitid of the agent %d: %v", a.pid, err)
+		default:
+			if err := unix.PidfdSendSignal(a.fd, unix.SIGKILL, nil, 0); err != nil && !errors.Is(err, unix.ESRCH) {
+				c.t.Errorf("signalling the agent %d: %v", a.pid, err)
+				break
+			}
+			ended = append(ended, a.pid)
+			deadline := time.Now().Add(zombieReapBound)
+			for !errors.Is(asked(), unix.ECHILD) {
+				if time.Now().After(deadline) {
+					c.t.Errorf("the agent %d is still there after SIGKILL", a.pid)
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		}
+		unix.Close(a.fd)
+	}
+	return ended
+}
 
 // waitProcessGone reports whether the process is gone. A process that is
 // still present is read from /proc/<pid>/stat. Two states are a process that
@@ -660,4 +740,55 @@ func (c *canaryRig) stopAndWait() {
 	if code := c.wait(); code != exitOK {
 		c.t.Fatalf("exit %d; stderr: %s", code, c.errbuf.String())
 	}
+}
+
+// TestCanaryRigEndsItsAgents: the rig's cleanup ends an agent that a test left
+// running, so no agent outlives the test that started it: the first subtest
+// starts a holder whose agent waits and returns without stopping either, and
+// afterwards the process is gone within the zombie bound. An agent that ended
+// by itself and was reaped is left alone: the cleanup asks the process's
+// pidfd, finds no child, signals nothing and ends no pid.
+func TestCanaryRigEndsItsAgents(t *testing.T) {
+	left := 0
+	t.Run("an agent left running", func(t *testing.T) {
+		c := newCanaryRig(t)
+		c.start(c.spec(c.digest()).build())
+		c.waitReady()
+		c.mu.Lock()
+		pids := append([]int(nil), c.pids...)
+		c.mu.Unlock()
+		if len(pids) != 1 {
+			t.Fatalf("%d agents", len(pids))
+		}
+		if err := syscall.Kill(pids[0], 0); err != nil {
+			t.Fatalf("the agent is not running: %v", err)
+		}
+		left = pids[0]
+	})
+	if left == 0 {
+		t.Fatal("the first subtest started no agent")
+	}
+	if state, gone := waitProcessGone(left, zombieReapBound); !gone {
+		t.Errorf("the agent %d is still there after the test that started it (state %s)", left, state)
+	}
+
+	t.Run("an agent that ended by itself and was reaped", func(t *testing.T) {
+		c := newCanaryRig(t)
+		c.script = "sleep 300ms"
+		c.start(c.spec(c.digest()).build())
+		c.waitReady()
+		c.wait()
+		c.mu.Lock()
+		watched := len(c.agents)
+		c.mu.Unlock()
+		if watched != 1 {
+			t.Fatalf("%d agents are watched, want 1", watched)
+		}
+		if ended := c.endLeftAgents(); len(ended) != 0 {
+			t.Errorf("the cleanup ended the agents %v, which had ended by themselves", ended)
+		}
+		if ended := c.endLeftAgents(); len(ended) != 0 {
+			t.Errorf("a second cleanup ended the agents %v", ended)
+		}
+	})
 }
