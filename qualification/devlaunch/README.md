@@ -983,6 +983,11 @@ in `--dry` after the file's line, the kit prints one line that starts with
 comes before `desk.conf` goes in (step 13 of
 [After the dev witness](#after-the-dev-witness)).
 
+The `recordings` line gives only the recording state. Playing a recording at the
+desk needs a line of its own, `playback=on`. No kit writes that line, and only
+the owner's decision puts it there. A desk older than the key `playback` refuses
+the whole file, so the line is removed before an older desk is installed.
+
 `DAEMON_GROUP` is the name of the daemon account's primary group. The waiver
 draft's `builds` pins the six release executables, and it also pins the render
 pair, `ataniq-render` and `ataniq-render-witness`, when the launcher's digests
@@ -1204,7 +1209,12 @@ at `witness`.
     new `OUT`, compare its files with the installed ones, and install only
     `desk.conf`, after the check. While `desk.conf` holds `recordings=`, no
     desk older than this key is deployed: a roll back would lock the desk
-    account out.
+    account out. The third line gives only the recording state. `playback=on`,
+    which lets the desk play recordings, is a line of its own that no kit writes
+    and that only the owner's decision puts there. A desk older than that key
+    refuses the whole file, so the line is removed before an older desk is
+    installed. A file rendered again does not hold it, so installing that file
+    turns playback off.
 14. `waiver` (root, owner): the owner reads the draft on the laptop, changes it
     only if they mean to, and installs the final file as root at the waiver's
     path. They record its SHA-256 on the laptop (`sha256sum` of the final file)
