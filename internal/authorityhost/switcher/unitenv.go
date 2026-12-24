@@ -1035,24 +1035,36 @@ func listHostDir(v *hostView, abs string) ([]hostEntry, error) {
 }
 
 // checkUnitEnv is the unit environment check of a forward switch to rel: it
-// refuses, before anything is stopped or changed, a release one of whose
-// units refers to a variable nothing sets. On a rollback the old release is
-// going back to a host that may have moved on, and an unset variable only
-// makes the health check say so: it prints what it found as a warning and
-// goes on. What it could not check (a note: an EnvironmentFile= whose
-// specifier it does not resolve, so the variables are not checked) a switch
-// prints and goes on with, and a stage refuses with CodeUnitEnv.
+// refuses a release one of whose units refers to a variable nothing sets. It
+// runs in step 1, before anything is stopped or changed, and in step 3 after a
+// package step, whose packages may have changed what the units read. That
+// second call, which it knows by a.t, comes when the transaction has begun:
+// its refusal stops the decision services and says what the owner does next.
+// On a rollback the old release is going back to a host that may have moved
+// on, and an unset variable only makes the health check say so: it prints what
+// it found as a warning and goes on, in both steps. What it could not check (a
+// note: an EnvironmentFile= whose specifier it does not resolve, so the
+// variables are not checked) a switch prints and goes on with, and a stage
+// refuses with CodeUnitEnv.
 func (s *Switcher) checkUnitEnv(a *attempt, rel *release) error {
+	n, end := 1, "nothing was stopped or changed: correct what is named here and switch again"
+	if a.t != nil {
+		n, end = 3, "current was not moved, but the packages were changed: correct what is named here, acknowledge the outcome owed and switch again without --from"
+	}
 	problems, notes, checked, err := s.unitEnvProblems(rel)
 	if err != nil {
 		if a.rec.Rollback {
-			s.step(1, "unit environment: not checked: %s", describe(err))
+			s.step(n, "unit environment: not checked: %s", describe(err))
 			return nil
+		}
+		if a.t != nil {
+			code, detail := codeOf(err)
+			return failf(code, "%s; %s", detail, end)
 		}
 		return err
 	}
-	for _, n := range notes {
-		s.step(1, "unit environment: %s", n)
+	for _, note := range notes {
+		s.step(n, "unit environment: %s", note)
 	}
 	if len(problems) == 0 {
 		if s.staging && len(notes) > 0 {
@@ -1062,17 +1074,17 @@ func (s *Switcher) checkUnitEnv(a *attempt, rel *release) error {
 			return failf(CodeUnitEnv, "the unit environment could not be checked whole: %s; nothing is kept or signed: give every EnvironmentFile= of the units a path the switch resolves, and stage again", boundedList(notes))
 		}
 		if checked > 0 {
-			s.step(1, "unit environment: %d variable(s) of the units' command lines are set", checked)
+			s.step(n, "unit environment: %d variable(s) of the units' command lines are set", checked)
 		}
 		return nil
 	}
 	if a.rec.Rollback {
 		for _, p := range problems {
-			s.step(1, "unit environment: WARNING: %s", p)
+			s.step(n, "unit environment: WARNING: %s", p)
 		}
 		return nil
 	}
-	return failf(CodeUnitEnv, "%s; nothing was stopped or changed: correct what is named here and switch again", boundedList(problems))
+	return failf(CodeUnitEnv, "%s; %s", boundedList(problems), end)
 }
 
 // boundedList joins the lines of a refusal with "; ", at most maxEnvProblems

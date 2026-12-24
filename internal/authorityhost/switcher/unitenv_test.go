@@ -1104,6 +1104,178 @@ func TestUnitEnvDropinFolder(t *testing.T) {
 	}
 }
 
+// TestUnitEnvAfterPackageStep: the packages of the package step may bring a
+// drop-in, or the target of a dangling link, that the check of step 1 could
+// not see. The units are judged again once the step is done, before a link
+// moves: a refusal there is a failure on a changed host.
+func TestUnitEnvAfterPackageStep(t *testing.T) {
+	const (
+		old, now = "2026-11-01", "2026-11-15"
+		unit     = "etc/systemd/system/app.service"
+		drops    = "[Service]\nEnvironment=\n"
+		zconf    = afterDir + "/z.conf"
+		vendor   = "usr/lib/systemd/system/app.service.d/v.conf"
+		first    = "step 1/9 verify: unit environment: 1 variable(s)"
+		second   = "step 3/9 packages: unit environment: 1 variable(s)"
+	)
+	setsA := func(e *env, dir string) {
+		e.write(filepath.Join(dir, unit), "[Service]\nEnvironment=A=1\n"+needsA, 0o644)
+		e.sums(dir)
+	}
+	// setup is a host with rel1 and rel2 switched and rel3, of the given
+	// snapshot, whose unit sets $A itself.
+	setup := func(t *testing.T, snapshot string) *env {
+		e := active(t)
+		setsA(e, e.release(rel3, snapshot))
+		return e
+	}
+	// installs makes the package step write text to the file p of the host.
+	installs := func(e *env, p, text string, mode os.FileMode) {
+		e.runner.hook = func(argv []string) {
+			if filepath.Base(argv[0]) == filepath.Base(PackageStepProgram) {
+				e.write(filepath.Join(e.root, p), text, mode)
+			}
+		}
+	}
+	inhibited := func(e *env) bool {
+		_, err := os.Stat(filepath.Join(e.root, StateDir, InhibitFile))
+		return err == nil
+	}
+
+	for _, tc := range []struct {
+		name    string
+		link    string // the target of the host's drop-in link zconf
+		file    string // what the packages install
+		mode    os.FileMode
+		from    bool // rel3 is imported by the switch
+		wants   []string
+		correct string // what the owner removes
+	}{
+		{"the target of a dangling link", "/usr/share/app/z.conf", "usr/share/app/z.conf", 0o644, false, []string{"$A", "line of /" + zconf + " drops it", "change or remove /" + zconf}, zconf},
+		{"a new drop-in, with --from", "", vendor, 0o644, true, []string{"$A", "line of /" + vendor + " drops it", "change or remove /" + vendor}, vendor},
+		{"a new drop-in that cannot be read", "", vendor, 0, false, []string{"/" + vendor + " cannot be read", "permission denied"}, vendor},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.mode == 0 && os.Geteuid() == 0 {
+				t.Skip("root reads a file of any mode")
+			}
+			e := active(t)
+			var mods []func(*Config)
+			if tc.from {
+				in := e.incoming(rel3, now)
+				setsA(e, in)
+				mods = append(mods, from(in))
+			} else {
+				setsA(e, e.release(rel3, now))
+			}
+			if tc.link != "" {
+				e.symlink(tc.link, zconf)
+			}
+			installs(e, tc.file, drops, tc.mode)
+			highest := e.highest()
+			if code := e.switchTo(rel3, mods...); code != ExitFailed {
+				t.Fatalf("exit %d, want %d\n%s", code, ExitFailed, e.last)
+			}
+			for _, w := range append(tc.wants, first, "step 3/9 packages: FAILED: "+CodeUnitEnv,
+				"current was not moved, but the packages were changed: correct what is named here, acknowledge the outcome owed and switch again without --from") {
+				if !strings.Contains(e.last, w) {
+					t.Errorf("the output lacks %q:\n%s", w, e.last)
+				}
+			}
+			if strings.Contains(e.last, "nothing was stopped or changed") {
+				t.Errorf("the refusal says that nothing was changed:\n%s", e.last)
+			}
+			e.unchanged("releases/"+rel2, "packages")
+			if got := e.link("previous"); got != "releases/"+rel1 {
+				t.Errorf("previous -> %q", got)
+			}
+			if got := e.highest(); got != highest {
+				t.Errorf("highest counter %s, want %s: no counter is used", got, highest)
+			}
+			if rec := e.record(); rec.Error != CodeUnitEnv || rec.PackageSnapshot != now || rec.PackageState == PackageUnknown || !rec.ServicesStopped {
+				t.Errorf("record: %+v", rec)
+			}
+			if !inhibited(e) {
+				t.Errorf("decisions are not inhibited")
+			}
+			if e.runner.called("stop-all") != 1 || e.runner.called("ah-noaicheck") != 1 || e.runner.called("validate-units") != 0 {
+				t.Errorf("commands: %v", e.runner.calls)
+			}
+
+			// The owner corrects it, and the same switch passes, without --from.
+			if err := os.Remove(filepath.Join(e.root, tc.correct)); err != nil {
+				t.Fatal(err)
+			}
+			e.runner.hook = nil
+			e.runner.reset()
+			if code := e.switchTo(rel3); code != ExitOK {
+				t.Fatalf("after the correction: exit %d\n%s", code, e.last)
+			}
+			if e.runner.called("ah-pkgstep") != 0 {
+				t.Errorf("the package step ran again: %v", e.runner.calls)
+			}
+			if e.link("current") != "releases/"+rel3 || inhibited(e) {
+				t.Errorf("current -> %q, inhibited %v", e.link("current"), inhibited(e))
+			}
+		})
+	}
+
+	t.Run("a harmless install", func(t *testing.T) {
+		e := setup(t, now)
+		installs(e, vendor, "[Service]\nEnvironment=B=1\n", 0o644)
+		if code := e.switchTo(rel3); code != ExitOK {
+			t.Fatalf("exit %d\n%s", code, e.last)
+		}
+		done, again, moved := strings.Index(e.last, "package step done"), strings.Index(e.last, second), strings.Index(e.last, "previous -> ")
+		if !strings.Contains(e.last, first) || done < 0 || again < done || moved < again {
+			t.Errorf("not checked in step 1, and again between the package step and the links:\n%s", e.last)
+		}
+	})
+	t.Run("an unchanged snapshot is checked once", func(t *testing.T) {
+		e := setup(t, old)
+		if code := e.switchTo(rel3); code != ExitOK {
+			t.Fatalf("exit %d\n%s", code, e.last)
+		}
+		if !strings.Contains(e.last, first) || strings.Contains(e.last, second) {
+			t.Errorf("not checked once:\n%s", e.last)
+		}
+	})
+	t.Run("a rollback over two snapshots", func(t *testing.T) {
+		e := newEnv(t)
+		setsA(e, e.release(rel1, old))
+		if code := e.switchTo(rel1); code != ExitOK {
+			t.Fatalf("switch 1: exit %d\n%s", code, e.last)
+		}
+		e.release(rel2, now)
+		if code := e.switchTo(rel2); code != ExitOK {
+			t.Fatalf("switch 2: exit %d\n%s", code, e.last)
+		}
+		installs(e, vendor, drops, 0o644)
+		if code := e.rollBack("previous"); code != ExitOK {
+			t.Fatalf("rollback: exit %d\n%s", code, e.last)
+		}
+		if !strings.Contains(e.last, first) || !strings.Contains(e.last, "step 3/9 packages: unit environment: WARNING: ") || !strings.Contains(e.last, "/"+vendor) {
+			t.Errorf("no warning after the package step:\n%s", e.last)
+		}
+		if got := e.link("current"); got != "releases/"+rel1 {
+			t.Errorf("current -> %q", got)
+		}
+	})
+	t.Run("a dry run", func(t *testing.T) {
+		e := setup(t, now)
+		before := digest(t, e.root)
+		if code := e.switchTo(rel3, func(c *Config) { c.Dry = true }); code != ExitOK {
+			t.Fatalf("exit %d\n%s", code, e.last)
+		}
+		if want := "\nstep 3/9 packages: would check the unit environment again: this dry run cannot see what the packages change\n"; !strings.Contains(e.last, want) {
+			t.Errorf("the output lacks %q:\n%s", want, e.last)
+		}
+		if digest(t, e.root) != before || len(e.runner.calls) != 0 {
+			t.Errorf("the dry run changed the host or ran commands: %v", e.runner.calls)
+		}
+	})
+}
+
 // TestUnitEnvUnreadableDropinTarget: a drop-in link whose target exists but
 // may not be read is refused, not passed over as a dangling one.
 func TestUnitEnvUnreadableDropinTarget(t *testing.T) {

@@ -673,7 +673,7 @@ are stopped and decisions stay inhibited, see step 4).
    change or remove, or that it takes a release that sets the variable. With
    `--from` the refused release is not imported, so the same command runs
    again once the host is corrected, and a dry run refuses the same way. The
-   rules:
+   check runs a second time in step 3, after a package step. The rules:
    - A variable is set when an `Environment=` line, a `PassEnvironment=`
      name or a line of an environment file gives it a value; the files are
      read in the order listed, a later one overriding an earlier one and
@@ -769,9 +769,9 @@ are stopped and decisions stay inhibited, see step 4).
      source, and `$$` is a literal dollar sign.
    - A rollback is never refused for it: the old release goes back to a host
      that may have moved on, so what the check finds is printed as
-     `unit environment: WARNING: ...` and the rollback goes on. `current` is
-     then read as the release that is gone back to, and `previous` as the one
-     that is live now.
+     `unit environment: WARNING: ...` and the rollback goes on, in step 3 too.
+     `current` is then read as the release that is gone back to, and `previous`
+     as the one that is live now.
 2. **counter**: the counter must be above the highest ever attempted
    (`highest-counter`) and above every counter the host shows besides it:
    the releases `current` and `previous` point at, the counter of the last
@@ -836,6 +836,17 @@ are stopped and decisions stay inhibited, see step 4).
    then `done`), and on success the new snapshot is what `deploy.json`
    records from then on, even when a later step fails.
 
+   After the step the unit environment check of step 1 runs again, before
+   anything else: the packages may have installed a drop-in, an environment
+   file or the target of a dangling link, and nothing says before the step what
+   it will write. A refusal is `step 3/9 packages: FAILED: unit-env-missing:
+   ...`. `current` was not moved and no counter was used, but the new packages
+   are installed, so it ends as every failure after a package step does (step
+   4): the decision services are stopped and decisions stay inhibited. Correct
+   what the message names, acknowledge the outcome owed and switch to the same
+   release again without `--from`; the package step does not run again. A dry
+   run cannot see what the packages change, and says so.
+
    A step that exits with a failure, or is interrupted, may have changed
    some packages: the host's package state is then **unknown**.
    `deploy.json` says `package_state: unknown` with the two ends of the step
@@ -871,10 +882,11 @@ are stopped and decisions stay inhibited, see step 4).
    `bin/ah-noaicheck --phase pre --root ROOT --release DIR --require-policy`,
    and must exit 0 within 5 minutes: before the package step when there is
    one (a failure then changes nothing), and before the validators on the
-   host as it now is. A failure of the second, or of a validator, after a
-   package step ran is a failure of a host that changed and that nothing
-   qualified since: the transaction stops the decision services (the
-   stopping phase, below), decisions stay inhibited, and it exits 1. This
+   host as it now is. A failure of the second, of a validator, or of the unit
+   environment check of step 3, after a package step ran is a failure of a host
+   that changed and that nothing qualified since: the transaction stops the
+   decision services (the stopping phase, below), decisions stay inhibited, and
+   it exits 1. This
    phase scans the release's own files (the units under its `etc/systemd`
    and the environment names they set) and the host's AI binaries and
    credentials, but not the listening ports and the firewall digest: those
@@ -1698,6 +1710,7 @@ see its messages. The text of a broken state file is not repeated either.
 | The snapshot changes and there is no package step | Refused at packages; `current` unchanged |
 | A static release while the package state is unknown, or on a host with a `current` and no recorded snapshot (`deploy.json` lost) | Refused at packages before anything begins (`package-state-unknown`, `package-step-failed`); nothing runs, the state stays as it was |
 | Package step fails | Failed at packages; `current` unchanged; the decision services are stopped and decisions stay inhibited; the package state is unknown, and every switch is refused until `recover --package-state` or a switch to the same new snapshot runs the step to the end (a release with a package step of its own; a static release is refused) |
+| A unit's environment lacks a variable after the package step (`unit-env-missing`) | Failed at packages; `current` unchanged and no counter used; the new packages are installed and their snapshot is recorded; the decision services are stopped and decisions stay inhibited |
 | No-AI check fails before the package step (phase pre) | Refused at noaicheck (`noaicheck-failed`, `run it by hand to see its hits`: the switch never prints the checker's `HIT` lines); nothing ran, nothing began |
 | No-AI check (phase pre) or a validator fails after the package step | Failed at noaicheck or validate; `current` unchanged; the decision services are stopped and decisions stay inhibited |
 | No-AI check fails before activation, with no package step | Refused at noaicheck; no validator runs |
