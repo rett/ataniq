@@ -31,8 +31,10 @@ const networkPolicy = sandboxnet.ManagedPolicy
 // after the policy's own prefixes.
 const maxHostAddrs = 64
 
-// hostLoopback is never denied: the lead's own test servers listen there, and
-// pasta reaches the host's stub resolver there. The policy does not deny it.
+// hostLoopback is the loopback network. The launcher never adds one of its
+// addresses from the host's: pasta, in the same unit, reaches the host's service
+// there that the policy's way out goes through. A policy may deny it by itself:
+// provider-only/1 denies all of it except the allowed 127.0.0.1/32.
 var hostLoopback = netip.MustParsePrefix("127.0.0.0/8")
 
 // ReadHostAddrs reads the addresses of the host's interfaces. It is the

@@ -172,6 +172,40 @@ func TestCheckReadyRefusesAnOpenPin(t *testing.T) {
 	}
 }
 
+// A pin with drop-local/1, the previous policy of managed starts, is refused by
+// the check of the name, although that policy could be checked and the
+// starter's spec agrees with it.
+func TestCheckReadyRefusesADropLocalPin(t *testing.T) {
+	r := newHRig(t)
+	pin, err := r.pin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy, err := sandboxnet.LookupPolicy(sandboxnet.PolicyDropLocal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := networkLock(policy); err != nil {
+		t.Fatalf("the lock by content refuses the policy, so this test proves nothing of the name: %v", err)
+	}
+	canary := &assert.Canary{TCP: "127.0.0.1:40123", Abstract: "sample"}
+	h := &holder{cfg: r.hcfg, pin: pin, pl: r.expected(), canary: canary, holderPaths: managedHolderPaths(r.hcfg.LaunchFolder, r.hook, "", pin)}
+	h.ready = r.honestReady(startwire.Start{HolderFacts: startwire.HolderFacts{Canary: startwire.Canary{TCP: canary.TCP, Abstract: canary.Abstract}}})
+	if err := h.checkReady(); err != nil {
+		t.Fatalf("the honest pair: %v", err)
+	}
+	editSpec(t, func(s *assert.Spec) {
+		s.NetworkPolicy = policy.Name()
+		s.NetworkDenied, s.NetworkAllowed = assert.NetworkSentinels(policy)
+	})(&h.ready)
+	h.pin.Network = policy.Name()
+	var re *refusal
+	if err := h.checkReady(); !errors.As(err, &re) || re.reason != wire.StartSpecRefused ||
+		!strings.Contains(err.Error(), "the holder's own network policy is not the one of managed starts") {
+		t.Errorf("a pin and a spec for %s: %v", policy.Name(), err)
+	}
+}
+
 // networkLock passes a policy that a check from inside can prove, whatever its
 // name, and refuses one that gives such a check nothing.
 func TestNetworkLockRefusesWhatCannotBeChecked(t *testing.T) {

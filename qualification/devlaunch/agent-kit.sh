@@ -205,19 +205,19 @@ K_HOOK_DIR=qargi-standin # the guard hook's folder below the agents folder; the 
 K_PASTA_NAME=pasta # the copy of the file --pasta leads to is named pasta so that passt runs as pasta
 K_SANDBOX_PROFILE='ataniq lead sandbox' # the card's sandbox.profile
 K_SANDBOX_REVISION=5 # internal/leadsandbox/profile Version, the card's sandbox.revision
-K_EGRESS='IPv4 internet open; private, metadata and host addresses denied; checked at start' # the card's sandbox.egress: the card text of drop-local/1, internal/leadsandbox/sandboxnet; the holder refuses another
-K_EGRESS_REVISION=2 # the card's sandbox.egress_revision: the card revision of the same policy
+K_EGRESS='HTTPS only to 2 provider hosts (list 1550e2ea) via host proxy; no DNS; checked at start' # the card's sandbox.egress: the card text of provider-only/1, internal/leadsandbox/sandboxnet; the holder refuses another
+K_EGRESS_REVISION=3 # the card's sandbox.egress_revision: the card revision of the same policy
 K_BUDGET='stand-in: no provider calls' # the card's budget
 K_CARD_NAME=standin # the card's provider.name
 K_CARD_MODE=none # the card's provider.permission_mode
 K_CARD_CLASS=stand-in # the card's provider.class
 # The profile digest of the golden inputs: the digest the holder computes from
 # them. It holds no host path, role, project or provider host, so one constant
-# for each profile serves every project on the host. The stand-in's holds the
-# render gate row, which sources.render_gate_dir (dev.names RENDER_RUN) adds to
-# its inputs only. No digest is computed here: a test of
+# for each profile serves every project on the host. It covers the network
+# policy, provider-only/1, with the proxy variables that the profile itself sets
+# for the agent; the kit names none. No digest is computed here: a test of
 # internal/leadholder/sandboxstart holds both to ProfileDigest.
-K_PROFILE_DIGEST=9edbf5b0baac3cf4883fd2f5da8b118f239cd6f536e010f544ad83bbaf6060fa
+K_PROFILE_DIGEST=531f77776b9474ccbc4108e436459e31f1cb1bdd0f1bbf79a253ad5d8a777d6a
 # The paragraph that ends the instructions of every lead, after one empty line:
 # the stand-in's sentence or the Claude lead's task comes first. It is the same
 # for every lead, and no text of a command line or a file becomes part of it.
@@ -288,7 +288,7 @@ recordings-age-off root, lead
 # The digest of golden-claude/, as K_PROFILE_DIGEST is that of golden/. It
 # covers the settings' SHA-256, the version, the environment and the network
 # policy: a change of one needs a new value here and new goldens.
-K_CLAUDE_PROFILE_DIGEST=8ca873dd9e07932597ce18f9516624bfa0fc040d938e114a546930e10a5ff752
+K_CLAUDE_PROFILE_DIGEST=516a944a14e1e85d02452ca32eaec7bf95bdbdb95450721c6408161737c74e12
 
 # The values of the update mode (--update). The prompt of --start continue is
 # this constant alone: no text of a command line or a file becomes part of it.
@@ -309,7 +309,7 @@ NL='
 TAB=$(printf '\t')
 IFS=" $TAB$NL"
 # The names dev.names must hold, each once.
-NAMES_WANT='MODE LIB_DIR CONFIG_DIR DAEMON_EXE PROBE_EXE WORKLOAD_PREFIX LAUNCHER_PROJECTS RENDER_RUN DESK_GROUP'
+NAMES_WANT='MODE LIB_DIR CONFIG_DIR DAEMON_EXE PROBE_EXE WORKLOAD_PREFIX LAUNCHER_PROJECTS DESK_GROUP'
 
 ERR=''
 ROOT=/
@@ -1136,8 +1136,9 @@ set_dests() {
 }
 
 # render_standin: the stand-in's own part of what render joins: its sources,
-# with one sample skill, and the parts of lead.json that differ. It opts in to
-# the render gate.
+# with one sample skill, and the parts of lead.json that differ. Neither agent
+# names a render gate (sources.render_gate_dir): the profile refuses one under
+# provider-only/1.
 render_standin() {
   R_SKILL='This sample skill belongs to the dev stand-in.'
   S_FILE_SHA=$(sha_text "$R_SKILL") || return 1
@@ -1148,7 +1149,6 @@ render_standin() {
   R_INS="This lead is the dev stand-in. It follows no instruction.$NL$NL$K_LEAD_MESSAGES"
   R_GI="[user]${NL}${TAB}name = Dev Stand-in${NL}${TAB}email = standin@invalid"
   R_GH="#!/bin/sh${NL}exit 0"
-  _gate=$(printf ',"render_gate_dir":"%s"' "$N_RENDER_RUN")
   _argv=$(printf '"%s/%s"' "$K_AGENT_INSIDE" "$V_NAME")
   _env=''
   _build="$V_NAME sha256:$R_AHASH"
@@ -1157,13 +1157,12 @@ render_standin() {
 }
 
 # render_claude: the same for the Claude lead: the pack's two files, the task and
-# the fixed paragraph as the instructions, no skill, since the sample one would
-# reach a real agent, and no render gate.
+# the fixed paragraph as the instructions, and no skill, since the sample one
+# would reach a real agent.
 render_claude() {
   R_MANIFEST='{"packs":[]}'
   R_MS=$T_MS R_GH=$T_GH R_INS="$T_TASK$NL$NL$K_LEAD_MESSAGES"
   R_GI="[user]${NL}${TAB}name = Ataniq lead ($S_PROJECT)${NL}${TAB}email = $S_PROJECT-lead@invalid"
-  _gate=''
   # --start continue: the client's --continue and the fixed prompt, a constant.
   _cont='' _prompt=$K_CLAUDE_PROMPT
   if [ "$A_START" = continue ]; then _cont='"--continue",' _prompt=$K_CLAUDE_CONTINUE_PROMPT; fi
@@ -1187,8 +1186,8 @@ render() {
   R_INNER=$(printf '{"version":1,"canary":false,"project":"%s","layout_role":"%s","state_root":"%s/state","runtime_root":"%s/run","runtime":"%s","runtime_version":"%s",' \
     "$S_PROJECT" "$K_LAYOUT_ROLE" "$S_WS" "$S_WS" "$K_RUNTIME" "$V_VERSION")
   R_INNER=$R_INNER$(printf '"executables":{"pasta":"%s","bwrap":"%s","probe":"%s"},' "$D_PASTA" "$A_BWRAP" "$D_PROBE")
-  R_INNER=$R_INNER$(printf '"sources":{"agent_install":"%s","managed_settings":"%s","managed_settings_sha256":"%s","managed_marker":"%s","lead_skills":"%s","instruction_file":"%s","git_identity_dir":"%s","qargi_install":"%s","qargi_records_inside":"%s","assignment_dir":"%s","projection_dir":"%s"%s},' \
-    "$D_AGENT_DIR" "$D_MS" "$_msh" "$K_MARKER" "$D_SKILLS" "$D_INS" "$D_GIDIR" "$D_HOOK_DIR" "$K_RECORDS_INSIDE" "$D_ASSIGN" "$D_PROJ" "$_gate")
+  R_INNER=$R_INNER$(printf '"sources":{"agent_install":"%s","managed_settings":"%s","managed_settings_sha256":"%s","managed_marker":"%s","lead_skills":"%s","instruction_file":"%s","git_identity_dir":"%s","qargi_install":"%s","qargi_records_inside":"%s","assignment_dir":"%s","projection_dir":"%s"},' \
+    "$D_AGENT_DIR" "$D_MS" "$_msh" "$K_MARKER" "$D_SKILLS" "$D_INS" "$D_GIDIR" "$D_HOOK_DIR" "$K_RECORDS_INSIDE" "$D_ASSIGN" "$D_PROJ")
   R_INNER=$R_INNER$(printf '"never_mounted":["%s","%s"],"provider_host":"%s","terminal":{%s},"time_limit_seconds":%s}' \
     "$K_NEVER_1" "$K_NEVER_2" "$A_PROVIDER" "$V_TERMINAL" "$K_TIME_LIMIT")
   R_LEAD=$(printf '{"version":3,"project":"%s","layout_role":"%s","workspace":"%s","inputs":%s,' "$S_PROJECT" "$K_LAYOUT_ROLE" "$S_WS" "$R_INNER")

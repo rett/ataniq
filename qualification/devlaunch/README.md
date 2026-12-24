@@ -524,9 +524,10 @@ managed inputs file names `sources.render_gate_dir`, which must be exactly the
 dev layout's render gate folder (`RENDER_RUN` of the dev names file). The
 holder then binds that folder read-only at `/ataniq/render` inside the sandbox,
 and the launcher adds the render gate group (`RENDER_GATE_GROUP`, which has no
-member) to that start's unit and to no other. The agent kit adds the opt-in to
-every stand-in inputs file, and to no Claude lead's. The bind and the group admit
-no one: the gate peers file does
+member) to that start's unit and to no other. While the managed policy has an
+egress proxy, as `provider-only/1` has, the profile refuses the opt-in, so the
+agent kit adds it to no inputs file (the owner's default EG-1). The bind and the
+group admit no one: the gate peers file does
 ([the entry of a lead](#the-gate-peers-entry-of-a-lead)).
 
 **The order on the scratch machine.** The lead does each of these, logged,
@@ -560,10 +561,12 @@ except where the owner is named:
    new seat decision for each lead, since the inputs file, and so the start
    card's definition, changed.
 
-Do not re-render before step 1 has made the render gate group and the run
-folder: an inputs file that names `sources.render_gate_dir` makes the launcher
-add a group, and the holder bind a folder, that do not exist yet, so every
-managed dev lead start breaks, whether or not that lead uses the broker. Start
+This matters only for a build whose managed policy has no egress proxy: under
+`provider-only/1` no inputs file names `sources.render_gate_dir`. Do not
+re-render before step 1 has made the render gate group and the run folder: an
+inputs file that names `sources.render_gate_dir` makes the launcher add a group,
+and the holder bind a folder, that do not exist yet, so every managed dev lead
+start breaks, whether or not that lead uses the broker. Start
 the render units (step 5) before the re-render too, so that the gate answers
 when a lead first uses it.
 
@@ -1240,22 +1243,23 @@ or the file `--standin` names), the arguments below and its own constants (the
 runtime and its tested version, the never-mounted list `/root` and `/var/lib` (paths that do not exist inside the sandbox; a person's home folder cannot be listed, because the sandbox has its own home folder below that name), the
 guard hook, and the profile digest of the golden, which a test of
 `internal/leadholder/sandboxstart` holds to what the holder computes). The
-kit adds `sources.render_gate_dir` to every stand-in inputs file: the dev
-layout's render gate folder, `RENDER_RUN` of the dev names file. That
-opts the lead in to the render broker's gate (a read-only bind of the folder
-at `/ataniq/render`, and the render gate group for its workload at each start;
-see [the render broker guide](../../docs/render-broker.md)). The folder is a
-constant of the dev layout, the same for every project on the host, and the
-gate peers file, not the inputs, decides which lead the broker admits (see
-[the gate peers entry of a lead](#the-gate-peers-entry-of-a-lead)). The
-version 3 inputs file pins the lead's skills and instructions and carries root's words for the start card
+stand-in's file names no render gate (`sources.render_gate_dir`) while the
+managed policy has an egress proxy (the owner's default EG-1): the profile
+refuses one there, because the gate is a way out that neither the address filter
+nor the proxy holds. See
+[the render broker guide](../../docs/render-broker.md) and
+[the gate peers entry of a lead](#the-gate-peers-entry-of-a-lead). Every start
+under `provider-only/1`, the stand-in's too, makes the host's egress proxy open
+one TCP connection to the lead's provider host for the start check, and nothing
+is sent on it. The version 3 inputs file pins the lead's skills and instructions
+and carries root's words for the start card
 (owner ruling O-pk4): the provider `standin` with the stand-in's hash as its
 build, the permission mode `none`, the class `stand-in`, the three launch rules
 true, the sandbox profile `ataniq lead sandbox` at the profile's revision, the
-egress text `IPv4 internet open; private, metadata and host addresses denied;
-checked at start` at the egress revision 2, and the budget `stand-in: no
+egress text `HTTPS only to 2 provider hosts (list 1550e2ea) via host proxy; no
+DNS; checked at start` at the egress revision 3, and the budget `stand-in: no
 provider calls`. The egress text and its revision are those of the network
-policy `drop-local/1` (`internal/leadsandbox/sandboxnet`). The code that judges
+policy `provider-only/1` (`internal/leadsandbox/sandboxnet`). The code that judges
 the inputs file, in the prepare step, the holder and the starter, refuses a file
 that says anything else there. The filter that denies the addresses belongs to
 the workload unit; neither this kit nor the inputs file sets it. At define, at the
@@ -1280,7 +1284,6 @@ and egress words, is the same.
 | Skills | none: an empty pack list |
 | Git identity | `Ataniq lead (PROJECT)`, `PROJECT-lead@invalid` |
 | Start card | the name `claude`, the build `2.1.351`, the permission mode `acceptEdits`, the class `accept-edits` and the budget of `--budget` |
-| Render gate | none: the inputs name no `sources.render_gate_dir` |
 | Profile digest | its own constant, held to the holder's by the same test |
 
 The switches in the environment bind the client's own features and are no
@@ -1401,9 +1404,11 @@ inputs is an absolute clean path of letters, digits and `. _ + - /`.
 - `--provider-host NAME` (required, no default): a lower-case host name of at
   least two labels (1 to 63 bytes of letters, digits and inner hyphens), at
   most 253 bytes, no trailing dot, the last label not all digits. The stand-in
-  sends nothing to it; the start makes one name lookup of it. For a Claude lead
-  give the host of the provider's API. With `--write` a
-  name equal to or ending in `.invalid`, `.test`, `.example` or `.localhost` is
+  sends nothing to it; the start check makes one name lookup of it, which has to
+  fail under `provider-only/1`. For a Claude lead give the host of the
+  provider's API. In a live write it must be one of the hosts in
+  `internal/leadsandbox/sandboxnet/provider_hosts.go`, because the prepare step
+  refuses any other. With `--write` a name equal to or ending in `.invalid`, `.test`, `.example` or `.localhost` is
   refused (`provider-host`); the goldens and the self-test keep one under
   `.invalid`.
 - `--revision N` (default `1`): the card's `definition.revision`, a canonical
@@ -1537,8 +1542,9 @@ path once against a started lead: the line `0::PATH` of its workload's
 `/proc/PID/cgroup` is this path and the launch's unit. The broker reads the
 file once, at its start, so restart the dev render broker after a change. The
 entry admits nothing until the lead's inputs file names
-`sources.render_gate_dir`, which this kit adds to every stand-in inputs file. A
-Claude lead's file does not name it, and its project has no entry.
+`sources.render_gate_dir`, which this kit adds to no inputs file while the
+managed policy has an egress proxy. A Claude lead's file does not name it, and
+its project has no entry.
 
 ### The steps
 
@@ -1767,7 +1773,9 @@ its hash.
 Where the login lives: in the config folder
 `WORKSPACE/state/leads/lead/config/claude`, the workload user's, mode 0700. The
 folder's mode keeps other accounts out. Root and the lead's own programs can read
-the login. The network limit does not keep it in: the internet stays open.
+the login. The network limit lets it reach only the provider's listed hosts; a
+misled lead can still pass it to the provider itself (docs/lead-sandbox.md, What
+the limit does not do).
 
 When the client may run on that folder:
 

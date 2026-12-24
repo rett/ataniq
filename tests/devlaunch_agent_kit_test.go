@@ -2197,12 +2197,12 @@ func dlakGoldenReservedHost(t *testing.T) {
 	}
 }
 
-// The managed inputs file the kit renders names the render gate folder: its
-// sources.render_gate_dir is dev.names' RENDER_RUN, the dev column's
-// RenderSocketDir, the folder the holder of a managed start pins it to, and
-// the kit reads that name from dev.names, never from a constant of its own.
-// The profile digest the kit pins is the one with that row, which
-// internal/leadholder/sandboxstart holds to ProfileDigest.
+// While the managed policy has an egress proxy, the profile refuses the render
+// gate, so no managed inputs file of the kit names a render gate folder and the
+// kit has no way to render one. Under a policy without a proxy the stand-in's
+// file names it: its sources.render_gate_dir is dev.names' RENDER_RUN, the dev
+// column's RenderSocketDir, the folder the holder of a managed start pins it to,
+// and the kit reads that name from dev.names, never from a constant of its own.
 func dlakRenderGateDir(t *testing.T) {
 	dlakUnprivileged(t)
 	var lead struct {
@@ -2215,19 +2215,34 @@ func dlakRenderGateDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	dev := deskKitLayoutFields(t, "internal/hostlayout/layout_devlaunch.go", "dev")
-	got, ok := lead.Inputs.Sources["render_gate_dir"]
-	if !ok || got == "" || got != dlakNameMap(t)["RENDER_RUN"] || got != dev["RenderSocketDir"] {
-		t.Errorf("the golden's render_gate_dir is %q (present %v), want dev.names RENDER_RUN %q, the dev RenderSocketDir %q", got, ok, dlakNameMap(t)["RENDER_RUN"], dev["RenderSocketDir"])
+	script := string(dlakRead(t, dlakScript))
+	if strings.Contains(script, dev["RenderSocketDir"]) {
+		t.Errorf("the kit holds the gate folder %s as a constant of its own", dev["RenderSocketDir"])
 	}
 	if lead.Inputs.Canary {
 		t.Errorf("the golden is a canary's file, which may not name the render gate")
 	}
-	script := string(dlakRead(t, dlakScript))
+	policy, err := sandboxnet.LookupPolicy(sandboxnet.ManagedPolicy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if policy.HasProxy() {
+		if len(lead.Inputs.Sources) == 0 {
+			t.Error("the golden has no sources")
+		}
+		for what, text := range map[string]string{"golden": dlakGolden(t, "lead.json"), "golden-claude": dlakClaude.golden(t, "lead.json"), "the kit's rendering": dlakFunc(script, "render_standin") + dlakFunc(script, "render_claude") + dlakFunc(script, "render")} {
+			if text == "" || strings.Contains(text, "render_gate_dir") {
+				t.Errorf("%s is empty or names render_gate_dir, which the profile refuses under %s", what, policy.Name())
+			}
+		}
+		return
+	}
+	got, ok := lead.Inputs.Sources["render_gate_dir"]
+	if !ok || got == "" || got != dlakNameMap(t)["RENDER_RUN"] || got != dev["RenderSocketDir"] {
+		t.Errorf("the golden's render_gate_dir is %q (present %v), want dev.names RENDER_RUN %q, the dev RenderSocketDir %q", got, ok, dlakNameMap(t)["RENDER_RUN"], dev["RenderSocketDir"])
+	}
 	if !slices.Contains(strings.Fields(dlakQuoted(t, script, "NAMES_WANT")), "RENDER_RUN") {
 		t.Errorf("the kit's NAMES_WANT lacks RENDER_RUN")
-	}
-	if strings.Contains(script, dev["RenderSocketDir"]) {
-		t.Errorf("the kit holds the gate folder %s as a constant of its own", dev["RenderSocketDir"])
 	}
 	if !strings.Contains(script, `"render_gate_dir":"%s"`) || !strings.Contains(script, `"$N_RENDER_RUN")`) {
 		t.Errorf("the kit does not render render_gate_dir from N_RENDER_RUN")
@@ -3057,7 +3072,7 @@ func dlakFixedValues(t *testing.T) {
 	}
 	// The card's words for the network are those of the policy of a managed
 	// start, and the README quotes them.
-	policy, err := sandboxnet.LookupPolicy(sandboxnet.PolicyDropLocal)
+	policy, err := sandboxnet.LookupPolicy(sandboxnet.ManagedPolicy)
 	if err != nil {
 		t.Fatal(err)
 	}

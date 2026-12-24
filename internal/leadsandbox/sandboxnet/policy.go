@@ -20,23 +20,23 @@ const (
 	// the arguments of [PastaArgs], a resolv.conf derived from the host's, and
 	// no narrowing of outbound traffic.
 	PolicyOpen PolicyName = "open"
-	// PolicyDropLocal is the policy of managed starts: IPv4 only, DNS through
-	// one forwarded address, and lists of the private, metadata and other
+	// PolicyDropLocal is the previous policy of managed starts: IPv4 only, DNS
+	// through one forwarded address, and lists of the private, metadata and other
 	// special-use addresses that the workload unit has to deny. A changed
 	// value is another policy with another name.
 	PolicyDropLocal PolicyName = "drop-local/1"
 	// PolicyProviderOnly limits a lead to the provider's servers: no address
 	// but loopback is reachable, there is no DNS, and the one way out is
-	// HTTPS through the host's egress proxy to the hosts of its list. Nothing
-	// selects it yet. It is ready and its values are frozen: a changed value
-	// is another policy with another name.
+	// HTTPS through the host's egress proxy to the hosts of its list. It is
+	// the policy of every managed start ([ManagedPolicy]). It is ready and its
+	// values are frozen: a changed value is another policy with another name.
 	PolicyProviderOnly PolicyName = "provider-only/1"
 )
 
 // ManagedPolicy is the network policy of every managed start. Nothing else
 // selects a policy for a managed start; the task that switches managed starts
 // to another policy changes this line.
-const ManagedPolicy = PolicyDropLocal
+const ManagedPolicy = PolicyProviderOnly
 
 // knownPolicies are the names [LookupPolicy] knows, in no meaningful order.
 // The tests read it; LookupPolicy itself stays a switch.
