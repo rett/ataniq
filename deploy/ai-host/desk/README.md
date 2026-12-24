@@ -675,11 +675,6 @@ configuration, and run the check again.
 - The kit does not work out that a link to the null device in the `socket.d` of
   one unit path hides the file of the same name in the `socket.d` of a later
   one: it reports that file, which can only make it refuse more.
-- The kit neither lists nor judges a unit named `ataniqd-desk.service`, which
-  systemd pairs with the desk socket's unit when that has no `Service=`. So an
-  absent `Service=` is accepted and not judged, though the socket would then not
-  hand its connections to the daemon. `deploy/ai-host/svc-users/install.sh`
-  always writes `Service=ataniqd.service`.
 - The kit does not look for a second name (an alias) of the desk socket's unit,
   nor for the drop-in folder of such a name, which systemd would apply to the
   unit too. It does not search a `socket.d` that is a mount point of its own.
@@ -689,6 +684,11 @@ configuration, and run the check again.
   service-user kit's (`deploy/ai-host/svc-users`). Whether sshd needs the desk
   binary in `/etc/shells` (if `pam_shells` is on) is for the sitting to verify,
   as N4 section 5.1 says.
+- The kit neither lists nor judges a unit named `ataniqd-desk.service`, which
+  systemd pairs with the desk socket's unit when that has no `Service=`. So an
+  absent `Service=` is accepted and not judged, though the socket would then not
+  hand its connections to the daemon. `deploy/ai-host/svc-users/install.sh`
+  always writes `Service=ataniqd.service`.
 - The kit needs a POSIX `awk`; it was tested with GNU awk only.
 - A control character, or a byte that is not ASCII, in a file the kit reads shows
   as `?` in the listing. In `desk.conf` the kit counts every byte that is not
