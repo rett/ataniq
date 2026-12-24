@@ -457,7 +457,7 @@ The second row starts with the state:
 | --- | --- |
 | `reading the recordings folder (N files)` | The desk reads the header of every segment in the project's folder, and has dealt with N. |
 | `playing` | The recording plays. |
-| `paused` | You paused it, or it is at its end. |
+| `paused` | You paused it, or it is at its end. A key that goes from the end to another place plays on there, unless you had paused it. |
 | `moving` | The desk goes to the place that `[` or `]` asked for. The pane is empty until it is there. |
 | `quiet for H:MM:SS (shortened)` | Nothing was recorded for that time, and the desk waits a second for it. |
 | `disk slow: nothing read for Ns` | One operation on the folder or on a file has run for N seconds, at least two. |
