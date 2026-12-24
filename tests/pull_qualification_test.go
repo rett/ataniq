@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -399,7 +400,7 @@ func TestPullQualifCommands(t *testing.T) {
 		"internal/authorityhost/netproof/proof.go":       {`"netproof %s: flags %s id %d tag %x name %s\n"`, `"IPAddressDeny is %s, not any`, `"IPAccounting is %s, not no:`, `"the parent slice %s sets %s to %s:`, `"RestrictNetworkInterfaces is %s, not unset:`},
 		"internal/authorityhost/netproof/query_linux.go": {`"EPERM (the query needs root`},
 		pqHelper: {"ah-fetch gate: closed, sftp not started", "RESULT=switched", `printf '%s %s %s %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$ID" "$DIG" "$_u" "$RESULT"`, "switch to %s now? type yes",
-			`2>&1 </dev/null | %s 's/[[:cntrl:]]//g' | %s -Eqx 'ssh: connect to host %s port 9: (Operation not permitted|Connection timed out)'`,
+			`2>&1 </dev/null | %s -Eqx 'ssh: connect to host %s port 9: (Operation not permitted|Connection timed out)[[:cntrl:]]{0,1}'`,
 			// The gate waits for systemd's record, as qualify.sh does.
 			`systemctl show -p ActiveState -p SubState -p ExecStartPre "$UNIT.service" >"$WORK/show"`, "grep -qx ActiveState=active", "grep -qx SubState=running",
 			`[ "$(grep -c '^ExecStartPre=' "$WORK/show")" = 1 ]`, `grep -Eqx "` + pqPreOK + `"`},
@@ -416,8 +417,10 @@ func TestPullQualifCommands(t *testing.T) {
 		// ssh, sftp and sshd end their lines with "\r\n": the judges strip it.
 		`has() { [ "$DRY" = 0 ] && tr -d '\r' 2>/dev/null <"$1" | grep -Eq -- "$2"; }`,
 		`last_has() { [ "$DRY" = 0 ] && tail -n 1 "$1" 2>/dev/null | tr -d '\r' | grep -Eq -- "$2"; }`,
-		`tr -d '\r' 2>/dev/null <"$RESULTS/sshd.log" | grep -c 'Connection from' || :;`,
-		`2>&1 </dev/null | %s 's/[[:cntrl:]]//g' | %s -Eqx 'ssh: connect to host %s port 9: (Operation not permitted|Connection timed out)'`,
+		`_cl=$(tr -d '\r' 2>/dev/null <"$RESULTS/sshd.log") || { echo unreadable; return 0; }`, `printf '%s\n' "$_cl" | grep -c 'Connection from' || :`,
+		`systemctl show -p ActiveState -p SubState -p ExecStartPre "$UNAME.service" >"$UW/show" 2>/dev/null &&`,
+		`_nl=$(nft list ruleset 2>/dev/null) && printf '%s\n' "$_nl" | grep -q .`,
+		`2>&1 </dev/null | %s -Eqx 'ssh: connect to host %s port 9: (Operation not permitted|Connection timed out)[[:cntrl:]]{0,1}'`,
 		// The units' gates are waited for on systemd's record, as the helper
 		// waits for it.
 		`systemctl show -p ActiveState -p SubState -p ExecStartPre "$UNAME.service" >"$UW/show"`, `has "$UW/show" '^ActiveState=active$'`, `has "$UW/show" '^SubState=running$'`,
@@ -652,27 +655,96 @@ func TestPullQualifWaitsForSystemdsRecord(t *testing.T) {
 	ok := rec("pid=4242 ; code=exited ; status=0")
 	for _, c := range []struct {
 		name, show, probe, want string
+		rc                      int
 	}{
-		{"all three", up + ok, "yes", "up"},
-		{"all three, in another order", ok + "SubState=running\nActiveState=active\n", "yes", "up"},
-		{"no probe record", up, "yes", "not yet"},
-		{"probe exited 1", up + rec("pid=4242 ; code=exited ; status=1"), "yes", "not yet"},
-		{"probe not run yet", up + rec("pid=0 ; code=(null) ; status=0/0"), "yes", "not yet"},
-		{"probe killed", up + rec("pid=4242 ; code=killed ; status=15/TERM"), "yes", "not yet"},
-		{"two steps", up + ok + ok, "yes", "not yet"},
-		{"sub-state start-pre", "ActiveState=active\nSubState=start-pre\n" + ok, "yes", "not yet"},
-		{"no sub-state", "ActiveState=active\n" + ok, "yes", "not yet"},
-		{"activating", "ActiveState=activating\nSubState=running\n" + ok, "yes", "not yet"},
-		{"nothing", "", "yes", "not yet"},
-		{"a control, no probe", up, "no", "up"},
-		{"a control, not running", "ActiveState=active\nSubState=exited\n", "no", "not yet"},
+		{"all three", up + ok, "yes", "up", 0},
+		// A record that came with a failure of systemctl counts for nothing.
+		{"all three, systemctl returns 1", up + ok, "yes", "not yet", 1},
+		{"a control, systemctl returns 1", up, "no", "not yet", 1},
+		{"all three, in another order", ok + "SubState=running\nActiveState=active\n", "yes", "up", 0},
+		{"no probe record", up, "yes", "not yet", 0},
+		{"probe exited 1", up + rec("pid=4242 ; code=exited ; status=1"), "yes", "not yet", 0},
+		{"probe not run yet", up + rec("pid=0 ; code=(null) ; status=0/0"), "yes", "not yet", 0},
+		{"probe killed", up + rec("pid=4242 ; code=killed ; status=15/TERM"), "yes", "not yet", 0},
+		{"two steps", up + ok + ok, "yes", "not yet", 0},
+		{"sub-state start-pre", "ActiveState=active\nSubState=start-pre\n" + ok, "yes", "not yet", 0},
+		{"no sub-state", "ActiveState=active\n" + ok, "yes", "not yet", 0},
+		{"activating", "ActiveState=activating\nSubState=running\n" + ok, "yes", "not yet", 0},
+		{"nothing", "", "yes", "not yet", 0},
+		{"a control, no probe", up, "no", "up", 0},
+		{"a control, not running", "ActiveState=active\nSubState=exited\n", "no", "not yet", 0},
 	} {
-		code := "wait_gate() {\n" + pqFunc(t, script, "wait_gate") + "}\nsystemctl() { cat \"$RESULTS/show.in\"; }\nsleep() { :; }\nGATE_WAIT=1\n" +
+		code := "wait_gate() {\n" + pqFunc(t, script, "wait_gate") + "}\nsystemctl() { cat \"$RESULTS/show.in\"; return " + strconv.Itoa(c.rc) + "; }\nsleep() { :; }\nGATE_WAIT=1\n" +
 			"if wait_gate " + c.probe + "; then echo 'gate: up'; else echo 'gate: not yet'; fi; cp \"$UW/show\" \"$RESULTS/show.out\" && echo kept"
 		out := pqJudge(t, map[string]string{"show.in": c.show, "unit/unit.out": ""}, code)
 		if !strings.Contains(out, "gate: "+c.want+"\nkept\n") {
 			t.Errorf("%s: want %s:\n%s", c.name, c.want, out)
 		}
+	}
+}
+
+// 3a and 3b judge on the count of connections sshd logged before and after
+// the gate's wait, and never pass on a log that could not be read: a missing
+// log, or one that is a folder, is a FAIL for both, whose evidence says
+// "sshd.log (could not be read)" on the terminal and in summary.txt. A log
+// that is readable and holds no connection, or the same count before and
+// after, is valid, and a connection that arrives meanwhile fails 3a. The
+// script's step3 runs on sample evidence, with sleep, wait_gone, systemctl and
+// procs replaced (procs writes one process, a sh, to its file).
+func TestPullQualifGateChecksNeedAReadableLog(t *testing.T) {
+	const conn = "Connection from 192.0.2.10 port 40022 on 192.0.2.10 port 22022 rdomain \"\"\r\n"
+	const stubs = "sleep() { :; }\nwait_gone() { :; }\nsystemctl() { echo LoadState=not-found; }\nprocs() { printf '123 sh\\n' >\"$1\"; }\n"
+	const arrives = "sleep() { printf 'Connection from 192.0.2.10 port 40099 on 192.0.2.10 port 22022 rdomain \"\"\\r\\n' >>\"$RESULTS/sshd.log\"; }\n"
+	const unreadable = "sshd.log (could not be read)"
+	unit := map[string]string{"unit/unit.out": "ah-fetch gate: closed, sftp not started\n"}
+	with := func(name, data string) map[string]string {
+		m := map[string]string{name: data}
+		for k, v := range unit {
+			m[k] = v
+		}
+		return m
+	}
+	for _, c := range []struct {
+		name  string
+		files map[string]string
+		extra string
+		want  map[string]string // check -> PASS or FAIL
+		bad   bool              // the evidence says the log could not be read
+	}{
+		{"no log", with("none", ""), "", map[string]string{"3a": "FAIL", "3b": "FAIL"}, true},
+		{"a folder for a log", with("sshd.log/keep", "x"), "", map[string]string{"3a": "FAIL", "3b": "FAIL"}, true},
+		{"a log with no connection", with("sshd.log", "Server listening on 192.0.2.10 port 22022.\r\n"), "", map[string]string{"3a": "PASS", "3b": "PASS"}, false},
+		{"an empty log", with("sshd.log", ""), "", map[string]string{"3a": "PASS", "3b": "PASS"}, false},
+		{"the same count before and after", with("sshd.log", conn+conn), "", map[string]string{"3a": "PASS", "3b": "PASS"}, false},
+		{"a connection arrives", with("sshd.log", conn), arrives, map[string]string{"3a": "FAIL", "3b": "FAIL"}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			const mark = "==summary==\n"
+			out := pqJudge(t, c.files, stubs+c.extra+"step3\necho "+mark+"cat \"$RESULTS/summary.txt\"")
+			terminal, summary, ok := strings.Cut(out, mark)
+			if !ok {
+				t.Fatalf("no summary.txt follows the run:\n%s", out)
+			}
+			for where, text := range map[string]string{"the terminal": terminal, "summary.txt": summary} {
+				for id, verdict := range c.want {
+					var line string
+					for _, l := range strings.Split(text, "\n") {
+						if strings.HasPrefix(l, "PASS "+id+":") || strings.HasPrefix(l, "FAIL "+id+":") {
+							line = l
+						}
+					}
+					if !strings.HasPrefix(line, verdict+" "+id+":") {
+						t.Errorf("%s: want %s %s:\n%s", where, verdict, id, text)
+					}
+					if strings.Contains(line, unreadable) != c.bad {
+						t.Errorf("%s: %s: the evidence should say %q: %t:\n%s", where, id, unreadable, c.bad, line)
+					}
+					if !strings.Contains(line, "sshd.log") && id == "3b" {
+						t.Errorf("%s: 3b does not name sshd.log in its evidence:\n%s", where, line)
+					}
+				}
+			}
+		})
 	}
 }
 
@@ -713,7 +785,8 @@ func TestPullQualifAgentRule(t *testing.T) {
 // message that points at the guide's scratch-machine section: an empty one
 // stops step 5 at the baseline (input-empty), after the run has made its
 // layout. The check is a function of its own, run here on a stubbed nft that
-// prints nothing, fails, or prints a ruleset, and the preflight calls it
+// prints nothing, fails, prints a ruleset and then fails (a listing that
+// failed is no ruleset), or prints a ruleset, and the preflight calls it
 // before the checks of what the machine holds.
 func TestPullQualifPreflightRefusesEmptyRuleset(t *testing.T) {
 	script := string(mustRead(t, filepath.Join(root(t), pqScript)))
@@ -728,6 +801,7 @@ func TestPullQualifPreflightRefusesEmptyRuleset(t *testing.T) {
 		{"prints nothing", "exit 0", true},
 		{"fails", "echo 'Error: Operation not permitted' >&2; exit 1", true},
 		{"blank lines only", "printf '\\n\\n'", true},
+		{"a ruleset, then a failure", "printf '%s\\n' 'table inet filter {' '}'; exit 1", true},
 		{"a ruleset", "printf '%s\\n' 'table inet filter {' '}'", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -745,7 +819,7 @@ func TestPullQualifPreflightRefusesEmptyRuleset(t *testing.T) {
 				t.Fatal(err)
 			}
 			if c.refused {
-				if code != 2 || strings.Contains(string(out), "passed") || !strings.Contains(string(out), "nft list ruleset prints nothing") ||
+				if code != 2 || strings.Contains(string(out), "passed") || !strings.Contains(string(out), "nft list ruleset prints nothing or fails: ") ||
 					!strings.Contains(string(out), `"The scratch machine" in qualification/pull-deploy/README.md`) {
 					t.Errorf("an empty ruleset: exit %d, want 2 with the message that points at the guide:\n%s", code, out)
 				}

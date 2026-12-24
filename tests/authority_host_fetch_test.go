@@ -21,6 +21,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -171,6 +172,16 @@ for a; do [ "$prev" != --counter-jump ] || j=$a; prev=$a; done
 case $1 in stage | --dry | --from)
   [ ! -f "$CTL/jump" ] || [ "$j" = "$(cat "$CTL/jump")" ] || { printf '%s: FAILED: counter-jump\n' "$1"; exit 1; } ;;
 esac
+# flood VERB: when ctl/flood names VERB, waits until the stub of cat has gone
+# (ctl/vis-gone), then writes more than a pipe holds; a write that fails
+# leaves ctl/flood-broken, one that was all written ctl/flood-done.
+flood() {
+  w=''; [ ! -f "$CTL/flood" ] || read -r w <"$CTL/flood"
+  [ "$w" = "$1" ] || return 0
+  i=0; while [ ! -f "$CTL/vis-gone" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+  i=0; while [ "$i" -lt 400 ]; do printf '%0512d\n' 0 || { : >"$CTL/flood-broken"; exit 3; }; i=$((i + 1)); done
+  : >"$CTL/flood-done"
+}
 case $1 in
   netproof)
     if [ -f "$CTL/netproof-fail" ]; then printf 'netproof: REFUSED: no program attached\033[2J\nresult: no proof\n'; exit 1; fi
@@ -187,7 +198,7 @@ case $1 in
     printf '%s\necho RAN >>%s\n' '@SHEBANG@' "'@CALLS@'" >"$d/bin/run-me"; chmod 755 "$d/bin/run-me"
     printf 'stage: summary of %s\033[31m red\n' "$2"
     exit 0 ;;
-  status) echo "status: nothing owed"; exit 0 ;;
+  status) echo "status: nothing owed"; flood status; exit 0 ;;
   --dry)
     printf 'dry-sig %s\n' "$([ -f "$3/SHA256SUMS.sig" ] && echo yes || echo no)" >>'@CALLS@'
     # dry-die: the step dies before it writes its status, as when the
@@ -202,6 +213,7 @@ case $1 in
       : >"$CTL/switch-survived"
     fi
     printf '\033[2Jswitch noise\n'
+    flood --from
     exit "$(cat "$CTL/switch-rc" 2>/dev/null || echo 0)" ;;
 esac
 exit 2
@@ -1051,9 +1063,9 @@ func TestAuthorityHostFetch(t *testing.T) {
 		}
 	})
 
-	// Real ssh and sftp end each line they log with "\r\n": the probe strips
-	// the carriage return before its whole-line match, so a blocked connect
-	// reads as refused on a real host.
+	// Real ssh and sftp end each line they log with "\r\n": the probe's
+	// whole-line match allows one control byte at the end of the line, so a
+	// blocked connect reads as refused on a real host.
 	t.Run("ProbeAcceptsRefusalLinesEndingInCR", func(t *testing.T) {
 		for _, e := range []string{"Operation not permitted", "Connection timed out"} {
 			f := newAhf(t)
@@ -1075,10 +1087,13 @@ func TestAuthorityHostFetch(t *testing.T) {
 		}
 	})
 
-	// The strip widens nothing: a line naming any other error, ending in
-	// "\r\n" as real ssh prints it, is still not a refusal.
+	// The one control byte at the end widens nothing: a line naming any other
+	// error, ending in "\r\n" as real ssh prints it, is still not a refusal,
+	// and neither is ssh's line with a carriage return in its middle or a
+	// second one at its end (only ssh's own line is a refusal).
 	t.Run("ProbeRefusesOtherErrorsEndingInCR", func(t *testing.T) {
-		for _, e := range []string{"Connection refused", "Network is unreachable", "No route to host", "Operation not permitted here", "Connection timed out after 3 s"} {
+		for _, e := range []string{"Connection refused", "Network is unreachable", "No route to host", "Operation not permitted here", "Connection timed out after 3 s",
+			"Operation not\r permitted", "Connection timed out\r", "Operation not permitted\r\r"} {
 			f := newAhf(t)
 			f.ctlSet("probe-err", e)
 			out, code := f.run("yes\n", ahfID)
@@ -1294,6 +1309,114 @@ func TestAuthorityHostFetch(t *testing.T) {
 			t.Error("the signed stage is not kept")
 		}
 		ahfVisible(t, out)
+	})
+
+	// The helper never goes on to a signature or a yes when the owner was not
+	// shown what they decide on. The fixture's cat is a stub that counts its
+	// calls as cat -v without a file (what vis runs), prints a part of its
+	// input and exits 1 on the call a control file names, and else runs the
+	// real cat. With --local FILE the calls are the stage 1, the dry run 2,
+	// the switch 3 and the status 4. The switch's result never depends on the
+	// terminal: a switch that was made is not reported as failed.
+	t.Run("UnshownOutputStopsBeforeTheYes", func(t *testing.T) {
+		realCat := ahfTool(t, "cat")
+		const catStub = `#!/bin/sh
+CTL='@CTL@'
+if [ $# = 1 ] && [ "$1" = -v ]; then
+  n=0; [ ! -f "$CTL/vis-n" ] || read -r n <"$CTL/vis-n"
+  n=$((n + 1)); echo "$n" >"$CTL/vis-n"
+  k=0; [ ! -f "$CTL/vis-fail" ] || read -r k <"$CTL/vis-fail"
+  if [ "$n" = "$k" ]; then IFS= read -r l; printf '%s\n' "$l" | '@REAL@' -v; : >"$CTL/vis-gone"; exit 1; fi
+fi
+exec '@REAL@' "$@"
+`
+		newFix := func(fail int, extra string) *ahfFix {
+			f := newAhf(t)
+			cat := filepath.Join(f.root, "usr/bin/cat")
+			if err := os.Remove(cat); err != nil {
+				t.Fatal(err)
+			}
+			ahfWrite(t, cat, strings.ReplaceAll(ahfStubText(catStub, "cat", testShebang, f.ctl, f.calls, f.stages), "@REAL@", realCat), 0o755)
+			f.ctlSet("vis-fail", strconv.Itoa(fail)+"\n")
+			if extra != "" {
+				f.ctlSet(extra, "")
+			}
+			return f
+		}
+		calls := func(f *ahfFix) string {
+			data, _ := os.ReadFile(filepath.Join(f.ctl, "vis-n"))
+			return strings.TrimSpace(string(data))
+		}
+
+		// The stage's output: nothing is signed, the stage is gone.
+		f := newFix(1, "")
+		out, code := f.run("yes\n", "--local", f.local, ahfID)
+		f.refused(out, code, 1, "the stage's output could not be written to the terminal whole: nothing was signed")
+		f.never("ssh-keygen", "ah-switch [--dry]", "ah-switch [--from]")
+		if n := calls(f); n != "1" {
+			t.Errorf("the helper went on after the stage's output: %s calls of cat -v", n)
+		}
+		f.clean()
+
+		// The dry run's output: no question, the signed stage and its marker
+		// are kept for --resume.
+		f = newFix(2, "")
+		out, code = f.run("yes\n", "--local", f.local, ahfID)
+		if want := "the dry run's output could not be shown whole: nothing changed; the signed stage is kept for ah-fetch --resume " + ahfID; code != 1 || !strings.Contains(out, want) {
+			t.Errorf("want exit 1 and %q, got exit %d:\n%s", want, code, out)
+		}
+		f.never("ah-switch [--from]")
+		ahfVisible(t, out)
+		if strings.Contains(out, "switch to "+ahfID+" now?") {
+			t.Errorf("the question was asked after a dry run that was not shown whole:\n%s", out)
+		}
+		if dirs := f.stageDirs(); !f.kept() || len(dirs) != 1 || !f.exists(filepath.Join(dirs[0], "SHA256SUMS.sig")) {
+			t.Errorf("the signed stage and its marker are not kept: %v", dirs)
+		}
+
+		// The switch and the status: the result of the switch is the command's.
+		// After the failing cat has gone, the command writes more than a pipe
+		// holds (over 64 KiB): vis reads its input to the end, so no write
+		// fails (a broken pipe included) and the result stays the command's.
+		for _, c := range []struct {
+			fail  int
+			flood string
+		}{{3, "--from"}, {4, "status"}} {
+			fail := c.fail
+			f = newFix(fail, "")
+			f.ctlSet("flood", c.flood+"\n")
+			out, code = f.run("yes\n", "--local", f.local, ahfID)
+			if f.exists(filepath.Join(f.ctl, "flood-broken")) || !f.exists(filepath.Join(f.ctl, "flood-done")) {
+				t.Errorf("call %d of cat -v failed: a write of %s failed or did not end (the helper stopped reading)", fail, c.flood)
+			}
+			if code != 0 || !strings.Contains(f.log(), " switched\n") {
+				t.Errorf("call %d of cat -v failed: exit %d, log %q:\n%s", fail, code, f.log(), out)
+			}
+			if n := len(f.called("ah-switch [--from]")); n != 1 {
+				t.Errorf("call %d of cat -v failed: want the switch called once, have %d", fail, n)
+			}
+			if n := calls(f); n != "4" {
+				t.Errorf("call %d of cat -v failed: %s calls of cat -v, want 4", fail, n)
+			}
+			f.clean()
+		}
+
+		// A failure of the command itself keeps its own message, which is looked
+		// at first.
+		f = newFix(1, "stage-fail")
+		out, code = f.run("yes\n", "--local", f.local, ahfID)
+		f.refused(out, code, 1, "ah-switch stage refused the release (exit 1): nothing was signed")
+		if strings.Contains(out, "could not be written") {
+			t.Errorf("the stage's own failure is reported as a terminal's:\n%s", out)
+		}
+		f = newFix(2, "dry-fail")
+		out, code = f.run("yes\n", "--local", f.local, ahfID)
+		if code != 1 || !strings.Contains(out, "the dry run failed (ah-switch exit 1): nothing changed") {
+			t.Errorf("the dry run's own failure has not its own message: exit %d\n%s", code, out)
+		}
+		if strings.Contains(out, "could not be shown whole") || !f.kept() {
+			t.Errorf("the dry run's own failure is reported as a terminal's, or its stage is not kept:\n%s", out)
+		}
 	})
 
 	t.Run("InterruptAtPassphraseRemovesStage", func(t *testing.T) {
