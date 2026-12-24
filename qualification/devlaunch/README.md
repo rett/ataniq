@@ -687,14 +687,13 @@ test compares the two. The limit has four parts:
 - a systemd address filter on the workload's unit. It denies every IPv4 and IPv6
   address and allows only the IPv4 loopback address and `::1`.
 - pasta's words. `-4` leaves out IPv6. The word after `-T` is the one way out: it
-  forwards one port of the sandbox's IPv4 loopback address to the port of the
-  egress proxy on the host's.
+  forwards one port of the sandbox's IPv4 loopback address to the egress proxy's
+  port on the host's loopback address.
 - no DNS. pasta gets no DNS option, and the two lines of `resolv.conf` inside
   name a documentation address, which nothing forwards or answers.
 - the host's vsock setting, `net.vsock.child_ns_mode = local`.
 
-This group exercises neither the vsock setting nor the vsock part of assertion
-12: see
+This group exercises the vsock setting only with `--try-vsock`: see
 [the network limit](../../docs/lead-sandbox.md#the-network-limit-of-a-managed-lead).
 A managed start gives pasta the words above and writes the two lines of
 `resolv.conf`. The launcher sets the address filter of every managed workload
@@ -708,14 +707,15 @@ lists on its own unit only.
 Two parts of the limit are shown less directly than the rest:
 
 - The forward to the egress proxy is only passed to pasta. No case connects
-  through it.
+  through it without `--provider-host`.
 - That a direct public connection is refused is shown for UDP by the datagrams,
   but for TCP only by the unit's address lists (`net-filter-proof`). A filtered
   TCP connect times out, and a time out does not say who dropped it.
 
 ```
 unitproof.sh --holder-user NAME --workload-user NAME --group network \
-    --dns-name NAME [--tcp-target ADDRESS:PORT] [--results DIR] --run
+    --dns-name NAME [--tcp-target ADDRESS:PORT] [--provider-host NAME] \
+    [--try-vsock] [--results DIR] --run
 ```
 
 - `--group launch|network|all` picks the cases. Without it `--run` runs
@@ -728,6 +728,26 @@ unitproof.sh --holder-user NAME --workload-user NAME --group network \
   (private, special-use or loopback), or an address in the documentation range of
   the resolver line's address (`192.0.2.0/24`) is a usage error. Without the
   option the case is skipped and a `skip` line gives the reason.
+- `--provider-host NAME` adds the case `net-proxy-tunnel`, and `--try-vsock` adds
+  the case `net-vsock`. See below.
+
+**Two options that need the owner's word.** Both are off by default. Without its
+option a case sends, dials and opens nothing, and a `skip` line says so. The
+owner decides whether each is used: no run uses one before the owner has said yes
+and the script's row in `AGENTS.md` names what it sends.
+
+- `--provider-host NAME`: the filtered unit, inside bubblewrap, connects through
+  pasta's forward to the host's egress proxy and asks for one tunnel to port 443
+  of NAME. The proxy then looks the name up and connects to that provider host
+  over the internet. The case reads the head of the proxy's answer, sends nothing
+  through the tunnel and closes it. NAME must be one of the hosts in
+  `internal/leadsandbox/sandboxnet/provider_hosts.go`, because the proxy refuses
+  any other. The report and `--dry` do not write it.
+- `--try-vsock`: the filtered unit, inside bubblewrap, reads the vsock mode of
+  the sandbox's network namespace. Only when it is `local` does it ask for a
+  vsock connection to port 9 of the hypervisor (CID 0) and, when that is refused,
+  to port 9 of the host (CID 2). The kernel should refuse both. If it does not, a
+  connection request reaches the hypervisor or the host.
 
 **What it sends.** The group sends empty datagrams to private addresses and to
 documentation addresses. Some of the private ones can lie on the local network.
@@ -769,6 +789,8 @@ from it by the two address lists.
 | `net-unpriv-port` | the host's `net.ipv4.ip_unprivileged_port_start` is above the egress proxy's port, by the rule of `sandboxnet.CheckPortFloor`. The report does not write the value. | `floor-low`: an unprivileged account can take the port while the proxy's socket unit is down. `floor-unread`: the value is not a number of 1 to 5 digits. |
 | `net-egress-unit` | systemd has loaded the egress proxy's socket unit and service, the socket has the one listener, the descriptor name and the address lists of the install kit's unit file, and the service has its account and deny list | `not-installed UNIT`: systemd did not load that unit. Run the install kit first. Another reason names the setting that differs, for example `socket-listen` or `service-deny-list`. |
 | `net-tcp-public` | the connect to `--tcp-target` from inside does not succeed. The line says `timeout`, which is how a filtered TCP connect looks, or `EPERM` | `design point false`: it connected. Another errno: something other than the filter refused it. |
+| `net-proxy-tunnel` | only with `--provider-host`: the egress proxy answers with status 200 and exactly one `Ataniq-Egress` line, which is the policy's signature | the status or the errno. `status=403`: the proxy refused the tunnel, for example because the name is not on its list. `ECONNREFUSED`: nothing listens behind the forward. `other-signature`: the listener serves another list. |
+| `net-vsock` | only with `--try-vsock`: the vsock mode inside is `local`, and the kernel refuses the hypervisor and the host with `ENETUNREACH`, or says that the machine has no transport to a hypervisor (`ENODEV`) | `design point false`: a request left the sandbox. `vsock-mode MODE`: the mode is not `local`, or its file is missing (`ENOENT`). No socket was made. |
 
 A filter case has three other results:
 
