@@ -52,6 +52,17 @@ import (
 // any minute.
 const maxSendsPerMinute = 6
 
+// sendQuestionBound is the one bound of the question whether a lead takes
+// messages, asked for window.status, for a window request that names send and
+// before a send's admission: the registry read, the dial and the holder's
+// status answer together. Under it the dial tries once (withSingleTry): a
+// missing, refused or busy control socket is a no at once. A holder that
+// answers too late, or not at all, counts as one that takes no messages. The
+// desk's refresh of the status has 5 s for all its reads; the dial timeout
+// (20 s) and the control timeout (30 s) of every other holder call (stop, the
+// inject request after admission, a view) are untouched.
+const sendQuestionBound = 300 * time.Millisecond
+
 // sendUnproven is the reason of an uncertain send for which the holder gave no
 // result that says what happened: a lost connection after the request left, a
 // timeout, an answer that cannot be read, or a refusal that the daemon does not
@@ -66,7 +77,9 @@ var errSendNotPermitted = errors.New("leaddaemon: the waiver does not permit sen
 // cannot be resolved.
 type sendHolders interface {
 	// takesMessages reports whether the holder's status says it takes
-	// messages. Any failure is false.
+	// messages. Any failure is false. The daemon calls it only through
+	// [managedSends.asks], whose context carries sendQuestionBound and
+	// withSingleTry; it must give up when that context ends.
 	takesMessages(ctx context.Context, p clientapi.Principal, target string, launch deskcontrol.LaunchID) bool
 	// inject sends one inject request with the message ID and the text and
 	// returns the holder's answer as it gave it. An error says that no
@@ -87,9 +100,10 @@ type managedSends struct {
 	// mu serializes sends, so that a send sees the result of the one before
 	// it. It is one mutex for the daemon, held across the holder's status
 	// call, the admission and the inject call: one holder that does not
-	// answer delays every lead's send, from any principal, by up to twice
-	// managedControlTimeout plus the dial, and a request that waits for mu
-	// does not watch its context.
+	// answer delays every lead's send, from any principal, by up to
+	// sendQuestionBound and then managedControlTimeout plus the dial, and a
+	// request that waits for mu does not watch its context. The window
+	// status and the window request never take it.
 	mu sync.Mutex
 	// locks holds, for each locked launch, the command ID of the launch's
 	// latest send that the journal holds uncertain, whether or not it
@@ -173,6 +187,32 @@ func (j *managedJournal) sendLocks() (map[sendLaunch]string, error) {
 	return locks, nil
 }
 
+// asks reports whether every one of refs is a launch whose holder says it
+// takes messages, asked within one sendQuestionBound for all of them together
+// and with one try for each dial. A ref named twice is asked once. The refs
+// are asked in turn, and the first no ends the question, so a ref never waits
+// for another's holder longer than the one bound. A holder that has not
+// answered when the bound passes is a no, and its call has ended, its
+// connection and dial closed, when asks returns.
+func (s *managedSends) asks(ctx context.Context, p clientapi.Principal, refs ...deskcontrol.TargetRef) bool {
+	if len(refs) == 0 {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(withSingleTry(ctx), sendQuestionBound)
+	defer cancel()
+	asked := map[deskcontrol.TargetRef]bool{}
+	for _, ref := range refs {
+		if asked[ref] {
+			continue
+		}
+		asked[ref] = true
+		if ref.Launch == "" || !s.holders.takesMessages(ctx, p, string(ref.Target), ref.Launch) || ctx.Err() != nil {
+			return false
+		}
+	}
+	return true
+}
+
 // allow reports whether p may have one more send admitted at now.
 func (s *managedSends) allow(p clientapi.Principal, now time.Time) bool {
 	kept := s.spent[p][:0]
@@ -238,23 +278,30 @@ func (h *deskOperations) send(ctx context.Context, target string, raw json.RawMe
 	if old, ok := h.previous(p, req, ""); ok {
 		return old.reply(h.m.desk, p, conn)
 	}
+	// Every refusal from here to the admission is one of its own, which says
+	// that nothing was admitted, with its reason: the desk keeps the draft.
 	if ss.permit() != nil {
-		return nil, controlForbidden
+		return nil, clientapi.SendRefusal(clientapi.SendRefusedWaiver)
 	}
 	now := ss.now()
 	if !ss.allow(p, now) {
 		h.m.desk.NoteRefusal(p, conn)
-		return nil, controlForbidden
+		return nil, clientapi.SendRefusal(clientapi.SendRefusedRate)
 	}
-	if !ss.holders.takesMessages(ctx, p, target, req.Ref.Launch) {
-		return nil, controlForbidden
+	if !ss.asks(ctx, p, req.Ref) {
+		return nil, clientapi.SendRefusal(clientapi.SendRefusedNotOffered)
 	}
 	adm, err := h.m.desk.Admit(p, conn, req)
 	if err != nil {
 		if old, ok := h.previous(p, req, ""); ok {
 			return old.reply(h.m.desk, p, conn)
 		}
-		return nil, controlForbidden
+		if errors.Is(err, deskcontrol.ErrJournal) {
+			// The admitted record may have reached the journal: a restart
+			// would hold the send uncertain. Its outcome is unknown.
+			return nil, controlForbidden
+		}
+		return nil, clientapi.SendRefusal(admitRefusal(err))
 	}
 	ss.spent[p] = append(ss.spent[p], now)
 	at := sendLaunch{req.Ref.Target.JournalID(), string(req.Ref.Launch)}
@@ -281,6 +328,52 @@ func (h *deskOperations) send(ctx context.Context, target string, raw json.RawMe
 		ss.settle(at, s.CommandID, result)
 	}
 	return receipt, nil
+}
+
+// admitRefusal is the reason of a send whose admission the desk refused: the
+// home has no session, or no window of the connection allows send on the
+// launch (none, expired or closed, a locked desk, another connection, launch
+// or epoch, or an operation the window does not hold), or another refusal.
+func admitRefusal(err error) string {
+	switch {
+	case errors.Is(err, deskcontrol.ErrNoHomeSession):
+		return clientapi.SendRefusedNoSession
+	case errors.Is(err, deskcontrol.ErrNoWindow), errors.Is(err, deskcontrol.ErrTargetNotHeld),
+		errors.Is(err, deskcontrol.ErrOpNotAllowed), errors.Is(err, deskcontrol.ErrLocked), errors.Is(err, deskcontrol.ErrNoConnection):
+		return clientapi.SendRefusedWindow
+	}
+	return clientapi.SendRefusedAdmission
+}
+
+// RefuseSend answers a send that is not offered now and that has no
+// admission (clientapi.SendRefuser): its capability is gone, because no window
+// of the connection allows send on the launch, the desk is locked, or the
+// lead's row or launch changed. A send that does not decode, one under root's
+// break-glass window, and every request of a desk composed without send keep
+// the answer forbidden, as before.
+func (h *deskOperations) RefuseSend(ctx context.Context, target string, raw json.RawMessage) *clientapi.ErrorBody {
+	p, pok := clientapi.PrincipalFromContext(ctx)
+	ss := h.sends
+	if !pok || ss == nil {
+		return nil
+	}
+	s, err := clientapi.DecodeLeadSend(raw)
+	if err == nil {
+		_, err = clientapi.SendText(s)
+	}
+	if err != nil {
+		return nil
+	}
+	if w := h.m.desk.State(p).Window; w != nil && w.BreakGlass {
+		return nil
+	}
+	if ss.permit() != nil {
+		return clientapi.SendRefusal(clientapi.SendRefusedWaiver)
+	}
+	if launch, ok := (managedDeskDirectory{h.m}).Launch(p, deskcontrol.Target(target)); !ok || "launch/"+string(launch) != s.Launch {
+		return clientapi.SendRefusal(clientapi.SendRefusedNotOffered)
+	}
+	return clientapi.SendRefusal(clientapi.SendRefusedWindow)
 }
 
 // sendResult reads the holder's answer to an inject request. done is only
@@ -316,12 +409,13 @@ func sendResult(resp wire.Response, err error) (result, reason string) {
 	return resultUncertain, sendUnproven
 }
 
-// offersSend reports whether a window request for the target at its launch
-// may name send now: the waiver permits it, the target has a launch, and the
-// holder's status says it takes messages.
-func (h *deskOperations) offersSend(ctx context.Context, p clientapi.Principal, target string, launch deskcontrol.LaunchID) bool {
+// offersSend reports whether a window request for the targets at their
+// launches may name send now: the waiver permits it, every target has a
+// launch, and each holder's status says, within the one sendQuestionBound of
+// the question, that it takes messages.
+func (h *deskOperations) offersSend(ctx context.Context, p clientapi.Principal, refs ...deskcontrol.TargetRef) bool {
 	ss := h.sends
-	return ss != nil && launch != "" && ss.permit() == nil && ss.holders.takesMessages(ctx, p, target, launch)
+	return ss != nil && ss.permit() == nil && ss.asks(ctx, p, refs...)
 }
 
 // managedSendHolders reaches a lead's holder as the managed view does: the

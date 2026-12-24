@@ -237,10 +237,18 @@ func (s *server) respondManaged(ctx context.Context, conn net.Conn, req Request)
 				return nil, forbidden
 			}
 			receipt := reader.RecoverReceipt(handlerCtx, req.Target, req.Op, req.Params)
-			if receipt == nil {
+			switch refuser, ok := s.managed.(SendRefuser); {
+			case receipt != nil:
+				result = *receipt
+			case ok && req.Op == OpLeadSend:
+				// A send that was never admitted is told apart from one
+				// whose outcome is unknown.
+				if fail = refuser.RefuseSend(handlerCtx, req.Target, req.Params); !sendRefused(req.Op, fail) {
+					return nil, forbidden
+				}
+			default:
 				return nil, forbidden
 			}
-			result = *receipt
 		}
 	}
 
@@ -274,6 +282,11 @@ func (s *server) respondManaged(ctx context.Context, conn net.Conn, req Request)
 		// connection are rechecked, so that it is reported.
 		delivered = true
 		return out, nil
+	}
+	if sendRefused(req.Op, fail) {
+		// Nothing was admitted: the refusal says so even when the window
+		// that offered the send ended meanwhile.
+		return nil, fail
 	}
 	currentCaps, err := s.managed.Capabilities(handlerCtx)
 	if err != nil {

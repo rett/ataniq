@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -102,6 +103,67 @@ const (
 	// request does not name it in UncertainID.
 	SendUnsettled = "unsettled"
 )
+
+// CodeSendRefused is the answer of [OpLeadSend] that the daemon gives a send it
+// refused before its admission: nothing was admitted, nothing was written to
+// the journal of sends but what a refusal already writes, and nothing reached
+// the lead. Its message is the reason, exactly one of the words below. A send
+// whose outcome is unknown, refused or not after its admission, is never
+// answered this way. A desk older than this code shows it as a refusal of its
+// code and keeps the draft.
+const CodeSendRefused ErrorCode = "send-refused"
+
+// The reasons of [CodeSendRefused], a closed list. None of them is a reason of
+// a send's receipt: those come after an admission. A refusal of the lead's
+// holder to take messages after admission stays the receipt's "disabled".
+const (
+	// SendRefusedWaiver: the waiver no longer permits send.
+	SendRefusedWaiver = "waiver"
+	// SendRefusedRate: the principal had six sends admitted in the last
+	// minute.
+	SendRefusedRate = "rate"
+	// SendRefusedNotOffered: the lead does not take messages now, its launch
+	// is not the current one, or its holder did not say in time that it takes
+	// them.
+	SendRefusedNotOffered = "not-offered"
+	// SendRefusedNoSession: the home has no session.
+	SendRefusedNoSession = "no-session"
+	// SendRefusedWindow: no open window of this connection allows send on the
+	// launch: it was never opened, it expired or closed, the desk is locked,
+	// or the window holds another launch or epoch.
+	SendRefusedWindow = "window"
+	// SendRefusedAdmission: the desk refused the admission for another
+	// reason that leaves nothing recorded.
+	SendRefusedAdmission = "admission"
+)
+
+// sendRefusals is the closed list of the reasons of [CodeSendRefused].
+var sendRefusals = []string{SendRefusedWaiver, SendRefusedRate, SendRefusedNotOffered, SendRefusedNoSession,
+	SendRefusedWindow, SendRefusedAdmission}
+
+// SendRefusal returns the error body of a send refused before its admission
+// for reason, which must be one of the list.
+func SendRefusal(reason string) *ErrorBody {
+	if !slices.Contains(sendRefusals, reason) {
+		reason = SendRefusedAdmission
+	}
+	return &ErrorBody{Code: CodeSendRefused, Message: reason}
+}
+
+// SendRefusalReason reports whether err is the daemon's refusal of a send
+// before its admission (an [*Error] with [CodeSendRefused]), and returns its
+// reason when the reason is one of the list, or "" for a word this version
+// does not know. The reason is never other text from the daemon.
+func SendRefusalReason(err error) (reason string, refused bool) {
+	var e *Error
+	if !errors.As(err, &e) || e.Code != CodeSendRefused {
+		return "", false
+	}
+	if slices.Contains(sendRefusals, e.Message) {
+		return e.Message, true
+	}
+	return "", true
+}
 
 // LeadSend is the request of [OpLeadSend]. It is the only type here that has
 // the text of a message. Everything kept or looked up later uses

@@ -67,7 +67,7 @@ func TestDevLaunchManagedSendPhase(t *testing.T) {
 		// the send before its admission and offers send no more.
 		phase.Store(1)
 		before := f.commands()
-		f.refused(f.send("s2", "", "hello"))
+		f.refusedBefore(f.send("s2", "", "hello"), clientapi.SendRefusedWaiver)
 		if f.commands() != before || len(f.holder.calls()) != 1 {
 			t.Fatal("a send under a waiver of phase 1 wrote a command or reached the holder")
 		}

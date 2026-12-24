@@ -130,7 +130,18 @@ managed desk also serves `lead.send`, which hands one message to a running
 lead's holder (see
 [managed sends](desk-control.md#managed-sends-dev-launch-build)). The daemon
 reads the waiver again at each send and refuses the send when the waiver no
-longer permits it. The log line `send: on` says that the desk was composed
+longer permits it. The question whether a lead's holder takes messages, asked
+for `window.status`, for a window request that names send and before a send's
+admission, has one bound of 300 ms for the connection and the answer together
+and connects once, without the 20-second retries of the dial: a missing,
+refused or silent holder is "takes no messages" at once. The status read then
+offers no send and fails for nothing, so the desk keeps its session and its
+stop. Every other holder call keeps the 20-second connect and the 30-second
+control exchange. A send refused before its admission is answered
+`send-refused` with a reason word (`waiver`, `rate`, `not-offered`,
+`no-session`, `window` or `admission`) and admits and writes nothing; see
+[refused before admission](desk-control.md#refused-before-admission). The log
+line `send: on` says that the desk was composed
 with send. If the control journal's sends cannot be read, the line is
 `send: off` with the reason, and no window can allow send. No build serves an
 interrupt. Every other build, and a phase 1 waiver, composes no send.

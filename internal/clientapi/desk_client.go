@@ -215,9 +215,12 @@ func (d *DeskClient) Call(ctx context.Context, target, op string, params, result
 	err := d.ManagedClient.Call(ctx, target, op, params, result)
 	if submits {
 		// The server can withhold an admitted receipt on a principal recheck
-		// or fail while producing the reply after dispatch.
+		// or fail while producing the reply after dispatch. Only a send has
+		// a refusal that says it was never admitted: CodeSendRefused, which
+		// the caller gets as it is (see SendRefusalReason).
 		var reply *Error
-		if errors.As(err, &reply) && (reply.Code == CodeForbidden || reply.Code == CodeInternal) {
+		if errors.As(err, &reply) && (reply.Code == CodeForbidden || reply.Code == CodeInternal ||
+			(reply.Code == CodeSendRefused && op != OpLeadSend)) {
 			err = fmt.Errorf("%w: %s after submission", ErrBadResponse, reply.Code)
 		}
 		if errors.Is(err, ErrBadResponse) {
