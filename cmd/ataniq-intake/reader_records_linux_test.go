@@ -135,6 +135,11 @@ func TestReadersFlow(t *testing.T) {
 	if got := listed(t, w.records); !strings.Contains(got, "-intake-") || strings.Contains(got, "\n") {
 		t.Errorf("the first one's records are %q, want one intake record", got)
 	}
+	// The intake record, which stays, names the account of the pass.
+	stored, err := w.store().Intakes()
+	if err != nil || len(stored) != 1 || stored[0].VerificationOwner == nil || strconv.FormatUint(uint64(*stored[0].VerificationOwner), 10) != own() {
+		t.Errorf("the intake records are %+v, %v, want one that names the account %s", stored, err, own())
+	}
 	if got := listed(t, shared); got != checks {
 		t.Errorf("integrate changed the shared folder:\n%s\nwas:\n%s", got, checks)
 	}

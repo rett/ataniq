@@ -109,7 +109,9 @@ type IntegrateRequest struct {
 	// [OpenStoreReadOnly]. Integrate never writes there. A pass counts from
 	// this store alone, and it is the word of the account that owns the
 	// folder. A failed check of the policy counts from both: Store can hold
-	// the records of a time when one account did everything.
+	// the records of a time when one account did everything. The intake
+	// record then holds the owner of this folder
+	// ([IntakeRecord.VerificationOwner]).
 	Verifications *Store
 	// Now gives the time of the record. Nil means time.Now.
 	Now func() time.Time
@@ -334,6 +336,13 @@ func Integrate(ctx context.Context, src Source, req IntegrateRequest) (IntakeRec
 		ReviewDigest: rev.Digest(), Commits: len(rev.Commits), Paths: len(rev.Changes),
 		SignedPaths: signed, Verification: ver,
 		Form: req.Form, PolicyDigest: req.PolicyDigest,
+	}
+	// A pass from the folder of another account names its owner, as the Store
+	// has it, so the caller cannot name another. It is set before the check of
+	// the size, which must count it.
+	if checks != req.Store {
+		owner := checks.owner
+		rec.VerificationOwner = &owner
 	}
 	// Only the time is not known yet, and no time is written longer than this
 	// one, so a record that passes here is not refused for its size later.

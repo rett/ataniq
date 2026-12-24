@@ -97,6 +97,9 @@ type Store struct {
 
 	recordMode uint32 // the mode of a new record file
 	readOnly   bool   // no write is allowed, whoever owns the folder
+	// owner is the user id of the account that owns the folder: the folder
+	// was opened only because it belongs to exactly that account.
+	owner uint32
 
 	mu   sync.Mutex // held for the whole of a write, with the folder lock
 	last time.Time  // the newest name time handed out
@@ -184,7 +187,7 @@ func openStore(dir string, owner, mode uint32) (*Store, error) {
 		root.Close()
 		return nil, fmt.Errorf("%w: %w", ErrStore, err)
 	}
-	return &Store{root: root, dir: f, recordMode: privateFileMode, now: time.Now}, nil
+	return &Store{root: root, dir: f, owner: owner, recordMode: privateFileMode, now: time.Now}, nil
 }
 
 // Close releases the folder. It does not remove anything.

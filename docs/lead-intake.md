@@ -1393,7 +1393,12 @@ caller's own, with mode 0700, and the intake record goes there.
   run in the caller's own records withdraws nothing.
 
 After the move the command names the account in the heading of the gates. The
-intake record holds the verification record, and not whose folder it came from.
+intake record holds the verification record and, as `verification_owner`, the
+number of the account that owns DIR. The command takes it from the folder it
+opened, which it opened only because that account owns it, and the caller cannot
+give another. It is information: it names the owner of the folder and proves
+nothing of who ran the checks, and nothing reads it to decide. A record without
+that member has its pass in the folder it is in itself.
 
 `classify` over intake records is run by the integrating account, on its own
 records: in a folder of another account, a line that says who signed a path
