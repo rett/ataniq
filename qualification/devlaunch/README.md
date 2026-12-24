@@ -1531,12 +1531,19 @@ types either, the lead included. The lead types `off-check` and `trust`.
 
 **From the sign-in until the workspace is gone, no agent, the lead included,
 opens, searches, copies or archives the config folder or anything else below the
-workspace's state folder.** Root can, but does not, but for one step:
-`renew-swap`, which the owner types as root through the workload user, makes
-one stat of the config folder and one move of the new login into it. A failed
-start is searched through the journals of the holder, the launcher and the
-daemon. The rule ends
-only when the workspace is removed. That is the owner's decision. It is done as
+workspace's state folder.** Root could, and only these steps of the owner,
+typed as root through the workload user, do:
+
+- `sign-in` itself: an `ls -A` of the config folder and the client's sign-in;
+- `sign-in-check`: a `stat` of the login file, an `ls -A` of the config folder,
+  a `grep` of its first-run entry and the client's `auth status`;
+- `renew-swap`: one `stat` of the config folder and one move of the new login
+  into it;
+- `remove-login`: an `rm` of the stored login, with a test of that name before
+  and after.
+
+A failed start is searched through the journals of the holder, the launcher and
+the daemon. The rule ends only when the workspace is removed. That is the owner's decision. It is done as
 root, after `remove-login`, and no kit prints a command for it yet.
 
 Five steps come after `prepare` and before `stamp`:

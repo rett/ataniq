@@ -53,9 +53,13 @@
 # A Claude lead's workspace holds a login of the owner's account. From the
 # sign-in until the workspace is gone no agent, the lead included, opens,
 # searches, copies or archives the config folder or anything else below the
-# workspace's state folder. Root can, but does not, but for renew-swap, which
-# the owner types as root through the workload user: one stat of the lead's
-# config folder and one move of the new login into it. A failed start is
+# workspace's state folder. Root could, and only these steps of the owner,
+# typed as root through the workload user, do: sign-in itself (an ls -A
+# of the config folder and the client's sign-in), sign-in-check (a stat of the
+# login file, an ls -A of the config folder, a grep of its first-run entry and
+# the client's auth status), renew-swap (one stat of the config folder and one
+# move of the new login into it) and remove-login (an rm of the stored login,
+# with a test of that name before and after). A failed start is
 # searched through the journals of the holder, the launcher and the daemon.
 #
 # Exit status: 0 done (the self-test: all checks passed); 1 the self-test

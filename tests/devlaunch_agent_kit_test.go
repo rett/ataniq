@@ -4325,7 +4325,7 @@ func dlakRenewWords(t *testing.T) {
 	for what, text := range map[string]string{"the kit": kit, "golden-claude/STEPS": golden, "the README": readme,
 		"the update fragment": string(dlakRead(t, "changelog.d/added-agent-kit-update.md"))} {
 		flat := strings.Join(strings.Fields(text), " ")
-		for _, old := range []string{"needs a new workspace", "gets no new sign-in", "no new sign-in"} {
+		for _, old := range []string{"needs a new workspace", "gets no new sign-in", "no new sign-in", "but for one step", "but for renew-swap"} {
 			if strings.Contains(flat, old) {
 				t.Errorf("%s still says %q", what, old)
 			}
@@ -4345,7 +4345,12 @@ func dlakRenewWords(t *testing.T) {
 		"Its last command lists the fresh folder's names, never what they hold",
 		"On any other name the owner goes on to neither `renew-swap` nor `renew-call-off`",
 		"The fresh folder then stays, nothing in it is removed by hand", "A later renewal waits until the kit knows that name.",
-		"the fresh folder then stays, nothing in it is removed by hand", "then the fresh folder stays until the kit knows that name"} {
+		"the fresh folder then stays, nothing in it is removed by hand", "then the fresh folder stays until the kit knows that name",
+		// Every owner's step that acts below the state folder after the sign-in.
+		"Root could, and only these steps of the owner, typed as root through the workload user, do:",
+		"- `sign-in-check`: a `stat` of the login file, an `ls -A` of the config folder, a `grep` of its first-run entry and the client's `auth status`;",
+		"- `renew-swap`: one `stat` of the config folder and one move of the new login into it;",
+		"- `remove-login`: an `rm` of the stored login, with a test of that name before and after."} {
 		if !strings.Contains(part, want) {
 			t.Errorf("the README's sign-in part does not say: %s", want)
 		}
