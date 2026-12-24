@@ -134,6 +134,27 @@ func TestDeskInterruptKey(t *testing.T) {
 	}
 }
 
+// The hint of i comes after those of the stops, so on a terminal of 80 columns
+// they stay as visible as without an interrupt.
+func TestDeskInterruptFooter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		_, w := interruptStart(t)
+		for _, op := range []string{clientapi.OpLeadStop, clientapi.OpLeadSend, clientapi.OpBrakeStop, clientapi.OpLeadInterrupt} {
+			if !w.screen.can(op) {
+				t.Fatalf("%s is not offered", op)
+			}
+		}
+		footer := w.screen.painted(testRows, 80)[testRows-1]
+		if !strings.Contains(footer, "x stop") || !strings.Contains(footer, "b brake-stop") {
+			t.Errorf("a stop is cut from the footer %q", footer)
+		}
+		wide := w.screen.painted(testRows, testCols)[testRows-1]
+		if !strings.Contains(wide, "m message   b brake-stop   i interrupt   c close window") {
+			t.Errorf("footer %q", wide)
+		}
+	})
+}
+
 // A window request names send and interrupt, in this order after stop and start,
 // each only when the row's status offers it.
 func TestDeskInterruptWindowRequest(t *testing.T) {
