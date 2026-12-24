@@ -2395,23 +2395,27 @@ wrong section: it ignores the line and starts the unit without it. The
 The instance needs no network at all (`PrivateNetwork=yes`), so it gets no part of
 the managed leads' network limit, `provider-only/1`.
 
+The first two steps install their copies with mode 0600, compare the SHA-256 and only
+then give them mode 0644: `install` follows a link that was swapped in after the kit's
+check, and a copy with mode 0644 would show a file of root's to every account.
+
 The steps, in the order they print, after all others:
 
 1. `exchange-units` (root, lead): installs the two files into `/etc/systemd/system`,
-   `root:root` 0644, and prints the `sha256sum` of the installed copies. The text of
+   as root's, and prints the `sha256sum` of the installed copies. The text of
    the step holds the two values that the kit computed of the files it rendered. If a
-   value differs, both files are removed and the step stops. Then
-   `systemd-analyze verify` reads the two installed files. It must print nothing: its
+   value differs, both installed copies are removed and the step stops. Then they get
+   mode 0644 and `systemd-analyze verify` reads the two installed files. It must print nothing: its
    exit status is 0 even for a key that systemd ignores, so the output counts. On any
    line the step stops and `exchange-off` comes next. Only then comes the reload of
    the unit manager. The step starts nothing.
 2. `exchange-policy` (root, owner): the owner installs the project's policy and
    template as `/etc/ataniq-devlaunch/exchange/PROJECT.policy.json` and
-   `PROJECT.intake.json`, `root:root` 0644. They come from the lead's checkout, so the
+   `PROJECT.intake.json`, as root's. They come from the lead's checkout, so the
    owner first compares the two SHA-256 that the kit printed with the files at
    `develop`, and after the install the `sha256sum` of the copies with the same two
-   values in the text. If a value differs, both files are removed and the step stops.
-   No agent types it.
+   values in the text. If a value differs, both installed copies are removed and the
+   step stops. Otherwise they get mode 0644. No agent types it.
 3. `exchange-on` (root, lead): enables and starts the socket unit. It starts no lead
    and no service instance. The socket stays on between collections, as long as the
    workspace exists.

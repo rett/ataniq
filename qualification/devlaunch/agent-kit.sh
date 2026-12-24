@@ -348,6 +348,9 @@ K_EXCHANGE_SECONDS=660 # the service's RuntimeMaxSec: a git-upload-pack that wai
 # Whether the socket stays on between collections: exchange-on and exchange-off
 # both say this sentence, and no other line does.
 K_EXCHANGE_KEEP='The socket stays on between collections, as long as the workspace exists.'
+# K_EXCHANGE_CLOSED: why the exchange steps install with mode 0600 and open the
+# copies only after their SHA-256 were compared.
+K_EXCHANGE_CLOSED="The copies get mode 0600 first and 0644 only when their values match, because install follows a link that was swapped in after the kit's check, and a copy with mode 0644 would show a file of root's to every account."
 # The five steps, in the form of K_WHO and the same for both agents and both
 # modes: the one place that says who types each.
 K_EXCHANGE_WHO='
@@ -1940,17 +1943,19 @@ recording_end_steps() {
 # listed only for a stand-in: a workspace that holds a login is looked at by no
 # one.
 exchange_steps() {
-  step exchange-units "install the two unit files of the project's exchange socket, $X_SOCKET and $X_SERVICE, check the installed copies, let systemd-analyze read them, and only then reload the unit manager. This step starts nothing. If the socket is on from an earlier run, do exchange-off first. The third command is the sha256sum of the two installed files. It must print $X_SOCKET_SHA for $D_XSOCKET and $X_SERVICE_SHA for $D_XSERVICE, the SHA-256 that the kit computed of the files it rendered: if a value differs, remove both files and stop. Type the fourth command, systemd-analyze verify, only when both values are the same. It must print nothing. Its exit status is 0 even for a key that systemd does not know and ignores, so the output counts, not the status: on any line stop, type exchange-off and tell the lead. Type the fifth command, the reload, only when the fourth printed nothing."
-  cmd "install -T -o root -g root -m 0644 $S_OUT/$X_SOCKET $D_XSOCKET"
-  cmd "install -T -o root -g root -m 0644 $S_OUT/$X_SERVICE $D_XSERVICE"
+  step exchange-units "install the two unit files of the project's exchange socket, $X_SOCKET and $X_SERVICE, check the installed copies, let systemd-analyze read them, and only then reload the unit manager. This step starts nothing. If the socket is on from an earlier run, do exchange-off first. $K_EXCHANGE_CLOSED The third command is the sha256sum of the two installed files. It must print $X_SOCKET_SHA for $D_XSOCKET and $X_SERVICE_SHA for $D_XSERVICE, the SHA-256 that the kit computed of the files it rendered: if a value differs, remove both installed copies and stop. Type the fourth command, the chmod, only when both values are the same. The fifth command is systemd-analyze verify. It must print nothing. Its exit status is 0 even for a key that systemd does not know and ignores, so the output counts, not the status: on any line stop, type exchange-off and tell the lead. Type the sixth command, the reload, only when the fifth printed nothing."
+  cmd "install -T -o root -g root -m 0600 $S_OUT/$X_SOCKET $D_XSOCKET"
+  cmd "install -T -o root -g root -m 0600 $S_OUT/$X_SERVICE $D_XSERVICE"
   cmd "sha256sum -- $D_XSOCKET $D_XSERVICE"
+  cmd "chmod 0644 -- $D_XSOCKET $D_XSERVICE"
   cmd "systemd-analyze verify $D_XSOCKET $D_XSERVICE"
   cmd 'systemctl daemon-reload'
-  step exchange-policy "the owner installs the project's intake policy and its sandbox template from the checkout this kit was run from, root's with mode 0644, into $D_XDIR. The policy says what the coordinating lead may integrate by itself, and the template what it may run. The kit read the policy $S_XPOLICY with the SHA-256 $X_POLICY_SHA and the template $S_XTEMPLATE with the SHA-256 $X_TEMPLATE_SHA: compare with the files at develop. Do this before the first command, and on a difference install nothing. The last command is the sha256sum of the two installed copies. It must print $X_POLICY_SHA for $D_XPOLICY and $X_TEMPLATE_SHA for $D_XTEMPLATE: if a value differs, remove both files and stop. The checkout is the lead's, and a file that changed there after the kit read it must not stay as root's. No agent types this step."
+  step exchange-policy "the owner installs the project's intake policy and its sandbox template from the checkout this kit was run from, as root's, into $D_XDIR. The policy says what the coordinating lead may integrate by itself, and the template what it may run. The kit read the policy $S_XPOLICY with the SHA-256 $X_POLICY_SHA and the template $S_XTEMPLATE with the SHA-256 $X_TEMPLATE_SHA: compare with the files at develop. Do this before the first command, and on a difference install nothing. $K_EXCHANGE_CLOSED The fourth command is the sha256sum of the two installed copies. It must print $X_POLICY_SHA for $D_XPOLICY and $X_TEMPLATE_SHA for $D_XTEMPLATE: if a value differs, remove both installed copies and stop. Type the fifth command, the chmod, only when both values are the same. The checkout is the lead's, and a file that changed there after the kit read it must not stay as root's. No agent types this step."
   cmd "install -d -o root -g root -m 0755 $D_XDIR"
-  cmd "install -T -o root -g root -m 0644 $S_XPOLICY $D_XPOLICY"
-  cmd "install -T -o root -g root -m 0644 $S_XTEMPLATE $D_XTEMPLATE"
+  cmd "install -T -o root -g root -m 0600 $S_XPOLICY $D_XPOLICY"
+  cmd "install -T -o root -g root -m 0600 $S_XTEMPLATE $D_XTEMPLATE"
   cmd "sha256sum -- $D_XPOLICY $D_XTEMPLATE"
+  cmd "chmod 0644 -- $D_XPOLICY $D_XTEMPLATE"
   step exchange-on "only after exchange-units and exchange-policy passed: enable and start the socket unit. It starts no lead and no service instance: systemd starts one instance for each connection, and at most two run at a time. $K_EXCHANGE_KEEP"
   cmd "systemctl enable --now $X_SOCKET"
   if [ "$AGENT" = claude ]; then

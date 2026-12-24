@@ -7272,7 +7272,8 @@ const (
 	dlakXSock      = "/run/ataniq-devlaunch-exchange/sample/lead.sock"
 	dlakXKeep      = "The socket stays on between collections, as long as the workspace exists."
 	dlakXExists    = " When the workspace exists already, type only the exchange steps."
-	dlakXDiffers   = ": if a value differs, remove both files and stop."
+	dlakXDiffers   = ": if a value differs, remove both installed copies and stop."
+	dlakXClosed    = "The copies get mode 0600 first and 0644 only when their values match, because install follows a link that was swapped in after the kit's check, and a copy with mode 0644 would show a file of root's to every account."
 	dlakXCompare   = ": compare with the files at develop."
 )
 
@@ -7723,17 +7724,19 @@ func dlakXWant(t *testing.T) map[string][]string {
 	view := dlakW(dlakSampleVals) + " " + strings.Join(dlakXView(t), " ")
 	return map[string][]string{
 		"exchange-units": {
-			"install -T -o root -g root -m 0644 OUT/" + dlakXSocket + " " + dlakXUnits + dlakXSocket,
-			"install -T -o root -g root -m 0644 OUT/" + dlakXService + " " + dlakXUnits + dlakXService,
+			"install -T -o root -g root -m 0600 OUT/" + dlakXSocket + " " + dlakXUnits + dlakXSocket,
+			"install -T -o root -g root -m 0600 OUT/" + dlakXService + " " + dlakXUnits + dlakXService,
 			"sha256sum -- " + dlakXUnits + dlakXSocket + " " + dlakXUnits + dlakXService,
+			"chmod 0644 -- " + dlakXUnits + dlakXSocket + " " + dlakXUnits + dlakXService,
 			"systemd-analyze verify " + dlakXUnits + dlakXSocket + " " + dlakXUnits + dlakXService,
 			"systemctl daemon-reload",
 		},
 		"exchange-policy": {
 			"install -d -o root -g root -m 0755 " + dir,
-			"install -T -o root -g root -m 0644 CHECKOUT/policy.json " + dir + "/sample.policy.json",
-			"install -T -o root -g root -m 0644 CHECKOUT/template.json " + dir + "/sample.intake.json",
+			"install -T -o root -g root -m 0600 CHECKOUT/policy.json " + dir + "/sample.policy.json",
+			"install -T -o root -g root -m 0600 CHECKOUT/template.json " + dir + "/sample.intake.json",
 			"sha256sum -- " + dir + "/sample.policy.json " + dir + "/sample.intake.json",
+			"chmod 0644 -- " + dir + "/sample.policy.json " + dir + "/sample.intake.json",
 		},
 		"exchange-on": {"systemctl enable --now " + dlakXSocket},
 		"exchange-check": {
@@ -7793,11 +7796,11 @@ func dlakXDigests(t *testing.T) {
 		steps := dlakXSteps(t, text)
 		// First what the kit read, to compare with develop, then, after the
 		// sha256sum of the copies, the same two values.
-		read, installed, ok := strings.Cut(dlakStepByID(steps, "exchange-policy").text, "The last command is the sha256sum of the two installed copies.")
+		read, installed, ok := strings.Cut(dlakStepByID(steps, "exchange-policy").text, "The fourth command is the sha256sum of the two installed copies.")
 		if want := "the policy CHECKOUT/policy.json with the SHA-256 " + policy + " and the template CHECKOUT/template.json with the SHA-256 " + template + dlakXCompare; !ok || !strings.Contains(read, want) {
 			t.Errorf("%s: before the sha256sum the text of exchange-policy does not say %q: %s", what, want, read)
 		}
-		if want := " It must print " + policy + " for " + dir + "policy.json and " + template + " for " + dir + "intake.json" + dlakXDiffers; !strings.HasPrefix(installed, want) {
+		if want := " It must print " + policy + " for " + dir + "policy.json and " + template + " for " + dir + "intake.json" + dlakXDiffers + " Type the fifth command, the chmod, only when both values are the same."; !strings.HasPrefix(installed, want) {
 			t.Errorf("%s: after the sha256sum the text of exchange-policy does not say %q: %s", what, want, installed)
 		}
 		socket, service := sha(dlakXGolden+"/"+dlakXSocket), sha(dlakXGolden+"/"+dlakXService)
@@ -7805,9 +7808,9 @@ func dlakXDigests(t *testing.T) {
 		if want := " It must print " + socket + " for " + dlakXUnits + dlakXSocket + " and " + service + " for " + dlakXUnits + dlakXService + ", the SHA-256 that the kit computed of the files it rendered" + dlakXDiffers; !ok || !strings.HasPrefix(installed, want) {
 			t.Errorf("%s: after the sha256sum the text of exchange-units does not say %q: %s", what, want, installed)
 		}
-		if want := " Type the fourth command, systemd-analyze verify, only when both values are the same. It must print nothing." +
+		if want := " Type the fourth command, the chmod, only when both values are the same. The fifth command is systemd-analyze verify. It must print nothing." +
 			" Its exit status is 0 even for a key that systemd does not know and ignores, so the output counts, not the status:" +
-			" on any line stop, type exchange-off and tell the lead. Type the fifth command, the reload, only when the fourth printed nothing."; !strings.HasSuffix(installed, want) {
+			" on any line stop, type exchange-off and tell the lead. Type the sixth command, the reload, only when the fifth printed nothing."; !strings.HasSuffix(installed, want) {
 			t.Errorf("%s: exchange-units does not end with %q: %s", what, want, installed)
 		}
 		// No command reads an expected value from a file.
@@ -7851,8 +7854,8 @@ func dlakXWords(t *testing.T) {
 	for _, dir := range []string{dlakXGolden, dlakXUpdate} {
 		steps := dlakXSteps(t, string(dlakRead(t, dir+"/STEPS")))
 		for id, phrases := range map[string][]string{
-			"exchange-units":  {"This step starts nothing.", "check the installed copies, let systemd-analyze read them, and only then reload the unit manager"},
-			"exchange-policy": {"root's with mode 0644", "from the checkout this kit was run from", "on a difference install nothing", "The checkout is the lead's", "No agent types this step."},
+			"exchange-units":  {"This step starts nothing.", dlakXClosed, "check the installed copies, let systemd-analyze read them, and only then reload the unit manager"},
+			"exchange-policy": {dlakXClosed, "from the checkout this kit was run from", "on a difference install nothing", "The checkout is the lead's", "No agent types this step."},
 			"exchange-on":     {"only after exchange-units and exchange-policy passed", "It starts no lead and no service instance", dlakXKeep},
 			"exchange-check": {"The first command must print enabled and the second active.", "The third must print " + dlakXCollector + ":root 600 socket.",
 				"the project's holder account ataniq-dev-h01", "the workload account ataniq-dev-w01", "The expected result of both is refused",
@@ -7896,6 +7899,7 @@ func dlakXGuide(t *testing.T) {
 		"it ignores the line and starts the unit without it. The `systemd-analyze verify` of `exchange-units` shows such a line.",
 		"It must print nothing: its exit status is 0 even for a key that systemd ignores, so the output counts.",
 		"Nobody loosens a line of the second layer by hand on the host.", "correct it by a reviewed change of the kit", "`RuntimeMaxSec=660` is needed",
+		"The first two steps install their copies with mode 0600, compare the SHA-256 and only then give them mode 0644",
 		"it gets no part of the managed leads' network limit, `provider-only/1`", "`exchange-check` shows the view only for a stand-in workspace.",
 		"`ataniq-intake connect: refused: connect`", dlakXKeep, "the removal: stops and disables the socket unit, stops every service instance of the project, removes the two files",
 		"It ends every collection that still runs", "The policy and the template stay installed.",
