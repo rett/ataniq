@@ -26,13 +26,25 @@
 //     tested against git check-ref-format.
 //   - [Create] makes the repository with fixed settings and a marker file.
 //     [Open] checks that the folder is still what Create made. Both take
-//     options, for the limits: [UseLimits].
+//     options: [UseLimits] for the limits, and [ForReaders] for a mirror that
+//     a group may read.
 //   - Reading: [Mirror.Upstream], [Mirror.LeadBranches], [Mirror.Roles],
 //     [Mirror.Resolve] and [Mirror.Size]. A listing is capped; more refs than
 //     the cap is an error, never a cut list. [Mirror.Resolve] takes exact full
 //     ref names and does no search.
 //   - Fetching: [Mirror.Fetch] brings a lead's branches from its clone into
 //     the lead's namespace of the mirror.
+//
+// # Who may read
+//
+// Only the account that made a mirror can open its folder, unless [Create] got
+// the option [ForReaders]. Then the group of the parent folder may read it, and
+// nobody else. That group is root's choice, made when root prepares the parent
+// folder; this package names no group and changes none. Everybody in the group
+// reads all the collected commits of the project, of every lead, and can write
+// nothing. The staging folder of a fetch is not part of this: it stays 0700,
+// so what has arrived and is not checked yet is for the collecting account
+// alone.
 //
 // # The fetch
 //

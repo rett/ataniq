@@ -9,6 +9,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -53,6 +55,22 @@ var settings = [][2]string{
 	{"core.protectNTFS", "true"},
 	{"core.protectHFS", "true"},
 }
+
+// readerSettings are the settings that [Create] adds for [ForReaders]. git
+// gives every pack, object, ref, log and lock file that it writes later
+// exactly this mode, less the write bit of a file that it makes read-only,
+// whatever the umask is, and every folder the search bits to match and the
+// setgid bit. The option --shared of "git init" is not used, because it also
+// writes receive.denyNonFastForwards, which is the owner's choice.
+var readerSettings = [][2]string{
+	{"core.sharedRepository", "0640"},
+}
+
+// The modes of a new mirror that a group may read.
+const (
+	readerDirMode  = fs.ModeDir | fs.ModeSetgid | 0o750
+	readerFileMode = fs.FileMode(0o640)
+)
 
 // Mirror is an exchange mirror that [Create] made or [Open] checked. The
 // check is a snapshot: the methods do not repeat it. A Mirror is safe for
@@ -114,12 +132,18 @@ func projectOf(path string) (string, error) {
 // fails, the folder is removed again. On success the result is the same as
 // [Open] returns. The options can set the limits of the git runs: see
 // [UseLimits].
+//
+// With [ForReaders] the group of the parent folder may read the mirror: every
+// folder of it gets mode 02750 and every file 0640, and git keeps to that for
+// what it writes later. The option says what the parent folder must be. The
+// lock file and the staging folder of a fetch, both beside the mirror, stay
+// 0600 and 0700. Without the option only the calling user reads the mirror.
 func Create(ctx context.Context, git gitenv.Git, path string, opts ...Option) (*Mirror, error) {
 	project, err := projectOf(path)
 	if err != nil {
 		return nil, err
 	}
-	lim, err := applyOptions(opts)
+	o, err := applyOptions(opts)
 	if err != nil {
 		return nil, err
 	}
@@ -138,13 +162,19 @@ func Create(ctx context.Context, git gitenv.Git, path string, opts ...Option) (*
 	if int(uid) != os.Geteuid() {
 		return nil, errors.New("mirror: the parent folder does not belong to the calling user")
 	}
+	var gid uint32
+	if o.readers {
+		if gid, err = checkReadersParent(pi); err != nil {
+			return nil, err
+		}
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if err := os.Mkdir(path, 0o700); err != nil {
 		return nil, fmt.Errorf("mirror: %w", err)
 	}
-	m, err := populate(ctx, git, path, project, lim)
+	m, err := populate(ctx, git, path, project, o, gid)
 	if err != nil {
 		// The folder is new and ours, and the parent is the owner's.
 		_ = os.RemoveAll(path)
@@ -153,15 +183,111 @@ func Create(ctx context.Context, git gitenv.Git, path string, opts ...Option) (*
 	return m, nil
 }
 
-// populate fills the new, empty folder and returns the checked mirror.
-func populate(ctx context.Context, git gitenv.Git, path, project string, lim Limits) (*Mirror, error) {
-	if err := os.Chmod(path, 0o700); err != nil {
+// checkReadersParent checks the parent folder of a mirror for [ForReaders] and
+// returns its group, the group of the readers.
+func checkReadersParent(pi fs.FileInfo) (uint32, error) {
+	switch mode := pi.Mode(); {
+	case mode&fs.ModeSetgid == 0:
+		return 0, errors.New("mirror: the parent folder has no setgid bit, so a mirror for readers would not get its group")
+	case mode.Perm()&0o007 != 0:
+		return 0, errors.New("mirror: the parent folder of a mirror for readers is open to others")
+	case mode.Perm()&0o020 != 0:
+		return 0, errors.New("mirror: the parent folder of a mirror for readers is writable by its group")
+	}
+	gid, ok := ownerGID(pi)
+	if !ok {
+		return 0, safefs.ErrUnsupported
+	}
+	return gid, nil
+}
+
+// ownerGID returns the owning group of a file as the system reports it, from
+// the field Gid of the stat structure in which [ownerUID] finds the owner. It
+// reports false where the system has no such field.
+func ownerGID(fi fs.FileInfo) (uint32, bool) {
+	st := reflect.Indirect(reflect.ValueOf(fi.Sys()))
+	if st.Kind() != reflect.Struct {
+		return 0, false
+	}
+	gid := st.FieldByName("Gid")
+	if gid.Kind() != reflect.Uint32 {
+		return 0, false
+	}
+	return uint32(gid.Uint()), true
+}
+
+// shareTree gives the group gid the read access of [ForReaders] on the fresh
+// repository at path. git init and the first settings are written under the
+// caller's umask, so the mode of every entry is set here, once; later git does
+// it itself (see [readerSettings]). The top folder comes last: until then
+// nobody but the caller can enter it. Then the mode and the group of every
+// entry are read back, because the kernel drops the setgid bit from the chmod
+// of an account outside the group and reports no error.
+func shareTree(path string, gid uint32) error {
+	type entry struct {
+		path string
+		mode fs.FileMode
+	}
+	var tree []entry
+	err := filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
+		switch {
+		case err != nil:
+			return err
+		case d.IsDir():
+			tree = append(tree, entry{p, readerDirMode})
+		case d.Type().IsRegular():
+			tree = append(tree, entry{p, readerFileMode})
+		default:
+			return errors.New("the new repository holds an entry that is not a folder or a regular file")
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("mirror: %w", err)
+	}
+	for _, e := range slices.Backward(tree) {
+		if err := os.Chmod(e.path, e.mode); err != nil {
+			return fmt.Errorf("mirror: %w", err)
+		}
+	}
+	for _, e := range tree {
+		fi, err := os.Lstat(e.path)
+		if err != nil {
+			return fmt.Errorf("mirror: %w", err)
+		}
+		got, ok := ownerGID(fi)
+		if !ok {
+			return safefs.ErrUnsupported
+		}
+		if got != gid || (fi.IsDir() && fi.Mode()&fs.ModeSetgid == 0) {
+			return errors.New("mirror: the new mirror did not keep the group of the parent folder or the setgid bit: the calling user must belong to that group")
+		}
+		if fi.Mode() != e.mode {
+			return errors.New("mirror: an entry of the new mirror did not keep the mode for readers")
+		}
+	}
+	return nil
+}
+
+// populate fills the new, empty folder and returns the checked mirror. gid is
+// the group of the readers, for [ForReaders] only.
+func populate(ctx context.Context, git gitenv.Git, path, project string, o options, gid uint32) (*Mirror, error) {
+	mode, list := fs.FileMode(0o700), settings
+	if o.readers {
+		// The folder inherited the setgid bit from its parent. A chmod
+		// without the bit would take it away, and all that git init makes
+		// would get the caller's own group. The group itself gets in at the
+		// end only, in shareTree: until then the modes inside are those of
+		// the umask, which may let the group write.
+		mode, list = fs.ModeSetgid|0o700, slices.Concat(settings, readerSettings)
+	}
+	if err := os.Chmod(path, mode); err != nil {
 		return nil, fmt.Errorf("mirror: %w", err)
 	}
 	if _, err := runGit(ctx, git, gitenv.Cmd{
 		Dir:  path,
 		Args: []string{"init", "--bare", "--quiet", "--template="},
-	}, nil, lim.timeout(), smallOutput); err != nil {
+	}, nil, o.limits.timeout(), smallOutput); err != nil {
 		return nil, err
 	}
 	hooks := filepath.Join(path, "hooks")
@@ -171,11 +297,11 @@ func populate(ctx context.Context, git gitenv.Git, path, project string, lim Lim
 	if err := os.Mkdir(hooks, 0o700); err != nil {
 		return nil, fmt.Errorf("mirror: %w", err)
 	}
-	for _, kv := range settings {
+	for _, kv := range list {
 		if _, err := runGit(ctx, git, gitenv.Cmd{
 			GitDir: path,
 			Args:   []string{"config", kv[0], kv[1]},
-		}, nil, lim.timeout(), smallOutput); err != nil {
+		}, nil, o.limits.timeout(), smallOutput); err != nil {
 			return nil, err
 		}
 	}
@@ -194,7 +320,12 @@ func populate(ctx context.Context, git gitenv.Git, path, project string, lim Lim
 	if werr != nil {
 		return nil, fmt.Errorf("mirror: %w", werr)
 	}
-	return Open(ctx, git, path, UseLimits(lim))
+	if o.readers {
+		if err := shareTree(path, gid); err != nil {
+			return nil, err
+		}
+	}
+	return Open(ctx, git, path, UseLimits(o.limits))
 }
 
 // Open checks the mirror at path and returns it. It refuses, with an error
@@ -229,9 +360,12 @@ func Open(ctx context.Context, git gitenv.Git, path string, opts ...Option) (*Mi
 		// A path that cannot name a mirror is not a mirror.
 		return nil, fmt.Errorf("%w: %w", ErrNotMirror, err)
 	}
-	lim, err := applyOptions(opts)
+	o, err := applyOptions(opts)
 	if err != nil {
 		return nil, err
+	}
+	if o.readers {
+		return nil, errors.New("mirror: ForReaders is an option of Create, not of Open")
 	}
 	root, err := safefs.OpenRoot(path)
 	if err != nil {
@@ -251,7 +385,7 @@ func Open(ctx context.Context, git gitenv.Git, path string, opts ...Option) (*Mi
 	} else if reason != "" {
 		return nil, notMirror(reason)
 	}
-	if reason, err := checkConfigFile(ctx, git, root, lim.timeout()); err != nil {
+	if reason, err := checkConfigFile(ctx, git, root, o.limits.timeout()); err != nil {
 		return nil, err
 	} else if reason != "" {
 		return nil, notMirror(reason)
@@ -259,7 +393,7 @@ func Open(ctx context.Context, git gitenv.Git, path string, opts ...Option) (*Mi
 	out, err := runGit(ctx, git, gitenv.Cmd{
 		GitDir: path,
 		Args:   []string{"rev-parse", "--is-bare-repository"},
-	}, nil, lim.timeout(), smallOutput)
+	}, nil, o.limits.timeout(), smallOutput)
 	if err != nil {
 		var ge *gitExit
 		if errors.As(err, &ge) {
@@ -270,7 +404,7 @@ func Open(ctx context.Context, git gitenv.Git, path string, opts ...Option) (*Mi
 	if strings.TrimSpace(string(out)) != "true" {
 		return nil, notMirror("the repository is not bare")
 	}
-	return &Mirror{git: git, path: path, project: project, limits: lim}, nil
+	return &Mirror{git: git, path: path, project: project, limits: o.limits}, nil
 }
 
 // checkConfigFile reads the file "config" of the repository folder that root
