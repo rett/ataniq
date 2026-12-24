@@ -37,7 +37,9 @@ func (s *Server) timekeeper() {
 // nextWake is the time to the next thing the timekeeper must look at. The
 // facts are followed every PollInterval while an attach client is there; the
 // holder's own recorder alone asks only for its slow poll (recordWake), so
-// that a holder that nobody views stays quiet.
+// that a holder that nobody views stays quiet. A viewer's check that is due
+// waits for a quiet point like a snapshot does, so it asks for the same poll:
+// the output can stand in the middle of a sequence for a long time.
 func (s *Server) nextWake() time.Duration {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -59,7 +61,11 @@ func (s *Server) nextWake() time.Duration {
 		case c.wantSnap:
 			d = min(d, snapshotPoll)
 		case c.streaming:
-			d = min(d, max(c.nextCheck.Sub(now), time.Millisecond))
+			rest := snapshotPoll
+			if now.Before(c.nextCheck) {
+				rest = max(c.nextCheck.Sub(now), time.Millisecond)
+			}
+			d = min(d, rest)
 		}
 	}
 	return d

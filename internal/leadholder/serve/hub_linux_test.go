@@ -107,6 +107,46 @@ func TestSnapshotHoldIsNotRestartedByANonQuiescentPoint(t *testing.T) {
 	}
 }
 
+// A viewer's check that is due while the output stands in the middle of a
+// sequence wakes the timekeeper at the snapshot poll, however long that lasts,
+// and is sent at the first quiet point.
+func TestOverdueCheckDoesNotSpin(t *testing.T) {
+	const rest = 700 * time.Millisecond
+	r := newHubRig(t, func(c *Config) { c.PollInterval, c.CheckInterval = time.Second, time.Minute })
+	c := r.client()
+	r.s.mu.Lock()
+	c.wantSnap, c.streaming, c.nextCheck = false, true, r.clock.Now().Add(rest)
+	r.s.mu.Unlock()
+	r.p.Write([]byte("\x1b]0;half"))
+	wake := func(when string, want time.Duration) {
+		t.Helper()
+		if d := r.s.nextWake(); d != want {
+			t.Errorf("%s: the next wake is in %v, want %v", when, d, want)
+		}
+	}
+
+	wake("before the check is due", rest)
+	r.clock.advance(rest - time.Microsecond)
+	wake("a microsecond before it is due", time.Millisecond)
+	r.clock.advance(time.Microsecond)
+	for _, late := range []time.Duration{0, snapshotPoll, time.Hour} {
+		r.clock.advance(late)
+		wake("the check is due", snapshotPoll)
+		r.point(100)
+		if got := r.checkDigests(c); len(got) != 0 {
+			t.Fatalf("a check in the middle of a sequence: %v", got)
+		}
+		wake("the check is still due", snapshotPoll)
+	}
+
+	r.p.Write([]byte("\x07"))
+	r.point(101)
+	if got := r.checkDigests(c); len(got) != 1 {
+		t.Errorf("%d checks at the quiet point, want 1", len(got))
+	}
+	wake("after the check", time.Second) // the PollInterval
+}
+
 // checkDigests returns the digests of the Check frames queued for c and
 // empties the queue.
 func (r *hubRig) checkDigests(c *client) []string {

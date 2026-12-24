@@ -213,8 +213,9 @@ const (
 
 	// maxControlConns bounds the control requests handled at once.
 	maxControlConns = 8
-	// snapshotPoll is how often a client that waits for a snapshot point is
-	// looked at when no output arrives.
+	// snapshotPoll is how often a client that waits for a snapshot point, or a
+	// viewer whose check is due and waits for a quiet point, is looked at when
+	// no output arrives.
 	snapshotPoll = 10 * time.Millisecond
 
 	// answerWait is the longest the end of a session waits for the control
