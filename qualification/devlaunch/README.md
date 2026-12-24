@@ -1680,6 +1680,9 @@ When the client may run on that folder:
   ever write. The one file that renewal moves into the stopped lead's folder is
   the login file. A lead started again after the update mode uses the login that
   its folder holds: the update mode prints no sign-in.
+- While no stamp exists and no lead has run, `end-login`, `remove-login`,
+  `sign-in` and `sign-in-check` may be repeated in this order. `trust` is not
+  repeated: its file stays.
 
 Where the renewal signs in: in `WORKSPACE/sign-in`, a fresh folder that the
 workload user makes with `mkdir -m 0700` and that must not exist before, so
@@ -1706,9 +1709,6 @@ the managed units first. The config folder's parents are not bound, so the lead
 cannot replace one of them by a link; only the config folder itself is checked.
 The steps note the new login's end date, and the next renewal comes before it,
 best when the leads stop for another reason too.
-- While no stamp exists and no lead has run, `end-login`, `remove-login`,
-  `sign-in` and `sign-in-check` may be repeated in this order. `trust` is not
-  repeated: its file stays.
 
 At the first sitting the owner must try the way out once, after `sign-in-check`
 and before the stamp:

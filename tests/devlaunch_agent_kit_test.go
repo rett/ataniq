@@ -4336,7 +4336,16 @@ func dlakRenewWords(t *testing.T) {
 			t.Errorf("golden-update-%s still says no new sign-in", u.form)
 		}
 	}
-	part := strings.Join(strings.Fields(dlakSignInPart(t)), " ")
+	// The list of when the client may run on the lead's folder stays one list,
+	// and the renewal's paragraphs come after it.
+	raw := dlakSignInPart(t)
+	_, list, _ := strings.Cut(raw, "When the client may run on that folder:\n\n")
+	list, rest, _ := strings.Cut(list, "\n\n")
+	if strings.Count(list, "\n- ") != 2 || !strings.HasPrefix(list, "- The first sign-in") || !strings.Contains(list, "\n- While no stamp exists and no lead has run,") ||
+		!strings.HasPrefix(rest, "Where the renewal signs in:") || !strings.Contains(rest, "\n\nHow the new login gets into the lead's folder:") {
+		t.Errorf("the README's list of when the client may run on the lead's folder is not three bullets followed by the renewal's paragraphs:\n%s\n\n%.200s", list, rest)
+	}
+	part := strings.Join(strings.Fields(raw), " ")
 	for _, want := range []string{"`WORKSPACE/sign-in`", "No bind of the lead's sandbox names it.", "`mv --no-copy -T`",
 		"After a lead has run, nobody runs the client on that folder outside the sandbox, for any reason.",
 		"a new login is made only in a fresh folder that no lead could ever write.", "The one file that renewal moves into the stopped lead's folder is the login file.",
