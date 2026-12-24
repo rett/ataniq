@@ -279,12 +279,18 @@ func (j *judge) take(rec record) {
 	j.files[i].content = j.files[i].content || content
 }
 
-// judge counts the findings of the new side of one record in f. It reports
-// whether the record names a file object (file), and whether that object's
-// content is to be judged (content): its id differs from the old side's, or
-// the old side was no file. An object is judged once however many records
-// name it; every record counts towards the size of the entries.
+// judge counts the findings of one record in f: the marker search of its
+// path for every record, the other kinds for its new side only (a deleted
+// entry has none). It reports whether the record names a file object
+// (file), and whether that object's content is to be judged (content): its
+// id differs from the old side's, or the old side was no file. An object is
+// judged once however many records name it; every record counts towards the
+// size of the entries.
 func (s *Screen) judge(rec record, f findings) (file, content bool) {
+	// A deleted path is a changed path too, and a review lists it.
+	if s.hasMarker([]byte(rec.path)) {
+		f[KindLoginMarker]++
+	}
 	if rec.newMode == 0 {
 		return false, false
 	}
@@ -303,9 +309,6 @@ func (s *Screen) judge(rec record, f findings) (file, content bool) {
 	}
 	if !rec.long && s.loginName(rec.path) {
 		f[KindLoginName]++
-	}
-	if s.hasMarker([]byte(rec.path)) {
-		f[KindLoginMarker]++
 	}
 	wasFile := rec.oldMode == modeFile || rec.oldMode == modeExecutable
 	return file, file && (rec.newID != rec.oldID || !wasFile)

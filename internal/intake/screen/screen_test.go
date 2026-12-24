@@ -3,6 +3,7 @@ package screen
 import (
 	"context"
 	"errors"
+	"math"
 	"regexp"
 	"strings"
 	"testing"
@@ -220,6 +221,14 @@ func TestScreenRefusesALargeFile(t *testing.T) {
 			want(t, err)
 		}
 	}
+	// The content of a file over the limit is not read: a marker in it is
+	// not found, and the size alone refuses it.
+	l := newLab(t)
+	l.put("README.md", "read me\n")
+	base := l.commit("root\n")
+	l.put("data.bin", sampleMarker+strings.Repeat("x", int(c.MaxBlobBytes)+1-len(sampleMarker)))
+	tip := l.commit("add data\n")
+	want(t, l.check(c, nil, []string{tip}, []string{base}), KindLargeFile, 1)
 
 	t.Run("a commit object", func(t *testing.T) {
 		l := newLab(t)
@@ -333,6 +342,16 @@ func TestScreenRefusesAMarker(t *testing.T) {
 		tip := l.commit("add notes\n")
 		refs := []string{"refs/heads/work", "refs/heads/" + sampleMarker}
 		want(t, l.check(testConfig(), refs, []string{tip}, []string{base}), KindLoginMarker, 1)
+	})
+	t.Run("in a deleted path", func(t *testing.T) {
+		// The file came in with a known commit; the new commit deletes it,
+		// and its path is still a changed path.
+		l, _ := setup(t)
+		l.put("notes/"+sampleMarker+".md", "plain\n")
+		known := l.commit("add notes\n")
+		l.remove("notes/" + sampleMarker + ".md")
+		tip := l.commit("remove notes\n")
+		want(t, l.check(testConfig(), nil, []string{tip}, []string{known}), KindLoginMarker, 1)
 	})
 	t.Run("in a known commit only", func(t *testing.T) {
 		l, _ := setup(t)
@@ -639,17 +658,22 @@ func TestScreenConfigRules(t *testing.T) {
 	}
 	short := "short-m"
 	bad := map[string]func(*Config){
-		"MaxCommits 0":   func(c *Config) { c.MaxCommits = 0 },
-		"MaxRecords 0":   func(c *Config) { c.MaxRecords = 0 },
-		"MaxBlobBytes 0": func(c *Config) { c.MaxBlobBytes = 0 },
-		"MaxScanBytes 0": func(c *Config) { c.MaxScanBytes = 0 },
-		"negative":       func(c *Config) { c.MaxCommits = -1 },
-		"Timeout 0":      func(c *Config) { c.Timeout = 0 },
-		"Timeout < 0":    func(c *Config) { c.Timeout = -time.Second },
-		"a short marker": func(c *Config) { c.Markers = markers([]string{sampleMarker, short}) },
-		"an empty name":  func(c *Config) { c.LoginNames = []string{""} },
-		"a slash":        func(c *Config) { c.LoginNames = []string{"name/slash"} },
-		"a NUL":          func(c *Config) { c.LoginNames = []string{"name\x00nul"} },
+		"MaxCommits 0":                  func(c *Config) { c.MaxCommits = 0 },
+		"MaxRecords 0":                  func(c *Config) { c.MaxRecords = 0 },
+		"MaxBlobBytes 0":                func(c *Config) { c.MaxBlobBytes = 0 },
+		"MaxScanBytes 0":                func(c *Config) { c.MaxScanBytes = 0 },
+		"negative":                      func(c *Config) { c.MaxCommits = -1 },
+		"Timeout 0":                     func(c *Config) { c.Timeout = 0 },
+		"Timeout < 0":                   func(c *Config) { c.Timeout = -time.Second },
+		"MaxCommits over its ceiling":   func(c *Config) { c.MaxCommits = 1<<24 + 1 },
+		"MaxRecords over its ceiling":   func(c *Config) { c.MaxRecords = 1<<24 + 1 },
+		"MaxBlobBytes over its ceiling": func(c *Config) { c.MaxBlobBytes = 1<<40 + 1 },
+		"MaxScanBytes over its ceiling": func(c *Config) { c.MaxScanBytes = 1<<40 + 1 },
+		"MaxScanBytes at the top":       func(c *Config) { c.MaxScanBytes = math.MaxInt64 },
+		"a short marker":                func(c *Config) { c.Markers = markers([]string{sampleMarker, short}) },
+		"an empty name":                 func(c *Config) { c.LoginNames = []string{""} },
+		"a slash":                       func(c *Config) { c.LoginNames = []string{"name/slash"} },
+		"a NUL":                         func(c *Config) { c.LoginNames = []string{"name\x00nul"} },
 		"65 markers": func(c *Config) {
 			c.Markers = markers(many(65, func(i int) string { return sampleMarker + strings.Repeat("x", i) }))
 		},
@@ -671,6 +695,30 @@ func TestScreenConfigRules(t *testing.T) {
 	ok.Markers[0] = []byte("8-bytes!")
 	if _, err := New(ok); err != nil {
 		t.Errorf("64 markers and names: %v", err)
+	}
+	top := Defaults()
+	top.MaxCommits, top.MaxRecords, top.MaxBlobBytes, top.MaxScanBytes = 1<<24, 1<<24, 1<<40, 1<<40
+	if _, err := New(top); err != nil {
+		t.Errorf("limits at their ceilings: %v", err)
+	}
+	// The sum of the file entries at the ceilings: a size near MaxScanBytes
+	// named by MaxRecords records would overflow as a product; the sum
+	// stops instead.
+	for _, tc := range []struct {
+		sum, size, uses int64
+		fits            bool
+	}{
+		{0, 1 << 40, 1 << 24, false},
+		{0, 1 << 40, 1, true},
+		{1 << 39, 1 << 39, 1, true},
+		{1 << 39, 1<<39 + 1, 1, false},
+		{0, 1 << 16, 1 << 24, true},
+		{1, 1 << 16, 1 << 24, false},
+	} {
+		got, fits := addEntries(tc.sum, tc.size, tc.uses, 1<<40)
+		if fits != tc.fits || (fits && got != tc.sum+tc.size*tc.uses) || got < 0 {
+			t.Errorf("addEntries(%d, %d, %d) = %d, %v", tc.sum, tc.size, tc.uses, got, fits)
+		}
 	}
 	// New copies the configuration.
 	c := testConfig()

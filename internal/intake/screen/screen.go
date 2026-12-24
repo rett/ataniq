@@ -43,6 +43,15 @@ const (
 	maxElement = 255
 	// maxPath is the longest path accepted.
 	maxPath = 4096
+	// maxCount is the ceiling of MaxCommits and MaxRecords, and maxBytes
+	// that of MaxBlobBytes and MaxScanBytes. With them every output cap of
+	// the screen stays far below the range of int64. The largest is that of
+	// diff-tree: 1 KiB a record and 66 bytes a header, with a header for
+	// each parent line, of which commits within MaxScanBytes hold fewer than
+	// 1<<35, so under 1<<42. The sum of the file entries is kept from
+	// overflowing by its own test (see readBlobs).
+	maxCount = 1 << 24
+	maxBytes = 1 << 40
 )
 
 // Config holds the limits of a [Screen] and what it searches for.
@@ -93,13 +102,17 @@ type Screen struct {
 	keep int
 }
 
-// New checks c and returns a Screen for it. It refuses a limit below 1, a
-// Timeout that is not positive, more than 64 markers or login names, a
+// New checks c and returns a Screen for it. It refuses a limit below 1,
+// MaxCommits or MaxRecords above 1<<24, MaxBlobBytes or MaxScanBytes above
+// 1<<40, a Timeout that is not positive, more than 64 markers or login names, a
 // marker shorter than 8 bytes, and a login name that is empty or holds a
 // slash or a NUL byte. Its errors name no marker and no name.
 func New(c Config) (*Screen, error) {
 	if c.MaxCommits < 1 || c.MaxRecords < 1 || c.MaxBlobBytes < 1 || c.MaxScanBytes < 1 {
 		return nil, errors.New("screen: a limit is below 1")
+	}
+	if c.MaxCommits > maxCount || c.MaxRecords > maxCount || c.MaxBlobBytes > maxBytes || c.MaxScanBytes > maxBytes {
+		return nil, errors.New("screen: a limit is above its ceiling")
 	}
 	if c.Timeout <= 0 {
 		return nil, errors.New("screen: the time limit is not positive")
@@ -172,7 +185,9 @@ var errStop = errors.New("screen: stopped at a limit")
 
 // Check judges the commits reachable from tips and not from known, and the
 // names of refNames, in the repository at gitDir, an absolute path. tips and
-// known are full object ids. It returns nil, a [*Refusal], or another error
+// known are full object ids, and every tip must be a commit of the
+// repository: a tip that is a tree, a blob, a tag or missing is an error, not
+// a refusal, as rev-list would skip it. It returns nil, a [*Refusal], or another error
 // when the check could not be made; no error names a path, a name, an id or
 // content. See the package comment for what is judged.
 func (s *Screen) Check(ctx context.Context, git gitenv.Git, gitDir string, refNames, tips, known []string) error {

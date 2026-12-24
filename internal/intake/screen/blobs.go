@@ -44,15 +44,10 @@ func (r *run) readBlobs(ctx context.Context, files []fileUse) error {
 		if !ok || id != ids[i] || typ != "blob" {
 			return &gitError{sub: "cat-file", how: "wrote output the screen cannot read", cause: errBadOutput}
 		}
-		// Each step stays within MaxScanBytes times MaxRecords before the
-		// sum stops, so nothing overflows.
 		if !entriesOver {
-			if size > r.s.cfg.MaxScanBytes {
-				entriesOver = true
-			} else {
-				entries += size * int64(files[i].uses)
-				entriesOver = entries > r.s.cfg.MaxScanBytes
-			}
+			var fits bool
+			entries, fits = addEntries(entries, size, int64(files[i].uses), r.s.cfg.MaxScanBytes)
+			entriesOver = !fits
 		}
 		switch {
 		case !files[i].content:
@@ -109,4 +104,16 @@ func (r *run) readBlobs(ctx context.Context, files []fileUse) error {
 		return &gitError{sub: "cat-file", how: "wrote output the screen cannot read", cause: err}
 	}
 	return nil
+}
+
+// addEntries adds size times uses (uses at least 1) to sum, when the result
+// stays within limit, and reports whether it did; otherwise it returns sum
+// as it was. It compares size with what is left of the limit divided by the
+// uses, so neither the product nor the sum is formed above limit, and
+// nothing can overflow for a sum and a size from 0 to limit.
+func addEntries(sum, size, uses, limit int64) (int64, bool) {
+	if uses < 1 || size < 0 || size > (limit-sum)/uses {
+		return sum, false
+	}
+	return sum + size*uses, true
 }

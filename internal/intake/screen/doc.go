@@ -14,7 +14,10 @@
 // # What it judges
 //
 // The new commits are those reachable from the tips and not from a known
-// commit. Every new commit is judged on its own, not only the net change of
+// commit. Every tip must be a commit of the repository: a tip that is a
+// tree, a blob, a tag or missing makes the check fail with an error (no
+// refusal), as rev-list would skip it and its content would pass unjudged.
+// Every new commit is judged on its own, not only the net change of
 // a branch: a link that one commit adds and the next removes still enters
 // history. For each new commit the screen reads
 //
@@ -25,7 +28,11 @@
 //     path that equals one parent came in with that parent, and was judged in
 //     the commit that brought it, or is known.
 //
-// The new side of every change is judged (a deleted entry is not):
+// A record is judged unless it is one of a merge whose path equals a
+// parent's: such a record is not judged at all, its path not searched
+// either. Of each judged record, the path is searched for the markers, a
+// deleted entry's too; every other judgement looks at the new side only and
+// skips a deleted entry. The kinds:
 //
 //   - mode: a mode other than a file (100644), an executable file (100755), a
 //     symbolic link (120000) or a submodule (160000);
@@ -40,7 +47,8 @@
 //     limit is large-file too and is not searched;
 //   - login-marker: a marker in the content of a file object, in a commit
 //     object, in a ref name, or in the bytes of the whole path of a record
-//     (the names of its files and folders), judged for every record.
+//     (the names of its files and folders), searched for every judged
+//     record, a deleted entry's too.
 //
 // The content of a file object is judged when it is new in a record: its id
 // differs from the old side's, or the old side was no file. An object is
@@ -69,9 +77,10 @@
 //
 // # How it runs git
 //
-// Five git runs at most, whatever the number of commits: rev-list, cat-file
-// --batch of the commits, diff-tree --stdin, cat-file --batch-check and
-// cat-file --batch of the files. Every list of ids goes on standard input.
+// Six git runs at most, whatever the number of commits: cat-file
+// --batch-check of the tips, rev-list, cat-file --batch of the commits,
+// diff-tree --stdin, cat-file --batch-check and cat-file --batch of the
+// files. Every list of ids goes on standard input.
 // Each run has the time left of the check and a cap on its output, and its
 // output is read as it arrives: content by the size in the header of each
 // object, never by lines, and none of it held.

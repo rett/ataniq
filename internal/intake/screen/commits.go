@@ -3,6 +3,7 @@ package screen
 import (
 	"bytes"
 	"context"
+	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,10 +14,46 @@ import (
 // idLine is the most bytes a line of ids takes: a SHA-256 id and a newline.
 const idLine = 65
 
+// errTipNotCommit is the error for a tip that is not a commit of the
+// repository: rev-list would skip a tree or a blob, and its content would
+// pass unjudged.
+var errTipNotCommit = errors.New("screen: a tip is not a commit in the repository")
+
+// checkTips makes sure, with one "cat-file --batch-check" run, that every
+// tip is a commit of the repository.
+func (r *run) checkTips(ctx context.Context, tips []string) error {
+	var in strings.Builder
+	for _, id := range tips {
+		in.WriteString(id + "\n")
+	}
+	var out lines
+	out.max = maxBatchHeader
+	err := r.git(ctx, []string{"cat-file", "--batch-check"}, strings.NewReader(in.String()),
+		int64(len(tips))*(maxBatchHeader+1), &out)
+	if err != nil {
+		return err
+	}
+	if err := out.finish(); err != nil || len(out.got) != len(tips) {
+		return &gitError{sub: "cat-file", how: "wrote output the screen cannot read", cause: errBadOutput}
+	}
+	for i, line := range out.got {
+		id, typ, _, ok := parseBatchLine([]byte(line))
+		if !ok || id != tips[i] || typ != "commit" {
+			// A missing object ("<id> missing") lands here too.
+			return errTipNotCommit
+		}
+	}
+	return nil
+}
+
 // newCommits lists the commits reachable from tips and not from known, with
-// one rev-list run. It asks for one commit more than the limit, so that it
-// can tell "over the limit" and its output stays bounded.
+// one rev-list run, after it has checked that every tip is a commit. It asks
+// for one commit more than the limit, so that it can tell "over the limit"
+// and its output stays bounded.
 func (r *run) newCommits(ctx context.Context, tips, known []string) ([]string, error) {
+	if err := r.checkTips(ctx, tips); err != nil {
+		return nil, err
+	}
 	var in strings.Builder
 	for _, id := range tips {
 		in.WriteString(id + "\n")

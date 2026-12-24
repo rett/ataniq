@@ -76,12 +76,14 @@ func (r *run) git(ctx context.Context, args []string, stdin io.Reader, maxOut in
 		return errStop
 	case errors.Is(err, errBadOutput):
 		return &gitError{sub: sub, how: "wrote output the screen cannot read", cause: errBadOutput}
+	case ctx.Err() != nil:
+		// The context ended while git ran; whatever the run's own error,
+		// that is the cause.
+		return &gitError{sub: sub, how: "was stopped: the check is out of time or cancelled", cause: ctx.Err()}
 	case errors.As(err, &ee):
 		return &gitError{sub: sub, how: "failed with status " + strconv.Itoa(ee.Exit)}
 	case errors.Is(err, boundedexec.ErrOutputLimit):
 		return r.limit()
-	case ctx.Err() != nil:
-		return &gitError{sub: sub, how: "was stopped: the check is out of time or cancelled", cause: ctx.Err()}
 	case errors.Is(err, boundedexec.ErrTimeout):
 		return &gitError{sub: sub, how: "ran out of time", cause: boundedexec.ErrTimeout}
 	}
