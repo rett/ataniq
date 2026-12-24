@@ -8,5 +8,8 @@
   sent again by itself). The next send to that launch names the uncertain one
   after `y`. An unresolved send by itself withholds no stop, start or
   brake-stop. `m` is not offered once six sends are unresolved, and at eight
-  unresolved commands no start, stop, send or brake-stop is offered. The text
-  stays out of receipts, notes, errors and the exit diagnostic.
+  unresolved commands no start, stop, send or brake-stop is offered. When the
+  directory shows a newer launch of the lead, the unresolved sends of the ended
+  launch free their places, with one note that names the newest ID and says that
+  it is unknown whether they arrived. The text stays out of receipts, notes,
+  errors and the exit diagnostic.

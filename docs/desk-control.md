@@ -531,9 +531,16 @@ sends alone never take the last two places. Those two places go to other
 commands. After one unresolved stop or start no further stop or start is
 offered, so the other place can go only to a brake-stop of another lead, and
 two brake-stops can take both. An unresolved send stays in the list, and
-counts toward the six, also after its lead was stopped and started again,
-until a receipt settles it or you leave the desk and log in again. At eight
-unresolved commands the broker offers no `s`, `x`, `m` or `b` until one
+counts toward the six, until a receipt or a later send to its launch settles it,
+until you leave the desk, or until the directory shows a newer launch of its lead.
+In that last case the launch of the send has ended. The desk drops the send and
+says so once, with its ID: `lead.send: arrival unknown, launch ended (ID)`. For
+several at once the note gives their number and only the ID of the newest.
+It stays unknown whether the message arrived, and the line at the desk's exit no
+longer lists it, so write the ID down if you need it. A stale row proves nothing,
+and a stop, start or brake-stop always stays. After the note `r` reads nothing
+until `n` shows one of the remaining IDs.
+At eight unresolved commands the broker offers no `s`, `x`, `m` or `b` until one
 settles. You can still view,
 close or lock when offered.
 For example, to brake a different lead, select it with `j` or `k`, press
@@ -1067,7 +1074,8 @@ means that the daemon holds a send of the launch uncertain that this one did
 not name: look at the lead's view and the receipts first. An unresolved send
 withholds no key by itself: `m` stays offered, and the next send names the
 uncertain one once you confirm. `m` is withheld once six sends are
-unresolved. Sending also waits while a start, stop or brake-stop is
+unresolved. Those of an ended launch leave the list by themselves, with a note.
+Sending also waits while a start, stop or brake-stop is
 unresolved. At eight
 unresolved commands, sends among them, the desk offers no stop, start, send
 or brake-stop until one settles (see

@@ -786,3 +786,232 @@ func TestDeskComposeEnter(t *testing.T) {
 		t.Fatalf("draft %q, %q", d.Body(), r)
 	}
 }
+
+// unresolved is a command whose outcome the desk does not know.
+func unresolved(op, target, launch string) pendingCommand {
+	return pendingCommand{target, clientapi.ReceiptLookup{Op: op,
+		Command: clientapi.LeadCommand{CommandID: freshID(), Launch: launch}}, "unknown"}
+}
+
+// workerHolding is a worker whose earlier connection left items unresolved,
+// with the cursor on one of them. Its first screen is from before any tick.
+func (f *controlFixture) workerHolding(cursor int, items ...pendingCommand) *controlWorker {
+	f.t.Helper()
+	w := &controlWorker{t: f.t, updates: make(chan *deskScreen), keys: make(chan deskKey)}
+	for _, it := range items {
+		w.outcome.pending.add(it)
+	}
+	w.outcome.pending.cursor = cursor
+	conn, _ := f.dial()
+	f.client = conn
+	ctx, cancel := context.WithCancel(f.t.Context())
+	done := make(chan error, 1)
+	w.cancel, w.done, f.views = cancel, done, testViews()
+	go func() { done <- w.outcome.manageDesk(ctx, conn, f.dial, f.views, w.updates, w.keys) }()
+	f.t.Cleanup(w.end)
+	w.next()
+	return w
+}
+
+// end stops the worker, which then has handed back its outcome.
+func (w *controlWorker) end() {
+	w.cancel()
+	if w.stopped {
+		return
+	}
+	w.stopped = true
+	if err := <-w.done; err != nil {
+		w.t.Error(err)
+	}
+}
+
+func launchOf(epoch uint64, intent string) *clientapi.DirectoryLaunch {
+	return &clientapi.DirectoryLaunch{Epoch: epoch, Intent: strings.Repeat(intent, 32)}
+}
+
+// Six messages of a launch withhold m. Once the lead has a newer launch they
+// are dropped with a note, and m is offered in a new window.
+func TestDeskComposeEndedLaunchFreesRoom(t *testing.T) {
+	t.Run("m is offered again", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			f := newControlPeer(t)
+			f.steady = time.Now()
+			f.sendOffered, f.sendGranted = true, true
+			var items []pendingCommand
+			for range maxSends {
+				items = append(items, unresolved(clientapi.OpLeadSend, f.row.Target, f.row.Launch.ID()))
+			}
+			w := f.workerHolding(0, items...)
+			w.press('w')
+			f.approveWorkerWindow(w)
+			if w.screen.can(clientapi.OpLeadSend) || !w.screen.can(clientapi.OpLeadStop) {
+				t.Fatal("six messages do not withhold m alone:", w.painted())
+			}
+			f.set(func() { f.row.Launch, f.epoch = launchOf(13, "b"), 0 })
+			w.next()
+			if page := w.painted(); w.screen.pending.count != 0 || !strings.Contains(page, "arrival of 6 unknown") {
+				t.Fatalf("%d unresolved: %s", w.screen.pending.count, page)
+			}
+			w.press('w')
+			f.approveWorkerWindow(w)
+			if !w.screen.can(clientapi.OpLeadSend) || !strings.Contains(w.painted(), "m message") {
+				t.Fatal("m is not offered for the new launch:", w.painted())
+			}
+			f.checkOperations(0, clientapi.OpWindowRequest, clientapi.OpWindowRequest)
+		})
+	})
+	// Another read showed the newer launch. The tick then only drops.
+	t.Run("the drop alone publishes", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			f := newControlPeer(t)
+			f.steady = time.Now()
+			other := addOtherLead(f)
+			w := f.workerHolding(0, unresolved(clientapi.OpLeadSend, other.Target, other.Launch.ID()))
+			w.next() // the first tick still publishes
+			f.set(func() { f.others[0].Launch = launchOf(15, "d") })
+			w.press('w')
+			shown := w.screen
+			if shown.pending.count != 1 || shown.rows[1].Launch.Epoch != 15 {
+				t.Fatalf("%d unresolved, rows %+v", shown.pending.count, shown.rows)
+			}
+			start := time.Now()
+			w.next()
+			if after := time.Since(start); after > f.views.refreshEvery {
+				t.Errorf("published after %v, not by the tick that dropped", after)
+			}
+			rest := *w.screen
+			rest.note, rest.pending = shown.note, shown.pending
+			if w.screen.pending.count != 0 || !strings.Contains(w.painted(), "launch ended") || !rest.unchanged(shown) {
+				t.Fatalf("%d unresolved, nothing else changed: %v", w.screen.pending.count, rest.unchanged(shown))
+			}
+		})
+	})
+}
+
+// Only a fresh row of the same lead with a launch of a higher epoch proves that
+// the launch of a message has ended. Other commands stay in any case.
+func TestDeskComposeEndedLaunchNeedsProof(t *testing.T) {
+	for name, tc := range map[string]struct {
+		world  func(*controlFixture)
+		launch string   // of the commands, the fixture's epoch 12 when empty
+		ops    []string // lead.send when empty
+		drops  bool
+	}{
+		"newer launch": {world: func(f *controlFixture) { f.row.Launch = launchOf(13, "b") }, drops: true},
+		"no row":       {world: func(f *controlFixture) { f.noRows = true }},
+		"stale row": {world: func(f *controlFixture) {
+			f.row.Launch, f.row.Stale, f.row.StaleReason = launchOf(13, "b"), true, "no-snapshot"
+		}},
+		"no launch":     {world: func(f *controlFixture) { f.row.Launch = nil }},
+		"same launch":   {world: func(*controlFixture) {}},
+		"same epoch":    {world: func(f *controlFixture) { f.row.Launch = launchOf(12, "b") }},
+		"lower epoch":   {world: func(f *controlFixture) { f.row.Launch = launchOf(11, "b") }},
+		"another lead":  {world: func(f *controlFixture) { addOtherLead(f) }}, // at epoch 14
+		"unreadable ID": {world: func(f *controlFixture) { f.row.Launch = launchOf(13, "b") }, launch: "launch/012/" + strings.Repeat("a", 32)},
+		"other commands": {world: func(f *controlFixture) { f.row.Launch = launchOf(13, "b") },
+			ops: []string{clientapi.OpLeadStop, clientapi.OpLeadStart, clientapi.OpBrakeStop}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newControlPeer(t)
+				if tc.launch == "" {
+					tc.launch = f.row.Launch.ID()
+				}
+				if tc.ops == nil {
+					tc.ops = []string{clientapi.OpLeadSend}
+				}
+				var items []pendingCommand
+				for _, op := range tc.ops {
+					items = append(items, unresolved(op, f.row.Target, tc.launch))
+				}
+				tc.world(f)
+				w := f.workerHolding(0, items...)
+				before := w.screen.pending
+				for range 3 {
+					w.next()
+				}
+				if dropped := w.screen.pending.count == 0; dropped != tc.drops || (!dropped && (w.screen.pending != before || w.screen.note != "")) {
+					t.Fatalf("%d of %d unresolved, note %q", w.screen.pending.count, len(items), w.screen.note)
+				}
+				f.checkOperations(0)
+			})
+		})
+	}
+}
+
+// After a drop no command is shown, wherever the cursor was: r reads nothing,
+// and n goes through the commands that remain, in their order.
+func TestDeskComposeEndedLaunchCursor(t *testing.T) {
+	for cursor := range 5 {
+		t.Run(fmt.Sprint("cursor ", cursor), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newControlPeer(t)
+				other := addOtherLead(f)
+				ended := func() pendingCommand { return unresolved(clientapi.OpLeadSend, f.row.Target, f.row.Launch.ID()) }
+				live := func() pendingCommand {
+					return unresolved(clientapi.OpLeadSend, other.Target, other.Launch.ID())
+				}
+				items := []pendingCommand{live(), ended(), live(), ended(), live()}
+				kept := []pendingCommand{items[0], items[2], items[4]}
+				f.row.Launch = launchOf(13, "b")
+				w := f.workerHolding(cursor, items...)
+				if w.screen.pending.current() != items[cursor] {
+					t.Fatal("the first screen does not show the command at the cursor")
+				}
+				w.next()
+				p := w.screen.pending
+				if !slices.Equal(p.items[:p.count], kept) || p.cursor != p.count {
+					t.Fatalf("%d unresolved, cursor %d", p.count, p.cursor)
+				}
+				w.press('r')
+				f.checkOperations(0)
+				for _, want := range append(kept, kept[0]) {
+					w.press('n')
+					if got := w.screen.pending.current(); got != want {
+						t.Fatalf("n shows %q, want %q", got.Command.CommandID, want.Command.CommandID)
+					}
+				}
+			})
+		})
+	}
+}
+
+// The note names the only or the newest dropped message whole, also on a narrow
+// screen and after a lost connection. The exit line has only what remains.
+func TestDeskComposeEndedLaunchNote(t *testing.T) {
+	for n, words := range map[int]string{1: "lead.send: arrival unknown, launch ended", 3: "lead.send: arrival of 3 unknown, launches ended"} {
+		t.Run(fmt.Sprint(n, " dropped"), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newControlPeer(t)
+				stop := unresolved(clientapi.OpLeadStop, f.row.Target, f.row.Launch.ID())
+				items := []pendingCommand{stop}
+				for range n {
+					items = append(items, unresolved(clientapi.OpLeadSend, f.row.Target, f.row.Launch.ID()))
+				}
+				newest := items[n].Command.CommandID
+				f.row.Launch = launchOf(13, "b")
+				w := f.workerHolding(0, items...)
+				w.next()
+				if !strings.Contains(w.painted(), words+" ("+newest+")") {
+					t.Fatal("no note:", w.painted())
+				}
+				if rows := w.screen.painted(testRows, 40); !slices.Contains(rows, newest) {
+					t.Errorf("at 40 columns the ID is not whole on a row: %q", rows)
+				}
+				f.set(func() { f.parent.Close() })
+				for w.next(); w.screen.waiting == ""; w.next() {
+				}
+				for range 2 { // the waiting screen and the new connection's first
+					if !strings.Contains(w.painted(), newest) {
+						t.Error("the lost connection took the note:", w.painted())
+					}
+					w.next()
+				}
+				w.end()
+				if got, want := w.outcome.diagnostic(), "lead.stop: Outcome unknown for command "+stop.Command.CommandID; got != want {
+					t.Errorf("exit diagnostic %q, want %q", got, want)
+				}
+			})
+		})
+	}
+}

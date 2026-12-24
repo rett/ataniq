@@ -234,6 +234,8 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 			if err := refresh(nil); err != nil {
 				return refreshError(err)
 			}
+			// Not inside refresh: its other callers write their own note after it.
+			s.dropEndedSends(&outcome.note)
 			watch.poll(&s.deskState, views.now())
 			republish = !s.unchanged(shown)
 		case r := <-watch.result:

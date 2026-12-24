@@ -526,6 +526,48 @@ func (p *pendingCommands) forget(op, id string) {
 	}
 }
 
+// launchEnded reports whether the directory of the last read proves that this
+// launch of target has ended: its fresh row has a launch of a higher epoch. A
+// lead gets a new launch only once the one before has ended, and never an epoch
+// again. Whatever is missing or cannot be read proves nothing.
+func (s *deskState) launchEnded(target, launch string) bool {
+	i := slices.IndexFunc(s.rows, func(r clientapi.DirectoryRow) bool { return r.Target == target })
+	if i < 0 || s.rows[i].Stale || s.rows[i].Launch == nil || !s.rows[i].Launch.Valid() {
+		return false
+	}
+	old, ok := clientapi.ParseDirectoryLaunchID(launch)
+	return ok && s.rows[i].Launch.Epoch > old.Epoch
+}
+
+// dropEndedSends takes the unresolved sends of ended launches out of the table.
+// Nobody sends to such a launch again, so no later send would settle them and
+// free their places. Whether they arrived stays unknown, which the note says
+// once, with the ID of the newest. It also goes to outcome, so that a lost
+// connection cannot take it off the screen. The cursor then shows no command:
+// r must not read the receipt of another one than the user last saw.
+func (s *deskState) dropEndedSends(outcome *string) {
+	var kept pendingCommands
+	var dropped int
+	var newest string
+	for _, it := range s.pending.items[:s.pending.count] {
+		if it.Op == clientapi.OpLeadSend && s.launchEnded(it.target, it.Command.Launch) {
+			dropped, newest = dropped+1, it.Command.CommandID
+			continue
+		}
+		kept.add(it)
+	}
+	if dropped == 0 {
+		return
+	}
+	kept.cursor = kept.count
+	s.pending = kept
+	s.note = "lead.send: arrival unknown, launch ended (" + newest + ")"
+	if dropped > 1 {
+		s.note = fmt.Sprintf("lead.send: arrival of %d unknown, launches ended (%s)", dropped, newest)
+	}
+	*outcome = s.note
+}
+
 // awaits reports whether a command other than a send is unresolved. An
 // unresolved send by itself withholds no key: m stays offered until maxSends
 // sends are unresolved (see blocksSend), and a stop, start or brake is never
