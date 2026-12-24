@@ -176,10 +176,38 @@ func injPrepared(t *testing.T, l partLaunch, tracker *osc7501.Tracker, hooks []s
 			t.Fatalf("serve: %v", err)
 		}
 	}
-	if (steps.serve == nil) != (steps.start == nil) || steps.end != nil {
-		t.Error("the inject part's steps are not a serve and a start together")
+	if steps.start == nil || steps.end != nil {
+		t.Error("the inject part has no start step, which writes its journal line, or has an end step")
 	}
 	return ic, steps.start
+}
+
+// injStarted runs the start step of a launch whose prepare gave start, as
+// the seam runs it once the start was released: with l's journal and, when
+// the launch is sendable, a session of its own (the fence's deliverer is the
+// test's, injWithInner).
+func injStarted(t *testing.T, l partLaunch, start func(partStart) error, sendable bool) {
+	t.Helper()
+	st := partStart{Launch: l, Stopped: make(chan struct{})}
+	if sendable {
+		sess, slave := partSession(t)
+		defer endSession(t, sess, slave)
+		st.Session = sess
+	}
+	if err := start(st); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+}
+
+// injJournalLines are the inject part's lines in a journal's text.
+func injJournalLines(text string) []string {
+	var out []string
+	for line := range strings.Lines(text) {
+		if strings.HasPrefix(line, "ataniq-holder: "+partStatePrefix+"inject: ") {
+			out = append(out, strings.TrimSuffix(line, "\n"))
+		}
+	}
+	return out
 }
 
 // injOn is the inject part of a sendable launch, sending on through fake with
@@ -306,12 +334,12 @@ func TestManagedInjectPartOrder(t *testing.T) {
 // the card (the mode missing, in another word, only in the first argument,
 // the two-word form), without the one status-report hook (none or two),
 // without a handed-over tracker, and one under the real send table, which has
-// no row. The part then gives no deliverer, no status answer and no start
-// step, so the handler answers disabled and the status says no. A launch that
-// matches, its arguments in the kit's form, is the control. Each case writes
-// exactly one journal line, the word of the first check that refused it, or
-// sendable. A full run with the real table gives its service no deliverer
-// either.
+// no row. The part then gives no deliverer and no status answer, so the
+// handler answers disabled and the status says no. A launch that matches, its
+// arguments in the kit's form, is the control. The prepare writes no journal
+// line; the start step of each case writes exactly one, the word of the
+// first check that refused it, or sendable. A full run with the real table
+// gives its service no deliverer either.
 func TestManagedInjectNotSendable(t *testing.T) {
 	tracker := &osc7501.Tracker{}
 	hook := injectbridge.Hook(tracker, nil)
@@ -417,12 +445,21 @@ func TestManagedInjectNotSendable(t *testing.T) {
 			if got := ic.TakesMessages != nil; got != c.sendable {
 				t.Errorf("a status answer is given %v, want %v", got, c.sendable)
 			}
-			if got := start != nil; got != c.sendable {
-				t.Errorf("a start step is given %v, want %v", got, c.sendable)
-			}
 			if captureTracker.Load() != nil {
 				t.Error("the handed-over tracker is still there for a later launch")
 			}
+			// The prepare writes no line; the start step, which the seam
+			// runs once the start was released, writes the one line.
+			if got := codes.got(); len(got) != 0 {
+				t.Errorf("the prepare wrote the journal lines %q", got)
+			}
+			if start == nil {
+				return
+			}
+			if c.sendable {
+				injWithInner(t, &injFake{})
+			}
+			injStarted(t, l, start, c.sendable)
 			if got := codes.got(); !slices.Equal(got, []string{c.reason}) {
 				t.Errorf("the part's journal lines are %q, want the one line %q", got, c.reason)
 			}
@@ -446,13 +483,67 @@ func TestManagedInjectNotSendable(t *testing.T) {
 	})
 }
 
+// TestManagedInjectJournalLine: in a full run whose holder's standard error is
+// a journal socket, a refused start writes no line of the inject part, so the
+// line never takes the room of the refusal line, and a started one writes
+// exactly one, after the release and not before it: not-sendable-argv for the
+// fixture's arguments, which are the agent's path only, and sendable for a
+// matching launch.
+func TestManagedInjectJournalLine(t *testing.T) {
+	t.Run("a refused start", func(t *testing.T) {
+		r := captureRig(t, nil)
+		journal := rigJournal(t, r)
+		r.start = nil // the rig's RunHolder refuses gate-silent
+		r.serving()
+		r.open(serve.ProvenAgreement)
+		if code := r.ended(); code != exitRefuse {
+			t.Errorf("exit %d, want %d", code, exitRefuse)
+		}
+		out := journal.text(t)
+		if got := injJournalLines(out); len(got) != 0 {
+			t.Errorf("a refused start wrote the inject part's lines %q; the journal holds %q", got, out)
+		}
+		if !strings.Contains(out, "ataniq-holder: refused: ") {
+			t.Errorf("the journal holds %q, without the refusal", out)
+		}
+	})
+	for _, c := range []struct {
+		name string
+		rig  func(t *testing.T) *srig
+		want string
+	}{
+		{"a started launch that is not sendable", func(t *testing.T) *srig { return captureRig(t, nil) }, "ataniq-holder: part-inject: " + injectBadArgv},
+		{"a started launch that is sendable", func(t *testing.T) *srig { return injRig(t, &injFake{}) }, "ataniq-holder: part-inject: " + injectSendable},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := c.rig(t)
+			journal := rigJournal(t, r)
+			r.serving()
+			if got := injJournalLines(journal.text(t)); len(got) != 0 {
+				t.Errorf("before the release the inject part wrote %q", got)
+			}
+			r.open(serve.ProvenAgreement)
+			starterOf(t, r)
+			injAwait(t, "the inject part's line", func() bool { return len(injJournalLines(journal.text(t))) > 0 })
+			r.stillServing()
+			r.slave.Close()
+			if code := r.ended(); code != exitOK {
+				t.Errorf("exit %d, want %d", code, exitOK)
+			}
+			if got := injJournalLines(journal.text(t)); !slices.Equal(got, []string{c.want}) {
+				t.Errorf("the inject part's lines are %q, want the one line %q", got, c.want)
+			}
+		})
+	}
+}
+
 // TestManagedInjectModeGrammar: the holder counts the card's mode only in the
 // agent kit's own form. The argv of the kit's two goldens of a provider lead,
 // the first start and the continue form, is accepted with their card's mode,
 // and gives a send key with that mode; the options in another order are
 // accepted too. Each change of one thing of the kit's form that the grammar
 // does not allow is refused, and a launch with such arguments gives no
-// deliverer and writes not-sendable-argv.
+// deliverer, and its start writes not-sendable-argv.
 func TestManagedInjectModeGrammar(t *testing.T) {
 	kitGolden := func(t *testing.T, dir string) {
 		t.Helper()
@@ -527,7 +618,7 @@ func TestManagedInjectModeGrammar(t *testing.T) {
 			}
 		})
 	}
-	t.Run("prepare writes not-sendable-argv", func(t *testing.T) {
+	t.Run("the start writes not-sendable-argv", func(t *testing.T) {
 		m := injManaged(t)
 		m.Agent.Argv = []string{m.Agent.Argv[0], "--permission-mode", m.Card.Provider.PermissionMode, injPrompt}
 		raw, err := managedprovision.Encode(m)
@@ -539,9 +630,13 @@ func TestManagedInjectModeGrammar(t *testing.T) {
 		injWithSendable(t, want)
 		tracker := &osc7501.Tracker{}
 		ic, start := injPrepared(t, l, tracker, []session.OSCHook{injectbridge.Hook(tracker, nil)})
-		if ic.Deliverer != nil || ic.TakesMessages != nil || start != nil {
-			t.Error("arguments not in the kit's form gave a deliverer, a status answer or a start step")
+		if ic.Deliverer != nil || ic.TakesMessages != nil {
+			t.Error("arguments not in the kit's form gave a deliverer or a status answer")
 		}
+		if start == nil {
+			t.Fatal("no start step")
+		}
+		injStarted(t, l, start, false)
 		if got := codes.got(); !slices.Equal(got, []string{injectBadArgv}) {
 			t.Errorf("the part's journal lines are %q, want the one line %q", got, injectBadArgv)
 		}

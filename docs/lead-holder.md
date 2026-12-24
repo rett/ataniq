@@ -674,11 +674,12 @@ start with `-`, with `--permission-mode=` there exactly once and naming the
 card's mode. A launch without a card or a mode, with arguments not in that
 form or naming another mode, or whose capture part was not taken (so the
 session has no status-report hook and the part no tracker) is not sendable.
-Then the handler answers `disabled` as before. The holder writes one journal
-line per launch for the part: `sendable`, or `not-sendable-` and the first
-check that refused it, in this order: `card`, `argv`, `tracker`, `hooks`,
-`table`. The line says nothing else. The send table has no row yet, so no
-holder takes messages yet.
+Then the handler answers `disabled` as before. Once the start is released,
+the holder writes one journal line for the part: `sendable`, or
+`not-sendable-` and the first check that refused it, in this order: `card`,
+`argv`, `tracker`, `hooks`, `table`. The line says nothing else, and a
+refused start writes none, so it appears for a started lead only. The send
+table has no row yet, so no holder takes messages yet.
 
 With a match, the part turns sending on once the start was released. The
 status says `takes_messages` exactly while sending is on, the start has not
