@@ -68,6 +68,7 @@ L_INSTANCES=/etc/ataniq/launcher/instances # hostlayout LauncherInstances
 L_INSTANCE_RUN=/run/ataniq # hostlayout InstanceRun
 L_DESK_STATE=/var/lib/ataniq-desk # hostlayout DeskState
 L_DAEMON=ataniqd # hostlayout DaemonUser
+L_DAEMON_UNIT=ataniqd.service # hostlayout DaemonUnit
 L_HOME=ataniq-home # hostlayout HomeUser
 L_HOLDER_PREFIX=ataniq-h # hostlayout HolderUserPrefix
 L_WORKLOAD_PREFIX=ataniq-w # hostlayout WorkloadUserPrefix
@@ -80,7 +81,7 @@ L_DESK_CONF=/etc/ataniq/desk.conf # cmd/ataniq-desk confPath
 L_DEV_RUN_PREFIX=/run/ataniq-devlaunch- # hostlayout dev run prefix
 export L_LIB L_DESK_EXE L_CONFIG L_DESKS L_INSTANCES L_INSTANCE_RUN L_DESK_STATE L_DAEMON L_HOME
 export L_HOLDER_PREFIX L_WORKLOAD_PREFIX L_DESK_OWNER L_DESK_GROUP L_HOMEGATE_GROUP L_LAUNCH_GROUP
-export L_DESK_PREFIX L_DESK_CONF L_DEV_RUN_PREFIX
+export L_DESK_PREFIX L_DESK_CONF L_DEV_RUN_PREFIX L_DAEMON_UNIT
 
 say() { printf '%s\n' "$*"; }
 refuse() {
@@ -166,7 +167,7 @@ KIND_TABLE='1|finding|DeskOwnerMissing|the desk owner account does not exist. Cr
 18|finding|DeskSocketFolderNotRootOwned|the desk folder in the instance'\''s runtime folder is missing, is a link, or is not owned by root, so a desk account could replace the socket. Make it a folder of root.
 19|finding|DeskSocketFolderGroup|the desk folder in the instance'\''s runtime folder has a group other than the desk group. Give it the desk group.
 20|finding|DeskSocketFolderMode|the desk folder in the instance'\''s runtime folder has a mode other than 0750. Make it 0750.
-21|finding|DeskSocketNotFromManager|the desk socket is not made by the system manager as this layout says: the socket is not owned by root with the desk group and mode 0660, or the socket unit is missing or does not set its listen path, user, group, mode and descriptor name as the layout says (once each), or a drop-in folder or a shadowing copy of the unit stands in a unit path. Fix the unit as root, and have the system manager make the socket again.
+21|finding|DeskSocketNotFromManager|the desk socket is not made by the system manager as this layout says: the socket is not owned by root with the desk group and mode 0660, or the socket unit is missing or does not set its listen path, user, group, mode and descriptor name as the layout says (once each), or names a service other than the daemon'\''s or accepts connections one by one, or a drop-in that reaches the unit (in its own folder, in the folder of the units whose names start with ataniqd-, or in the folder of all socket units) or a shadowing copy of the unit stands in a unit path. Fix the unit as root, and have the system manager make the socket again.
 22|finding|DesksMapWorldReadable|the desk map can be read by others (the old rule was root:root 0644; the layout is now group ataniqd, mode 0640). Make it 0640 with the daemon'\''s group.
 23|finding|DesksMapMode|the desk map is missing, is a link or not a regular file, is not owned by root, has a group other than the daemon'\''s, can be written by its group or others, has a set-id or sticky bit, has a mode other than 0640, or stands below a folder that is not root'\''s or that others can write. Make it a regular file of root, the daemon'\''s group, mode 0640.
 24|finding|DesksMapGrammar|the desk map breaks the grammar the daemon reads: printable ASCII only, every line ending in a line feed, at most 16 KiB and 64 entries, each line empty, a comment or exactly a user number, an account, desk: and a name, and owner, with single spaces, and at least one entry, with no user number, account or name twice. The daemon would refuse the whole file. Make the file as the line it names says.
@@ -564,10 +565,16 @@ rec_sockunit() {
   ' "$su_f"
 }
 
-# rec_units prints the entries named ataniqd-desk.socket or ataniqd-desk.socket.d
-# in the system unit search paths, down to two levels (a folder of links to
-# units, such as a wants folder, included). Two search paths that are one folder
-# (a link) are read once.
+# rec_units prints the entries of the system unit search paths that make or
+# change the desk socket unit: those named ataniqd-desk.socket,
+# ataniqd-desk.socket.d or ataniqd-.socket.d (the drop-in folder of every socket
+# unit whose name starts with ataniqd-), down to two levels (a folder of links to
+# units, such as a wants folder, included); and, of the folder socket.d directly
+# in a search path (the drop-in folder of every socket unit), each *.conf file or
+# link, or socket.d itself when it is a link, which find does not follow. A
+# search path that is itself a link is searched through it, as systemd does: that
+# is what the /. after it is for, and no record holds it. Two search paths that
+# are one folder (a link) are read once, under the first of them.
 rec_units() {
   ru_seen=
   for ru_d in /etc/systemd/system /etc/systemd/system.control /etc/systemd/system.attached \
@@ -580,8 +587,12 @@ rec_units() {
       *" $ru_id "*) continue ;;
     esac
     ru_seen="$ru_seen $ru_id"
-    tf_find "$ru_d" 2 \( -name ataniqd-desk.socket -o -name ataniqd-desk.socket.d \) | RU_D=$ru_d awk -F'\t' '
-      /^badname / || /^badline / { print; next }
+    tf_find "$ru_d/." 2 \( -name ataniqd-desk.socket -o -name ataniqd-desk.socket.d -o -name ataniqd-.socket.d \
+      -o -name socket.d -type l -o -path '*/socket.d/*.conf' \( -type f -o -type l \) \) | RU_D=$ru_d awk -F'\t' '
+      /^badname / || /^badline / { sub(/\/\.$/, ""); print; next }
+      # A socket.d that is not directly in the search path is no drop-in folder.
+      $2 ~ /\/socket\.d$/ { next }
+      $2 ~ /\.conf$/ && $2 !~ /^socket\.d\// { next }
       {
         k = $1
         if (k != "d" && k != "f" && k != "l" && k != "s") k = "o"
@@ -746,14 +757,21 @@ keep_names() {
 
 # rec_logind prints, in the order systemd applies them, the assignments of
 # KillUserProcesses, KillOnlyUsers, KillExcludeUsers and RemoveIPC in the
-# [Login] section of /etc/systemd/logind.conf and of the drop-ins of
-# logind.conf.d (the folders of /etc/systemd, /run/systemd,
-# /usr/local/lib/systemd and /usr/lib/systemd). A user name in a list that is
+# [Login] section of the main file and of the drop-ins of logind.conf.d (the
+# folders of /etc/systemd, /run/systemd, /usr/local/lib/systemd and
+# /usr/lib/systemd). The main file is the first logind.conf of those four
+# places, and the others are not read: an entry of any type counts, so an empty
+# file or a link to the null device hides them. A user name in a list that is
 # not a desk or service account is printed as -, an empty list as (empty).
 rec_logind() {
   rl_keep=$(keep_names)
   {
-    say /etc/systemd/logind.conf
+    for rl_d in /etc/systemd /run/systemd /usr/local/lib/systemd /usr/lib/systemd; do
+      if [ -e "$RT$rl_d/logind.conf" ] || [ -L "$RT$rl_d/logind.conf" ]; then
+        printf '%s\n' "$rl_d/logind.conf"
+        break
+      fi
+    done
     ordered_dropins /etc/systemd/logind.conf.d /run/systemd/logind.conf.d /usr/local/lib/systemd/logind.conf.d /usr/lib/systemd/logind.conf.d
   } | while IFS= read -r rl_p; do
     case $rl_p in
@@ -1085,7 +1103,7 @@ function build(   i, j, o, n) {
 }
 BEGIN {
   LIBD = ENVIRON["L_LIB"]; DESKBIN = ENVIRON["L_LIB"] "/" ENVIRON["L_DESK_EXE"]
-  DAEMON = ENVIRON["L_DAEMON"]; HOMEU = ENVIRON["L_HOME"]; HPFX = ENVIRON["L_HOLDER_PREFIX"]; WPFX = ENVIRON["L_WORKLOAD_PREFIX"]
+  DAEMON = ENVIRON["L_DAEMON"]; DAEMONUNIT = ENVIRON["L_DAEMON_UNIT"]; HOMEU = ENVIRON["L_HOME"]; HPFX = ENVIRON["L_HOLDER_PREFIX"]; WPFX = ENVIRON["L_WORKLOAD_PREFIX"]
   OWNER = ENVIRON["L_DESK_OWNER"]; DESKG = ENVIRON["L_DESK_GROUP"]; HOMEGATEG = ENVIRON["L_HOMEGATE_GROUP"]; LAUNCHG = ENVIRON["L_LAUNCH_GROUP"]
   DPFX = ENVIRON["L_DESK_PREFIX"]; INSTRUN = ENVIRON["L_INSTANCE_RUN"]; DESKS = ENVIRON["L_DESKS"]; DESKCONF = ENVIRON["L_DESK_CONF"]
   DESKSTATE = ENVIRON["L_DESK_STATE"]; DEVRUN = ENVIRON["L_DEV_RUN_PREFIX"]
@@ -1273,6 +1291,10 @@ judge_files() {
         if (v != w) finding("DeskSocketNotFromManager", "the unit ataniqd-desk.socket sets " key "=" kv[key, i] ", not " key "=" want)
       }
     }
+    # sockgiven KEY WANT: the unit may leave the key out; each value it gives is WANT.
+    function sockgiven(key, want,   i) {
+      for (i = 1; i <= nkv[key] + 0; i++) if (kv[key, i] != want) finding("DeskSocketNotFromManager", "the unit ataniqd-desk.socket sets " key "=" kv[key, i] ", not " key "=" want)
+    }
     function base(p) { sub(/^.*\//, "", p); return p }
     function ends(s, t) { return length(s) >= length(t) && substr(s, length(s) - length(t) + 1) == t }
     # ingroups ACCOUNT G: the account is in the group with the number G (as its primary group, or listed).
@@ -1362,15 +1384,24 @@ judge_files() {
           sockcount("SocketGroup", DESKG)
           sockcount("SocketMode", "0660")
           sockcount("FileDescriptorName", "ataniq-desk")
+          sockgiven("Service", DAEMONUNIT)
+          sockgiven("Accept", "no")
           for (k in nkv) if (substr(k, 1, 6) == "Listen" && k != "ListenStream") finding("DeskSocketNotFromManager", "the unit ataniqd-desk.socket sets " k ", another way to listen")
         }
       }
       else if (unlisted(SOCKUNIT)) finding("DeskSocketNotFromManager", SOCKUNIT " is not in the listing, so it cannot be judged")
       for (i = 1; i <= nu; i++) {
         b = base(upath[i])
+        dir = upath[i]; sub(/\/[^\/]*$/, "", dir)
+        if (b == "ataniqd-.socket.d") { finding("DeskSocketNotFromManager", upath[i] " is a drop-in folder of every socket unit whose name starts with ataniqd-, which could change what ataniqd-desk.socket sets"); continue }
+        if (b == "socket.d" && ukind[i] == "l") { finding("DeskSocketNotFromManager", upath[i] " is a link, and the check does not follow links: the drop-ins of every socket unit in it cannot be judged"); continue }
+        if (base(dir) == "socket.d" && ends(b, ".conf")) {
+          # A link to the null device sets nothing.
+          if (ukind[i] != "l" || utarget[i] != "/dev/null") finding("DeskSocketNotFromManager", upath[i] " is a drop-in of every socket unit of the host, which could change what ataniqd-desk.socket sets")
+          continue
+        }
         sb = ends(b, ".socket.d") ? substr(b, 1, length(b) - 2) : b
         if (sb != "ataniqd-desk.socket") continue
-        dir = upath[i]; sub(/\/[^\/]*$/, "", dir)
         if (sb != b) finding("DeskSocketNotFromManager", upath[i] " is a drop-in folder of " sb ", which could change what the unit sets")
         else if (dir == "/etc/systemd/system.control" || dir == "/run/systemd/system.control" || dir == "/run/systemd/transient" || dir == "/run/systemd/generator.early" || (dir == "/etc/systemd/system" && ukind[i] != "f")) finding("DeskSocketNotFromManager", upath[i] " is a copy or a link of " sb " that systemd reads before " SOCKUNIT)
       }
