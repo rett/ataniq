@@ -1929,9 +1929,8 @@ It prints one line per hit and the exit status:
     built one, an `eval` or a glob option taken out, a file made readable), or
     remove it, and run the check again. A name the check reports in a word
     that sets nothing (`echo NAME=value`) is a finding as well: take the line
-    out. The check does not read these forms as
-    the shell may, so write the literal name in their place, or take the line
-    out:
+    out. The check does not read these forms as the shell may, so write the
+    literal name in their place, or take the line out:
     - a glob with a negated bracket (`[!a]`, `[^a]`) or a class in a bracket
       (`[[:alpha:]]`): `env-source` for a profile, `env-syntax` for a unit,
       `release-syntax` for a Caddyfile;
@@ -2353,13 +2352,13 @@ link above the last component does not change the ID and is not refused.
   none of these set, so a profile that sets one is not read as it would run.
   A file that sets or passes on `ZDOTDIR` is `HIT incomplete env-syntax
   <file>` too: zsh then reads its startup files from another folder, where the
-  check does not look. So is one that sets or passes on `GLOBIGNORE`, in every
-  syntax and form that counts for `ZDOTDIR`: bash then matches other files. That is an environment file, `.pam_environment` or a
+  check does not look. That is an environment file, `.pam_environment` or a
   unit that names it, and a profile that sets it by an assignment, `export` or
   a declaration, `env`, `setenv`, fish's `set` or an assigning expansion
   (`${ZDOTDIR=...}`, `${ZDOTDIR:=...}`, zsh's `${ZDOTDIR::=...}`). A `read
   ZDOTDIR` and a `printf -v ZDOTDIR` are not found. An `unset ZDOTDIR` and a
-  plain use (`$ZDOTDIR`, `${ZDOTDIR:-...}`) are no hit.
+  plain use (`$ZDOTDIR`, `${ZDOTDIR:-...}`) are no hit. All of this goes for
+  `GLOBIGNORE` too: bash then matches other files than the check does.
 - `process`: a running process whose name or executable is named like an
   executable of `ai-names.list`. A process that ends while it is read (its
   `/proc` folder is gone) and a kernel thread are passed over. Only a
