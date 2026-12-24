@@ -265,9 +265,13 @@ asked for.
 A lead that was started before the value was first written keeps the host's
 vsock. Stop every such lead first, then write the value, then start them again.
 
-An AI host needs kernel 7.2 or later, because on an older kernel vsock namespaces
-do not separate the socket family AF_QIPCRTR. A seccomp filter for older kernels
-is planned and not built.
+An AI host needs a kernel that lets sockets of the family `AF_QIPCRTR` be made
+only in the host's own network namespace: 7.2 or later, or 7.1.6 or a later 7.1
+release. On an older kernel a lead's network namespace does not separate that
+family, and the vsock value does not either. The starter reads the kernel's
+release at each start, but nothing compares it with these versions, so no start is
+refused because the release is too old. A seccomp filter for older kernels is
+planned and not built.
 
 ## Who makes the files, and in what order
 

@@ -1093,10 +1093,10 @@ reply to that start, up to the ten seconds.
   shows, not on the kernel's answer. The kernel says only that they are attached.
 - The vsock setting closes vsock for the sandbox only. The holder and the unit's
   own programs outside the sandbox stay in the host's network namespace.
-- The launcher reads the vsock value of its own network namespace. That is the
-  right one only while the launcher's unit shares the network namespace of PID 1.
-  The value shows what a new namespace would get, not that the agent runs in one.
-  Assertion 12 reads the mode of the sandbox's namespace itself.
+- The daemon and the launcher each read the vsock value of their own network
+  namespace. That is the right one only while the unit of each shares the network
+  namespace of PID 1. The value shows what a new namespace would get, not that the
+  agent runs in one. Assertion 12 reads the mode of the sandbox's namespace itself.
 - The checks are made at the start. Nothing checks the limit again while the lead
   runs.
 - Inside the sandbox the host's own address is the sandbox's own, because pasta
