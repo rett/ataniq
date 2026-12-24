@@ -179,9 +179,10 @@ absolute journal folder the seat uses. The check reads the chain without
 repairing it. It exits 1 if another writer holds the journal lock,
 or for an unreadable or incomplete journal, a
 marker it cannot check, the marker itself, a
-`key-add` decision, or a `key-probation` or `clock-back` refusal. Exit 2
-means incorrect usage. A seat predating those words treats them as damage and
-refuses all control decisions.
+`key-add` decision, a `key-probation` or `clock-back` refusal, or a decision on
+a start card whose permission mode has a capital letter. Exit 2 means incorrect
+usage. A seat predating those words or modes treats them as damage and refuses
+all control decisions.
 
 The seat creates the empty `key-add.used` file in the journal folder and
 syncs both file and folder before relaying a decision on a `key-add` or
@@ -193,13 +194,21 @@ for any card or act.
 On opening the journal it restores the marker if it finds a new word.
 
 **The seat and a provider's own permission mode.** This one-way door has no
-marker, and `check-journal-rollback` does not see it. The seat writes the whole
-start card to its journal when the owner approves or denies it, before the
-decision goes to the daemon. A card that was only raised or shown is not in the
-journal. An older seat does not know a permission mode with a capital letter,
+marker. `check-journal-rollback` finds it in the journal itself and prints
+`refused: legacy-rollback the seat journal holds a start card with a permission mode an older seat cannot read`.
+The seat writes the whole start card to its journal when the owner approves or
+denies it, before the decision goes to the daemon. A card that was only raised
+or shown is not in the journal. An older seat does not know a permission mode with a capital letter,
 for example `acceptEdits`. It treats a journal with such a card as damaged and
 refuses all control decisions. Once the owner approved or denied such a card,
-install only a seat that knows these modes, even if the check exits 0.
+install only a seat that knows these modes.
+
+This refusal answers for a seat older than these modes. When it is the only
+reason the check prints, the owner may still install a seat that knows them,
+although the check exits 1. When the check also prints
+`refused: legacy-rollback the seat journal holds key-add words`, the rule for
+those words holds as before. The check of a seat built before this refusal
+exits 0 for such a journal, so do not rely on it for these modes.
 
 ## Order of a first setup
 

@@ -5,10 +5,12 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"ataniq/internal/approval/controlcard"
+	"ataniq/internal/approval/record"
 	"ataniq/internal/seatapp"
 )
 
@@ -242,4 +244,100 @@ func TestJournalRollback(t *testing.T) {
 			}
 		})
 	}
+}
+
+// startCard is the golden start card after change.
+func startCard(t *testing.T, change func(*controlcard.Start)) goldenCard {
+	t.Helper()
+	g := golden(t, controlcard.KindStart)
+	change(g.card.Start)
+	b, err := controlcard.Encode(g.card)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return goldenCard{kind: g.kind, card: g.card, bytes: b, sha: record.Digest(b)}
+}
+
+func folderNames(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	return names
+}
+
+func TestJournalRollbackPermissionMode(t *testing.T) {
+	const (
+		passed     = "journal rollback check passed: no key-add marker or words\n"
+		keyAdd     = "refused: legacy-rollback the seat journal holds key-add words\n"
+		newer      = "refused: legacy-rollback the seat journal holds a start card with a permission mode an older seat cannot read\n"
+		unreadable = "ataniq-seat check-journal-rollback: the journal cannot be read in full\n"
+	)
+	capital := startCard(t, func(s *controlcard.Start) { s.Provider.PermissionMode = "acceptEdits" })
+	// The capitals of this card are all outside the mode.
+	lower := startCard(t, func(s *controlcard.Start) {
+		s.Provider.PermissionMode = "accept-edits"
+		s.Provider.Build = "Build acceptEdits"
+	})
+	add := golden(t, controlcard.KindKeyAdd)
+	for _, c := range []struct {
+		name           string
+		cards          []goldenCard
+		decision, tail string
+		code           int
+		stdout, stderr string
+	}{
+		{"approved", []goldenCard{capital}, record.DecisionApprove, "", 1, "", newer},
+		{"denied", []goldenCard{capital}, record.DecisionDeny, "", 1, "", newer},
+		{"a later lower-case card does not clear it", []goldenCard{capital, lower}, record.DecisionApprove, "", 1, "", newer},
+		{"lower-case mode", []goldenCard{golden(t, controlcard.KindStart)}, record.DecisionApprove, "", 0, passed, ""},
+		{"capital elsewhere", []goldenCard{lower}, record.DecisionApprove, "", 0, passed, ""},
+		{"both reasons", []goldenCard{capital, add}, record.DecisionApprove, "", 1, "", keyAdd + newer},
+		{"torn tail", []goldenCard{capital}, record.DecisionApprove, "torn", 1, "", unreadable},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := journalDir(t)
+			j := mustOpen(t, dir, journalOptions{})
+			for _, g := range c.cards {
+				mustAppend(t, j, outcomeEntry(mustAppend(t, j, decisionEntry(g, c.decision))))
+			}
+			j.Close()
+			// The key-add words must be found in the journal too, so the
+			// marker that they made goes.
+			if err := os.Remove(filepath.Join(dir, keyAddMarker)); err != nil && !errors.Is(err, os.ErrNotExist) {
+				t.Fatal(err)
+			}
+			before := append(readJournal(t, dir), c.tail...)
+			if err := os.WriteFile(journalPath(dir), before, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var out, errout bytes.Buffer
+			code := dispatch(t.Context(), []string{"check-journal-rollback", "--seat-journal", dir}, &out, &errout)
+			if code != c.code || out.String() != c.stdout || errout.String() != c.stderr {
+				t.Errorf("got %d %q %q, want %d %q %q", code, out.String(), errout.String(), c.code, c.stdout, c.stderr)
+			}
+			if !bytes.Equal(before, readJournal(t, dir)) {
+				t.Error("the check changed the journal")
+			}
+			if names := folderNames(t, dir); !slices.Equal(names, []string{journalFileName}) {
+				t.Errorf("the check left %q in the folder", names)
+			}
+		})
+	}
+	t.Run("the writer makes no marker", func(t *testing.T) {
+		dir := journalDir(t)
+		for range 2 {
+			j := mustOpen(t, dir, journalOptions{})
+			mustAppend(t, j, outcomeEntry(mustAppend(t, j, decisionEntry(capital, record.DecisionApprove))))
+			j.Close()
+		}
+		if names := folderNames(t, dir); !slices.Equal(names, []string{journalFileName}) {
+			t.Errorf("the writer left %q in the folder", names)
+		}
+	})
 }
