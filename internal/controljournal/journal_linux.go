@@ -388,10 +388,17 @@ func (j *Journal) Break() {
 // caller holds j.mu and has set the record's kind, time and fields; the
 // journal numbers the line. A refusal of the record or of the size writes
 // nothing and leaves the journal usable; a failed write, sync or name check
-// breaks it.
+// breaks it. A new break-glass record holds exactly the operation stop,
+// because a break-glass window can hold nothing else; any other operation list
+// is a refusal of the record. The rule is here and not in Encode, which Decode
+// uses to check a line again, so a journal with an older line that names send
+// or interrupt still opens.
 func (j *Journal) appendLocked(r Record) error {
 	if err := j.usable(); err != nil {
 		return err
+	}
+	if r.Kind == KindBreakGlass && (len(r.Ops) != 1 || r.Ops[0] != OpStop) {
+		return invalid("break-glass: a new record holds the operation stop only")
 	}
 	r.N = j.n + 1
 	line, err := Encode(r)

@@ -4,10 +4,12 @@ package launcher
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -502,4 +504,89 @@ func TestDevExpiry(t *testing.T) {
 		}
 	})
 
+}
+
+// A refusal whose audit line cannot be written, because the trust root no
+// longer names an instance of the caller, leaves one line in the launcher's
+// journal with the operation and the code and nothing else. The answer is the
+// one a sound trust root gets.
+func TestDevRefusalAuditNotWritten(t *testing.T) {
+	type outcome struct {
+		code, detail string
+		lines        []string
+		journal      string
+	}
+	// run starts the holder or the workload of a lead. The start reads the
+	// ptrace floor after its checks; the hook there damages the trust root
+	// and returns a floor that refuses the start.
+	run := func(t *testing.T, purpose string, damage func(*tree)) outcome {
+		t.Helper()
+		rg := newRig(t)
+		line, _ := testRecord(t, recOpts{})
+		start := rg.startHolder
+		if purpose == "workload" {
+			line = rg.startLead(1, 'a').line
+			start = rg.startWorkload
+		}
+		rg.ptrace = func() ([]byte, error) {
+			if damage != nil {
+				damage(rg.tree)
+			}
+			return []byte("0\n"), nil
+		}
+		ok, ref := start(line)
+		rg.mustRefuse(ok, ref, brokerwire.CodePtraceScope)
+		return outcome{ref.Code, ref.Detail, rg.tree.usesLines(), rg.journal.String()}
+	}
+	kinds := func(t *testing.T, lines []string) []string {
+		t.Helper()
+		var out []string
+		for _, l := range lines[1:] { // the header has no kind
+			var v struct{ Kind string }
+			if err := json.Unmarshal([]byte(l), &v); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, v.Kind)
+		}
+		return out
+	}
+	damages := []struct {
+		name   string
+		damage func(*tree)
+	}{
+		{"instance file broken", func(tr *tree) { tr.writeInstance(tr.instanceText() + "extra value\n") }},
+		{"instance of another daemon", func(tr *tree) { tr.writeInstance(tr.instanceWith("daemon-uid", fmt.Sprint(tDaemonUID+1))) }},
+	}
+	for _, purpose := range []string{"holder", "workload"} {
+		op := map[string]string{"holder": usesOpStartHolder, "workload": usesOpStartWork}[purpose]
+		t.Run(purpose, func(t *testing.T) {
+			// A sound trust root writes the refused line and no journal line.
+			sound := run(t, purpose, nil)
+			last := sound.lines[len(sound.lines)-1]
+			if !strings.Contains(last, `"kind":"refused"`) || !strings.Contains(last, brokerwire.CodePtraceScope) {
+				t.Fatalf("the newest line of a sound run: %s", last)
+			}
+			if sound.journal != "" {
+				t.Fatalf("a sound run wrote to the journal: %q", sound.journal)
+			}
+			want := fmt.Sprintf("ataniq-launcher: waiver-uses: refused line not written: %s %s\n", op, brokerwire.CodePtraceScope)
+			for _, d := range damages {
+				t.Run(d.name, func(t *testing.T) {
+					got := run(t, purpose, d.damage)
+					if got.code != sound.code || got.detail != sound.detail {
+						t.Errorf("answer %s %q, a sound run got %s %q", got.code, got.detail, sound.code, sound.detail)
+					}
+					// Times and hashes differ between runs; the kinds of the
+					// lines show that only the refused line is missing.
+					soundKinds := kinds(t, sound.lines)
+					if want := soundKinds[:len(soundKinds)-1]; !slices.Equal(kinds(t, got.lines), want) {
+						t.Errorf("record kinds %q, want %q: those of a sound run without the refused line", kinds(t, got.lines), want)
+					}
+					if got.journal != want {
+						t.Errorf("journal %q, want %q", got.journal, want)
+					}
+				})
+			}
+		})
+	}
 }

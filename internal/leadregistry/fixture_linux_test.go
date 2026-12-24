@@ -126,6 +126,15 @@ func TestV1BaseJournalLinesReencodeByteForByte(t *testing.T) {
 	}
 }
 
+// olderCoordProfile is the profile of a coordinator as the older code
+// journaled it: that code filled the runtime and the model in when they were
+// empty, and the journals of testdata hold what it filled in. A later build
+// refuses a coordinator without them, so the fixtures keep their bytes only
+// through this value.
+func olderCoordProfile() Requested {
+	return Requested{Provider: ProviderClaude, Model: "fable"}
+}
+
 // TestV1BaseRequestedDigests pins the requested-profile digests of the older
 // journal against the profiles this build decodes from it: the digest of a
 // profile that sets no member added later is the one recorded.
@@ -135,7 +144,7 @@ func TestV1BaseRequestedDigests(t *testing.T) {
 		PermissionMode: "default", AccessMode: "workspace"}
 	pb := Requested{Provider: ProviderCodex, Version: "0.42.0", Model: "model-b", Effort: "medium",
 		PermissionMode: "on-request", AccessMode: "read-only"}
-	pc := Requested{}.withCoordinatorDefaults()
+	pc := olderCoordProfile()
 	for _, c := range []struct {
 		role string
 		p    Requested

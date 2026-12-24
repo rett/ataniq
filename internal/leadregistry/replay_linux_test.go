@@ -38,7 +38,7 @@ func TestReplayEqualsLiveProperty(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, c := range []leadrole.Role{roles[4], roles[5], roles[6]} {
-				if _, err := r.Define(c, ManagerAtaniq, Requested{}); err != nil {
+				if _, err := r.Define(c, ManagerAtaniq, coordProfile()); err != nil {
 					t.Fatal(err)
 				}
 			}

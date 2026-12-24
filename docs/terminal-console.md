@@ -1122,8 +1122,8 @@ recording's own resize records are ignored: the layout sets the pane's size.
 When the replay reaches the recording's end record and the linger time has
 passed, the stream ends. The pane keeps its last screen, dimmed, under a banner. The banner says "TERMINAL
 STREAM ENDED" and gives the exit status, or "unknown" when the recording has
-none. It says that the terminal stream ended, not necessarily the agent. A
-Codex terminal can exit while its daemon keeps running.
+none. It says that the terminal stream ended, not necessarily the agent.
+An agent's terminal can exit while its own background process keeps running.
 
 In session focus, any key returns to console focus, except F12, which still
 zooms. In console focus, `r` replays the recording.

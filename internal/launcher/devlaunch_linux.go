@@ -1270,11 +1270,18 @@ func (u *usesStore) stopExpiredName(rc *reqCtx, line string, n *nameInfo, sig st
 }
 
 // refused appends the refused line of a refusal, once per (op, launch, code).
+// It has three silent returns. When the trust root no longer names an instance
+// of the caller, the line is lost, and the launcher's journal gets one line
+// with the operation and the refusal's code, both fixed words, and nothing
+// else: no detail, path, error text, unit or launch. A line that does not
+// verify is not a request of this instance, and a repeated refusal is already
+// recorded, so those two stay silent. The answer to the daemon never changes.
 func (u *usesStore) refused(rc *reqCtx, id *connIdent, op, line string, ref *Refusal) {
 	// The holder wait and waiver expiry can both outlast the request's
 	// trust snapshot. Verify the audit line against the current instance.
 	rc.tr, rc.inst, _ = rc.s.requestTrust(id)
 	if rc.inst == nil {
+		fmt.Fprintf(rc.s.journal, "ataniq-launcher: waiver-uses: refused line not written: %s %s\n", op, ref.Code)
 		return
 	}
 	v, bad := rc.verifyStop(line)

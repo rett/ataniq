@@ -47,13 +47,17 @@ type importScan struct {
 // as shown in a hit) and reads each file they name on the host, which is
 // owner-local like an EnvironmentFile= (the check reads it where the host
 // loads it): an absolute path is followed, with a glob in its last
-// component matched within the root; a word with no path separator and no
-// glob character is a snippet's name and is passed over; a word with a dot
-// or glob character and no separator is a file beside the importing one,
-// followed only for a file of the host (hostDir is its folder; "" for a
-// file of the release, whose folder is read whole already); anything
-// else, a placeholder or a relative path, is "incomplete release-syntax
-// <file>", never passed over. Each file read is scanned as a release's
+// component matched within the root; a word with no path separator is a
+// snippet's name or, when there is no such snippet, a file beside the
+// importing one, followed only for a file of the host (hostDir is its
+// folder; "" for a file of the release, whose folder is read whole
+// already): a glob character in it is matched in that folder, any other
+// word is looked at there with lstat and read when something of that name
+// is there, whatever the name looks like, and passed over as a snippet's
+// name when nothing is. Whether a snippet of that name exists is not found
+// out, so a file that a snippet hides is read too, which is the safe
+// side. Anything else, a placeholder or a relative path, is "incomplete
+// release-syntax <file>", never passed over. Each file read is scanned as a release's
 // front-end file is (placeholders named like a provider key, see
 // releaseRefs) and for outbound reverse_proxy targets (see
 // caddyProxyTargets), and its own imports are followed in turn. An
@@ -72,10 +76,21 @@ func (s *importScan) followImports(shown, data, hostDir string, depth int) {
 				continue
 			}
 		case !strings.Contains(arg, "/"):
-			if !strings.ContainsAny(arg, ".*?[") || hostDir == "" {
-				continue // a snippet's name, or a file of the release's own folder
+			if hostDir == "" {
+				continue // a file of the release's own folder, read whole already
 			}
-			if !c.envFileGlob(join(hostDir, arg), func(rel string) { rels = append(rels, rel) }) {
+			if !strings.ContainsAny(arg, ".*?[") {
+				// Not there: a snippet's name. There, or a look that fails in
+				// any other way: for file to read or to report.
+				name := join(hostDir, arg)
+				if !c.t.b.entry() {
+					continue
+				}
+				if _, _, err := c.t.lstat(name); errors.Is(err, fs.ErrNotExist) {
+					continue
+				}
+				rels = append(rels, name)
+			} else if !c.envFileGlob(join(hostDir, arg), func(rel string) { rels = append(rels, rel) }) {
 				c.hit(KindIncomplete, PathReleaseSyntax, shown)
 				continue
 			}
