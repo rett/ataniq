@@ -46,8 +46,9 @@ func (p *Pane) PageRecent(direction, height int) bool {
 			if p.holding(p.clock()) || p.emu.ScrollbackLen() == 0 {
 				return false
 			}
-			// x/vt clones each row when it scrolls. The row is immutable,
-			// but the list is reused as older rows are evicted.
+			// Nothing writes to a row that x/vt has kept, and rows may share
+			// their cells (its notice, patch 17), so the rows are taken as
+			// they are. The list is valid only until the next write.
 			r.lines = slices.Clone(p.emu.Scrollback().Lines())
 		}
 		r.number = min(r.number+1, r.count(height))

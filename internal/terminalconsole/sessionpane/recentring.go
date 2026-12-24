@@ -2,6 +2,8 @@ package sessionpane
 
 import (
 	"slices"
+
+	uv "github.com/charmbracelet/ultraviolet"
 )
 
 // The ring of recent output. A holder's pane keeps the main-screen rows that
@@ -24,6 +26,15 @@ import (
 // screen (its notice, patch 3, explains the heap growth that the stock
 // module had), so the ring gets none and the window is the only scrollback
 // the pane asks the emulator for.
+//
+// Rows that share their cells. The window gives lines that scrolled off with
+// the same background, one after the other, as one row (the patched x/vt's
+// notice, patch 17). Such a row is encoded once for each run of its lines
+// in a slice of output, and the entries of the run share the bytes: a
+// sequence of a few bytes scrolls as many lines as the screen has, and
+// encoding each of them cost far more than scrolling them. Each entry is
+// still charged its whole length, because a frame that carries the ring
+// carries every row in full.
 //
 // What is not seen. A session that erases the scrollback (CSI 3 J) in the
 // same slice that scrolled rows takes those rows out of the window before the
@@ -52,8 +63,9 @@ const entryCharge = 32
 // RecentEntry is one entry of the ring: one row, or an interval of rows that
 // is recorded with no content. Exactly one of Row and Omitted is set.
 type RecentEntry struct {
-	// Row is the encoded row (EncodeRecentRow). It is shared with the ring
-	// and never written: the caller must not change it.
+	// Row is the encoded row (EncodeRecentRow). It is shared with the ring,
+	// and may be with other entries, and never written: the caller must not
+	// change it.
 	Row []byte
 	// Omitted is the number of consecutive rows of an interval whose content
 	// was never recorded.
@@ -245,17 +257,29 @@ func (p *Pane) harvest() {
 		}
 		r.skip(first)
 	}
+	var cells uv.Line // the last row that was encoded, and its bytes
+	var row []byte
 	for _, line := range lines[first:] {
 		if omit() {
 			r.addOmitted(1)
-		} else {
-			r.addRow(EncodeRecentRow(line))
+			continue
 		}
+		if row == nil || !sameCells(line, cells) {
+			cells, row = line, EncodeRecentRow(line)
+		}
+		r.addRow(row)
 	}
 	// Setting the size to zero frees the rows, which clearing would keep
 	// referenced from the backing array.
 	p.emu.SetScrollbackSize(0)
 	p.emu.SetScrollbackSize(r.window)
+}
+
+// sameCells reports whether two rows of one scrollback are the same cells in
+// memory, or both have none. It compares no cell: nothing writes to a row of a
+// scrollback, so the same cells have the same content.
+func sameCells(a, b uv.Line) bool {
+	return len(a) == len(b) && (len(a) == 0 || &a[0] == &b[0])
 }
 
 // Recent returns a copy of the ring, or the zero Recent for a pane that keeps
