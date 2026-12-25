@@ -95,3 +95,53 @@ func TestSendWordsComposer(t *testing.T) {
 		})
 	}
 }
+
+// Each of the three ends comes from the lead's holder, so the uncertain send
+// that this one named is settled and the desk forgets it: the desk's own, and
+// one that the daemon named. The draft goes with a message that was sent and
+// stays with one that was not.
+func TestSendComposerSettles(t *testing.T) {
+	for _, e := range composerEnds {
+		for _, own := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s %s, own %v", e.result, e.reason, own), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					f, w := composeStart(t)
+					earlier := clientapi.LeadReceipt{Result: "uncertain", Reason: "send-unproven"}
+					if !own {
+						earlier = unsettledBy("k1")
+					}
+					f.set(func() { f.sendReceipts = []clientapi.LeadReceipt{earlier, {Result: e.result, Reason: e.reason}} })
+					w.compose("one")
+					uncertain := w.screen.send.request.CommandID
+					if !own {
+						uncertain = "k1"
+					}
+					w.press('y')
+					w.press('m')
+					w.screen.compose.input([]byte(" two"))
+					w.press(keyReview)
+					w.asksAbout(uncertain)
+					text := w.screen.send.request.Text
+					w.press('y')
+					if sent := f.sends(); len(sent) != 2 || sent[1].UncertainID != uncertain || sent[1].Text != text {
+						t.Fatalf("sends %v", sent)
+					}
+					draft := text
+					if e.result == "done" {
+						draft = ""
+					}
+					if got := w.screen.draft.Body(); got != draft {
+						t.Errorf("draft %q, want %q", got, draft)
+					}
+					if w.screen.pending != (pendingCommands{}) {
+						t.Errorf("%d unresolved, kept %+v", w.screen.pending.count, w.screen.pending.named)
+					}
+					w.compose("three")
+					if named := w.screen.send.uncertain; named != "" {
+						t.Errorf("the next confirmation names %q", named)
+					}
+				})
+			})
+		}
+	}
+}
