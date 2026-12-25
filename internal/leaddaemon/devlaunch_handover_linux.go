@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -23,6 +24,7 @@ import (
 	"ataniq/internal/controljournal"
 	"ataniq/internal/homeclient"
 	"ataniq/internal/leadholder/wire"
+	"ataniq/internal/leadlock"
 	"ataniq/internal/leadregistry"
 	"ataniq/internal/leadrole"
 	"ataniq/internal/pidfd"
@@ -32,7 +34,8 @@ import (
 // This file holds the lead handover: one file, used once, that carries the
 // launch secrets of the running managed leads from a daemon that ends in a
 // planned restart to the daemon that starts next. The daemon writes it when it
-// stops (handOver). Nothing takes it yet.
+// stops (handOver). Nothing takes it yet: a daemon that refuses to start
+// removes it (RemoveHandover).
 //
 // It is the only file of the package that may take secrets out of the table
 // to write them. The rules that keep them safe:
@@ -1013,4 +1016,34 @@ func (m *managedDaemon) stopsInDoubt() (map[string]bool, error) {
 		launches[launch] = true
 	}
 	return launches, nil
+}
+
+// RemoveHandover removes a file that was left behind in the runtime folder,
+// for a daemon that refuses to start: nobody may use the secrets in it any
+// more. state is the daemon's state folder and uid its user.
+//
+// It holds the daemon lock while it does so. If the lock is held, another
+// daemon runs, which owns the file, and nothing is done. It takes the lock on
+// the file that is there and never makes or changes one, because the refusal
+// may be that this is the wrong user or state folder. Without a lock file no
+// daemon has run on this state.
+func RemoveHandover(state, runtime string, uid uint32) error {
+	lock, err := controlFile(leadlock.DaemonPath(state), unix.O_RDONLY, uid)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return refuseHandover(handoverUnsafe, "the daemon lock cannot be opened", err)
+	}
+	defer lock.Close()
+	if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB); err == unix.EWOULDBLOCK {
+		return nil
+	} else if err != nil {
+		return refuseHandover(handoverUnsafe, "the daemon lock cannot be taken", err)
+	}
+	// A lock on a file that was replaced meanwhile keeps nobody out.
+	if _, err := checkControlFile(lock, uid); err != nil {
+		return refuseHandover(handoverUnsafe, "the daemon lock was replaced", err)
+	}
+	return newHandoverFile(runtime).remove()
 }

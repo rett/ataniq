@@ -31,3 +31,6 @@ func (*app) devAdmin([]string) (int, bool) { return 0, false }
 func (a *app) devLaunchManaged(*leaddaemon.ManagedConfig, activation.State) (stop func(), code int) {
 	return func() {}, -1
 }
+
+// refusedStart does nothing: no other build writes a lead handover file.
+func (a *app) refusedStart(managedConfig) {}
