@@ -117,7 +117,7 @@ func TestSendPerLaunchSameLaunchWaits(t *testing.T) {
 	sendGive(t, a.release, sendLost, "the answer to a1")
 	r1, r2 := sendWait(t, first, "the first reply"), sendWait(t, second, "the second reply")
 	if r1.receipt != (clientapi.LeadReceipt{Result: resultUncertain, Reason: sendUnproven, Launch: a.launch}) ||
-		r2.receipt != (clientapi.LeadReceipt{Result: resultNotDone, Reason: clientapi.SendUnsettled, Launch: a.launch}) {
+		r2.receipt != (clientapi.LeadReceipt{Result: resultNotDone, Reason: clientapi.SendUnsettled, Launch: a.launch, UncertainID: "a1"}) {
 		t.Fatalf("replies %+v and %+v", r1.receipt, r2.receipt)
 	}
 	if n := a.injectsTo(a.target); n != before {
@@ -228,11 +228,44 @@ func TestSendPerLaunchUncertainLocksOneLead(t *testing.T) {
 		t.Fatalf("the send to beta: %+v", got.receipt)
 	}
 	// The send to beta settled nothing of alpha's.
-	a.want("a2", "", resultNotDone, clientapi.SendUnsettled)
+	a.wantUnsettled("a2", "", "a1")
 	if got := a.locks(); !reflect.DeepEqual(got, a.lockOf("a1")) {
 		t.Fatalf("locks %v, want a1 on alpha alone", got)
 	}
 	a.want("a3", "a1", resultDone, "")
+	a.noKeyedLocks()
+}
+
+// Each refusal names the message that holds up its own lead, and the name of
+// another lead's opens nothing.
+func TestSendPerLaunchUnsettledNamesItsOwnLead(t *testing.T) {
+	a, beta := newTwoLeads(t)
+	alpha := sendLead{a.target, a.launch}
+	send := func(lead sendLead, id, uncertain string, want clientapi.LeadReceipt) {
+		t.Helper()
+		want.Launch = lead.launch
+		if got := sendWait(t, a.callTo(lead, id, uncertain), "the reply of "+id); got.receipt != want {
+			t.Fatalf("%s: %+v, want %+v", id, got.receipt, want)
+		}
+	}
+	lost := clientapi.LeadReceipt{Result: resultUncertain, Reason: sendUnproven}
+	done := clientapi.LeadReceipt{Result: resultDone}
+	names := func(id string) clientapi.LeadReceipt {
+		return clientapi.LeadReceipt{Result: resultNotDone, Reason: clientapi.SendUnsettled, UncertainID: id}
+	}
+	a.holder.set(true, sendLost)
+	send(alpha, "a1", "", lost)
+	send(beta, "b1", "", lost)
+	a.holder.set(true, injectSubmitted)
+	send(alpha, "a2", "", names("a1"))
+	send(beta, "b2", "", names("b1"))
+	send(alpha, "a3", "b1", names("a1"))
+	// The fixture's own send was the first of six in this minute.
+	a.x.cfg.Clock.(*leadunit.FakeClock).Advance(time.Minute)
+	send(beta, "b3", "a1", names("b1"))
+	send(alpha, "a4", "a1", done)
+	send(beta, "b4", "", names("b1"))
+	send(beta, "b5", "b1", done)
 	a.noKeyedLocks()
 }
 

@@ -4200,7 +4200,13 @@ func (k canaryDaemonKit) calls(t *testing.T) int {
 // to.
 func (k canaryDaemonKit) start(t *testing.T, tries int, args ...string) *canaryKeyWait {
 	t.Helper()
-	env := []string{"PATH=/usr/bin:/bin", "HOME=" + k.dir, "CANARY_RUN_WAIT_TRIES=" + strconv.Itoa(tries), "CANARY_RUN_WAIT_INTERVAL=0", "CANARY_RUN_STATUS_TIMEOUT=1"}
+	return k.startEvery(t, tries, "0", args...)
+}
+
+// startEvery is start with the pause between two asks given in seconds.
+func (k canaryDaemonKit) startEvery(t *testing.T, tries int, interval string, args ...string) *canaryKeyWait {
+	t.Helper()
+	env := []string{"PATH=/usr/bin:/bin", "HOME=" + k.dir, "CANARY_RUN_WAIT_TRIES=" + strconv.Itoa(tries), "CANARY_RUN_WAIT_INTERVAL=" + interval, "CANARY_RUN_STATUS_TIMEOUT=1"}
 	return startCanaryKit(t, canaryRunScript, k.dir, env, append([]string{"--self-test"}, args...)...)
 }
 
@@ -4208,7 +4214,13 @@ func (k canaryDaemonKit) start(t *testing.T, tries int, args ...string) *canaryK
 // and returns its output and exit status.
 func (k canaryDaemonKit) run(t *testing.T, tries int, keys string, args ...string) (string, int) {
 	t.Helper()
-	w := k.start(t, tries, args...)
+	return k.runEvery(t, tries, "0", keys, args...)
+}
+
+// runEvery is run with the pause between two asks given in seconds.
+func (k canaryDaemonKit) runEvery(t *testing.T, tries int, interval, keys string, args ...string) (string, int) {
+	t.Helper()
+	w := k.startEvery(t, tries, interval, args...)
 	if _, err := io.WriteString(w.stdin, keys); err != nil {
 		t.Fatal(err)
 	}
@@ -4322,14 +4334,19 @@ func TestCanaryRunKitWaitDefaultsAndVariables(t *testing.T) {
 
 // An ask of the daemon's status that never ends is cut off, and the wait as a
 // whole is bounded by the limit it states: 60 asks one second apart, plus one
-// ask's own limit. The stub sleeps on a socket that never answers; the tests
-// shorten the wait to 30 asks with no pause and an ask limit of 1 s, so an
-// unbounded wait would take half a minute.
+// ask's own limit. The stub sleeps on a socket that never answers; step 10
+// shortens the wait to 30 asks 0.1 s apart and an ask limit of 1 s: the wait
+// is 3 s plus the ask's 1 s, and an unbounded one would take over half a
+// minute. The pause is not 0 because the script counts its limit in whole
+// seconds of the clock: with no pause the first ask alone ends at the limit,
+// so a clock second that falls inside it ends the wait before a second ask.
+// With the pause a second ask follows unless the script is held up for over
+// two seconds.
 func TestCanaryRunKitHungStatusIsBounded(t *testing.T) {
 	t.Run("step 10", func(t *testing.T) {
 		k := newCanaryDaemonKit(t, "hang", 0)
 		start := time.Now()
-		out, code := k.run(t, 30, "", "wait-daemon")
+		out, code := k.runEvery(t, 30, "0.1", "", "wait-daemon")
 		took := time.Since(start)
 		if code != 0 || canaryLastWord(out) != "silent" {
 			t.Fatalf("exit status %d:\n%s", code, out)
@@ -4338,7 +4355,7 @@ func TestCanaryRunKitHungStatusIsBounded(t *testing.T) {
 			t.Errorf("the wait took %v: an ask that hangs is not cut off, or the wait is not bounded", took)
 		}
 		if n := k.calls(t); n < 2 || n > 5 {
-			t.Errorf("the daemon was asked %d times in a wait of about 1 s with an ask limit of 1 s", n)
+			t.Errorf("the daemon was asked %d times in a wait of about 4 s with an ask limit of 1 s", n)
 		}
 	})
 	t.Run("step 26", func(t *testing.T) {

@@ -14,7 +14,8 @@ egress proxy's included), the persistent folders (the render broker's and its
 witness's state folders too, and the render
 broker's packs folder, empty and root's), a `tmpfiles.d`
 file for the run folders (the three render socket folders too) and a `sysctl.d`
-file for Yama, the unit files of the home, the daemon and the launcher (with the
+file for Yama, a `modules-load.d` file and a `sysctl.d` file for the vsock mode
+(see "vsock"), the unit files of the home, the daemon and the launcher (with the
 launcher's broker socket, the desk socket and the root admin socket), the six
 units of the render broker, witness and anchor relay (see "The render broker's units"),
 the egress proxy's socket and service units (see "The egress proxy"),
@@ -136,7 +137,8 @@ Do each as root, from your installed copy, with the names file of the host.
    `RENDER_PACKS`, root's with mode 0755 and left empty), the
    `tmpfiles.d` file and its run folders (the render broker's gate and operator
    socket folders and the render witness's socket folder among them), the Yama
-   file (`sysctl -p`), the top slice, the units of the home and the launcher,
+   file (`sysctl -p`), the two vsock files (nothing applies them), the top
+   slice, the units of the home and the launcher,
    and the render broker's two socket units and service unit and the render
    witness's socket and service units, the relay service, and the egress
    proxy's socket and service units. An account or group that
@@ -228,6 +230,27 @@ section and `CPUQuota=` and `MemoryMax=` lines, then `systemctl daemon-reload`.
 **Yama.** Phase base sets `kernel.yama.ptrace_scope` to 2 in a file of
 `sysctl.d`. With the dev names that holds for the whole scratch machine too: a
 debugger there then needs root.
+
+**vsock.** Phase base also writes two files that a managed start needs: one in
+`modules-load.d` with the line `vsock`, which makes the kernel load the vsock
+module at boot, and one in `sysctl.d` with the line
+`net.vsock.child_ns_mode = local`. Both work from the next boot on, where
+systemd loads the modules before it applies `sysctl.d`. The kit applies neither:
+it runs no `modprobe` and no `sysctl` for them. The kernel keeps the first value
+written until a reboot, and a sandbox started before that keeps the vsock of its
+time, so the moment is yours. Reboot before the first managed lead. After the
+boot, as root, `cat /proc/sys/net/vsock/child_ns_mode` must print `local`. A
+managed start is refused otherwise, before a start card is asked for.
+
+What a managed start needs from the host:
+
+- the vsock module loaded at boot (the kit's file);
+- `net.vsock.child_ns_mode` set to `local` (the kit's file);
+- IPv6 not disabled in the kernel (yours to check);
+- systemd-resolved with its Varlink socket (yours to check).
+
+For the reasons, the other needs and where each refusal is logged, see
+[What the network limit needs on the host](../../../docs/managed-provisioning.md#what-the-network-limit-needs-on-the-host).
 
 ## The render broker's units
 
@@ -445,7 +468,7 @@ cause is repaired, start the socket again by hand.
 
 ## Upgrades are not this kit's
 
-Before either upgrade below, make sure that the host's own copy of the names
+Before any upgrade below, make sure that the host's own copy of the names
 file holds every key of the current `release.names`, the three `RENDER_EGRESS_`
 lines included. The kit refuses a copy without them, with `--dry` too.
 
@@ -472,14 +495,26 @@ the account. As owner, upgrade by hand as root on the AI host.
    Run `systemctl daemon-reload`.
 3. Verify the host with `sh install.sh --run --names FILE --phase base`
    without `--confirm`. Every step must read `already`, except the egress
-   proxy's three, which read `do` until the upgrade below. Then repeat
+   proxy's three and the two vsock files, which read `do` until the upgrades
+   below. Then repeat
    `svc-users.sh --check`.
 
 If phase base ran before the egress proxy existed, `svc-users.sh --check`
 reports `ServiceAccountMissing` for `ataniq-render-egress`. As owner, on the AI
 host, once the names file is complete as said above, run phase base again as
 root. No existing file changes, so it makes only the account and the
-two unit files. Then run `systemctl daemon-reload`.
+two unit files (and, on a host that has no vsock files yet, those two below).
+Then run `systemctl daemon-reload`.
+
+If phase base ran before the vsock files existed, run it again as root: it adds
+the two files, and applies neither. A file of one of these two
+names that root wrote before, with other bytes, is `different` and refuses the
+run. Compare it with the text that `sh install.sh --dry --names FILE --phase base`
+prints, using the configured names file, then remove it as root and run phase
+base again. The files work from the next boot on, as "vsock" above says: reboot
+before the first managed lead. Whoever sets the value by hand without a reboot
+must first stop every lead that was started before, because such a lead keeps
+the vsock of its time.
 
 The kit installs a layout once. A step whose target is already there in another
 form (an account with other groups, a folder with another mode, a unit file
@@ -605,7 +640,8 @@ account cases of `install-self-test/accounts/` and the folder-chain cases of
 `install-self-test/chains/`, reads only the kit's own files in place and writes
 nothing. To regenerate unit goldens, render the base plan with `--dry` for
 each mode and take the bytes after the `  | ` prefix in each unit's file
-block, including its final newline. For the release sample, replace
+block, including its final newline. The `modules-load.d` and `sysctl.d` goldens
+of the vsock files come from the same output in the same way. For the release sample, replace
 `SET_AUTHORITY_IP` in a temporary names copy with `2001:2::1` (the IPv6
 benchmarking range used by the self-test). Regenerate the render-plan goldens
 from the same output by retaining the `base.group.render`, `base.account.render`,
