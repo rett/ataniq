@@ -155,8 +155,7 @@ func permissionTable(rules string) (string, error) {
 		"\nRun scripts with `sh`, only in the agent modes listed. " +
 			"A lead exception applies only to its mode, user and host. " +
 			"Dev exceptions are for the scratch machine only, never on the authority host or the AI host.",
-		". Ordinary tests never launch services or namespaces. " +
-			"Ordinary tests never launch the real pasta, bubblewrap or systemd executables. " +
+		". Ordinary tests never launch services, namespaces or the real pasta, bubblewrap or systemd executables. " +
 			"The Go test exceptions below apply to `./tests/` only, in the stated fixture, stub and refusal cases.\n",
 		"arguments to `sh scripts/go-tool.sh test` after doctor.",
 		"In a table command, type each `\\|` as a plain `|` for Go regexp alternation.",

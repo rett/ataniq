@@ -14,7 +14,7 @@ func TestAiHostAP14AgentRule(t *testing.T) {
 	row := instructionRow(t, "deploy/ai-host/ap14-level1.sh")
 	requireAgentModeDeclaration(t, row, "`--self-test` only, unprivileged")
 	requirePhrases(t, row, "Go tests", "run `--check` only where its arguments are refused",
-		"The self-test reads fixtures in place and writes nothing", "The self-test and the Go tests never run sudo",
+		"The self-test reads fixtures in place and writes nothing. Go tests use temporary fixtures", "where its arguments are refused. Neither runs sudo.",
 		"Owner by hand as root", "read-only check",
 		"--fixtures DIR --user NAME", "--register-tree DIR", "AI host sitting A", "runs `sudo -n -l -U NAME` as root and judges only the listing sudo prints",
 		"It checks the root-owned standing-grants register `/etc/ataniq/grants` by stat rules alone",
