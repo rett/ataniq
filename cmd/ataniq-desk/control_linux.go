@@ -604,6 +604,8 @@ type pendingCommands struct {
 	items  [8]pendingCommand
 	count  int
 	cursor int // count while displaying a settled command's result
+	// named is no command of this desk and takes no place of the table.
+	named namedSend
 }
 
 // blocksBrake reports whether a brake-stop of target cannot be added: the table

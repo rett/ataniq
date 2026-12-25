@@ -122,6 +122,10 @@ type LeadReceipt struct {
 	Result string `json:"result"`
 	Reason string `json:"reason,omitempty"`
 	Launch string `json:"launch,omitempty"`
+	// UncertainID is on a send's not-done/[SendUnsettled] only: the message ID
+	// of the send that the daemon holds the launch for. A receipt read from
+	// the journal does not have it.
+	UncertainID string `json:"uncertain_id,omitempty"`
 }
 
 // ReceiptReader looks up a previous admission for an unadvertised operation.

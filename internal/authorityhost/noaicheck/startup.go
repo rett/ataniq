@@ -47,8 +47,9 @@ var (
 // environment.d files), and, transitively, every file one of them sources
 // (see sourcePaths), in that order, each once. A home-relative source is
 // resolved in the home of the file that sources it, or in every home for
-// a system file. A source whose path holds a brace list (see braceList) is
-// one the check cannot resolve. The environment check reports what they
+// a system file. A source whose path holds a brace list (see braceList) or
+// lies in one of the kernel's own trees (see kernelTree) is one the check
+// cannot resolve. The environment check reports what they
 // set (CheckEnv) and the binary check what they put on PATH (pathDirs),
 // from this one scan.
 //
@@ -195,6 +196,12 @@ more:
 			}
 			globbed := true
 			ok := c.sourcePaths(w, home, func(s string) bool {
+				if kernelTree(clean(s)) {
+					// /dev/stdin, /proc/self/fd/0: what it holds depends on
+					// who runs the file, not on the host.
+					sf.unresolved = true
+					return !b.out()
+				}
 				globbed = c.envFileGlob(s, func(m string) {
 					if b.entry() && b.hold(queueCost(m)) {
 						queue = append(queue, envFile{m, syntaxShell, f.fish})

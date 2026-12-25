@@ -297,6 +297,7 @@ func TestAiHostSvcInstall(t *testing.T) {
 	t.Run("UnitGoldens", svcInstallUnitGoldens)
 	t.Run("EgressUnitsSplitTheLists", svcInstallEgressLists)
 	t.Run("DevGoldensAreReleaseWithDevNames", svcInstallDevGoldens)
+	t.Run("VsockFilesAreForTheNextBoot", svcInstallVsockFiles)
 	t.Run("TmpfilesGolden", svcInstallTmpfilesGolden)
 	t.Run("GateFolderSetgidInTmpfiles", svcInstallGateSetgid)
 	t.Run("TmpfilesAgreesWithSvcUsers", svcInstallTmpfilesAgree)
@@ -396,7 +397,7 @@ func svcInstallNamesFromHostLayout(t *testing.T) {
 
 // svcInstallDerived returns the names the kit derives from a names file: the
 // top slice, the instance slice of the sample instance, and the names of the
-// two tmpfiles files and the sysctl file.
+// two tmpfiles files, the sysctl file and the two vsock files.
 func svcInstallDerived(v map[string]string) []string {
 	prefix := v["SLICE_PREFIX"]
 	stem := strings.TrimSuffix(prefix, "-")
@@ -406,6 +407,8 @@ func svcInstallDerived(v map[string]string) []string {
 		stem + ".conf",
 		prefix + svcUsersInst + ".conf",
 		"60-" + stem + "-yama.conf",
+		"modules-load.d/60-" + stem + "-vsock.conf",
+		"sysctl.d/60-" + stem + "-vsock.conf",
 	}
 }
 
@@ -986,6 +989,7 @@ var svcInstallGoldenFiles = map[string][]string{
 		"etc/systemd/system/ataniq-render-egress.socket", "etc/systemd/system/ataniq-render-egress.service",
 		"etc/tmpfiles.d/ataniq.conf", "etc/tmpfiles.d/ataniq-0123456789abcdef.conf",
 		"etc/sysctl.d/60-ataniq-yama.conf",
+		"etc/modules-load.d/60-ataniq-vsock.conf", "etc/sysctl.d/60-ataniq-vsock.conf",
 	},
 	"dev": {
 		"etc/systemd/system/ataniq-dev.slice", "etc/systemd/system/ataniq-dev-0123456789abcdef.slice",
@@ -998,6 +1002,7 @@ var svcInstallGoldenFiles = map[string][]string{
 		"etc/systemd/system/ataniq-dev-render-egress.socket", "etc/systemd/system/ataniq-dev-render-egress.service",
 		"etc/tmpfiles.d/ataniq-dev.conf", "etc/tmpfiles.d/ataniq-dev-0123456789abcdef.conf",
 		"etc/sysctl.d/60-ataniq-dev-yama.conf",
+		"etc/modules-load.d/60-ataniq-dev-vsock.conf", "etc/sysctl.d/60-ataniq-dev-vsock.conf",
 	},
 }
 
@@ -2628,6 +2633,8 @@ func svcInstallWantSteps(v map[string]string, phase string) [][3]string {
 	stem := strings.TrimSuffix(v["SLICE_PREFIX"], "-")
 	tmp := "/etc/tmpfiles.d/" + stem + ".conf"
 	sys := "/etc/sysctl.d/60-" + stem + "-yama.conf"
+	vsockModule := "/etc/modules-load.d/60-" + stem + "-vsock.conf"
+	vsockSysctl := "/etc/sysctl.d/60-" + stem + "-vsock.conf"
 	unit := func(n string) string { return "/etc/systemd/system/" + n }
 	dir := func(p, o, g, m string) string { return "install -d -o " + o + " -g " + g + " -m " + m + " " + p }
 	hu, du := v["HOME_USER"], v["DAEMON_USER"]
@@ -2663,6 +2670,8 @@ func svcInstallWantSteps(v map[string]string, phase string) [][3]string {
 			{"base.tmpfiles", tmp, "systemd-tmpfiles --create " + tmp},
 			{"base.file.sysctl", sys, ""},
 			{"base.sysctl", sys, "sysctl -p " + sys},
+			{"base.file.vsock-module", vsockModule, ""},
+			{"base.file.vsock-sysctl", vsockSysctl, ""},
 			{"base.unit.top-slice", unit(stem + ".slice"), ""},
 			{"base.unit.home", unit(v["HOME_UNIT"]), ""},
 			{"base.unit.launcher-socket", unit(v["LAUNCHER_SOCKET"]), ""},
@@ -2832,6 +2841,91 @@ func svcInstallAllDry(t *testing.T) (outs, libs []string) {
 		}
 	}
 	return outs, libs
+}
+
+// Phase base writes two files that take effect at the next boot, the module
+// list and the sysctl file of the vsock mode, and applies neither: each golden
+// holds its one line and no other, the two file steps follow base.sysctl in that
+// order, no run line of any phase loads a module or names a vsock file, the one
+// run line with sysctl is the Yama file's, and the owner's steps name the reboot
+// and the path to read afterwards. The two modes write files of different names.
+func svcInstallVsockFiles(t *testing.T) {
+	const modeProc = "/proc/sys/net/vsock/child_ns_mode"
+	var written []string
+	for _, m := range svcInstallModes {
+		v := svcInstallValues(t, m.names)
+		stem := strings.TrimSuffix(v["SLICE_PREFIX"], "-")
+		golden := svcInstallGolden(t, m.golden)
+		moduleFile := "/etc/modules-load.d/60-" + stem + "-vsock.conf"
+		sysctlFile := "/etc/sysctl.d/60-" + stem + "-vsock.conf"
+		for file, want := range map[string]string{moduleFile: "vsock", sysctlFile: "net.vsock.child_ns_mode = local"} {
+			var lines []string
+			for _, l := range strings.Split(golden[strings.TrimPrefix(file, "/")], "\n") {
+				if l != "" && !strings.HasPrefix(l, "#") {
+					lines = append(lines, l)
+				}
+			}
+			if !slices.Equal(lines, []string{want}) {
+				t.Errorf("%s: golden %s has the lines %q that are no comment, want %q", m.names, file, lines, []string{want})
+			}
+			if !strings.HasPrefix(golden[strings.TrimPrefix(file, "/")], "#") {
+				t.Errorf("%s: golden %s does not start with a comment", m.names, file)
+			}
+		}
+		written = append(written, moduleFile, sysctlFile)
+
+		inst, projects, release := svcInstallInputs(t, v)
+		names := svcInstallNames(t, m.names)
+		var sysctlRuns []string
+		for _, phase := range []string{"base", "project", "instance", "files", "trust"} {
+			if phase == "trust" && m.golden == "dev" {
+				continue
+			}
+			p := svcInstallParse(t, svcInstallDry(t, names, svcInstallPhaseArgs(phase, inst, projects, release)...))
+			for _, r := range p.runs() {
+				for _, w := range []string{"vsock", "modprobe", "modules-load"} {
+					if strings.Contains(r, w) {
+						t.Errorf("%s %s: a run line names %s: %s", m.names, phase, w, r)
+					}
+				}
+				if strings.Contains(r, "sysctl") {
+					sysctlRuns = append(sysctlRuns, r)
+				}
+			}
+			if phase != "base" {
+				continue
+			}
+			ids := p.ids()
+			i := slices.Index(ids, "base.sysctl")
+			if i < 0 || i+2 >= len(ids) || ids[i+1] != "base.file.vsock-module" || ids[i+2] != "base.file.vsock-sysctl" {
+				t.Errorf("%s: the base steps %q do not hold base.file.vsock-module and base.file.vsock-sysctl, in that order, right after base.sysctl", m.names, ids)
+			} else {
+				for j, f := range []string{moduleFile, sysctlFile} {
+					if p.steps[i+1+j].target != f {
+						t.Errorf("%s: step %s targets %s, want %s", m.names, ids[i+1+j], p.steps[i+1+j].target, f)
+					}
+				}
+			}
+			reboot := 0
+			for _, l := range p.after {
+				if strings.Contains(l, "Reboot before the first managed lead") && strings.Contains(l, modeProc+" must read local") &&
+					strings.Contains(l, moduleFile) && strings.Contains(l, sysctlFile) {
+					reboot++
+				}
+			}
+			if reboot != 1 {
+				t.Errorf("%s: the owner's steps hold the reboot line %d times, want 1:\n%s", m.names, reboot, strings.Join(p.after, "\n"))
+			}
+		}
+		if want := "sysctl -p /etc/sysctl.d/60-" + stem + "-yama.conf"; !slices.Equal(sysctlRuns, []string{want}) {
+			t.Errorf("%s: the run lines with sysctl are %q, want only %q", m.names, sysctlRuns, want)
+		}
+	}
+	for i, f := range written {
+		if slices.Contains(written[i+1:], f) {
+			t.Errorf("both names files write %s", f)
+		}
+	}
 }
 
 // No --dry plans a command that starts, manages or edits what the kit must

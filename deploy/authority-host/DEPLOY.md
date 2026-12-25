@@ -626,7 +626,8 @@ terminal, and shows the AI host's words and the switch's output made visible
 5. shows `ah-switch --dry --from STAGE ID` (a dry run that could not be shown
    whole stops the run before the question and keeps the signed stage), asks
    for a yes, runs `ah-switch --from STAGE ID` with hangup, interrupt and terminate ignored until it ends
-   (a lost connection cannot stop a transaction half way), then prints
+   (a lost connection cannot stop a transaction half way), then removes the
+   stage, whether the switch passed or failed, and prints
    `ah-switch status` (the result of the switch is the switch's own, whatever
    the terminal does); with `--counter-jump N` both carry it, `--dry --from
    STAGE --counter-jump N ID` and `--from STAGE --counter-jump N ID`, because

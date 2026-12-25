@@ -1094,6 +1094,13 @@ recorded, is uncertain and moves the lock to itself. A new launch has no
 lock. The daemon rebuilds the same locks from the control journal at a
 restart.
 
+A `not-done` receipt with `unsettled` names, in its own `uncertain_id`, the
+message that the daemon waits for. No other receipt has this member, and
+neither has the same receipt read again: the journal does not keep it. The
+member is left out when that message has the refused command's own ID, which
+another desk can have used; the next refusal, of a send with a new ID, names
+it. The refusal settles nothing, and the launch stays locked.
+
 To recover a lost reply, send `lead.receipt` with `op` `lead.send` and the
 send's record as `command`: the same fields with `text_sha256`, the SHA-256 of
 the text in lower-case hexadecimal, in place of `text`. See
@@ -1177,10 +1184,13 @@ The result shows as a receipt of `lead.send`:
   itself.
 
 While a send to that launch is unresolved (its reply was lost, or it is
-uncertain), the next confirmation for the launch names its command ID and
-says that sending this one says you have looked at it. Only when you press
-`y` does the request name it in `uncertain_id`. A send that reaches the
-holder settles it, and the desk drops it. The result
+uncertain), the next confirmation for the launch names the command ID of the
+latest such send, unless the daemon has named another message, and says that
+sending this one says you have looked at it. Only when you press `y` does the
+request name it in `uncertain_id`. After a send that reaches the holder the
+desk drops only the message that its confirmation named. Other unresolved
+sends stay, and later confirmations name them, the latest first.
+The result
 `not sent: an earlier message's outcome is uncertain; look at it first`
 means that the daemon holds a send of the launch uncertain that this one did
 not name: look at the lead's view and the receipts first. An unresolved send
@@ -1193,13 +1203,29 @@ unresolved commands, sends among them, the desk offers no stop, start, send,
 interrupt or brake-stop until one settles (see
 [recovering a lost reply](#recovering-a-lost-reply)).
 
-Two limits:
+After `not sent: an earlier message's outcome is uncertain; look at it first`
+the next confirmation for the launch names the message that the daemon holds
+uncertain. It does so after a new login too, and when the desk's own latest
+unresolved send is another one. The message may be from another desk. The ID at
+the end of that result line is the refused message's own, and it is not in the
+lead's view. The uncertain message's ID is on the next confirmation, which
+hides the view. Note that ID and cancel, for example with `n`: the draft is
+kept. Do not use `q`, Ctrl-C or Ctrl-D, which leave the desk and drop the
+draft. Look in the lead's view for the header line with that ID. Then open the
+draft again with `m`, press Ctrl-S and confirm with `y`. The ID alone does not
+say whether the message arrived. The desk keeps one such ID: a refusal for
+another lead takes its place, and the next refusal for the first lead names its
+message again.
+
+Three limits:
 
 - The desk keeps the uncertain message's command ID in its own process only.
-  After a new login it can no longer name it, and every later send to that
-  launch ends with
-  `not sent: an earlier message's outcome is uncertain; look at it first`
-  until the lead has been stopped and started again.
+  After a new login it learns the ID from a refusal, so the first message to a
+  locked launch is refused once, and that send counts toward the six a minute.
+- The daemon names one message, the latest that it holds uncertain. After a
+  lost outcome record an earlier uncertain message can stand behind it, which
+  nothing names. So check the view for every message whose arrival you did not
+  see.
 - Keys typed while the screen changes are dropped, as on every desk screen:
   right after `m`, after Ctrl-S or Ctrl-X, and when a refresh closes the
   compose screen.

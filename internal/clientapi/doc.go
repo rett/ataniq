@@ -85,6 +85,14 @@
 // header, which this package cannot apply: the lead's holder applies it before
 // it writes anything, and the daemon relies on the holder for it.
 //
+// The receipt of a send that the daemon refused as [SendUnsettled] names, in
+// "uncertain_id", the message that the daemon holds the launch for. The
+// journal does not keep the member, so a receipt read again lacks it. It is
+// also left out when that message has the refused command's own ID; the next
+// refusal, of a send with a new ID, names it. Naming that message in a later
+// send is the operator's statement that they looked at it: a client names it
+// only after the operator confirmed.
+//
 // The window status of a row names the operations a window request for it may
 // name in "offered_ops". A daemon includes the member only when it offers an
 // operation beyond stop and start, and such a daemon needs a desk of the same
