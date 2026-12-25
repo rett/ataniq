@@ -73,7 +73,7 @@ var (
 		"build the stand-in with make canary-build before --write.", "the stand-in", ""}
 	dlakClaude = dlakAgent{"claude", "-claude", "claude", "claude-2.1.351", "qargi-claude-2.1.351", "sample-claude/agent",
 		"the --agent-file of --write is the executable of Claude Code 2.1.351, SHA-256 " + dlakClaudeSHA256 + ".", "Claude Code 2.1.351",
-		" owner is the owner, with no command here, and root, owner is a root step. Both are the owner's alone, on every host. No agent types them, the lead included."}
+		" owner is the owner, with no command here, and root, owner is a root step. Both are the owner's alone, on every host. No agent types them, the lead included, unless the text of a step says otherwise."}
 	dlakAgents = []dlakAgent{dlakStandin, dlakClaude}
 )
 
@@ -9205,9 +9205,10 @@ func dlakXWords(t *testing.T) {
 	for _, dir := range []string{dlakXGolden, dlakXUpdate} {
 		steps := dlakXSteps(t, string(dlakRead(t, dir+"/STEPS")))
 		for id, phrases := range map[string][]string{
-			"exchange-units":  {"This step starts nothing.", dlakXClosed, "check the installed copies, let systemd-analyze read them, and only then reload the unit manager"},
-			"exchange-policy": {dlakXClosed, "from the checkout this kit was run from", "on a difference install nothing", "The checkout is the lead's", "No agent types this step."},
-			"exchange-on":     {"only after exchange-units and exchange-policy passed", "It starts no lead and no service instance", dlakXKeep},
+			"exchange-units": {"This step starts nothing.", dlakXClosed, "check the installed copies, let systemd-analyze read them, and only then reload the unit manager"},
+			"exchange-policy": {dlakXClosed, "from the checkout this kit was run from", "on a difference install nothing", "The checkout is the lead's",
+				"No agent types this step but the lead, on the scratch machine while the owner's standing permission holds (qualification/devlaunch/README.md, What the lead may type on the scratch machine)."},
+			"exchange-on": {"only after exchange-units and exchange-policy passed", "It starts no lead and no service instance", dlakXKeep},
 			"exchange-check": {"The first command must print enabled and the second active.", "The third must print " + dlakXCollector + ":root 600 socket.",
 				"the project's holder account ataniq-dev-h01", "the workload account ataniq-dev-w01", "The expected result of both is refused",
 				"exactly the line ataniq-intake connect: refused: connect, and then status 1.", "A socket that is off gives the same line",

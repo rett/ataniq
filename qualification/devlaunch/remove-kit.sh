@@ -47,9 +47,11 @@
 # Who runs what. --run is root's on the scratch machine only, never on the
 # authority host or the AI host: it refuses a host that shows a production
 # marker of internal/hostlayout or that lacks the dev configuration folder.
-# The lead types it there as root, each run logged, and only with the owner's
-# word file for that project; so it types the daemon's admin retire. The owner
-# types the word file, and no agent does. Every folder from /
+# The lead types it there as root, each run logged, and only with the word file
+# for that project; so it types the daemon's admin retire. The owner types the
+# word file. The lead types it only for a throwaway project that never held a
+# login (README.md, What the lead may type on the scratch machine), and no
+# other agent types one. Every folder from /
 # down to the project's inputs folder and to the launcher's folder is root's
 # and closed to group and others, or the kit reads no file in them
 # (inputs-parent), as the agent kit and the dev bring-up make them (root:root
@@ -146,8 +148,8 @@ TOOLS_SAMPLE='mkdir cp chmod'
 # The order of a removal, each step with who types it: owner (the owner, with
 # no root command on the host), desk (at the desk), collector (the coordinating
 # lead, as the collecting account), root, lead (a root step that the lead types
-# on the scratch machine, each logged) and root, owner (a root step that only
-# the owner types).
+# on the scratch machine, each logged) and root, owner (a root step of the
+# owner's: the word file, with the lead's exception above).
 K_WHO='
 commit owner
 stop desk
@@ -2863,7 +2865,7 @@ do_dry() {
   _n=$A_PROJECT
   _d=$L_SANDBOX_INPUTS/$_n
   _u=$K_EXCHANGE_UNIT$_n
-  say "$ME --dry: the removal of the project $_n, in this order. Each step names who types it. A root, lead step is a root step that the lead types on the scratch machine only, each logged. No agent types a step of the owner's."
+  say "$ME --dry: the removal of the project $_n, in this order. Each step names who types it. A root, lead step is a root step that the lead types on the scratch machine only, each logged. No agent types a step of the owner's, but the lead may type the word file of a throwaway project that never held a login (qualification/devlaunch/README.md, What the lead may type on the scratch machine)."
   dry_step commit "before the last stop, the owner sends the lead of the project a message from the desk: commit your work. Only the owner sends it, and only once the desk takes messages. What is not committed after that is given up, and nobody looks at the workspace."
   dry_step stop 'stop the lead and every coordinator of the project.'
   dry_step end-login "the agent kit's end-login and remove-login, for a lead that holds a login of the owner's account."

@@ -88,7 +88,43 @@ and prints the root steps that provision that lead; its section is
   below), on that machine only. The lead logs each step and records only the
   outcome of pairing. The helper's sudo rule is for the deploy alone.
 - The owner does the one-time setup below, installs and renews the dev
-  waiver, and takes no step per deploy.
+  waiver, and takes no step per deploy. For what the lead may type of these,
+  see the next section.
+
+## What the lead may type on the scratch machine
+
+This guide keeps some steps for the owner. The owner has given the lead a
+standing permission for the ones below. It holds on the scratch machine alone,
+never on the authority host or the AI host, and only until 2027-01-15 or until
+a lead of a project that the owner keeps is signed in there, whichever comes
+first. The owner can end it earlier. Until then the lead may:
+
+- type the root steps that a kit prints as `root, owner`, but no step of
+  [the owner's sign-in](#the-owners-sign-in), neither `capture-export` nor
+  `capture-hand-over`, and nothing below a signed-in workspace's state folder.
+  That leaves `exchange-policy`, and the word file of a removal only for a
+  throwaway project that never held a login. Of `one-time`, which prints no
+  command, it leaves only the next item;
+- reinstall the deploy helper (step 2 of the one-time steps) from a commit of
+  `develop` whose CI passed;
+- start the dev witness;
+- renew the installed waiver for at most seven days, with no other change than
+  its dates, its epoch, its `builds` and the throwaway projects in its `scope`;
+- create throwaway projects that start empty, cover them by the waiver and
+  remove them, at most three at a time.
+
+The lead logs each of these steps with its hash. No other agent types one.
+
+On that day or with that sign-in the permission ends. From then on the lead
+types only the steps that a kit prints for the lead, and runs the weekly
+deploy.
+
+These stay the owner's, before and after: the production pins, the first
+waiver and any other change of a waiver, a new gap in its `absent_checks` or
+another `phase` among them, the sign-ins, the captures, seat pairing, the
+teardown, the witness's keys, slot and certificate, every other word file, and
+the authority host and the AI host. Every start of a lead still needs the seat
+decision.
 
 ## The owner's one-time steps on the scratch machine
 
@@ -147,10 +183,11 @@ As root, on the scratch machine only:
    `ataniq-intake` to the kit, every `deploy.sh --run` is refused until the
    owner has reinstalled the helper from that commit or a later one with the
    same helper, and from then on a deploy from a checkout without that change
-   is refused the same way.
+   is refused the same way. The lead may reinstall it too: see
+   [What the lead may type on the scratch machine](#what-the-lead-may-type-on-the-scratch-machine).
 
-**After the key-add change merges**, the owner reinstalls the helper as
-root on the scratch machine from the reviewed checkout (step 2) before
+**After the key-add change merges**, the owner, or the lead as step 6 says,
+reinstalls the helper as root on the scratch machine from the reviewed checkout (step 2) before
 the lead's next deploy. The installed copy must have both journal probes.
 The lead deploys the matching seat and daemon together. Before the lead
 uses `admin pair --add`, check first that the running seat can display and
@@ -182,7 +219,8 @@ these modes. See
 
 ### Managed control checks
 
-The owner reinstalls the reviewed helper from step 2 with this change.
+The owner, or the lead as step 6 above says, reinstalls the reviewed helper
+from step 2 with this change.
 Keep the two scripts together. An older daemon that lacks the startup
 line below cannot pass a running deploy.
 
@@ -272,6 +310,8 @@ owner installs a new one. And every start still needs the seat decision.
   deploy prints. Until then the helper says `pin waiver absent` and the
   summary carries the hashes for its `builds`.
 - They renew it, and they change any member but the eight hashes of `builds`.
+  The lead may do a short renewal: see
+  [What the lead may type on the scratch machine](#what-the-lead-may-type-on-the-scratch-machine).
 - A waiver or a digests file that breaks the reader's own rule (a symbolic
   link, a hard link, another owner, a mode looser than 0644, too large) is
   refused, not repaired.
@@ -284,7 +324,9 @@ configuration leaves required controls off and fails after replacement.
 Resolve a failed daemon or incompatible store before deploying.
 
 When the dev render broker, the render witness or the egress proxy is running,
-have the owner install or renew its waiver before `deploy.sh --run`. The helper
+have the owner install or renew its waiver before `deploy.sh --run`, or renew it
+as the lead where
+[the lead's permission](#what-the-lead-may-type-on-the-scratch-machine) covers it. The helper
 checks the waiver before staging, at the start of install, and immediately
 before the first rename. If the waiver expires while the helper prepares the files or
 runs the help probe, install exits 2 and leaves the installed files in place.
@@ -649,12 +691,15 @@ Each call is `remove-kit.sh`, a mode and the mode's arguments, in this order:
 | `--run` | `--project NAME [--confirm DIGEST]` |
 
 - `--run` is the lead's to run, as root, on the scratch machine only, never on the
-  authority host or the AI host, each run logged, and only when the owner's word
-  file for that project exists. It refuses a host that shows a production marker
+  authority host or the AI host, each run logged, and only when the word file for
+  that project exists. It refuses a host that shows a production marker
   or lacks the dev configuration folder. The script must be root's: from the
   deployed commit, root copies it with `install -o root -g root -m 0755` into a
   folder that only root may write.
-- No agent types the word file, the lead included.
+- The lead types the word file only for a throwaway project that never held a
+  login: see
+  [What the lead may type on the scratch machine](#what-the-lead-may-type-on-the-scratch-machine).
+  Every other word file is the owner's, and no other agent types one.
 - Any other agent runs only `--dry` and `--self-test`, never as root.
 - `--dry` prints the order below, the commands of `exchange-off`, the form of the
   word and the form of the plan. It reads no host file and runs nothing it prints.
@@ -678,7 +723,7 @@ as root: on the scratch machine they are the lead's, each logged.
 | `compare` | collector | `ataniq-intake branches`: compare the lead's ref in the exchange mirror with the hash the lead last showed, and show the owner. A difference that the owner gives up is named in the word file. |
 | `exchange-off` | root, lead | The agent kit's step of that name, all six commands: see [The exchange units](#the-exchange-units). |
 | `retire` | root, lead | `ataniqd-devlaunch admin retire --project NAME`, which removes the runtime folders of the project's launches: see [Runtime files and the admin retire](#runtime-files-and-the-admin-retire). |
-| `word` | root, owner | The owner types the word file. |
+| `word` | root, owner | The owner types the word file, or the lead for [some throwaway projects](#what-the-lead-may-type-on-the-scratch-machine). |
 | `plan` | root, lead | `remove-kit.sh --run` with `--project NAME`: read the plan. |
 | `apply` | root, lead | The same command with `--confirm DIGEST`. |
 | `tell-daemon` | root, lead | `admin retire` once more: the daemon reads the mark of the removal. The last line must be `NAME: removed yes`. |
@@ -695,7 +740,9 @@ The owner types `/etc/ataniq-devlaunch/sandbox-inputs/NAME/lead.remove` as root:
 a regular file of root's, mode 0600 or 0644, with one link, at most 4096 bytes of
 printable ASCII, each line ended by a newline. It is at most 24 hours old at each
 plan and at each apply, and not dated in the future. After that the owner types it
-again. A word approves one removal only. When the project was provisioned again and
+again. Where the lead types the word
+([the lead's permission](#what-the-lead-may-type-on-the-scratch-machine)), these
+rules are the same. A word approves one removal only. When the project was provisioned again and
 the mark of its earlier removal is still there, a word that is not younger than that
 mark is spent (`word-spent`), and the owner types a new one. These are its lines, in
 any order, each once:
@@ -1377,7 +1424,9 @@ lead runs the root command and the owner makes the passkey on the phone. On
 the scratch machine the lead types every other root step of the bring-up (`root, lead`), in
 the root shell the owner gives it there (step 3 of the owner's one-time steps),
 each logged to the drafts, among them the phases of `install.sh` with the dev
-names file, as the install kit's own instruction line says.
+names file, as the install kit's own instruction line says. A short renewal of
+the waiver may be the lead's too: see
+[What the lead may type on the scratch machine](#what-the-lead-may-type-on-the-scratch-machine).
 
 `make devlaunch-build` builds the dev witness and the deploy kit installs it.
 The owner controls its keys, slot and certificate. The kit prints the eleven
@@ -1566,7 +1615,8 @@ at `witness`.
     only if they mean to, and installs the final file as root at the waiver's
     path. They record its SHA-256 on the laptop (`sha256sum` of the final file)
     and give the lead that value. The waiver is the owner's, and the kit never
-    installs it.
+    installs it. A later short renewal may be the lead's: see
+    [What the lead may type on the scratch machine](#what-the-lead-may-type-on-the-scratch-machine).
 15. `check` (root, lead): `activation check` as the daemon account and
     `activation show` as the home account must each exit 0 and print one same
     line whose `sha256` is the owner's value; otherwise the lead stops, enables
@@ -1595,7 +1645,8 @@ failed, because the unit has `Restart=no`. Start the units in this order, each
 once the one before it is up:
 
 1. The dev witness. It is the owner's: its keys, slot and certificate are
-   theirs, and the kit prints no command for it.
+   theirs, and the kit prints no command for it. The lead may start it: see
+   [What the lead may type on the scratch machine](#what-the-lead-may-type-on-the-scratch-machine).
 2. The launcher's socket and the home (`ataniq-dev-launcher.socket` and
    `ataniq-dev-home.service`): root, lead. A home that failed with the bind
    error is started again once its address exists.
@@ -2166,7 +2217,10 @@ reads no path in a lead's workspace.
 
 `owner` is the owner alone, with no command on the host. `root, owner` is a root
 step that only the owner types, on every host, in their own terminal. No agent
-types either, the lead included. The lead types `off-check` and `trust`, and with
+types either, the lead included. The one exception, `exchange-policy`, is no step
+of the sign-in: see
+[What the lead may type on the scratch machine](#what-the-lead-may-type-on-the-scratch-machine).
+The lead types `off-check` and `trust`, and with
 the memory options also `memory-list` and `memory-seed`.
 
 **From the sign-in until the workspace is gone, no agent, the lead included,
@@ -2840,7 +2894,8 @@ The steps, in the order they print, after all others:
    owner first compares the two SHA-256 that the kit printed with the files at
    `develop`, and after the install the `sha256sum` of the copies with the same two
    values in the text. If a value differs, both installed copies are removed and the
-   step stops. Otherwise they get mode 0644. No agent types it.
+   step stops. Otherwise they get mode 0644. No agent types it but the lead: see
+   [What the lead may type on the scratch machine](#what-the-lead-may-type-on-the-scratch-machine).
 3. `exchange-on` (root, lead): enables and starts the socket unit. It starts no lead
    and no service instance. The socket stays on between collections, as long as the
    workspace exists.

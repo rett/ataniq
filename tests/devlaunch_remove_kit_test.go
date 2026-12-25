@@ -395,6 +395,7 @@ func TestDevLaunchRemoveKit(t *testing.T) {
 			t.Errorf("the order of a removal is\n%q\nwant\n%q", got, want)
 		}
 		for _, s := range []string{drkUnseen, drkStays,
+			"No agent types a step of the owner's, but the lead may type the word file of a throwaway project that never held a login (qualification/devlaunch/README.md, What the lead may type on the scratch machine).\n",
 			"step commit (owner): before the last stop, the owner sends the lead of the project a message from the desk: commit your work. Only the owner sends it, and only once the desk takes messages. ",
 			"step retire (root, lead): /usr/lib/ataniq-devlaunch/ataniqd-devlaunch admin retire --project alpha\n",
 			"step plan (root, lead): remove-kit.sh --run --project alpha\n",
@@ -2546,8 +2547,8 @@ func TestDevLaunchRemoveKitGuide(t *testing.T) {
 	}
 
 	for _, want := range []string{
-		"on the scratch machine only, never on the authority host or the AI host, each run logged, and only when the owner's word file for that project exists",
-		"No agent types the word file, the lead included.",
+		"on the scratch machine only, never on the authority host or the AI host, each run logged, and only when the word file for that project exists",
+		"The lead types the word file only for a throwaway project that never held a login", "Every other word file is the owner's, and no other agent types one.",
 		"Work never committed in the workspace is destroyed unseen.",
 		"a capture not yet exported is lost", "keeps the captures too, as root's files",
 		"names a folder of the accounts once and never a name below it", "the only ways out are by hand",
@@ -2578,9 +2579,9 @@ func TestDevLaunchRemoveKitInstructionRow(t *testing.T) {
 	row := instructionRow(t, drkScript)
 	requireAgentModeDeclaration(t, row, "`--dry` or `--self-test` only, never as root")
 	requirePhrases(t, row, "Self-test writes only below a folder the caller made.",
-		"Lead alone runs `--run` as root on the scratch machine only, never on the authority host or the AI host, each run logged, and only with the owner's word file for that project.",
+		"Lead alone runs `--run` as root on the scratch machine only, never on the authority host or the AI host, each run logged, and only with the word file for that project.",
 		"The lead types the printed root steps, `admin retire` included, each logged.",
-		"No agent types the word file.",
+		"The lead types the word file only for a throwaway project that never held a login. Every other word file is the owner's.",
 		"`./tests/ -run DevLaunchRemoveKit`", "(qualification/devlaunch/README.md#removing-a-project)")
 	forbidPhrases(t, row, strings.Fields("deploy.sh deploy-root.sh prepare.sh agent-kit.sh seat-kit.sh unitproof.sh install.sh")...)
 	if agent := instructionRow(t, "qualification/devlaunch/agent-kit.sh"); !strings.Contains(agentInstructions(t), "\n"+agent+"\n"+row+"\n") {
