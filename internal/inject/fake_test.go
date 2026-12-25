@@ -23,6 +23,8 @@ import (
 // spike's fake agent and the Q13 recordings do: a bracketed paste at the
 // composer lands in it, a paste into an open dialog is swallowed, Enter at a
 // composer with text submits it and Enter at a dialog approves its default.
+// Ctrl+U takes text out of the composer row by row, as recorded of claude 2.1.351
+// (onClear).
 //
 // What the fake knows has two halves, as in the holder. The agent's own state
 // changes at once when an event fires. What the emulator shows changes only
@@ -125,6 +127,8 @@ type fake struct {
 	dialogKeys  []string
 	agentLog    []string // what reached the agent, in order
 	echoDelay   time.Duration
+	// cut is true once Ctrl+U has removed text from the composer.
+	cut bool
 
 	// the emulator and the PTY buffer
 	emu       emuState
@@ -155,9 +159,11 @@ type fake struct {
 	// frozenDeadlines are the deadlines Frozen was given, in order.
 	frozenDeadlines []time.Time
 
-	// base is the recorded screen the fake of claude 2.1.351 draws on, and line
-	// the two rows of its recorded working line.
+	// base is the recorded screen the fake of claude 2.1.351 draws on, line the
+	// two rows of its recorded working line, and cutHint the row above the
+	// composer that offers the removed text.
 	base, line []string
+	cutHint    string
 }
 
 // newFake makes an idle agent of the runtime, in the state of a session that
@@ -195,6 +201,8 @@ func newFake351(t *testing.T) *fake {
 	_, f.base = loadFixture(t, fixtures351, "offline-idle-empty")
 	_, working := loadFixture(t, fixtures351, "offline-working-retry")
 	f.line = working[17:19]
+	_, cleared := loadFixture(t, fixtures351, "offline-interrupted-cleared")
+	f.cutHint = cleared[len(cleared)-5]
 	f.sync()
 	return f
 }
@@ -617,6 +625,13 @@ func (f *fake) toAgent(s, from string) {
 	case s == "\r":
 		f.agentLog = append(f.agentLog, "enter")
 		f.onEnter()
+	case s == ctrlU && from == "fence":
+		f.agentLog = append(f.agentLog, "clear")
+		if f.mode == mDialog {
+			f.dialogKeys = append(f.dialogKeys, s)
+			return
+		}
+		f.onClear()
 	default:
 		f.agentLog = append(f.agentLog, "keys:"+s)
 		if f.mode == mDialog {
@@ -656,6 +671,37 @@ func (f *fake) markerFor(text string) string {
 	return fmt.Sprintf("[Pasted Content %d chars]", utf8.RuneCountInString(text))
 }
 
+// ctrlU is the key that removes text from the composer.
+const ctrlU = "\x15"
+
+// onClear is one Ctrl+U with the cursor at the end of the composer. It empties the
+// row the cursor is on. On an empty row it takes that row away, and the cursor is
+// then at the end of the row above. The marker of a pasted text goes with one key.
+// In an empty composer nothing changes and nothing is drawn. A row is one on the
+// screen: a wrapped line has several.
+func (f *fake) onClear() {
+	if f.draft+f.marker == "" {
+		return
+	}
+	rows := wrap(f.draft+f.marker, f.boxWidth())
+	if last := len(rows) - 1; rows[last] != "" {
+		rows[last] = ""
+	} else {
+		rows = rows[:last]
+	}
+	f.draft, f.marker, f.cut = strings.Join(rows, "\n"), "", true
+	f.pending = f.draft
+	f.draw(f.echoDelay, false)
+}
+
+// boxWidth is how many characters a row of the composer holds.
+func (f *fake) boxWidth() int {
+	if f.base != nil {
+		return cols351 - 2
+	}
+	return screenCols - 2
+}
+
 // onEnter: at a dialog it approves the default; at a composer with text it
 // submits.
 func (f *fake) onEnter() {
@@ -689,7 +735,9 @@ func padRows(rows []string, n int) []string {
 	return rows
 }
 
-// wrap splits text into rows of at most width characters, first by line.
+// wrap splits text into rows of at most width characters: first by line, then at
+// the last blank that fits, which is not drawn, or inside a word that is longer
+// than a row.
 func wrap(text string, width int) []string {
 	var out []string
 	for _, line := range strings.Split(text, "\n") {
@@ -698,9 +746,15 @@ func wrap(text string, width int) []string {
 			out = append(out, "")
 		}
 		for len(rs) > 0 {
-			n := min(len(rs), width)
+			n, next := min(len(rs), width), min(len(rs), width)
+			for i := width; len(rs) > width && i > 0; i-- {
+				if rs[i] == ' ' {
+					n, next = i, i+1
+					break
+				}
+			}
 			out = append(out, string(rs[:n]))
-			rs = rs[n:]
+			rs = rs[next:]
 		}
 	}
 	return out
@@ -717,7 +771,7 @@ func (f *fake) composerRows(glyph, hint string, showHint bool) (rows []string, c
 		}
 		return []string{glyph}, 2, false
 	}
-	for i, r := range wrap(text, screenCols-2) {
+	for i, r := range wrap(text, f.boxWidth()) {
 		if i == 0 {
 			rows = append(rows, glyph+r)
 		} else {
@@ -794,20 +848,23 @@ func (f *fake) claudeSnap() screen.Snapshot {
 	return snap
 }
 
+// cols351 is the width of the recorded screens of claude 2.1.351.
+const cols351 = 80
+
 // claude351Snap draws claude 2.1.351 on the recorded screen of an idle, empty
 // composer: the box grows upwards, and the footer is one of the recorded ones. As
 // recorded, a composer that holds anything has the resting footer, also while the
 // agent works, and only the line above the composer shows that. No approval dialog of the version is recorded, so there is none
 // here: mDialog fails the test.
 func (f *fake) claude351Snap() screen.Snapshot {
-	const cols, footer = 80, "  ⏵⏵ accept edits on (shift+tab to cycle)"
+	const footer = "  ⏵⏵ accept edits on (shift+tab to cycle)"
 	if f.mode == mDialog || f.mode == mBackground {
 		f.t.Fatalf("mode %d of claude 2.1.351 has no recorded screen", f.mode)
 	}
 	box, cx := []string{"❯\u00a0"}, 2
 	if text := f.draft + f.marker; text != "" {
 		box = nil
-		for i, r := range wrap(text, cols-2) {
+		for i, r := range wrap(text, f.boxWidth()) {
 			box = append(box, map[bool]string{true: "❯\u00a0", false: "  "}[i == 0]+r)
 		}
 		cx = runeLen(box[len(box)-1])
@@ -817,6 +874,9 @@ func (f *fake) claude351Snap() screen.Snapshot {
 	if f.mode == mWorking {
 		copy(rows[len(rows)-3:], f.line)
 	}
+	if f.cut {
+		rows[len(rows)-1] = f.cutHint
+	}
 	rows = append(rows, f.base[n-4])
 	rows = append(rows, box...)
 	rows = append(rows, f.base[n-2])
@@ -825,13 +885,13 @@ func (f *fake) claude351Snap() screen.Snapshot {
 		rows = append(rows, "  paste again to expand")
 	case f.draft == "" && f.mode == mWorking:
 		rows = append(rows, footer+" · esc to interrupt")
-	case f.draft == "" && len(f.submissions) == 0:
+	case f.draft == "" && len(f.submissions) == 0 && !f.cut:
 		rows = append(rows, f.base[n-1])
 	default:
 		rows = append(rows, footer)
 	}
 	return screen.Snapshot{
-		Text: strings.Join(rows, "\n"), Cols: cols, Rows: n, AltScreen: true, Title: "Claude Code",
+		Text: strings.Join(rows, "\n"), Cols: cols351, Rows: n, AltScreen: true, Title: "Claude Code",
 		CursorX: cx, CursorY: n - 3,
 	}
 }
@@ -945,5 +1005,59 @@ func each(t *testing.T, run func(t *testing.T, rt string)) {
 	t.Helper()
 	for _, rt := range runtimes {
 		t.Run(rt, func(t *testing.T) { run(t, rt) })
+	}
+}
+
+// TestFakeClearKey: the fake answers Ctrl+U with the recorded screens, from the row
+// above the composer down.
+func TestFakeClearKey(t *testing.T) {
+	same := func(f *fake, fixture string, n int) {
+		t.Helper()
+		f.sync()
+		_, rows := loadFixture(t, fixtures351, fixture)
+		mine := strings.Split(f.emu.snap.Text, "\n")
+		for i := 1; i <= n; i++ {
+			// The blank after the prompt glyph is a no-break one or not.
+			a, b := strings.ReplaceAll(mine[len(mine)-i], "\u00a0", " "), strings.ReplaceAll(rows[len(rows)-i], "\u00a0", " ")
+			if strings.TrimRight(a, " ") != strings.TrimRight(b, " ") {
+				t.Errorf("%s: row -%d is %q, recorded %q", fixture, i, a, b)
+			}
+		}
+	}
+	cursor := func(f *fake, x int) {
+		t.Helper()
+		f.sync()
+		if s := f.emu.snap; s.CursorX != x || s.CursorY != s.Rows-3 {
+			t.Errorf("the cursor is at %d,%d, want column %d of the composer's last row", s.CursorX, s.CursorY, x)
+		}
+	}
+	const first, second = "This line is longer than one row of the composer at eighty columns, so that", "the client has to wrap it onto a second row."
+
+	f := newFake351(t).withDraft(first+" "+second, 0)
+	same(f, "offline-two-rows", 5)
+	f.onClear()
+	cursor(f, 2)
+	f.draft += "." // the recording has a full stop typed there
+	same(f, "offline-two-rows-cut", 6)
+	f.draft = strings.TrimSuffix(f.draft, ".")
+	f.onClear()
+	cursor(f, 2+len(first))
+	f.onClear()
+	same(f, "offline-interrupted-cleared", 5)
+	cursor(f, 2)
+
+	f = newFake351(t)
+	f.onPaste("one\ntwo\nthree\nfour\nfive\nsix")
+	same(f, "offline-paste-collapsed", 4)
+	f.onClear()
+	same(f, "offline-interrupted-cleared", 5)
+	if f.pending != "" {
+		t.Errorf("an Enter would still send %q", f.pending)
+	}
+
+	f = newFake351(t)
+	f.onClear()
+	if len(f.pty) != 0 || f.cut {
+		t.Errorf("Ctrl+U in an empty composer drew something")
 	}
 }
