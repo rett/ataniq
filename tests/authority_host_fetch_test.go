@@ -9,13 +9,14 @@ package tests
 // unit's steps as the real one would (the probe, then the gate with the
 // helper's FIFO as its input) and keeps systemd's record of them for the
 // stub of systemctl show, but keeps no sandbox. The stubs record their
-// arguments in one file, so the order of the calls is checked. The test
-// needs no root, no network and no terminal.
+// arguments in one file, one whole line per call (ahfRec), so the order of
+// the calls is checked. The test needs no root, no network and no terminal.
 
 import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -49,8 +50,17 @@ const (
 	ahfArchive = "release archive of " + ahfID + "\x1b[2J\n"
 )
 
-// ahfRec is the recording function of the stubs.
-const ahfRec = `rec() { { printf '%s' "$1"; shift; for a in "$@"; do printf ' [%s]' "$a"; done; printf '\n'; } >>'@CALLS@'; }
+// ahfRec is the recording functions of the stubs: put TEXT adds the line TEXT
+// to the calls, rec NAME ARG... the line of a call. Two stubs can run at the
+// same time (the unit's and the one the helper runs meanwhile), and a shell
+// may write a long line in parts, so a line is written under an exclusive
+// lock on the calls file: no line has a part of another's in it, however long
+// it is. The lock is flock's, on a descriptor that is open only while put
+// runs, so the kernel drops it when a stub is killed. Both functions return
+// only when the line is in the file: what a stub starts or lets go on after
+// them comes later in the calls.
+const ahfRec = `put() { { flock 9 && printf '%s\n' "$1" >&9; } 9>>'@CALLS@' || { printf '%s: not recorded: %s\n' "$0" "$1" >&2; exit 96; }; }
+rec() { r=$1; shift; for a in "$@"; do r="$r [$a]"; done; put "$r"; }
 `
 
 const (
@@ -58,7 +68,7 @@ const (
 CTL='@CTL@'
 ` + ahfRec + `rec systemd-run "$@"
 t=no; [ -t 0 ] && t=yes
-printf 'systemd-run-stdin tty=%s\n' "$t" >>'@CALLS@'
+put "systemd-run-stdin tty=$t"
 unit='' pre=''
 while [ $# -gt 0 ]; do
   case $1 in
@@ -125,10 +135,14 @@ CTL='@CTL@'
   # show prints the fields of ctl/show-pin when a test pins them, else the
   # record the stub of systemd-run keeps (active, running and the probe's
   # record with status=0 once the probe passed); its last arguments are in
-  # ctl/show-args.
+  # ctl/show-args. A pinned record is of a unit that was started: show waits
+  # for the unit's gate (ctl/main.pid) before it prints one, so that the
+  # helper never goes on while the stub of systemd-run still records its
+  # call. For a unit that has not started in a minute the pin does not count.
   show)
     printf '%s\n' "$*" >"$CTL/show-args"
-    if [ -f "$CTL/show-pin" ]; then cat "$CTL/show-pin"; else cat "$CTL/show" 2>/dev/null || printf 'ActiveState=inactive\nSubState=dead\n'; fi
+    i=0; while [ -f "$CTL/show-pin" ] && [ ! -f "$CTL/main.pid" ] && [ "$i" -lt 600 ]; do sleep 0.1; i=$((i + 1)); done
+    if [ -f "$CTL/show-pin" ] && [ -f "$CTL/main.pid" ]; then cat "$CTL/show-pin"; else cat "$CTL/show" 2>/dev/null || printf 'ActiveState=inactive\nSubState=dead\n'; fi
     exit 0 ;;
   stop) rec systemctl "$@"; [ ! -f "$CTL/main.pid" ] || kill "$(cat "$CTL/main.pid")" 2>/dev/null; exit 0 ;;
 esac
@@ -152,12 +166,12 @@ CTL='@CTL@'
 esac
 rec sftp "$@"
 t=no; [ -t 0 ] && t=yes
-printf 'sftp-stdin bytes=%s tty=%s\n' "$(cat | wc -c)" "$t" >>'@CALLS@'
+put "sftp-stdin bytes=$(cat | wc -c) tty=$t"
 b='' prev=''
 for a; do [ "$prev" != -b ] || b=$a; prev=$a; done
 read -r cmd src dest <"$b"
-printf 'batch [%s] [%s] [%s]\n' "$cmd" "$src" "$dest" >>'@CALLS@'
-printf 'sftp-cred key=%s known=%s\n' "$(cat "$CREDENTIALS_DIRECTORY/fetch-key")" "$(cat "$CREDENTIALS_DIRECTORY/known_hosts")" >>'@CALLS@'
+rec batch "$cmd" "$src" "$dest"
+put "sftp-cred key=$(cat "$CREDENTIALS_DIRECTORY/fetch-key") known=$(cat "$CREDENTIALS_DIRECTORY/known_hosts")"
 if [ -f "$CTL/sftp-rc" ]; then cat "$CTL/sftp-msg" >&2; exit "$(cat "$CTL/sftp-rc")"; fi
 cat "$CTL/export/${src##*/}" >"$dest"
 `
@@ -195,7 +209,7 @@ case $1 in
     if [ -f "$CTL/netproof-fail" ]; then printf 'netproof: REFUSED: no program attached\033[2J\nresult: no proof\n'; exit 1; fi
     echo "netproof ok: unit $2"; exit 0 ;;
   stage)
-    printf 'stage-input sha=%s\n' "$(sha256sum <"$4" | cut -c1-64)" >>'@CALLS@'
+    put "stage-input sha=$(sha256sum <"$4" | cut -c1-64)"
     n=$(cat "$CTL/stage-n" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" >"$CTL/stage-n"
     d='@STAGES@'/$2.$(printf '%016x' "$n")
     mkdir -p "$d/bin"
@@ -208,7 +222,7 @@ case $1 in
     exit 0 ;;
   status) stages status-stages; echo "status: nothing owed"; flood status; exit 0 ;;
   --dry)
-    printf 'dry-sig %s\n' "$([ -f "$3/SHA256SUMS.sig" ] && echo yes || echo no)" >>'@CALLS@'
+    put "dry-sig $([ -f "$3/SHA256SUMS.sig" ] && echo yes || echo no)"
     # dry-die: the step dies before it writes its status, as when the
     # helper's subshell around it is killed: the stub kills that subshell.
     if [ -f "$CTL/dry-die" ]; then kill -KILL "$PPID"; exit 0; fi
@@ -669,6 +683,64 @@ func TestAuthorityHostFetch(t *testing.T) {
 		}
 	})
 
+	// The cases read the order of the calls from the lines of one file, so a
+	// line must be whole also when stubs record at the same time: here four
+	// at once, each a few calls one after the other, with a line longer than
+	// a shell writes in one go.
+	t.Run("RecordsOfStubsAtTheSameTimeAreWhole", func(t *testing.T) {
+		f := newAhf(t)
+		const stubs, calls = 4, 5
+		var wg sync.WaitGroup
+		want, errs := make([][]string, stubs), make([]error, stubs)
+		for i := range stubs {
+			name := []string{"mount", "umount"}[i%2]
+			var runs []*exec.Cmd
+			for n := range calls {
+				args := []string{"stub" + strconv.Itoa(i), "call" + strconv.Itoa(n)}
+				for a := range 60 {
+					args = append(args, strings.Repeat(string(rune('a'+i)), 100+a))
+				}
+				args = append(args, strings.Repeat(string(rune('A'+i)), 100_000), "end")
+				cmd := exec.Command(filepath.Join(f.root, "usr/bin", name), args...)
+				cmd.Env = []string{"PATH=" + filepath.Join(f.root, "usr/bin")}
+				runs = append(runs, cmd)
+				want[i] = append(want[i], name+" ["+strings.Join(args, "] [")+"]")
+			}
+			wg.Go(func() {
+				for _, cmd := range runs {
+					if out, err := cmd.CombinedOutput(); err != nil {
+						errs[i] = fmt.Errorf("%w: %.500s", err, out)
+						return
+					}
+				}
+			})
+		}
+		wg.Wait()
+		for i, err := range errs {
+			if err != nil {
+				t.Fatalf("stub %d: %v", i, err)
+			}
+		}
+		// Every line is the next call of one of the stubs, and none is
+		// missing.
+		lines := f.callLines()
+		for n, line := range lines {
+			whole := false
+			for i := range want {
+				if len(want[i]) != 0 && line == want[i][0] {
+					want[i], whole = want[i][1:], true
+					break
+				}
+			}
+			if !whole {
+				t.Fatalf("line %d of %d is not a whole record in its order: %d bytes, %.60q ... %.60q", n+1, len(lines), len(line), line, line[max(0, len(line)-60):])
+			}
+		}
+		if len(lines) != stubs*calls {
+			t.Errorf("%d records, want %d", len(lines), stubs*calls)
+		}
+	})
+
 	t.Run("TestModeIsRefusedAsRoot", func(t *testing.T) {
 		data, err := os.ReadFile(script)
 		if err != nil {
@@ -1101,6 +1173,11 @@ func TestAuthorityHostFetch(t *testing.T) {
 		}
 		if p, s := f.index("ah-switch [netproof]"), f.index("sftp "); p < 0 || s < p {
 			t.Errorf("sftp did not start after the proof: %v", f.callLines())
+		}
+		// The pinned record is there only once the unit runs its gate, so the
+		// unit's own calls come before the proof.
+		if u, c, p := f.index("systemd-run-stdin "), f.index("probe-connect "), f.index("ah-switch [netproof]"); u < 0 || c < u || p < c {
+			t.Errorf("the pinned record was given before the unit was started: %v", f.callLines())
 		}
 		// The record the stub of systemd-run keeps is the default: after the
 		// probe passed, active, running and the probe's record with status=0.
