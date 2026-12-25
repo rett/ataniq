@@ -169,26 +169,30 @@ func (j *managedJournal) seal() (string, error) {
 	return sealDigest(value), nil
 }
 
-func (j *managedJournal) recoverSealed(boot string, now func() time.Time, restore func(*managedJournal) error) error {
+// recoverSealed returns the digest of the seal that it accepted.
+func (j *managedJournal) recoverSealed(boot string, now func() time.Time, restore func(*managedJournal) error) (string, error) {
 	if err := j.readClean(); err != nil {
-		return err
+		return "", err
 	}
 	// resume advances the in-memory spending evidence. Keep the exact
 	// original seal for the final check before opening for append.
 	seal := j.cleanValue()
 	if err := j.clock.resume(boot); err != nil {
-		return err
+		return "", err
 	}
 	if err := restore(j); err != nil {
-		return err
+		return "", err
 	}
 	if now().Before(j.newest) {
-		return errors.New("control clock behind sealed history")
+		return "", errors.New("control clock behind sealed history")
 	}
 	if err := j.verifyValue(seal); err != nil {
-		return err
+		return "", err
 	}
-	return j.checkHistorySize()
+	if err := j.checkHistorySize(); err != nil {
+		return "", err
+	}
+	return sealDigest(seal), nil
 }
 
 func (j *managedJournal) readClean() error {

@@ -514,3 +514,77 @@ func TestManagedJournalSealFact(t *testing.T) {
 		t.Fatalf("no journal: sealed %v with digest %q", sealed, digest)
 	}
 }
+
+func TestManagedJournalAcceptedSeal(t *testing.T) {
+	r := newMRRig(t)
+	clock := &restartClock{newMRSleeper(), time.Now().Add(time.Hour)}
+	opts := controljournal.Options{Now: clock.Now, Rand: rand.Reader}
+	// open also gives the journal of a refused open, which the caller of
+	// openManagedJournal never sees.
+	open := func(fault func(string) error) (j, tried *managedJournal, err error) {
+		j, err = openManagedJournal(r.state, filepath.Join(r.state, "control"), filepath.Join(r.state, SeatGateDirName),
+			r.id.Binding, opts, false, mrBoot, func(j *managedJournal) error {
+				tried, j.fault = j, fault
+				return nil
+			})
+		return j, tried, err
+	}
+	refused := func(fault func(string) error) {
+		t.Helper()
+		j, tried, err := open(fault)
+		if err == nil || j != nil || tried == nil {
+			t.Fatal("open was not refused after the seal was read", err)
+		}
+		if tried.acceptedSeal != "" {
+			t.Fatalf("refused open kept %q", tried.acceptedSeal)
+		}
+	}
+
+	// The first open accepts the seal of the initializer.
+	given := pinDigest(t, r)
+	for range 2 {
+		j, _, err := open(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if j.acceptedSeal != given {
+			t.Fatalf("accepted %q, the close gave %q", j.acceptedSeal, given)
+		}
+		if pinDigest(t, r) == given {
+			t.Fatal("the open left the old seal in place")
+		}
+		digest, sealed, err := j.closeSealed()
+		if err != nil || !sealed || digest == given {
+			t.Fatal(digest, sealed, err)
+		}
+		given = digest
+	}
+
+	// Refused before the seal is accepted: a retry still accepts it.
+	clock.now = clock.now.Add(-time.Nanosecond)
+	refused(nil)
+	clock.now = clock.now.Add(time.Nanosecond)
+	j, _, err := open(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j.acceptedSeal != given {
+		t.Fatalf("retry accepted %q, the close gave %q", j.acceptedSeal, given)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Refused after it: the new run is added, but its pin is not written.
+	wrote := false
+	refused(func(stage string) error {
+		if stage == "write" {
+			wrote = true
+			return os.ErrPermission
+		}
+		return nil
+	})
+	if !wrote {
+		t.Fatal("refused before the new run")
+	}
+}

@@ -75,6 +75,11 @@ type managedJournal struct {
 	adds           []controljournal.OpenKeyAdd
 	clock          spendClock
 	fault          func(string) error // tests only
+
+	// acceptedSeal is the digest of the seal that this open accepted, the
+	// one closeSealed gave for the run before. Empty after a refused open
+	// and for a new journal. It never changes after the open.
+	acceptedSeal string
 }
 
 func controlFile(path string, flags int, uid uint32) (*os.File, error) {
@@ -180,10 +185,11 @@ func openManagedJournal(state, dir, gate string, binding instanceid.Binding, opt
 	if err != nil {
 		return nil, err
 	}
+	var accepted string
 	if !create {
 		// Open appends a run. A refusal during recovery must leave the
 		// previous run sealed so a corrected clock can retry it.
-		if err = j.recoverSealed(boot, opts.Now, restore); err != nil {
+		if accepted, err = j.recoverSealed(boot, opts.Now, restore); err != nil {
 			return nil, err
 		}
 		j.log, err = controljournal.Open(dir, opts)
@@ -219,6 +225,7 @@ func openManagedJournal(state, dir, gate string, binding instanceid.Binding, opt
 		}
 	}
 	j.adds = j.log.OpenKeyAdds()
+	j.acceptedSeal = accepted
 	j.active = true
 	return j, nil
 }
