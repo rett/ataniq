@@ -8540,6 +8540,7 @@ const (
 	dlakXStamped   = " A stand-in that has its stamp gets no exchange steps from the kit (refusal provisioned): use a new project for it."
 	dlakXAlone     = " The exchange steps are the exception: while the lead runs they may be typed on their own, only these, because they change no file of the lead, stop none of its units and need nothing that comes with its end."
 	dlakXDiffers   = ": if a value differs, remove both installed copies and stop."
+	dlakXUnitsOff  = ": if a value differs, type no further command of this step, do exchange-off, which removes both installed copies, and report."
 	dlakXClosed    = "The copies get mode 0600 first and 0644 only when their values match, because install follows a link that was swapped in after the kit's check, and a copy with mode 0644 would show a file of root's to every account."
 	dlakXCompare   = ": compare with the files at develop."
 )
@@ -9016,14 +9017,17 @@ func dlakXWant(t *testing.T) map[string][]string {
 			"stat -c '%U:%G %a %F' -- " + dlakXSock,
 			try("ataniq-dev-h01"),
 			try(dlakSampleVals.wu),
+			try(dlakXCollector),
 			view + " /usr/bin/ls -1A / /ataniq /ataniq/clone",
 			view + ` /usr/bin/ls /proc; echo "status $?"`,
 		},
 		"exchange-off": {
-			"systemctl disable --now " + dlakXSocket,
+			"systemctl stop " + dlakXSocket,
+			"systemctl disable " + dlakXSocket,
 			"systemctl stop 'ataniq-dev-exchange-sample@*.service'",
-			"rm -- " + dlakXUnits + dlakXSocket + " " + dlakXUnits + dlakXService,
+			"rm -f -- " + dlakXUnits + dlakXSocket + " " + dlakXUnits + dlakXService,
 			"systemctl daemon-reload",
+			"systemctl is-active " + dlakXSocket,
 		},
 	}
 }
@@ -9033,11 +9037,31 @@ func dlakXCommands(t *testing.T) {
 		for _, s := range dlakXSteps(t, string(dlakRead(t, dir+"/STEPS"))) {
 			want := dlakXWant(t)[s.id]
 			if s.id == "exchange-check" && !standin {
-				want = want[:5]
+				want = want[:6]
 			}
 			if !slices.Equal(s.cmds, want) {
 				t.Errorf("%s: the commands of %s are\n%s\nwant\n%s", dir, s.id, strings.Join(s.cmds, "\n"), strings.Join(want, "\n"))
 			}
+		}
+	}
+	// exchange-off works when a unit file is gone. A disable --now may fail on the
+	// missing file before it stops anything, so the stop of the socket is a command
+	// of its own and the first. No connection starts an instance after it, the
+	// instances end before their file goes, and the last command shows the state.
+	dlakUnprivileged(t)
+	for _, x := range dlakXRuns() {
+		out, _ := x.run(t, "")
+		cmds := dlakStepByID(dlakXSteps(t, dlakXOut(t, out, "STEPS")), "exchange-off").cmds
+		last := -1
+		for _, start := range []string{"systemctl stop " + dlakXSocket, "systemctl disable ", "systemctl stop 'ataniq-dev-exchange-sample@", "rm -f -- ", "systemctl daemon-reload", "systemctl is-active " + dlakXSocket} {
+			at := slices.IndexFunc(cmds, func(c string) bool { return strings.HasPrefix(c, start) })
+			if at != last+1 {
+				t.Errorf("%s: exchange-off has %q as command %d, want %d: %q", x.name, start, at+1, last+2, cmds)
+			}
+			last = at
+		}
+		if last != len(cmds)-1 || strings.Contains(strings.Join(cmds, "\n"), "--now") {
+			t.Errorf("%s: exchange-off does not end with the state of the socket, or stops it by a disable --now: %q", x.name, cmds)
 		}
 	}
 }
@@ -9076,13 +9100,21 @@ func dlakXDigests(t *testing.T) {
 		}
 		socket, service := sha(dlakXGolden+"/"+dlakXSocket), sha(dlakXGolden+"/"+dlakXService)
 		_, installed, ok = strings.Cut(dlakStepByID(steps, "exchange-units").text, "The third command is the sha256sum of the two installed files.")
-		if want := " It must print " + socket + " for " + dlakXUnits + dlakXSocket + " and " + service + " for " + dlakXUnits + dlakXService + ", the SHA-256 that the kit computed of the files it rendered" + dlakXDiffers; !ok || !strings.HasPrefix(installed, want) {
+		if want := " It must print " + socket + " for " + dlakXUnits + dlakXSocket + " and " + service + " for " + dlakXUnits + dlakXService + ", the SHA-256 that the kit computed of the files it rendered" + dlakXUnitsOff; !ok || !strings.HasPrefix(installed, want) {
 			t.Errorf("%s: after the sha256sum the text of exchange-units does not say %q: %s", what, want, installed)
 		}
 		if want := " Type the fourth command, the chmod, only when both values are the same. The fifth command is systemd-analyze verify. It must print nothing." +
 			" Its exit status is 0 even for a key that systemd does not know and ignores, so the output counts, not the status:" +
 			" on any line stop, type exchange-off and tell the lead. Type the sixth command, the reload, only when the fifth printed nothing."; !strings.HasSuffix(installed, want) {
 			t.Errorf("%s: exchange-units does not end with %q: %s", what, want, installed)
+		}
+		// After a difference the socket may still be on from an earlier run, so
+		// exchange-units ends with exchange-off. exchange-policy has no unit: it
+		// removes its two copies and stops.
+		for id, words := range map[string][2]string{"exchange-units": {dlakXUnitsOff, dlakXDiffers}, "exchange-policy": {dlakXDiffers, dlakXUnitsOff}} {
+			if text := dlakStepByID(steps, id).text; strings.Count(text, "if a value differs") != 1 || !strings.Contains(text, words[0]) || strings.Contains(text, words[1]) {
+				t.Errorf("%s: the step %s does not say %q alone for a difference: %s", what, id, words[0], text)
+			}
 		}
 		// No command reads an expected value from a file.
 		for _, s := range steps {
@@ -9111,8 +9143,8 @@ func dlakXDigests(t *testing.T) {
 	}
 }
 
-// dlakXWords: what the texts must say, and the one line that a refused try
-// prints, held to the command that prints it.
+// dlakXWords: what the texts must say, and the one line that a refused try or a
+// good measure prints, held to the command that prints it.
 func dlakXWords(t *testing.T) {
 	script := string(dlakRead(t, dlakScript))
 	if got := dlakQuoted(t, script, "K_EXCHANGE_KEEP"); got != dlakXKeep || strings.Count(script, dlakXKeep) != 1 {
@@ -9122,6 +9154,9 @@ func dlakXWords(t *testing.T) {
 	if !strings.Contains(connect, `"ataniq-intake connect: refused: %s\n"`) || dlakGoConst(t, "internal/exchange/exchangewire/wire.go", "CodeConnect") != "connect" {
 		t.Error("ataniq-intake connect prints another line for a refused connection")
 	}
+	if !strings.Contains(connect, "case cfg.Measure && a.Kind == exchangewire.KindSize:\n\t\tif _, err := fmt.Fprintf(stdout, \"%d\\n\", a.Size); err != nil {\n\t\t\treturn 1\n\t\t}\n\t\treturn 0\n") {
+		t.Error("ataniq-intake connect --measure prints another line for a size, or ends with another status")
+	}
 	for _, dir := range []string{dlakXGolden, dlakXUpdate} {
 		steps := dlakXSteps(t, string(dlakRead(t, dir+"/STEPS")))
 		for id, phrases := range map[string][]string{
@@ -9130,11 +9165,16 @@ func dlakXWords(t *testing.T) {
 			"exchange-on":     {"only after exchange-units and exchange-policy passed", "It starts no lead and no service instance", dlakXKeep},
 			"exchange-check": {"The first command must print enabled and the second active.", "The third must print " + dlakXCollector + ":root 600 socket.",
 				"the project's holder account ataniq-dev-h01", "the workload account ataniq-dev-w01", "The expected result of both is refused",
-				"exactly the line ataniq-intake connect: refused: connect, and then status 1.", "A socket that is off gives the same line", "On anything else do exchange-off, stop and report."},
+				"exactly the line ataniq-intake connect: refused: connect, and then status 1.", "A socket that is off gives the same line",
+				"The sixth runs the same line as the collecting account " + dlakXCollector + ". It must print one line with a whole number, the size in bytes of the lead's object store, and then status 0.",
+				"This is the only command of the step that shows that the service itself works: it runs all checks of the serving side and returns only that size, so it shows nothing of the workspace.",
+				"The line ataniq-intake connect: refused: CODE with any code, or anything else, means exchange-off, stop and report.", "On anything else do exchange-off, stop and report."},
 			"exchange-off": {"stop and disable the socket unit, end every collection that still runs, remove the two unit files and reload the unit manager.", dlakXKeep, "before the workspace is removed",
-				"whenever the systemd-analyze of exchange-units printed a line or exchange-check did not pass.",
-				"so it ends every collection that still runs. It comes before the rm", "its limit of 660 seconds, the limit of a collection while the socket is on.",
-				"The policy and the template of exchange-policy stay installed in /etc/ataniq-devlaunch/exchange."},
+				"whenever a SHA-256 of exchange-units differed, the systemd-analyze of exchange-units printed a line or exchange-check did not pass.",
+				"Type every command, also when an earlier one says that the unit is not loaded or that its file does not exist, because the files may be gone already.",
+				"The third command stops every service instance of this project, so it ends every collection that still runs. It comes before the rm", "its limit of 660 seconds, the limit of a collection while the socket is on.",
+				"The policy and the template of exchange-policy stay installed in /etc/ataniq-devlaunch/exchange.",
+				"The last command must not print active: inactive or unknown is right. If it prints active, stop and report."},
 		} {
 			for _, p := range phrases {
 				if text := dlakStepByID(steps, id).text; !strings.Contains(text, p) {
@@ -9144,7 +9184,7 @@ func dlakXWords(t *testing.T) {
 		}
 	}
 	check := dlakStepByID(dlakXSteps(t, string(dlakRead(t, dlakXGolden+"/STEPS"))), "exchange-check").text
-	for _, p := range []string{"under /: the names ataniq, bin, dev, lib, lib64 and usr, under /ataniq: the name clone, and under /ataniq/clone: the name sample.",
+	for _, p := range []string{"The seventh runs the bubblewrap words of the service unit", "The eighth tries to list /proc in the same view.", "under /: the names ataniq, bin, dev, lib, lib64 and usr, under /ataniq: the name clone, and under /ataniq/clone: the name sample.",
 		"/usr/bin/ls: cannot access '/proc': No such file or directory, and then status 2."} {
 		if !strings.Contains(check, p) {
 			t.Errorf("exchange-check does not say %q: %s", p, check)
@@ -9172,8 +9212,16 @@ func dlakXGuide(t *testing.T) {
 		"Nobody loosens a line of the second layer by hand on the host.", "correct it by a reviewed change of the kit", "`RuntimeMaxSec=660` is needed",
 		"The first two steps install their copies with mode 0600, compare the SHA-256 and only then give them mode 0644",
 		"it gets no part of the managed leads' network limit, `provider-only/1`", "`exchange-check` shows the view only for a stand-in workspace.",
+		"Then the same line runs as the collecting account. It must print one line with a whole number, the size in bytes of the lead's object store, and end with status 0.",
+		"This is the only command of the step that shows that the service itself works: it runs all checks of the serving side and returns only that size, so it shows nothing of the workspace, and it is printed for a stand-in and for a Claude lead alike.",
+		"The line `ataniq-intake connect: refused: CODE` with any code, or anything else, means `exchange-off`, stop and report.",
 		"`ataniq-intake connect: refused: connect`", dlakXKeep, "the removal: stops and disables the socket unit, stops every service instance of the project, removes the two files",
+		"If a value differs, type no further command of this step, do `exchange-off`, which removes both installed copies, and report: the socket may still be on from an earlier run.",
+		"whenever a SHA-256 of `exchange-units` differed, its `systemd-analyze` printed a line or `exchange-check` did not pass.",
+		"If a value differs, both installed copies are removed and the step stops.",
 		"It ends every collection that still runs", "The policy and the template stay installed.",
+		"Type every command, also when an earlier one says that the unit is not loaded or that its file does not exist, because the files may be gone already.",
+		"The last command, `systemctl is-active`, must not print `active`: `inactive` or `unknown` is right. If it prints `active`, stop and report.",
 		"a stand-in that has its stamp gets no exchange steps from the kit: use a new project for it.",
 		"They may be typed on their own while the lead runs, and then only these", "The other steps of an update wait until the lead has ended."} {
 		if !strings.Contains(flat, want) {
@@ -9336,20 +9384,24 @@ func TestDevLaunchAgentKitExchangeRefusals(t *testing.T) {
 
 // TestDevLaunchAgentKitExchangeNoViewForALogin: a workspace that holds a login is
 // looked at by no one, so exchange-check prints the listing of the service's view
-// for a stand-in only, and otherwise says why it does not.
+// for a stand-in only, and otherwise says why it does not. The measure of the
+// collecting account shows nothing of the workspace and is printed for both.
 func TestDevLaunchAgentKitExchangeNoViewForALogin(t *testing.T) {
 	dlakUnprivileged(t)
 	for _, x := range dlakXRuns() {
 		out, _ := x.run(t, "")
 		steps := dlakXSteps(t, dlakXOut(t, out, "STEPS"))
 		check := dlakStepByID(steps, "exchange-check")
+		if len(check.cmds) < 6 || check.cmds[5] != dlakXWant(t)["exchange-check"][5] || !strings.HasPrefix(check.cmds[5], "runuser -u "+dlakXCollector+" -- ") {
+			t.Errorf("%s: the sixth command of exchange-check is not the collecting account's measure: %q", x.name, check.cmds)
+		}
 		if x.agent == dlakStandin {
-			if len(check.cmds) != 7 || !strings.Contains(check.cmds[5], "/usr/bin/bwrap ") || !strings.Contains(check.cmds[5], "/usr/bin/ls -1A / /ataniq /ataniq/clone") {
+			if len(check.cmds) != 8 || !strings.Contains(check.cmds[6], "/usr/bin/bwrap ") || !strings.Contains(check.cmds[6], "/usr/bin/ls -1A / /ataniq /ataniq/clone") {
 				t.Errorf("%s: exchange-check does not list the view: %q", x.name, check.cmds)
 			}
 			continue
 		}
-		if len(check.cmds) != 5 || !strings.Contains(check.text, "a workspace that holds a login is looked at by no one") {
+		if len(check.cmds) != 6 || !strings.Contains(check.text, "a workspace that holds a login is looked at by no one") {
 			t.Errorf("%s: exchange-check has %d commands or does not say why it prints no listing: %s", x.name, len(check.cmds), check.text)
 		}
 		for _, s := range steps {

@@ -2508,11 +2508,12 @@ The steps, in the order they print, after all others:
 1. `exchange-units` (root, lead): installs the two files into `/etc/systemd/system`,
    as root's, and prints the `sha256sum` of the installed copies. The text of the step
    holds the two values that the kit computed of the files it rendered. If a value
-   differs, both installed copies are removed and the step stops. Otherwise they get
-   mode 0644, and `systemd-analyze verify` reads them. It must print nothing: its exit
-   status is 0 even for a key that systemd ignores, so the output counts. On any line
-   the step stops and `exchange-off` comes next. Only then comes the reload of the unit
-   manager. The step starts nothing.
+   differs, type no further command of this step, do `exchange-off`, which removes both
+   installed copies, and report: the socket may still be on from an earlier run.
+   Otherwise they get mode 0644, and `systemd-analyze verify` reads them. It must print
+   nothing: its exit status is 0 even for a key that systemd ignores, so the output
+   counts. On any line the step stops and `exchange-off` comes next. Only then comes the
+   reload of the unit manager. The step starts nothing.
 2. `exchange-policy` (root, owner): the owner installs the project's policy and
    template as `/etc/ataniq-devlaunch/exchange/PROJECT.policy.json` and
    `PROJECT.intake.json`, as root's. They come from the lead's checkout, so the
@@ -2527,13 +2528,25 @@ The steps, in the order they print, after all others:
    and type of the socket file, and one try to connect as the project's holder account
    and one as the workload account. Each try must print
    `ataniq-intake connect: refused: connect` and end with status 1. A socket that is
-   off gives the same line, so the state comes first. For a stand-in it also lists the
-   view: `/`, `/ataniq` and `/ataniq/clone`, and a try to list `/proc`, which must fail.
+   off gives the same line, so the state comes first. Then the same line runs as the
+   collecting account. It must print one line with a whole number, the size in bytes of
+   the lead's object store, and end with status 0. This is the only command of the step
+   that shows that the service itself works: it runs all checks of the serving side and
+   returns only that size, so it shows nothing of the workspace, and it is printed for a
+   stand-in and for a Claude lead alike. The line `ataniq-intake connect: refused: CODE`
+   with any code, or anything else, means `exchange-off`, stop and report. For a
+   stand-in the step then also lists the view: `/`, `/ataniq` and `/ataniq/clone`, and a
+   try to list `/proc`, which must fail.
 5. `exchange-off` (root, lead): the removal: stops and disables the socket unit, stops
    every service instance of the project, removes the two files and reloads the unit
-   manager. It comes before the workspace is removed. It ends every collection that
-   still runs, and it does so before the files go: an instance whose unit file is gone
-   may lose its time limit. The policy and the template stay installed.
+   manager. It comes before the workspace is removed, and whenever a SHA-256 of
+   `exchange-units` differed, its `systemd-analyze` printed a line or `exchange-check`
+   did not pass. Type every command, also when an earlier one says that the unit is
+   not loaded or that its file does not exist, because the files may be gone already. It
+   ends every collection that still runs, and it does so before the files go: an
+   instance whose unit file is gone may lose its time limit. The policy and the template
+   stay installed. The last command, `systemctl is-active`, must not print `active`:
+   `inactive` or `unknown` is right. If it prints `active`, stop and report.
 
 `exchange-check` shows the view only for a stand-in workspace. A Claude lead's holds a
 login, and a workspace that holds a login is looked at by no one. The kit then prints
