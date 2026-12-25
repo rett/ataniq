@@ -621,8 +621,8 @@ accounts, the installed agents, the exported captures, the exchange's files or
 the dev executable folder. It never deletes below the daemon's runtime folder,
 `/run/ataniq-devlaunch-instance`: it only looks there. It stops, starts and
 restarts nothing, asks no daemon and runs no git and no file of the workspace. It
-prints no name from below the workspace it removes, and it opens no recording and prints no
-name, size or time of one.
+prints no name from below the workspace it removes, and it opens no recording and
+prints no name, size or time of one.
 
 Know this before you start:
 
@@ -637,14 +637,16 @@ Know this before you start:
 
 ### Modes of the remove kit and who runs each
 
-```
-remove-kit.sh --dry --project NAME
-remove-kit.sh --self-test
-remove-kit.sh --self-test tree ROOT
-remove-kit.sh --self-test run ROOT --project NAME [--confirm DIGEST] [--stop-after STEP]
-remove-kit.sh --self-test apply ROOT
-remove-kit.sh --run --project NAME [--confirm DIGEST]
-```
+Each call is `remove-kit.sh`, a mode and the mode's arguments, in this order:
+
+| Mode | Arguments |
+|---|---|
+| `--dry` | `--project NAME` |
+| `--self-test` | none |
+| `--self-test tree` | `ROOT` |
+| `--self-test run` | `ROOT --project NAME [--confirm DIGEST] [--stop-after STEP]` |
+| `--self-test apply` | `ROOT` |
+| `--run` | `--project NAME [--confirm DIGEST]` |
 
 - `--run` is the lead's to run, as root, on the scratch machine only, never on the
   authority host or the AI host, each run logged, and only when the owner's word
@@ -677,7 +679,7 @@ as root: on the scratch machine they are the lead's, each logged.
 | `exchange-off` | root, lead | The agent kit's step of that name, all six commands: see [The exchange units](#the-exchange-units). |
 | `retire` | root, lead | `ataniqd-devlaunch admin retire --project NAME`, which removes the runtime folders of the project's launches: see [Runtime files and the admin retire](#runtime-files-and-the-admin-retire). |
 | `word` | root, owner | The owner types the word file. |
-| `plan` | root, lead | `remove-kit.sh --run --project NAME`: read the plan. |
+| `plan` | root, lead | `remove-kit.sh --run` with `--project NAME`: read the plan. |
 | `apply` | root, lead | The same command with `--confirm DIGEST`. |
 | `tell-daemon` | root, lead | `admin retire` once more: the daemon reads the mark of the removal. The last line must be `NAME: removed yes`. |
 
@@ -723,7 +725,7 @@ leave `period-start.tmp` and `period-start` as one file with two names.
 
 ### The plan, the digest and the confirmation
 
-`--run --project NAME` first makes every check of the table below. It changes
+`--run` with `--project NAME` first makes every check of the table below. It changes
 nothing, prints the plan with its exact commands and files, and ends with
 `plan sha256 DIGEST` and exit status 3. The lead reads the plan and types the same
 command with `--confirm DIGEST`. The kit then makes the plan again. If its digest is

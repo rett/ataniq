@@ -2207,10 +2207,10 @@ func TestDevLaunchRemoveKitGuide(t *testing.T) {
 			t.Errorf("the section does not say: %s", want)
 		}
 	}
-	for _, mode := range []string{"--dry --project NAME", "--self-test", "--self-test tree ROOT", "--self-test run ROOT --project NAME [--confirm DIGEST] [--stop-after STEP]",
-		"--self-test apply ROOT", "--run --project NAME [--confirm DIGEST]"} {
-		if !strings.Contains(section, "\nremove-kit.sh "+mode+"\n") {
-			t.Errorf("the section does not name the mode %s", mode)
+	for _, m := range [][2]string{{"--dry", "`--project NAME`"}, {"--self-test", "none"}, {"--self-test tree", "`ROOT`"},
+		{"--self-test run", "`ROOT --project NAME [--confirm DIGEST] [--stop-after STEP]`"}, {"--self-test apply", "`ROOT`"}, {"--run", "`--project NAME [--confirm DIGEST]`"}} {
+		if !strings.Contains(section, "\n| `"+m[0]+"` | "+m[1]+" |\n") {
+			t.Errorf("the section does not give the mode %s with its arguments %s", m[0], m[1])
 		}
 	}
 	_, teardown, _ := strings.Cut(string(dlakRead(t, dlakReadme)), "\n## Teardown\n")
