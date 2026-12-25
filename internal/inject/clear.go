@@ -206,17 +206,21 @@ func (k *look) check(v View, write func([]byte) error) error {
 	if scr.BackgroundTask {
 		rd.fail("the screen shows a background task")
 	}
+	begun := m.Begun || r.res.Keys > 0
 	held := false
 	switch {
 	case !scr.Composer:
 		rd.fail("no composer")
 	case r.res.Keys > 0 && !m.owns(scr, true):
 		rd.fail("the composer holds other text after a removal key")
-	case !m.owns(scr, m.Begun || r.res.Keys > 0), m.key == "":
+	case !m.owns(scr, begun), m.key == "":
 		held = len(rd.Failed) == 0
 		rd.fail(heldDetail)
 	}
-	if !scr.CursorAtEnd {
+	// A key that took a wrapped row away left the blank of the wrap behind the row
+	// above, and the cursor stands behind that blank. Before a removal has begun the
+	// blank would be one that somebody typed.
+	if !scr.CursorAtEnd && !(begun && scr.CursorPastBlank) {
 		rd.fail("cursor not at the end of the composer")
 	}
 	if scr.ComposerRows > maxClearRows {

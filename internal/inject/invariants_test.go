@@ -238,7 +238,10 @@ func checkKeys(t *testing.T, f *fake, m Message, res Result, inv invariants) {
 		if !rd.Composer || rd.ComposerEmpty || !whole && !part {
 			t.Errorf("key %d was written over %q, which is not the caller's text alone", n, rd.ComposerText)
 		}
-		if s := e.snap; s.CursorHidden || !rd.CursorAtEnd || rd.ComposerRows > 12 {
+		// One column behind the end is the blank of a wrap, and only a key can have
+		// brought the cursor there.
+		atEnd := rd.CursorAtEnd || (i > 0 || f.removal.Begun) && rd.CursorPastBlank
+		if s := e.snap; s.CursorHidden || !atEnd || rd.ComposerRows > 12 {
 			t.Errorf("key %d was written with the cursor at %d,%d (hidden %t) of a composer of %d rows", n, s.CursorX, s.CursorY, s.CursorHidden, rd.ComposerRows)
 		}
 		// Never while the agent works or asks something, as far as anything

@@ -3,6 +3,7 @@ package inject
 import (
 	"context"
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -26,6 +27,100 @@ var (
 // oldMarker is a marker with the lines the tests say the caller's paste had. The
 // client has given it another number since.
 const oldMarker = "[Pasted text #7 +5 lines]"
+
+// recordedClears are the recorded sessions in which a client got one Ctrl+U after
+// another: what the composer held, the removal of it, and the screens, the first
+// before any key and each other after one more. Two sessions can share a screen.
+var recordedClears = func() []recordedClear {
+	const header = "[ataniq-msg id=sample-1 from=ataniq kind=desk]"
+	rows := header + "\nPlease read the notes.\nTell me what comes next."
+	line := "One long line for the test:"
+	for i := range 40 {
+		line += fmt.Sprintf(" word%02d", i)
+	}
+	points := Removal{
+		Text:   header + "\nThe first point.\nThe second point.\nThe third point.\nThe fourth point.\nThe last point.",
+		Marker: true, MarkerLines: 5,
+	}
+	return []recordedClear{
+		{"three rows", rows, "", Removal{Text: rows}, []string{"offline-paste-three-lines",
+			"offline-clear-rows-1", "offline-clear-rows-2", "offline-clear-rows-3", "offline-clear-rows-4", "offline-clear-rows-5"}},
+		{"a wrapped line", line, "", Removal{Text: line}, []string{"offline-clear-long",
+			"offline-clear-long-1", "offline-clear-long-2", "offline-clear-long-3", "offline-clear-long-4", "offline-clear-rows-5"}},
+		{"a marker", "", "[Pasted text #1 +5 lines]", points, []string{"offline-paste-collapsed", "offline-clear-rows-5"}},
+		{"three rows after an interrupt", rows, "", Removal{Text: rows}, []string{"offline-paste-three-lines",
+			"offline-clear-rows-1", "offline-clear-rows-2", "offline-clear-rows-3", "offline-clear-rows-4", "offline-interrupted-cleared"}},
+		{"a marker after an interrupt", "", "[Pasted text #2 +5 lines]", points, []string{"offline-marker-back", "offline-interrupted-cleared"}},
+	}
+}()
+
+type recordedClear struct {
+	name, text, marker string
+	removal            Removal
+	screens            []string
+}
+
+// playing makes the session show recorded screens: the first now, and the next one
+// after each Ctrl+U. The last is an empty composer, and the fake goes on from there.
+func (f *fake) playing(screens []string) *fake {
+	f.emu.snap = recordedSnap(f.t, screens[0], true)
+	rest := screens[1:]
+	f.onKey = func(f *fake) {
+		snap := recordedSnap(f.t, rest[0], true)
+		if rest = rest[1:]; len(rest) == 0 {
+			f.draft, f.marker, f.pending, f.cut, f.onKey = "", "", "", true, nil
+		}
+		f.push(f.echoDelay, func(e *emuState) { e.snap = snap })
+	}
+	return f
+}
+
+// TestRemovalRecorded: over the recorded screens the removal takes as many keys as
+// the recording did, and the new message follows. A removal that has begun goes on
+// from every screen of them, and one that has not touches none but the first.
+func TestRemovalRecorded(t *testing.T) {
+	for _, c := range recordedClears {
+		t.Run(c.name, func(t *testing.T) {
+			last := len(c.screens) - 1
+			start := func(i int, begun bool) *fake {
+				m := c.removal
+				m.Begun = begun
+				f := newFake351(t).removing(m)
+				f.clearKey = ctrlU
+				if i < last {
+					f.playing(c.screens[i:])
+				} else {
+					f.emu.snap = recordedSnap(t, c.screens[i], true)
+				}
+				return f
+			}
+			f := start(0, false)
+			wantSent(t, f, deliver(t, f, newMsg), last)
+			for i := range c.screens {
+				f := start(i, true)
+				wantSent(t, f, deliver(t, f, newMsg), last-i)
+				if i == 0 || i == last {
+					continue
+				}
+				f = start(i, false)
+				res := deliver(t, f, newMsg)
+				wantResult(t, res, WrittenNothing, OutcomeNotIdle)
+				wantKeys(t, f, res, 0, true)
+				if !res.HeldText {
+					t.Errorf("screen %d, none begun: %s", i, res.Readings())
+				}
+			}
+			// Without the key nothing is written over any of them.
+			for i := range last {
+				f := start(i, true)
+				f.clearKey = ""
+				res := deliver(t, f, newMsg)
+				wantResult(t, res, WrittenNothing, OutcomeNotIdle)
+				wantKeys(t, f, res, 0, true)
+			}
+		})
+	}
+}
 
 // holding puts text and a marker in the composer of an idle agent, an hour ago.
 func (f *fake) holding(draft, marker string) *fake {
@@ -175,6 +270,7 @@ func TestRemovalRefusals(t *testing.T) {
 	states := []refusal{
 		{"cursor not at the end", own, func(f *fake) { f.emu.snap.CursorX-- }, []string{cursor}},
 		{"cursor on the row above", own, func(f *fake) { f.emu.snap.CursorY-- }, []string{cursor}},
+		{"cursor one column behind the end, and no removal begun", own, func(f *fake) { f.emu.snap.CursorX++ }, []string{cursor}},
 		{"hidden cursor", own, func(f *fake) { f.emu.snap.CursorHidden = true }, []string{"state unknown", cursor}},
 		{"a turn by the report", own, func(f *fake) { f.emu.status.Report.State = osc7501.StateWorking }, []string{"state working"}},
 		{"a turn by the working line", own, func(f *fake) { f.mode = mWorking; f.emu.snap = f.snapshot() }, []string{"state working", "the screen shows a turn"}},
@@ -262,6 +358,7 @@ func TestRemovalStops(t *testing.T) {
 			{"a character behind", keySettleStep(2), func(f *fake) { f.draft += "x"; f.draw(f.echoDelay, false) }, 2, OutcomeNotIdle, "the composer holds other text after a removal key"},
 			{"a marker", keySettleStep(1), func(f *fake) { f.draft, f.marker = "", oldMarker; f.draw(f.echoDelay, false) }, 1, OutcomeNotIdle, "the composer holds other text after a removal key"},
 			{"cursor not at the end", keySettleStep(2), change(func(e *emuState) { e.snap.CursorX-- }), 2, OutcomeNotIdle, "cursor not at the end of the composer"},
+			{"cursor two columns behind the end", keySettleStep(2), change(func(e *emuState) { e.snap.CursorX += 2 }), 2, OutcomeNotIdle, "cursor not at the end of the composer"},
 			{"hidden cursor", keySettleStep(1), change(func(e *emuState) { e.snap.CursorHidden = true }), 1, OutcomeNotIdle, "state unknown"},
 			{"a turn", keySettleStep(1), evStartWorking, 1, OutcomeNotIdle, "state working"},
 			{"a turn by the report", keySettleStep(1), evReport(osc7501.StateWorking, false, 0), 1, OutcomeNotIdle, "state working"},
@@ -552,6 +649,31 @@ func TestRemovalBegun(t *testing.T) {
 			res := deliver(t, f, newMsg)
 			wantResult(t, res, WrittenNothing, OutcomeNotIdle)
 			wantKeys(t, f, res, 0, true)
+		})
+		t.Run("the cursor one column behind the end", func(t *testing.T) {
+			f := make().holding(oldMsg.Header, "").removing(begun)
+			f.emu.snap.CursorX++
+			wantSent(t, f, deliver(t, f, newMsg), 1)
+		})
+		t.Run("blank rows, the cursor one column behind the end", func(t *testing.T) {
+			f := make().holding("\n", "").removing(begun)
+			f.emu.snap.CursorX++
+			res := deliver(t, f, newMsg)
+			wantResult(t, res, WrittenNothing, OutcomeNotIdle)
+			wantKeys(t, f, res, 0, true)
+		})
+		// No recording has such a row. The cursor stands on its last character.
+		t.Run("a row filled to the edge", func(t *testing.T) {
+			f := make().holding("x", "").removing(Removal{Text: strings.Repeat("x", 300), Begun: true})
+			s := &f.emu.snap
+			s.Text = strings.Replace(s.Text, "❯\u00a0x", "❯\u00a0"+strings.Repeat("x", s.Cols-2), 1)
+			s.CursorX = s.Cols - 1
+			res := deliver(t, f, newMsg)
+			wantResult(t, res, WrittenNothing, OutcomeNotIdle)
+			wantKeys(t, f, res, 0, true)
+			if want := []string{"cursor not at the end of the composer"}; !slices.Equal(res.Before.Failed, want) {
+				t.Errorf("failed %q", res.Before.Failed)
+			}
 		})
 		t.Run("stopped after each key", func(t *testing.T) {
 			for n := 1; n <= 4; n++ {

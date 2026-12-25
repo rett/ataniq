@@ -280,15 +280,21 @@ type Result struct {
 // composer is on screen; it holds the caller's text whole and nothing else, or one
 // marker alone with the caller's number of lines, or, after the first key of this
 // call or with Removal.Begun, a beginning of the text or blank rows; the version
-// has a key; the cursor is at the end; the composer has at most 12 rows; the owner
-// has been quiet long enough and, before the first key only, the screen too; the
-// last two keys did not both leave the composer as it was; fewer than 24 were
-// written, the first of them less than 4 s ago; the context is alive and at least
-// 4 s are left before the deadline; and, read last, View.Pending is false. If not,
-// the fence ends: not idle, or blocked. After a key it settles (at least 50 ms) and
-// looks again. When the composer is then empty it settles once more (at least the
-// screen quiet), and step 4 follows unchanged: only an empty composer, on a screen
-// that shows the state, gets the paste.
+// has a key; the cursor is at the end or, after the first key of this call or with
+// Removal.Begun, one column behind it, where the blank of a wrapped line keeps it;
+// the composer has at most 12 rows; the owner has been quiet long enough and, before
+// the first key only, the screen too; the last two keys did not both leave the
+// composer as it was; fewer than 24 were written, the first of them less than 4 s
+// ago; the context is alive and at least 4 s are left before the deadline; and, read
+// last, View.Pending is false. If not, the fence ends: not idle, or blocked. After a
+// key it settles (at least 50 ms) and looks again. When the composer is then empty
+// it settles once more (at least the screen quiet), and step 4 follows unchanged:
+// only an empty composer, on a screen that shows the state, gets the paste.
+//
+// Behind a row filled to the edge of the screen there is no column for the cursor.
+// No such row is recorded: the widest ends two columns before the edge, and the
+// blank of its wrap has a row of its own. The fence would end there with not idle
+// and leave the text as it is.
 //
 // No version has a key today, so a look writes nothing, and text in the composer of
 // an idle client ends the fence with Result.HeldText.

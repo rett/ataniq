@@ -63,7 +63,8 @@
 // has just read the composer and found that text and nothing else, or its marker,
 // or, once a removal has begun, a beginning of it. The conditions, their order and
 // the bounds are in the comment of Deliver. The first check then runs unchanged, on
-// an empty composer.
+// an empty composer. The tests hold the removal against the recorded screens of a
+// client that got one Ctrl+U after another.
 //
 // It is switched off. The key is in the table of package versions, it is empty for
 // every version, and with an empty key no removal key is ever written. Then the
