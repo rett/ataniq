@@ -9,8 +9,8 @@ import (
 	"ataniq/internal/leadholder/wire"
 )
 
-// contradictory starts the detail of a result whose outcome and written do
-// not go together.
+// contradictory starts the detail of a result whose outcome, written and keys
+// do not go together.
 const contradictory = "contradictory result: "
 
 // WireResult maps the library's result to the result the control wire
@@ -18,6 +18,7 @@ const contradictory = "contradictory result: "
 //
 //	outcome            written           wire outcome  reason         written
 //	not idle           nothing           not-now       not-ready      nothing
+//	not idle, HeldText nothing           not-now       composer       nothing
 //	blocked            nothing           not-now       blocked        nothing
 //	untested version   nothing           refused       untested       nothing
 //	refused text       nothing           refused       text           nothing
@@ -29,9 +30,17 @@ const contradictory = "contradictory result: "
 //	died               unknown           uncertain     died           unknown
 //	any other pair                       uncertain     died           unknown
 //
-// A pair outside the table is a result the library never makes; it is
-// answered as the least that is known (something may have been written), and
-// its detail starts "contradictory result: ".
+// HeldText changes that one row and is not looked at in any other.
+//
+// Keys, the number of removal keys that were attempted, goes on unchanged. The
+// wire takes none with refused and with composer, and at most
+// wire.MaxInjectKeys with the others.
+//
+// A pair outside the table, or a number of keys that the wire does not take
+// with its row, is a result the library never makes; it is answered as the
+// least that is known (something may have been written), and its detail starts
+// "contradictory result: ". Its keys are then the nearest number that the wire
+// takes, and the readings in the detail say the library's own.
 //
 // The detail is the result's Readings alone when they already contain the
 // result's Detail (they begin with the outcome and what was written and hold
@@ -40,7 +49,15 @@ const contradictory = "contradictory result: "
 // cut to the wire's length by wire.SanitizeDetail. Nothing branches on it.
 // Every result returned passes wire.InjectResult.Validate.
 func WireResult(r inject.Result) wire.InjectResult {
-	out, ok := wireWords(r.Outcome, r.Written)
+	out, ok := wireWords(r.Outcome, r.Written, r.HeldText)
+	out.Keys = r.Keys
+	if !ok || out.Validate() != nil {
+		ok = false
+		out = wire.InjectResult{
+			Outcome: wire.InjectOutcomeUncertain, Reason: wire.InjectReasonDied, Written: wire.InjectWrittenUnknown,
+			Keys: min(max(r.Keys, 0), wire.MaxInjectKeys),
+		}
+	}
 	detail := r.Readings()
 	if !strings.Contains(detail, r.Detail) {
 		detail = r.Detail + " | " + detail
@@ -52,14 +69,16 @@ func WireResult(r inject.Result) wire.InjectResult {
 	return out
 }
 
-// wireWords is the table of WireResult. It reports false for a pair that is
-// not in it, with the words of the last row.
-func wireWords(o inject.Outcome, w inject.Written) (wire.InjectResult, bool) {
+// wireWords is the table of WireResult without its last row: it reports false
+// for a pair that is not in it.
+func wireWords(o inject.Outcome, w inject.Written, held bool) (wire.InjectResult, bool) {
 	words := func(o wire.InjectOutcome, r wire.InjectReason, w wire.InjectWritten) (wire.InjectResult, bool) {
 		return wire.InjectResult{Outcome: o, Reason: r, Written: w}, true
 	}
 	nothing := w == inject.WrittenNothing
 	switch {
+	case o == inject.OutcomeNotIdle && nothing && held:
+		return words(wire.InjectOutcomeNotNow, wire.InjectReasonComposer, wire.InjectWrittenNothing)
 	case o == inject.OutcomeNotIdle && nothing:
 		return words(wire.InjectOutcomeNotNow, wire.InjectReasonNotReady, wire.InjectWrittenNothing)
 	case o == inject.OutcomeBlocked && nothing:
@@ -84,7 +103,5 @@ func wireWords(o inject.Outcome, w inject.Written) (wire.InjectResult, bool) {
 			return words(wire.InjectOutcomeUncertain, wire.InjectReasonDied, wire.InjectWrittenUnknown)
 		}
 	}
-	return wire.InjectResult{
-		Outcome: wire.InjectOutcomeUncertain, Reason: wire.InjectReasonDied, Written: wire.InjectWrittenUnknown,
-	}, false
+	return wire.InjectResult{}, false
 }

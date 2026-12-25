@@ -166,3 +166,26 @@ func TestUnknownScreenLineFitsTheWireCut(t *testing.T) {
 		}
 	}
 }
+
+// The number of removal keys stands before the detail, and only when there is one.
+// The line stays inside its bound.
+func TestReadingsCountTheKeys(t *testing.T) {
+	r := Result{Outcome: OutcomeNotIdle, Written: WrittenNothing, Detail: "state working"}
+	const plain = "not idle, written nothing: state working; before: not read; after: not read"
+	if got := r.Readings(); got != plain {
+		t.Errorf("without keys: %q, want %q", got, plain)
+	}
+	// What the caller must remember, and that text is held, are not in the line.
+	r.HeldText, r.Pasted = true, Removal{Text: "SECRET", Marker: true, MarkerLines: 77, Begun: true}
+	if got := r.Readings(); got != plain {
+		t.Errorf("with a text to remember: %q, want %q", got, plain)
+	}
+	r.Keys = maxKeys
+	if got, want := r.Readings(), strings.Replace(plain, "nothing:", "nothing, keys 24:", 1); got != want {
+		t.Errorf("with keys: %q, want %q", got, want)
+	}
+	r.Detail = strings.Repeat("x", 2*maxReadingText)
+	if got := r.Readings(); len(got) != maxReadingText || !strings.HasPrefix(got, "not idle, written nothing, keys 24: x") {
+		t.Errorf("a long line has %d bytes", len(got))
+	}
+}

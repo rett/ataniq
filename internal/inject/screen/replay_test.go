@@ -24,7 +24,8 @@ type spanJSON struct {
 	To   int `json:"to"`
 }
 
-// wantJSON is a Reading as a fixture stores it.
+// wantJSON is a Reading as a fixture stores it. No fixture stores the last four
+// fields: recordedEnds and recordedPast in clear_test.go hold them.
 type wantJSON struct {
 	Known            bool     `json:"known,omitempty"`
 	Composer         bool     `json:"composer,omitempty"`
@@ -40,6 +41,10 @@ type wantJSON struct {
 	StateHidden      bool     `json:"state_hidden,omitempty"`
 	Working          bool     `json:"working,omitempty"`
 	Placeholder      bool     `json:"placeholder,omitempty"`
+	ComposerRows     int      `json:"-"`
+	CursorAtEnd      bool     `json:"-"`
+	CursorPast       int      `json:"-"`
+	TextEnd          int      `json:"-"`
 }
 
 func toWant(r Reading) wantJSON {
@@ -49,6 +54,7 @@ func toWant(r Reading) wantJSON {
 		Dialog: r.Dialog, DialogMarks: r.DialogMarks, BackgroundTask: r.BackgroundTask,
 		Mode: r.Mode, PastedMarker: r.PastedMarker, Notes: r.Notes, StateHidden: r.StateHidden,
 		Working: r.Working, Placeholder: r.Placeholder,
+		ComposerRows: r.ComposerRows, CursorAtEnd: r.CursorAtEnd, CursorPast: r.CursorPast, TextEnd: r.TextEnd,
 	}
 }
 
@@ -142,8 +148,9 @@ func normalise(w wantJSON) wantJSON {
 }
 
 // TestReplay reads every recorded screen and compares the whole reading with
-// the fixture's want. A new fixture needs no code: copy a screen into
-// testdata, write its <name>.json, and run once with -update.
+// the fixture's want. A new fixture needs no code but, for a claude composer,
+// its row in recordedEnds: copy a screen into testdata, write its <name>.json,
+// and run once with -update.
 func TestReplay(t *testing.T) {
 	all := loadAll(t)
 	if len(all) < 25 {
@@ -151,7 +158,7 @@ func TestReplay(t *testing.T) {
 	}
 	for _, l := range all {
 		t.Run(l.runtime+"/"+l.name, func(t *testing.T) {
-			got := normalise(toWant(recogniserFor(t, l).Read(l.snap())))
+			got := normalise(toWant(withoutEnd(recogniserFor(t, l).Read(l.snap()))))
 			if *update {
 				l.fix.Want = got
 				out, err := json.MarshalIndent(l.fix, "", " ")
@@ -172,7 +179,8 @@ func TestReplay(t *testing.T) {
 }
 
 // TestWantCoversReading keeps wantJSON in step with Reading: a new field of
-// Reading must be stored in the fixtures too.
+// Reading must be stored in the fixtures too, or be held as recordedEnds holds
+// two and recordedPast two.
 func TestWantCoversReading(t *testing.T) {
 	if a, b := reflect.TypeOf(Reading{}).NumField(), reflect.TypeOf(wantJSON{}).NumField(); a != b {
 		t.Fatalf("Reading has %d fields, wantJSON %d", a, b)
@@ -900,6 +908,12 @@ func FuzzRead(f *testing.F) {
 		}
 		if got.PastedMarker && (!got.Composer || got.ComposerEmpty) {
 			t.Fatalf("pasted marker without a composer that holds text: %+v", got)
+		}
+		if got.CursorPast != 0 && (got.CursorPast < 0 || got.CursorPast != cx-got.TextEnd || got.CursorAtEnd || !got.CursorInComposer || got.ComposerEmpty) {
+			t.Fatalf("the cursor in column %d is %d columns behind the end, and %+v", cx, got.CursorPast, got)
+		}
+		if got.TextEnd < 0 || got.TextEnd > 0 && !got.Composer {
+			t.Fatalf("the text ends in column %d: %+v", got.TextEnd, got)
 		}
 		if got.CursorInComposer && !got.Composer {
 			t.Fatalf("cursor in a composer that is not there: %+v", got)

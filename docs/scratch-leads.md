@@ -552,10 +552,11 @@ that may have reached the lead, and not by one that was not delivered.** Once th
 holder and writes the request frame) the message is spent, and stays spent unless
 nothing reached the lead, which is known in one of three ways:
 
-- its answer decodes, is a valid result, and says `not-now` (reason `not-ready`
-  or `blocked`) or `refused` (reason `untested` or `text`) with `written`
+- its answer decodes, is a valid result, and says `not-now` (reason `not-ready`,
+  `blocked` or `composer`) or `refused` (reason `untested` or `text`) with `written`
   `nothing`; the daemon then writes the `inject-result` line of the message to the
-  evidence; or
+  evidence (the holder of a scratch lead removes no text from a composer and never
+  gives the reason `composer`: text there is `not-ready`); or
 - it refuses the request itself, with the code `disabled`, `wrong-epoch` or
   `bad-request` (an answer with no result: the receipt is `unavailable` with
   `holder-` and the code, or `refused` `stale-epoch` for `wrong-epoch`); the

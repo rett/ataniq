@@ -427,6 +427,7 @@ func testSendResults(t *testing.T) {
 		{"submitted", injectSubmitted, resultDone, ""},
 		{"not ready", sendAnswer(wire.InjectOutcomeNotNow, wire.InjectReasonNotReady, wire.InjectWrittenNothing), resultNotDone, clientapi.SendNotReady},
 		{"dialog", sendAnswer(wire.InjectOutcomeNotNow, wire.InjectReasonBlocked, wire.InjectWrittenNothing), resultNotDone, clientapi.SendBlocked},
+		{"composer", sendAnswer(wire.InjectOutcomeNotNow, wire.InjectReasonComposer, wire.InjectWrittenNothing), resultNotDone, clientapi.SendComposer},
 		{"untested", sendAnswer(wire.InjectOutcomeRefused, wire.InjectReasonUntested, wire.InjectWrittenNothing), resultNotDone, clientapi.SendUntested},
 		{"text", sendAnswer(wire.InjectOutcomeRefused, wire.InjectReasonText, wire.InjectWrittenNothing), resultNotDone, clientapi.SendTextRefused},
 		{"disabled", refusal(wire.CodeDisabled), resultNotDone, clientapi.SendDisabled},
@@ -454,6 +455,7 @@ func testSendResultWords(t *testing.T) {
 	for got, want := range map[string]wire.InjectReason{
 		clientapi.SendNotReady: wire.InjectReasonNotReady, clientapi.SendBlocked: wire.InjectReasonBlocked,
 		clientapi.SendUntested: wire.InjectReasonUntested, clientapi.SendTextRefused: wire.InjectReasonText,
+		clientapi.SendComposer: wire.InjectReasonComposer,
 	} {
 		if got != string(want) {
 			t.Errorf("receipt word %q, holder word %q", got, want)

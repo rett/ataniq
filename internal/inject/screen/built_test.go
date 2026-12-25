@@ -2,6 +2,7 @@ package screen
 
 import (
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -659,7 +660,7 @@ func TestClaude325ReadingsUnchanged(t *testing.T) {
 		n++
 		rec := recogniserFor(t, l)
 		s, want := l.snap(), normalise(l.fix.Want)
-		if got := normalise(toWant(rec.Read(s))); !reflect.DeepEqual(got, want) {
+		if got := normalise(toWant(withoutEnd(rec.Read(s)))); !reflect.DeepEqual(got, want) {
 			t.Errorf("%s as recorded:\n got  %+v\n want %+v", l.name, got, want)
 		}
 		// Hidden, a composer loses its cursor and its emptiness. Visible, a
@@ -670,7 +671,7 @@ func TestClaude325ReadingsUnchanged(t *testing.T) {
 		if text, ok := flippedText[l.name]; ok {
 			want.ComposerText = text
 		}
-		if got := normalise(toWant(rec.Read(s))); !reflect.DeepEqual(got, want) {
+		if got := normalise(toWant(withoutEnd(rec.Read(s)))); !reflect.DeepEqual(got, want) {
 			t.Errorf("%s with the cursor flag flipped:\n got  %+v\n want %+v", l.name, got, want)
 		}
 	}
@@ -711,7 +712,7 @@ func TestAcceptEditsFixtures(t *testing.T) {
 		if !l.fix.CursorHidden {
 			t.Errorf("%s: recorded with a visible cursor", l.name)
 		}
-		if got := recogniserFor(t, l).Read(l.snap()); !reflect.DeepEqual(got, w) {
+		if got := withoutEnd(recogniserFor(t, l).Read(l.snap())); !reflect.DeepEqual(got, w) {
 			t.Errorf("%s:\n got  %+v\n want %+v", l.name, got, w)
 		}
 	}
@@ -873,19 +874,19 @@ func TestComposer351(t *testing.T) {
 
 	want := Reading{Known: true, Composer: true, ComposerEmpty: true, CursorInComposer: true, Mode: "acceptEdits"}
 	for _, blank := range []string{"❯\u00a0", "❯ ", "❯", "❯" + strings.Repeat(" ", 79)} {
-		if got := rec.Read(build("", blank)); !reflect.DeepEqual(got, want) {
+		if got := withoutEnd(rec.Read(build("", blank))); !reflect.DeepEqual(got, want) {
 			t.Fatalf("composer %q: %+v, want %+v", blank, got, want)
 		}
 	}
 	want.Placeholder = true
-	if got := rec.Read(faint(build("", hint), 2, len([]rune(hint)))); !reflect.DeepEqual(got, want) {
+	if got := withoutEnd(rec.Read(faint(build("", hint), 2, len([]rune(hint))))); !reflect.DeepEqual(got, want) {
 		t.Errorf("a faint hint: %+v, want %+v", got, want)
 	}
 
 	// The agents hint is known over a composer that holds nothing, or that shows
 	// nothing: with the cursor hidden, the recorded blank rows say no more.
 	want.Placeholder = false
-	if got := rec.Read(build(agents, "❯ ")); !reflect.DeepEqual(got, want) {
+	if got := withoutEnd(rec.Read(build(agents, "❯ "))); !reflect.DeepEqual(got, want) {
 		t.Errorf("the agents hint: %+v, want %+v", got, want)
 	}
 	if got := rec.Read(hide(build(agents, "❯ "))); !got.Known || got.ComposerEmpty || got.StateHidden {
@@ -991,7 +992,7 @@ func TestHoldsOnly(t *testing.T) {
 	}
 	// On the recorded screens: every marker the fence could see alone, and none
 	// that stands beside typed or pasted text.
-	alone := map[string]bool{"offline-paste-collapsed": true, "offline-working-paste-collapsed": true}
+	alone := map[string]bool{"offline-paste-collapsed": true, "offline-working-paste-collapsed": true, "offline-marker-back": true}
 	for _, l := range loadAll(t) {
 		if r := recogniserFor(t, l).Read(l.snap()); r.HoldsOnlyMarker() != alone[l.name] {
 			t.Errorf("%s %s: HoldsOnlyMarker %t for %q", l.version, l.name, r.HoldsOnlyMarker(), r.ComposerText)
@@ -1164,6 +1165,11 @@ func TestOfflineFixtures351(t *testing.T) {
 		row    = "This line is longer than one row of the composer at eighty columns, so that"
 		marker = "[Pasted text #1 +5 lines]"
 
+		long1 = "One long line for the test: word00 word01 word02 word03 word04 word05 word06"
+		long2 = long1 + "\nword07 word08 word09 word10 word11 word12 word13 word14 word15 word16"
+		long3 = long2 + "\nword17 word18 word19 word20 word21 word22 word23 word24 word25 word26 word27"
+		long4 = long3 + "\nword28 word29 word30 word31 word32 word33 word34 word35 word36 word37"
+
 		atMenu      = header + "\nPlease look at @no"
 		commandMenu = header + "\nPlease run /mod"
 	)
@@ -1202,12 +1208,75 @@ func TestOfflineFixtures351(t *testing.T) {
 		"working-paste":     works(holds(three)),
 		"working-text":      works(holds("and then say goodbye")),
 
+		"clear-long":   holds(long4 + "\nword38 word39"),
+		"clear-long-1": holds(long4),
+		"clear-long-2": holds(long3),
+		"clear-long-3": holds(long2),
+		"clear-long-4": holds(long1),
+		"clear-rows-1": holds(header + "\nPlease read the notes."),
+		"clear-rows-2": holds(header + "\nPlease read the notes."),
+		"clear-rows-3": holds(header),
+		"clear-rows-4": holds(header),
+		"clear-rows-5": empty,
+
 		"paste-at-menu":      holds(atMenu),
 		"paste-command-menu": holds(commandMenu),
 
 		"paste-after-text":        pasted("kept words [Pasted text #1 +60 lines]"),
 		"paste-collapsed":         pasted(marker),
 		"working-paste-collapsed": works(pasted(marker)),
+	}
+	// The one marker above the resting footer, which shows the mode.
+	back := holds("[Pasted text #2 +5 lines]")
+	back.PastedMarker = true
+	want["marker-back"] = back
+	// Texts with blanks or a long word: their rows, and how many of them hold what is
+	// left before any key and after each Ctrl+U.
+	for _, c := range []struct {
+		name string
+		rows []string
+		left []int
+	}{
+		{"clear-two-blanks", []string{
+			"alpha  bravo  charlie  delta  echo  foxtrot  golf  hotel  india  juliet",
+			"kilo  lima  mike  november  oscar  papa  quebec  romeo  sierra  tango",
+			"uniform  victor  whiskey  xray  yankee  zulu  alpha  bravo  charlie  delta",
+			"echo  foxtrot  golf  hotel  india",
+		}, []int{4, 3, 2, 1}},
+		{"clear-three-blanks", []string{
+			"alpha   bravo   charlie   delta   echo   foxtrot   golf   hotel   india",
+			"juliet   kilo   lima   mike   november   oscar   papa   quebec   romeo",
+			"sierra   tango   uniform   victor   whiskey   xray   yankee   zulu   alpha",
+			"bravo   charlie   delta   echo",
+		}, []int{4, 3, 2, 1}},
+		{"clear-end-blank", []string{"please read the notes and say what is in them"}, []int{1}},
+		{"clear-end-blank-wrapped", []string{
+			"alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima",
+			"mike november oscar papa quebec romeo sierra tango uniform victor whiskey",
+			"xray yankee zulu alpha bravo charlie delta echo",
+		}, []int{3, 2, 1}},
+		{"clear-long-word", []string{"look at " + strings.Repeat("a", 68), strings.Repeat("a", 32) + " and say what it is"}, []int{2, 1}},
+		{"clear-only-long-word", []string{strings.Repeat("b", 76), strings.Repeat("b", 76), strings.Repeat("b", 48)}, []int{3, 2, 1}},
+		{"clear-mixed", []string{
+			"Read the notes.  Then write a short answer for the reader.  Keep it plain.",
+			"Do not change any file.  When all is done, say so in one line.  Wait for the",
+			"next message.",
+		}, []int{3, 2, 1}},
+		{"clear-break", []string{
+			"alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima",
+			"mike november oscar papa quebec romeo sierra tango uniform victor whiskey",
+			"",
+			"alpha  bravo  charlie  delta  echo  foxtrot  golf  hotel  india  juliet",
+			"kilo  lima  mike  november  oscar  papa  quebec  romeo  sierra  tango",
+		}, []int{5, 4, 2, 2, 2}},
+	} {
+		for keys, n := range c.left {
+			name := c.name
+			if keys > 0 {
+				name += "-" + strconv.Itoa(keys)
+			}
+			want[name] = holds(strings.Join(c.rows[:n], "\n"))
+		}
 	}
 	// What makes the others unknown, as their note says it.
 	unknown := map[string]string{
@@ -1228,7 +1297,7 @@ func TestOfflineFixtures351(t *testing.T) {
 		if l.runtime != "claude" || l.version != "2.1.351" || l.fix.CursorHidden {
 			t.Errorf("%s %s %s: cursor hidden %v", l.runtime, l.version, l.name, l.fix.CursorHidden)
 		}
-		got := recogniserFor(t, l).Read(l.snap())
+		got := withoutEnd(recogniserFor(t, l).Read(l.snap()))
 		notes := got.Notes
 		got.Notes = nil
 		if note, ok := unknown[name]; ok {

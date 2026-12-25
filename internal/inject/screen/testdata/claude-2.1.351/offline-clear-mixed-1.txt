@@ -1,0 +1,24 @@
+
+ ▐▛███▛█   Claude Code v2.1.351
+▝▜██████▀  Model name with medium effort · API Usage Billing
+ ▝▝   ▝▝   /work/sample
+
+
+
+
+
+
+
+
+
+
+
+
+
+                                                  ctrl+y to paste deleted text
+────────────────────────────────────────────────────────────────────────────────
+❯ Read the notes.  Then write a short answer for the reader.  Keep it plain.
+  Do not change any file.  When all is done, say so in one line.  Wait for the
+
+────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ accept edits on (shift+tab to cycle)

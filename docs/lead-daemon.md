@@ -148,6 +148,26 @@ with send. If the control journal's sends cannot be read, the line is
 `send: off` with the reason, and no window can allow send. Every other build,
 and a phase 1 waiver, composes no send.
 
+The daemon reads the holder's answer into the receipt. `done` is only a submitted
+message, and `not-done` only an answer that says that nothing of this message was
+written, or that the holder takes no messages. Two reasons speak of text in the
+lead's composer:
+
+- `composer`, with `not-done`: the composer holds text that a send does not remove.
+  No byte was written.
+- `earlier-removed`: the holder wrote keys to take its own earlier text out of the
+  composer (`keys` in its answer). With `done` that text was removed and then this
+  message was submitted, so a `done` can have a reason. With `not-done` a check
+  refused after the keys. The reason then stands in place of the holder's own word,
+  `not-ready` or `blocked`.
+
+Keys change nothing of an `uncertain` answer. No version of an agent has a removal
+key yet, so no receipt says `earlier-removed` today (see
+[Removing the caller's own text](lead-injection.md#removing-the-callers-own-text)).
+A receipt speaks of its own send only. The journal keeps the outcome of the send
+that left the text. See
+[the results of a send](desk-control.md#results).
+
 ### Managed interrupt checks
 
 In the same build and under the same waiver of phase 2 at startup, the managed

@@ -84,9 +84,10 @@ func SendText(s LeadSend) (string, error) {
 	return header + "\n" + s.Text, nil
 }
 
-// The reasons of a send's receipt with the result "not-done": nothing was
-// written to the lead. A send can also end with a reason that other commands
-// have, such as "launch-changed". The first five are the holder's own words.
+// The reasons of a send's receipt. Each goes with the result "not-done": with
+// it nothing of this message was written to the lead. [SendEarlierRemoved]
+// also goes with "done". A send can also end with a reason that other commands
+// have, such as "launch-changed". The first six are the holder's own words.
 const (
 	// SendNotReady: the lead is working, or its screen is not one that takes
 	// a message. The same text may be sent again later.
@@ -99,9 +100,17 @@ const (
 	SendTextRefused = "text"
 	// SendDisabled: the lead's holder takes no messages.
 	SendDisabled = "disabled"
+	// SendComposer: the lead's composer holds text that a send does not
+	// remove, and nothing was written.
+	SendComposer = "composer"
 	// SendUnsettled: an earlier send to this launch is uncertain, and the
 	// request does not name it in UncertainID.
 	SendUnsettled = "unsettled"
+	// SendEarlierRemoved: keys were written to remove the text that an earlier
+	// send left unsent in the composer. With "done" that text was removed and
+	// then this message was sent. With "not-done" the keys were written and
+	// then a check refused: nothing of this message was written.
+	SendEarlierRemoved = "earlier-removed"
 )
 
 // CodeSendRefused is the answer of [OpLeadSend] that the daemon gives a send it
