@@ -21,7 +21,13 @@ import (
 // secret at the composer's handle and forgets it when the launch is closed or
 // retired.
 //
-// The file imports nothing that writes a file or encodes bytes: it can write
+// A dev launch build also has the code of a one-use file that carries the
+// secrets of released launches over a planned restart. That code, with the
+// table's two methods for it, is in devlaunch_handover_linux.go and in no
+// other build. Nothing calls it yet, so every restart is the one described
+// above.
+//
+// This file imports nothing that writes a file or encodes bytes: it can write
 // no file and encode no secret. Every value that holds a secret formats
 // without it.
 type launchSecrets struct {
