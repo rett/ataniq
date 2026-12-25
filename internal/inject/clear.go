@@ -32,8 +32,8 @@ const (
 const heldDetail = "the composer holds text that is not removed"
 
 // Removal is the caller's own earlier text, which Deliver may take out of the
-// composer before it pastes a new message (Options.Removal). It is what an earlier
-// Deliver call returned as Result.Pasted.
+// composer before it pastes a new message (Options.Removal). It is what the last
+// Deliver call returned as Result.Pasted, whatever its outcome was.
 type Removal struct {
 	// Text is the text of the caller's last paste, "" when there is none. A text
 	// that breaks the rule of Message.Text, or holds only blanks, counts as "",
@@ -83,8 +83,12 @@ type composerAt struct {
 
 // remover is the removal of one Deliver call.
 type remover struct {
-	Removal
-	key string // empty: no key is written
+	Removal         // cleaned
+	given   Removal // as the caller gave it
+	key     string  // empty: no key is written
+	// gone is true when a look read the composer as empty after a removal had
+	// begun, in this call or before it: nothing is left of the text then.
+	gone bool
 	// last is the reading of the last look, and at what it saw in the composer.
 	last *Reading
 	at   composerAt
@@ -184,6 +188,9 @@ func (k *look) check(v View, write func([]byte) error) error {
 	scr := cl.Screen
 	if scr.ComposerEmpty {
 		k.empty = true
+		// Before a removal has begun an empty composer says nothing of the text: the
+		// client that works on it shows one, and an interrupt puts the text back.
+		m.gone = m.Begun || r.res.Keys > 0
 		return nil
 	}
 
@@ -280,15 +287,18 @@ func (k *look) check(v View, write func([]byte) error) error {
 	return nil
 }
 
-// remember returns what the caller must give the next call as its Removal.
+// remember returns what the caller must give the next call as its Removal
+// (Result.Pasted).
 func (r *run) remember() Removal {
-	switch {
-	case r.pasteTried:
+	if r.pasteTried {
 		return Removal{Text: r.msg.Text, Marker: r.marker, MarkerLines: r.markerLines}
-	case r.res.Keys > 0:
-		left := r.removal.Removal
-		left.Begun = true
-		return left
 	}
-	return Removal{}
+	if r.removal == nil || r.removal.gone {
+		return Removal{}
+	}
+	left := r.removal.given
+	if r.res.Keys > 0 {
+		left.Begun = true
+	}
+	return left
 }

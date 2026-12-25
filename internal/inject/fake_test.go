@@ -124,6 +124,13 @@ type keyRec struct {
 	afterPaste    bool
 }
 
+// lookRec is what one look at the composer could read, and how many removal keys had
+// been attempted before it.
+type lookRec struct {
+	keys int
+	snap screen.Snapshot
+}
+
 // fake is the session and the agent behind it.
 type fake struct {
 	t       *testing.T
@@ -192,6 +199,7 @@ type fake struct {
 	looks            int
 	keys             []keyRec
 	clearArg         [][3]time.Duration
+	looked           []lookRec
 
 	// frozenDeadlines are the deadlines Frozen was given, in order.
 	frozenDeadlines []time.Time
@@ -612,6 +620,7 @@ func (f *fake) look(deadline time.Time, fn func(View, func([]byte) error) error)
 		return errDied
 	}
 	n := len(f.keys)
+	f.looked = append(f.looked, lookRec{n, f.emu.snap})
 	f.frozen = true
 	defer func() { f.frozen = false }()
 	err := fn(f, f.write)
@@ -709,7 +718,7 @@ func (f *fake) Pending() bool {
 func (f *fake) nextFence() {
 	f.lockCalls, f.settles, f.frozens, f.snapshots = 0, 0, 0, 0
 	f.settleArg, f.trace, f.released = nil, nil, false
-	f.looks, f.keys, f.clearArg, f.frozenDeadlines = 0, nil, nil, nil
+	f.looks, f.looked, f.keys, f.clearArg, f.frozenDeadlines = 0, nil, nil, nil, nil
 	f.looking, f.cleared = false, false
 	f.earlier += len(f.writes)
 	f.writes, f.agentLog = nil, nil

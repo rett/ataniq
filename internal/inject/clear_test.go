@@ -760,13 +760,15 @@ func TestRemovalRemembers(t *testing.T) {
 			{"the Enter write fails", make().at(stepFrozen2, evFailWrite), newMsg, OutcomeDied, pasted},
 			{"the session dies after the paste", make().at(stepSettle2, evDie), long, OutcomeDied, Removal{Text: long.Text}},
 			{"a removal stops", make().holding(oldMsg.Text, "").removing(own).at(keySettleStep(1), evStaleReport), newMsg, OutcomeNotIdle, begun},
-			{"a removal stops, a marker", make().holding("", oldMarker).removing(Removal{Text: long.Text, Marker: true, MarkerLines: 5}).at(keySettleStep(1), evStaleReport), newMsg, OutcomeNotIdle,
+			// The one key took the marker, and the next look saw that, or was not made.
+			{"a removal stops, a marker", make().holding("", oldMarker).removing(Removal{Text: long.Text, Marker: true, MarkerLines: 5}).at(keySettleStep(1), evStaleReport), newMsg, OutcomeNotIdle, Removal{}},
+			{"a removal stops unseen, a marker", make().holding("", oldMarker).removing(Removal{Text: long.Text, Marker: true, MarkerLines: 5}).at(keySettleStep(1), evDie), newMsg, OutcomeDied,
 				Removal{Text: long.Text, Marker: true, MarkerLines: 5, Begun: true}},
 			{"a removal key fails", make().holding(oldMsg.Text, "").removing(own).at(lookStep(1), evFailWrite), newMsg, OutcomeDied, begun},
-			{"all removed, no paste", make().holding(oldMsg.Text, "").removing(own).at(stepCleared, evStaleReport), newMsg, OutcomeNotIdle, begun},
-			{"nothing done", make().holding("a draft of the owner", "").removing(begun), newMsg, OutcomeNotIdle, Removal{}},
+			{"all removed, no paste", make().holding(oldMsg.Text, "").removing(own).at(stepCleared, evStaleReport), newMsg, OutcomeNotIdle, Removal{}},
+			{"nothing done", make().holding("a draft of the owner", "").removing(begun), newMsg, OutcomeNotIdle, begun},
 			{"nothing done, no removal", make().holding(oldMsg.Text, ""), newMsg, OutcomeNotIdle, Removal{}},
-			{"a refused text", make().removing(own), Message{Text: "\x1b"}, OutcomeRefusedText, Removal{}},
+			{"a refused text", make().removing(own), Message{Text: "\x1b"}, OutcomeRefusedText, own},
 		} {
 			t.Run(c.name, func(t *testing.T) {
 				var before Removal
@@ -782,6 +784,137 @@ func TestRemovalRemembers(t *testing.T) {
 				}
 			})
 		}
+	})
+}
+
+// TestRemovalRemembersRefusals: a call that writes nothing gives the caller back what
+// it remembered, at every ending. Only when a removal had begun does an empty
+// composer mean that the text is gone.
+func TestRemovalRemembersRefusals(t *testing.T) {
+	type ending struct {
+		name    string
+		outcome Outcome
+		// empty is true when a look reads an empty composer.
+		empty bool
+		run   func(t *testing.T, f *fake) Result
+	}
+	// ends is a call of the whole fence on the fake after set.
+	ends := func(set func(*fake)) func(*testing.T, *fake) Result {
+		return func(t *testing.T, f *fake) Result {
+			set(f)
+			return deliver(t, f, newMsg)
+		}
+	}
+	// calls is a call with another context, session, message or options.
+	calls := func(m Message, change func(*fake, *Options) (context.Context, Session)) func(*testing.T, *fake) Result {
+		return func(t *testing.T, f *fake) Result {
+			o := f.options()
+			ctx, s := change(f, &o)
+			return Deliver(ctx, s, m, o)
+		}
+	}
+	plain := func(f *fake, _ *Options) (context.Context, Session) { return context.Background(), f }
+	filled := func(f *fake) { f.holding("a draft of the owner", "") }
+	endings := []ending{
+		{"a refused text", OutcomeRefusedText, false, calls(Message{Text: "\x1b", Header: "\x1b"}, plain)},
+		{"a header that is not the first line", OutcomeRefusedText, false, calls(Message{Text: newMsg.Text, Header: "x"}, plain)},
+		{"no session", OutcomeDied, false, calls(newMsg, func(*fake, *Options) (context.Context, Session) { return context.Background(), nil })},
+		{"an untested version", OutcomeUntestedVersion, false, ends(func(f *fake) { f.version = "0.0.1" })},
+		{"no deadline", OutcomeNotIdle, false, calls(newMsg, func(f *fake, o *Options) (context.Context, Session) {
+			o.Deadline = time.Time{}
+			return context.Background(), f
+		})},
+		{"the deadline passed", OutcomeNotIdle, false, calls(newMsg, func(f *fake, o *Options) (context.Context, Session) {
+			o.Deadline = f.clock
+			return context.Background(), f
+		})},
+		{"cancelled before the call", OutcomeNotIdle, false, calls(newMsg, func(f *fake, _ *Options) (context.Context, Session) {
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			return ctx, f
+		})},
+
+		{"the lock is not given", OutcomeDied, false, ends(evDie)},
+		{"the session does not run the fence", OutcomeDied, false, calls(newMsg, func(f *fake, _ *Options) (context.Context, Session) {
+			return context.Background(), wrapper{Session: f, skipFn: true}
+		})},
+		{"cancelled under the lock", OutcomeNotIdle, false, ends(func(f *fake) { f.at(stepSettle1, evCancel) })},
+		{"the session dies", OutcomeDied, false, ends(func(f *fake) { f.at(stepSettle1, evDie) })},
+		{"the screen does not settle", OutcomeNotIdle, false, ends(func(f *fake) { f.at(stepSettle1, evNoise(100, 30*time.Millisecond)) })},
+		{"the deadline too near to settle", OutcomeNotIdle, false, ends(func(f *fake) { f.limit = 10 * time.Millisecond })},
+		{"the session dies before the look", OutcomeDied, false, ends(func(f *fake) { f.at(lookStep(1), evDie) })},
+
+		{"another text", OutcomeNotIdle, false, ends(filled)},
+		{"no key for the version", OutcomeNotIdle, false, ends(func(f *fake) { f.holding(oldMsg.Text, ""); f.clearKey = "" })},
+		{"a dialog", OutcomeBlocked, false, ends(func(f *fake) { f.at(stepStart, evAnyDialog) })},
+		{"an unknown screen", OutcomeNotIdle, false, ends(func(f *fake) { f.at(stepStart, evUnknownScreen) })},
+		{"a turn, a text in the composer", OutcomeNotIdle, false, ends(func(f *fake) { f.holding(oldMsg.Text, "").at(stepStart, evStartWorking) })},
+		{"the lock fails to release", OutcomeNotIdle, false, calls(newMsg, func(f *fake, _ *Options) (context.Context, Session) {
+			filled(f)
+			return context.Background(), wrapper{Session: f, afterErr: errors.New("holder gone")}
+		})},
+		{"a look run twice", OutcomeDied, false, calls(newMsg, func(f *fake, _ *Options) (context.Context, Session) {
+			filled(f)
+			return context.Background(), repeatSession{Session: f, frozenAgain: 1}
+		})},
+
+		{"a turn, an empty composer", OutcomeNotIdle, true, ends(func(f *fake) { f.setMode(mWorking) })},
+		{"the owner typed, an empty composer", OutcomeNotIdle, true, ends(func(f *fake) { f.ownerLast = f.clock })},
+		{"a stale report, an empty composer", OutcomeNotIdle, true, ends(func(f *fake) { f.at(stepStart, evStaleReport) })},
+		{"output before the first check", OutcomeNotIdle, true, ends(func(f *fake) { f.at(stepFrozen1, evStartWorking) })},
+		{"the session dies after an empty look", OutcomeDied, true, ends(func(f *fake) { f.at(stepFrozen1, evDie) })},
+	}
+	eachClear(t, func(t *testing.T, make func() *fake) {
+		for _, e := range endings {
+			for name, m := range map[string]Removal{
+				"a text":        {Text: oldMsg.Text},
+				"a marker":      {Text: oldMsg.Text, Marker: true, MarkerLines: 5},
+				"a text, begun": {Text: oldMsg.Text, Begun: true},
+				"nothing":       {},
+				"an unfit text": {Text: "x\x1b"},
+				"unfit, begun":  {Text: " ", Marker: true, Begun: true},
+			} {
+				t.Run(e.name+", "+name, func(t *testing.T) {
+					f := make().removing(m)
+					res := e.run(t, f)
+					wantResult(t, res, map[bool]Written{true: WrittenUnknown, false: WrittenNothing}[strings.Contains(res.Detail, "twice")], e.outcome)
+					wantKeys(t, f, res, 0, true)
+					want := m
+					if e.empty && m.Begun {
+						want = Removal{}
+					}
+					if res.Pasted != want {
+						t.Errorf("the caller is to remember %+v, want %+v", res.Pasted, want)
+					}
+				})
+			}
+			t.Run(e.name+", no removal", func(t *testing.T) {
+				f := make()
+				res := e.run(t, f)
+				if len(f.writes) == 0 && res.Pasted != (Removal{}) {
+					t.Errorf("the caller is to remember %+v", res.Pasted)
+				}
+			})
+		}
+
+		// The reason for the rule: the message is sent, the next one is refused while
+		// the agent works on it, and an interrupt puts the text back.
+		t.Run("a refused send, then an interrupt", func(t *testing.T) {
+			f := make()
+			first := deliver(t, f, oldMsg)
+			wantResult(t, first, WrittenPasteAndEnter, OutcomeSubmitted)
+			f.settleAll()
+
+			f.nextFence()
+			second := deliver(t, f.removing(first.Pasted), newMsg)
+			wantResult(t, second, WrittenNothing, OutcomeNotIdle)
+
+			f.nextFence()
+			f.submissions = nil
+			f.draft, f.pending = oldMsg.Text, oldMsg.Text
+			f.becomeIdle()
+			wantSent(t, f, deliver(t, f.removing(second.Pasted), newMsg), 5)
+		})
 	})
 }
 

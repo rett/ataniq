@@ -202,9 +202,16 @@ func checkKeys(t *testing.T, f *fake, m Message, res Result, inv invariants) {
 	switch {
 	case len(f.writes) > 0:
 		pasted = Removal{Text: m.Text, Marker: res.Pasted.Marker, MarkerLines: res.Pasted.MarkerLines}
-	case len(f.keys) > 0:
+	case f.removal != nil:
 		pasted = *f.removal
-		pasted.Begun = true
+		pasted.Begun = pasted.Begun || len(f.keys) > 0
+		// Once a removal has begun, an empty composer means that the text is gone.
+		for _, l := range f.looked {
+			rec, ok := screen.For(f.rt, f.version)
+			if ok && (l.keys > 0 || f.removal.Begun) && rec.Read(l.snap).ComposerEmpty {
+				pasted = Removal{}
+			}
+		}
 	}
 	if res.Pasted != pasted {
 		t.Errorf("the caller is to remember %+v, want %+v", res.Pasted, pasted)

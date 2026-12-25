@@ -58,7 +58,8 @@
 //
 // A paste that got no Enter stays in the composer, and the first check then
 // refuses every later message. With Options.Removal the caller says what its last
-// paste was (Result.Pasted of that call), and the fence may take that text out
+// paste was (Result.Pasted of the last call, also of one that wrote nothing), and the
+// fence may take that text out
 // before it pastes: one Ctrl+U at a time, each written inside the Frozen call that
 // has just read the composer and found that text and nothing else, or its marker,
 // or, once a removal has begun, a beginning of it. The conditions, their order and
