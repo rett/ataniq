@@ -1885,7 +1885,9 @@ unit that root installs for the project. For each connection of the collecting
 account it starts, as the workload user, a view that holds only the lead's tree,
 read-only, and the system's programs; it has no network, no process list and no
 other folder of the workspace, so it cannot see the login. It checks the view,
-then serves the commits of the tree's repository and nothing else. The
+then serves only the tree's repository and only to the collecting account: its
+commits, and also refs/stash and any object of that repository whose id the
+asker knows, for example a file that was staged and never committed. The
 coordinating lead reads only what passed the checks and lies in the exchange
 mirror, outside every workspace. No agent opens the tree or its repository, and
 none reads what a fetch refused: a refusal shows kinds and counts. The socket is
@@ -2458,9 +2460,12 @@ decision.
 The coordinating lead collects a managed lead's commits with `ataniq-intake
 fetch`. The lead's tree is served to it by a socket of the project's own, so the
 collecting account needs no right on the workspace. That account is the one that
-the coordinating lead already works under. With `--collector NAME` the kit
-renders that socket's two unit files into `OUT` and prints the five steps that
-install them, switch the socket on, check it and take it away.
+the coordinating lead already works under. The socket hands out more than the
+commits, but only of that one repository and only to the collecting account: also
+`refs/stash` and any object whose id the asker knows, for example a file that was
+staged and never committed. With `--collector NAME` the kit renders that socket's
+two unit files into `OUT` and prints the five steps that install them, switch the
+socket on, check it and take it away.
 
 - `ataniq-dev-exchange-PROJECT.socket`: the socket
   `/run/ataniq-devlaunch-exchange/PROJECT/lead.sock`, of `NAME` with the group

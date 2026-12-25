@@ -2782,11 +2782,12 @@ func dlakDocSafeModes(t *testing.T) {
 }
 
 // dlakExchangeRule is the one exception to the rule that nothing below a
-// signed-in workspace's state folder is read, in the owner's full words.
+// signed-in workspace's state folder is read, in full: the owner's words, with
+// what is served named as git-upload-pack hands it out.
 const dlakExchangeRule = "One more thing reaches below the state folder, and it is no agent: the exchange unit that root installs for the project. " +
 	"For each connection of the collecting account it starts, as the workload user, a view that holds only the lead's tree, read-only, and the system's programs; " +
 	"it has no network, no process list and no other folder of the workspace, so it cannot see the login. " +
-	"It checks the view, then serves the commits of the tree's repository and nothing else. " +
+	"It checks the view, then serves only the tree's repository and only to the collecting account: its commits, and also refs/stash and any object of that repository whose id the asker knows, for example a file that was staged and never committed. " +
 	"The coordinating lead reads only what passed the checks and lies in the exchange mirror, outside every workspace. " +
 	"No agent opens the tree or its repository, and none reads what a fetch refused: a refusal shows kinds and counts. " +
 	"The socket is closed before the workspace is removed."
@@ -9253,6 +9254,7 @@ func dlakXGuide(t *testing.T) {
 	}
 	flat := strings.Join(strings.Fields(section), " ")
 	for _, want := range []string{"`ataniq-dev-exchange-PROJECT.socket`", "`ataniq-dev-exchange-PROJECT@.service`", "What the view holds: ", "What it does not hold: ",
+		"The socket hands out more than the commits, but only of that one repository and only to the collecting account: also `refs/stash` and any object whose id the asker knows, for example a file that was staged and never committed.",
 		"it ignores the line and starts the unit without it. The `systemd-analyze verify` of `exchange-units` shows such a line.",
 		"It must print nothing: its exit status is 0 even for a key that systemd ignores, so the output counts.",
 		"Nobody loosens a line of the second layer by hand on the host.", "correct it by a reviewed change of the kit", "`RuntimeMaxSec=660` is needed",
