@@ -208,7 +208,7 @@ type handoverLeadHead struct {
 	Holder       handoverUnit      `json:"holder"`
 	Workload     handoverUnit      `json:"workload"`
 	Waiver       handoverOwnWaiver `json:"waiver"`
-	Auth         int               `json:"auth"` // wire.LaunchAuthVersion
+	Auth         int               `json:"auth"` // the holder's launch-auth version, in ReattachAuth
 }
 
 // handoverLead is one running lead.
@@ -366,7 +366,7 @@ func (h *leadHandover) problem() string {
 			return "workload"
 		case !handoverHex(l.Waiver.Digest, 64) || end.IsZero() || end.Location() != time.UTC || end.Nanosecond() != 0:
 			return "waiver"
-		case l.Auth != wire.LaunchAuthVersion:
+		case !reattachesAuth(l.Auth):
 			return "auth"
 		case wire.CheckLaunchAuthSecret(l.Secret.bytes()) != nil:
 			return "secret"
@@ -968,7 +968,7 @@ func (m *managedDaemon) handOver(pin string, sealed bool) {
 // by its drive, with both units observed. It is not closing, no stop of it is
 // in doubt, its own waiver has not ended and next covers its project. A lead
 // that this daemon took back keeps the waiver that it came with, so that no
-// number of restarts moves its end.
+// number of restarts moves its end, and the launch-auth version of its holder.
 func (m *managedDaemon) handoverLeads(d *DevHandover, table *launchSecrets, next activation.Record) ([]handoverLead, error) {
 	own, err := d.waiver()
 	if err != nil {
@@ -996,12 +996,12 @@ func (m *managedDaemon) handoverLeads(d *DevHandover, table *launchSecrets, next
 		if stops[string(deskLaunchOf(launch.Epoch, launch.Intent))] || next.CheckScope(key.Home, key.Project) != nil {
 			continue
 		}
-		waiver := own
+		waiver, auth := own, wire.LaunchAuthVersion
 		if k, ok := m.kept.find(e.Role, launch); ok {
 			if k.end.expired() {
 				continue
 			}
-			waiver = k.waiver
+			waiver, auth = k.waiver, k.auth
 		}
 		dispatches, err := m.reg.Dispatches(e.Role)
 		if err != nil {
@@ -1019,7 +1019,7 @@ func (m *managedDaemon) handoverLeads(d *DevHandover, table *launchSecrets, next
 		}
 		leads = append(leads, handoverLead{handoverLeadHead: handoverLeadHead{
 			Role: e.Role, LaunchEpoch: launch.Epoch, LaunchIntent: launch.Intent,
-			Holder: holder, Workload: workload, Waiver: waiver, Auth: wire.LaunchAuthVersion,
+			Holder: holder, Workload: workload, Waiver: waiver, Auth: auth,
 		}})
 	}
 	return leads, nil
