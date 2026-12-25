@@ -123,6 +123,7 @@ var devLaunchTaggedFiles = []string{
 	"internal/inject/sendtable/send_devlaunch.go",
 	"internal/leaddaemon/devlaunch_expiry_linux.go",
 	"internal/leaddaemon/devlaunch_handover_linux.go",
+	"internal/leaddaemon/devlaunch_reattach_linux.go",
 	"internal/leaddaemon/devlaunch_define_linux.go",
 	"internal/leaddaemon/devlaunch_pk4_linux.go",
 	"internal/leaddaemon/devlaunch_preflight_linux.go",
