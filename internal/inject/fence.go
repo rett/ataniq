@@ -15,28 +15,31 @@ import (
 // (design 1.3: 4 KiB).
 const MaxTextBytes = 4096
 
-// The only bytes the fence ever writes: the two ends of a bracketed paste,
-// and Enter.
+// The bytes the fence writes: the two ends of a bracketed paste, and Enter. The
+// one other write is the removal key of the version's table entry (clear.go).
 const (
 	pasteStart = "\x1b[200~"
 	pasteEnd   = "\x1b[201~"
 	enterKey   = "\r"
 )
 
-// Written says what the fence wrote to the agent. The spellings are those of
-// command.Written, and a test fails if they drift apart.
+// Written says what the fence wrote of the message: the paste and the Enter. The
+// removal keys of Options.Removal are no part of the message and do not count into
+// it: Result.Keys counts them. The spellings are those of command.Written, and a
+// test fails if they drift apart.
 type Written string
 
 const (
-	// WrittenNothing: no write was attempted.
+	// WrittenNothing: neither the paste nor the Enter was attempted. Removal
+	// keys may have been written.
 	WrittenNothing Written = "nothing"
 	// WrittenPaste: the paste was written, and no Enter.
 	WrittenPaste Written = "paste"
 	// WrittenPasteAndEnter: the paste and the Enter were written.
 	WrittenPasteAndEnter Written = "paste and Enter"
-	// WrittenUnknown: a write was attempted and failed, or the session
-	// failed after a write was attempted, so what reached the agent is not
-	// known.
+	// WrittenUnknown: the write of the paste or the Enter was attempted and
+	// failed, or the session failed after one was attempted, or the holder ran
+	// a function of the fence twice, so what reached the agent is not known.
 	WrittenUnknown Written = "unknown"
 )
 
@@ -46,10 +49,11 @@ type Outcome string
 
 const (
 	// OutcomeNotIdle: the guard did not hold before the paste (or the
-	// context ended or the deadline passed first); nothing was written.
-	OutcomeNotIdle Outcome = "not idle"
-	// OutcomeBlocked: the session is waiting for an approval; nothing was
+	// context ended or the deadline passed first); nothing of the message was
 	// written.
+	OutcomeNotIdle Outcome = "not idle"
+	// OutcomeBlocked: the session is waiting for an approval; nothing of the
+	// message was written.
 	OutcomeBlocked Outcome = "blocked"
 	// OutcomeUntestedVersion: the runtime and version are not in the tested
 	// table; nothing was written and the session was not touched.
@@ -164,6 +168,16 @@ type Options struct {
 	// Timing is the waits and quiet periods. A zero field is its default and
 	// no field goes below the design's value (see Timing).
 	Timing Timing
+	// Removal is the caller's own earlier text, which the fence may take out of
+	// the composer before the paste. Nil asks for no removal: the fence is then
+	// the one without it, call for call. A removal key is written only for a
+	// version whose table entry has one (versions.Entry.ClearKey), and none has
+	// one today.
+	Removal *Removal
+
+	// testClearKey takes the place of the entry's key in the tests of this
+	// package. No other package can set it, and no other file here may.
+	testClearKey string
 }
 
 // Result is what one Deliver call did.
@@ -174,7 +188,8 @@ type Options struct {
 // from its conversation file, which the daemon reads, and the command stays
 // dispatching until it does.
 type Result struct {
-	// Written is what the fence wrote, Outcome how it ended.
+	// Written is what the fence wrote of the message, Outcome how it ended.
+	// The removal keys do not count into Written.
 	Written Written
 	Outcome Outcome
 	// State is the classification of the last check that was made, and empty
@@ -182,18 +197,38 @@ type Result struct {
 	State idle.State
 	// Before and After are the first and the second check. Before is nil
 	// when the fence ended before the first check; After is nil when it
-	// ended before the second.
+	// ended before the second. When a removal ended the fence before the first
+	// check, Before is the last look at the composer, which decided the result.
 	Before, After *Reading
+	// Keys is how many removal keys were attempted, a failed one included.
+	Keys int
+	// HeldText is true when no key was written because the composer holds text
+	// that a removal does not take away: it is not the caller's, or the version
+	// has no key. All that a look reads before the composer's content held. The
+	// outcome is then not idle. It is always false without Options.Removal.
+	HeldText bool
+	// Pasted is what the caller must remember and give the next call as
+	// Options.Removal. When a paste was attempted, it is this message's text,
+	// with the marker the second check saw: Marker is false when that check did
+	// not run, and for a marker whose lines cannot be read. When only removal
+	// keys were written, it is the caller's Removal with Begun true. Otherwise it
+	// is zero, and what the caller remembered before still holds. It says what
+	// was pasted, not what the composer holds now: after submitted that text is
+	// normally gone from it.
+	Pasted Removal
 	// Detail is a short fixed phrase for the first reason the fence ended as
 	// it did, or an error text of the session, cut to printable ASCII.
 	Detail string
 }
 
 // Deliver runs the fence of design 4.4 once, on the session s, for one message.
-// It makes one attempt: it does not wait for the session to become idle, never
-// retries, and never writes anything to clean up. The only bytes it ever writes
-// are one bracketed paste and, after the check that follows the paste has
-// passed, one Enter as its own write. It never writes a key into a dialog.
+// It makes one attempt: it does not wait for the session to become idle and never
+// retries. The only bytes it writes are one bracketed paste and, after the check
+// that follows the paste has passed, one Enter as its own write; and, before the
+// paste and only when the caller asks for it with Options.Removal, the removal key
+// of the version, to take the caller's own earlier text out of the composer. It
+// cleans up nothing else, and never its own paste of this call. It never writes a
+// key into a dialog that it has read.
 //
 // The steps:
 //
@@ -205,7 +240,8 @@ type Result struct {
 //     Otherwise untested version, and the session is not touched again: no
 //     lock is taken.
 //  3. With the input lock held, Settle (no minimum, the check quiet, the
-//     first settle maximum). If it does not drain, not idle.
+//     first settle maximum). If it does not drain, not idle. With
+//     Options.Removal the removal follows here (see Removal below).
 //  4. One Frozen call, the first check. The session must not have ended; the
 //     parser must be at ground with no 2026 frame open and bracketed paste on;
 //     the classification must be idle (a blocked state, from the report or
@@ -234,9 +270,33 @@ type Result struct {
 //     outcome is not submitted: the paste stays where it is.
 //  7. The lock is released.
 //
-// At most once. The function the session runs and the two Frozen functions are
-// each run once. If the holder runs the lock function, the first check or the
-// second check a second time, the fence writes nothing more, returns an error
+// Removal. With Options.Removal the fence looks at the composer between steps 3
+// and 4. A look is one Frozen call. When it reads an empty composer it writes
+// nothing, and step 4 follows. Otherwise it writes one removal key, inside the same
+// call, when all of these hold: the session has not ended; the parser is at
+// ground with no frame open and bracketed paste on; the classification is idle (an
+// idle that rests on the report alone is accepted here, because a filled composer
+// can hide the state); the screen shows neither a turn nor a background task; the
+// composer is on screen; it holds the caller's text whole and nothing else, or one
+// marker alone with the caller's number of lines, or, after the first key of this
+// call or with Removal.Begun, a beginning of the text or blank rows; the version
+// has a key; the cursor is at the end; the composer has at most 12 rows; the owner
+// has been quiet long enough and, before the first key only, the screen too; the
+// last two keys did not both leave the composer as it was; fewer than 24 were
+// written, the first of them less than 4 s ago; the context is alive and at least
+// 4 s are left before the deadline; and, read last, View.Pending is false. If not,
+// the fence ends: not idle, or blocked. After a key it settles (at least 50 ms) and
+// looks again. When the composer is then empty it settles once more (at least the
+// screen quiet), and step 4 follows unchanged: only an empty composer, on a screen
+// that shows the state, gets the paste.
+//
+// No version has a key today, so a look writes nothing, and text in the composer of
+// an idle client ends the fence with Result.HeldText.
+//
+// At most once. The function the session runs and the two checks are each run
+// once. The looks of a removal run more than once by design, each in a Frozen call
+// of its own, and each of them is run once. If the holder runs the lock function, a
+// check or one look a second time, the fence writes nothing more, returns an error
 // from the run and the result is died with Written unknown, whatever the first
 // run concluded.
 //
@@ -252,7 +312,9 @@ type Result struct {
 //
 // Errors. An error from a write, or from the session once a write was
 // attempted, gives outcome died and Written unknown; an error from the session
-// before anything was attempted gives died and Written nothing. A cancelled
+// before anything was attempted gives died and Written nothing. So does an error
+// of a removal key's write, or of the session after a key and before the paste:
+// nothing of this message was written, and Result.Keys counts the key. A cancelled
 // context, or a passed deadline, gives not idle with nothing written before the
 // paste and not submitted after it. Nothing is written after the deadline: it
 // is read inside the Frozen call directly before each write. A session error
@@ -264,7 +326,9 @@ type Result struct {
 // answers it. The fence narrows that window to output that is not yet queued to
 // the holder when Pending is read (written by the agent but not yet handed to
 // the line discipline, or taken by the holder's reader and not yet counted),
-// and cannot remove it.
+// and cannot remove it. The same window is before each removal key: a dialog or a
+// turn that begins after Pending is read can receive one Ctrl+U. A second key needs
+// another look, which reads the screen and the report again.
 func Deliver(ctx context.Context, s Session, msg Message, opts Options) Result {
 	if ctx == nil {
 		ctx = context.Background()
@@ -290,6 +354,9 @@ func Deliver(ctx context.Context, s Session, msg Message, opts Options) Result {
 	if r.now == nil {
 		r.now = time.Now
 	}
+	if opts.Removal != nil {
+		r.removal = &remover{Removal: opts.Removal.cleaned(), key: clearKeyOf(runtime, version, opts)}
+	}
 	if why := r.stopped(); why != "" {
 		return Result{Written: WrittenNothing, Outcome: OutcomeNotIdle, Detail: why}
 	}
@@ -300,18 +367,8 @@ func Deliver(ctx context.Context, s Session, msg Message, opts Options) Result {
 // checkText applies the text rule and returns the reason it is broken, or an
 // empty string.
 func checkText(m Message) string {
-	switch {
-	case len(m.Text) == 0:
-		return "text is empty"
-	case len(m.Text) > MaxTextBytes:
-		return "text is over 4096 bytes"
-	case !utf8.ValidString(m.Text):
-		return "text is not valid UTF-8"
-	}
-	for _, c := range m.Text {
-		if c != '\n' && !unicode.IsPrint(c) {
-			return "text holds a character that is not printable"
-		}
+	if why := checkRunes(m.Text); why != "" {
+		return why
 	}
 	first, _, _ := strings.Cut(m.Text, "\n")
 	switch {
@@ -319,6 +376,25 @@ func checkText(m Message) string {
 		return "header is empty"
 	case m.Header != first:
 		return "header is not the first line of the text"
+	}
+	return ""
+}
+
+// checkRunes applies the part of the text rule that is about Message.Text alone,
+// and returns as checkText does.
+func checkRunes(text string) string {
+	switch {
+	case len(text) == 0:
+		return "text is empty"
+	case len(text) > MaxTextBytes:
+		return "text is over 4096 bytes"
+	case !utf8.ValidString(text):
+		return "text is not valid UTF-8"
+	}
+	for _, c := range text {
+		if c != '\n' && !unicode.IsPrint(c) {
+			return "text holds a character that is not printable"
+		}
 	}
 	return ""
 }
@@ -343,11 +419,18 @@ type run struct {
 
 	pasteTried, pasteOK, enterTried, enterOK bool
 
+	// removal is nil when the caller asked for none.
+	removal *remover
+	// marker is true when the second check saw one marker alone, with
+	// markerLines lines.
+	marker      bool
+	markerLines int
+
 	res Result
 }
 
 // stopped returns a reason when the context has ended or the deadline has
-// passed. It is the only place the fence reads the clock.
+// passed.
 func (r *run) stopped() string {
 	switch {
 	case r.ctx.Err() != nil:
@@ -404,7 +487,7 @@ func (r *run) end(o Outcome, detail string) {
 }
 
 // died ends the run for an error of the session or of a write. What was
-// written is unknown once a write was attempted.
+// written of the message is unknown once the paste was attempted.
 func (r *run) died(err error, what string) {
 	if r.res.Outcome != "" {
 		return
@@ -461,6 +544,12 @@ func (r *run) finish(err error) Result {
 		r.res.Outcome = OutcomeDied
 		r.res.Written = WrittenUnknown
 		r.res.Detail = "releasing the input lock: " + clipText(err.Error(), 200)
+	case err != nil && !ctxEnded && r.res.Keys > 0:
+		// The same after a removal key alone. Nothing of the message was
+		// written.
+		r.res.Outcome = OutcomeDied
+		r.res.Written = WrittenNothing
+		r.res.Detail = "releasing the input lock: " + clipText(err.Error(), 200)
 	case err != nil && r.res.Outcome == "":
 		r.sessionError(err, "input lock")
 	}
@@ -472,6 +561,11 @@ func (r *run) finish(err error) Result {
 		r.res.Written = WrittenUnknown
 		r.res.Detail = "holder: " + r.violation
 	}
+	if r.removal != nil && r.firstRuns == 0 {
+		r.res.Before = r.removal.last
+	}
+	r.res.Pasted = r.remember()
+	r.res.HeldText = r.res.HeldText && r.res.Outcome == OutcomeNotIdle
 	switch {
 	case r.res.After != nil:
 		r.res.State = r.res.After.State
@@ -502,6 +596,12 @@ func (r *run) fence(l Locked) error {
 	if !drained {
 		r.end(OutcomeNotIdle, "the screen did not settle in time")
 		return nil
+	}
+
+	if r.removal != nil {
+		if empty, err := r.clear(l); !empty {
+			return err
+		}
 	}
 
 	err = l.Frozen(r.deadline, r.firstCheck)
@@ -644,6 +744,7 @@ func (r *run) secondCheck(v View, write func([]byte) error) error {
 	}
 	rd, cl := r.read(v, r.msg.Header)
 	r.res.After = rd
+	r.markerLines, r.marker = cl.Screen.PastedLines()
 
 	if v.Ended() {
 		rd.fail("session ended")

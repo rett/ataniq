@@ -1488,7 +1488,12 @@ func TestRemovalNilIsTodaysFence(t *testing.T) {
 		log := &callLog{Session: c.f, start: c.f.clock}
 		o := testOptions(c.f)
 		o.ExpectedMode = c.f.expected
+		// Not even a version that had a key gets one without a removal.
+		o.Removal, o.testClearKey = nil, ctrlU
 		res := Deliver(context.Background(), log, c.m, o)
+		if res.Keys != 0 || res.HeldText || len(c.f.keys) != 0 {
+			t.Errorf("%s: %d removal keys, HeldText %t", c.name, res.Keys, res.HeldText)
+		}
 		if got := strings.Join(log.calls, " "); got != strings.TrimSpace(c.calls) {
 			t.Errorf("%s: the calls are\n%s\nwant\n%s", c.name, got, c.calls)
 		}

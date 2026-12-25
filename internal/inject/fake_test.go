@@ -13,6 +13,7 @@ import (
 	"ataniq/internal/inject/command"
 	"ataniq/internal/inject/osc7501"
 	"ataniq/internal/inject/screen"
+	"ataniq/internal/inject/versions"
 )
 
 // This file is a deterministic in-memory session for the tests: a tiny model
@@ -50,7 +51,16 @@ const (
 	stepSettle2 step = "settle2" // the Settle after the paste
 	stepFrozen2 step = "frozen2" // the second check
 	stepEnter   step = "enter"   // the Enter write, before the agent gets it
+
+	// stepCleared is the Settle after the look that found the composer empty.
+	stepCleared step = "cleared"
 )
+
+// The steps of a removal, counted from 1: a look at the composer, the write of its
+// key before the agent gets it, and the Settle after that key.
+func lookStep(n int) step      { return step(fmt.Sprintf("look%d", n)) }
+func keyStep(n int) step       { return step(fmt.Sprintf("key%d", n)) }
+func keySettleStep(n int) step { return step(fmt.Sprintf("keysettle%d", n)) }
 
 var allSteps = []step{stepStart, stepSettle1, stepFrozen1, stepPaste, stepSettle2, stepFrozen2, stepEnter}
 
@@ -102,6 +112,17 @@ type writeRec struct {
 	ended   bool
 }
 
+// keyRec is one removal key the fence attempted, with what the view said and what
+// the agent did when it was written.
+type keyRec struct {
+	writeRec
+	look          int // the look that wrote it, 0 when none did
+	mode          mode
+	owner, screen time.Duration
+	pending       bool
+	afterPaste    bool
+}
+
 // fake is the session and the agent behind it.
 type fake struct {
 	t       *testing.T
@@ -129,6 +150,8 @@ type fake struct {
 	echoDelay   time.Duration
 	// cut is true once Ctrl+U has removed text from the composer.
 	cut bool
+	// onKey, when set, is what the agent does with Ctrl+U instead of onClear.
+	onKey func(*fake)
 
 	// the emulator and the PTY buffer
 	emu       emuState
@@ -155,6 +178,19 @@ type fake struct {
 	settleArg [][3]time.Duration
 	deadline  time.Time
 	earlier   int
+
+	// removal and clearKey are what the fence is given; limit is the time to its
+	// deadline, 30 s when it is zero.
+	removal  *Removal
+	clearKey string
+	limit    time.Duration
+	// The looks of a removal, their keys and their Settles are counted apart
+	// from the checks. looking is true while the next Frozen call is a look,
+	// cleared from the look that ended a removal to the Settle after it.
+	looking, cleared bool
+	looks            int
+	keys             []keyRec
+	clearArg         [][3]time.Duration
 
 	// frozenDeadlines are the deadlines Frozen was given, in order.
 	frozenDeadlines []time.Time
@@ -329,6 +365,19 @@ func evOpenDialog(f *fake) {
 	f.draw(0, true)
 }
 
+// evAnyDialog is evOpenDialog for every version. No dialog of 2.1.351 is recorded:
+// it shows the one of 2.1.325.
+func evAnyDialog(f *fake) {
+	if f.base == nil {
+		evOpenDialog(f)
+		return
+	}
+	snap := newFake(f.t, f.rt).setMode(mDialog).emu.snap
+	f.mode = mDialog
+	st := f.status()
+	f.push(0, func(e *emuState) { e.snap, e.status = snap, st })
+}
+
 func evStartWorking(f *fake) {
 	f.mode = mWorking
 	f.draw(0, true)
@@ -477,15 +526,26 @@ func (f *fake) Settle(ctx context.Context, min, quiet, max time.Duration) (bool,
 	if f.frozen {
 		f.t.Errorf("Settle was called inside Frozen")
 	}
-	f.settles++
-	f.settleArg = append(f.settleArg, [3]time.Duration{min, quiet, max})
-	switch f.settles {
-	case 1:
-		f.fire(stepSettle1)
-	case 2:
-		f.fire(stepSettle2)
+	arg := [3]time.Duration{min, quiet, max}
+	switch {
+	case f.settles > 0 && f.looking:
+		f.clearArg = append(f.clearArg, arg)
+		f.fire(keySettleStep(len(f.keys)))
+	case f.cleared:
+		f.cleared = false
+		f.clearArg = append(f.clearArg, arg)
+		f.fire(stepCleared)
 	default:
-		f.t.Errorf("Settle was called %d times", f.settles)
+		f.settles++
+		f.settleArg = append(f.settleArg, arg)
+		switch f.settles {
+		case 1:
+			f.fire(stepSettle1)
+		case 2:
+			f.fire(stepSettle2)
+		default:
+			f.t.Errorf("Settle was called %d times", f.settles)
+		}
 	}
 	if f.dead {
 		return false, errDied
@@ -520,6 +580,9 @@ func (f *fake) Settle(ctx context.Context, min, quiet, max time.Duration) (bool,
 }
 
 func (f *fake) Frozen(deadline time.Time, fn func(View, func([]byte) error) error) error {
+	if f.looking {
+		return f.look(deadline, fn)
+	}
 	f.frozens++
 	f.frozenDeadlines = append(f.frozenDeadlines, deadline)
 	switch f.frozens {
@@ -538,11 +601,55 @@ func (f *fake) Frozen(deadline time.Time, fn func(View, func([]byte) error) erro
 	return fn(f, f.write)
 }
 
+// look is a Frozen call before the first check. The fence makes another one only
+// after a look that wrote a key.
+func (f *fake) look(deadline time.Time, fn func(View, func([]byte) error) error) error {
+	f.looks++
+	f.frozenDeadlines = append(f.frozenDeadlines, deadline)
+	f.fire(lookStep(f.looks))
+	if f.dead {
+		return errDied
+	}
+	n := len(f.keys)
+	f.frozen = true
+	defer func() { f.frozen = false }()
+	err := fn(f, f.write)
+	f.looking = len(f.keys) > n
+	f.cleared = !f.looking && n > 0
+	return err
+}
+
+// writeKey is the write of a removal key.
+func (f *fake) writeKey(rec writeRec) error {
+	k := keyRec{writeRec: rec, mode: f.mode, owner: f.OwnerQuiet(), screen: f.ScreenQuiet(), pending: f.Pending(), afterPaste: len(f.writes) > 0}
+	if f.looking {
+		k.look = f.looks
+	}
+	f.fire(keyStep(len(f.keys) + 1))
+	var err error
+	switch {
+	case f.dead:
+		err = errDied
+	case f.failNext:
+		f.failNext = false
+		err = errWrite
+	}
+	k.ok = err == nil
+	f.keys = append(f.keys, k)
+	if err == nil {
+		f.toAgent(rec.data, "fence")
+	}
+	return err
+}
+
 // write is the PTY master write the fence is given.
 func (f *fake) write(b []byte) error {
 	rec := writeRec{data: string(b), frozen: f.frozen, at: f.clock, atWrite: f.emu, ended: f.ended || f.dead}
 	if !f.frozen || !f.locked {
 		f.t.Errorf("a write was made outside Frozen or outside the lock")
+	}
+	if string(b) == ctrlU {
+		return f.writeKey(rec)
 	}
 	switch {
 	case strings.HasPrefix(string(b), pasteStart):
@@ -601,6 +708,8 @@ func (f *fake) Pending() bool {
 func (f *fake) nextFence() {
 	f.lockCalls, f.settles, f.frozens, f.snapshots = 0, 0, 0, 0
 	f.settleArg, f.trace, f.released = nil, nil, false
+	f.looks, f.keys, f.clearArg, f.frozenDeadlines = 0, nil, nil, nil
+	f.looking, f.cleared = false, false
 	f.earlier += len(f.writes)
 	f.writes, f.agentLog = nil, nil
 }
@@ -610,7 +719,7 @@ func (f *fake) totalWrites() int { return f.earlier + len(f.writes) }
 
 // touched reports whether the fence did anything with the session.
 func (f *fake) touched() bool {
-	return f.lockCalls+f.settles+f.frozens+f.snapshots+len(f.writes) > 0
+	return f.lockCalls+f.settles+f.frozens+f.looks+f.snapshots+len(f.writes)+len(f.keys) > 0
 }
 
 // ---- the agent reacts ----
@@ -629,6 +738,10 @@ func (f *fake) toAgent(s, from string) {
 		f.agentLog = append(f.agentLog, "clear")
 		if f.mode == mDialog {
 			f.dialogKeys = append(f.dialogKeys, s)
+			return
+		}
+		if f.onKey != nil {
+			f.onKey(f)
 			return
 		}
 		f.onClear()
@@ -978,18 +1091,55 @@ func pasteBytes(m Message) string {
 	return "\x1b[200~" + strings.ReplaceAll(m.Text, "\n", "\r") + "\x1b[201~"
 }
 
+// fakeOf makes the idle agent of a version of the table.
+func fakeOf(t *testing.T, e versions.Entry) *fake {
+	t.Helper()
+	f := newFake(t, e.Runtime)
+	if e.Fixtures == fixtures351 {
+		f = newFake351(t)
+	}
+	if got, ok := versions.Lookup(f.rt, f.version); !ok || got.Version != e.Version {
+		t.Fatalf("no fake for %s %s", e.Runtime, e.Version)
+	}
+	return f
+}
+
+// eachClear runs a scenario for every version whose table entry may get a removal
+// key. make gives an idle agent, and a fence that has the key.
+func eachClear(t *testing.T, run func(t *testing.T, make func() *fake)) {
+	t.Helper()
+	for _, e := range versions.Tested() {
+		if e.Runtime != "claude" {
+			continue
+		}
+		t.Run(e.Version, func(t *testing.T) {
+			run(t, func() *fake {
+				f := fakeOf(t, e)
+				f.clearKey = ctrlU
+				return f
+			})
+		})
+	}
+}
+
+// options are the options runFence gives the fence.
+func (f *fake) options() Options {
+	limit := f.limit
+	if limit == 0 {
+		limit = 30 * time.Second
+	}
+	f.deadline = f.clock.Add(limit)
+	f.looking = f.removal != nil
+	return Options{ExpectedMode: f.expected, Deadline: f.deadline, Now: f.now, Removal: f.removal, testClearKey: f.clearKey}
+}
+
 // runFence runs Deliver on the fake with a 30 s deadline.
 func runFence(t *testing.T, f *fake, m Message) Result {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	f.cancel = cancel
-	f.deadline = f.clock.Add(30 * time.Second)
-	return Deliver(ctx, f, m, Options{
-		ExpectedMode: f.expected,
-		Deadline:     f.deadline,
-		Now:          f.now,
-	})
+	return Deliver(ctx, f, m, f.options())
 }
 
 // deliver runs the fence and checks the invariants of every scenario.

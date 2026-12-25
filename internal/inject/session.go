@@ -95,7 +95,9 @@ type View interface {
 //     fall inside the paste or between the second reading and the Enter. The
 //     Settle after the paste does apply output, and writes the replies that
 //     output causes itself: they land between the paste and the Enter, in the
-//     agent's input after the paste, in the order the emulator made them.
+//     agent's input after the paste, in the order the emulator made them. The
+//     Settle after a removal key does the same, between that key and the next
+//     write.
 //   - No goroutine that carries replies may wait for the lock holder while
 //     Settle waits for it. The handler that writes a reply must not block on
 //     a reader that waits for the input lock, or Settle would never finish.
@@ -117,7 +119,8 @@ type Locked interface {
 	// Frozen runs fn with no output applied to the emulator while it runs, so
 	// a write made inside fn follows the reading with nothing between. fn is
 	// called at most once, on the calling goroutine, with the view of that
-	// instant and a write function.
+	// instant and a write function. A fence that removes its caller's text
+	// (Options.Removal) calls Frozen again and again, each time with another fn.
 	//
 	// While fn runs the holder keeps reading the PTY master into a buffer it
 	// does not apply, and applies the buffer after fn returns (View.Pending is
@@ -131,16 +134,17 @@ type Locked interface {
 	// deadline is the fence's Options.Deadline, the time after which nothing
 	// more may be written. The write function must return an error once a
 	// bound no later than deadline has passed without the bytes being
-	// written; the fence reports that as died with Written unknown. The
-	// holder sets the bound, at most the time left before deadline. Frozen
-	// returns when fn returns; it must not outlast deadline waiting for a
-	// write.
+	// written; the fence reports that as died with Written unknown (nothing,
+	// when the write was a removal key: no byte of the message). The holder sets
+	// the bound, at most the time left before deadline. Frozen returns when fn
+	// returns; it must not outlast deadline waiting for a write.
 	//
 	// write writes the bytes to the PTY master in one write call: the paste
-	// is one call and the Enter another. It is valid only inside fn. An
-	// error from write means the bytes may or may not have reached the agent
-	// (the bound passing is such an error). Frozen returns fn's error, or its
-	// own when it could not run fn.
+	// is one call, the Enter another, and each removal key one of its own. fn
+	// calls it at most once. It is valid only inside fn. An error from write
+	// means the bytes may or may not have reached the agent (the bound passing
+	// is such an error). Frozen returns fn's error, or its own when it could not
+	// run fn.
 	//
 	// A write that times out in the middle of a paste can leave an open
 	// bracketed paste in the agent's input: ESC [ 200 ~ and part of the
