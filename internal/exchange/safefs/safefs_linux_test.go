@@ -5,9 +5,12 @@ package safefs
 import (
 	"errors"
 	"io/fs"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
+	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -704,7 +707,7 @@ func TestPlainTreeSize(t *testing.T) {
 			if err := plant(filepath.Join(dir, "d1", "d2", "planted")); err != nil {
 				t.Fatal(err)
 			}
-			before := openFDs(t)
+			checkFDs := holdFDs(t)
 			// Two folders down, and as the starting name itself.
 			for _, rel := range []string{".", "d1/d2/planted"} {
 				withDeadline(t, func() { _, err = r.PlainTreeSize(rel, lim) })
@@ -737,9 +740,7 @@ func TestPlainTreeSize(t *testing.T) {
 			if err := os.Remove(filepath.Join(dir, "only")); err != nil {
 				t.Fatal(err)
 			}
-			if after := openFDs(t); after != before {
-				t.Errorf("descriptors: %d before, %d after", before, after)
-			}
+			checkFDs()
 			withDeadline(t, func() { got, err = r.TreeSize(".", lim) })
 			if want := (Size{plain.Bytes, plain.Entries + 1}); err != nil || got != want {
 				t.Errorf("TreeSize: %+v, %v; want %+v", got, err, want)
@@ -790,13 +791,100 @@ func TestTreeSizeHardLinksCountPerName(t *testing.T) {
 	}
 }
 
-func openFDs(t *testing.T) int {
+// openFDs returns the open descriptors of the process, each number with what
+// it links to, without the one that does the listing.
+func openFDs(t *testing.T) map[string]string {
 	t.Helper()
-	ents, err := os.ReadDir("/proc/self/fd")
+	dir, err := os.Open("/proc/self/fd")
 	if err != nil {
 		t.Skip("no /proc/self/fd:", err)
 	}
-	return len(ents)
+	defer dir.Close()
+	names, err := dir.Readdirnames(-1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	own := strconv.Itoa(int(dir.Fd()))
+	fds := make(map[string]string, len(names))
+	for _, name := range names {
+		if name == own {
+			continue
+		}
+		target, err := os.Readlink("/proc/self/fd/" + name)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // closed since the listing
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		fds[name] = target
+	}
+	return fds
+}
+
+// holdFDs takes the settled state of the open descriptors and returns the
+// check that the process comes back to it. A descriptor that is open for an
+// instant does not disturb either; one that stays open, or stays closed, fails
+// the check.
+func holdFDs(t *testing.T) (check func()) {
+	t.Helper()
+	const (
+		looks = 4                    // equal looks in a row that make a state settled
+		pause = 2 * time.Millisecond // between two looks
+		wait  = 2 * time.Second      // the longest a state is waited for
+	)
+	// The finalizer of an *os.File that nothing refers to closes it, which
+	// would hide a leaked one. So no collection runs until the test ends.
+	percent := debug.SetGCPercent(-1)
+	t.Cleanup(func() { debug.SetGCPercent(percent) })
+
+	before := openFDs(t)
+	deadline := time.Now().Add(wait)
+	for same := 1; same < looks; {
+		time.Sleep(pause)
+		now := openFDs(t)
+		if maps.Equal(now, before) {
+			same++
+			continue
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("descriptors do not settle: %s", diffFDs(before, now))
+		}
+		before, same = now, 1
+	}
+	return func() {
+		t.Helper()
+		deadline := time.Now().Add(wait)
+		for {
+			after := openFDs(t)
+			if maps.Equal(after, before) {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Errorf("descriptors: %s", diffFDs(before, after))
+				return
+			}
+			time.Sleep(pause)
+		}
+	}
+}
+
+// diffFDs names the descriptors that after has and before has not, and those
+// it lacks, each with what it links to.
+func diffFDs(before, after map[string]string) string {
+	var diff []string
+	for fd, target := range after {
+		if was, ok := before[fd]; !ok || was != target {
+			diff = append(diff, "extra "+fd+" -> "+target)
+		}
+	}
+	for fd, target := range before {
+		if is, ok := after[fd]; !ok || is != target {
+			diff = append(diff, "missing "+fd+" -> "+target)
+		}
+	}
+	slices.Sort(diff)
+	return strings.Join(diff, ", ")
 }
 
 func deepTree(t *testing.T, root string, levels int) {
@@ -816,7 +904,7 @@ func TestTreeSizeDeepTree(t *testing.T) {
 	dir := t.TempDir()
 	deepTree(t, dir, 200)
 	r := openRoot(t, dir)
-	before := openFDs(t)
+	checkFDs := holdFDs(t)
 	got, err := r.TreeSize(".", SizeLimits{1 << 30, 10000})
 	if err != nil {
 		t.Fatal(err)
@@ -824,23 +912,19 @@ func TestTreeSizeDeepTree(t *testing.T) {
 	if got.Entries != 202 {
 		t.Fatalf("got %+v", got)
 	}
-	if after := openFDs(t); after != before {
-		t.Fatalf("descriptors: %d before, %d after", before, after)
-	}
+	checkFDs()
 }
 
 func TestTreeSizePastMaxDepth(t *testing.T) {
 	dir := t.TempDir()
 	deepTree(t, dir, MaxDepth+20)
 	r := openRoot(t, dir)
-	before := openFDs(t)
+	checkFDs := holdFDs(t)
 	_, err := r.TreeSize(".", SizeLimits{1 << 30, 10000})
 	if !errors.Is(err, ErrLimit) {
 		t.Fatalf("got %v", err)
 	}
-	if after := openFDs(t); after != before {
-		t.Fatalf("descriptors: %d before, %d after", before, after)
-	}
+	checkFDs()
 }
 
 func TestTreeSizeCrossDevice(t *testing.T) {
