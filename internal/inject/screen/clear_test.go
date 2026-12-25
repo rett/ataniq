@@ -51,6 +51,20 @@ var recordedEnds = map[string]struct {
 	"2.1.325/idle-hint-manual":      {1, false},
 	"2.1.325/start-hint-auto":       {1, false},
 
+	"2.1.351/offline-clear-break":             {5, true},
+	"2.1.351/offline-clear-break-2":           {4, true},
+	"2.1.351/offline-clear-break-3":           {3, true},
+	"2.1.351/offline-clear-break-4":           {2, true},
+	"2.1.351/offline-clear-long-word":         {2, true},
+	"2.1.351/offline-clear-long-word-1":       {1, true},
+	"2.1.351/offline-clear-mixed":             {3, true},
+	"2.1.351/offline-clear-mixed-1":           {3, true},
+	"2.1.351/offline-clear-only-long-word":    {3, true},
+	"2.1.351/offline-clear-only-long-word-1":  {2, true},
+	"2.1.351/offline-clear-only-long-word-2":  {1, true},
+	"2.1.351/offline-clear-three-blanks":      {4, true},
+	"2.1.351/offline-clear-three-blanks-1":    {4, true},
+	"2.1.351/offline-clear-two-blanks":        {4, true},
 	"2.1.351/offline-clear-long":              {5, true},
 	"2.1.351/offline-clear-long-2":            {4, true},
 	"2.1.351/offline-clear-long-4":            {2, true},
@@ -80,6 +94,18 @@ var recordedEnds = map[string]struct {
 	// A row that wrapped below it is gone, and the cursor is one column further.
 	"2.1.351/offline-clear-long-1": {4, false},
 	"2.1.351/offline-clear-long-3": {2, false},
+	// The cursor is behind one blank of the text or more.
+	"2.1.351/offline-clear-break-1":             {4, false},
+	"2.1.351/offline-clear-end-blank":           {1, false},
+	"2.1.351/offline-clear-end-blank-wrapped":   {3, false},
+	"2.1.351/offline-clear-end-blank-wrapped-1": {2, false},
+	"2.1.351/offline-clear-end-blank-wrapped-2": {1, false},
+	"2.1.351/offline-clear-mixed-2":             {1, false},
+	"2.1.351/offline-clear-three-blanks-2":      {2, false},
+	"2.1.351/offline-clear-three-blanks-3":      {1, false},
+	"2.1.351/offline-clear-two-blanks-1":        {3, false},
+	"2.1.351/offline-clear-two-blanks-2":        {2, false},
+	"2.1.351/offline-clear-two-blanks-3":        {1, false},
 	// Typed blanks, with the cursor after them.
 	"2.1.351/offline-blanks":         {1, false},
 	"2.1.351/offline-working-blanks": {1, false},
@@ -226,10 +252,15 @@ func TestCursorAtEnd(t *testing.T) {
 }
 
 // recordedPastBlank names the recorded claude composers with CursorPastBlank: the
-// last row of a wrapped line is gone, and the blank of the wrap is still there.
+// last row of a wrapped line is gone, and the blank of the wrap is still there, or
+// the text ends in a blank.
 var recordedPastBlank = map[string]bool{
-	"2.1.351/offline-clear-long-1": true,
-	"2.1.351/offline-clear-long-3": true,
+	"2.1.351/offline-clear-long-1":              true,
+	"2.1.351/offline-clear-long-3":              true,
+	"2.1.351/offline-clear-end-blank":           true,
+	"2.1.351/offline-clear-end-blank-wrapped":   true,
+	"2.1.351/offline-clear-end-blank-wrapped-1": true,
+	"2.1.351/offline-clear-end-blank-wrapped-2": true,
 }
 
 func TestCursorPastBlank(t *testing.T) {

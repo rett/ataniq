@@ -875,7 +875,8 @@ type boxRow struct{ from, to int }
 // as recorded of claude 2.1.351: first by line, then before the word that does not
 // fit. The blank before that word stays at the end of the row above, where only the
 // cursor shows it. Behind a row that is full it begins the next row, which does not
-// draw it. A word longer than a row is cut, which no recording shows.
+// draw it. A word longer than a row begins behind the word before it and is cut at the
+// edge.
 func boxRows(text string, width int) []boxRow {
 	var rows []boxRow
 	pos := 0
@@ -896,7 +897,7 @@ func boxRows(text string, width int) []boxRow {
 				}
 				pos, used = pos+1, used+1
 			}
-			if n := runeLen(word); n > 0 && used > 0 && used+n > width {
+			if n := runeLen(word); n <= width && used+n > width {
 				end()
 			}
 			for _, c := range word {
@@ -1274,7 +1275,7 @@ func TestFakeClearIsRecorded(t *testing.T) {
 		}
 		return rows[upper+1 : lower]
 	}
-	for _, c := range recordedClears {
+	for _, c := range slices.Concat(recordedClears, recordedBlanks, recordedLongWords) {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFake351(t).holding(c.text, c.marker)
 			rec, _ := screen.For(f.rt, f.version)

@@ -1,0 +1,23 @@
+{
+ "source": "offline/clear-two-blanks",
+ "description": "two blanks between the words, before any key, the cursor right behind the last character; recorded offline",
+ "cols": 80,
+ "rows": 24,
+ "cursor_x": 35,
+ "cursor_y": 21,
+ "cursor_hidden": false,
+ "alt_screen": true,
+ "title": "Claude Code",
+ "faint": [],
+ "want": {
+  "known": true,
+  "composer": true,
+  "composer_text": "alpha  bravo  charlie  delta  echo  foxtrot  golf  hotel  india  juliet\nkilo  lima  mike  november  oscar  papa  quebec  romeo  sierra  tango\nuniform  victor  whiskey  xray  yankee  zulu  alpha  bravo  charlie  delta\necho  foxtrot  golf  hotel  india",
+  "cursor_in_composer": true,
+  "mode": "acceptEdits",
+  "notes": [
+   "filled composer: this version's footer then shows neither the working hint nor the shell count, so Working and BackgroundTask are not observed; take the working state from the OSC 7501 report"
+  ],
+  "state_hidden": true
+ }
+}

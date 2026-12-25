@@ -54,6 +54,43 @@ var recordedClears = func() []recordedClear {
 	}
 }()
 
+// recordedBlanks are such sessions with a text whose rows, or whose end, have blanks
+// behind them. All end in the same empty composer.
+var recordedBlanks = func() []recordedClear {
+	words := strings.Fields("alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike " +
+		"november oscar papa quebec romeo sierra tango uniform victor whiskey xray yankee zulu")
+	line := func(blanks, n int) string {
+		return strings.Join(slices.Concat(words, words)[:n], strings.Repeat(" ", blanks))
+	}
+	return []recordedClear{
+		recordedText("two blanks between the words", line(2, 35), "two-blanks", "two-blanks-1", "two-blanks-2", "two-blanks-3"),
+		recordedText("three blanks between the words", line(3, 31), "three-blanks", "three-blanks-1", "three-blanks-2", "three-blanks-3"),
+		recordedText("a blank at the end", "please read the notes and say what is in them ", "end-blank"),
+		recordedText("a blank at the end of a wrapped line", line(1, 31)+" ", "end-blank-wrapped", "end-blank-wrapped-1", "end-blank-wrapped-2"),
+		recordedText("two blanks after each full stop", "Read the notes.  Then write a short answer for the reader.  Keep it plain.  "+
+			"Do not change any file.  When all is done, say so in one line.  Wait for the next message.", "mixed", "mixed-1", "mixed-2"),
+		// Its last row alone is the same screen as that of the wrapped line above.
+		recordedText("an empty row between two wrapped lines", line(1, 23)+"\n\n"+line(2, 20),
+			"break", "break-1", "break-2", "break-3", "break-4", "end-blank-wrapped-2"),
+	}
+}()
+
+// recordedLongWords are such sessions with a word longer than a row.
+var recordedLongWords = []recordedClear{
+	recordedText("a long word in a line", "look at "+strings.Repeat("a", 100)+" and say what it is", "long-word", "long-word-1"),
+	recordedText("a long word alone", strings.Repeat("b", 200), "only-long-word", "only-long-word-1", "only-long-word-2"),
+}
+
+// recordedText is a session with a text of the caller's. Its screens are given without
+// the beginning of their names, and without the empty composer at the end.
+func recordedText(name, text string, screens ...string) recordedClear {
+	c := recordedClear{name: name, text: text, removal: Removal{Text: text}}
+	for _, s := range append(screens, "rows-5") {
+		c.screens = append(c.screens, "offline-clear-"+s)
+	}
+	return c
+}
+
 type recordedClear struct {
 	name, text, marker string
 	removal            Removal
@@ -76,10 +113,18 @@ func (f *fake) playing(screens []string) *fake {
 }
 
 // TestRemovalRecorded: over the recorded screens the removal takes as many keys as
-// the recording did, and the new message follows. A removal that has begun goes on
-// from every screen of them, and one that has not touches none but the first.
-func TestRemovalRecorded(t *testing.T) {
-	for _, c := range recordedClears {
+// the recording did, and the new message follows.
+func TestRemovalRecorded(t *testing.T) { removesRecorded(t, recordedClears) }
+
+// TestRemovalLongWord: the same where a word longer than a row is cut at the edge and
+// the cursor stands right behind the full row.
+func TestRemovalLongWord(t *testing.T) { removesRecorded(t, recordedLongWords) }
+
+// removesRecorded removes the text of each session, on its recorded screens and on
+// those of the fake client. A removal that has begun goes on from every screen, and one
+// that has not touches none but the first.
+func removesRecorded(t *testing.T, sessions []recordedClear) {
+	for _, c := range sessions {
 		t.Run(c.name, func(t *testing.T) {
 			last := len(c.screens) - 1
 			start := func(i int, begun bool) *fake {

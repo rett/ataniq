@@ -2,6 +2,7 @@ package screen
 
 import (
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -1229,6 +1230,54 @@ func TestOfflineFixtures351(t *testing.T) {
 	back := holds("[Pasted text #2 +5 lines]")
 	back.PastedMarker = true
 	want["marker-back"] = back
+	// Texts with blanks or a long word: their rows, and how many of them hold what is
+	// left before any key and after each Ctrl+U.
+	for _, c := range []struct {
+		name string
+		rows []string
+		left []int
+	}{
+		{"clear-two-blanks", []string{
+			"alpha  bravo  charlie  delta  echo  foxtrot  golf  hotel  india  juliet",
+			"kilo  lima  mike  november  oscar  papa  quebec  romeo  sierra  tango",
+			"uniform  victor  whiskey  xray  yankee  zulu  alpha  bravo  charlie  delta",
+			"echo  foxtrot  golf  hotel  india",
+		}, []int{4, 3, 2, 1}},
+		{"clear-three-blanks", []string{
+			"alpha   bravo   charlie   delta   echo   foxtrot   golf   hotel   india",
+			"juliet   kilo   lima   mike   november   oscar   papa   quebec   romeo",
+			"sierra   tango   uniform   victor   whiskey   xray   yankee   zulu   alpha",
+			"bravo   charlie   delta   echo",
+		}, []int{4, 3, 2, 1}},
+		{"clear-end-blank", []string{"please read the notes and say what is in them"}, []int{1}},
+		{"clear-end-blank-wrapped", []string{
+			"alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima",
+			"mike november oscar papa quebec romeo sierra tango uniform victor whiskey",
+			"xray yankee zulu alpha bravo charlie delta echo",
+		}, []int{3, 2, 1}},
+		{"clear-long-word", []string{"look at " + strings.Repeat("a", 68), strings.Repeat("a", 32) + " and say what it is"}, []int{2, 1}},
+		{"clear-only-long-word", []string{strings.Repeat("b", 76), strings.Repeat("b", 76), strings.Repeat("b", 48)}, []int{3, 2, 1}},
+		{"clear-mixed", []string{
+			"Read the notes.  Then write a short answer for the reader.  Keep it plain.",
+			"Do not change any file.  When all is done, say so in one line.  Wait for the",
+			"next message.",
+		}, []int{3, 2, 1}},
+		{"clear-break", []string{
+			"alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima",
+			"mike november oscar papa quebec romeo sierra tango uniform victor whiskey",
+			"",
+			"alpha  bravo  charlie  delta  echo  foxtrot  golf  hotel  india  juliet",
+			"kilo  lima  mike  november  oscar  papa  quebec  romeo  sierra  tango",
+		}, []int{5, 4, 2, 2, 2}},
+	} {
+		for keys, n := range c.left {
+			name := c.name
+			if keys > 0 {
+				name += "-" + strconv.Itoa(keys)
+			}
+			want[name] = holds(strings.Join(c.rows[:n], "\n"))
+		}
+	}
 	// What makes the others unknown, as their note says it.
 	unknown := map[string]string{
 		"config-menu":  "no rule line directly above the last row",
