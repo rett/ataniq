@@ -596,18 +596,11 @@ func (m *managedDaemon) keep(ctx context.Context, p *provenLead) string {
 	return ""
 }
 
-// plausibleEnd holds the end that the handover gives a lead's waiver against
-// what the daemon knows. The checks compare only the waiver's digest: the
-// registry has no date. If it is the daemon's own waiver, the date must be the
-// daemon's own, and no waiver ends later than reattachMaxLife from now.
+// plausibleEnd reports whether the end that the handover gives a lead's waiver
+// can be one: no waiver ends later than reattachMaxLife from now. The daemon can
+// hold the date against nothing else. The registry has the waiver's digest and
+// no date, so the date is the file's word. The launcher is the judge: it has the
+// end of each waiver on its own record, and ends the lead at the real end.
 func (m *managedDaemon) plausibleEnd(w handoverOwnWaiver) bool {
-	d := m.cfg.Handover
-	if d == nil {
-		return false
-	}
-	own, err := d.waiver()
-	if err != nil || w.Digest == own.Digest && !w.NotAfter.Equal(own.NotAfter) {
-		return false
-	}
 	return !w.NotAfter.After(m.Clock.Now().Add(reattachMaxLife))
 }

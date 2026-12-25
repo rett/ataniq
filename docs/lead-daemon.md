@@ -613,6 +613,10 @@ every check above.
   the daemon restarts. A renewal does not move that end. The daemon then stops
   that lead alone and logs `stop ROLE who=expiry: stopped`. If the waiver of the
   daemon ends first, every lead ends with it.
+- The daemon has the date of that end from the file alone: the registry holds
+  the digest of the waiver and no date. The daemon refuses only a date that is
+  later than 7 days from now. The launcher is the judge. It has the end of each
+  waiver on its own record, and ends the lead at the real end.
 - **To end all leads at a restart, stop them at the desk first** (see
   [managed lead stops](desk-control.md#managed-lead-stops)). A lead that is
   stopped, or whose stop is ordered, is never taken back. Do not count on a

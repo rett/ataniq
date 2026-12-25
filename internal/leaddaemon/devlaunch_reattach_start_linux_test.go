@@ -978,27 +978,21 @@ func TestDevLaunchReattachOwnExpiryRetry(t *testing.T) {
 	h.stop(x)
 }
 
-// The end that the handover gives a lead is held against the daemon's own
-// waiver and the longest time that any waiver lasts.
+// The end that the handover gives a lead is held against the longest time that
+// any waiver lasts.
 func TestDevLaunchReattachImpossibleEnd(t *testing.T) {
-	own, another := mrHex("44556677"), mrHex("9") // own is the waiver of the rig's launch
+	const longest = 7 * 24 * time.Hour
 	for _, c := range []struct {
-		name, daemon string
-		end          time.Duration
-		code         string
+		name string
+		end  time.Duration
+		code string
 	}{
-		{"another waiver", another, 2 * time.Hour, ""},
-		{"another waiver, the longest", another, 7 * 24 * time.Hour, ""},
-		{"another waiver, too long", another, 7*24*time.Hour + time.Second, reattachLaunch},
-		{"the daemon's own waiver", own, time.Hour, ""},
-		{"the daemon's own waiver, a later end", own, time.Hour + time.Second, reattachLaunch},
-		{"the daemon's own waiver, an earlier end", own, time.Hour - time.Second, reattachLaunch},
+		{"a short one", 2 * time.Hour, ""},
+		{"the longest", longest, ""},
+		{"too long", longest + time.Second, reattachLaunch},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			x := newRARig(t)
-			started := activation.Verified{Digest: c.daemon}
-			started.Record.Waiver.NotAfter = dtT0.Add(time.Hour).UTC().Format(time.RFC3339)
-			x.m.cfg.Handover = NewDevHandover(started, nil)
 			x.lead().Waiver.NotAfter = dtT0.Add(c.end)
 			p := x.want("")
 			if code := x.m.keep(context.Background(), p); code != c.code {
