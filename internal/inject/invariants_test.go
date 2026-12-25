@@ -1,6 +1,9 @@
 package inject
 
 import (
+	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -15,8 +18,11 @@ import (
 type invariants struct {
 	// deadline is the time after which nothing may be written, zero for none.
 	deadline time.Time
-	// residual allows one approval recorded.
+	// residual allows one approval recorded, or one removal key in a dialog.
 	residual bool
+	// broken is true for a holder that runs a function of the fence twice:
+	// Written is then unknown whatever was written.
+	broken bool
 }
 
 func checkInvariants(t *testing.T, f *fake, m Message, res Result, inv invariants) {
@@ -24,7 +30,8 @@ func checkInvariants(t *testing.T, f *fake, m Message, res Result, inv invariant
 	paste := pasteBytes(m)
 
 	// 1. The writes are a prefix of [paste, Enter], each its own write, and
-	// nothing else is ever written.
+	// nothing else is ever written but the removal keys before them.
+	checkKeys(t, f, m, res, inv)
 	want := []string{paste, "\r"}
 	if len(f.writes) > 2 {
 		t.Fatalf("%d writes were attempted, at most two are allowed", len(f.writes))
@@ -46,7 +53,7 @@ func checkInvariants(t *testing.T, f *fake, m Message, res Result, inv invariant
 	// them.
 	lastFence := -1
 	for i, e := range f.agentLog {
-		if strings.HasPrefix(e, "paste:") || e == "enter" {
+		if strings.HasPrefix(e, "paste:") || e == "enter" || e == "clear" {
 			lastFence = i
 			if strings.HasPrefix(e, "paste:") && e != "paste:"+strings.ReplaceAll(m.Text, "\n", "\r") {
 				t.Errorf("the paste that reached the agent is %q", e)
@@ -90,14 +97,14 @@ func checkInvariants(t *testing.T, f *fake, m Message, res Result, inv invariant
 	if f.approvals > 0 && !(inv.residual && f.approvals == 1) {
 		t.Errorf("%d approvals were recorded", f.approvals)
 	}
-	if len(f.dialogKeys) > 0 {
+	if len(f.dialogKeys) > 0 && !(inv.residual && len(f.dialogKeys) == 1 && f.dialogKeys[0] == ctrlU) {
 		t.Errorf("keys reached an open dialog: %q", f.dialogKeys)
 	}
 
 	// 5. Written matches the write log, and the pair is one the command
 	// machine accepts. Written is exact for every scenario whose writes all
 	// succeeded; it is unknown only when a write or the session failed (the
-	// outcome is then died).
+	// outcome is then died). The removal keys do not count.
 	var attempted, okCount int
 	for _, w := range f.writes {
 		attempted++
@@ -106,6 +113,10 @@ func checkInvariants(t *testing.T, f *fake, m Message, res Result, inv invariant
 		}
 	}
 	switch {
+	case inv.broken:
+		if res.Written != WrittenUnknown || res.Outcome != OutcomeDied {
+			t.Errorf("a holder that ran a function twice gives %q / %q", res.Written, res.Outcome)
+		}
 	case attempted == 0:
 		if res.Written != WrittenNothing {
 			t.Errorf("no write was attempted but Written is %q", res.Written)
@@ -150,6 +161,112 @@ func checkInvariants(t *testing.T, f *fake, m Message, res Result, inv invariant
 	}
 	if f.settles > 2 || f.frozens > 2 || f.lockCalls > 1 {
 		t.Errorf("settles %d frozens %d locks %d", f.settles, f.frozens, f.lockCalls)
+	}
+}
+
+// blankChars are the blanks and line breaks that no comparison counts.
+var blankChars = regexp.MustCompile(`[\s\x{00a0}]+`)
+
+// markerShown is a marker with its lines, its blanks removed.
+var markerShown = regexp.MustCompile(`^\[Pastedtext#[0-9]+\+([0-9]+)lines?\]$`)
+
+// checkKeys holds what a removal may do, whatever the scripted events did. It
+// works out for itself, from what the emulator showed at each key, that the
+// composer held the caller's text alone.
+func checkKeys(t *testing.T, f *fake, m Message, res Result, inv invariants) {
+	t.Helper()
+	if res.Keys != len(f.keys) || len(f.keys) > 24 {
+		t.Errorf("%d removal keys were written, the result says %d", len(f.keys), res.Keys)
+	}
+	// No row of the caller's text gets into what is kept of the result.
+	if f.removal != nil {
+		kept := res.Readings() + res.Detail + fmt.Sprintf("%+v %+v", res.Before, res.After)
+		for _, row := range strings.Split(f.removal.Text, "\n") {
+			if len(row) > 8 && strings.Contains(kept, row) {
+				t.Errorf("the result holds the row %q: %s", row, kept)
+			}
+		}
+	}
+	if n := strings.Contains(res.Readings(), ", keys "); n != (res.Keys > 0) {
+		t.Errorf("%d keys and the line %q", res.Keys, res.Readings())
+	}
+	if len(f.keys) > 0 && (f.removal == nil || f.clearKey == "") {
+		t.Fatalf("%d removal keys with the removal %v and the key %q", len(f.keys), f.removal, f.clearKey)
+	}
+	if f.looks > len(f.keys)+1 {
+		t.Errorf("%d looks for %d keys", f.looks, len(f.keys))
+	}
+
+	// What the caller must remember.
+	var pasted Removal
+	switch {
+	case len(f.writes) > 0:
+		pasted = Removal{Text: m.Text, Marker: res.Pasted.Marker, MarkerLines: res.Pasted.MarkerLines}
+	case len(f.keys) > 0:
+		pasted = *f.removal
+		pasted.Begun = true
+	}
+	if res.Pasted != pasted {
+		t.Errorf("the caller is to remember %+v, want %+v", res.Pasted, pasted)
+	}
+	if res.HeldText && (res.Outcome != OutcomeNotIdle || res.Written != WrittenNothing || len(f.keys)+len(f.writes) > 0 ||
+		res.Detail != "the composer holds text that is not removed" || f.removal == nil) {
+		t.Errorf("HeldText with %d keys, %d writes: %s", len(f.keys), len(f.writes), res.Readings())
+	}
+	if len(f.keys) == 0 {
+		return
+	}
+
+	rec, ok := screen.For(f.rt, f.version)
+	if !ok {
+		t.Fatalf("no recogniser for %s %s", f.rt, f.version)
+	}
+	own := blankChars.ReplaceAllString(f.removal.Text, "")
+	for i, k := range f.keys {
+		n, e := i+1, k.atWrite
+		// Each is one key, the first and only write of its own look.
+		if k.data != f.clearKey || !k.frozen || k.look != n || k.afterPaste {
+			t.Errorf("key %d is %q, frozen %t, of look %d, after the paste %t", n, k.data, k.frozen, k.look, k.afterPaste)
+		}
+		rd := rec.Read(e.snap)
+		holds := blankChars.ReplaceAllString(rd.ComposerText, "")
+		whole := own != "" && holds == own
+		if lines := markerShown.FindStringSubmatch(holds); lines != nil && f.removal.Marker {
+			whole = whole || lines[1] == strconv.Itoa(f.removal.MarkerLines)
+		}
+		part := (i > 0 || f.removal.Begun) && strings.HasPrefix(own, holds)
+		if !rd.Composer || rd.ComposerEmpty || !whole && !part {
+			t.Errorf("key %d was written over %q, which is not the caller's text alone", n, rd.ComposerText)
+		}
+		if s := e.snap; s.CursorHidden || !rd.CursorAtEnd || rd.ComposerRows > 12 {
+			t.Errorf("key %d was written with the cursor at %d,%d (hidden %t) of a composer of %d rows", n, s.CursorX, s.CursorY, s.CursorHidden, rd.ComposerRows)
+		}
+		// Never while the agent works or asks something, as far as anything
+		// showed it.
+		if k.mode != mIdle || rd.Dialog || rd.Working || rd.BackgroundTask || k.pending || k.ended {
+			t.Errorf("key %d was written in mode %d, pending %t, ended %t, to the screen %+v", n, k.mode, k.pending, k.ended, rd)
+		}
+		if st := e.status; st.Stale || st.OpenTasks > 0 || st.Report.State != osc7501.StateIdle && st.Report.State != osc7501.StateDone {
+			t.Errorf("key %d was written with the report %+v", n, e.status)
+		}
+		if !e.term.ParserGround || e.term.FrameOpen || !e.term.BracketedPaste {
+			t.Errorf("key %d was written with the terminal in state %+v", n, e.term)
+		}
+		if k.owner < 2*time.Second || i == 0 && k.screen < 300*time.Millisecond {
+			t.Errorf("key %d was written %s after the owner typed and %s after the screen changed", n, k.owner, k.screen)
+		}
+		if k.at.Sub(f.keys[0].at) >= 4*time.Second || inv.deadline.Sub(k.at) < 4*time.Second {
+			t.Errorf("key %d was written %s after the first and %s before the deadline", n, k.at.Sub(f.keys[0].at), inv.deadline.Sub(k.at))
+		}
+		if i < len(f.keys)-1 && !k.ok {
+			t.Errorf("a key followed key %d, whose write failed", n)
+		}
+	}
+	// The paste follows only a composer that is empty again.
+	if len(f.writes) > 0 {
+		if rd := rec.Read(f.writes[0].atWrite.snap); !rd.ComposerEmpty || rd.StateHidden {
+			t.Errorf("the paste was written into %+v", rd)
+		}
 	}
 }
 

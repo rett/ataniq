@@ -13,6 +13,7 @@ import (
 	"ataniq/internal/inject/command"
 	"ataniq/internal/inject/osc7501"
 	"ataniq/internal/inject/screen"
+	"ataniq/internal/inject/versions"
 )
 
 // This file is a deterministic in-memory session for the tests: a tiny model
@@ -23,6 +24,8 @@ import (
 // spike's fake agent and the Q13 recordings do: a bracketed paste at the
 // composer lands in it, a paste into an open dialog is swallowed, Enter at a
 // composer with text submits it and Enter at a dialog approves its default.
+// Ctrl+U takes text out of the composer row by row, as recorded of claude 2.1.351
+// (onClear).
 //
 // What the fake knows has two halves, as in the holder. The agent's own state
 // changes at once when an event fires. What the emulator shows changes only
@@ -48,7 +51,16 @@ const (
 	stepSettle2 step = "settle2" // the Settle after the paste
 	stepFrozen2 step = "frozen2" // the second check
 	stepEnter   step = "enter"   // the Enter write, before the agent gets it
+
+	// stepCleared is the Settle after the look that found the composer empty.
+	stepCleared step = "cleared"
 )
+
+// The steps of a removal, counted from 1: a look at the composer, the write of its
+// key before the agent gets it, and the Settle after that key.
+func lookStep(n int) step      { return step(fmt.Sprintf("look%d", n)) }
+func keyStep(n int) step       { return step(fmt.Sprintf("key%d", n)) }
+func keySettleStep(n int) step { return step(fmt.Sprintf("keysettle%d", n)) }
 
 var allSteps = []step{stepStart, stepSettle1, stepFrozen1, stepPaste, stepSettle2, stepFrozen2, stepEnter}
 
@@ -100,6 +112,17 @@ type writeRec struct {
 	ended   bool
 }
 
+// keyRec is one removal key the fence attempted, with what the view said and what
+// the agent did when it was written.
+type keyRec struct {
+	writeRec
+	look          int // the look that wrote it, 0 when none did
+	mode          mode
+	owner, screen time.Duration
+	pending       bool
+	afterPaste    bool
+}
+
 // fake is the session and the agent behind it.
 type fake struct {
 	t       *testing.T
@@ -125,6 +148,10 @@ type fake struct {
 	dialogKeys  []string
 	agentLog    []string // what reached the agent, in order
 	echoDelay   time.Duration
+	// cut is true once Ctrl+U has removed text from the composer.
+	cut bool
+	// onKey, when set, is what the agent does with Ctrl+U instead of onClear.
+	onKey func(*fake)
 
 	// the emulator and the PTY buffer
 	emu       emuState
@@ -152,12 +179,27 @@ type fake struct {
 	deadline  time.Time
 	earlier   int
 
+	// removal and clearKey are what the fence is given; limit is the time to its
+	// deadline, 30 s when it is zero.
+	removal  *Removal
+	clearKey string
+	limit    time.Duration
+	// The looks of a removal, their keys and their Settles are counted apart
+	// from the checks. looking is true while the next Frozen call is a look,
+	// cleared from the look that ended a removal to the Settle after it.
+	looking, cleared bool
+	looks            int
+	keys             []keyRec
+	clearArg         [][3]time.Duration
+
 	// frozenDeadlines are the deadlines Frozen was given, in order.
 	frozenDeadlines []time.Time
 
-	// base is the recorded screen the fake of claude 2.1.351 draws on, and line
-	// the two rows of its recorded working line.
+	// base is the recorded screen the fake of claude 2.1.351 draws on, line the
+	// two rows of its recorded working line, and cutHint the row above the
+	// composer that offers the removed text.
 	base, line []string
+	cutHint    string
 }
 
 // newFake makes an idle agent of the runtime, in the state of a session that
@@ -195,6 +237,8 @@ func newFake351(t *testing.T) *fake {
 	_, f.base = loadFixture(t, fixtures351, "offline-idle-empty")
 	_, working := loadFixture(t, fixtures351, "offline-working-retry")
 	f.line = working[17:19]
+	_, cleared := loadFixture(t, fixtures351, "offline-interrupted-cleared")
+	f.cutHint = cleared[len(cleared)-5]
 	f.sync()
 	return f
 }
@@ -319,6 +363,19 @@ func (f *fake) status() osc7501.Status {
 func evOpenDialog(f *fake) {
 	f.mode = mDialog
 	f.draw(0, true)
+}
+
+// evAnyDialog is evOpenDialog for every version. No dialog of 2.1.351 is recorded:
+// it shows the one of 2.1.325.
+func evAnyDialog(f *fake) {
+	if f.base == nil {
+		evOpenDialog(f)
+		return
+	}
+	snap := newFake(f.t, f.rt).setMode(mDialog).emu.snap
+	f.mode = mDialog
+	st := f.status()
+	f.push(0, func(e *emuState) { e.snap, e.status = snap, st })
 }
 
 func evStartWorking(f *fake) {
@@ -469,15 +526,26 @@ func (f *fake) Settle(ctx context.Context, min, quiet, max time.Duration) (bool,
 	if f.frozen {
 		f.t.Errorf("Settle was called inside Frozen")
 	}
-	f.settles++
-	f.settleArg = append(f.settleArg, [3]time.Duration{min, quiet, max})
-	switch f.settles {
-	case 1:
-		f.fire(stepSettle1)
-	case 2:
-		f.fire(stepSettle2)
+	arg := [3]time.Duration{min, quiet, max}
+	switch {
+	case f.settles > 0 && f.looking:
+		f.clearArg = append(f.clearArg, arg)
+		f.fire(keySettleStep(len(f.keys)))
+	case f.cleared:
+		f.cleared = false
+		f.clearArg = append(f.clearArg, arg)
+		f.fire(stepCleared)
 	default:
-		f.t.Errorf("Settle was called %d times", f.settles)
+		f.settles++
+		f.settleArg = append(f.settleArg, arg)
+		switch f.settles {
+		case 1:
+			f.fire(stepSettle1)
+		case 2:
+			f.fire(stepSettle2)
+		default:
+			f.t.Errorf("Settle was called %d times", f.settles)
+		}
 	}
 	if f.dead {
 		return false, errDied
@@ -512,6 +580,9 @@ func (f *fake) Settle(ctx context.Context, min, quiet, max time.Duration) (bool,
 }
 
 func (f *fake) Frozen(deadline time.Time, fn func(View, func([]byte) error) error) error {
+	if f.looking {
+		return f.look(deadline, fn)
+	}
 	f.frozens++
 	f.frozenDeadlines = append(f.frozenDeadlines, deadline)
 	switch f.frozens {
@@ -530,11 +601,55 @@ func (f *fake) Frozen(deadline time.Time, fn func(View, func([]byte) error) erro
 	return fn(f, f.write)
 }
 
+// look is a Frozen call before the first check. The fence makes another one only
+// after a look that wrote a key.
+func (f *fake) look(deadline time.Time, fn func(View, func([]byte) error) error) error {
+	f.looks++
+	f.frozenDeadlines = append(f.frozenDeadlines, deadline)
+	f.fire(lookStep(f.looks))
+	if f.dead {
+		return errDied
+	}
+	n := len(f.keys)
+	f.frozen = true
+	defer func() { f.frozen = false }()
+	err := fn(f, f.write)
+	f.looking = len(f.keys) > n
+	f.cleared = !f.looking && n > 0
+	return err
+}
+
+// writeKey is the write of a removal key.
+func (f *fake) writeKey(rec writeRec) error {
+	k := keyRec{writeRec: rec, mode: f.mode, owner: f.OwnerQuiet(), screen: f.ScreenQuiet(), pending: f.Pending(), afterPaste: len(f.writes) > 0}
+	if f.looking {
+		k.look = f.looks
+	}
+	f.fire(keyStep(len(f.keys) + 1))
+	var err error
+	switch {
+	case f.dead:
+		err = errDied
+	case f.failNext:
+		f.failNext = false
+		err = errWrite
+	}
+	k.ok = err == nil
+	f.keys = append(f.keys, k)
+	if err == nil {
+		f.toAgent(rec.data, "fence")
+	}
+	return err
+}
+
 // write is the PTY master write the fence is given.
 func (f *fake) write(b []byte) error {
 	rec := writeRec{data: string(b), frozen: f.frozen, at: f.clock, atWrite: f.emu, ended: f.ended || f.dead}
 	if !f.frozen || !f.locked {
 		f.t.Errorf("a write was made outside Frozen or outside the lock")
+	}
+	if string(b) == ctrlU {
+		return f.writeKey(rec)
 	}
 	switch {
 	case strings.HasPrefix(string(b), pasteStart):
@@ -593,6 +708,8 @@ func (f *fake) Pending() bool {
 func (f *fake) nextFence() {
 	f.lockCalls, f.settles, f.frozens, f.snapshots = 0, 0, 0, 0
 	f.settleArg, f.trace, f.released = nil, nil, false
+	f.looks, f.keys, f.clearArg, f.frozenDeadlines = 0, nil, nil, nil
+	f.looking, f.cleared = false, false
 	f.earlier += len(f.writes)
 	f.writes, f.agentLog = nil, nil
 }
@@ -602,7 +719,7 @@ func (f *fake) totalWrites() int { return f.earlier + len(f.writes) }
 
 // touched reports whether the fence did anything with the session.
 func (f *fake) touched() bool {
-	return f.lockCalls+f.settles+f.frozens+f.snapshots+len(f.writes) > 0
+	return f.lockCalls+f.settles+f.frozens+f.looks+f.snapshots+len(f.writes)+len(f.keys) > 0
 }
 
 // ---- the agent reacts ----
@@ -617,6 +734,17 @@ func (f *fake) toAgent(s, from string) {
 	case s == "\r":
 		f.agentLog = append(f.agentLog, "enter")
 		f.onEnter()
+	case s == ctrlU && from == "fence":
+		f.agentLog = append(f.agentLog, "clear")
+		if f.mode == mDialog {
+			f.dialogKeys = append(f.dialogKeys, s)
+			return
+		}
+		if f.onKey != nil {
+			f.onKey(f)
+			return
+		}
+		f.onClear()
 	default:
 		f.agentLog = append(f.agentLog, "keys:"+s)
 		if f.mode == mDialog {
@@ -656,6 +784,37 @@ func (f *fake) markerFor(text string) string {
 	return fmt.Sprintf("[Pasted Content %d chars]", utf8.RuneCountInString(text))
 }
 
+// ctrlU is the key that removes text from the composer.
+const ctrlU = "\x15"
+
+// onClear is one Ctrl+U with the cursor at the end of the composer. It empties the
+// row the cursor is on. On an empty row it takes that row away, and the cursor is
+// then at the end of the row above. The marker of a pasted text goes with one key.
+// In an empty composer nothing changes and nothing is drawn. A row is one on the
+// screen: a wrapped line has several.
+func (f *fake) onClear() {
+	if f.draft+f.marker == "" {
+		return
+	}
+	rows := wrap(f.draft+f.marker, f.boxWidth())
+	if last := len(rows) - 1; rows[last] != "" {
+		rows[last] = ""
+	} else {
+		rows = rows[:last]
+	}
+	f.draft, f.marker, f.cut = strings.Join(rows, "\n"), "", true
+	f.pending = f.draft
+	f.draw(f.echoDelay, false)
+}
+
+// boxWidth is how many characters a row of the composer holds.
+func (f *fake) boxWidth() int {
+	if f.base != nil {
+		return cols351 - 2
+	}
+	return screenCols - 2
+}
+
 // onEnter: at a dialog it approves the default; at a composer with text it
 // submits.
 func (f *fake) onEnter() {
@@ -689,7 +848,9 @@ func padRows(rows []string, n int) []string {
 	return rows
 }
 
-// wrap splits text into rows of at most width characters, first by line.
+// wrap splits text into rows of at most width characters: first by line, then at
+// the last blank that fits, which is not drawn, or inside a word that is longer
+// than a row.
 func wrap(text string, width int) []string {
 	var out []string
 	for _, line := range strings.Split(text, "\n") {
@@ -698,9 +859,15 @@ func wrap(text string, width int) []string {
 			out = append(out, "")
 		}
 		for len(rs) > 0 {
-			n := min(len(rs), width)
+			n, next := min(len(rs), width), min(len(rs), width)
+			for i := width; len(rs) > width && i > 0; i-- {
+				if rs[i] == ' ' {
+					n, next = i, i+1
+					break
+				}
+			}
 			out = append(out, string(rs[:n]))
-			rs = rs[n:]
+			rs = rs[next:]
 		}
 	}
 	return out
@@ -717,7 +884,7 @@ func (f *fake) composerRows(glyph, hint string, showHint bool) (rows []string, c
 		}
 		return []string{glyph}, 2, false
 	}
-	for i, r := range wrap(text, screenCols-2) {
+	for i, r := range wrap(text, f.boxWidth()) {
 		if i == 0 {
 			rows = append(rows, glyph+r)
 		} else {
@@ -794,20 +961,23 @@ func (f *fake) claudeSnap() screen.Snapshot {
 	return snap
 }
 
+// cols351 is the width of the recorded screens of claude 2.1.351.
+const cols351 = 80
+
 // claude351Snap draws claude 2.1.351 on the recorded screen of an idle, empty
 // composer: the box grows upwards, and the footer is one of the recorded ones. As
 // recorded, a composer that holds anything has the resting footer, also while the
 // agent works, and only the line above the composer shows that. No approval dialog of the version is recorded, so there is none
 // here: mDialog fails the test.
 func (f *fake) claude351Snap() screen.Snapshot {
-	const cols, footer = 80, "  ⏵⏵ accept edits on (shift+tab to cycle)"
+	const footer = "  ⏵⏵ accept edits on (shift+tab to cycle)"
 	if f.mode == mDialog || f.mode == mBackground {
 		f.t.Fatalf("mode %d of claude 2.1.351 has no recorded screen", f.mode)
 	}
 	box, cx := []string{"❯\u00a0"}, 2
 	if text := f.draft + f.marker; text != "" {
 		box = nil
-		for i, r := range wrap(text, cols-2) {
+		for i, r := range wrap(text, f.boxWidth()) {
 			box = append(box, map[bool]string{true: "❯\u00a0", false: "  "}[i == 0]+r)
 		}
 		cx = runeLen(box[len(box)-1])
@@ -817,6 +987,9 @@ func (f *fake) claude351Snap() screen.Snapshot {
 	if f.mode == mWorking {
 		copy(rows[len(rows)-3:], f.line)
 	}
+	if f.cut {
+		rows[len(rows)-1] = f.cutHint
+	}
 	rows = append(rows, f.base[n-4])
 	rows = append(rows, box...)
 	rows = append(rows, f.base[n-2])
@@ -825,13 +998,13 @@ func (f *fake) claude351Snap() screen.Snapshot {
 		rows = append(rows, "  paste again to expand")
 	case f.draft == "" && f.mode == mWorking:
 		rows = append(rows, footer+" · esc to interrupt")
-	case f.draft == "" && len(f.submissions) == 0:
+	case f.draft == "" && len(f.submissions) == 0 && !f.cut:
 		rows = append(rows, f.base[n-1])
 	default:
 		rows = append(rows, footer)
 	}
 	return screen.Snapshot{
-		Text: strings.Join(rows, "\n"), Cols: cols, Rows: n, AltScreen: true, Title: "Claude Code",
+		Text: strings.Join(rows, "\n"), Cols: cols351, Rows: n, AltScreen: true, Title: "Claude Code",
 		CursorX: cx, CursorY: n - 3,
 	}
 }
@@ -918,18 +1091,55 @@ func pasteBytes(m Message) string {
 	return "\x1b[200~" + strings.ReplaceAll(m.Text, "\n", "\r") + "\x1b[201~"
 }
 
+// fakeOf makes the idle agent of a version of the table.
+func fakeOf(t *testing.T, e versions.Entry) *fake {
+	t.Helper()
+	f := newFake(t, e.Runtime)
+	if e.Fixtures == fixtures351 {
+		f = newFake351(t)
+	}
+	if got, ok := versions.Lookup(f.rt, f.version); !ok || got.Version != e.Version {
+		t.Fatalf("no fake for %s %s", e.Runtime, e.Version)
+	}
+	return f
+}
+
+// eachClear runs a scenario for every version whose table entry may get a removal
+// key. make gives an idle agent, and a fence that has the key.
+func eachClear(t *testing.T, run func(t *testing.T, make func() *fake)) {
+	t.Helper()
+	for _, e := range versions.Tested() {
+		if e.Runtime != "claude" {
+			continue
+		}
+		t.Run(e.Version, func(t *testing.T) {
+			run(t, func() *fake {
+				f := fakeOf(t, e)
+				f.clearKey = ctrlU
+				return f
+			})
+		})
+	}
+}
+
+// options are the options runFence gives the fence.
+func (f *fake) options() Options {
+	limit := f.limit
+	if limit == 0 {
+		limit = 30 * time.Second
+	}
+	f.deadline = f.clock.Add(limit)
+	f.looking = f.removal != nil
+	return Options{ExpectedMode: f.expected, Deadline: f.deadline, Now: f.now, Removal: f.removal, testClearKey: f.clearKey}
+}
+
 // runFence runs Deliver on the fake with a 30 s deadline.
 func runFence(t *testing.T, f *fake, m Message) Result {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	f.cancel = cancel
-	f.deadline = f.clock.Add(30 * time.Second)
-	return Deliver(ctx, f, m, Options{
-		ExpectedMode: f.expected,
-		Deadline:     f.deadline,
-		Now:          f.now,
-	})
+	return Deliver(ctx, f, m, f.options())
 }
 
 // deliver runs the fence and checks the invariants of every scenario.
@@ -945,5 +1155,59 @@ func each(t *testing.T, run func(t *testing.T, rt string)) {
 	t.Helper()
 	for _, rt := range runtimes {
 		t.Run(rt, func(t *testing.T) { run(t, rt) })
+	}
+}
+
+// TestFakeClearKey: the fake answers Ctrl+U with the recorded screens, from the row
+// above the composer down.
+func TestFakeClearKey(t *testing.T) {
+	same := func(f *fake, fixture string, n int) {
+		t.Helper()
+		f.sync()
+		_, rows := loadFixture(t, fixtures351, fixture)
+		mine := strings.Split(f.emu.snap.Text, "\n")
+		for i := 1; i <= n; i++ {
+			// The blank after the prompt glyph is a no-break one or not.
+			a, b := strings.ReplaceAll(mine[len(mine)-i], "\u00a0", " "), strings.ReplaceAll(rows[len(rows)-i], "\u00a0", " ")
+			if strings.TrimRight(a, " ") != strings.TrimRight(b, " ") {
+				t.Errorf("%s: row -%d is %q, recorded %q", fixture, i, a, b)
+			}
+		}
+	}
+	cursor := func(f *fake, x int) {
+		t.Helper()
+		f.sync()
+		if s := f.emu.snap; s.CursorX != x || s.CursorY != s.Rows-3 {
+			t.Errorf("the cursor is at %d,%d, want column %d of the composer's last row", s.CursorX, s.CursorY, x)
+		}
+	}
+	const first, second = "This line is longer than one row of the composer at eighty columns, so that", "the client has to wrap it onto a second row."
+
+	f := newFake351(t).withDraft(first+" "+second, 0)
+	same(f, "offline-two-rows", 5)
+	f.onClear()
+	cursor(f, 2)
+	f.draft += "." // the recording has a full stop typed there
+	same(f, "offline-two-rows-cut", 6)
+	f.draft = strings.TrimSuffix(f.draft, ".")
+	f.onClear()
+	cursor(f, 2+len(first))
+	f.onClear()
+	same(f, "offline-interrupted-cleared", 5)
+	cursor(f, 2)
+
+	f = newFake351(t)
+	f.onPaste("one\ntwo\nthree\nfour\nfive\nsix")
+	same(f, "offline-paste-collapsed", 4)
+	f.onClear()
+	same(f, "offline-interrupted-cleared", 5)
+	if f.pending != "" {
+		t.Errorf("an Enter would still send %q", f.pending)
+	}
+
+	f = newFake351(t)
+	f.onClear()
+	if len(f.pty) != 0 || f.cut {
+		t.Errorf("Ctrl+U in an empty composer drew something")
 	}
 }
