@@ -68,13 +68,54 @@ func TestDeskRecordingsConf(t *testing.T) {
 		t.Fatalf("readConf: %+v %v", c, err)
 	}
 
-	// Only the key makes the session list recordings.
+	// Only the key makes the session list recordings, and only the key playback
+	// lets it play them.
 	if v := viewsFor(conf{socket: "/a", uid: 5}, 0); v.recordings != nil {
 		t.Error("without the key the views have a recordings folder")
 	}
 	v := viewsFor(conf{socket: "/a", uid: 5, recordings: "/r/s"}, 7)
 	if v.recordings == nil || v.recordings.path != "/r/s" || v.recordings.owner != 7 || v.recordings.projectOK == nil || v.recordings.read == nil {
 		t.Fatalf("with the key: %+v", v.recordings)
+	}
+	if v.recordings.mayPlay() || (*recordings)(nil).mayPlay() {
+		t.Error("without the key playback the desk may play")
+	}
+	if v := viewsFor(conf{socket: "/a", uid: 5, recordings: "/r/s", playback: true}, 7); !v.recordings.mayPlay() {
+		t.Error("with both keys the desk may not play")
+	}
+}
+
+func TestDeskPlaybackConf(t *testing.T) {
+	const base = "socket=/run/ataniq/x/desk/desk.sock\nuid=997\n"
+	const path = "recordings=/r\n"
+	for name, tc := range map[string]struct {
+		text     string
+		playback bool
+	}{
+		"no line":           {base + path, false},
+		"after recordings":  {base + path + "playback=on\n", true},
+		"before recordings": {"playback=on\n" + base + path, true},
+		"spaces":            {base + path + " playback \t=  on \n", true},
+		"in a comment":      {base + path + "# playback=on\n", false},
+	} {
+		if c, err := parseConf(tc.text); err != nil || c != (conf{socket: "/run/ataniq/x/desk/desk.sock", uid: 997, recordings: "/r", playback: tc.playback}) {
+			t.Errorf("%s: %+v %v", name, c, err)
+		}
+	}
+	const value, secret = "desk configuration: playback has a value that is not allowed", "private-name"
+	for name, tc := range map[string]struct{ text, want string }{
+		"off":                {base + path + "playback=off\n", value},
+		"empty":              {base + path + "playback=\n", value},
+		"capitals":           {base + path + "playback=ON\n", value},
+		"another value":      {base + path + "playback=" + secret + "\n", value},
+		"twice":              {base + path + "playback=on\nplayback=on\n", "desk configuration: playback given twice"},
+		"without recordings": {base + "playback=on\n", "desk configuration: playback without recordings"},
+		"alone, first":       {"playback=on\n" + base, "desk configuration: playback without recordings"},
+	} {
+		c, err := parseConf(tc.text)
+		if err == nil || err.Error() != tc.want || c != (conf{}) {
+			t.Errorf("%s: %+v %v, want %q", name, c, err, tc.want)
+		}
 	}
 }
 
