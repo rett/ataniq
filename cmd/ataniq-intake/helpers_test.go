@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"os/exec"
@@ -18,6 +20,7 @@ import (
 	"ataniq/internal/exchange/sandboxplan"
 	"ataniq/internal/exchange/sandboxplan/plantest"
 	"ataniq/internal/intake"
+	"ataniq/internal/intake/policy"
 	"ataniq/internal/intake/verify"
 )
 
@@ -100,13 +103,17 @@ type world struct {
 	other   string // a folder for the owner's other files, outside the state
 	planner *plantest.Fake
 	runner  verify.Runner
-	loader  func(string) (sandboxplan.Planner, error)
+	loader  func(string) (sandboxplan.Planner, []byte, error)
 	now     time.Time
 	loads   []string
 	// integrate and putVer replace the integration and the storing of a
 	// verification record, when set.
 	integrate func(context.Context, intake.Source, intake.IntegrateRequest) (intake.IntakeRecord, error)
 	putVer    func(*intake.Store, string, verify.Result, []verify.Gate) (intake.VerificationRecord, error)
+	// loadPolicy replaces the policy's loader, when set.
+	loadPolicy func(string) (*policy.Policy, error)
+	// chmod replaces the chmod of init's mirrors folder, when set.
+	chmod func(string, os.FileMode) error
 }
 
 func newWorld(t *testing.T) *world {
@@ -139,9 +146,10 @@ func newWorld(t *testing.T) *world {
 		runner: verify.ExecRunner{},
 		now:    time.Date(2026, 2, 3, 4, 5, 6, 0, time.UTC),
 	}
-	w.loader = func(path string) (sandboxplan.Planner, error) {
+	w.loader = func(path string) (sandboxplan.Planner, []byte, error) {
 		w.loads = append(w.loads, path)
-		return w.planner, nil
+		data, _ := os.ReadFile(path)
+		return w.planner, data, nil
 	}
 	return w
 }
@@ -152,7 +160,7 @@ func (w *world) run(args ...string) (code int, stdout, stderr string) {
 	w.t.Helper()
 	var out, errb bytes.Buffer
 	d := deps{Git: w.git, LoadPlanner: w.loader, Runner: w.runner, Now: func() time.Time { return w.now },
-		Integrate: w.integrate, PutVerification: w.putVer}
+		Integrate: w.integrate, PutVerification: w.putVer, LoadPolicy: w.loadPolicy, Chmod: w.chmod}
 	code = run(context.Background(), args, failOnRead{w.t}, &out, &errb, d)
 	return code, out.String(), errb.String()
 }
@@ -319,22 +327,50 @@ func (w *world) store() *intake.Store {
 	return s
 }
 
-// acceptArgs reads the exact --accept-path values that a review printed, in
-// order, as the owner would type them.
+// sha256Hex is the digest of a path, made here by the standard library on its
+// own: the command's pathDigest is the one under test.
+func sha256Hex(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
+// byDigest are the flags that sign off paths by the digest of each.
+func byDigest(paths ...string) []string {
+	var args []string
+	for _, p := range paths {
+		args = append(args, "--accept-path-sha256", sha256Hex(p))
+	}
+	return args
+}
+
+// pasted are the flags of an integrate that paste digests, as read from a
+// review by acceptArgs.
+func pasted(digests []string) []string {
+	var args []string
+	for _, d := range digests {
+		args = append(args, "--accept-path-sha256", d)
+	}
+	return args
+}
+
+// pasteLine is a line of a review that holds the argument to paste for a
+// flagged path: fixed words and 64 hex digits, and nothing else.
+var pasteLine = regexp.MustCompile(`^    to accept it, add: --accept-path-sha256 ([0-9a-f]{64})$`)
+
+// acceptArgs reads the digests that a review printed to paste, in order. Every
+// line of the review that holds "--accept-path" must be such a line.
 func acceptArgs(t *testing.T, text string) []string {
 	t.Helper()
 	var out []string
-	const marker = "to accept it, add: --accept-path "
 	for _, line := range strings.Split(text, "\n") {
-		i := strings.Index(line, marker)
-		if i < 0 {
+		if !strings.Contains(line, "--accept-path") {
 			continue
 		}
-		word := line[i+len(marker):]
-		if len(word) < 2 || word[0] != '\'' || word[len(word)-1] != '\'' || strings.Contains(word[1:len(word)-1], "'") {
-			t.Fatalf("not one simple quoted word: %q", word)
+		m := pasteLine.FindStringSubmatch(line)
+		if m == nil {
+			t.Fatalf("a line with --accept-path is not the fixed words and a digest: %q", line)
 		}
-		out = append(out, word[1:len(word)-1])
+		out = append(out, m[1])
 	}
 	return out
 }

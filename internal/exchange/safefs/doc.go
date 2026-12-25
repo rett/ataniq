@@ -19,7 +19,9 @@
 // [OpenRoot] changes nothing: the handle still names the original folder.
 // [Root.Open] never blocks on a FIFO and returns regular files only.
 // [Root.TreeSize] walks by descriptors and never opens anything but a folder
-// or a regular file it has just seen.
+// or a regular file it has just seen. [Root.PlainTreeSize] is the same walk
+// for a tree that must hold nothing but regular files and real folders: any
+// other entry ends it with [ErrNotPlain].
 //
 // # Errors
 //

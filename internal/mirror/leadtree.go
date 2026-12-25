@@ -1,10 +1,9 @@
 package mirror
 
 import (
-	"errors"
 	"fmt"
-	"io/fs"
 
+	"ataniq/internal/exchange/clonecheck"
 	"ataniq/internal/exchange/safefs"
 )
 
@@ -23,6 +22,9 @@ func hostile(reason string) error { return fmt.Errorf("%w: %s", ErrHostileTree, 
 //   - ".git/objects/info/alternates" or ".git/objects/info/http-alternates"
 //     exists, as a file, symlink or anything else;
 //   - ".git/commondir", ".git/gitdir" or ".git/shallow" exists.
+//
+// The checks inside the clone, from ".git" on, are [clonecheck.Check], the
+// list that the serving side checks again on the clone it serves.
 //
 // Nothing in the clone is read by content, and no path inside the clone is
 // returned or handed on: the only lead path that goes anywhere is the clone's
@@ -47,8 +49,6 @@ func checkLeadTree(stateRoot, role string) error {
 		{"leads", "the folder leads"},
 		{"leads/" + role, "the lead's folder"},
 		{base, "the lead's clone"},
-		{base + "/.git", "the .git folder of the clone"},
-		{base + "/.git/objects", "the object folder of the clone"},
 	} {
 		fi, err := root.Lstat(f.rel)
 		if err != nil {
@@ -58,22 +58,9 @@ func checkLeadTree(stateRoot, role string) error {
 			return hostile(f.what + " is not a real folder")
 		}
 	}
-	for _, f := range []struct{ rel, has, unknown string }{
-		{base + "/.git/objects/info/alternates", "the clone has an alternates file", "the clone cannot be checked for an alternates file"},
-		{base + "/.git/objects/info/http-alternates", "the clone has an http-alternates file", "the clone cannot be checked for an http-alternates file"},
-		{base + "/.git/commondir", "the clone has a commondir file", "the clone cannot be checked for a commondir file"},
-		{base + "/.git/gitdir", "the clone has a gitdir file", "the clone cannot be checked for a gitdir file"},
-		{base + "/.git/shallow", "the clone is shallow", "the clone cannot be checked for a shallow file"},
-	} {
-		_, err := root.Lstat(f.rel)
-		switch {
-		case err == nil:
-			return hostile(f.has)
-		case !errors.Is(err, fs.ErrNotExist):
-			// A symlink on the way, a file where a folder should be, or a
-			// folder that cannot be read: the absence cannot be shown.
-			return hostile(f.unknown)
-		}
+	// The clone's own list is the serving side's too.
+	if err := clonecheck.Check(root, base); err != nil {
+		return hostile(err.Error())
 	}
 	return nil
 }

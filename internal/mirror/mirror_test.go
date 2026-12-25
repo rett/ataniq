@@ -361,11 +361,20 @@ func TestOpenRefusals(t *testing.T) {
 		{"diff command", appendConfig("[diff \"d\"]\n\tcommand = /x\n"), "diff command or textconv"},
 		{"diff textconv", appendConfig("[diff \"d\"]\n\ttextconv = /x\n"), "diff command or textconv"},
 		{"diff textconv dotted driver", appendConfig("[diff \"a.b\"]\n\tTextConv = /x\n"), "diff command or textconv"},
+		{"diff command empty name", appendConfig("[diff \"\"]\n\tcommand = /x\n"), "diff command or textconv"},
+		{"diff textconv empty name", appendConfig("[diff \"\"]\n\ttextconv = /x\n"), "diff command or textconv"},
 		{"diff external", appendConfig("[diff]\n\texternal = /x\n"), "diff.external"},
 		{"remote", appendConfig("[remote \"origin\"]\n\turl = /x\n"), "a remote"},
 		{"remote bare section", appendConfig("[remote]\n\tpushDefault = origin\n"), "a remote"},
 		{"alias", appendConfig("[alias]\n\tpush = !sh -c x\n"), "an alias"},
 		{"alias upper", appendConfig("[ALIAS]\n\tx = y\n"), "an alias"},
+		{"hook command", appendConfig("[hook \"h\"]\n\tcommand = /x\n\tevent = reference-transaction\n"), "a hook"},
+		{"hook upper case", appendConfig("[HOOK \"h\"]\n\tCOMMAND = /x\n"), "a hook"},
+		{"hook without a name", appendConfig("[hook]\n\tjobs = 2\n"), "a hook"},
+		{"merge driver", appendConfig("[merge \"m\"]\n\tdriver = /x\n"), "a merge driver"},
+		{"merge driver upper case", appendConfig("[MERGE \"m\"]\n\tDRIVER = /x\n"), "a merge driver"},
+		{"merge driver dotted name", appendConfig("[merge \"a.b\"]\n\tdriver = /x\n"), "a merge driver"},
+		{"merge driver empty name", appendConfig("[merge \"\"]\n\tdriver = /x\n"), "a merge driver"},
 		{"extensions worktreeConfig", appendConfig("[extensions]\n\tworktreeConfig = true\n"), "an extension"},
 		{"extensions any key", appendConfig("[extensions]\n\tfoo = bar\n"), "an extension"},
 		{"extensions upper case", appendConfig("[EXTENSIONS]\n\tObjectFormat = sha1\n"), "an extension"},
@@ -477,7 +486,8 @@ func TestOpenAcceptsOtherSettings(t *testing.T) {
 	g, m := newMirror(t)
 	// Unknown sections and look-alikes are not refused, and neither is a
 	// folder that group and others can read.
-	appendConfig("[foo]\n\tbar = 1\n[remotes]\n\tx = y\n[core]\n\tabbrev = 12\n[receive]\n\tdenyDeletes = true\n")(t, g, m.Path())
+	appendConfig("[foo]\n\tbar = 1\n[remotes]\n\tx = y\n[core]\n\tabbrev = 12\n[receive]\n\tdenyDeletes = true\n"+
+		"[hooks]\n\tx = y\n[merge]\n\tconflictStyle = diff3\n[merge \"m\"]\n\tname = x\n")(t, g, m.Path())
 	if err := os.Chmod(m.Path(), 0o750); err != nil {
 		t.Fatal(err)
 	}
