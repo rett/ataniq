@@ -9229,7 +9229,9 @@ func dlakXWords(t *testing.T) {
 	}
 	check := dlakStepByID(dlakXSteps(t, string(dlakRead(t, dlakXGolden+"/STEPS"))), "exchange-check").text
 	for _, p := range []string{"The seventh runs the bubblewrap words of the service unit", "The eighth tries to list /proc in the same view.", "under /: the names ataniq, bin, dev, lib, lib64 and usr, under /ataniq: the name clone, and under /ataniq/clone: the name sample.",
-		"/usr/bin/ls: cannot access '/proc': No such file or directory, and then status 2."} {
+		"It must print one line in one of two forms, both right, and then status 2.",
+		"The first form is ls: cannot access '/proc': No such file or directory.", "The second is /usr/bin/ls: cannot access '/proc': No such file or directory.",
+		"On anything else do exchange-off, stop and report."} {
 		if !strings.Contains(check, p) {
 			t.Errorf("exchange-check does not say %q: %s", p, check)
 		}
