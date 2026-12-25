@@ -27,6 +27,10 @@ const (
 	clearLeft = 4 * time.Second
 	// clearSettle is the least a Settle after a key waits.
 	clearSettle = 50 * time.Millisecond
+	// edgeFree is how many columns the composer leaves free at the right edge of the
+	// screen. The first of them is the last column in which the cursor stands: there
+	// it is behind a full row.
+	edgeFree = 2
 )
 
 // heldDetail is the Detail of a result with HeldText.
@@ -128,6 +132,54 @@ func (m *remover) owns(scr screen.Reading, begun bool) bool {
 		return false
 	}
 	return scr.HoldsStartOf(m.Text) || strings.TrimSpace(scr.ComposerText) == "" && scr.CursorAtEnd
+}
+
+// cursorFits reports whether the cursor stands where the caller's text puts it on a
+// screen of cols columns. The rule is the same before the first key and after it.
+//
+// The characters that the composer shows are, one by one, a beginning of the text, so
+// they fix one place in it. A key takes whole rows, and the blanks at which a line was
+// wrapped stay behind the row above, all of them. So behind the last character stand
+// the blanks that the text has at that place, up to its next line break, and only the
+// cursor shows them:
+//
+//   - They fit into the row. The cursor is behind the last character by their number,
+//     and one blank less or more is another column. A text without a blank there wants
+//     the cursor right behind the character.
+//   - They do not fit. The rest has an empty row of its own, with the cursor at the
+//     beginning of it. A line break of the text at that place makes an empty row too.
+//     The screen does not say how many blanks are on such a row, so any number passes
+//     that goes past the edge. But there may only be as many empty rows as the text has
+//     line breaks there, and one more when its blanks do not fit.
+//
+// So a composer that passes holds the caller's characters and, behind the last of them,
+// what the text has there. Blanks between its words are not compared, here as in
+// HoldsStartOf. Two more things cannot be told apart: a person may have taken out a
+// blank or a line break at that place and typed it again, and blanks typed on an empty
+// row may leave the cursor where it was. All of that is harmless: no character in the
+// composer is anybody else's, and the key takes at most a few typed blanks with the
+// caller's text.
+//
+// A marker, blank rows alone and another text have no such place. There the cursor must
+// be at the end.
+func (m *remover) cursorFits(scr screen.Reading, cols int) bool {
+	blanks, ok := scr.BlanksBehind(m.Text)
+	if !ok {
+		return scr.CursorAtEnd
+	}
+	// The text rule leaves no other blank than the space, which takes one column.
+	line, _, _ := strings.Cut(blanks, "\n")
+	n, breaks := len(line), strings.Count(blanks, "\n")
+	fit := scr.TextEnd+n <= cols-edgeFree
+	// ComposerText leaves out the empty rows at the end.
+	empty := scr.ComposerRows - 1 - strings.Count(scr.ComposerText, "\n")
+	if empty == 0 {
+		return fit && scr.CursorAtEnd == (n == 0) && scr.CursorPast == n
+	}
+	if !fit {
+		breaks++
+	}
+	return scr.CursorAtEnd && empty <= breaks
 }
 
 // clear removes the caller's own text from the composer, one key at a time, each
@@ -237,14 +289,11 @@ func (k *look) check(v View, write func([]byte) error) error {
 		held = len(rd.Failed) == 0
 		rd.fail(heldDetail)
 	}
-	// A key that took a wrapped row away left the blank of the wrap behind the row
-	// above, and the cursor stands behind that blank. Before a removal has begun the
-	// blank would be one that somebody typed.
-	if !scr.CursorAtEnd && !(begun && scr.CursorPastBlank) {
-		rd.fail("cursor not at the end of the composer")
-	}
 	if scr.ComposerRows > maxClearRows {
 		rd.fail("the composer has too many rows")
+	}
+	if !m.cursorFits(scr, rd.Screen.Cols) {
+		rd.fail("cursor not at the end of the composer")
 	}
 	if rd.OwnerQuiet < r.timing.OwnerQuiet {
 		rd.fail("the owner typed too recently")

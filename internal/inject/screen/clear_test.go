@@ -16,11 +16,11 @@ func cursorAt(s Snapshot, x, up int) Snapshot {
 	return s
 }
 
-// withoutEnd returns the reading without ComposerRows, CursorAtEnd and
-// CursorPastBlank, for the tests that compare a whole reading with one written down
-// without them. TestCursorAtEnd and TestCursorPastBlank hold them.
+// withoutEnd returns the reading without ComposerRows, CursorAtEnd, CursorPast and
+// TextEnd, for the tests that compare a whole reading with one written down without
+// them. TestCursorAtEnd and TestCursorPast hold them.
 func withoutEnd(r Reading) Reading {
-	r.ComposerRows, r.CursorAtEnd, r.CursorPastBlank = 0, false, false
+	r.ComposerRows, r.CursorAtEnd, r.CursorPast, r.TextEnd = 0, false, 0, 0
 	return r
 }
 
@@ -51,6 +51,20 @@ var recordedEnds = map[string]struct {
 	"2.1.325/idle-hint-manual":      {1, false},
 	"2.1.325/start-hint-auto":       {1, false},
 
+	"2.1.351/offline-clear-break":             {5, true},
+	"2.1.351/offline-clear-break-2":           {4, true},
+	"2.1.351/offline-clear-break-3":           {3, true},
+	"2.1.351/offline-clear-break-4":           {2, true},
+	"2.1.351/offline-clear-long-word":         {2, true},
+	"2.1.351/offline-clear-long-word-1":       {1, true},
+	"2.1.351/offline-clear-mixed":             {3, true},
+	"2.1.351/offline-clear-mixed-1":           {3, true},
+	"2.1.351/offline-clear-only-long-word":    {3, true},
+	"2.1.351/offline-clear-only-long-word-1":  {2, true},
+	"2.1.351/offline-clear-only-long-word-2":  {1, true},
+	"2.1.351/offline-clear-three-blanks":      {4, true},
+	"2.1.351/offline-clear-three-blanks-1":    {4, true},
+	"2.1.351/offline-clear-two-blanks":        {4, true},
 	"2.1.351/offline-clear-long":              {5, true},
 	"2.1.351/offline-clear-long-2":            {4, true},
 	"2.1.351/offline-clear-long-4":            {2, true},
@@ -80,6 +94,18 @@ var recordedEnds = map[string]struct {
 	// A row that wrapped below it is gone, and the cursor is one column further.
 	"2.1.351/offline-clear-long-1": {4, false},
 	"2.1.351/offline-clear-long-3": {2, false},
+	// The cursor is behind one blank of the text or more.
+	"2.1.351/offline-clear-break-1":             {4, false},
+	"2.1.351/offline-clear-end-blank":           {1, false},
+	"2.1.351/offline-clear-end-blank-wrapped":   {3, false},
+	"2.1.351/offline-clear-end-blank-wrapped-1": {2, false},
+	"2.1.351/offline-clear-end-blank-wrapped-2": {1, false},
+	"2.1.351/offline-clear-mixed-2":             {1, false},
+	"2.1.351/offline-clear-three-blanks-2":      {2, false},
+	"2.1.351/offline-clear-three-blanks-3":      {1, false},
+	"2.1.351/offline-clear-two-blanks-1":        {3, false},
+	"2.1.351/offline-clear-two-blanks-2":        {2, false},
+	"2.1.351/offline-clear-two-blanks-3":        {1, false},
 	// Typed blanks, with the cursor after them.
 	"2.1.351/offline-blanks":         {1, false},
 	"2.1.351/offline-working-blanks": {1, false},
@@ -225,14 +251,26 @@ func TestCursorAtEnd(t *testing.T) {
 	}
 }
 
-// recordedPastBlank names the recorded claude composers with CursorPastBlank: the
-// last row of a wrapped line is gone, and the blank of the wrap is still there.
-var recordedPastBlank = map[string]bool{
-	"2.1.351/offline-clear-long-1": true,
-	"2.1.351/offline-clear-long-3": true,
+// recordedPast holds CursorPast of the recorded claude composers in which the cursor
+// is behind blanks of the text: those at which a line was wrapped whose last row is
+// gone, or those at its end.
+var recordedPast = map[string]int{
+	"2.1.351/offline-clear-long-1":              1,
+	"2.1.351/offline-clear-long-3":              1,
+	"2.1.351/offline-clear-end-blank":           1,
+	"2.1.351/offline-clear-end-blank-wrapped":   1,
+	"2.1.351/offline-clear-end-blank-wrapped-1": 1,
+	"2.1.351/offline-clear-end-blank-wrapped-2": 1,
+	"2.1.351/offline-clear-two-blanks-1":        2,
+	"2.1.351/offline-clear-two-blanks-2":        2,
+	"2.1.351/offline-clear-two-blanks-3":        2,
+	"2.1.351/offline-clear-mixed-2":             2,
+	"2.1.351/offline-clear-break-1":             2,
+	"2.1.351/offline-clear-three-blanks-2":      3,
+	"2.1.351/offline-clear-three-blanks-3":      3,
 }
 
-func TestCursorPastBlank(t *testing.T) {
+func TestCursorPast(t *testing.T) {
 	rec := mustFor(t, "claude")
 	edge := strings.Repeat("x", 118) // fills a row of 120 cells behind the prompt
 	for _, c := range []struct {
@@ -240,55 +278,61 @@ func TestCursorPastBlank(t *testing.T) {
 		box  []string
 		x    int
 		up   int // rows above the last row of the box
-		want bool
+		want int
+		end  int // TextEnd
 	}{
-		{"behind the text", []string{"❯ hello"}, 7, 0, false},
-		{"one column behind that", []string{"❯ hello"}, 8, 0, true},
-		{"two columns", []string{"❯ hello"}, 9, 0, false},
-		{"in the text", []string{"❯ hello"}, 6, 0, false},
-		{"the blank drawn", []string{"❯ hello "}, 8, 0, true},
-		{"more blanks drawn", []string{"❯ hello   "}, 8, 0, true},
-		{"after more typed blanks", []string{"❯ hello   "}, 10, 0, false},
-		{"on the rule above", []string{"❯ hello"}, 8, 1, false},
-		{"on the rule below", []string{"❯ hello"}, 8, -1, false},
-		{"a marker", []string{"❯ [Pasted text #1 +5 lines]"}, 28, 0, true},
+		{"behind the text", []string{"❯ hello"}, 7, 0, 0, 7},
+		{"one column behind that", []string{"❯ hello"}, 8, 0, 1, 7},
+		{"two columns", []string{"❯ hello"}, 9, 0, 2, 7},
+		{"many columns", []string{"❯ hello"}, 119, 0, 112, 7},
+		{"in the text", []string{"❯ hello"}, 6, 0, 0, 7},
+		{"the blank drawn", []string{"❯ hello "}, 8, 0, 1, 7},
+		{"more blanks drawn", []string{"❯ hello   "}, 8, 0, 1, 7},
+		{"after more typed blanks", []string{"❯ hello   "}, 10, 0, 3, 7},
+		{"on the rule above", []string{"❯ hello"}, 8, 1, 0, 7},
+		{"on the rule below", []string{"❯ hello"}, 8, -1, 0, 7},
+		{"a marker", []string{"❯ [Pasted text #1 +5 lines]"}, 28, 0, 1, 27},
 
-		{"a wrapped row", []string{"❯ first row", "  second"}, 9, 0, true},
-		{"behind the row above", []string{"❯ first row", "  second"}, 12, 1, false},
-		{"the last row's column, a row above", []string{"❯ first row", "  second"}, 9, 1, false},
+		{"a wrapped row", []string{"❯ first row", "  second"}, 9, 0, 1, 8},
+		{"behind the row above", []string{"❯ first row", "  second"}, 12, 1, 0, 8},
+		{"the last row's column, a row above", []string{"❯ first row", "  second"}, 9, 1, 0, 8},
 
-		// A blank row has no last character.
-		{"an empty composer", []string{"❯ "}, 2, 0, false},
-		{"after one typed blank", []string{"❯ "}, 3, 0, false},
-		{"a bare prompt glyph", []string{"❯"}, 3, 0, false},
-		{"behind the prompt glyph", []string{"❯"}, 1, 0, false},
-		{"an empty last row", []string{"❯ first row", "  "}, 2, 0, false},
-		{"an empty last row, one column off", []string{"❯ first row", "  "}, 3, 0, false},
-		{"an empty last row with its blanks dropped", []string{"❯ first row", ""}, 1, 0, false},
+		// A blank row has no last character, and the text ends above it.
+		{"an empty composer", []string{"❯ "}, 2, 0, 0, 0},
+		{"after one typed blank", []string{"❯ "}, 3, 0, 0, 0},
+		{"a bare prompt glyph", []string{"❯"}, 3, 0, 0, 0},
+		{"behind the prompt glyph", []string{"❯"}, 1, 0, 0, 0},
+		{"only blank rows", []string{"❯ ", "", "  "}, 3, 0, 0, 0},
+		{"an empty last row", []string{"❯ first row", "  "}, 2, 0, 0, 11},
+		{"an empty last row, one column off", []string{"❯ first row", "  "}, 3, 0, 0, 11},
+		{"two empty rows with their blanks dropped", []string{"❯ first row", "", ""}, 12, 0, 0, 11},
+		{"a prompt glyph as text", []string{"❯ first row", "❯"}, 2, 0, 1, 1},
 
-		{"wide characters", []string{"❯ 日本"}, 7, 0, true},
-		{"wide characters, counted as one cell each", []string{"❯ 日本"}, 5, 0, false},
-		{"a combining character", []string{"❯ cafe\u0301"}, 7, 0, true},
-		{"a combining character, counted as a cell", []string{"❯ cafe\u0301"}, 8, 0, false},
+		{"wide characters", []string{"❯ 日本"}, 7, 0, 1, 6},
+		{"wide characters, counted as one cell each", []string{"❯ 日本"}, 5, 0, 0, 6},
+		{"a combining character", []string{"❯ cafe\u0301"}, 7, 0, 1, 6},
+		{"a combining character, two columns", []string{"❯ cafe\u0301"}, 8, 0, 2, 6},
 		// The two ways of measuring disagree: 4 or 6 cells, 3 or 4.
-		{"a joined emoji as one", []string{"❯ \U0001F468\u200D\U0001F469"}, 5, 0, false},
-		{"a joined emoji as its parts", []string{"❯ \U0001F468\u200D\U0001F469"}, 7, 0, false},
-		{"a character with a selector, narrow", []string{"❯ \u2764\uFE0F"}, 4, 0, false},
-		{"a character with a selector, wide", []string{"❯ \u2764\uFE0F"}, 5, 0, false},
+		{"a joined emoji as one", []string{"❯ \U0001F468\u200D\U0001F469"}, 5, 0, 0, 0},
+		{"a joined emoji as its parts", []string{"❯ \U0001F468\u200D\U0001F469"}, 7, 0, 0, 0},
+		{"a character with a selector, narrow", []string{"❯ \u2764\uFE0F"}, 4, 0, 0, 0},
+		{"a character with a selector, wide", []string{"❯ \u2764\uFE0F"}, 5, 0, 0, 0},
+		{"such a character above an empty row", []string{"❯ \u2764\uFE0F", ""}, 2, 0, 0, 0},
+		{"such a character above another row", []string{"❯ \u2764\uFE0F", "  ok"}, 5, 0, 1, 4},
 
-		{"two cells free at the edge", []string{"❯ " + edge[2:]}, 119, 0, true},
-		{"one cell free, at the edge", []string{"❯ " + edge[1:]}, 119, 0, false},
-		{"one cell free, behind the screen", []string{"❯ " + edge[1:]}, 120, 0, false},
-		{"a row filled to the edge", []string{"❯ " + edge}, 119, 0, false},
-		{"a row filled to the edge, behind the screen", []string{"❯ " + edge}, 121, 0, false},
+		{"two cells free at the edge", []string{"❯ " + edge[2:]}, 119, 0, 1, 118},
+		{"one cell free, at the edge", []string{"❯ " + edge[1:]}, 119, 0, 0, 119},
+		{"one cell free, behind the screen", []string{"❯ " + edge[1:]}, 120, 0, 0, 119},
+		{"a row filled to the edge", []string{"❯ " + edge}, 119, 0, 0, 120},
+		{"a row filled to the edge, behind the screen", []string{"❯ " + edge}, 121, 0, 0, 120},
 	} {
 		s := cursorAt(claudeScreen(c.box, restingFooter), c.x, c.up)
 		got := rec.Read(s)
-		if !got.Known || got.ComposerRows != len(c.box) || got.CursorPastBlank != c.want {
-			t.Errorf("%s: CursorPastBlank %v, want %v: %+v", c.name, got.CursorPastBlank, c.want, got)
+		if !got.Known || got.ComposerRows != len(c.box) || got.CursorPast != c.want || got.TextEnd != c.end {
+			t.Errorf("%s: CursorPast %d, want %d, TextEnd %d, want %d: %+v", c.name, got.CursorPast, c.want, got.TextEnd, c.end, got)
 		}
 		s.CursorHidden = true
-		if got := rec.Read(s); got.CursorPastBlank {
+		if got := rec.Read(s); got.CursorPast != 0 || got.TextEnd != c.end {
 			t.Errorf("%s, the cursor hidden: %+v", c.name, got)
 		}
 	}
@@ -300,7 +344,7 @@ func TestCursorPastBlank(t *testing.T) {
 		"dialog":         rec.Read(cursorAt(claudeScreen([]string{"❯ hello"}, " Esc to cancel"), 8, 0)),
 		"codex, text":    mustFor(t, "codex").Read(codexText),
 	} {
-		if got.CursorPastBlank {
+		if got.CursorPast != 0 || got.TextEnd != 0 {
 			t.Errorf("%s: %+v", name, got)
 		}
 	}
@@ -310,46 +354,48 @@ func TestCursorPastBlank(t *testing.T) {
 		name := l.version + "/" + l.name
 		rec := recogniserFor(t, l)
 		got := rec.Read(l.snap())
-		if got.CursorPastBlank != recordedPastBlank[name] {
-			t.Errorf("%s: CursorPastBlank is %v", name, got.CursorPastBlank)
+		if got.CursorPast != recordedPast[name] {
+			t.Errorf("%s: CursorPast is %d, want %d", name, got.CursorPast, recordedPast[name])
 		}
-		if got.CursorPastBlank {
+		if got.CursorPast > 0 {
 			seen++
 		}
 		if l.runtime != "claude" || !got.Composer {
+			if got.TextEnd != 0 {
+				t.Errorf("%s: no claude composer, and %+v", name, got)
+			}
 			continue
 		}
-		// Of all the places on the last row, the one is right behind the other,
-		// or neither is there, or the row is blank and only the end is.
+		// Along the last row the number begins behind the end and grows by one with
+		// each column. On a blank row it is 0 everywhere.
 		s := l.snap()
 		s.CursorHidden = false
-		end, past := -1, -1
+		end, past := -1, 0
 		for x := 0; x < s.Cols; x++ {
 			r := rec.Read(cursorAt(s, x, 0))
 			if r.CursorAtEnd {
 				end = x
 			}
-			if r.CursorPastBlank {
-				if past >= 0 {
-					t.Errorf("%s: columns %d and %d are one behind the end", name, past, x)
-				}
-				past = x
+			if end > 2 {
+				past = x - end
+			}
+			if r.CursorPast != past || r.TextEnd != got.TextEnd || past > 0 && r.TextEnd != end {
+				t.Errorf("%s, the cursor in column %d: CursorPast %d, want %d, TextEnd %d, the end is column %d", name, x, r.CursorPast, past, r.TextEnd, end)
 			}
 		}
-		if past >= 0 && past != end+1 || past < 0 && end != 2 {
-			t.Errorf("%s: the end is column %d, the blank behind it %d", name, end, past)
-		}
 	}
-	if seen != len(recordedPastBlank) {
-		t.Errorf("%d recorded screens have the cursor behind a blank, want %d", seen, len(recordedPastBlank))
+	if seen != len(recordedPast) {
+		t.Errorf("%d recorded screens have the cursor behind a blank, want %d", seen, len(recordedPast))
 	}
 
-	// A row of the full width is recorded above an empty one: its blank is on the
-	// row below, and there the cursor is at the end.
-	full := fixtureNamed(t, "claude", "offline-clear-long-2")
-	r := rows(full.text)
-	if n := len([]rune(r[full.fix.CursorY-1])); n != full.fix.Cols-2 || strings.TrimSpace(r[full.fix.CursorY]) != "" || full.fix.CursorX != 2 {
-		t.Errorf("offline-clear-long-2: a row of %d cells above %q, the cursor in column %d", n, r[full.fix.CursorY], full.fix.CursorX)
+	// A row of the full width is recorded above an empty one, on which the cursor is
+	// at the end: blanks that do not fit are on the row below.
+	for name, width := range map[string]int{"long-2": 78, "mixed-1": 78, "three-blanks-1": 76} {
+		full := fixtureNamed(t, "claude", "offline-clear-"+name)
+		got := recogniserFor(t, full).Read(full.snap())
+		if r := rows(full.text); strings.TrimSpace(r[full.fix.CursorY]) != "" || !got.CursorAtEnd || got.TextEnd != width || full.fix.Cols != 80 {
+			t.Errorf("%s: the last row is %q: %+v", name, r[full.fix.CursorY], got)
+		}
 	}
 }
 
@@ -435,6 +481,44 @@ func TestHoldsStartOf(t *testing.T) {
 		t.Errorf("codex: %+v", codex)
 	}
 	if (Reading{}).HoldsStartOf("x") || (Reading{}).HoldsStartOf("") || (Reading{ComposerText: "x"}).HoldsStartOf("x") {
+		t.Error("a beginning is held without a composer")
+	}
+}
+
+func TestBlanksBehind(t *testing.T) {
+	rec := mustFor(t, "claude")
+	for _, c := range []struct {
+		name string
+		box  []string
+		text string
+		want string
+		ok   bool
+	}{
+		{"one blank", []string{"❯ one"}, "one two", " ", true},
+		{"three blanks", []string{"❯ one"}, "one   two", "   ", true},
+		{"none, inside a word", []string{"❯ on"}, "one two", "", true},
+		{"none, at the end", []string{"❯ one two"}, "one two", "", true},
+		{"blanks at the end", []string{"❯ one two"}, "one two  ", "  ", true},
+		{"a line break", []string{"❯ one"}, "one\ntwo", "\n", true},
+		{"blanks and line breaks", []string{"❯ one"}, "one  \n\n  two", "  \n\n  ", true},
+		{"behind a wrapped row", []string{"❯ one", "  two"}, "one  two   three", "   ", true},
+		{"other blanks between the words", []string{"❯ one two"}, "one    two three", " ", true},
+		{"blanks before the text", []string{"❯ one"}, "  \n one  two", "  ", true},
+		{"empty rows below", []string{"❯ one", "", "  "}, "one two", " ", true},
+		{"wide and combining characters", []string{"❯ 日本 cafe\u0301"}, "日本 cafe\u0301  x", "  ", true},
+		{"another text", []string{"❯ one"}, "two  one", "", false},
+		{"more than the text", []string{"❯ one two"}, "one  ", "", false},
+		{"an empty composer", []string{"❯ "}, " one", "", false},
+		{"only blank rows", []string{"❯ ", ""}, "\n\none", "", false},
+		{"a text of blanks", []string{"❯ one"}, "  ", "", false},
+		{"no text", []string{"❯ one"}, "", "", false},
+	} {
+		got := rec.Read(claudeScreen(c.box, restingFooter))
+		if blanks, ok := got.BlanksBehind(c.text); !got.Composer || blanks != c.want || ok != c.ok || ok != got.HoldsStartOf(c.text) {
+			t.Errorf("%s: BlanksBehind(%q) = %q, %v, want %q, %v: %+v", c.name, c.text, blanks, ok, c.want, c.ok, got)
+		}
+	}
+	if blanks, ok := (Reading{ComposerText: "x"}).BlanksBehind("x  y"); ok || blanks != "" {
 		t.Error("a beginning is held without a composer")
 	}
 }

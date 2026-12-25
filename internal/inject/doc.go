@@ -71,9 +71,11 @@
 // fence only looks, and says with Result.HeldText that text is in the way.
 //
 // "The caller's text" is what the composer shows, compared without blanks and line
-// breaks. It does not say who put it there. The same text typed by a person, a
-// marker of another paste with the same number of lines and, once a removal has
-// begun, one typed character that begins the text all count as the caller's.
+// breaks. Blanks behind the last character show only by the cursor: it must stand
+// behind as many as the text has at that place, so that one more, which a person typed,
+// stops the removal. The comparison does not say who put the text there. The same text
+// typed by a person, a marker of another paste with the same number of lines and, once a
+// removal has begun, one typed character that begins the text all count as the caller's.
 //
 // # What the fence leaves to the holder
 //

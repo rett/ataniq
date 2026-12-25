@@ -58,11 +58,13 @@
 // the letter. Only the report tells that one apart.
 //
 // For claude a Reading also says how many rows the composer box has
-// (Reading.ComposerRows) and whether the cursor is at the end of what it holds
-// (Reading.CursorAtEnd), or one column behind that end (Reading.CursorPastBlank),
-// where the blank of a wrapped line keeps it. The cursor is a cell column and a row
-// counts characters, so the row is measured in cells, with the package that the
-// holder's emulator measures with. Where the width is not sure, both are false.
+// (Reading.ComposerRows), in which column its text ends (Reading.TextEnd), and whether
+// the cursor is at the end of what it holds (Reading.CursorAtEnd) or how many columns
+// behind that end (Reading.CursorPast), where blanks keep it that the screen does not
+// show. The cursor is a cell column and a row counts characters, so the row is measured
+// in cells, with the package that the holder's emulator measures with. Where the width
+// is not sure, the reading gives no end and no place behind it. Whose blanks they are
+// is not for this package to say.
 //
 // Dialog marks are looked for only in the bottom rows of the screen, and only
 // at the start of a line, so prose higher up in an answer does not count. Prose

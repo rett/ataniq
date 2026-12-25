@@ -798,11 +798,10 @@ func (f *fake) markerFor(text string) string {
 const ctrlU = "\x15"
 
 // onClear is one Ctrl+U with the cursor at the end of the composer. It takes the
-// text of the row the cursor is on. The blank of a wrap stays, so the cursor is then
-// one column behind the row above. On an empty row it takes the line break before
-// it, and where a wrap made the row, the whole row above with it. The marker of a
-// pasted text goes with one key. In an empty composer nothing changes and nothing is
-// drawn.
+// text of the row the cursor is on. The blanks of a wrap stay, so the cursor is then
+// behind them on the row above. On an empty row it takes the line break before it, and
+// where a wrap made the row, the whole row above with it. The marker of a pasted text
+// goes with one key. In an empty composer nothing changes and nothing is drawn.
 func (f *fake) onClear() {
 	text := f.draft + f.marker
 	if text == "" {
@@ -873,9 +872,10 @@ type boxRow struct{ from, to int }
 
 // boxRows splits a text into the rows of a composer with width characters in a row,
 // as recorded of claude 2.1.351: first by line, then before the word that does not
-// fit. The blank before that word stays at the end of the row above, where only the
-// cursor shows it. Behind a row that is full it begins the next row, which does not
-// draw it. A word longer than a row is cut, which no recording shows.
+// fit. The blanks before that word stay at the end of the row above, where only the
+// cursor shows them. Those that go past the edge begin the next row, which does not
+// draw them. No recording shows whether they take room in it: here they do. A word
+// longer than a row begins behind the word before it and is cut at the edge.
 func boxRows(text string, width int) []boxRow {
 	var rows []boxRow
 	pos := 0
@@ -896,7 +896,7 @@ func boxRows(text string, width int) []boxRow {
 				}
 				pos, used = pos+1, used+1
 			}
-			if n := runeLen(word); n > 0 && used > 0 && used+n > width {
+			if n := runeLen(word); n <= width && used+n > width {
 				end()
 			}
 			for _, c := range word {
@@ -1274,7 +1274,7 @@ func TestFakeClearIsRecorded(t *testing.T) {
 		}
 		return rows[upper+1 : lower]
 	}
-	for _, c := range recordedClears {
+	for _, c := range slices.Concat(recordedClears, recordedBlanks, recordedLongWords) {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFake351(t).holding(c.text, c.marker)
 			rec, _ := screen.For(f.rt, f.version)
@@ -1288,7 +1288,7 @@ func TestFakeClearIsRecorded(t *testing.T) {
 				}
 				got, want := rec.Read(mine), rec.Read(theirs)
 				if got.ComposerText != want.ComposerText || got.ComposerRows != want.ComposerRows || got.ComposerEmpty != want.ComposerEmpty ||
-					got.CursorAtEnd != want.CursorAtEnd || got.CursorPastBlank != want.CursorPastBlank || got.PastedMarker != want.PastedMarker {
+					got.CursorAtEnd != want.CursorAtEnd || got.CursorPast != want.CursorPast || got.TextEnd != want.TextEnd || got.PastedMarker != want.PastedMarker {
 					t.Errorf("after %d keys it reads\n%+v, recorded\n%+v", i, got, want)
 				}
 				if empty := f.draft+f.marker == ""; empty != (i == len(c.screens)-1) {

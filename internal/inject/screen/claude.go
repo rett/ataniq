@@ -303,7 +303,8 @@ func (c claude) Read(s Snapshot) Reading {
 		CursorInComposer: cursorIn(s, upper+1, lower-1),
 		ComposerRows:     len(box),
 		CursorAtEnd:      cursorAtEnd(s, lower-1, box[len(box)-1], glyph),
-		CursorPastBlank:  cursorPastBlank(s, lower-1, box[len(box)-1], glyph),
+		CursorPast:       cursorPast(s, lower-1, box[len(box)-1], glyph),
+		TextEnd:          textEnd(box),
 		BackgroundTask:   foot.shell,
 	}
 	for i := g.windowStart(); i <= g.last; i++ {

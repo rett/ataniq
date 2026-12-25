@@ -248,9 +248,12 @@ func checkKeys(t *testing.T, f *fake, m Message, res Result, inv invariants) {
 		if !rd.Composer || rd.ComposerEmpty || !whole && !part {
 			t.Errorf("key %d was written over %q, which is not the caller's text alone", n, rd.ComposerText)
 		}
-		// One column behind the end is the blank of a wrap, and only a key can have
-		// brought the cursor there.
-		atEnd := rd.CursorAtEnd || (i > 0 || f.removal.Begun) && rd.CursorPastBlank
+		// The rows and the cursor are what the client draws for a beginning of the
+		// text. A marker and blank rows are none: the cursor is at their end.
+		atEnd := f.draws(f.removal.Text, e.snap, rd)
+		if holds == "" || rd.HoldsOnlyMarker() {
+			atEnd = rd.CursorAtEnd
+		}
 		if s := e.snap; s.CursorHidden || !atEnd || rd.ComposerRows > 12 {
 			t.Errorf("key %d was written with the cursor at %d,%d (hidden %t) of a composer of %d rows", n, s.CursorX, s.CursorY, s.CursorHidden, rd.ComposerRows)
 		}
@@ -281,6 +284,27 @@ func checkKeys(t *testing.T, f *fake, m Message, res Result, inv invariants) {
 			t.Errorf("the paste was written into %+v", rd)
 		}
 	}
+}
+
+// draws reports whether the composer that rd read on s has the rows and the cursor that
+// the fake client gives some beginning of text.
+func (f *fake) draws(text string, s screen.Snapshot, rd screen.Reading) bool {
+	holds := blankChars.ReplaceAllString(rd.ComposerText, "")
+	for end := len(holds); end <= len(text); end++ {
+		if blankChars.ReplaceAllString(text[:end], "") != holds {
+			continue
+		}
+		rows := wrap(text[:end], f.boxWidth())
+		x := 2 + runeLen(rows[len(rows)-1])
+		n := len(rows)
+		for i := range rows {
+			rows[i] = strings.TrimRight(rows[i], " ")
+		}
+		if n == rd.ComposerRows && x == s.CursorX && strings.TrimRight(strings.Join(rows, "\n"), "\n") == rd.ComposerText {
+			return true
+		}
+	}
+	return false
 }
 
 // validPair lists the (Written, Outcome) pairs Deliver may return. Each is
