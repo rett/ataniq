@@ -49,7 +49,9 @@ import (
 // reports or plans a restart reads it here. A version that is added to the
 // protocol must not raise Min, or the leads that run under the older version
 // are closed by the next restart. The daemon's client must then go on speaking
-// every version of the range. Only tests assign it.
+// every version of the range; a stored exchange with a holder of version 3
+// guards that (internal/leadholder/wire/testdata/holder-auth3). Only tests
+// assign the range.
 var ReattachAuth = wire.VersionRange{Min: 3, Max: wire.LaunchAuthVersion}
 
 // reattachesAuth reports whether a holder of this launch-auth version can be
