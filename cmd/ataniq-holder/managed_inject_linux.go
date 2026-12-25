@@ -37,8 +37,9 @@ package main
 //
 // With a match the deliverer is set before the service is made, and sending
 // is turned on only by the part's start, once the start was released: it
-// makes the bridge over the session and the fence's deliverer
-// (injectbridge.NewDeliverer) with the same mode. Until then, once the seam
+// makes the bridge over the session and the fence's deliverer, the one that
+// removes its own earlier text (injectbridge.NewRemovingDeliverer), with the
+// same mode. Until then, once the seam
 // has judged the start not successful (partStart.Stopped), and once the
 // session is done, the deliverer writes nothing and answers not-now,
 // not-ready, nothing, and the status says no. The status says
@@ -67,8 +68,21 @@ package main
 //     Variation_Selector, which the desk refuses too). Each refusal is
 //     refused, text, nothing, with a fixed detail that repeats no text.
 //
-// Only then is the fence run: header line first, one bracketed paste, a
-// second check, one Enter. A repeated id is a replay, because the desk uses a
+// None of these refusals wrote a byte, and none changes what the fence's
+// deliverer remembers.
+//
+// Only then is the fence run: the removal of the holder's own earlier text when
+// the composer holds it, then the header line first, one bracketed paste, a
+// second check, one Enter. For the removal the fence's deliverer remembers, in
+// memory and for this launch only, the text it pasted last. A key is written
+// only for a version that has one in the tested table, and none has one today:
+// a composer that holds text, the holder's own or another's, is then left as it
+// is and answered not-now, composer, nothing. With a key, an answer that says
+// nothing was written of the message can come after removal keys; its keys count
+// them, and so does the state of its line in the event log. A refusal of the
+// fence, and the answer composer, come before any key.
+//
+// A repeated id is a replay, because the desk uses a
 // new id for every try, and the wire has no other outcome for it. The ids
 // are kept in memory, the newest injectIDsKept of the launch, and not in a
 // durable log: a holder that restarts is a new launch with a new session,
@@ -117,10 +131,10 @@ func init() {
 // sendableFn is the send table's answer. Only the holder's tests replace it.
 var sendableFn = sendtable.Sendable
 
-// newInner makes the fence's deliverer over the session. Only the holder's
-// tests replace it.
+// newInner makes the fence's deliverer over the session, one that removes its
+// own earlier text. Only the holder's tests replace it.
 var newInner = func(s *session.Session, cfg injectbridge.Config, mode string) serve.Deliverer {
-	return injectbridge.NewDeliverer(injectbridge.New(s, cfg), mode)
+	return injectbridge.NewRemovingDeliverer(injectbridge.New(s, cfg), mode)
 }
 
 // injectKind is the kind word of the header of a desk send (the desk client

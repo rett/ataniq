@@ -1,0 +1,24 @@
+{
+ "source": "offline/marker-back",
+ "description": "the marker of a pasted text back in the composer after an interrupted send, with another number and above the resting footer; recorded offline",
+ "cols": 80,
+ "rows": 24,
+ "cursor_x": 27,
+ "cursor_y": 21,
+ "cursor_hidden": false,
+ "alt_screen": true,
+ "title": "Claude Code",
+ "faint": [],
+ "want": {
+  "known": true,
+  "composer": true,
+  "composer_text": "[Pasted text #2 +5 lines]",
+  "cursor_in_composer": true,
+  "mode": "acceptEdits",
+  "pasted_marker": true,
+  "notes": [
+   "filled composer: this version's footer then shows neither the working hint nor the shell count, so Working and BackgroundTask are not observed; take the working state from the OSC 7501 report"
+  ],
+  "state_hidden": true
+ }
+}

@@ -459,7 +459,8 @@ func EncodeResponse(r Response) ([]byte, error) {
 
 // DecodeResponse decodes and validates the payload of a control response
 // frame. A response without a version member is version 1; one of another
-// version is refused (see [ControlVersion]).
+// version is refused (see [ControlVersion]). A present "keys" of an inject
+// result that is 0 or null is refused.
 func DecodeResponse(payload []byte) (Response, error) {
 	var r Response
 	err := decodeMessage(&r, payload)
@@ -474,6 +475,9 @@ func DecodeResponse(payload []byte) (Response, error) {
 	}
 	if err == nil {
 		err = checkOnlyTrue(payload)
+	}
+	if err == nil {
+		err = checkInjectMembers(payload)
 	}
 	return pick(r, err)
 }

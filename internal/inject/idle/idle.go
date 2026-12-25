@@ -84,11 +84,13 @@ type Classification struct {
 	// collapsed-paste footer, and for 2.1.351 any composer that holds
 	// something), so the idle rests on the OSC 7501 report alone. This idle
 	// does not rule out a background task that no report with a task id
-	// showed. Only the fence's check after its own paste may accept it, as a
-	// caller that saw idle with no background task and an empty composer
-	// before the paste and finds its own text in the composer now. Every other consumer (the status, the
-	// notices, the check before a paste) must treat a classification with
-	// ReportOnly as not idle.
+	// showed. Two readings of the fence may accept it: the check after its
+	// own paste, as a caller that saw idle with no background task and an
+	// empty composer before the paste and finds its own text in the composer
+	// now; and a look before a removal key, which is written only over the
+	// caller's own earlier text (Options.Removal of package inject). Every
+	// other consumer (the status, the notices, the check before a paste)
+	// must treat a classification with ReportOnly as not idle.
 	ReportOnly bool
 	// Screen is what the recogniser read.
 	Screen screen.Reading

@@ -39,9 +39,10 @@ import (
 // (command.CheckBody) before it writes anything; that its fence writes the
 // header first, pastes the text once into an idle empty composer, checks again
 // and presses Enter once; that a refusal of the request and a not-now or
-// refused result mean that nothing was written; that submitted means the whole
-// message was sent; that it delivers at most one message for a message ID; and
-// that its status says it takes messages only when its runtime, version,
+// refused result mean that nothing of the message was written; that submitted
+// means the whole message was sent; that a result with keys removed no text but
+// the holder's own earlier unsent one; that it delivers at most one message for
+// a message ID; and that its status says it takes messages only when its runtime, version,
 // permission mode and settings match its send table.
 //
 // The text is in memory for the length of the request only. The control
@@ -583,8 +584,12 @@ func (h *deskOperations) RefuseSend(ctx context.Context, target string, raw json
 
 // sendResult reads the holder's answer to an inject request. done is only
 // the answer that the message was submitted; not-done is only an answer that
-// says nothing was written, with the holder's reason word; anything else is
-// uncertain.
+// says nothing of the message was written, with the holder's reason word;
+// anything else is uncertain. When the holder wrote keys to remove its own
+// earlier unsent text, a done has the reason [clientapi.SendEarlierRemoved],
+// and so has a not-done, in place of the holder's word. Keys change nothing of
+// an uncertain answer. The reason speaks of this send only: the outcome of the
+// send that left the text stays as the journal has it.
 func sendResult(resp wire.Response, err error) (result, reason string) {
 	switch {
 	case err != nil:
@@ -595,13 +600,20 @@ func sendResult(resp wire.Response, err error) (result, reason string) {
 		return resultUncertain, sendUnproven
 	}
 	r := *resp.Inject
+	removed := r.Keys > 0
 	switch {
+	case r.Outcome == wire.InjectOutcomeSubmitted && removed:
+		return resultDone, clientapi.SendEarlierRemoved
 	case r.Outcome == wire.InjectOutcomeSubmitted:
 		return resultDone, ""
 	case r.Outcome == wire.InjectOutcomeUncertain:
 		return resultUncertain, string(r.Reason)
 	case r.Written != wire.InjectWrittenNothing:
 		return resultUncertain, sendUnproven
+	case r.Outcome == wire.InjectOutcomeNotNow && r.Reason == wire.InjectReasonComposer:
+		return resultNotDone, clientapi.SendComposer
+	case r.Outcome == wire.InjectOutcomeNotNow && removed && (r.Reason == wire.InjectReasonNotReady || r.Reason == wire.InjectReasonBlocked):
+		return resultNotDone, clientapi.SendEarlierRemoved
 	case r.Outcome == wire.InjectOutcomeNotNow && r.Reason == wire.InjectReasonNotReady:
 		return resultNotDone, clientapi.SendNotReady
 	case r.Outcome == wire.InjectOutcomeNotNow && r.Reason == wire.InjectReasonBlocked:
