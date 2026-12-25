@@ -93,8 +93,10 @@
 # collecting account it starts, as the workload user, a view that holds only
 # the lead's tree, read-only, and the system's programs; it has no network, no
 # process list and no other folder of the workspace, so it cannot see the
-# login. It checks the view, then serves the commits of the tree's repository
-# and nothing else. The coordinating lead reads only what passed the checks and
+# login. It checks the view, then serves only the tree's repository and only to
+# the collecting account: its commits, and also refs/stash and any object of that
+# repository whose id the asker knows, for example a file that was staged and
+# never committed. The coordinating lead reads only what passed the checks and
 # lies in the exchange mirror, outside every workspace. No agent opens the tree
 # or its repository, and none reads what a fetch refused: a refusal shows kinds
 # and counts. The socket is closed before the workspace is removed.
@@ -2063,7 +2065,7 @@ exchange_steps() {
   if [ "$AGENT" = claude ]; then
     _xv='The kit prints no listing of what the service sees here, because this workspace holds a login, or will hold one, and a workspace that holds a login is looked at by no one. The same view is listed for a stand-in workspace.'
   else
-    _xv="The seventh runs the bubblewrap words of the service unit, as the workload user, with a listing of /, /ataniq and $K_EXCHANGE_INSIDE. It must print these lines and no other name: under /: the names ataniq, bin, dev, lib, lib64 and usr, under /ataniq: the name clone, and under $K_EXCHANGE_INSIDE: the name $S_PROJECT. The eighth tries to list /proc in the same view. It must print /usr/bin/ls: cannot access '/proc': No such file or directory, and then status 2."
+    _xv="The seventh runs the bubblewrap words of the service unit, as the workload user, with a listing of /, /ataniq and $K_EXCHANGE_INSIDE. It must print these lines and no other name: under /: the names ataniq, bin, dev, lib, lib64 and usr, under /ataniq: the name clone, and under $K_EXCHANGE_INSIDE: the name $S_PROJECT. The eighth tries to list /proc in the same view. It must print one line in one of two forms, both right, and then status 2. The first form is ls: cannot access '/proc': No such file or directory. The second is /usr/bin/ls: cannot access '/proc': No such file or directory."
   fi
   step exchange-check "check the socket and who may open it, after exchange-on. The first command must print enabled and the second active. The third must print $S_COLLECTOR:root 600 socket. The fourth tries one connection as the project's holder account $S_HU and the fifth one as the workload account $S_WU. The expected result of both is refused: each must print exactly the line ataniq-intake connect: refused: connect, and then status 1. A socket that is off gives the same line, so the two tries count only after the first three commands passed. The sixth runs the same line as the collecting account $S_COLLECTOR. It must print one line with a whole number, the size in bytes of the lead's object store, and then status 0. This is the only command of the step that shows that the service itself works: it runs all checks of the serving side and returns only that size, so it shows nothing of the workspace. The line ataniq-intake connect: refused: CODE with any code, or anything else, means exchange-off, stop and report. $_xv On anything else do exchange-off, stop and report."
   cmd "systemctl is-enabled $X_SOCKET"
