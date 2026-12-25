@@ -405,8 +405,8 @@ func packArgv(clone string) []string {
 // which [packEnv] sets, git-upload-pack takes a want of any object that the
 // repository holds, also of one that no ref reaches, from a caller that knows
 // its id (tried with git 2.56.1). uploadpack.allowAnySHA1InWant=false refuses
-// such a want under version 0 only. What bounds the caller is that this is
-// the one repository in the view.
+// such a want under versions 0 and 1 only. What bounds the caller is that this
+// is the one repository in the view.
 var packSettings = [][2]string{
 	{"uploadpack.allowFilter", "false"},
 	{"uploadpack.allowAnySHA1InWant", "false"},
