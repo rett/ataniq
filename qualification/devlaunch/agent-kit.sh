@@ -20,6 +20,15 @@
 # sign-in: memory-list, which shows the owner the list and its digest, and
 # memory-seed, which copies the files into the new lead's config folder, once.
 #
+# With --collector NAME, in either mode and for either agent, it also renders the
+# two unit files of the project's exchange, a socket that only the account NAME
+# may open and the service that serves the lead's tree on it, read-only, and
+# prints five more steps after all others: exchange-units, exchange-policy,
+# exchange-on, exchange-check and exchange-off. NAME is the account that the
+# coordinating lead collects under. --exchange-policy and --exchange-template
+# name the project's two intake files in this checkout, which exchange-policy
+# installs. Without --collector no output of the kit changes.
+#
 # The agent is the stand-in (the default) or, with --agent claude, a real
 # Claude Code lead of one pinned build, with the settings and the guard hook of
 # packs/claude/sandbox/dev/.
@@ -35,8 +44,8 @@
 #   agent-kit.sh --dry [--agent standin|claude]
 #   agent-kit.sh --self-test
 #   agent-kit.sh --self-test case DIR
-#   agent-kit.sh --self-test write ROOT OUT [standin|claude|claude-memory]
-#   agent-kit.sh --self-test update ROOT OUT fresh|continue
+#   agent-kit.sh --self-test write ROOT OUT [standin|claude|claude-memory|exchange|claude-exchange]
+#   agent-kit.sh --self-test update ROOT OUT fresh|continue [exchange]
 #   agent-kit.sh --write OUT --projects FILE --project NAME --upstream PATH
 #                --provider-host NAME [--branch NAME] [--revision N]
 #                [--pasta PATH] [--bwrap PATH] [--standin PATH]
@@ -48,6 +57,8 @@
 #                --agent-file PATH --model NAME --task FILE --budget WORDS
 #                --projects FILE --project NAME --provider-host NAME
 #                [--revision N] [--pasta PATH] [--bwrap PATH]
+#   and with --write or --update
+#                [--collector NAME --exchange-policy FILE --exchange-template FILE]
 #
 # Who runs what. --write and --update are the lead's to run, on the scratch
 # machine only, never on the authority host or the AI host: each refuses a host
@@ -76,6 +87,17 @@
 # remove-login (an rm of the stored login, with a test of that name before and
 # after). A failed start is searched through the journals of the holder, the
 # launcher and the daemon.
+#
+# One more thing reaches below the state folder, and it is no agent: the
+# exchange unit that root installs for the project. For each connection of the
+# collecting account it starts, as the workload user, a view that holds only
+# the lead's tree, read-only, and the system's programs; it has no network, no
+# process list and no other folder of the workspace, so it cannot see the
+# login. It checks the view, then serves the commits of the tree's repository
+# and nothing else. The coordinating lead reads only what passed the checks and
+# lies in the exchange mirror, outside every workspace. No agent opens the tree
+# or its repository, and none reads what a fetch refused: a refusal shows kinds
+# and counts. The socket is closed before the workspace is removed.
 #
 # Exit status: 0 done (the self-test: all checks passed); 1 the self-test
 # failed, or a write failed after OUT was made (failed: DETAIL, OUT kept);
@@ -211,6 +233,7 @@ K_AGENT_NAME=ataniq-canary-standin # the stand-in's file name, as make canary-bu
 K_STANDIN_DIR=standin # the stand-in's folder below the agents folder (N7 4.4)
 K_HOOK_DIR=qargi-standin # the guard hook's folder below the agents folder; the inputs' qargi_install
 K_PASTA_NAME=pasta # the copy of the file --pasta leads to is named pasta so that passt runs as pasta
+K_PASTA_SAMPLE_SHA256=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 # an empty file, which stands in for pasta in the self-test and in the sample trees
 K_SANDBOX_PROFILE='ataniq lead sandbox' # the card's sandbox.profile
 K_SANDBOX_REVISION=5 # internal/leadsandbox/profile Version, the card's sandbox.revision
 K_EGRESS='HTTPS only to 2 provider hosts (list 1550e2ea) via host proxy; no DNS; checked at start' # the card's sandbox.egress: the card text of provider-only/1, internal/leadsandbox/sandboxnet; the holder refuses another
@@ -250,8 +273,11 @@ K_CLAUDE_PROMPT='Do the task in your user instructions now. Commit the result on
 # Three of the switches below turn off the automatic plugin marketplace of the
 # client, its error reports and the crash uploads of its runtime. The last of
 # the three is an enable switch, so it is 0. They bind the client, not a
-# program the lead runs.
-K_CLAUDE_ENV='"DISABLE_UPDATES=1","DISABLE_INSTALLATION_CHECKS=1","DISABLE_TELEMETRY=1","CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1","CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1","DISABLE_ERROR_REPORTING=1","BUN_ENABLE_CRASH_REPORTING=0","CLAUDE_CODE_NO_FLICKER=1"' # agent.env; the last selects the renderer the screen recogniser reads (canary-prepare.sh, pass B)
+# program the lead runs. The last two of the list are for the injection rules:
+# CLAUDE_CODE_NO_FLICKER selects the renderer that the screen recogniser reads
+# (canary-prepare.sh, pass B), and CLAUDE_CODE_ACCESSIBILITY keeps the terminal's
+# own cursor visible, which the rules read (docs/lead-injection.md).
+K_CLAUDE_ENV='"DISABLE_UPDATES=1","DISABLE_INSTALLATION_CHECKS=1","DISABLE_TELEMETRY=1","CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1","CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1","DISABLE_ERROR_REPORTING=1","BUN_ENABLE_CRASH_REPORTING=0","CLAUDE_CODE_NO_FLICKER=1","CLAUDE_CODE_ACCESSIBILITY=1"' # agent.env
 K_CLAUDE_COLORTERM=truecolor # terminal.colorterm of canary pass B
 K_CLAUDE_LANG=C.UTF-8 # terminal.lang of canary pass B
 K_CLAUDE_WORK_INSIDE=/work # internal/leadsandbox/profile WorkRootInside; the lead's tree is WorkRootInside/PROJECT, the folder that the trust entry names
@@ -299,7 +325,7 @@ recordings-age-off root, lead
 # The digest of golden-claude/, as K_PROFILE_DIGEST is that of golden/. It
 # covers the settings' SHA-256, the version, the environment and the network
 # policy: a change of one needs a new value here and new goldens.
-K_CLAUDE_PROFILE_DIGEST=516a944a14e1e85d02452ca32eaec7bf95bdbdb95450721c6408161737c74e12
+K_CLAUDE_PROFILE_DIGEST=e55a9c8ef715e4da96f4fa69428514d5dc9a7461bc05f55464dd1ddcb0ec0e50
 
 # The values of the update mode (--update). The prompt of --start continue is
 # this constant alone: no text of a command line or a file becomes part of it.
@@ -313,6 +339,39 @@ K_MEMORY_FILE_BYTES=65536
 K_MEMORY_ALL_BYTES=1048576
 K_MEMORY_IDS='memory-list memory-seed' # the steps only the two memory options print
 K_MEMORY_INDEX=MEMORY.md # the index the client reads first: without it the other files are never found
+K_MEMORY_PRIVATE=/run/ataniq-devlaunch-memory-seed # root's private folder of memory-seed is this name, a dot and what mktemp picks: /run is root's and in memory, so no note outlives a reboot there
+# The seed, sh -c SCRIPT OUT DIGEST PRIVATE PROJECTS KEY W...: root copies the
+# list, compares it with DIGEST, copies each file that this list names and
+# compares it with the list, all in a new folder that only root can enter. Up to
+# there nothing is handed on. Then W, the words that run a command as the
+# workload user, gets these copies on its input and never a path of OUT. A name
+# comes only from the compared list. The trap removes the folder at the end, on
+# every stop and on a signal. end() first ignores the signals, for rm too, so a
+# second Ctrl-C cannot stop the removal, and hit() calls it because a signal may
+# come before those words of an end() that already runs. mktemp runs with the
+# signals ignored, so there is never a folder whose name the shell does not know. m
+# is what a stop by a signal can still say of the config folder.
+# dd opens with O_NOFOLLOW, so a link in the place of a file is an error, and
+# with O_NONBLOCK, so a FIFO without a writer reads as empty and one with a
+# writer is an error or its bytes: neither waits. It reads one block of a byte
+# more than a file may have, so a file that grew fails its compare and cannot
+# fill /run. The type is that of the opened file, so there is no moment between a
+# test and the open. O_NOFOLLOW says nothing of a folder on the way: a link in
+# the place of OUT/memory is followed, and then the compare fails, or the bytes
+# are those that the owner was shown.
+K_MEMORY_SEED_SCRIPT='umask 077; o=$0; d=$1; q=$2; j=$3; k=$4; shift 4; p= m=", nothing was made"; end() { trap "" 1 2 3 13 15; test -z "$p" || rm -r -f -- "$p"; }; stop() { printf "stop: %s\n" "$1" >&2; exit 1; }; hit() { end; stop "a signal ended the step$m"; }; take() { dd if="$o/$1" of="$p/$1" iflag=nofollow,nonblock,fullblock bs='$((K_MEMORY_FILE_BYTES + 1))' count=1 status=none || stop "$1 could not be copied, nothing was made"; }; trap end 0; trap "" 1 2 3 13 15; p=$(mktemp -d -- "$q.XXXXXXXX") && mkdir -- "$p/memory" || stop "there is no private folder, nothing was made"; trap hit 1 2 3 13 15; take memory.sha256; test "$(sha256sum < "$p/memory.sha256")" = "$d  -" || stop "the list is not the one shown, nothing was made"; while read -r h n; do take "memory/$n"; done < "$p/memory.sha256"; (cd -- "$p/memory" && sha256sum --check --strict --quiet -- ../memory.sha256) || stop "a copy is not the one shown, nothing was made"; echo the memory list and its copies are the ones shown; m=; "$@" mkdir -- "$j" || stop "the folder projects was not made, nothing was made"; "$@" mkdir -- "$j/$k" "$j/$k/memory" || stop "the folder of the notes was not made"; while read -r h n; do "$@" sh -c "set -C && cat > \"\$0\"" "$j/$k/memory/$n" < "$p/memory/$n" || stop "$n was not written"; done < "$p/memory.sha256"; "$@" sh -c "cd -- \"\$0\" && sha256sum --check --strict --quiet" "$j/$k/memory" < "$p/memory.sha256" || stop "a file in place is not the one shown"; echo the memory is seeded'
+
+# K_ROOT_COPIES: why the agent and the inputs step install with mode 0600 beside
+# the final name. OUT is the lead's folder: what lies there may change, also into a
+# link, between the kit's check and the step.
+K_ROOT_COPIES="Each file is copied with mode 0600 beside its final name, compared with the SHA-256 in this step's command, and only then gets its mode and its name, because install follows a link that was swapped in after the kit's check, and an open copy would show a file of root's to every account."
+
+# K_PLACED: what place does when it stops, for the same two steps.
+K_PLACED="If one of them differs or a folder has a final name, it installs none of them. Then it renames them one after the other. A line that starts with stop: is its failure. If that line says that some of the three files may be new, a mode or a rename failed: type the step again from the first command, and if that fails too, stop and report. If one of the three copies fails, type the last command all the same: it removes the others."
+
+# K_GENERATION: how the inputs step publishes the skill generation, and what
+# becomes of the stage folder.
+K_GENERATION="The files of the skill generation are copied into a new folder beside it, named .new. and eight characters, that only root can enter, and compared there in the same way. The next command gives that folder the generation's name, by a rename that replaces nothing. A generation that is there already, as in an update or when the step is typed again, is left as it is, and the new folder is removed. If a link or anything else that is not a folder has the name, or the rename failed, that command prints a line that starts with stop:, and it removes the new folder too. The command after it compares the generation, a new one or the one that was there. So the new folder stays only when the step ends before the rename, by a failed install or a signal, or when its removal fails, which rm says. No lead reads it. Remove it by hand, by its full name, with rm -r."
 
 # The steps of the update mode, in the form of K_WHO. The agent step is printed
 # only when the installed lead.json names another client version.
@@ -324,13 +383,39 @@ check lead
 start rule
 '
 
+# The exchange of a project (--collector): a socket unit and the service that
+# systemd starts for each connection, as the lead's workload account.
+K_EXCHANGE_UNIT=ataniq-dev-exchange- # the units are UNITPROJECT.socket and UNITPROJECT@.service: never the managed unit prefix, by which the renewal and deploy.sh list the leads' units
+K_EXCHANGE_UNITS=/etc/systemd/system # the system unit folder, as seat-kit.sh's K_UNITS
+K_EXCHANGE_RUN=/run/ataniq-devlaunch-exchange # the socket is RUN/PROJECT/lead.sock, the path in qualification/exchange/exchange-intake.json
+K_EXCHANGE_DIR=exchange # below the dev configuration folder: PROJECT.policy.json and PROJECT.intake.json
+K_EXCHANGE_EXE=ataniq-intake # deploy.sh's K_INTAKE_EXE, in the dev executable folder
+K_EXCHANGE_INSIDE=/ataniq/clone # the folder of the tree inside the view, as canary-intake.json has it: the only one that ataniq-intake serve takes
+K_EXCHANGE_MAX_SOURCE=268435456 # serve's --max-source, 256 MiB
+K_EXCHANGE_SECONDS=660 # the service's RuntimeMaxSec: a git-upload-pack that waits on a FIFO in the lead's tree never sees that its connection was closed
+# Whether the socket stays on between collections: exchange-on and exchange-off
+# both say this sentence, and no other line does.
+K_EXCHANGE_KEEP='The socket stays on between collections, as long as the workspace exists.'
+# K_EXCHANGE_CLOSED: why the exchange steps install with mode 0600 and open the
+# copies only after their SHA-256 were compared.
+K_EXCHANGE_CLOSED="The copies get mode 0600 first and 0644 only when their values match, because install follows a link that was swapped in after the kit's check, and a copy with mode 0644 would show a file of root's to every account."
+# The five steps, in the form of K_WHO and the same for both agents and both
+# modes: the one place that says who types each.
+K_EXCHANGE_WHO='
+exchange-units root, lead
+exchange-policy root, owner
+exchange-on root, lead
+exchange-check root, lead
+exchange-off root, lead
+'
+
 ME=agent-kit.sh
 NL='
 '
 TAB=$(printf '\t')
 IFS=" $TAB$NL"
 # The names dev.names must hold, each once.
-NAMES_WANT='MODE LIB_DIR CONFIG_DIR DAEMON_EXE PROBE_EXE WORKLOAD_PREFIX LAUNCHER_PROJECTS DESK_GROUP'
+NAMES_WANT='MODE LIB_DIR CONFIG_DIR DAEMON_EXE PROBE_EXE HOLDER_PREFIX WORKLOAD_PREFIX LAUNCHER_PROJECTS DESK_GROUP'
 
 ERR=''
 ROOT=/
@@ -353,6 +438,8 @@ MEMORY_DIR=''
 MEMORY_LIST=''
 # --capture-disposable's value: the capture steps print only when it is set.
 A_CAPTURE=''
+# --collector's value: the exchange units and steps exist only when it is set.
+A_COLLECTOR=''
 # The account that ran --write, to which capture-hand-over gives the export.
 MY_GID=''
 # write (--write and --dry) or update (--update); U_NEWVERSION is 1 when the
@@ -377,7 +464,7 @@ refuse_err() {
 }
 
 usage() {
-  refuse usage "$ME --dry [--agent standin|claude] | --self-test | --self-test case DIR | --self-test write ROOT OUT [standin|claude|claude-memory] | --self-test update ROOT OUT fresh|continue | --write OUT --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH] [--standin PATH] | --write OUT --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS and the options above but --standin [--capture-disposable PROJECT] [--memory-dir DIR --memory-list FILE] | --update OUT --start fresh|continue --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --provider-host NAME [--revision N] [--pasta PATH] [--bwrap PATH]"
+  refuse usage "$ME --dry [--agent standin|claude] | --self-test | --self-test case DIR | --self-test write ROOT OUT [standin|claude|claude-memory|exchange|claude-exchange] | --self-test update ROOT OUT fresh|continue [exchange] | --write OUT --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH] [--standin PATH] | --write OUT --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS and the options above but --standin [--capture-disposable PROJECT] [--memory-dir DIR --memory-list FILE] | --update OUT --start fresh|continue --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --provider-host NAME [--revision N] [--pasta PATH] [--bwrap PATH] | and with --write or --update [--collector NAME --exchange-policy FILE --exchange-template FILE]"
 }
 
 # --- the host's marker judge: byte for byte deploy-root.sh's -----------------------
@@ -398,7 +485,8 @@ marker_hit() {
 # --- the names ----------------------------------------------------------------
 
 # read_names reads deploy/ai-host/names/dev.names of this checkout, never
-# sources it, and keeps the names the kit uses as N_NAME.
+# sources it, and keeps the names the kit uses as N_NAME and every account that
+# it names (a name that ends in _USER) in N_USERS.
 read_names() {
   NAMES_FILE=$REPO/deploy/ai-host/names/dev.names
   if [ ! -f "$NAMES_FILE" ] || [ ! -r "$NAMES_FILE" ]; then
@@ -406,6 +494,7 @@ read_names() {
     return 1
   fi
   _seen=' '
+  N_USERS=' '
   _ln=0
   while IFS= read -r _l || [ -n "$_l" ]; do
     _ln=$((_ln + 1))
@@ -437,6 +526,7 @@ read_names() {
         ;;
     esac
     case " $NAMES_WANT " in *" $_n "*) eval "N_$_n=\$_v" ;; esac
+    case $_n in *_USER) N_USERS="$N_USERS$_v " ;; esac
   done < "$NAMES_FILE"
   for _w in $NAMES_WANT; do
     case $_seen in
@@ -546,8 +636,8 @@ reset_args() {
   A_PROJECT='' A_UPSTREAM='' A_BRANCH='' A_PROVIDER='' A_REVISION='' A_PASTA='' A_BWRAP=''
   A_PROJECTS_SET='' A_STANDIN_SET=''
   A_AGENT='' A_AGENT_FILE='' A_MODEL='' A_TASK='' A_BUDGET='' A_START='' A_CAPTURE=''
-  A_MEMORY_DIR='' A_MEMORY_LIST=''
-  S_PROJECT='' S_WS='' S_WU='' S_WUID='' S_WGID='' S_HUID=''
+  A_MEMORY_DIR='' A_MEMORY_LIST='' A_COLLECTOR='' A_XPOLICY='' A_XTEMPLATE=''
+  S_PROJECT='' S_WS='' S_WU='' S_WUID='' S_WGID='' S_HUID='' S_HU=''
 }
 
 # parse_opts: the closed option list, each at most once, each with a value.
@@ -555,13 +645,13 @@ parse_opts() {
   while [ $# -gt 0 ]; do
     _o=$1
     case $_o in
-      --projects | --standin | --agent-file | --task | --memory-dir | --memory-list)
+      --projects | --standin | --agent-file | --task | --memory-dir | --memory-list | --exchange-policy | --exchange-template)
         if [ "$ST_MODE" = 1 ]; then
           ERR="refused: usage $_o is the self-test's own: the sample files stand in for it"
           return 1
         fi
         ;;
-      --project | --upstream | --branch | --provider-host | --revision | --pasta | --bwrap | --agent | --model | --budget | --start | --capture-disposable) ;;
+      --project | --upstream | --branch | --provider-host | --revision | --pasta | --bwrap | --agent | --model | --budget | --start | --capture-disposable | --collector) ;;
       *)
         ERR='refused: usage an option is not one of the closed list'
         return 1
@@ -595,6 +685,9 @@ parse_opts() {
       --capture-disposable) [ -z "$A_CAPTURE" ] || { ERR="refused: usage $_o is given twice"; return 1; }; A_CAPTURE=$_v ;;
       --memory-dir) [ -z "$A_MEMORY_DIR" ] || { ERR="refused: usage $_o is given twice"; return 1; }; A_MEMORY_DIR=$_v ;;
       --memory-list) [ -z "$A_MEMORY_LIST" ] || { ERR="refused: usage $_o is given twice"; return 1; }; A_MEMORY_LIST=$_v ;;
+      --collector) [ -z "$A_COLLECTOR" ] || { ERR="refused: usage $_o is given twice"; return 1; }; A_COLLECTOR=$_v ;;
+      --exchange-policy) [ -z "$A_XPOLICY" ] || { ERR="refused: usage $_o is given twice"; return 1; }; A_XPOLICY=$_v ;;
+      --exchange-template) [ -z "$A_XTEMPLATE" ] || { ERR="refused: usage $_o is given twice"; return 1; }; A_XTEMPLATE=$_v ;;
     esac
     shift 2
   done
@@ -604,9 +697,9 @@ parse_opts() {
 # The projects file: one line per project, the seven members in order, single
 # blanks (the grammar of internal/launcher parseProjects). It prints
 # "ERR refused: ..." for the first refusal, else "OK COUNT USER UID GID
-# WORKSPACE HOLDER_UID" of the line of the wanted project, the workload
-# account's user and ids, its workspace and the holder account's uid (the last
-# line when the project appears twice: the count says so).
+# WORKSPACE HOLDER_UID HOLDER_USER" of the line of the wanted project, the
+# workload account's user and ids, its workspace and the holder account's uid and
+# user (the last line when the project appears twice: the count says so).
 AWK_PROJECTS='
 function bad(r) { print "ERR refused: projects LINE " NR ": " r; done = 1; exit 0 }
 function id(s) { return s ~ /^[1-9][0-9]*$/ && length(s) <= 5 && s + 0 <= 60999 }
@@ -636,7 +729,7 @@ BEGIN { n = split("project holder workload workspace memory swap tasks", key, " 
     u = w[1]
     if (substr(u, 1, length(wprefix)) != wprefix || length(u) != length(wprefix) + 2 || substr(u, length(wprefix) + 1) !~ /^[0-9][0-9]$/ || substr(u, length(wprefix) + 1) == "00") bad("workload: the user is not the layout prefix and two digits, 01 to 99")
     split(holder, h, " ")
-    out = seen " " work " " v[4] " " h[2]
+    out = seen " " work " " v[4] " " h[2] " " h[1]
   }
 }
 END { if (!done) print "OK " out }
@@ -678,7 +771,7 @@ judge_projects() {
     ERR='refused: projects project twice'
     return 1
   fi
-  S_WU=$2 S_WUID=$3 S_WGID=$4 S_WS=$5 S_HUID=$6
+  S_WU=$2 S_WUID=$3 S_WGID=$4 S_WS=$5 S_HUID=$6 S_HU=$7
   return 0
 }
 
@@ -792,9 +885,9 @@ judge_agent() {
 }
 
 # judge_all ARGS: step 1 of --write. Everything that needs no read of the host
-# but the files the arguments name for it, the projects file, the task and the
-# memory files with their list: the arguments, those files and, for the Claude
-# lead, the checkout's pack.
+# but the files the arguments name for it, the projects file, the task, the
+# memory files with their list and the two exchange files: the arguments, those
+# files and, for the Claude lead, the checkout's pack.
 judge_all() {
   reset_args
   parse_opts "$@" || return 1
@@ -824,6 +917,7 @@ judge_all() {
   judge_projects || return 1
   judge_capture || return 1
   judge_workspace || return 1
+  judge_exchange || return 1
   if [ "$KIT_MODE" = write ]; then
     judge_upstream || return 1
     judge_branch || return 1
@@ -862,6 +956,79 @@ judge_capture() {
       return 1
       ;;
   esac
+  return 0
+}
+
+# judge_exchange: --collector and the two files it needs. The account may be
+# neither root nor one that a lead or a dev service runs as: the socket lets this
+# one account in. A name must start with a letter, because systemd reads a number
+# as a user id, and 0 is root's. In the self-test two sample files stand in for
+# the checkout's, and the steps name them below CHECKOUT, since a checkout may lie
+# at any path.
+judge_exchange() {
+  if [ -z "$A_COLLECTOR" ]; then
+    [ -n "$A_XPOLICY$A_XTEMPLATE" ] || return 0
+    ERR='refused: usage --collector is required with --exchange-policy and --exchange-template'
+    return 1
+  fi
+  _xok=1
+  case $A_COLLECTOR in [!a-z]*) _xok=0 ;; esac
+  if [ "$_xok" = 0 ] || [ "$(bad_bytes 'a-z0-9-' "$A_COLLECTOR")" -ne 0 ]; then
+    ERR='refused: exchange --collector is not lower-case letters, digits and hyphens, starting with a letter'
+    return 1
+  fi
+  if [ "$A_COLLECTOR" = root ]; then
+    ERR='refused: exchange --collector is root'
+    return 1
+  fi
+  case $A_COLLECTOR in
+    "$N_HOLDER_PREFIX"* | "$N_WORKLOAD_PREFIX"*)
+      ERR="refused: exchange --collector has the prefix of the leads' holder or workload accounts"
+      return 1
+      ;;
+  esac
+  case $N_USERS in
+    *" $A_COLLECTOR "*)
+      ERR='refused: exchange --collector is a dev service account of the names file'
+      return 1
+      ;;
+  esac
+  S_COLLECTOR=$A_COLLECTOR S_BWRAP=$A_BWRAP
+  if [ "$ST_MODE" = 1 ]; then
+    S_XPOLICY=CHECKOUT/policy.json S_XTEMPLATE=CHECKOUT/template.json
+    X_POLICY_SHA=$(sha_stdin < "$ST/sample-exchange/policy.json") && X_TEMPLATE_SHA=$(sha_stdin < "$ST/sample-exchange/template.json") && return 0
+    ERR='refused: exchange the sample files could not be hashed'
+    return 1
+  fi
+  if [ -z "$A_XPOLICY" ] || [ -z "$A_XTEMPLATE" ]; then
+    ERR='refused: usage --exchange-policy and --exchange-template are required with --collector'
+    return 1
+  fi
+  judge_exchange_file --exchange-policy "$A_XPOLICY" || return 1
+  S_XPOLICY=$A_XPOLICY X_POLICY_SHA=$_xsha
+  judge_exchange_file --exchange-template "$A_XTEMPLATE" || return 1
+  S_XTEMPLATE=$A_XTEMPLATE X_TEMPLATE_SHA=$_xsha
+  return 0
+}
+
+# judge_exchange_file OPTION PATH: a regular file in this checkout, named by its
+# physical path, since a root step names it, and its SHA-256 as _xsha. The kit
+# does not judge what the file says: the intake does.
+judge_exchange_file() {
+  if ! plain_path "$2"; then
+    ERR="refused: exchange $1 is not an absolute clean path of letters, digits and . _ + - /"
+    return 1
+  fi
+  _xd=$(cd -P -- "${2%/*}/" 2>/dev/null && pwd -P) || _xd=.
+  case $2 in "$REPO"/*) ;; *) _xd=. ;; esac
+  if [ "$_xd/${2##*/}" != "$2" ]; then
+    ERR="refused: exchange $1 is not the physical path of a file in the checkout of this kit"
+    return 1
+  fi
+  if [ -L "$2" ] || [ ! -f "$2" ] || [ ! -r "$2" ] || [ ! -s "$2" ] || ! _xsha=$(sha_stdin < "$2"); then
+    ERR="refused: exchange $1 is not a readable, non-empty regular file (a link is refused)"
+    return 1
+  fi
   return 0
 }
 
@@ -1342,6 +1509,76 @@ set_dests() {
   D_HOOK=$D_HOOK_DIR/guard-hook
   D_TOOLS=$L_AGENTS/tools
   D_PASTA=$D_TOOLS/$K_PASTA_NAME
+  [ -z "$A_COLLECTOR" ] || set_exchange
+}
+
+# set_exchange: the names and places of the exchange, and X_VIEW, the
+# configured bubblewrap with the words of the view that the service serves from:
+# canary-intake.json's serve words up to --chdir /, with a host name of its own,
+# without the two --setenv pairs, and with the managed lead's tree. A test holds
+# them to that file. Every word is plain, so the unit and the shell read the same.
+set_exchange() {
+  X_SOCKET=$K_EXCHANGE_UNIT$S_PROJECT.socket
+  X_SERVICE=$K_EXCHANGE_UNIT$S_PROJECT@.service
+  D_XSOCKET=$K_EXCHANGE_UNITS/$X_SOCKET
+  D_XSERVICE=$K_EXCHANGE_UNITS/$X_SERVICE
+  D_XSOCK=$K_EXCHANGE_RUN/$S_PROJECT/$K_LAYOUT_ROLE.sock
+  D_XDIR=$N_CONFIG_DIR/$K_EXCHANGE_DIR
+  D_XPOLICY=$D_XDIR/$S_PROJECT.policy.json
+  D_XTEMPLATE=$D_XDIR/$S_PROJECT.intake.json
+  D_XEXE=$N_LIB_DIR/$K_EXCHANGE_EXE
+  X_TREE=$S_WS/state/leads/$K_LAYOUT_ROLE/tree
+  X_VIEW="$S_BWRAP --die-with-parent --new-session --clearenv --unshare-user --unshare-ipc --unshare-pid --unshare-net --unshare-uts --unshare-cgroup --disable-userns --assert-userns-disabled --cap-drop ALL --hostname ataniq-exchange --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 --dev /dev --ro-bind $X_TREE $K_EXCHANGE_INSIDE/$S_PROJECT --chdir /"
+}
+
+# render_exchange: the socket unit and the service unit, one instance of it for
+# each connection. The service's second layer is systemd's own fence around
+# bubblewrap. systemd ignores a line that it does not know, or that stands in the
+# wrong section, and starts the unit without it: only the systemd-analyze verify of
+# exchange-units shows such a line. Then the kit changes, never the installed file.
+render_exchange() {
+  R_XSOCKET="# Made by agent-kit.sh --collector: the exchange socket of the project $S_PROJECT.
+[Socket]
+ListenStream=$D_XSOCK
+SocketUser=$S_COLLECTOR
+SocketGroup=root
+SocketMode=0600
+DirectoryMode=0755
+Accept=yes
+MaxConnections=2
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target"
+  R_XSERVICE="# Made by agent-kit.sh --collector: serves the tree of the project $S_PROJECT to one connection.
+[Unit]
+CollectMode=inactive-or-failed
+
+[Service]
+User=$S_WU
+Group=$S_WGID
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+ExecStart=$X_VIEW $D_XEXE serve --project $S_PROJECT --role $K_LAYOUT_ROLE --clone $K_EXCHANGE_INSIDE/$S_PROJECT --max-source $K_EXCHANGE_MAX_SOURCE
+# The second layer: never loosened by hand.
+TemporaryFileSystem=$S_WS:ro
+BindReadOnlyPaths=$X_TREE
+PrivateNetwork=yes
+IPAddressDeny=any
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=yes
+KeyringMode=private
+UMask=0077
+RuntimeMaxSec=$K_EXCHANGE_SECONDS
+MemoryMax=1G
+MemorySwapMax=0
+TasksMax=64
+KillMode=control-group
+# The end of the second layer: never loosened by hand."
+  X_SOCKET_SHA=$(sha_text "$R_XSOCKET") && X_SERVICE_SHA=$(sha_text "$R_XSERVICE")
 }
 
 # render_standin: the stand-in's own part of what render joins: its sources,
@@ -1391,6 +1628,7 @@ render() {
   S_MANIFEST_SHA=$(sha_text "$R_MANIFEST") || return 1
   _msh=$(sha_text "$R_MS") || return 1
   S_INS_SHA=$(sha_text "$R_INS") || return 1
+  S_AGENT_SHA=$R_AHASH S_MS_SHA=$_msh
   set_dests
   R_INNER=$(printf '{"version":1,"canary":false,"project":"%s","layout_role":"%s","state_root":"%s/state","runtime_root":"%s/run","runtime":"%s","runtime_version":"%s",' \
     "$S_PROJECT" "$K_LAYOUT_ROLE" "$S_WS" "$S_WS" "$K_RUNTIME" "$V_VERSION")
@@ -1411,20 +1649,30 @@ render() {
   R_FILES='lead.json:R_LEAD managed-settings.json:R_MS instructions.md:R_INS lead.skills.json:R_MANIFEST'
   [ "$AGENT" = claude ] || R_FILES="$R_FILES $SKILL_REL:R_SKILL"
   R_FILES="$R_FILES git-identity.config:R_GI guard-hook:R_GH"
+  if [ -n "$A_COLLECTOR" ]; then
+    render_exchange || return 1
+    R_FILES="$R_FILES $X_SOCKET:R_XSOCKET $X_SERVICE:R_XSERVICE"
+  fi
   R_SUMS=''
   for _f in $R_FILES; do
     eval "_ct=\$${_f#*:}"
     _sha=$(sha_text "$_ct") || return 1
     R_SUMS="$R_SUMS$_sha  ${_f%%:*}$NL"
+    case ${_f%%:*} in
+      lead.json) S_LEAD_SHA=$_sha ;;
+      git-identity.config) S_GI_SHA=$_sha ;;
+      guard-hook) S_HOOK_SHA=$_sha ;;
+    esac
   done
   R_SUMS="$R_SUMS$R_AHASH  $V_NAME"
 }
 
 # --- the steps ----------------------------------------------------------------------
 
-# step ID TEXT: one line of the steps, the who from the agent's table.
+# step ID TEXT: one line of the steps, the who from the agent's table or, for the
+# exchange, K_EXCHANGE_WHO.
 step() {
-  _who=$(printf '%s\n' "$V_WHO" | while read -r _a _b; do
+  _who=$(printf '%s\n' "$V_WHO$K_EXCHANGE_WHO" | while read -r _a _b; do
     if [ "$_a" = "$1" ]; then printf '%s\n' "$_b"; fi
   done)
   printf 'step %s (%s): %s\n' "$1" "$_who" "$2"
@@ -1439,6 +1687,10 @@ set_placeholders() {
   S_MANIFEST_SHA=MANIFEST_SHA256 S_INS_SHA=INSTRUCTION_SHA256 S_FILE_SHA=SKILL_SHA256
   S_UPSTREAM=UPSTREAM S_BRANCH=BRANCH S_PASTA=PASTA S_OUT=OUT S_HEX=HEX S_LUID=LEAD_UID S_LGID=LEAD_GID
   S_MEM_SHA=MEMORY_SHA256
+  S_AGENT_SHA=AGENT_SHA256 S_HOOK_SHA=HOOK_SHA256 S_PASTA_SHA=PASTA_SHA256
+  S_LEAD_SHA=LEAD_SHA256 S_MS_SHA=SETTINGS_SHA256 S_GI_SHA=IDENTITY_SHA256
+  S_HU=HOLDER S_COLLECTOR=COLLECTOR S_BWRAP=BWRAP S_XPOLICY=POLICY S_XTEMPLATE=TEMPLATE
+  X_POLICY_SHA=POLICY_SHA256 X_TEMPLATE_SHA=TEMPLATE_SHA256 X_SOCKET_SHA=SOCKET_SHA256 X_SERVICE_SHA=SERVICE_SHA256
 }
 
 set_step_values() {
@@ -1458,60 +1710,104 @@ all_steps() {
   steps
 }
 
+# sum_lines HEX PATH [HEX PATH]...: the lines that sha256sum --check reads, each in
+# single quotes. Every expected value of a root step is such a literal and never
+# read from OUT.
+sum_lines() {
+  _sl=''
+  while [ $# -gt 0 ]; do
+    _sl="$_sl '$1  $2'"
+    shift 2
+  done
+  printf '%s' "$_sl"
+}
+
+# place MODE HEX PATH HEX PATH HEX PATH: the one command that gives the three copies
+# PATH.new their names. It compares all of them first and looks for a folder in the
+# place of a final name, onto which mv renames no file. Up to there a stop leaves the
+# installed files as they were. A rename replaces a file in use at once and whole,
+# but the three are three renames: when a later one fails, an earlier one stays. Every
+# stop removes the copies that are left.
+place() {
+  _mode=$1
+  shift
+  _lines='' _new='' _dirs='' _mv=''
+  while [ $# -gt 0 ]; do
+    _lines="$_lines$(sum_lines "$1" "$2.new")" _new="$_new $2.new" _dirs="$_dirs && test ! -d $2" _mv="$_mv && mv -f -T -- $2.new $2"
+    shift 2
+  done
+  cmd "(stop() { rm -f --$_new; echo \"stop: \$1\" >&2; exit 1; }; printf '%s\n'$_lines | sha256sum --check --strict --quiet || stop 'a copy is not the file named here, the three installed files are as they were'; ${_dirs# && } || stop 'a folder has the name of one of the three files, which are as they were'; chmod $_mode --$_new$_mv || stop 'a mode or a rename failed, so some of the three files may be new: type the step again')"
+}
+
 # agent_step, inputs_step and check_step: three steps that both modes print.
-# Every line is a call of step or cmd, but for what only one agent has: the
-# stand-in its skill file.
+# Every line is a call of step or cmd, or of place, but for what only one agent
+# has: the stand-in its skill file.
 agent_step() {
-  step agent "install the agent's copy: $V_WHAT, the guard hook and a copy of the file the pasta path leads to, named pasta, root-owned and read-only, below $L_AGENTS and outside $N_LIB_DIR."
+  step agent "install the agent's copy: $V_WHAT, the guard hook and a copy of the file the pasta path leads to, named pasta, root-owned and read-only, below $L_AGENTS and outside $N_LIB_DIR. $K_ROOT_COPIES Stop on any failed command. The last command compares the three copies. $K_PLACED"
   cmd "install -d -o root -g root -m 0755 $L_AGENTS $D_AGENT_DIR $D_HOOK_DIR $D_TOOLS"
-  cmd "install -o root -g root -m 0555 $S_OUT/$V_NAME $D_AGENT"
-  cmd "install -o root -g root -m 0555 $S_OUT/guard-hook $D_HOOK"
-  cmd "install -o root -g root -m 0555 $S_PASTA $D_PASTA"
+  cmd "install -T -o root -g root -m 0600 $S_OUT/$V_NAME $D_AGENT.new"
+  cmd "install -T -o root -g root -m 0600 $S_OUT/guard-hook $D_HOOK.new"
+  cmd "install -T -o root -g root -m 0600 $S_PASTA $D_PASTA.new"
+  place 0555 "$S_AGENT_SHA" "$D_AGENT" "$S_HOOK_SHA" "$D_HOOK" "$S_PASTA_SHA" "$D_PASTA"
 }
 
 # inputs_step: the update mode keeps the lock that exists. A new file in its
 # place could let a second start take a lock while an earlier one holds the old.
+# The skill generation is staged in a folder that only root can enter and
+# published whole. One that is there already is held to the same literals, with
+# its names and types, and never to OUT. Versions of GNU mv differ in what mv -n
+# says and returns when the name is taken, so the command that publishes looks at
+# what has the name, before and after, and never at mv's exit status. -n still
+# keeps the rename from replacing a folder that got the name in between.
+# lead.json is the last to be placed.
 inputs_step() {
+  _tail=" $K_ROOT_COPIES $K_GENERATION The last command compares the last three copies, and lead.json is the last to get its name. $K_PLACED"
   if [ "$KIT_MODE" = update ]; then
-    step inputs "install the role's sources and, last, root's managed inputs file in $L_SANDBOX_INPUTS. Stop on any failed command. The lock and the stamp stay as they are: no command here names either."
+    step inputs "install the role's sources and, last, root's managed inputs file in $L_SANDBOX_INPUTS. Stop on any failed command. The lock and the stamp stay as they are: no command here names either.$_tail"
   else
-    step inputs "install the role's sources, the lock and, last, root's managed inputs file in $L_SANDBOX_INPUTS. Stop on any failed command. The lock is root's with the workload group, mode 0640, and empty."
+    step inputs "install the role's sources, the lock and, last, root's managed inputs file in $L_SANDBOX_INPUTS. Stop on any failed command. The lock is root's with the workload group, mode 0640, and empty.$_tail"
   fi
   cmd "install -d -o root -g root -m 0755 $L_SANDBOX_INPUTS $D_DIR $D_SRC $D_GIDIR $D_ASSIGN $D_PROJ"
-  cmd "install -o root -g root -m 0644 $S_OUT/managed-settings.json $D_MS"
   cmd "test ! -L $D_SRC/skills && test ! -L $D_SRC/skills/$S_INS_SHA && test ! -L $D_SETS && install -d -o root -g root -m 0555 $D_SRC/skills $D_SRC/skills/$S_INS_SHA $D_SETS"
   cmd "stage=\$(mktemp -d -- $D_SETS/.new.XXXXXXXX)"
+  _staged=$(sum_lines "$S_MANIFEST_SHA" lead.skills.json "$S_INS_SHA" instructions.md)
+  _open='"$stage/lead.skills.json" "$stage/instructions.md"'
+  _holds='d: d:packs f:instructions.md f:lead.skills.json '
   if [ "$AGENT" = claude ]; then
     cmd 'install -d -o root -g root -m 0555 "$stage/packs"'
-    _staged=''
   else
     cmd 'install -d -o root -g root -m 0555 "$stage/packs" "$stage/packs/standin"'
-    cmd "install -T -o root -g root -m 0444 $S_OUT/$SKILL_REL \"\$stage/packs/standin/SKILL.md\""
-    _staged="'$S_FILE_SHA  packs/standin/SKILL.md' "
+    cmd "install -T -o root -g root -m 0600 $S_OUT/$SKILL_REL \"\$stage/packs/standin/SKILL.md\""
+    _staged="$(sum_lines "$S_FILE_SHA" packs/standin/SKILL.md)$_staged"
+    _open="\"\$stage/packs/standin/SKILL.md\" $_open"
+    _holds='d: d:packs d:packs/standin f:instructions.md f:lead.skills.json f:packs/standin/SKILL.md '
   fi
-  cmd "install -T -o root -g root -m 0444 $S_OUT/instructions.md \"\$stage/instructions.md\""
-  cmd "install -T -o root -g root -m 0444 $S_OUT/lead.skills.json \"\$stage/lead.skills.json\""
-  cmd "(cd -- \"\$stage\" && printf '%s\n' $_staged'$S_MANIFEST_SHA  lead.skills.json' '$S_INS_SHA  instructions.md' | sha256sum --check --status)"
-  cmd "chmod 0555 -- \"\$stage\" && mv -nT -- \"\$stage\" $D_GEN"
-  cmd 'if test -d "$stage"; then rm -r -- "$stage"; fi'
-  cmd "test ! -L $D_GEN && cmp -s -- $S_OUT/instructions.md $D_INS && cmp -s -- $S_OUT/lead.skills.json $D_MANIFEST && diff -qr --no-dereference -- $S_OUT/$SET_REL $D_SKILLS >/dev/null 2>&1 || { echo 'skill generation differs' >&2; false; }"
-  cmd "install -o root -g root -m 0644 $S_OUT/git-identity.config $D_GI"
+  cmd "install -T -o root -g root -m 0600 $S_OUT/instructions.md \"\$stage/instructions.md\""
+  cmd "install -T -o root -g root -m 0600 $S_OUT/lead.skills.json \"\$stage/lead.skills.json\""
+  cmd "(cd -- \"\$stage\" && printf '%s\n'$_staged | sha256sum --check --strict --quiet) && chmod 0444 -- $_open || { rm -r -- \"\$stage\"; echo 'stop: a staged copy is not the file named here' >&2; false; }"
+  cmd "(stop() { rm -r -- \"\$stage\"; echo \"stop: \$1\" >&2; exit 1; }; test -e $D_GEN || test -L $D_GEN || { chmod 0555 -- \"\$stage\" && mv -nT -- \"\$stage\" $D_GEN; }; test -e $D_GEN || test -L $D_GEN || stop 'the skill generation did not get its name: type the step again'; test ! -L $D_GEN && test -d $D_GEN || stop 'a link or something else that is not a folder has the name of the skill generation'; if test -d \"\$stage\"; then rm -r -- \"\$stage\"; fi)"
+  cmd "test ! -L $D_GEN && (cd -- $D_GEN && printf '%s\n'$_staged | sha256sum --check --strict --status) && test \"\$(find $D_GEN -printf '%y:%P\n' | LC_ALL=C sort | tr '\n' ' ')\" = '$_holds' || { echo 'skill generation differs' >&2; false; }"
   [ "$KIT_MODE" = update ] || cmd "install -o root -g $S_WGID -m 0640 /dev/null $D_LOCK"
-  cmd "install -o root -g root -m 0644 $S_OUT/lead.json $D_JSON"
+  cmd "install -T -o root -g root -m 0600 $S_OUT/managed-settings.json $D_MS.new"
+  cmd "install -T -o root -g root -m 0600 $S_OUT/git-identity.config $D_GI.new"
+  cmd "install -T -o root -g root -m 0600 $S_OUT/lead.json $D_JSON.new"
+  place 0644 "$S_MS_SHA" "$D_MS" "$S_GI_SHA" "$D_GI" "$S_LEAD_SHA" "$D_JSON"
 }
 
 check_step() {
-  _skill=''
-  [ "$AGENT" = claude ] || _skill=" $D_SKILLS/standin/SKILL.md"
-  step check "read back what was installed, as the lead's own account: each file's hash is the HEX of its line in $S_OUT/SHA256SUMS, and the owners and modes are the table's of the README."
-  cmd "sha256sum -- $D_JSON $D_MS $D_INS $D_MANIFEST$_skill $D_GI $D_HOOK $D_AGENT"
+  _skill='' _skillsum=''
+  if [ "$AGENT" != claude ]; then _skill=" $D_SKILLS/standin/SKILL.md" _skillsum=$(sum_lines "$S_FILE_SHA" "$D_SKILLS/standin/SKILL.md"); fi
+  step check "read back what was installed, as the lead's own account. The first command holds each file that it names to its SHA-256, which stands in the command, and must print only the words each of these files is the one named here, the copy of pasta is not among them. The second prints the owners and modes: they are the table's of the README. Neither command names the copy tools/pasta: the agent step compared it when it installed it, and an update without an agent step leaves it as it is, while the host's own pasta, whose hash the kit takes, may have changed since."
+  cmd "printf '%s\n'$(sum_lines "$S_LEAD_SHA" "$D_JSON" "$S_MS_SHA" "$D_MS" "$S_INS_SHA" "$D_INS" "$S_MANIFEST_SHA" "$D_MANIFEST")$_skillsum$(sum_lines "$S_GI_SHA" "$D_GI" "$S_HOOK_SHA" "$D_HOOK" "$S_AGENT_SHA" "$D_AGENT") | sha256sum --check --strict --quiet && echo each of these files is the one named here, the copy of pasta is not among them"
   cmd "stat -c '%U:%G %a %n' -- $D_JSON $D_MS $D_INS $D_MANIFEST$_skill $D_GI $D_HOOK $D_AGENT $D_LOCK"
 }
 
 # update_steps: the steps of the update mode. Each command installs into the
 # sandbox inputs or, for a new client version, the agents folder, or reads back.
 # None runs as the workload user, and none names the workspace, a path below it,
-# the lock's or the stamp's install, or the stored login.
+# the lock's or the stamp's install, or the stored login. With --collector the
+# exchange steps follow. They write nothing in the workspace either, and
+# exchange-check tries the socket once as the workload user.
 update_steps() {
   if [ "$A_START" = continue ]; then
     _form="--start continue: the client's --continue, with one fixed prompt to continue from the handoff note in the work tree. The fixed paragraph of its instructions tells it to keep that note in HANDOFF.md."
@@ -1522,11 +1818,17 @@ update_steps() {
   if [ "$U_NEWVERSION" = 1 ]; then
     _new=" The installed lead.json names another client version: the agent step installs Claude Code $K_CLAUDE_VERSION and its guard hook first, and after the check root runs define, as the line after these steps says."
   fi
-  step after "the update mode, for a lead that has its stamp. Run the steps only after the lead has ended and its units are gone. These are for $_form No step writes into the workspace or below the lead's state folder, the lock and the stamp stay, and this mode prints no sign-in: a new login comes only through renew-sign-in and renew-swap of the first STEPS, then renew-end-old, and end-login and remove-login of the first STEPS still come after the lead's last run; $V_AFTER$_new Each step below names who types it: root, lead is a root step that the lead types on the scratch machine, each logged to the drafts, and that is the owner's hand, as root, on every other host."
+  # The exchange steps need nothing of the lead's end: a collection is for a lead
+  # that runs, they install files of their own only, and the units hold nothing of
+  # the client version or of the form of the start, which an update changes.
+  _alone=''
+  [ -z "$A_COLLECTOR" ] || _alone=' The exchange steps are the exception: while the lead runs they may be typed on their own, only these, because they change no file of the lead, stop none of its units and need nothing that comes with its end.'
+  step after "the update mode, for a lead that has its stamp. Run the steps only after the lead has ended and its units are gone. These are for $_form No step writes into the workspace or below the lead's state folder, the lock and the stamp stay, and this mode prints no sign-in: a new login comes only through renew-sign-in and renew-swap of the first STEPS, then renew-end-old, and end-login and remove-login of the first STEPS still come after the lead's last run; $V_AFTER$_new$_alone Each step below names who types it: root, lead is a root step that the lead types on the scratch machine, each logged to the drafts, and that is the owner's hand, as root, on every other host."
   [ "$U_NEWVERSION" = 0 ] || agent_step
   inputs_step
   check_step
   start_step
+  [ -z "$A_COLLECTOR" ] || exchange_steps
 }
 
 start_step() {
@@ -1557,12 +1859,16 @@ steps() {
     update_steps
     return
   fi
-  step after "run after the configuration kit's project and files steps (the workload account and the projects file $N_LAUNCHER_PROJECTS exist) and after a deploy that installed $D_PROBE; $V_AFTER Each step below names who types it: root, lead is a root step that the lead types on the scratch machine, each logged to the drafts, and that is the owner's hand, as root, on every other host.$V_LEGEND"
+  # A stand-in that has its stamp gets no exchange steps. A Claude lead that has
+  # its stamp gets them from the update mode.
+  _exists=''
+  if [ -n "$A_COLLECTOR" ] && [ "$AGENT" = standin ]; then _exists=' A stand-in that has its stamp gets no exchange steps from the kit (refusal provisioned): use a new project for it.'; fi
+  step after "run after the configuration kit's project and files steps (the workload account and the projects file $N_LAUNCHER_PROJECTS exist) and after a deploy that installed $D_PROBE; $V_AFTER$_exists Each step below names who types it: root, lead is a root step that the lead types on the scratch machine, each logged to the drafts, and that is the owner's hand, as root, on every other host.$V_LEGEND"
   step workspace "make the workspace folder of the workload user, mode 0700, and in it state, run, the mirror folder, the lead's folder and mailbox, and the project's published folder."
   cmd "mkdir -m 0700 -- $S_WS"
   cmd "chown -- $S_WUID:$S_WGID $S_WS"
   cmd "$S_W mkdir state run state/mirrors state/leads state/leads/$K_LAYOUT_ROLE state/mailbox state/mailbox/$K_LAYOUT_ROLE state/pub state/pub/$S_PROJECT"
-  step mirror "clone the disposable mirror project into the exchange mirror as the workload user, then drop its remote, so that the mirror names no host path. $S_UPSTREAM must be readable by the workload user."
+  step mirror "clone the disposable mirror project into the workspace mirror as the workload user, then drop its remote, so that the mirror names no host path. $S_UPSTREAM must be readable by the workload user."
   cmd "$S_W git clone --mirror --no-hardlinks --template= -- $S_UPSTREAM state/mirrors/$S_PROJECT.git"
   cmd "$S_W git -C state/mirrors/$S_PROJECT.git remote remove origin"
   step clone "clone the lead's own tree from the mirror as the workload user, on the branch $S_BRANCH, and point its remote at the mirror's place inside the sandbox ($K_MIRROR_INSIDE/$S_PROJECT.git). Create the empty .git/info/exclude file that prepare needs."
@@ -1631,28 +1937,27 @@ steps() {
     [ -z "$A_CAPTURE" ] || capture_end_steps
   fi
   recording_end_steps
+  [ -z "$A_COLLECTOR" ] || exchange_steps
 }
 
 # memory_steps: the owner's look at the list of the memory files and its digest,
 # and the one copy of the files into the new lead's config folder, which only the
 # two memory options print. They come after off-check, which must find nothing in
 # that folder but the two mount points, and before the sign-in, after which no
-# agent touches it. Root opens the copies in OUT, the lead's folder, and the
-# workload user writes, so the files are that user's with mode 0600. A mkdir
-# without -p and set -C never write over what is there. The client should name
-# the folder of a tree's notes after the tree's path, with - for each / (not
-# confirmed for this build; the first start shows it).
+# agent touches it. OUT is the lead's folder and may change at any time, so root
+# reads it only through K_MEMORY_SEED_SCRIPT. The workload user writes, so the
+# files are that user's with mode 0600. A mkdir without -p and set -C never write
+# over what is there. The client should name the folder of a tree's notes after
+# the tree's path, with - for each / (not confirmed for this build; the first
+# start shows it).
 memory_steps() {
   _key=$(printf '%s' "$_trusted" | tr / -)
   _notes=$_cfg/projects/$_key/memory
   step memory-list "show the owner the list of the memory files and its digest, and go on to memory-seed only on the owner's word for this digest. The first command prints one line for each file, its SHA-256 and its name. The second must print the digest $S_MEM_SHA, which covers the names, their order and the bytes. On another digest stop and report. The kit cannot tell what the notes say, so whoever chose the list has read them: no credential, no setting, no conversation, and nothing real for a trial lead."
   cmd "cat -- $S_OUT/memory.sha256"
   cmd "sha256sum -- $S_OUT/memory.sha256"
-  step memory-seed "only on the owner's word for the digest $S_MEM_SHA, and only before the sign-in: copy the listed files as the workload user into the new lead's config folder, in $_notes. They are copied once, never again and never back. The client should keep its notes on the tree $_trusted there. That is not confirmed for this build: the first start shows it. Stop on any failed command. The first must print the words the memory list and its copies are the ones shown. On anything else nothing was made: stop and report. The second makes the three folders and must print nothing. The third writes the files and must print nothing: a line that starts with stop: is its failure, because the loop itself exits 0. The fourth must print the words the memory is seeded. The fifth must print the names of the list and no other, in any order. sign-in-check will then also show the folder projects. If the second command says at the first try that projects exists, the folder is not new: remove nothing, stop and report. If a later command fails, or the second stops half way, and only before the sign-in, remove what this step made with $S_W rm -r -- $_cfg/projects and type the step again from the first command. $S_OUT holds private notes, so remove $S_OUT/memory after the first start."
-  cmd "test \"\$(sha256sum < $S_OUT/memory.sha256)\" = \"$S_MEM_SHA  -\" && (cd -- $S_OUT/memory && sha256sum --check --strict --quiet -- ../memory.sha256) && echo the memory list and its copies are the ones shown"
-  cmd "$S_W sh -c 'mkdir -- \"\$0\" && mkdir -- \"\$0/\$1\" && mkdir -- \"\$0/\$1/memory\"' $_cfg/projects $_key"
-  cmd "while read -r h n; do $S_W sh -c 'set -C && cat > \"\$0\"' $_notes/\$n < $S_OUT/memory/\$n || { echo \"stop: \$n was not written\" >&2; break; }; done < $S_OUT/memory.sha256"
-  cmd "test \"\$(sha256sum < $S_OUT/memory.sha256)\" = \"$S_MEM_SHA  -\" && $S_W sh -c 'cd -- \"\$0\" && sha256sum --check --strict --quiet && echo the memory is seeded' $_notes < $S_OUT/memory.sha256"
+  step memory-seed "only on the owner's word for the digest $S_MEM_SHA, and only before the sign-in: copy the listed files as the workload user into the new lead's config folder, in $_notes. They are copied once, never again and never back. The client should keep its notes on the tree $_trusted there. That is not confirmed for this build: the first start shows it. Stop on any failed command. The first holds the digest and does all of it. Root copies the list, and then each file that the list names, from $S_OUT into a new folder $K_MEMORY_PRIVATE.XXXXXXXX that only root can enter. It follows no link in the place of a file and waits for no FIFO. There it compares the list with the digest and the files with the list. Only then does it make the three folders and write the files as the workload user, from root's copies and never from $S_OUT, and compare the files in place with the same list. It removes root's folder at the end, on every stop and on a signal. It must print the words the memory list and its copies are the ones shown, and then the words the memory is seeded. A line that starts with stop: is its failure, and a signal such as Ctrl-C ends with one too. If that line ends with nothing was made, the config folder is as it was: remove nothing, stop and report. If mkdir says before it at the first try that projects exists, the folder is not new. After any other failure, and only before the sign-in, remove what this step made with $S_W rm -r -- $_cfg/projects and type the step again from the first command. The second command must print the names of the list and no other, in any order. sign-in-check will then also show the folder projects. $S_OUT holds private notes, so remove $S_OUT/memory after the first start."
+  cmd "sh -c '$K_MEMORY_SEED_SCRIPT' $S_OUT $S_MEM_SHA $K_MEMORY_PRIVATE $_cfg/projects $_key $S_W"
   cmd "$S_W ls -A $_notes"
 }
 
@@ -1731,6 +2036,53 @@ recording_end_steps() {
   step recordings-age-off "only when no project's folder is left below the recordings folder: remove the age rule. The rmdir fails while a project's folder is there, and then nothing is removed; otherwise the folder is put back at once, so that the desk reads not recorded and not recording state unknown. Removing the rule first would leave files for ever. The second command removes the exports folder $K_EXPORTS, which only the export of a capture makes: rmdir fails, and changes nothing, while an export is there, or when the folder was never made.$_tail"
   cmd "rmdir -- $L_RECORDINGS && install -d -o root -g root -m 0755 -- $L_RECORDINGS && rm -- $K_TMPFILES"
   cmd "rmdir -- $K_EXPORTS"
+}
+
+# exchange_steps: the five steps that only --collector prints, after all others.
+# Each SHA-256 that a step compares is written into its text, so that no step
+# reads an expected value from a file of the lead's. The view of the service is
+# listed only for a stand-in: a workspace that holds a login is looked at by no
+# one. The collecting account's measure is printed for both agents: it runs every
+# check of the serving side and returns a size, and nothing of the workspace.
+exchange_steps() {
+  step exchange-units "install the two unit files of the project's exchange socket, $X_SOCKET and $X_SERVICE, check the installed copies, let systemd-analyze read them, and only then reload the unit manager. This step starts nothing. If the socket is on from an earlier run, do exchange-off first. $K_EXCHANGE_CLOSED The third command is the sha256sum of the two installed files. It must print $X_SOCKET_SHA for $D_XSOCKET and $X_SERVICE_SHA for $D_XSERVICE, the SHA-256 that the kit computed of the files it rendered: if a value differs, type no further command of this step, do exchange-off, which removes both installed copies, and report. Type the fourth command, the chmod, only when both values are the same. The fifth command is systemd-analyze verify. It must print nothing. Its exit status is 0 even for a key that systemd does not know and ignores, so the output counts, not the status: on any line stop, type exchange-off and tell the lead. Type the sixth command, the reload, only when the fifth printed nothing."
+  cmd "install -T -o root -g root -m 0600 $S_OUT/$X_SOCKET $D_XSOCKET"
+  cmd "install -T -o root -g root -m 0600 $S_OUT/$X_SERVICE $D_XSERVICE"
+  cmd "sha256sum -- $D_XSOCKET $D_XSERVICE"
+  cmd "chmod 0644 -- $D_XSOCKET $D_XSERVICE"
+  cmd "systemd-analyze verify $D_XSOCKET $D_XSERVICE"
+  cmd 'systemctl daemon-reload'
+  step exchange-policy "the owner installs the project's intake policy and its sandbox template from the checkout this kit was run from, as root's, into $D_XDIR. The policy says what the coordinating lead may integrate by itself, and the template what it may run. The kit read the policy $S_XPOLICY with the SHA-256 $X_POLICY_SHA and the template $S_XTEMPLATE with the SHA-256 $X_TEMPLATE_SHA: compare with the files at develop. Do this before the first command, and on a difference install nothing. $K_EXCHANGE_CLOSED The fourth command is the sha256sum of the two installed copies. It must print $X_POLICY_SHA for $D_XPOLICY and $X_TEMPLATE_SHA for $D_XTEMPLATE: if a value differs, remove both installed copies and stop. Type the fifth command, the chmod, only when both values are the same. The checkout is the lead's, and a file that changed there after the kit read it must not stay as root's. No agent types this step."
+  cmd "install -d -o root -g root -m 0755 $D_XDIR"
+  cmd "install -T -o root -g root -m 0600 $S_XPOLICY $D_XPOLICY"
+  cmd "install -T -o root -g root -m 0600 $S_XTEMPLATE $D_XTEMPLATE"
+  cmd "sha256sum -- $D_XPOLICY $D_XTEMPLATE"
+  cmd "chmod 0644 -- $D_XPOLICY $D_XTEMPLATE"
+  step exchange-on "only after exchange-units and exchange-policy passed: enable and start the socket unit. It starts no lead and no service instance: systemd starts one instance for each connection, and at most two run at a time. $K_EXCHANGE_KEEP"
+  cmd "systemctl enable --now $X_SOCKET"
+  if [ "$AGENT" = claude ]; then
+    _xv='The kit prints no listing of what the service sees here, because this workspace holds a login, or will hold one, and a workspace that holds a login is looked at by no one. The same view is listed for a stand-in workspace.'
+  else
+    _xv="The seventh runs the bubblewrap words of the service unit, as the workload user, with a listing of /, /ataniq and $K_EXCHANGE_INSIDE. It must print these lines and no other name: under /: the names ataniq, bin, dev, lib, lib64 and usr, under /ataniq: the name clone, and under $K_EXCHANGE_INSIDE: the name $S_PROJECT. The eighth tries to list /proc in the same view. It must print /usr/bin/ls: cannot access '/proc': No such file or directory, and then status 2."
+  fi
+  step exchange-check "check the socket and who may open it, after exchange-on. The first command must print enabled and the second active. The third must print $S_COLLECTOR:root 600 socket. The fourth tries one connection as the project's holder account $S_HU and the fifth one as the workload account $S_WU. The expected result of both is refused: each must print exactly the line ataniq-intake connect: refused: connect, and then status 1. A socket that is off gives the same line, so the two tries count only after the first three commands passed. The sixth runs the same line as the collecting account $S_COLLECTOR. It must print one line with a whole number, the size in bytes of the lead's object store, and then status 0. This is the only command of the step that shows that the service itself works: it runs all checks of the serving side and returns only that size, so it shows nothing of the workspace. The line ataniq-intake connect: refused: CODE with any code, or anything else, means exchange-off, stop and report. $_xv On anything else do exchange-off, stop and report."
+  cmd "systemctl is-enabled $X_SOCKET"
+  cmd "systemctl is-active $X_SOCKET"
+  cmd "stat -c '%U:%G %a %F' -- $D_XSOCK"
+  for _xu in $S_HU $S_WU $S_COLLECTOR; do
+    cmd "runuser -u $_xu -- env -i PATH=/usr/bin:/bin $D_XEXE connect --socket $D_XSOCK --project $S_PROJECT --role $K_LAYOUT_ROLE --measure; echo \"status \$?\""
+  done
+  if [ "$AGENT" = standin ]; then
+    cmd "$S_W $X_VIEW /usr/bin/ls -1A / /ataniq $K_EXCHANGE_INSIDE"
+    cmd "$S_W $X_VIEW /usr/bin/ls /proc; echo \"status \$?\""
+  fi
+  step exchange-off "stop and disable the socket unit, end every collection that still runs, remove the two unit files and reload the unit manager. $K_EXCHANGE_KEEP Do this step before the workspace is removed, and whenever a SHA-256 of exchange-units differed, the systemd-analyze of exchange-units printed a line or exchange-check did not pass. Type every command, also when an earlier one says that the unit is not loaded or that its file does not exist, because the files may be gone already. The third command stops every service instance of this project, so it ends every collection that still runs. It comes before the rm, because an instance whose unit file is gone may lose its limit of $K_EXCHANGE_SECONDS seconds, the limit of a collection while the socket is on. The policy and the template of exchange-policy stay installed in $D_XDIR. The last command must not print active: inactive or unknown is right. If it prints active, stop and report."
+  cmd "systemctl stop $X_SOCKET"
+  cmd "systemctl disable $X_SOCKET"
+  cmd "systemctl stop '$K_EXCHANGE_UNIT$S_PROJECT@*.service'"
+  cmd "rm -f -- $D_XSOCKET $D_XSERVICE"
+  cmd 'systemctl daemon-reload'
+  cmd "systemctl is-active $X_SOCKET"
 }
 
 # --- --dry ---------------------------------------------------------------------
@@ -1941,8 +2293,8 @@ judge_installed() {
 }
 
 # host_checks: a production marker, then the dev folders, the probe, the stamp
-# (for --update: the stamp and the installed lead.json), the tools, the agent's
-# file, the upstream (--write only) and, last because it reads the whole file,
+# (for --update: the stamp and the installed lead.json), the tools with pasta's
+# hash, which the agent step compares, the agent's file, the upstream (--write only) and, last because it reads the whole file,
 # the agent's pin.
 host_checks() {
   for _m in $(printf '%s' "$L_MARKERS" | awk 'NF == 2 { print $1 ":" $2 }'); do
@@ -1976,6 +2328,10 @@ host_checks() {
   fi
   if [ ! -f "$ROOTP$A_PASTA" ]; then
     ERR='refused: tool --pasta does not lead to a file'
+    return 1
+  fi
+  if [ ! -r "$ROOTP$A_PASTA" ] || ! S_PASTA_SHA=$(sha_stdin < "$ROOTP$A_PASTA"); then
+    ERR='refused: tool the file that --pasta leads to could not be read'
     return 1
   fi
   if [ -L "$AGENT_SRC" ] || [ ! -f "$AGENT_SRC" ] || [ ! -s "$AGENT_SRC" ]; then
@@ -2048,8 +2404,7 @@ do_write() {
     failed "the copy of the agent is not the pinned executable of $V_WHAT"
   fi
   [ -z "$MEMORY_LIST" ] || copy_memory
-  # The Claude lead has no skill: its set is an empty folder, which the inputs
-  # step compares.
+  # The Claude lead has no skill: its set is an empty folder, which no step reads.
   _set=$SET_REL
   [ "$AGENT" = claude ] || _set=$SET_REL/standin
   mkdir -p -- "$OUT/$_set" || failed 'the skill set directory could not be made'
@@ -2066,6 +2421,11 @@ do_write() {
     say "wrote $_nm sha256 $_sha"
   done
   say "wrote $V_NAME sha256 $R_AHASH"
+  if [ -n "$A_COLLECTOR" ]; then
+    say "exchange policy $S_XPOLICY sha256 $X_POLICY_SHA"
+    say "exchange template $S_XTEMPLATE sha256 $X_TEMPLATE_SHA"
+    say 'compare with the files at develop'
+  fi
   if ! printf '%s\n' "$R_SUMS" > "$OUT/SHA256SUMS" || ! chmod 0600 -- "$OUT/SHA256SUMS" ||
     ! printf '%s\n' "$S_STEPS" > "$OUT/STEPS" || ! chmod 0600 -- "$OUT/STEPS"; then
     failed 'SHA256SUMS or STEPS could not be written'
@@ -2077,12 +2437,17 @@ do_write() {
 
 # --- the sample write ----------------------------------------------------------
 
+# The --collector of every sample with the exchange. The files of
+# sample-exchange stand in for the two of the checkout.
+ST_COLLECTOR=sample-collector
+
 # sample_of SAMPLE: the suffix of a sample's sample and golden folders: an agent,
-# or claude-memory, the Claude lead with the two memory options.
+# or claude-memory, the Claude lead with the two memory options. exchange and
+# claude-exchange are the two agents' samples with --collector.
 sample_of() {
   case $1 in
-    standin) SFX='' ;;
-    claude) SFX=-claude ;;
+    standin | exchange) SFX='' ;;
+    claude | claude-exchange) SFX=-claude ;;
     claude-memory) SFX=-claude-memory ;;
     *) usage ;;
   esac
@@ -2092,7 +2457,7 @@ sample_of() {
 # sample's agent. The memory options are off until sample_memory.
 sample_files() {
   PROJECTS_FILE=$ST/sample/projects TASK_FILE=$ST/sample-claude/task
-  MEMORY_DIR='' MEMORY_LIST=''
+  MEMORY_DIR='' MEMORY_LIST='' S_PASTA_SHA=$K_PASTA_SAMPLE_SHA256
 }
 
 # sample_memory DIR: DIR/memory.list and DIR/memory stand in for the two memory
@@ -2124,12 +2489,16 @@ sample_write() {
   sample_root "$1"
   [ "$SFX" != -claude-memory ] || sample_memory "$ST/sample$SFX"
   OUT=$2
-  judge_file "$ST/sample$SFX/args" || refuse_err
+  case $3 in
+    exchange | claude-exchange) set -- --collector "$ST_COLLECTOR" ;;
+    *) set -- ;;
+  esac
+  judge_file "$ST/sample$SFX/args" "$@" || refuse_err
   do_write
 }
 
-# sample_update ROOT OUT START: the update path over a sample tree, which must
-# hold the stamp and an installed lead.json.
+# sample_update ROOT OUT START [exchange]: the update path over a sample tree,
+# which must hold the stamp and an installed lead.json.
 sample_update() {
   case $3 in
     fresh | continue) ;;
@@ -2138,7 +2507,12 @@ sample_update() {
   KIT_MODE=update
   sample_root "$1"
   OUT=$2
-  judge_file "$ST/sample-update/args" --start "$3" || refuse_err
+  case ${4-} in
+    '') set -- --start "$3" ;;
+    exchange) set -- --start "$3" --collector "$ST_COLLECTOR" ;;
+    *) usage ;;
+  esac
+  judge_file "$ST/sample-update/args" "$@" || refuse_err
   do_write
 }
 
@@ -2291,6 +2665,55 @@ EOF
   SFX=-claude MEMORY_DIR='' MEMORY_LIST=''
 }
 
+# st_golden_exchange GOLDEN BASE: a sample with --collector: the stand-in's write
+# for the golden folder golden-exchange, over golden/, and the update with --start
+# fresh for golden-update-exchange, over golden-update-fresh/. The golden folder
+# holds the two unit files, SHA256SUMS and STEPS; every other rendered file is
+# that of the base.
+st_golden_exchange() {
+  ROOT=/ SAMPLE=1 LIVE=0 ST_MODE=1 KIT_MODE=write
+  case $1 in
+    -update-*) KIT_MODE=update _xargs=$ST/sample-update/args; set -- "$1" "$2" --start fresh ;;
+    *) _xargs=$ST/sample/args ;;
+  esac
+  _xg=$1 _xb=$2
+  shift 2
+  sample_files
+  if ! judge_file "$_xargs" "$@" --collector "$ST_COLLECTOR"; then
+    st_bad "golden$_xg: the sample is refused: ${ERR#refused: }"
+    KIT_MODE=write A_COLLECTOR=''
+    return 0
+  fi
+  if ! render "$AGENT_SRC"; then
+    st_bad 'could not hash the sample'
+    KIT_MODE=write A_COLLECTOR=''
+    return 0
+  fi
+  S_OUT=OUT S_LUID=LEAD_UID S_LGID=LEAD_GID
+  set_step_values
+  _steps=$(all_steps)
+  _names=' '
+  for _f in $R_FILES; do
+    _nm=${_f%%:*}
+    eval "_ct=\$${_f#*:}"
+    case $_nm in "$X_SOCKET" | "$X_SERVICE") continue ;; esac
+    SFX=$_xb
+    st_cmp "$_nm" "$_ct"
+  done
+  SFX=$_xg _names=' '
+  st_cmp "$X_SOCKET" "$R_XSOCKET"
+  st_cmp "$X_SERVICE" "$R_XSERVICE"
+  st_cmp SHA256SUMS "$R_SUMS"
+  st_cmp STEPS "$_steps"
+  _entries=$(find "$ST/golden$SFX" ! -type d -print | wc -l | tr -d ' ')
+  if [ "$_entries" = 4 ]; then
+    st_ok "golden$SFX holds the two units, SHA256SUMS and STEPS only"
+  else
+    st_bad "golden$SFX holds another file than the two units, SHA256SUMS and STEPS"
+  fi
+  KIT_MODE=write A_COLLECTOR=''
+}
+
 # st_golden_update FORM START INSTALLED NEW: the update mode's sample with
 # --start START, over the installed lead.json INSTALLED, against the golden
 # golden-update-FORM; NEW is the U_NEWVERSION that INSTALLED must give.
@@ -2332,7 +2755,7 @@ st_render() {
   st_cmp SHA256SUMS "$R_SUMS"
   st_cmp STEPS "$_steps"
   case $_steps in
-    *"diff -qr --no-dereference -- "*" >/dev/null 2>&1 || { echo 'skill generation differs'"*) st_ok 'skill comparison has a fixed diagnostic' ;;
+    *" | sha256sum --check --strict --status) && test "*" || { echo 'skill generation differs'"*) st_ok 'skill comparison has a fixed diagnostic' ;;
     *) st_bad 'skill comparison could disclose file contents' ;;
   esac
   _entries=$(find "$ST/golden$SFX" ! -type d -print) || { st_bad 'could not list the goldens'; return; }
@@ -2382,10 +2805,12 @@ st_bad_cases() {
   done
 }
 
-# st_steps AGENT TABLE COUNT [capture|memory]: the agent's table, named TABLE,
-# and steps() name the same COUNT steps in the same order: without the ids that
-# only an option prints, or with those of the option that the word names, as
-# --capture-disposable or the two memory options print them.
+# st_steps AGENT TABLE COUNT [capture|memory|exchange]: the agent's table, named
+# TABLE, and steps() name the same COUNT steps in the same order: without the ids
+# that only an option prints, or with those of the option that the word names, as
+# --capture-disposable, the two memory options or --collector print them. With
+# exchange the ids of K_EXCHANGE_WHO follow the table's, and the listing of the
+# service's view is there for a stand-in only.
 st_steps() {
   sample_of "$1"
   set_agent "$1"
@@ -2396,10 +2821,23 @@ st_steps() {
   case $_opt in
     capture) _skip=$K_MEMORY_IDS A_CAPTURE=$_opt ;;
     memory) _skip=$K_CAPTURE_IDS MEMORY_LIST=$_opt ;;
+    exchange) A_COLLECTOR=$_opt ;;
   esac
-  _want=$(printf '%s\n' "$V_WHO" | awk -v ids="$_skip" 'BEGIN { n = split(ids, a, " "); for (i = 1; i <= n; i++) skip[a[i]] = 1 } NF && !($1 in skip) { print $1 }')
-  _got=$(all_steps | sed -n 's/^step \([a-z-]*\) (.*/\1/p')
-  A_CAPTURE='' MEMORY_LIST=''
+  _table=$V_WHO
+  [ -z "$A_COLLECTOR" ] || _table=$_table$K_EXCHANGE_WHO
+  _want=$(printf '%s\n' "$_table" | awk -v ids="$_skip" 'BEGIN { n = split(ids, a, " "); for (i = 1; i <= n; i++) skip[a[i]] = 1 } NF && !($1 in skip) { print $1 }')
+  _steps=$(all_steps)
+  _got=$(printf '%s\n' "$_steps" | sed -n 's/^step \([a-z-]*\) (.*/\1/p')
+  A_CAPTURE='' MEMORY_LIST='' A_COLLECTOR=''
+  if [ "$_opt" = exchange ]; then
+    _view=0
+    case $_steps in *'/usr/bin/ls'*) _view=1 ;; esac
+    if [ "$_view" = "$([ "$1" = standin ] && echo 1 || echo 0)" ]; then
+      st_ok "steps$SFX-exchange: the service's view is listed for a stand-in only"
+    else
+      st_bad "steps$SFX-exchange: the listing of the service's view is wrong for this agent"
+    fi
+  fi
   if [ "$_want" = "$_got" ] && [ "$(printf '%s\n' "$_want" | wc -l | tr -d ' ')" = "$3" ]; then
     st_ok "steps$SFX${_opt:+-$_opt}: the $3 ids of $2, in order"
   else
@@ -2455,6 +2893,8 @@ self_test() {
   st_steps claude K_CLAUDE_WHO 27
   st_steps claude K_CLAUDE_WHO 31 capture
   st_steps claude K_CLAUDE_WHO 29 memory
+  st_steps standin K_WHO 21 exchange
+  st_steps claude K_CLAUDE_WHO 32 exchange
   st_steps_update
   st_digest K_PROFILE_DIGEST "$K_PROFILE_DIGEST"
   st_digest K_CLAUDE_PROFILE_DIGEST "$K_CLAUDE_PROFILE_DIGEST"
@@ -2468,6 +2908,8 @@ self_test() {
   st_golden_update fresh fresh "$ST/golden-claude/lead.json" 0
   st_golden_update continue continue "$ST/golden-claude/lead.json" 0
   st_golden_update version continue "$ST/sample-update/lead.json" 1
+  st_golden_exchange -exchange ''
+  st_golden_exchange -update-exchange -update-fresh
   st_bad_cases
   if [ "$ST_FAIL" -ne 0 ]; then
     say "$ME self-test: $ST_FAIL of $ST_N checks failed"
@@ -2511,8 +2953,8 @@ case ${1-} in
       [ "$ST_FAIL" -eq 0 ] || exit 1
     elif { [ $# -eq 4 ] || [ $# -eq 5 ]; } && [ "$2" = write ]; then
       sample_write "$3" "$4" "${5-standin}"
-    elif [ $# -eq 5 ] && [ "$2" = update ]; then
-      sample_update "$3" "$4" "$5"
+    elif { [ $# -eq 5 ] || [ $# -eq 6 ]; } && [ "$2" = update ]; then
+      sample_update "$3" "$4" "$5" "${6-}"
     else
       usage
     fi

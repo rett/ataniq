@@ -66,17 +66,19 @@ func TestEveryExecConfigPathNeedsItsOwnSignOff(t *testing.T) {
 	}
 	section := rev.text[strings.Index(rev.text, "Needs your sign-off"):]
 	listed := acceptArgs(t, section)
-	var want []string
+	var want, wantDigests []string
 	for p := range paths {
 		want = append(want, p)
+		wantDigests = append(wantDigests, sha256Hex(p))
 		if !strings.Contains(section, "  path: "+p+"\n") {
 			t.Errorf("%q (rule %q) is not listed under \"Needs your sign-off\"", p, paths[p])
 		}
 	}
 	sort.Strings(want)
+	sort.Strings(wantDigests)
 	sort.Strings(listed)
-	if strings.Join(want, "\n") != strings.Join(listed, "\n") {
-		t.Fatalf("listed paths differ:\nwant %q\ngot  %q", want, listed)
+	if strings.Join(wantDigests, "\n") != strings.Join(listed, "\n") {
+		t.Fatalf("listed digests differ:\nwant %q\ngot  %q", wantDigests, listed)
 	}
 	if strings.Contains(section, "docs/plain.txt") {
 		t.Fatalf("a plain file is listed:\n%s", section)
@@ -93,14 +95,14 @@ func TestEveryExecConfigPathNeedsItsOwnSignOff(t *testing.T) {
 				signed = append(signed, p)
 			}
 		}
-		code, out, errb := w.sub("integrate", w.integrateArgs(testRole, "config", "main", rev, signed...)...)
+		code, out, errb := w.sub("integrate", append(w.integrateArgs(testRole, "config", "main", rev), byDigest(signed...)...)...)
 		if code != exitRefused || out != "" {
 			t.Fatalf("without %q: exit %d\n%s\n%s", missing, code, out, errb)
 		}
 		if !strings.Contains(errb, "add "+acceptArg(missing)+"\n") {
 			t.Fatalf("without %q the refusal does not say to add it:\n%s", missing, errb)
 		}
-		if n := strings.Count(errb, "add --accept-path"); n != 1 {
+		if n := strings.Count(errb, "--accept-path"); n != 1 {
 			t.Fatalf("without %q the refusal names %d paths:\n%s", missing, n, errb)
 		}
 	}
@@ -109,7 +111,7 @@ func TestEveryExecConfigPathNeedsItsOwnSignOff(t *testing.T) {
 	}
 
 	// With every path signed it goes through.
-	out := w.mustOK(w.sub("integrate", w.integrateArgs(testRole, "config", "main", rev, want...)...))
+	out := w.mustOK(w.sub("integrate", append(w.integrateArgs(testRole, "config", "main", rev), pasted(listed)...)...))
 	if !strings.Contains(out, "Old: "+base) || !strings.Contains(out, "New: "+tip) {
 		t.Fatalf("output:\n%s", out)
 	}

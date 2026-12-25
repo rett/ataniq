@@ -68,11 +68,12 @@ func checkMergeShape(rev *Review) error {
 }
 
 // addOddPathFlags adds the odd-path flag to every change whose path is odd.
+// In a strict review [JudgeEntry] has added the same flag already, and addFlag
+// keeps one.
 func addOddPathFlags(changes []Change) {
 	for i := range changes {
-		if why := OddPath(changes[i].Path); why != "" {
-			changes[i].Flags = addFlag(changes[i].Flags, Flag{Kind: FlagOddPath, Path: changes[i].Path,
-				Reason: "the path is odd (" + why + "); the matcher does not fold it"})
+		if f, odd := oddPathFlag(changes[i].Path); odd {
+			changes[i].Flags = addFlag(changes[i].Flags, f)
 		}
 	}
 }

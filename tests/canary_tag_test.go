@@ -3039,12 +3039,12 @@ esac
 				}
 				// Fail the first dirname only, so a later success cannot
 				// hide its status. Drain sort's input before failing.
-				script := testShebang + `tool=${0##*/}
+				script := ahfHandOver(testShebang+`tool=${0##*/}
 case "$tool:$1" in
 grep:-rl)
     if [ -f scan ]; then echo 2 > scan; else echo 1 > scan; fi;;
 dirname:./first/a.go|sort:-u) ;;
-*) exec "` + real + `" "$@";;
+*) PATH=@PATH@ exec '@REAL@' "$@";;
 esac
 if [ "$tool" = "$FAIL_TOOL" ] && [ "$(cat scan)" = "$FAIL_SCAN" ]; then
     if [ "$tool" = sort ]; then cat >/dev/null; fi
@@ -3053,8 +3053,8 @@ if [ "$tool" = "$FAIL_TOOL" ] && [ "$(cat scan)" = "$FAIL_SCAN" ]; then
     exit "$STATUS"
 fi
 if [ "$tool" = grep ]; then printf '%s\n' ./first/a.go ./second/b.go; exit 0; fi
-exec "` + real + `" "$@"
-`
+PATH=@PATH@ exec '@REAL@' "$@"
+`, real)
 				if err := os.WriteFile(filepath.Join(bin, tool), []byte(script), 0755); err != nil {
 					t.Fatal(err)
 				}
@@ -3073,6 +3073,13 @@ exec "` + real + `" "$@"
 
 func TestCanaryTagMakeTargetScanFailures(t *testing.T) {
 	checkTagScanFailures(t, "test-canary", 1)
+	// The same where the stubbed tools of the machine are wrappers.
+	t.Run("behind_wrappers", func(t *testing.T) {
+		for _, tool := range []string{"grep", "dirname", "sort"} {
+			ahfWrapTool(t, tool)
+		}
+		checkTagScanFailures(t, "test-canary", 1)
+	})
 }
 
 // test-canary is a phony target and, like the other test targets, depends on

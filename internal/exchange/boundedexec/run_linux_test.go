@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -222,7 +223,65 @@ func openDescriptors(t *testing.T) string {
 	return strings.Join(strings.Fields(string(res.Stdout)), " ")
 }
 
+// inheritedDescriptors lists, in ascending order, the descriptors from 3 to 63
+// that the test process holds without close-on-exec when it is called. The
+// process that started the tests may have passed such descriptors on (a shell
+// holding a lock file, for example), and doc.go says that they stay open in
+// the command. They are found with F_GETFD on each number, which opens
+// nothing; an error means the number is not open.
+func inheritedDescriptors(t *testing.T) []int {
+	t.Helper()
+	var fds []int
+	for fd := 3; fd < 64; fd++ {
+		flags, err := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0)
+		if err != nil {
+			continue
+		}
+		if flags&unix.FD_CLOEXEC == 0 {
+			fds = append(fds, fd)
+		}
+	}
+	return fds
+}
+
+// descriptorList gives 0, 1, 2 and the descriptors in extra in ascending
+// order, written as openDescriptors writes its list.
+func descriptorList(extra ...int) string {
+	all := []int{0, 1, 2}
+	all = append(all, extra...)
+	slices.Sort(all)
+	words := make([]string, len(all))
+	for i, fd := range all {
+		words[i] = strconv.Itoa(fd)
+	}
+	return strings.Join(words, " ")
+}
+
+func TestInheritedDescriptorsAreListed(t *testing.T) {
+	fd, err := syscall.Open("/dev/null", syscall.O_RDONLY|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Close(fd)
+	if _, err := unix.FcntlInt(uintptr(fd), unix.F_SETFD, 0); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(inheritedDescriptors(t), fd) {
+		t.Errorf("descriptor %d without close-on-exec is not listed: %v", fd, inheritedDescriptors(t))
+	}
+	if _, err := unix.FcntlInt(uintptr(fd), unix.F_SETFD, unix.FD_CLOEXEC); err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(inheritedDescriptors(t), fd) {
+		t.Errorf("descriptor %d with close-on-exec is listed: %v", fd, inheritedDescriptors(t))
+	}
+}
+
 func TestOnlyStandardDescriptorsArePassedOn(t *testing.T) {
+	// The descriptors the test process was given without close-on-exec stay
+	// open in the command, as doc.go says. Take them before the test opens
+	// anything.
+	inherited := inheritedDescriptors(t)
 	// Descriptors that the test process holds, all close-on-exec as every
 	// descriptor that Go opens is. None may reach the command.
 	r, w, err := os.Pipe()
@@ -241,8 +300,16 @@ func TestOnlyStandardDescriptorsArePassedOn(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer syscall.Close(fd)
-	if got := openDescriptors(t); got != "0 1 2" {
-		t.Errorf("open descriptors in the command: %q", got)
+	// If one of the test's own descriptors had the number of an inherited
+	// one, the command's list could not show whether it was passed on.
+	for _, own := range []int{int(r.Fd()), int(w.Fd()), int(f.Fd()), fd} {
+		if slices.Contains(inherited, own) {
+			t.Fatalf("the test's descriptor %d has the number of an inherited one %v; the check cannot tell them apart", own, inherited)
+		}
+	}
+	want := descriptorList(inherited...)
+	if got := openDescriptors(t); got != want {
+		t.Errorf("open descriptors in the command: %q, want %q", got, want)
 	}
 }
 
@@ -250,6 +317,9 @@ func TestOnlyStandardDescriptorsArePassedOn(t *testing.T) {
 // descriptor that the calling process holds without close-on-exec. If the
 // package ever closes them, this test must change with the package comment.
 func TestDescriptorWithoutCloseOnExecIsInherited(t *testing.T) {
+	// Descriptors the test process was itself given without close-on-exec
+	// stay open in the command too.
+	inherited := inheritedDescriptors(t)
 	fd, err := syscall.Open("/dev/null", syscall.O_RDONLY, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -261,7 +331,7 @@ func TestDescriptorWithoutCloseOnExecIsInherited(t *testing.T) {
 	if flags, err := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0); err != nil || flags&unix.FD_CLOEXEC != 0 {
 		t.Fatalf("descriptor %d is close-on-exec (flags %d, err %v)", fd, flags, err)
 	}
-	want := "0 1 2 " + strconv.Itoa(fd)
+	want := descriptorList(append(inherited, fd)...)
 	if got := openDescriptors(t); got != want {
 		t.Errorf("open descriptors in the command: %q, want %q", got, want)
 	}

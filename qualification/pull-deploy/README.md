@@ -8,12 +8,14 @@ fetch unit that `ah-fetch` starts, and one whole pull through `ah-fetch` to a
 healthy switch. The pull is done only when this run has passed.
 
 **`--run` is the owner's alone.** It needs root, a terminal and a throwaway
-machine with systemd 257 or newer, and refuses otherwise. It makes units, a
-user, a network link with two addresses, an sshd and folders, runs the
-authority host's bootstrap, and switches that machine to a test release. Never
-run it on the authority host: it refuses when the authority host's layout is
-there. An agent runs `qualify.sh` only with `--dry` or `--self-test`, never
-with `--run`. No test, no Makefile target and no CI job runs `--run`.
+machine with systemd 257 or newer, and refuses otherwise. It makes transient
+units, a slice, a user, a network link with two addresses, an sshd, folders
+and, with the authority host's bootstrap, the authority host's layout, and
+switches that machine to a test release. On exit the script removes what it
+made and keeps the results folder (see [Cleanup](#cleanup)). Never run it on
+the authority host: it refuses when the authority host's layout is there. An
+agent runs `qualify.sh` only with `--dry` or `--self-test`, never with `--run`.
+No test, no Makefile target and no CI job runs `--run`.
 
 ```
 qualify.sh --run --bins DIR --src DIR [--results DIR]
