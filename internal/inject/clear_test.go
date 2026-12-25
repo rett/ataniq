@@ -110,6 +110,10 @@ func TestRemovalRecorded(t *testing.T) {
 					t.Errorf("screen %d, none begun: %s", i, res.Readings())
 				}
 			}
+			// The fake client, from the same text.
+			f = newFake351(t).holding(c.text, c.marker).removing(c.removal)
+			f.clearKey = ctrlU
+			wantSent(t, f, deliver(t, f, newMsg), last)
 			// Without the key nothing is written over any of them.
 			for i := range last {
 				f := start(i, true)
@@ -117,6 +121,38 @@ func TestRemovalRecorded(t *testing.T) {
 				res := deliver(t, f, newMsg)
 				wantResult(t, res, WrittenNothing, OutcomeNotIdle)
 				wantKeys(t, f, res, 0, true)
+			}
+		})
+	}
+}
+
+// TestRemovalWrappedAndBroken: a message with a wrapped line and a hard break. No
+// recording has both. The wrapped line takes the five keys of its recording, and the
+// other line the two of a row in the recording of three rows.
+func TestRemovalWrappedAndBroken(t *testing.T) {
+	line := recordedClears[1].text
+	for name, text := range map[string]string{
+		"the wrapped line last":  oldMsg.Header + "\n" + line,
+		"the wrapped line first": line + "\nTell me what comes next.",
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFake351(t).holding(text, "").removing(Removal{Text: text})
+			f.clearKey = ctrlU
+			if rows := len(wrap(text, f.boxWidth())); rows != 6 {
+				t.Fatalf("the composer has %d rows", rows)
+			}
+			wantSent(t, f, deliver(t, f, newMsg), 5+2)
+			// It goes on from wherever it stopped.
+			for n := 1; n < 5+2; n++ {
+				f := newFake351(t).holding(text, "").removing(Removal{Text: text}).at(keySettleStep(n), evStartWorking)
+				f.clearKey = ctrlU
+				res := deliver(t, f, newMsg)
+				wantResult(t, res, WrittenNothing, OutcomeNotIdle)
+				wantKeys(t, f, res, n, true)
+				f.nextFence()
+				f.becomeIdle()
+				f.removing(res.Pasted)
+				wantSent(t, f, deliver(t, f, newMsg), 5+2-n)
 			}
 		})
 	}
@@ -179,8 +215,8 @@ func TestRemovalOwnText(t *testing.T) {
 		}{
 			{"one row", oldMsg.Header, "", Removal{Text: oldMsg.Header}, 1, 1},
 			{"three rows", oldMsg.Text, "", Removal{Text: oldMsg.Text}, 3, 5},
-			{"a wrapped row", oldMsg.Header + " " + strings.Repeat("a word and ", 9) + "the end", "",
-				Removal{Text: oldMsg.Header + " " + strings.Repeat("a word and ", 9) + "the end"}, 2, 3},
+			{"a wrapped row", oldMsg.Header + " " + strings.Repeat("a word and ", 8) + "the end", "",
+				Removal{Text: oldMsg.Header + " " + strings.Repeat("a word and ", 8) + "the end"}, 2, 2},
 			{"a blank row between", oldMsg.Header + "\n\n\n\nthe end", "", Removal{Text: oldMsg.Header + "\n\n\n\nthe end"}, 5, 6},
 			{"a marker with another number", "", oldMarker, Removal{Text: rows(6), Marker: true, MarkerLines: 5}, 1, 1},
 			{"twelve rows", rows(12), "", Removal{Text: rows(12)}, 12, 23},
