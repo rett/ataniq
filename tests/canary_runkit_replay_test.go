@@ -8,7 +8,6 @@ package tests
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -21,7 +20,7 @@ import (
 )
 
 // replayPlanLine is the line of a dry run that names the two screens.
-var replayPlanLine = regexp.MustCompile(`(?m)^\[dry\]   \S+/conf/replay-screens \((\S+) as 1, (\S+) as 2, report\.txt\), recorded from claude (\S+)$`)
+var replayPlanLine = regexp.MustCompile(`(?m)^\[dry\]   \S+/conf/replay-screens \((\S+) as 1, (\S+) as 2, report\.txt\), recorded from (\S+) (\S+)$`)
 
 // loadReplayScreen reads the recorded screen path.json with path.txt beside it.
 func loadReplayScreen(t *testing.T, path string) screen.Snapshot {
@@ -51,14 +50,14 @@ func loadReplayScreen(t *testing.T, path string) screen.Snapshot {
 }
 
 // checkReplayPair says why the fence would not press Enter on a replay of the
-// two screens, on a holder started with the version, the mode and the size: the
+// two screens, on a holder started with the pair, the mode and the size: the
 // first must be an empty composer in that mode, and the second one marker for a
 // pasted text and nothing else. The fence also takes the message alone, but a
 // recorded screen cannot hold it: the run writes its date into the message.
-func checkReplayPair(version, mode string, cols, rows int, idle, pasted screen.Snapshot) error {
-	rec, ok := screen.For("claude", version)
+func checkReplayPair(runtime, version, mode string, cols, rows int, idle, pasted screen.Snapshot) error {
+	rec, ok := screen.For(runtime, version)
 	if !ok {
-		return fmt.Errorf("claude %s is not a tested version", version)
+		return fmt.Errorf("%s %s is not a tested version", runtime, version)
 	}
 	for n, s := range []screen.Snapshot{idle, pasted} {
 		if s.Cols != cols || s.Rows != rows {
@@ -95,7 +94,7 @@ func TestCanaryRunKitReplayScreensAreOnesTheFenceAccepts(t *testing.T) {
 	if m == nil {
 		t.Fatalf("the plan does not name the two replay screens and their version:\n%s", plan)
 	}
-	idleName, pastedName, recorded := m[1], m[2], m[3]
+	idleName, pastedName, recorded := m[1], m[2], m[3]+" "+m[4]
 
 	if out, code := e.run(t, canaryPrepareScript, "", e.prepareArgs(t, r)...); code != 0 {
 		t.Fatalf("exit status %d:\n%s", code, out)
@@ -107,6 +106,7 @@ func TestCanaryRunKitReplayScreensAreOnesTheFenceAccepts(t *testing.T) {
 	var cfg struct {
 		Holder struct{ Cols, Rows int }
 		Agent  struct {
+			Runtime        string
 			RuntimeVersion string `json:"runtime_version"`
 			FooterMode     string `json:"footer_mode"`
 		}
@@ -114,13 +114,13 @@ func TestCanaryRunKitReplayScreensAreOnesTheFenceAccepts(t *testing.T) {
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		t.Fatalf("config.json: %v\n%s", err, raw)
 	}
-	if cfg.Agent.RuntimeVersion != recorded {
-		t.Errorf("the config declares version %s, the plan says the screens are of %s", cfg.Agent.RuntimeVersion, recorded)
+	if got := cfg.Agent.Runtime + " " + cfg.Agent.RuntimeVersion; got != recorded {
+		t.Errorf("the config declares %s, the plan says the screens are of %s", got, recorded)
 	}
 	if want := fmt.Sprintf("footer_mode %s, screen %d by %d,", cfg.Agent.FooterMode, cfg.Holder.Cols, cfg.Holder.Rows); !strings.Contains(plan, want) {
 		t.Errorf("the plan does not say %q, what the config declares:\n%s", want, plan)
 	}
-	entry, ok := versions.Lookup("claude", cfg.Agent.RuntimeVersion)
+	entry, ok := versions.Lookup(cfg.Agent.Runtime, cfg.Agent.RuntimeVersion)
 	if !ok {
 		t.Fatalf("the config declares version %s, which the table does not list", cfg.Agent.RuntimeVersion)
 	}
@@ -134,7 +134,7 @@ func TestCanaryRunKitReplayScreensAreOnesTheFenceAccepts(t *testing.T) {
 			}
 		}
 	}
-	if err := checkReplayPair(cfg.Agent.RuntimeVersion, cfg.Agent.FooterMode, cfg.Holder.Cols, cfg.Holder.Rows,
+	if err := checkReplayPair(cfg.Agent.Runtime, cfg.Agent.RuntimeVersion, cfg.Agent.FooterMode, cfg.Holder.Cols, cfg.Holder.Rows,
 		loadReplayScreen(t, filepath.Join(screens, "1")), loadReplayScreen(t, filepath.Join(screens, "2"))); err != nil {
 		t.Errorf("the second epoch of pass A would not end submitted: %v", err)
 	}
@@ -144,36 +144,43 @@ func TestCanaryRunKitReplayScreensAreOnesTheFenceAccepts(t *testing.T) {
 	}
 }
 
+// recordedPair loads two recorded screens of the one tested version that has
+// them, and returns that version's entry.
+func recordedPair(t *testing.T, idle, pasted string) (versions.Entry, screen.Snapshot, screen.Snapshot) {
+	t.Helper()
+	for _, e := range versions.Tested() {
+		dir := filepath.Join(root(t), "internal/inject/screen/testdata", e.Fixtures)
+		if _, err := os.Stat(filepath.Join(dir, pasted+".json")); err == nil {
+			return e, loadReplayScreen(t, filepath.Join(dir, idle)), loadReplayScreen(t, filepath.Join(dir, pasted))
+		}
+	}
+	t.Fatalf("no tested version has the recorded screen %s", pasted)
+	return versions.Entry{}, screen.Snapshot{}, screen.Snapshot{}
+}
+
 // TestCanaryRunKitReplayCheckRefusesTheOldScreens: the check above refuses the
 // three recordings that have text or a second marker beside the marker, the
 // kit's former second screen among them, and a screen at another size or mode.
 func TestCanaryRunKitReplayCheckRefusesTheOldScreens(t *testing.T) {
-	dir := filepath.Join(root(t), "internal/inject/screen/testdata")
-	old := func(name string) screen.Snapshot {
-		return loadReplayScreen(t, filepath.Join(dir, "claude-2.1.325", name))
-	}
-	idle := loadReplayScreen(t, filepath.Join(dir, "claude-2.1.351/offline-idle-empty"))
-	pasted := loadReplayScreen(t, filepath.Join(dir, "claude-2.1.351/offline-paste-collapsed"))
-	if err := checkReplayPair("2.1.351", "acceptEdits", 80, 24, idle, pasted); err != nil {
-		t.Fatal(err)
-	}
-	for what, c := range map[string]struct {
-		err  error
-		want string
-	}{
-		"footer a":      {checkReplayPair("2.1.325", "manual", 120, 36, old("idle-before-paste"), old("collapsed-paste-footer-a")), "more than one marker alone"},
-		"footer b":      {checkReplayPair("2.1.325", "manual", 120, 36, old("idle-before-paste"), old("collapsed-paste-footer-b")), "more than one marker alone"},
-		"footer c":      {checkReplayPair("2.1.325", "manual", 120, 36, old("idle-before-paste"), old("collapsed-paste-footer-c")), "more than one marker alone"},
-		"another size":  {checkReplayPair("2.1.351", "acceptEdits", 120, 40, idle, pasted), "was recorded at 80 by 24"},
-		"another mode":  {checkReplayPair("2.1.351", "manual", 80, 24, idle, pasted), "shows the mode"},
-		"no paste":      {checkReplayPair("2.1.351", "acceptEdits", 80, 24, idle, idle), "more than one marker alone"},
-		"marker before": {checkReplayPair("2.1.351", "acceptEdits", 80, 24, pasted, pasted), "no empty composer"},
-	} {
-		if c.err == nil {
-			c.err = errors.New("no error")
-		}
-		if !strings.Contains(c.err.Error(), c.want) {
-			t.Errorf("%s: %v, want %q", what, c.err, c.want)
+	refused := func(what string, err error, want string) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", what, err, want)
 		}
 	}
+	for _, name := range []string{"collapsed-paste-footer-a", "collapsed-paste-footer-b", "collapsed-paste-footer-c"} {
+		e, idle, pasted := recordedPair(t, "idle-before-paste", name)
+		refused(name, checkReplayPair(e.Runtime, e.Version, "manual", 120, 36, idle, pasted), "more than one marker alone")
+	}
+	e, idle, pasted := recordedPair(t, "offline-idle-empty", "offline-paste-collapsed")
+	check := func(mode string, cols, rows int, one, two screen.Snapshot) error {
+		return checkReplayPair(e.Runtime, e.Version, mode, cols, rows, one, two)
+	}
+	if err := check("acceptEdits", 80, 24, idle, pasted); err != nil {
+		t.Errorf("the kit's pair: %v", err)
+	}
+	refused("another size", check("acceptEdits", 120, 40, idle, pasted), "was recorded at 80 by 24")
+	refused("another mode", check("manual", 80, 24, idle, pasted), "shows the mode")
+	refused("no paste", check("acceptEdits", 80, 24, idle, idle), "more than one marker alone")
+	refused("a marker before the paste", check("acceptEdits", 80, 24, pasted, pasted), "no empty composer")
 }
