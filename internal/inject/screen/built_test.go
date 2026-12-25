@@ -659,7 +659,7 @@ func TestClaude325ReadingsUnchanged(t *testing.T) {
 		n++
 		rec := recogniserFor(t, l)
 		s, want := l.snap(), normalise(l.fix.Want)
-		if got := normalise(toWant(rec.Read(s))); !reflect.DeepEqual(got, want) {
+		if got := normalise(toWant(withoutEnd(rec.Read(s)))); !reflect.DeepEqual(got, want) {
 			t.Errorf("%s as recorded:\n got  %+v\n want %+v", l.name, got, want)
 		}
 		// Hidden, a composer loses its cursor and its emptiness. Visible, a
@@ -670,7 +670,7 @@ func TestClaude325ReadingsUnchanged(t *testing.T) {
 		if text, ok := flippedText[l.name]; ok {
 			want.ComposerText = text
 		}
-		if got := normalise(toWant(rec.Read(s))); !reflect.DeepEqual(got, want) {
+		if got := normalise(toWant(withoutEnd(rec.Read(s)))); !reflect.DeepEqual(got, want) {
 			t.Errorf("%s with the cursor flag flipped:\n got  %+v\n want %+v", l.name, got, want)
 		}
 	}
@@ -711,7 +711,7 @@ func TestAcceptEditsFixtures(t *testing.T) {
 		if !l.fix.CursorHidden {
 			t.Errorf("%s: recorded with a visible cursor", l.name)
 		}
-		if got := recogniserFor(t, l).Read(l.snap()); !reflect.DeepEqual(got, w) {
+		if got := withoutEnd(recogniserFor(t, l).Read(l.snap())); !reflect.DeepEqual(got, w) {
 			t.Errorf("%s:\n got  %+v\n want %+v", l.name, got, w)
 		}
 	}
@@ -873,19 +873,19 @@ func TestComposer351(t *testing.T) {
 
 	want := Reading{Known: true, Composer: true, ComposerEmpty: true, CursorInComposer: true, Mode: "acceptEdits"}
 	for _, blank := range []string{"❯\u00a0", "❯ ", "❯", "❯" + strings.Repeat(" ", 79)} {
-		if got := rec.Read(build("", blank)); !reflect.DeepEqual(got, want) {
+		if got := withoutEnd(rec.Read(build("", blank))); !reflect.DeepEqual(got, want) {
 			t.Fatalf("composer %q: %+v, want %+v", blank, got, want)
 		}
 	}
 	want.Placeholder = true
-	if got := rec.Read(faint(build("", hint), 2, len([]rune(hint)))); !reflect.DeepEqual(got, want) {
+	if got := withoutEnd(rec.Read(faint(build("", hint), 2, len([]rune(hint))))); !reflect.DeepEqual(got, want) {
 		t.Errorf("a faint hint: %+v, want %+v", got, want)
 	}
 
 	// The agents hint is known over a composer that holds nothing, or that shows
 	// nothing: with the cursor hidden, the recorded blank rows say no more.
 	want.Placeholder = false
-	if got := rec.Read(build(agents, "❯ ")); !reflect.DeepEqual(got, want) {
+	if got := withoutEnd(rec.Read(build(agents, "❯ "))); !reflect.DeepEqual(got, want) {
 		t.Errorf("the agents hint: %+v, want %+v", got, want)
 	}
 	if got := rec.Read(hide(build(agents, "❯ "))); !got.Known || got.ComposerEmpty || got.StateHidden {
@@ -1228,7 +1228,7 @@ func TestOfflineFixtures351(t *testing.T) {
 		if l.runtime != "claude" || l.version != "2.1.351" || l.fix.CursorHidden {
 			t.Errorf("%s %s %s: cursor hidden %v", l.runtime, l.version, l.name, l.fix.CursorHidden)
 		}
-		got := recogniserFor(t, l).Read(l.snap())
+		got := withoutEnd(recogniserFor(t, l).Read(l.snap()))
 		notes := got.Notes
 		got.Notes = nil
 		if note, ok := unknown[name]; ok {
