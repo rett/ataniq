@@ -79,12 +79,14 @@ func TestDeskInterruptKey(t *testing.T) {
 		name             string
 		offered, granted bool
 		open             bool
+		locked           bool // after the window opened
 		want             bool
 	}{
-		{"offered and held", true, true, true, true},
-		{"held, not offered", false, true, true, false},
-		{"offered, not held", true, false, true, false},
-		{"no open window", true, true, false, false},
+		{"offered and held", true, true, true, false, true},
+		{"held, not offered", false, true, true, false, false},
+		{"offered, not held", true, false, true, false, false},
+		{"no open window", true, true, false, false, false},
+		{"desk locked", true, true, true, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -94,6 +96,20 @@ func TestDeskInterruptKey(t *testing.T) {
 				w.press('w')
 				if tc.open {
 					f.approveWorkerWindow(w)
+				}
+				if tc.locked {
+					if !w.screen.can(clientapi.OpLeadInterrupt) {
+						t.Fatal("interrupt is not offered before the lock, so this case proves nothing")
+					}
+					// The lock alone withholds it, before the window's end does.
+					s := w.screen.deskState
+					s.status.Locked = true
+					if s.can(clientapi.OpLeadInterrupt) {
+						t.Fatal("interrupt offered at a locked desk")
+					}
+					f.set(func() { f.locked, f.epoch = true, 0 })
+					w.next()
+					checkLocked(t, w)
 				}
 				if got := w.screen.can(clientapi.OpLeadInterrupt); got != tc.want {
 					t.Fatalf("interrupt offered %v, want %v", got, tc.want)
