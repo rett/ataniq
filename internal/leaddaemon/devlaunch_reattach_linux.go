@@ -82,6 +82,9 @@ const restartPassLine = "restart: %d managed launch(es) may still hold a unit or
 // The codes of a lead that is not taken back, in the order of the checks.
 // codeHolderPeer and codeDriveHolderUnreachable are the dial's own.
 const (
+	// reattachPtrace: the kernel's ptrace floor is below the one that a start
+	// needs, or it cannot be read. Then no lead is taken back.
+	reattachPtrace = "ptrace-floor"
 	// reattachPin: the control journal is not open, or it was not sealed by
 	// the daemon that wrote the handover.
 	reattachPin = "handover-pin"
@@ -571,6 +574,11 @@ func (m *managedDaemon) takeLeadsBack(ctx context.Context, h *leadHandover) []st
 		}
 		return slices.Repeat([]string{code}, len(h.Leads))
 	}
+	// The floor is the host's and the same for every lead, so it is read once,
+	// before any check gets a secret.
+	if b, err := m.drive.ptrace(); err != nil || !ptraceFloorOK(b) {
+		return slices.Repeat([]string{reattachPtrace}, len(h.Leads))
+	}
 	proven, codes := r.checkAll(ctx, h.Leads)
 	for i, p := range proven {
 		if p != nil {
@@ -596,18 +604,11 @@ func (m *managedDaemon) keep(ctx context.Context, p *provenLead) string {
 	return ""
 }
 
-// plausibleEnd holds the end that the handover gives a lead's waiver against
-// what the daemon knows. The checks compare only the waiver's digest: the
-// registry has no date. If it is the daemon's own waiver, the date must be the
-// daemon's own, and no waiver ends later than reattachMaxLife from now.
+// plausibleEnd reports whether the end that the handover gives a lead's waiver
+// can be one: no waiver ends later than reattachMaxLife from now. The daemon can
+// hold the date against nothing else. The registry has the waiver's digest and
+// no date, so the date is the file's word. The launcher is the judge: it has the
+// end of each waiver on its own record, and ends the lead at the real end.
 func (m *managedDaemon) plausibleEnd(w handoverOwnWaiver) bool {
-	d := m.cfg.Handover
-	if d == nil {
-		return false
-	}
-	own, err := d.waiver()
-	if err != nil || w.Digest == own.Digest && !w.NotAfter.Equal(own.NotAfter) {
-		return false
-	}
 	return !w.NotAfter.After(m.Clock.Now().Add(reattachMaxLife))
 }

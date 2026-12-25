@@ -371,8 +371,9 @@
 // In the dev launch build, a daemon that stops for a planned restart, one for
 // which root has already installed the next activation record, writes the secrets
 // of its running leads to a file in its runtime folder
-// (devlaunch_handover_linux.go). Every start takes that file as soon as it holds
-// both locks, so no file is left for a later one. After the composition and
+// (devlaunch_handover_linux.go). A start takes that file as soon as it holds both
+// locks, and one that is refused or ended before then removes it, so that no file
+// is left for a later one. After the composition and
 // before Ready it takes back each lead that every check shows to run on as it did
 // (devlaunch_reattach_linux.go), and logs what became of each lead. The closer
 // stops the others once the daemon serves. A lead that was taken back needs no

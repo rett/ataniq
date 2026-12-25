@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"ataniq/internal/assignment"
 	"ataniq/internal/launcher/brokerwire"
 	"ataniq/internal/launcher/client"
 	"ataniq/internal/leadlifecycle"
@@ -131,7 +132,7 @@ func (m *managedDaemon) stopKeptLead(ctx context.Context, k keptLead) bool {
 	if !m.launchClosed(k.role, k.launch) {
 		_, _, err := m.ctl.StopLaunchEffect(ctx, k.role, k.launch)
 		switch {
-		case errors.Is(err, leadlifecycle.ErrLaunchMismatch):
+		case errors.Is(err, leadlifecycle.ErrLaunchMismatch) && m.launchReplaced(k):
 			// The role has a later launch, which began only after this one
 			// was closed.
 		case err != nil:
@@ -143,6 +144,14 @@ func (m *managedDaemon) stopKeptLead(ctx context.Context, k keptLead) bool {
 	}
 	m.drive.secrets.forget(k.holder)
 	return true
+}
+
+// launchReplaced reports whether the registry shows another launch, or none, as
+// the current one of the lead's role. ErrLaunchMismatch alone does not say so: it
+// also stands for a registry that could not be read, which shows nothing.
+func (m *managedDaemon) launchReplaced(k keptLead) bool {
+	e, err := m.reg.Get(k.role)
+	return err == nil && (e.Intent == nil || assignment.LaunchID{Epoch: e.Intent.Epoch, Intent: e.Intent.ID} != k.launch)
 }
 
 func (m *managedDaemon) stopExpiredLeads(ctx context.Context, e *DevExpiry) {

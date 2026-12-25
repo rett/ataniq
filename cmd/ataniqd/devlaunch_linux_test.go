@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"ataniq/internal/activation"
 	"ataniq/internal/clientapi"
@@ -480,9 +483,85 @@ func TestDevDeskRecheckPhase(t *testing.T) {
 	}
 }
 
+// TestDevLaunchRefusedStartOtherUser holds that a start by another user than the
+// daemon's, root among them, does not even open what an earlier daemon left: the
+// handover file, the lock file and their folders. The kernel tells of each open.
+func TestDevLaunchRefusedStartOtherUser(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		euid  int
+		other bool
+	}{
+		{"root", 0, true},
+		{"another account", os.Geteuid() + 1, true},
+		// The same start by the daemon's user shows that the test sees an open.
+		{"the daemon's user", os.Geteuid(), false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d := newDevRun(t)
+			d.geteuid = func() int { return c.euid }
+			d.cfg.Home.LogID = "" // refused in any case
+			l, err := leadlock.Acquire(leadlock.DaemonPath(d.cfg.StateDir))
+			if err != nil {
+				t.Fatal(err)
+			}
+			l.Release()
+			if err := os.MkdirAll(d.cfg.RuntimeDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(d.cfg.RuntimeDir, "lead-handover.v1"), []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			folders := []string{filepath.Dir(leadlock.DaemonPath(d.cfg.StateDir)), d.cfg.RuntimeDir}
+			state := func() (out []string) {
+				for _, folder := range folders {
+					err := filepath.WalkDir(folder, func(path string, _ os.DirEntry, err error) error {
+						var st unix.Stat_t
+						if err == nil {
+							err = unix.Lstat(path, &st)
+						}
+						out = append(out, fmt.Sprint(path, st.Ino, st.Mode, st.Uid, st.Size, st.Mtim, st.Ctim))
+						return err
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				return out
+			}
+			before := state()
+			watch, err := unix.InotifyInit1(unix.IN_CLOEXEC | unix.IN_NONBLOCK)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer unix.Close(watch)
+			for _, folder := range folders {
+				if _, err := unix.InotifyAddWatch(watch, folder, unix.IN_ALL_EVENTS); err != nil {
+					t.Fatal(err)
+				}
+			}
+			code := d.run([]string{"run", "--managed", "/etc/managed.json"})
+			n, err := unix.Read(watch, make([]byte, 64<<10))
+			if err != nil && err != unix.EAGAIN {
+				t.Fatal(err)
+			}
+			if code != leaddaemon.ExitConfig || strings.Contains(d.err.String(), "handover") {
+				t.Errorf("exit %d, standard error %q", code, d.err.String())
+			}
+			if touched := n > 0; touched == c.other {
+				t.Errorf("a file or folder was opened or changed: %t", touched)
+			}
+			if kept := slices.Equal(state(), before); kept != c.other {
+				t.Errorf("everything is as it was: %t", kept)
+			}
+		})
+	}
+}
+
 // TestDevLaunchRefusedStartRemovesHandover holds that every refusal after the
 // config was read, and a run that ended in an error, removes the lead handover
-// file that an earlier daemon left, and that nothing else does.
+// file that an earlier daemon left, and that nothing else does. The one refusal
+// that does not is that of another user (TestDevLaunchRefusedStartOtherUser).
 func TestDevLaunchRefusedStartRemovesHandover(t *testing.T) {
 	const marker = "handover-secret-marker"
 	names := []string{"lead-handover.v1", "lead-handover.v1.tmp"}
@@ -495,9 +574,6 @@ func TestDevLaunchRefusedStartRemovesHandover(t *testing.T) {
 		says string
 		kept bool
 	}{
-		{name: "wrong user", says: "user", before: func(_ *testing.T, d *devRun) {
-			d.geteuid = func() int { return os.Geteuid() + 1 }
-		}},
 		{name: "no launch log", says: "home-log-pending", before: func(_ *testing.T, d *devRun) { d.cfg.Home.LogID = "" }},
 		{name: "another instance", says: "instance", before: func(_ *testing.T, d *devRun) {
 			d.cfg.Instance.Incarnation = strings.Repeat("0", len(d.cfg.Instance.Incarnation))

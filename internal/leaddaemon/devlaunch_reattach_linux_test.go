@@ -153,7 +153,8 @@ func (x *raRig) compose() {
 	x.m = &managedDaemon{
 		banner: &clientapi.DevLaunch{Projects: []string{raProject}},
 		reg:    reg, ctl: ctl, journal: journal,
-		drive: &managedDrive{closer: x.closer, secrets: newLaunchSecrets(nil), openDial: x.open},
+		drive: &managedDrive{closer: x.closer, secrets: newLaunchSecrets(nil), openDial: x.open,
+			ptrace: func() ([]byte, error) { return []byte("2"), nil }},
 	}
 	x.m.Clock = x.clock
 }

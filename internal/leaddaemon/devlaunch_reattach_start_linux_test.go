@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -29,6 +30,7 @@ import (
 	"ataniq/internal/homegate/frame"
 	"ataniq/internal/launcher/brokerwire"
 	"ataniq/internal/leadholder/wire"
+	"ataniq/internal/leadlock"
 	"ataniq/internal/leadregistry"
 	"ataniq/internal/leadrole"
 	"ataniq/internal/leadunit"
@@ -834,6 +836,110 @@ func TestDevLaunchReattachStartEnded(t *testing.T) {
 	h.stop(y)
 }
 
+// The floor that a start of a lead needs is needed to take one back too. It is
+// read once for all leads, and below it no lead's secret is used.
+func TestDevLaunchReattachPtraceFloor(t *testing.T) {
+	for _, c := range []struct {
+		name, floor string
+		err         error
+		ok          bool
+	}{
+		{"1", "1\n", nil, false},
+		{"unreadable", "", errors.New("unreadable"), false},
+		{"2", "2\n", nil, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newRSHost(t)
+			leads := h.restart(rsAlpha, rsBeta)
+			var reads, dials atomic.Int32
+			for _, l := range leads {
+				h.dial[l.holder] = func(context.Context) error { dials.Add(1); return nil }
+			}
+			x := h.start(1, func(x *handoverRun) {
+				seams := x.cfg.driveSeams
+				x.cfg.driveSeams = func(d *managedDrive) {
+					seams(d)
+					d.ptrace = func() ([]byte, error) { reads.Add(1); return []byte(c.floor), c.err }
+				}
+			})
+			for _, l := range leads {
+				if c.ok {
+					h.back(x, l)
+				} else {
+					h.closed(x, l, "ptrace-floor")
+				}
+			}
+			if c.ok {
+				h.counted(x, 2, 2, 0)
+			} else {
+				h.counted(x, 2, 0, 2)
+			}
+			if n := reads.Load(); n != 1 {
+				t.Errorf("the floor was read %d times", n)
+			}
+			if n := dials.Load(); (n != 0) != c.ok {
+				t.Errorf("%d calls to the holders", n)
+			}
+			h.stop(x)
+		})
+	}
+}
+
+// A start that is ended before it takes the file counts as a run that ended, and
+// still leaves no file: the next daemon closes the lead.
+func TestDevLaunchHandoverCancelledStart(t *testing.T) {
+	// ended runs a daemon that is ended while it begins the step.
+	ended := func(h *rsHost, last Step) {
+		h.t.Helper()
+		x := h.prepare(1, func(x *handoverRun) {
+			observe := x.cfg.Observe
+			x.cfg.Observe = func(s Step) {
+				if observe(s); s == last {
+					x.cancel()
+				}
+			}
+			x.onReady = append(x.onReady, func() { h.t.Error("the daemon became ready") })
+		})
+		if err := x.launch(); err != nil {
+			h.t.Fatalf("the start did not end cleanly: %v", err)
+		}
+		if n := len(x.steps); n == 0 || x.steps[n-1] != last {
+			h.t.Fatalf("the start took the steps %v, want %v as the last one", x.steps, last)
+		}
+		if log := x.log.String(); log != "" {
+			h.t.Errorf("log:\n%s", log)
+		}
+	}
+	for _, last := range []Step{StepConfig, StepState, StepLock} {
+		t.Run(fmt.Sprint(last), func(t *testing.T) {
+			h := newRSHost(t)
+			l := h.restart(rsAlpha)[0]
+			if err := os.WriteFile(h.path(handoverTmpName), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			ended(h, last)
+			h.noFile()
+			x := h.start(1, nil)
+			h.closed(x, l, handoverNone)
+			h.counted(x, 0, 0, 1)
+			h.stop(x)
+		})
+	}
+	t.Run("another daemon has the lock", func(t *testing.T) {
+		h := newRSHost(t)
+		h.restart(rsAlpha)
+		lock, err := leadlock.Acquire(leadlock.DaemonPath(h.r.state))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lock.Release()
+		ended(h, StepState)
+		if _, err := os.Lstat(h.path(handoverName)); err != nil {
+			t.Fatalf("the file of the other daemon: %v", err)
+		}
+	})
+}
+
 // The start waits 5 s for the checks. A check that does not end by then takes
 // nothing back, whatever it finds later.
 func TestDevLaunchReattachStartBound(t *testing.T) {
@@ -978,27 +1084,21 @@ func TestDevLaunchReattachOwnExpiryRetry(t *testing.T) {
 	h.stop(x)
 }
 
-// The end that the handover gives a lead is held against the daemon's own
-// waiver and the longest time that any waiver lasts.
+// The end that the handover gives a lead is held against the longest time that
+// any waiver lasts.
 func TestDevLaunchReattachImpossibleEnd(t *testing.T) {
-	own, another := mrHex("44556677"), mrHex("9") // own is the waiver of the rig's launch
+	const longest = 7 * 24 * time.Hour
 	for _, c := range []struct {
-		name, daemon string
-		end          time.Duration
-		code         string
+		name string
+		end  time.Duration
+		code string
 	}{
-		{"another waiver", another, 2 * time.Hour, ""},
-		{"another waiver, the longest", another, 7 * 24 * time.Hour, ""},
-		{"another waiver, too long", another, 7*24*time.Hour + time.Second, reattachLaunch},
-		{"the daemon's own waiver", own, time.Hour, ""},
-		{"the daemon's own waiver, a later end", own, time.Hour + time.Second, reattachLaunch},
-		{"the daemon's own waiver, an earlier end", own, time.Hour - time.Second, reattachLaunch},
+		{"a short one", 2 * time.Hour, ""},
+		{"the longest", longest, ""},
+		{"too long", longest + time.Second, reattachLaunch},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			x := newRARig(t)
-			started := activation.Verified{Digest: c.daemon}
-			started.Record.Waiver.NotAfter = dtT0.Add(time.Hour).UTC().Format(time.RFC3339)
-			x.m.cfg.Handover = NewDevHandover(started, nil)
 			x.lead().Waiver.NotAfter = dtT0.Add(c.end)
 			p := x.want("")
 			if code := x.m.keep(context.Background(), p); code != c.code {
