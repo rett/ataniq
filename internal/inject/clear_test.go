@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"ataniq/internal/inject/osc7501"
+	"ataniq/internal/inject/screen"
 	"ataniq/internal/inject/versions"
 )
 
@@ -116,6 +117,9 @@ func (f *fake) playing(screens []string) *fake {
 // the recording did, and the new message follows.
 func TestRemovalRecorded(t *testing.T) { removesRecorded(t, recordedClears) }
 
+// TestRemovalBlanksRecorded: the same where the text has blanks at the end of a row.
+func TestRemovalBlanksRecorded(t *testing.T) { removesRecorded(t, recordedBlanks) }
+
 // TestRemovalLongWord: the same where a word longer than a row is cut at the edge and
 // the cursor stands right behind the full row.
 func TestRemovalLongWord(t *testing.T) { removesRecorded(t, recordedLongWords) }
@@ -169,6 +173,132 @@ func removesRecorded(t *testing.T, sessions []recordedClear) {
 			}
 		})
 	}
+}
+
+// TestRemovalBlanksForeign: over the same screens no key is written when the cursor is
+// a column off, when a person typed a blank or a letter that the text does not have
+// there, or when the text is another one. It holds for a removal that has begun and for
+// one that has not.
+func TestRemovalBlanksForeign(t *testing.T) {
+	const cursor = "cursor not at the end of the composer"
+	sessions := slices.Concat(recordedBlanks, recordedLongWords)
+	unseen := 0
+	for _, c := range sessions {
+		for i, name := range c.screens[:len(c.screens)-1] {
+			for _, begun := range []bool{false, true} {
+				// refused runs the fence over the recorded screen after change, with the
+				// caller's text own.
+				refused := func(what, own string, change func(*fake)) {
+					t.Helper()
+					f := newFake351(t).removing(Removal{Text: own, Begun: begun})
+					f.clearKey = ctrlU
+					f.emu.snap = recordedSnap(t, name, true)
+					change(f)
+					res := deliver(t, f, newMsg)
+					if res.Outcome != OutcomeNotIdle || res.Keys != 0 || len(f.keys)+len(f.writes) != 0 {
+						t.Errorf("%s, begun %t, %s: %s", name, begun, what, res.Readings())
+					}
+					// The text itself is the caller's, so the cursor alone refuses.
+					if own == c.text && strings.HasPrefix(what, "cursor") && (begun || i == 0) && !slices.Equal(res.Before.Failed, []string{cursor}) {
+						t.Errorf("%s, begun %t, %s: failed %q", name, begun, what, res.Before.Failed)
+					}
+				}
+				refused("cursor one column left", c.text, func(f *fake) { f.emu.snap.CursorX-- })
+				refused("cursor one column right", c.text, func(f *fake) { f.emu.snap.CursorX++ })
+
+				// typed is the screen the fake client draws with another text in the
+				// composer. TestFakeClearIsRecorded holds that it draws the recorded one
+				// for what the keys have left.
+				left := newFake351(t).holding(c.text, "")
+				for range i {
+					left.onClear()
+				}
+				left.sync()
+				typed := func(what, draft string) {
+					t.Helper()
+					now := newFake351(t).holding(draft, "").emu.snap
+					if now.CursorX == left.emu.snap.CursorX && composerOf(now) == composerOf(left.emu.snap) {
+						// The blanks of the text went past the edge, and the fake shows no more
+						// behind them: this is the recorded screen.
+						unseen++
+						return
+					}
+					refused(what, c.text, func(f *fake) { f.emu.snap = now })
+				}
+				typed("a typed blank", left.draft+" ")
+				typed("three typed blanks", left.draft+"   ")
+				typed("a typed line break behind a blank", left.draft+" \n\n\n")
+				typed("a typed letter", left.draft+"Q")
+				typed("a letter behind a typed blank", left.draft+" Q")
+				typed("a letter before the text", "Q"+left.draft)
+				typed("another letter in the text", "Q"+left.draft[1:])
+
+				// The texts of the other sessions. Some have the same words, with another
+				// number of blanks between them.
+				for _, other := range sessions {
+					if !slices.Contains(other.screens, name) {
+						refused("the text of "+other.name, other.text, func(*fake) {})
+					}
+				}
+			}
+		}
+	}
+	// One and three more blanks, on two screens, begun and not.
+	if unseen != 8 {
+		t.Errorf("a typed blank did not show %d times, want 8", unseen)
+	}
+}
+
+// composerOf is the text of a screen from the upper rule of the composer down.
+func composerOf(s screen.Snapshot) string {
+	rows := strings.Split(s.Text, "\n")
+	upper := len(rows) - 3
+	for !strings.HasPrefix(rows[upper], "──") {
+		upper--
+	}
+	return strings.Join(rows[upper:], "\n")
+}
+
+// TestRemovalEmptyRows: how many empty rows the composer may have behind the text.
+func TestRemovalEmptyRows(t *testing.T) {
+	eachClear(t, func(t *testing.T, make func() *fake) {
+		full := strings.Repeat("w", make().boxWidth())
+		for _, c := range []struct {
+			name, text, holds string
+			keys              int // 0: refused
+		}{
+			{"a blank past the edge", full + " next", full + " ", 1},
+			{"a blank up to the edge", full[1:] + " next", full[1:] + " ", 1},
+			{"a line break behind a full row", full + "\nnext", full + "\n", 2},
+			{"a blank past the edge, then a line break", full + " \nnext", full + " \n", 2},
+			{"two line breaks", "one\n\ntwo", "one\n\n", 3},
+
+			{"no blank, a full row", full + "next", full + "\n", 0},
+			{"a blank that fits", full[1:] + " next", full[1:] + "\n", 0},
+			{"a blank between words", "one two", "one\n", 0},
+			{"a line break too many", "one\ntwo", "one\n\n", 0},
+			{"one too many behind a blank past the edge", full + " next", full + " \n", 0},
+			{"one too many behind both", full + " \nnext", full + " \n\n", 0},
+			{"a line break behind the whole text", "one two", "one two\n", 0},
+			{"a missing blank", "one two", "one", 0},
+			{"a missing blank of three", "one   two", "one  ", 0},
+			{"a missing blank at the end", "one two ", "one two", 0},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				f := make().holding(c.holds, "").removing(Removal{Text: c.text, Begun: true})
+				res := deliver(t, f, newMsg)
+				if c.keys > 0 {
+					wantSent(t, f, res, c.keys)
+					return
+				}
+				wantResult(t, res, WrittenNothing, OutcomeNotIdle)
+				wantKeys(t, f, res, 0, true)
+				if want := []string{"cursor not at the end of the composer"}; !slices.Equal(res.Before.Failed, want) {
+					t.Errorf("failed %q", res.Before.Failed)
+				}
+			})
+		}
+	})
 }
 
 // TestRemovalWrappedAndBroken: a message with a wrapped line and a hard break. No
@@ -439,6 +569,7 @@ func TestRemovalStops(t *testing.T) {
 			{"a character behind", keySettleStep(2), func(f *fake) { f.draft += "x"; f.draw(f.echoDelay, false) }, 2, OutcomeNotIdle, "the composer holds other text after a removal key"},
 			{"a marker", keySettleStep(1), func(f *fake) { f.draft, f.marker = "", oldMarker; f.draw(f.echoDelay, false) }, 1, OutcomeNotIdle, "the composer holds other text after a removal key"},
 			{"cursor not at the end", keySettleStep(2), change(func(e *emuState) { e.snap.CursorX-- }), 2, OutcomeNotIdle, "cursor not at the end of the composer"},
+			{"cursor one column behind the end", keySettleStep(2), change(func(e *emuState) { e.snap.CursorX++ }), 2, OutcomeNotIdle, "cursor not at the end of the composer"},
 			{"cursor two columns behind the end", keySettleStep(2), change(func(e *emuState) { e.snap.CursorX += 2 }), 2, OutcomeNotIdle, "cursor not at the end of the composer"},
 			{"hidden cursor", keySettleStep(1), change(func(e *emuState) { e.snap.CursorHidden = true }), 1, OutcomeNotIdle, "state unknown"},
 			{"a turn", keySettleStep(1), evStartWorking, 1, OutcomeNotIdle, "state working"},
@@ -732,7 +863,14 @@ func TestRemovalBegun(t *testing.T) {
 			wantKeys(t, f, res, 0, true)
 		})
 		t.Run("the cursor one column behind the end", func(t *testing.T) {
+			// The text has a line break there, and no blank.
 			f := make().holding(oldMsg.Header, "").removing(begun)
+			f.emu.snap.CursorX++
+			res := deliver(t, f, newMsg)
+			wantResult(t, res, WrittenNothing, OutcomeNotIdle)
+			wantKeys(t, f, res, 0, true)
+			// Here it has one.
+			f = make().holding(oldMsg.Header, "").removing(Removal{Text: oldMsg.Header + " more", Begun: true})
 			f.emu.snap.CursorX++
 			wantSent(t, f, deliver(t, f, newMsg), 1)
 		})
@@ -743,8 +881,30 @@ func TestRemovalBegun(t *testing.T) {
 			wantResult(t, res, WrittenNothing, OutcomeNotIdle)
 			wantKeys(t, f, res, 0, true)
 		})
-		// No recording has such a row. The cursor stands on its last character.
-		t.Run("a row filled to the edge", func(t *testing.T) {
+		// Blanks that go past the edge have a row of their own. No screen shows the
+		// cursor on the full row for them, neither cut off at the edge nor behind it.
+		for name, c := range map[string]struct {
+			free, x int // columns free in the row, and those of the cursor behind its text
+			blanks  string
+		}{
+			"one blank, the cursor past the edge":        {0, 1, " "},
+			"one blank, the cursor at the edge":          {0, 0, " "},
+			"two blanks, the cursor cut off at the edge": {1, 1, "  "},
+			"two blanks, the cursor past the edge":       {1, 2, "  "},
+		} {
+			t.Run("a full row, "+name, func(t *testing.T) {
+				f := make()
+				row := strings.Repeat("w", f.boxWidth()-c.free)
+				f.holding(row, "").removing(Removal{Text: row + c.blanks + "next", Begun: true})
+				f.emu.snap.CursorX += c.x
+				res := deliver(t, f, newMsg)
+				wantResult(t, res, WrittenNothing, OutcomeNotIdle)
+				wantKeys(t, f, res, 0, true)
+			})
+		}
+		// The client leaves two columns free. In a row without them the cursor stands on
+		// the last character.
+		t.Run("a row filled to the edge of the screen", func(t *testing.T) {
 			f := make().holding("x", "").removing(Removal{Text: strings.Repeat("x", 300), Begun: true})
 			s := &f.emu.snap
 			s.Text = strings.Replace(s.Text, "❯\u00a0x", "❯\u00a0"+strings.Repeat("x", s.Cols-2), 1)

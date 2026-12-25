@@ -116,18 +116,18 @@ type Reading struct {
 	// True does not rule out blanks behind the cursor: the screen does not show
 	// them.
 	CursorAtEnd bool
-	// CursorPastBlank is true when the cursor is visible, on the last row of the
-	// composer box and exactly one column behind the place that CursorAtEnd asks
-	// for, and that row holds more than blanks (claude only). The cursor stands
-	// there behind one blank that the screen does not show: a typed one, or the one
-	// at which a line was wrapped, which stays when Ctrl+U has taken the wrapped
-	// row away. The two cannot be told apart.
-	//
-	// It is false for a row of uncertain width, as CursorAtEnd is, and when that
-	// column is off the screen. Of 2.1.351 no such row is recorded: its rows end
-	// two columns before the edge at the latest, and the blank behind a row of
-	// that width gets a row of its own, which is empty. CursorAtEnd is true there.
-	CursorPastBlank bool
+	// CursorPast is how many columns the cursor stands behind the place that
+	// CursorAtEnd asks for, when it is visible, on the last row of the composer box,
+	// and that row holds more than blanks (claude only). The cursor stands there
+	// behind blanks that the screen does not show: typed or pasted ones, or those at
+	// which a line was wrapped, which stay when Ctrl+U has taken the wrapped row away.
+	// They cannot be told apart. It is 0 at that place, before it, and wherever else
+	// CursorAtEnd is false: 0 alone says nothing.
+	CursorPast int
+	// TextEnd is the column right behind the last character of the composer box that
+	// is not a blank, on whatever row it is (claude only). It is 0 when there is no
+	// such character, and when the width of its row is not sure.
+	TextEnd int
 	// Dialog is true when the bottom rows carry a mark of an open dialog;
 	// DialogMarks names the marks found. An open dialog replaces the
 	// composer, so Composer is false then.
@@ -231,6 +231,22 @@ func (r Reading) HoldsOnly(text string) bool {
 func (r Reading) HoldsStartOf(text string) bool {
 	have := squash(r.ComposerText)
 	return have != "" && r.Composer && strings.HasPrefix(squash(text), have)
+}
+
+// BlanksBehind returns the blanks and line breaks that text has right behind the
+// beginning of it that the composer holds, up to its next other character or its end.
+// ok is what HoldsStartOf says, and blanks is empty without it. What the composer has
+// there is another matter: ComposerText leaves out the blanks at the end of a row.
+func (r Reading) BlanksBehind(text string) (blanks string, ok bool) {
+	if !r.HoldsStartOf(text) {
+		return "", false
+	}
+	for range squash(r.ComposerText) {
+		text = strings.TrimLeftFunc(text, unicode.IsSpace)
+		_, n := utf8.DecodeRuneInString(text)
+		text = text[n:]
+	}
+	return text[:len(text)-len(strings.TrimLeftFunc(text, unicode.IsSpace))], true
 }
 
 // markerAlone is one marker for pasted text, as claude and codex draw it.
@@ -433,15 +449,37 @@ func cursorAtEnd(s Snapshot, row int, rs []rune, textFrom int) bool {
 	return sure && s.CursorX == n
 }
 
-// cursorPastBlank reports whether the cursor is visible and one column further than
-// cursorAtEnd wants it on a row that holds more than blanks. The arguments are
-// those of cursorAtEnd.
-func cursorPastBlank(s Snapshot, row int, rs []rune, textFrom int) bool {
+// cursorPast returns how many columns the cursor stands behind the place where
+// cursorAtEnd wants it, or 0 when it does not, or the row holds only blanks. The
+// arguments are those of cursorAtEnd.
+func cursorPast(s Snapshot, row int, rs []rune, textFrom int) int {
 	if !cursorIn(s, row, row) || blank(rs[min(textFrom, len(rs)):]) {
-		return false
+		return 0
 	}
 	n, sure := cells(trimRight(rs))
-	return sure && s.CursorX == n+1
+	if !sure {
+		return 0
+	}
+	return max(0, s.CursorX-n)
+}
+
+// textEnd returns the column behind the last character of the rows of a claude
+// composer that is not a blank, and 0 when there is none or its row has no sure width.
+func textEnd(rows [][]rune) int {
+	for i := len(rows) - 1; i >= 0; i-- {
+		glyph := 0
+		if i == 0 {
+			glyph = 1
+		}
+		if blank(rows[i][min(glyph, len(rows[i])):]) {
+			continue
+		}
+		if n, sure := cells(trimRight(rows[i])); sure {
+			return n
+		}
+		return 0
+	}
+	return 0
 }
 
 // emptyCursor reports whether the cursor is where it sits in an empty
