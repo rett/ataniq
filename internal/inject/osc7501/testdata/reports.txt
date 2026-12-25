@@ -1,13 +1,30 @@
 # Recorded OSC 7501 payloads of Q13 (claude 2.1.325, codex 0.169), one line per distinct payload.
-# Columns, tab separated: the recorded runs that sent it, raw payload, state, app, kind, msg, title.
+# Columns, tab separated: the recorded runs that sent it, raw payload, state, app, kind, id, msg, title.
 # msg and title are the decoded values as Go quoted strings; "-" means the field is empty.
 # The recorded msg named a work folder under a real home path; it was re-encoded with /home/user/work.
-t1-claude,t2-claude	state=idle:app=claude-code	idle	claude-code	-	-	-
-t1-claude,t2-claude	state=working:app=claude-code	working	claude-code	-	-	-
-t1-claude,t2-claude	state=done:app=claude-code	done	claude-code	-	-	-
-t1-claude,t2-claude	state=blocked:app=claude-code:kind=permission:msg=YXBwcm92ZSBXcml0ZTogL2hvbWUvdXNlci93b3JrL2FwcHJvdmFsLXRlc3QudHh0	blocked	claude-code	permission	"approve Write: /home/user/work/approval-test.txt"	-
-t1-claude,t2-claude,t2-codex	state=clear	clear	-	-	-	-
-t2-codex	state=idle:app=codex	idle	codex	-	-	-
-t2-codex	state=working:app=codex	working	codex	-	-	-
-t2-codex	state=done:app=codex	done	codex	-	-	-
-t2-codex	state=blocked:app=codex:kind=permission	blocked	codex	permission	-	-
+# The run s1-claude is not of Q13: it is claude 2.1.351, captured from a managed lead, whose holder answers
+# the query. Only this run holds reports with a task id.
+# The run o1-claude is claude 2.1.351 again, recorded offline: no login and no network, so every turn failed.
+# Its blocked report is that of the start question about trusting the folder, and the clear ended that question.
+t1-claude,t2-claude,s1-claude,o1-claude	state=idle:app=claude-code	idle	claude-code	-	-	-	-
+t1-claude,t2-claude,s1-claude,o1-claude	state=working:app=claude-code	working	claude-code	-	-	-	-
+t1-claude,t2-claude,s1-claude	state=done:app=claude-code	done	claude-code	-	-	-	-
+t1-claude,t2-claude	state=blocked:app=claude-code:kind=permission:msg=YXBwcm92ZSBXcml0ZTogL2hvbWUvdXNlci93b3JrL2FwcHJvdmFsLXRlc3QudHh0	blocked	claude-code	permission	-	"approve Write: /home/user/work/approval-test.txt"	-
+t1-claude,t2-claude,t2-codex,s1-claude,o1-claude	state=clear	clear	-	-	-	-	-
+t2-codex	state=idle:app=codex	idle	codex	-	-	-	-
+t2-codex	state=working:app=codex	working	codex	-	-	-	-
+t2-codex	state=done:app=codex	done	codex	-	-	-	-
+t2-codex	state=blocked:app=codex:kind=permission	blocked	codex	permission	-	-	-
+s1-claude	state=working:app=claude-code:id=b5en3r2bz:title=Li9jaGVjay5zaA==	working	claude-code	-	b5en3r2bz	-	"./check.sh"
+s1-claude	state=clear:id=b5en3r2bz	clear	-	-	b5en3r2bz	-	-
+s1-claude	state=working:app=claude-code:msg=UnVubmluZyBscyAtYSAmJiBjYXQgSEFORE9GRi5tZCAyPi9kZXYvbnVsbDsgY2F0IG5vdGVzLnR44oCm	working	claude-code	-	-	"Running ls -a && cat HANDOFF.md 2>/dev/null; cat notes.tx…"	-
+s1-claude	state=working:app=claude-code:msg=UnVubmluZyBwcmludGYgJ0EzIGRvbmU6IG5vIHF1ZXN0aW9uIHRvb2w7IGFza2VkIGluIHBsYWlu4oCm	working	claude-code	-	-	"Running printf 'A3 done: no question tool; asked in plain…"	-
+s1-claude	state=working:app=claude-code:msg=UnVubmluZyAuL2NoZWNrLnNo	working	claude-code	-	-	"Running ./check.sh"	-
+s1-claude	state=working:app=claude-code:msg=UnVubmluZyBjYXQgSEFORE9GRi5tZDsgZ2l0IHN0YXR1cyAtLXNob3J0OyBnaXQgbG9nIC0tb25l4oCm	working	claude-code	-	-	"Running cat HANDOFF.md; git status --short; git log --one…"	-
+s1-claude	state=working:app=claude-code:msg=UnVubmluZyBlY2hvICJyb3VuZCAxIiA+PiBub3Rlcy50eHQgJiYgZ2l0IGFkZCBub3Rlcy50eHQg4oCm	working	claude-code	-	-	"Running echo \"round 1\" >> notes.txt && git add notes.txt …"	-
+s1-claude	state=working:app=claude-code:msg=UnVubmluZyB0YWlsIC0zIEhBTkRPRkYubWQ=	working	claude-code	-	-	"Running tail -3 HANDOFF.md"	-
+s1-claude	state=working:app=claude-code:msg=UnVubmluZyBlY2hvICJyb3VuZCAyIiA+PiBub3Rlcy50eHQgJiYgZ2l0IGFkZCBub3Rlcy50eHQg4oCm	working	claude-code	-	-	"Running echo \"round 2\" >> notes.txt && git add notes.txt …"	-
+s1-claude	state=working:app=claude-code:msg=UnVubmluZyB0YWlsIC0yIEhBTkRPRkYubWQ=	working	claude-code	-	-	"Running tail -2 HANDOFF.md"	-
+s1-claude	state=working:app=claude-code:msg=UnVubmluZyBlY2hvICJyb3VuZCAzIiA+PiBub3Rlcy50eHQgJiYgZ2l0IGFkZCBub3Rlcy50eHQg4oCm	working	claude-code	-	-	"Running echo \"round 3\" >> notes.txt && git add notes.txt …"	-
+o1-claude	state=blocked:app=claude-code:kind=permission:msg=dHJ1c3QgdGhpcyBmb2xkZXI=	blocked	claude-code	permission	-	"trust this folder"	-
+o1-claude	state=error:app=claude-code:msg=QVBJIEVycm9yOiBDb25uZWN0aW9uIHJlZnVzZWQg4oCUIGEgZmlyZXdhbGwgb3IgcHJveHkgbWF5IGJlIGJsb2NraW5nIGl0IChFQ09OTlJFRlVTRUQp	error	claude-code	-	-	"API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)"	-

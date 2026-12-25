@@ -1,0 +1,23 @@
+{
+ "source": "offline/working-two-blanks",
+ "description": "a client that works, with two typed blanks: the footer does not say that it works; recorded offline",
+ "cols": 80,
+ "rows": 24,
+ "cursor_x": 4,
+ "cursor_y": 21,
+ "cursor_hidden": false,
+ "alt_screen": true,
+ "title": "Claude Code",
+ "faint": [],
+ "want": {
+  "known": true,
+  "composer": true,
+  "cursor_in_composer": true,
+  "mode": "acceptEdits",
+  "notes": [
+   "working by the line above the composer; the footer does not show it"
+  ],
+  "state_hidden": true,
+  "working": true
+ }
+}

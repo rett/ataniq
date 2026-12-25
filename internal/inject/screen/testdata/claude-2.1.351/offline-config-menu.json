@@ -1,0 +1,17 @@
+{
+ "source": "offline/config-menu",
+ "description": "the settings panel, opened from an idle composer; no composer on screen; recorded offline",
+ "cols": 80,
+ "rows": 24,
+ "cursor_x": 4,
+ "cursor_y": 5,
+ "cursor_hidden": false,
+ "alt_screen": true,
+ "title": "Claude Code",
+ "faint": [],
+ "want": {
+  "notes": [
+   "no composer box: no rule line directly above the last row"
+  ]
+ }
+}

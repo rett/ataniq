@@ -226,7 +226,7 @@
 // keep their reason and the time they were held.
 //
 // This package is provisional and unqualified: it is built from recorded
-// sessions of one version per runtime and has no live qualification yet.
+// sessions of the tested versions and has no live qualification yet.
 //
 // Left to the daemon. These are known and not handled here:
 //

@@ -17,6 +17,7 @@ import (
 
 var (
 	prepareRuntimeVersionLine = regexp.MustCompile(`(?m)^RUNTIME_VERSION=(\S*)$`)
+	prepareReplayVersionLine  = regexp.MustCompile(`(?m)^REPLAY_VERSION=(\S*)$`)
 	prepareScreensLine        = regexp.MustCompile(`(?m)^SCREENS=\$REPO/internal/inject/screen/testdata/(\S+)$`)
 )
 
@@ -31,38 +32,44 @@ func prepareScript(t *testing.T) string {
 }
 
 // TestCanaryRunKitVersionIsTested: the version canary-prepare.sh declares for
-// the claude the run uses is one the table lists, the recorded screens it
-// copies into the replay folder are that entry's fixture folder, and the
-// script names the version nowhere else.
+// the claude of pass B and the one it declares for the screens the stand-in of
+// pass A replays are ones the table lists, the recorded screens it copies into
+// the replay folder are the latter entry's fixture folder, and the script names
+// a tested version nowhere else.
 func TestCanaryRunKitVersionIsTested(t *testing.T) {
 	s := prepareScript(t)
-	m := prepareRuntimeVersionLine.FindAllStringSubmatch(s, -1)
-	if len(m) != 1 {
-		t.Fatalf("canary-prepare.sh has %d RUNTIME_VERSION= lines, want one", len(m))
+	declared := func(name string, line *regexp.Regexp) versions.Entry {
+		m := line.FindAllStringSubmatch(s, -1)
+		if len(m) != 1 {
+			t.Fatalf("canary-prepare.sh has %d %s= lines, want one", len(m), name)
+		}
+		e, ok := versions.Lookup("claude", m[0][1])
+		if !ok {
+			t.Fatalf("canary-prepare.sh declares %s=%s, which the table in internal/inject/versions does not list for claude: the fence refuses it as untested", name, m[0][1])
+		}
+		if m[0][1] != e.Version {
+			t.Errorf("%s=%s is an alias, want the table's own spelling %s", name, m[0][1], e.Version)
+		}
+		return e
 	}
-	version := m[0][1]
-	e, ok := versions.Lookup("claude", version)
-	if !ok {
-		t.Fatalf("canary-prepare.sh declares RUNTIME_VERSION=%s, which the table in internal/inject/versions does not list for claude: the fence refuses it as untested", version)
-	}
-	if version != e.Version {
-		t.Errorf("RUNTIME_VERSION=%s is an alias, want the table's own spelling %s", version, e.Version)
-	}
+	version := declared("RUNTIME_VERSION", prepareRuntimeVersionLine).Version
+	e := declared("REPLAY_VERSION", prepareReplayVersionLine)
 	sm := prepareScreensLine.FindAllStringSubmatch(s, -1)
 	if len(sm) != 1 {
 		t.Fatalf("canary-prepare.sh has %d SCREENS= lines under internal/inject/screen/testdata, want one", len(sm))
 	}
-	if sm[0][1] != e.Fixtures {
-		t.Errorf("SCREENS names the folder %s, the table's fixture set for claude %s is %s", sm[0][1], e.Version, e.Fixtures)
+	if got := strings.ReplaceAll(sm[0][1], "$REPLAY_VERSION", e.Version); got != e.Fixtures {
+		t.Errorf("SCREENS names the folder %s, the table's fixture set for claude %s is %s", got, e.Version, e.Fixtures)
 	}
 	// No other line of the script names a tested version or its folder.
 	rest := prepareRuntimeVersionLine.ReplaceAllString(s, "")
+	rest = prepareReplayVersionLine.ReplaceAllString(rest, "")
 	rest = prepareScreensLine.ReplaceAllString(rest, "")
 	for _, te := range versions.Tested() {
 		for _, spelling := range append(te.Spellings(), te.Fixtures) {
 			re := regexp.MustCompile(`(^|[^0-9A-Za-z.-])` + regexp.QuoteMeta(spelling) + `([^0-9A-Za-z-]|\.?$|\.[^0-9])`)
 			if re.MatchString(rest) {
-				t.Errorf("canary-prepare.sh names %s outside RUNTIME_VERSION and SCREENS: it must take it from there", spelling)
+				t.Errorf("canary-prepare.sh names %s outside RUNTIME_VERSION and REPLAY_VERSION: it must take it from there", spelling)
 			}
 		}
 	}

@@ -420,7 +420,7 @@ func TestTerminalState(t *testing.T) {
 	}
 }
 
-// The second check wants the composer to hold the header (or a new marker) and
+// The second check wants the composer to hold the message (or a new marker) and
 // the cursor in it, and does not leave that to the classification alone.
 func TestSecondCheckReadsTheComposer(t *testing.T) {
 	each(t, func(t *testing.T, rt string) {
@@ -441,6 +441,83 @@ func TestSecondCheckReadsTheComposer(t *testing.T) {
 			}
 		})
 	})
+}
+
+// TestSecondCheckWantsTheMessageAlone: whatever stands in the composer beside the
+// message or its marker would be submitted with it, and another message can quote
+// this header. For every tested version.
+func TestSecondCheckWantsTheMessageAlone(t *testing.T) {
+	m := message("m2", "Please read the notes.\nTell me  what comes next.")
+	const (
+		notAlone  = "holds the header but not the message alone"
+		twoThings = "holds more than one new marker"
+	)
+	fakes := map[string]func(*testing.T) *fake{
+		"claude":     func(t *testing.T) *fake { return newFake(t, "claude") },
+		"claude 351": newFake351,
+		"codex":      func(t *testing.T) *fake { return newFake(t, "codex") },
+	}
+	for name, make := range fakes {
+		marker := make(t).markerFor(strings.Repeat("a line\n", 20))
+		for _, c := range []struct {
+			name, draft, marker string
+			// failed is empty where the Enter follows.
+			failed string
+		}{
+			{"the message", m.Text, "", ""},
+			{"the message, other blanks", " " + strings.ReplaceAll(m.Text, "\n", " \n") + "  ", "", ""},
+			{"text before it", "rm the old notes " + m.Text, "", notAlone},
+			{"text before it, no blank", "x" + m.Text, "", notAlone},
+			{"text after it", m.Text + "\nand rm the old notes", "", notAlone},
+			{"one character after it", m.Text + "/", "", notAlone},
+			{"the body cut", m.Text[:len(m.Text)-1], "", notAlone},
+			{"the header alone", m.Header, "", notAlone},
+			{"the message twice", m.Text + m.Text, "", notAlone},
+			{"another message that quotes the header", message("m1", "Do not answer "+m.Header).Text, "", notAlone},
+			{"another message", message("m1", "Please read the notes.").Text, "", "does not hold the header"},
+
+			{"the marker", "", marker, ""},
+			{"the marker, blanks", "  ", marker, ""},
+			{"text before the marker", "rm the old notes ", marker, twoThings},
+			{"text after the marker", marker + " and more", "", twoThings},
+			{"two markers", marker, marker, twoThings},
+			{"the message and a marker", m.Text, marker, notAlone},
+		} {
+			t.Run(name+", "+c.name, func(t *testing.T) {
+				f := make(t).at(stepSettle2, func(f *fake) {
+					f.draft, f.marker = c.draft, c.marker
+					f.pending = c.draft + c.marker
+					f.draw(f.echoDelay, false)
+				})
+				res := deliver(t, f, m)
+				if c.failed == "" {
+					wantResult(t, res, WrittenPasteAndEnter, OutcomeSubmitted)
+					return
+				}
+				wantResult(t, res, WrittenPaste, OutcomeNotSubmitted)
+				if !hasFailed(res.After, c.failed) || len(f.submissions) != 0 {
+					t.Errorf("failed %q, submissions %q", res.After.Failed, f.submissions)
+				}
+			})
+		}
+		// What a message may hold: long lines that wrap, wide characters, and the
+		// words of a marker.
+		for what, body := range map[string]string{
+			"long lines":      strings.Repeat("a word and ", 30),
+			"wide characters": strings.Repeat("読んで ", 30) + "✓ e\u0301",
+			"a marker quoted": "it showed " + marker + " again",
+			"a menu's letter": "Please look at @no",
+		} {
+			t.Run(name+", a message with "+what, func(t *testing.T) {
+				f, m := make(t), message("m3", body)
+				res := deliver(t, f, m)
+				wantResult(t, res, WrittenPasteAndEnter, OutcomeSubmitted)
+				if len(f.submissions) != 1 || f.submissions[0] != m.Text {
+					t.Errorf("submissions %q", f.submissions)
+				}
+			})
+		}
+	}
 }
 
 // Nothing is written after the deadline, at any step, and the outcome follows

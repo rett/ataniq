@@ -106,6 +106,8 @@ type fake struct {
 	rt      string
 	version string
 	app     string
+	// expected is the permission mode the fence is told to expect.
+	expected string
 
 	clock  time.Time
 	cancel context.CancelFunc
@@ -152,6 +154,10 @@ type fake struct {
 
 	// frozenDeadlines are the deadlines Frozen was given, in order.
 	frozenDeadlines []time.Time
+
+	// base is the recorded screen the fake of claude 2.1.351 draws on, and line
+	// the two rows of its recorded working line.
+	base, line []string
 }
 
 // newFake makes an idle agent of the runtime, in the state of a session that
@@ -163,6 +169,7 @@ func newFake(t *testing.T, rt string) *fake {
 		rt:        rt,
 		clock:     time.Date(2026, 11, 17, 9, 0, 0, 0, time.UTC),
 		echoDelay: 5 * time.Millisecond,
+		expected:  "manual",
 	}
 	switch rt {
 	case "claude":
@@ -177,6 +184,33 @@ func newFake(t *testing.T, rt string) *fake {
 	f.emu.changed = f.clock.Add(-time.Hour)
 	f.sync()
 	return f
+}
+
+// newFake351 makes an idle agent of claude 2.1.351, whose first screen is the
+// recorded offline-idle-empty.
+func newFake351(t *testing.T) *fake {
+	t.Helper()
+	f := newFake(t, "claude")
+	f.version, f.expected = "2.1.351", "acceptEdits"
+	_, f.base = loadFixture(t, fixtures351, "offline-idle-empty")
+	_, working := loadFixture(t, fixtures351, "offline-working-retry")
+	f.line = working[17:19]
+	f.sync()
+	return f
+}
+
+// fixtures351 is the folder of the recorded screens of claude 2.1.351.
+const fixtures351 = "claude-2.1.351"
+
+// recordedSnap is a recorded screen of claude 2.1.351 as a snapshot, with the
+// title every offline session had. None of the ones used holds faint text.
+func recordedSnap(t *testing.T, name string, altScreen bool) screen.Snapshot {
+	t.Helper()
+	fx, rows := loadFixture(t, fixtures351, name)
+	return screen.Snapshot{
+		Text: strings.Join(rows, "\n"), Cols: fx.Cols, Rows: fx.Rows, CursorX: fx.CursorX, CursorY: fx.CursorY,
+		AltScreen: altScreen, Title: "Claude Code",
+	}
 }
 
 // runtimes are the two runtimes every scenario runs for.
@@ -603,7 +637,8 @@ func (f *fake) onPaste(text string) {
 		return
 	}
 	f.pending += text
-	if len(text) > 1000 || strings.Count(text, "\n") > 10 {
+	// 2.1.351 was recorded with three lines as text and six as the marker.
+	if len(text) > 1000 || strings.Count(text, "\n") > 10 || f.base != nil && strings.Count(text, "\n") >= 5 {
 		f.marker = f.markerFor(text)
 	} else {
 		f.draft += text
@@ -612,6 +647,9 @@ func (f *fake) onPaste(text string) {
 }
 
 func (f *fake) markerFor(text string) string {
+	if f.base != nil {
+		return fmt.Sprintf("[Pasted text #1 +%d lines]", strings.Count(text, "\n"))
+	}
 	if f.rt == "claude" {
 		return fmt.Sprintf("[Pasted text #1 +%d lines]", strings.Count(text, "\n")+1)
 	}
@@ -691,6 +729,9 @@ func (f *fake) composerRows(glyph, hint string, showHint bool) (rows []string, c
 }
 
 func (f *fake) snapshot() screen.Snapshot {
+	if f.base != nil {
+		return f.claude351Snap()
+	}
 	if f.rt == "claude" {
 		return f.claudeSnap()
 	}
@@ -751,6 +792,48 @@ func (f *fake) claudeSnap() screen.Snapshot {
 		snap.Faint = []screen.Span{{Row: upper + 1, From: 2, To: runeLen(box[0])}}
 	}
 	return snap
+}
+
+// claude351Snap draws claude 2.1.351 on the recorded screen of an idle, empty
+// composer: the box grows upwards, and the footer is one of the recorded ones. As
+// recorded, a composer that holds anything has the resting footer, also while the
+// agent works, and only the line above the composer shows that. No approval dialog of the version is recorded, so there is none
+// here: mDialog fails the test.
+func (f *fake) claude351Snap() screen.Snapshot {
+	const cols, footer = 80, "  ⏵⏵ accept edits on (shift+tab to cycle)"
+	if f.mode == mDialog || f.mode == mBackground {
+		f.t.Fatalf("mode %d of claude 2.1.351 has no recorded screen", f.mode)
+	}
+	box, cx := []string{"❯\u00a0"}, 2
+	if text := f.draft + f.marker; text != "" {
+		box = nil
+		for i, r := range wrap(text, cols-2) {
+			box = append(box, map[bool]string{true: "❯\u00a0", false: "  "}[i == 0]+r)
+		}
+		cx = runeLen(box[len(box)-1])
+	}
+	n := len(f.base)
+	rows := append([]string(nil), f.base[:n-3-len(box)]...)
+	if f.mode == mWorking {
+		copy(rows[len(rows)-3:], f.line)
+	}
+	rows = append(rows, f.base[n-4])
+	rows = append(rows, box...)
+	rows = append(rows, f.base[n-2])
+	switch {
+	case f.marker != "":
+		rows = append(rows, "  paste again to expand")
+	case f.draft == "" && f.mode == mWorking:
+		rows = append(rows, footer+" · esc to interrupt")
+	case f.draft == "" && len(f.submissions) == 0:
+		rows = append(rows, f.base[n-1])
+	default:
+		rows = append(rows, footer)
+	}
+	return screen.Snapshot{
+		Text: strings.Join(rows, "\n"), Cols: cols, Rows: n, AltScreen: true, Title: "Claude Code",
+		CursorX: cx, CursorY: n - 3,
+	}
 }
 
 // fitAbove returns the transcript rows cut or padded so that, with a blank row
@@ -843,7 +926,7 @@ func runFence(t *testing.T, f *fake, m Message) Result {
 	f.cancel = cancel
 	f.deadline = f.clock.Add(30 * time.Second)
 	return Deliver(ctx, f, m, Options{
-		ExpectedMode: "manual",
+		ExpectedMode: f.expected,
 		Deadline:     f.deadline,
 		Now:          f.now,
 	})

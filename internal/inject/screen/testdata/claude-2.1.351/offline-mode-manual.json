@@ -1,0 +1,17 @@
+{
+ "source": "offline/mode-2",
+ "description": "empty composer in manual mode; this version is not read in that mode; recorded offline",
+ "cols": 80,
+ "rows": 24,
+ "cursor_x": 2,
+ "cursor_y": 21,
+ "cursor_hidden": false,
+ "alt_screen": true,
+ "title": "Claude Code",
+ "faint": [],
+ "want": {
+  "notes": [
+   "footer is not one of the recorded footers"
+  ]
+ }
+}

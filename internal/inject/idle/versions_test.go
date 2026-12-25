@@ -41,7 +41,7 @@ func TestTestedIsTheTable(t *testing.T) {
 	}
 	for i, e := range want {
 		g := got[i]
-		if g.Runtime != e.Runtime || g.Version != e.Version || g.App != e.App || len(g.Aliases) != len(e.Aliases) {
+		if g.Runtime != e.Runtime || g.Version != e.Version || g.App != e.App || g.IdleWithoutReport != e.IdleWithoutReport || len(g.Aliases) != len(e.Aliases) {
 			t.Fatalf("Tested()[%d] = %+v, the table has %+v", i, g, e)
 		}
 		for j := range e.Aliases {

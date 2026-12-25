@@ -74,8 +74,8 @@ func checkInvariants(t *testing.T, f *fake, m Message, res Result, inv invariant
 			t.Errorf("Enter was written to an ended session")
 		case rd.Dialog || !rd.Composer:
 			t.Errorf("Enter was written with no composer on screen (dialog %t)", rd.Dialog)
-		case !rd.Holds(m.Header) && !rd.PastedMarker:
-			t.Errorf("Enter was written while the composer held neither the header nor a marker")
+		case !rd.HoldsOnly(m.Text) && !rd.HoldsOnlyMarker():
+			t.Errorf("Enter was written while the composer held neither the message nor a marker alone: %q", rd.ComposerText)
 		case !e.term.ParserGround || e.term.FrameOpen || !e.term.BracketedPaste:
 			t.Errorf("Enter was written with the terminal in state %+v", e.term)
 		case e.status.Stale || e.status.Report.State == osc7501.StateBlocked:
