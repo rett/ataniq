@@ -2424,9 +2424,9 @@ func devLaunchGrepStub(t *testing.T, path string) {
 	if err := os.Remove(link); err != nil {
 		t.Fatal(err)
 	}
-	script := testShebang + `case "$*" in *` + devLaunchTag + `*) [ -z "$GREP_FAIL" ] || exit "$GREP_FAIL";; esac
-exec ` + real + ` "$@"
-`
+	script := ahfHandOver(testShebang+`case "$*" in *`+devLaunchTag+`*) [ -z "$GREP_FAIL" ] || exit "$GREP_FAIL";; esac
+PATH=@PATH@ exec '@REAL@' "$@"
+`, real)
 	if err := os.WriteFile(link, []byte(script), 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -2523,6 +2523,15 @@ func TestDevLaunchTagMakeTarget(t *testing.T) {
 			}
 		})
 	}
+
+	// The grep of the machine may be a wrapper that runs the next grep on PATH.
+	t.Run("grep_behind_a_wrapper", func(t *testing.T) {
+		ahfWrapTool(t, "grep")
+		got, out, err := devLaunchRunTestTarget(t, map[string]string{"cmd/ataniqd/o.go": tagged}, "")
+		if want := run + "./cmd/ataniqd\n"; err != nil || got != want {
+			t.Fatalf("make %s: %v, go ran\n%s\nwant\n%s\n%s", devLaunchTestTarget, err, got, want, out)
+		}
+	})
 
 	t.Run("failing_run_fails", func(t *testing.T) {
 		files := map[string]string{"cmd/ataniqd/o.go": tagged}
