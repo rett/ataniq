@@ -46,6 +46,7 @@ step 8 upstream: already
   run: rm -rf --one-file-system -- /srv/devlaunch-sample/upstream/alpha.git
 step 9 recordings: already
   run: rm -f -- /etc/ataniq-devlaunch/recording/capture/alpha /etc/ataniq-devlaunch/recording/alpha
+  note: exported captures lie in /var/lib/ataniq-devlaunch-recordings-exports and are the owner's: exports of the project, if any, stay
   note: the project has no recordings folder
 step 10 temp: already
   check: the search lists in the temporary folders exactly the hits above
@@ -67,4 +68,4 @@ step 14 mark: do
   file: /etc/ataniq-devlaunch/sandbox-inputs/alpha/lead.removed root root 0644
   run: rm -f -- /etc/ataniq-devlaunch/sandbox-inputs/alpha/lead.remove
   run: rm -f -- /etc/ataniq-devlaunch/sandbox-inputs/alpha/lead.removing
-plan sha256 e83e17647b36c52c68709aa8ebad22cad56f1fc9bc32458fbc4f316a835359bf
+plan sha256 42f9e566cb0419fb52a8fe77a0f319c41b2800c3dcee19c7ab313eca92d0172a

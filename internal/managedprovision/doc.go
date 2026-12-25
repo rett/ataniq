@@ -3,7 +3,10 @@
 // holder and the starter each read it. A managed start makes nothing: it reads,
 // takes the lock and checks the stamp. The files are public on the host and hold
 // no token, key or private instruction; only the lock is closed to others (mode
-// 0640, the project's workload group). Stage 1 is lead roles only. Decode
+// 0640, the project's workload group). When root's remove kit has removed a
+// project, it leaves the empty mark lead.removed in the project's folder
+// (CheckRemoved); no start reads it, and it says that the project is removed only
+// while no inputs file is there (InputsAbsent). Stage 1 is lead roles only. Decode
 // accepts three versions. Version 2 adds root's start-card words. Version 3 also pins
 // the instruction file and a canonical skill manifest. A nil Skills value
 // reports that the skills are not pinned. Verification of their contents is

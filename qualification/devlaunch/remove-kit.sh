@@ -21,8 +21,9 @@
 #
 #   --dry        not as root. It reads no host file and checks only its
 #                arguments. It prints the order of a removal, each step with
-#                who types it, the form of the owner's word and the form of
-#                the plan.
+#                who types it, the commands of the agent kit's step
+#                exchange-off, the form of the owner's word and the form of
+#                the plan. It runs none of what it prints.
 #   --self-test  not as root. It judges the cases of remove-kit-self-test/ in
 #                place: the plan goldens, every refusal, and the search's
 #                pruning, filtering and cap. Each case's files stand in for
@@ -46,13 +47,14 @@
 # Who runs what. --run is root's on the scratch machine only, never on the
 # authority host or the AI host: it refuses a host that shows a production
 # marker of internal/hostlayout or that lacks the dev configuration folder.
-# The owner types the word file; only root confirms a plan. Every folder from /
+# The lead types it there as root, each run logged, and only with the owner's
+# word file for that project; so it types the daemon's admin retire. The owner
+# types the word file, and no agent does. Every folder from /
 # down to the project's inputs folder and to the launcher's folder is root's
 # and closed to group and others, or the kit reads no file in them
 # (inputs-parent), as the agent kit and the dev bring-up make them (root:root
-# 0755). An agent runs only
-# --dry and --self-test, and only once the repository's rule file lists this
-# kit.
+# 0755). Any other agent runs only --dry and --self-test, never as root, as the
+# repository's rule file says.
 #
 # The kit never runs git, ssh, sudo, su, runuser, an editor, an interpreter, or
 # any file of the workspace, the upstream or the managed executable folder;
@@ -63,7 +65,8 @@
 # never opens, lists or prints a name below the workspace: rm -rf
 # --one-file-system removes it whole, its error output discarded. It opens no
 # recording and prints no name, size or time of one: a hit of a search below the
-# recordings folder is shown as that project's folder. It asks no daemon and
+# recordings folder is shown as that project's folder. It looks at no exported
+# capture: the plan names the exports folder alone. It asks no daemon and
 # restarts nothing.
 #
 # SAMPLE STAND-INS. A sample has no real account numbers, account database,
@@ -105,6 +108,7 @@ ME=remove-kit.sh
 
 # The layout, each value from its source.
 L_CONFIG=/etc/ataniq-devlaunch # hostlayout dev ConfigDir
+L_LIB=/usr/lib/ataniq-devlaunch # hostlayout dev LibDir
 L_LAUNCHER_PROJECTS=/etc/ataniq-devlaunch/launcher/projects # hostlayout dev LauncherProjects
 L_SANDBOX_INPUTS=/etc/ataniq-devlaunch/sandbox-inputs # hostlayout dev SandboxInputs
 L_INSTANCE_RUN=/run/ataniq-devlaunch-instance # hostlayout dev InstanceRun
@@ -139,21 +143,23 @@ TOOLS='id awk sed tr cat wc find stat date mv rm rmdir ls sha256sum getent userd
 TOOLS_HOST='getent userdel groupdel systemctl chown'
 TOOLS_SAMPLE='mkdir cp chmod'
 
-# The order of a removal, each step with who types it: desk (at the desk),
-# owner (the owner, with no command on the host), collector (the collector's
-# own commands), root (as root; on the scratch machine the lead types them,
-# each logged) and root, owner (a root step that only the owner types).
+# The order of a removal, each step with who types it: owner (the owner, with
+# no root command on the host), desk (at the desk), collector (the coordinating
+# lead, as the collecting account), root, lead (a root step that the lead types
+# on the scratch machine, each logged) and root, owner (a root step that only
+# the owner types).
 K_WHO='
+commit owner
 stop desk
 end-login owner
 collect collector
 compare collector
-exchange-off root
-retire root
+exchange-off root, lead
+retire root, lead
 word root, owner
-plan root
-apply root
-tell-daemon root
+plan root, lead
+apply root, lead
+tell-daemon root, lead
 '
 
 K_WORD_HOURS=24 # the word is at most this old, and not in the future
@@ -169,6 +175,10 @@ K_CAPTURE_SWITCH=capture # the holder's captureSwitchFolder below the switch fol
 K_CAPTURE_FOLDER=capture # the holder's captureFolderName below the project's recordings folder
 K_KEPT='Kept recordings stay readable by the desk until the age rule deletes them.'
 K_AGE_RULE="The age rule of the recordings is for every project and stays: when no project's folder is left below $L_RECORDINGS, the agent kit's step recordings-age-off removes it."
+K_EXPORTS=$L_RECORDINGS-exports # agent-kit.sh K_EXPORTS: the owner's exported captures, which this kit does not touch
+K_EXPORTS_NOTE="exported captures lie in $K_EXPORTS and are the owner's: exports of the project, if any, stay"
+K_EXCHANGE_UNIT=ataniq-dev-exchange- # agent-kit.sh K_EXCHANGE_UNIT
+K_EXCHANGE_UNITS=/etc/systemd/system # agent-kit.sh K_EXCHANGE_UNITS
 K_GATE_NOTE='the render broker reads this file once at its start: after removing the entry, restart the dev render broker by hand'
 
 # The folders the kit reads for references and units, and the temporary
@@ -190,7 +200,7 @@ HERE=''
 RUN_MODE=''
 A_PROJECT='' A_CONFIRM='' A_STOP=''
 ERR=''
-F_STATE=''
+F_STATE='' F_mark_ST=absent F_record_ST=absent S_FROM=''
 FACT=''
 PRED=''
 FMT=''
@@ -1705,7 +1715,11 @@ old_mark() {
 
 # cleanup_only: the mark and the record exist and the line is gone: step 14 was
 # reached, since step 1 leaves no older mark beside the record. Only the word
-# and the record are left to remove, and no word is needed.
+# and the record are left to remove, and no word is needed. The workspace, the
+# upstream and the recordings folder are gone or given away by then, and steps 12
+# and 13 are over: what lies at one of these paths now, and an account that has
+# one of the two names or the four numbers now, was made since, perhaps for a new
+# project. Steps 6 to 13 leave it all, and no check asks for it (plan_cleanup).
 cleanup_only() {
   [ "$F_mark_ST" != absent ] && [ "$F_record_ST" != absent ] && [ "$S_FROM" = 'the record' ]
 }
@@ -1916,12 +1930,17 @@ gather_upstream_repo() {
 # judge_upstream_repo: an upstream that exists has the form of a repository: a
 # regular file HEAD and real folders objects and refs directly in it (a bare
 # repository), or a real folder .git that holds those three. W_UPFORM says
-# which, for the plan.
+# which, for the plan. In cleanup_only nothing removes it, so its form is not
+# judged.
 judge_upstream_repo() {
   W_UPFORM=''
   [ -n "$W_UPSTREAM" ] || return 0
   if [ "$F_UPREPO" = gone ]; then
     W_UPFORM='gone'
+    return 0
+  fi
+  if cleanup_only; then
+    W_UPFORM='there again: it stays'
     return 0
   fi
   _ju=$(printf '%s\n' "$F_UPREPO" | awk '
@@ -1969,10 +1988,15 @@ END {
 }
 '
 
+# read_accounts: ACCT, the answer of AWK_ACCOUNTS for the gathered facts.
+read_accounts() {
+  ACCT=$(printf '%s\n' "$F_ACCT" | awk -v hu="$S_HU" -v wu="$S_WU" -v huid="$S_HUID" -v hgid="$S_HGID" -v wuid="$S_WUID" -v wgid="$S_WGID" "$AWK_ACCOUNTS")
+}
+
 # judge_accounts: the account database holds the line's numbers, or, once the
 # accounts are gone, none of them.
 judge_accounts() {
-  ACCT=$(printf '%s\n' "$F_ACCT" | awk -v hu="$S_HU" -v wu="$S_WU" -v huid="$S_HUID" -v hgid="$S_HGID" -v wuid="$S_WUID" -v wgid="$S_WGID" "$AWK_ACCOUNTS")
+  read_accounts
   _ja=$(printf '%s\n' "$ACCT" | awk '/^MISMATCH / { print substr($0, 10) }')
   if [ -n "$_ja" ]; then
     fail account-mismatch "the account database does not hold the line's numbers for $A_PROJECT:$NL$(cap_list "$_ja")"
@@ -2045,6 +2069,15 @@ switches_left() {
   return 1
 }
 
+# workspace_left, upstream_left: whether step 7 still has the workspace to
+# remove, and step 8 the upstream the word names.
+workspace_left() {
+  state workspace && ! cleanup_only
+}
+upstream_left() {
+  [ -n "$W_UPSTREAM" ] && state upstream && ! cleanup_only
+}
+
 # recordings_left: whether the project's recordings folder is there and step 9
 # still has it to remove or to give away. A kept folder counts again in a run
 # that was stopped after step 9: the owner of the folder itself does not prove
@@ -2106,11 +2139,16 @@ judge_keep() {
   judge_links || return 1
 }
 
-judge_hits() {
+# judge_removing: no other project's removal is under way, in the cleanup too.
+judge_removing() {
   if [ -n "$F_REMOVING" ]; then
     fail other-removal "another removal is under way (its lead.removing is there): $(printf '%s\n' "$F_REMOVING" | awk 'NF { printf "%s%s", s, $0; s = " " }')"
     return 1
   fi
+}
+
+judge_hits() {
+  judge_removing || return 1
   if [ -n "$F_PROCS" ]; then
     fail processes "processes of the two accounts run: stop them first (the order of --dry):$NL$(cap_list "$F_PROCS")"
     return 1
@@ -2158,8 +2196,8 @@ judge_foreign() {
 # recordings folder is one until step 9 (after: the searches after that step).
 prune_list() {
   P_LIST=''
-  if state workspace; then P_LIST="$S_WS$NL"; fi
-  if [ -n "$W_UPSTREAM" ] && state upstream; then P_LIST="$P_LIST$W_UPSTREAM$NL"; fi
+  if workspace_left; then P_LIST="$S_WS$NL"; fi
+  if upstream_left; then P_LIST="$P_LIST$W_UPSTREAM$NL"; fi
   if [ "${1-}" != after ] && recordings_left; then P_LIST="$P_LIST$D_REC$NL"; fi
   _pl=$(printf '%s\n' "$S_OTHERS" | awk '$1 == "OTHER" { print $9 }')
   if [ -n "$_pl" ]; then P_LIST="$P_LIST$_pl$NL"; fi
@@ -2171,14 +2209,20 @@ prune_list() {
 # lines: "  run: COMMAND" (the exact command), "  file: PATH OWNER GROUP MODE"
 # with the file's text as "  | LINE" lines, "  check: WHAT" and notes. DO holds
 # the run, file and check lines of the do steps, "N run WORDS", "N file KIND"
-# or "N check KIND", which alone the apply carries out.
+# or "N check KIND", which alone the apply carries out. In cleanup_only an
+# already step shows no run and no check line: its paths, names and numbers may be
+# a new project's, and nothing is run or checked there.
 
 PLAN=''
 DO=''
 p() { PLAN="$PLAN$1$NL"; }
 
+# shown STATE: whether the plan shows the run and check lines of a step.
+shown() { [ "$1" = do ] || ! cleanup_only; }
+
 # prun N STATE COMMAND: a run line.
 prun() {
+  shown "$2" || return 0
   p "  run: $3"
   if [ "$2" = do ]; then DO="$DO$1 run $3$NL"; fi
 }
@@ -2198,6 +2242,7 @@ EOF
 
 # pcheck N STATE KIND TEXT: a check line.
 pcheck() {
+  shown "$2" || return 0
   p "  check: $4"
   if [ "$2" = do ]; then DO="$DO$1 check $3$NL"; fi
 }
@@ -2245,9 +2290,9 @@ plan_states() {
   ST_6=already ST_11=already
   if [ "$ACCOUNTS_LEFT" = 1 ]; then ST_6=do ST_11=do; fi
   ST_7=already
-  if state workspace; then ST_7=do; fi
+  if workspace_left; then ST_7=do; fi
   ST_8=already
-  if [ -n "$W_UPSTREAM" ] && state upstream; then ST_8=do; fi
+  if upstream_left; then ST_8=do; fi
   ST_9=already
   if recordings_left || switches_left; then ST_9=do; fi
   ST_10=already
@@ -2257,7 +2302,10 @@ plan_states() {
   ST_12=already
   if [ "$ACCOUNTS_LEFT" = 1 ] || [ -n "$GROUPS_LEFT" ]; then ST_12=do; fi
   ST_13=do ST_14=do
-  if cleanup_only; then ST_1=already ST_9=already ST_13=already; fi
+  if cleanup_only; then
+    ST_1=already ST_6=already ST_9=already ST_10=already
+    ST_11=already ST_12=already ST_13=already
+  fi
 }
 
 # plan_recordings: step 9: the two switches first, then the project's folder as
@@ -2265,6 +2313,7 @@ plan_states() {
 plan_recordings() {
   p "step 9 recordings: $ST_9"
   prun 9 "$ST_9" "rm -f -- $D_CAPTURE_SWITCH $D_SWITCH"
+  p "  note: $K_EXPORTS_NOTE"
   if ! state recordings; then
     p "  note: the project has no recordings folder"
     return 0
@@ -2311,7 +2360,11 @@ EOF
 $P_LIST
 EOF
   if [ -n "$M_SKIPPED" ]; then p "$M_SKIPPED"; fi
-  p "search: $(count_lines "$T_HITS") hits of the two accounts, all in /tmp, /var/tmp and /dev/shm"
+  if cleanup_only; then
+    p 'search: none: the two accounts were deleted before the mark was written'
+  else
+    p "search: $(count_lines "$T_HITS") hits of the two accounts, all in /tmp, /var/tmp and /dev/shm"
+  fi
   p "step 1 record: $ST_1"
   if old_mark; then
     prun 1 "$ST_1" "rm -f -- $D_MARK"
@@ -2335,7 +2388,7 @@ EOF
   pcheck 6 "$ST_6" recheck-gone 'no process and no unit of the two accounts; on a hit put the line back'
   p "step 7 workspace: $ST_7"
   prun 7 "$ST_7" "rm -rf --one-file-system -- $S_WS"
-  p "  note: $K_UNSEEN"
+  if shown "$ST_7"; then p "  note: $K_UNSEEN"; fi
   if [ -n "$W_UPSTREAM" ]; then
     p "step 8 upstream: $ST_8"
     prun 8 "$ST_8" "rm -rf --one-file-system -- $W_UPSTREAM"
@@ -2361,12 +2414,19 @@ EOF
   if exists "$S_HU"; then prun 12 "$ST_12" "userdel $S_HU"; fi
   if exists "$S_WU"; then prun 12 "$ST_12" "userdel $S_WU"; fi
   pcheck 12 "$ST_12" groups "groupdel of $S_HU and $S_WU where the group is left with no member and is no account's primary group"
-  if [ -n "$GROUPS_KEPT" ]; then p "$(printf '%s\n' "$GROUPS_KEPT" | awk '{ print "  keep: " $0 }')"; fi
+  if cleanup_only; then
+    _bp_again=$(printf '%s\n' "$ACCT" | awk '$1 == "EXISTS" { printf "%sthe account %s", s, $2; s = ", " } $1 == "GROUP" { printf "%sthe group %s", s, $2; s = ", " }')
+    if [ -n "$_bp_again" ]; then p "  note: these have an old name and stay, each made since or a group that step 12 kept: $_bp_again"; fi
+  elif [ -n "$GROUPS_KEPT" ]; then
+    p "$(printf '%s\n' "$GROUPS_KEPT" | awk '{ print "  keep: " $0 }')"
+  fi
   pcheck 12 "$ST_12" getent 'getent finds neither name nor number as an account'
   p "step 13 numbers: $ST_13"
   pcheck 13 "$ST_13" numbers "the search by $NUMS finds nothing; files without an owner or a group are noted"
   _bp_oth=$(printf '%s\n' "$S_OTHERS" | awk '$1 == "OTHER" { printf "%s%s", s, $9; s = " " }')
-  if [ -n "$_bp_oth" ]; then
+  if ! shown "$ST_13"; then
+    :
+  elif [ -n "$_bp_oth" ]; then
     p "  note: the number search never enters the other projects' workspaces ($_bp_oth) or the inputs folder $L_SANDBOX_INPUTS/$A_PROJECT: a file of the freed numbers there is not found"
   else
     p "  note: the number search never enters the inputs folder $L_SANDBOX_INPUTS/$A_PROJECT: a file of the freed numbers there is not found"
@@ -2385,6 +2445,26 @@ EOF
 print_plan() {
   printf '%s' "$PLAN"
   say "plan sha256 $DIGEST"
+}
+
+# plan_cleanup: the plan of cleanup_only. The accounts are read for one note
+# alone, and the workspace, the upstream and the recordings folder for what the
+# plan says of them. Another project's removal under way is refused as before. No
+# other check runs: a folder, a file, a process, a unit, an
+# entry or a line of the projects file that has one of the old paths, names or
+# numbers now was made since, and it neither stops the cleanup nor is touched.
+plan_cleanup() {
+  judge_removing || return 1
+  gather_accounts || return 1
+  read_accounts
+  gather_upstream_repo || {
+    fail upstream-form "the folder $W_UPSTREAM cannot be read"
+    return 1
+  }
+  judge_upstream_repo || return 1
+  gather_state || return 1
+  F_SWITCHES='' P_LIST='' M_SKIPPED='' T_HITS=''
+  build_plan
 }
 
 # plan_all: every refusal, then the plan. Status 1 with ERR on a refusal.
@@ -2407,6 +2487,10 @@ plan_all() {
   judge_projects || return 1
   judge_mark || return 1
   judge_word || return 1
+  if cleanup_only; then
+    plan_cleanup
+    return
+  fi
   judge_relations || return 1
   judge_upstream_name || return 1
   gather_accounts || return 1
@@ -2761,16 +2845,28 @@ dry_step() {
   say "step $1 ($WHO): $2"
 }
 
+# dry_cmd COMMAND: prints one command of a step. Nothing here runs it.
+dry_cmd() { say "    $1"; }
+
 do_dry() {
   _n=$A_PROJECT
   _d=$L_SANDBOX_INPUTS/$_n
-  say "$ME --dry: the removal of the project $_n, in this order. Each step names who types it."
+  _u=$K_EXCHANGE_UNIT$_n
+  say "$ME --dry: the removal of the project $_n, in this order. Each step names who types it. A root, lead step is a root step that the lead types on the scratch machine only, each logged. No agent types a step of the owner's."
+  dry_step commit "before the last stop, the owner sends the lead of the project a message from the desk: commit your work. Only the owner sends it, and only once the desk takes messages. What is not committed after that is given up, and nobody looks at the workspace."
   dry_step stop 'stop the lead and every coordinator of the project.'
   dry_step end-login "the agent kit's end-login and remove-login, for a lead that holds a login of the owner's account."
-  dry_step collect 'one last fetch --remote through the exchange.'
-  dry_step compare "the branches: compare the lead's ref in the exchange mirror with the hash the lead last showed, and show the owner."
-  dry_step exchange-off "the agent kit's step exchange-off."
-  dry_step retire "$L_DAEMON_EXE admin retire --project $_n"
+  dry_step collect 'with the lead stopped, one last ataniq-intake fetch --remote through the exchange.'
+  dry_step compare "ataniq-intake branches: compare the lead's ref in the exchange mirror with the hash the lead last showed, and show the owner."
+  dry_step exchange-off "the agent kit's step exchange-off, after the last fetch and before every other root step: a socket that is still on starts a process as the workload account at each connection. Type every command, also when an earlier one says that the unit is not loaded or that its file does not exist. The last must not print active. The commands:"
+  dry_cmd "systemctl stop $_u.socket"
+  dry_cmd "systemctl disable $_u.socket"
+  dry_cmd "systemctl stop '$_u@*.service'"
+  dry_cmd "rm -f -- $K_EXCHANGE_UNITS/$_u.socket $K_EXCHANGE_UNITS/$_u@.service"
+  dry_cmd "systemctl daemon-reload"
+  dry_cmd "systemctl is-active $_u.socket"
+  dry_step retire "$L_LIB/$L_DAEMON_EXE admin retire --project $_n"
+  say "  It must print $_n: retired N, then $_n: removed no, and exit 0. On a line $_n: left M (CODES) between them, type it again."
   dry_step word "type the word file $_d/lead.remove, root's, mode 0600, one link, at most $K_WORD_HOURS hours before the apply, in exactly this form:"
   say "    project $_n"
   say '    login ended'
@@ -2779,7 +2875,8 @@ do_dry() {
   say "  or commits given-up with one line given-up REFNAME for each ref given up, recordings keep to keep the recordings, and a line upstream /ABSOLUTE/PATH to remove the upstream too."
   dry_step plan "$ME --run --project $_n"
   dry_step apply 'the same with --confirm DIGEST'
-  dry_step tell-daemon "$L_DAEMON_EXE admin retire --project $_n once more"
+  dry_step tell-daemon "$L_LIB/$L_DAEMON_EXE admin retire --project $_n"
+  say "  The same command once more: the daemon reads the mark of the removal, and the last line must be $_n: removed yes."
   say "The plan of --run, in this order; each step is do or already from what the host holds:"
   say "  1 record: write $_d/lead.removing (root, 0600): the line, the four numbers, the two names, the word's choices; an old $_d/lead.removed of an earlier removal is removed first"
   say "  2 stamp: remove $_d/lead.provisioned"
@@ -2789,7 +2886,7 @@ do_dry() {
   say "  6 recheck: again; on a hit put the line back"
   say "  7 workspace: rm -rf --one-file-system -- WORKSPACE"
   say "  8 upstream: the same, when the word names it"
-  say "  9 recordings: remove the switches $L_RECORDING_SWITCH/$K_CAPTURE_SWITCH/$_n and $L_RECORDING_SWITCH/$_n, then $L_RECORDINGS/$_n whole; on the word recordings keep, that folder is given to root and the group $L_DESK_GROUP instead. $K_KEPT"
+  say "  9 recordings: remove the switches $L_RECORDING_SWITCH/$K_CAPTURE_SWITCH/$_n and $L_RECORDING_SWITCH/$_n, then $L_RECORDINGS/$_n whole; on the word recordings keep, that folder is given to root and the group $L_DESK_GROUP instead. $K_KEPT Exports of the project's captures in $K_EXPORTS stay"
   say "  10 temp: the files of the two accounts in /tmp, /var/tmp and /dev/shm"
   say "  11 search: the whole search again"
   say "  12 accounts: userdel of each account, groupdel of a group left with no member"
@@ -2958,8 +3055,8 @@ st_tables() {
   _stm=$(printf '%s\n' "$L_MARKERS" | awk 'NF == 2 { n++ } END { print n + 0 }')
   if [ "$_stm" = 9 ]; then st_ok 'markers: nine rows'; else st_bad "markers: $_stm rows, want 9"; fi
   _stw=$(printf '%s\n' "$K_WHO" | awk 'NF { printf "%s ", $1 }')
-  if [ "$_stw" = 'stop end-login collect compare exchange-off retire word plan apply tell-daemon ' ]; then
-    st_ok 'the order of a removal: ten steps'
+  if [ "$_stw" = 'commit stop end-login collect compare exchange-off retire word plan apply tell-daemon ' ]; then
+    st_ok 'the order of a removal: eleven steps'
   else
     st_bad "the order of a removal is $_stw"
   fi

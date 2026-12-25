@@ -162,7 +162,8 @@ func (a *app) devAdmin(args []string) (int, bool) {
 }
 
 // retire is admin retire. ExitFailure says that launches are left: the daemon
-// refused nothing, and the same command asks for them again.
+// refused nothing, and the same command looks at them again. It asks the
+// launcher for each that is of the running boot and has a line that can be read.
 func (c adminClient) retire(project string) int {
 	var res leaddaemon.AdminRetired
 	if code := c.call(leaddaemon.AdminRetire, leaddaemon.AdminRetireParams{Project: project}, &res); code >= 0 {
