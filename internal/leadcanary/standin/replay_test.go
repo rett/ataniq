@@ -50,15 +50,17 @@ func copyFixture(t testing.TB, from, dir, to string) {
 
 // writeReplay makes the replay folder of the repo's home: the idle screen and
 // the collapsed-paste screen of the injection library's fixtures, the report
-// and, when on is true, the switch file.
+// and, when on is true, the switch file. They are the two screens the canary's
+// accepting path replays: an empty composer, then a marker that stands alone,
+// which is what the fence takes before it writes the Enter these tests send.
 func writeReplay(t testing.TB, r testRepo, on bool) {
 	t.Helper()
 	dir := replayDir(r)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	copyFixture(t, "idle-before-paste", dir, "1")
-	copyFixture(t, "collapsed-paste-footer-a", dir, "2")
+	copyFixture(t, "offline-idle-empty", dir, "1")
+	copyFixture(t, "offline-paste-collapsed", dir, "2")
 	if err := os.WriteFile(filepath.Join(dir, ReportFile), []byte(sampleReport+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}

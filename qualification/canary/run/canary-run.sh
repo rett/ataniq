@@ -2478,8 +2478,8 @@ step_14() {
     out '   Owner: this console is the WRITER: you paste into it at step 17. Its window must be at least 100 columns by 30 rows'
     out '   (below that the console drops a paste). The size of its session pane becomes the agent'"'"'s terminal size.'
     if [ "$PASS" = B ]; then
-      out '   The fence recognises only screens shaped like the recorded ones (120 columns by 36 rows); that holds for pass A'"'"'s'
-      out '   replay. The live agent has never been read at another size: keep the window large enough that the composer'
+      out '   The fence recognises only screens shaped like the recorded ones (120 columns by 36 rows for this version).'
+      out '   The live agent has never been read at another size: keep the window large enough that the composer'
       out '   and the footer row both show. A resize redraws the agent; do not resize it between step 16 and step 17.'
       out '   pasta may write two lines on the agent'"'"'s pane before the agent'"'"'s first screen (about an AVX2 build and a'
       out '   nameserver address): that is expected, not a fault.'

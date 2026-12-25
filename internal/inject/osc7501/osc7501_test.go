@@ -13,10 +13,23 @@ import (
 )
 
 // recorded reads testdata/reports.txt: tab separated source, raw payload,
-// state, app, kind, msg, title; "-" is an empty field.
+// state, app, kind, id, msg, title; "-" is an empty field.
 type recordedLine struct {
 	source, payload string
 	want            Report
+}
+
+// taskRunSource is the recorded run whose client reports its tasks (see the
+// header of testdata/reports.txt).
+const taskRunSource = "s1-claude"
+
+// recordedRuns says which runtime and version each recorded run was.
+var recordedRuns = map[string][2]string{
+	"t1-claude":   {"claude", "2.1.325"},
+	"t2-claude":   {"claude", "2.1.325"},
+	taskRunSource: {"claude", "2.1.351"},
+	"o1-claude":   {"claude", "2.1.351"},
+	"t2-codex":    {"codex", "0.169"},
 }
 
 func recorded(t *testing.T) []recordedLine {
@@ -34,8 +47,8 @@ func recorded(t *testing.T) []recordedLine {
 			continue
 		}
 		c := strings.Split(line, "\t")
-		if len(c) != 7 {
-			t.Fatalf("testdata line has %d columns, want 7: %q", len(c), line)
+		if len(c) != 8 {
+			t.Fatalf("testdata line has %d columns, want 8: %q", len(c), line)
 		}
 		dash := func(s string) string {
 			if s == "-" {
@@ -54,7 +67,7 @@ func recorded(t *testing.T) []recordedLine {
 			return u
 		}
 		out = append(out, recordedLine{c[0], c[1], Report{
-			State: State(c[2]), App: dash(c[3]), Kind: dash(c[4]), Msg: text(c[5]), Title: text(c[6]),
+			State: State(c[2]), App: dash(c[3]), Kind: dash(c[4]), ID: dash(c[5]), Msg: text(c[6]), Title: text(c[7]),
 		}})
 	}
 	if err := sc.Err(); err != nil {
@@ -65,10 +78,10 @@ func recorded(t *testing.T) []recordedLine {
 
 func TestRecordedReports(t *testing.T) {
 	lines := recorded(t)
-	if len(lines) < 9 {
+	if len(lines) < 11 {
 		t.Fatalf("only %d recorded payloads", len(lines))
 	}
-	seen := map[State]bool{}
+	seen, tasks := map[State]bool{}, map[State]bool{}
 	for _, l := range lines {
 		t.Run(l.source+"/"+l.payload, func(t *testing.T) {
 			if IsQuery([]byte(l.payload)) {
@@ -88,11 +101,17 @@ func TestRecordedReports(t *testing.T) {
 			}
 		})
 		seen[l.want.State] = true
+		if l.want.ID != "" {
+			tasks[l.want.State] = true
+		}
 	}
-	for _, s := range []State{StateIdle, StateWorking, StateDone, StateBlocked, StateClear} {
+	for _, s := range []State{StateIdle, StateWorking, StateDone, StateBlocked, StateError, StateClear} {
 		if !seen[s] {
 			t.Errorf("no recorded payload for state %q", s)
 		}
+	}
+	if !tasks[StateWorking] || !tasks[StateClear] {
+		t.Errorf("states recorded with a task id: %v, want one that opens a task and one that closes it", tasks)
 	}
 }
 
@@ -120,7 +139,8 @@ var uuidPattern = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{
 
 // TestRecordedHoldsNoSessionId keeps real session ids out of the recorded
 // data, in the file and in the decoded values: a payload carries its msg in
-// base64, so the file alone does not show it.
+// base64, so the file alone does not show it. The id of a background task is
+// not a session id: it is a short token in a column of its own, and it stays.
 func TestRecordedHoldsNoSessionId(t *testing.T) {
 	raw, err := os.ReadFile("testdata/reports.txt")
 	if err != nil {
@@ -150,6 +170,10 @@ func TestParseForms(t *testing.T) {
 		{"claude auth", "state=blocked:app=claude-code:kind=auth", Report{State: StateBlocked, App: "claude-code", Kind: "auth"}},
 		{"title", "state=working:app=claude-code:title=" + b64("fix the build"), Report{State: StateWorking, App: "claude-code", Title: "fix the build"}},
 		{"msg and title", "state=blocked:app=claude-code:kind=permission:msg=" + b64("ok?") + ":title=" + b64("t"), Report{State: StateBlocked, App: "claude-code", Kind: "permission", Msg: "ok?", Title: "t"}},
+		{"task id", "state=error:app=claude-code:id=a-B_9", Report{State: StateError, App: "claude-code", ID: "a-B_9"}},
+		{"task id without an app", "id=t1:state=done", Report{State: StateDone, ID: "t1"}},
+		{"task id at the limit", "state=clear:id=" + strings.Repeat("a", 64), Report{State: StateClear, ID: strings.Repeat("a", 64)}},
+		{"id in capitals is an unknown key", "state=idle:ID=t1", Report{State: StateIdle, Unknown: 1}},
 		{"empty msg", "state=idle:msg=", Report{State: StateIdle}},
 		{"state only", "state=idle", Report{State: StateIdle}},
 		{"any order", "app=codex:state=done", Report{State: StateDone, App: "codex"}},
@@ -229,6 +253,13 @@ func TestParseHostile(t *testing.T) {
 		{"non-ASCII app", "state=idle:app=cödex", ErrToken},
 		{"long app", "state=idle:app=" + strings.Repeat("a", 65), ErrToken},
 		{"punctuation in kind", "state=blocked:kind=a.b", ErrToken},
+		{"empty id", "state=clear:id=", ErrToken},
+		{"long id", "state=clear:id=" + strings.Repeat("a", 65), ErrToken},
+		{"control character in id", "state=clear:id=a\x1bb", ErrToken},
+		{"space in id", "state=clear:id=a b", ErrToken},
+		{"punctuation in id", "state=clear:id=a.b", ErrToken},
+		{"non-ASCII id", "state=clear:id=é", ErrToken},
+		{"duplicate id", "state=clear:id=a:id=b", ErrDuplicate},
 		{"field without value", "state=idle:oops", ErrField},
 		{"empty key", "state=idle:=1", ErrField},
 		{"empty field", "state=idle::app=codex", ErrField},
@@ -320,6 +351,8 @@ func FuzzParse(f *testing.F) {
 	for _, l := range []string{
 		"", "?", "7501;", "state=idle", "state=idle:state=idle", "state=idle:msg=%%%", "state=idle:app=\x1b",
 		"state=blocked:app=claude-code:kind=permission:msg=YXBwcm92ZQ==:title=YQ==", "=:=:=", "::::", "state=idle:msg=/w==",
+		"state=working:app=claude-code:id=b5en3r2bz:title=Li9jaGVjay5zaA==", "state=clear:id=b5en3r2bz", "state=done:app=claude-code",
+		"state=clear:id=", "state=clear:id=a.b",
 	} {
 		f.Add([]byte(l))
 	}

@@ -19,11 +19,12 @@ const (
 	maxReadingText = 1024
 )
 
-// ReportReading is the OSC 7501 status as a check read it. It holds the state
-// and the two short tokens of the report and leaves out its msg and title,
-// which are free text the agent chose.
+// ReportReading is the session's last OSC 7501 report as a check read it. It
+// holds the state and the two short tokens of the report and leaves out its msg
+// and title, which are free text the agent chose. The open background tasks are
+// in the detail of the report signal, see Reading.Signals.
 type ReportReading struct {
-	// Has is true when a valid report has arrived.
+	// Has is true when a valid report of the session has arrived.
 	Has bool
 	// Stale is true when an unreadable payload came after the last valid
 	// report: the report is then not the agent's state.
@@ -71,7 +72,7 @@ type ScreenReading struct {
 
 // Reading is what one check read, as plain data for the journal and for the
 // operator. It is bounded and carries no free text of the agent beyond what
-// package idle allows in a Signal (a fixed word and at most a short token).
+// package idle allows in a Signal (a fixed word and at most two short tokens).
 type Reading struct {
 	// State is the classification of package idle.
 	State idle.State

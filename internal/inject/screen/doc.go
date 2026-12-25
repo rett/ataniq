@@ -6,12 +6,16 @@
 //
 // There is one recogniser for each tested runtime and version, written from
 // recorded screens (the fixtures in testdata). Look one up with For. Only the
-// versions of the table in package versions exist (claude 2.1.325 and codex
-// 0.169 today); any other runtime or version has no recogniser, and nothing
-// here guesses for it.
+// versions of the table in package versions exist (claude 2.1.325 and 2.1.351,
+// and codex 0.169 today); any other runtime or version has no recogniser, and
+// nothing here guesses for it. The claude versions share one reader and have a
+// grammar each: a mode line of one is unknown to the other. 2.1.351 is known only
+// by the whole footer lines that were recorded, all of its accept-edits mode or
+// of a collapsed paste, and a screen narrower than the 80 columns of its
+// recordings is unknown.
 //
 // The package is provisional and unqualified: it is built from recorded
-// sessions of one version per runtime, with no live qualification yet.
+// sessions of the tested versions, with no live qualification yet.
 //
 // The package is pure. It takes a Snapshot value, reads no file, no terminal
 // and no clock, starts nothing and keeps no state, so the same snapshot always
@@ -44,10 +48,14 @@
 // Reading.ComposerText == "".
 //
 // Under claude's footer "paste again to expand" (a collapsed paste is in the
-// composer) the footer shows neither the working hint nor the shell count.
-// Reading.StateHidden is true exactly then, with a note: Working and the
-// footer part of BackgroundTask are not observed, and a consumer takes the
-// working state from the runtime's OSC 7501 report.
+// composer) the footer shows neither the working hint nor the shell count. The
+// footer of claude 2.1.351 shows neither as soon as the composer holds anything,
+// blanks included, while the agent works too. Reading.StateHidden is true in
+// both cases, with a note: Working and the footer part of BackgroundTask are not
+// observed, and a consumer takes the working state from the runtime's OSC 7501
+// report. One case cannot be seen: blanks typed into a working 2.1.351, with the
+// cursor moved back to the first input column, are an empty composer at rest to
+// the letter. Only the report tells that one apart.
 //
 // Dialog marks are looked for only in the bottom rows of the screen, and only
 // at the start of a line, so prose higher up in an answer does not count. Prose

@@ -105,6 +105,7 @@ func TestForKnowsOnlyRecordedVersions(t *testing.T) {
 		ok               bool
 	}{
 		{"claude", "2.1.325", true},
+		{"claude", "2.1.351", true},
 		{"codex", "0.169", true},
 		{"claude", "2.1.326", false},
 		{"claude", "2.1", false},

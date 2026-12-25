@@ -69,9 +69,19 @@ ROOT=
 PASS=A
 CLAUDE_SRC=
 MODEL=
-# The tested version of the runtime, the one the config and the inputs file
-# declare; pass B holds the claude copy to it.
+# The tested version of the live runtime of pass B, the one its config and its
+# inputs file declare; prepare holds the claude copy to it.
 RUNTIME_VERSION=2.1.325
+# What the stand-in of pass A replays in the second epoch: two recorded screens
+# of a tested version, an empty composer and then a marker for a pasted text
+# that stands alone. Besides the message itself that is the only composer on
+# which the fence presses Enter, and no recording of RUNTIME_VERSION shows it:
+# they have text or a second marker beside the marker. The version, the footer
+# mode and the size belong to the recordings, and pass A's config declares them.
+REPLAY_VERSION=2.1.351
+REPLAY_MODE=acceptEdits
+REPLAY_COLS=80
+REPLAY_ROWS=24
 BIN=$REPO/build/canary
 PASTA=
 BWRAP=
@@ -171,9 +181,18 @@ case $PASS in
   A | B) ;;
   *) cc_die "--pass is A or B: $PASS" ;;
 esac
+# Each pass declares its own agent version, footer mode and screen size.
 if [ "$PASS" = A ]; then
   [ -z "$CLAUDE_SRC$MODEL" ] || cc_die "--claude and --model are for --pass B; pass A runs the stand-in"
+  AGENT_VERSION=$REPLAY_VERSION
+  FOOTER_MODE=$REPLAY_MODE
+  COLS=$REPLAY_COLS
+  ROWS=$REPLAY_ROWS
 else
+  AGENT_VERSION=$RUNTIME_VERSION
+  FOOTER_MODE=manual
+  COLS=120
+  ROWS=40
   [ -n "$CLAUDE_SRC" ] || cc_die "--pass B needs --claude PATH, the tested claude executable (README.md, The set-up of pass B)"
   if [ -n "$MODEL" ]; then
     case $MODEL in
@@ -274,14 +293,14 @@ if [ "$DRY" -eq 1 ]; then
   if [ "$PASS" = B ]; then
     _argv='["/ataniq/agent/claude"]'
     if [ -n "$MODEL" ]; then _argv="[\"/ataniq/agent/claude\", \"--model\", \"$MODEL\"]"; fi
-    cc_say "[dry]   $CONFIG (0600): pass B, live agent, runtime claude $RUNTIME_VERSION, argv $_argv, env [\"DISABLE_AUTOUPDATER=1\", \"CLAUDE_CODE_NO_FLICKER=1\"], footer_mode manual, inject true, limits 4 GiB, no swap, 512 tasks, 1 GiB floor, 50 percent"
+    cc_say "[dry]   $CONFIG (0600): pass B, live agent, runtime claude $AGENT_VERSION, argv $_argv, env [\"DISABLE_AUTOUPDATER=1\", \"CLAUDE_CODE_NO_FLICKER=1\"], footer_mode $FOOTER_MODE, screen $COLS by $ROWS, inject true, limits 4 GiB, no swap, 512 tasks, 1 GiB floor, 50 percent"
     if [ -z "$MODEL" ]; then cc_say "[dry]   no --model flag in the agent command: you pick the model (the run's step 15 prints the arguments and asks you)"; fi
     cc_say "[dry]   $INPUTS (0600), provider_host api.anthropic.com, sources.managed_marker guard-hook, sources.agent_install $ROOT/agent-install, terminal xterm-256color, truecolor, C.UTF-8"
   else
-    cc_say "[dry]   $CONFIG (0600): pass A, stand-in agent, runtime claude $RUNTIME_VERSION, footer_mode manual, inject true, limits 4 GiB, no swap, 512 tasks, 1 GiB floor, 50 percent"
+    cc_say "[dry]   $CONFIG (0600): pass A, stand-in agent, runtime claude $AGENT_VERSION, footer_mode $FOOTER_MODE, screen $COLS by $ROWS, inject true, limits 4 GiB, no swap, 512 tasks, 1 GiB floor, 50 percent"
     cc_say "[dry]   $INPUTS (0600), provider_host api.anthropic.com, sources.managed_marker guard-hook"
   fi
-  cc_say "[dry]   $ROOT/conf/replay-screens (idle-before-paste as 1, collapsed-paste-footer-c as 2, report.txt)"
+  cc_say "[dry]   $ROOT/conf/replay-screens (offline-idle-empty as 1, offline-paste-collapsed as 2, report.txt), recorded from claude $REPLAY_VERSION"
   cc_say "[dry]   $ROOT/conf/managed-settings.json (valid JSON, naming the PreToolUse hook /ataniq/qargi/guard-hook, the text of the marker) and a no-op $ROOT/conf/guard-hook"
   if [ "$PASS" = B ]; then
     cc_say "[dry]   run: env -i HOME=<a new empty folder> $ROOT/agent-install/claude --version, on the copy of $CLAUDE_SRC (exit 0, exactly one line: '$RUNTIME_VERSION' or '$RUNTIME_VERSION (Claude Code)'); then $ROOT/agent-install/claude (0700) is the agent executable the sandbox binds"
@@ -374,13 +393,14 @@ env GIT_AUTHOR_NAME='Sample Author' GIT_AUTHOR_EMAIL=author@example.invalid \
 # The roots and the mirror, as canary-reset.sh makes them again.
 cc_make_state "$ROOT" "$BIN"
 
-# The replay screens, as the worked example took them from the recorded set.
-SCREENS=$REPO/internal/inject/screen/testdata/claude-2.1.325
+# The replay screens, from the recorded set. Provisioning wants the folder in
+# both passes; only the stand-in of pass A draws them.
+SCREENS=$REPO/internal/inject/screen/testdata/claude-$REPLAY_VERSION
 mkdir -m 0700 -- "$ROOT/conf/replay-screens"
 for _x in json txt; do
-  [ -f "$SCREENS/idle-before-paste.$_x" ] || cc_die "the recorded screens are missing in the checkout: $SCREENS"
-  cp -- "$SCREENS/idle-before-paste.$_x" "$ROOT/conf/replay-screens/1.$_x"
-  cp -- "$SCREENS/collapsed-paste-footer-c.$_x" "$ROOT/conf/replay-screens/2.$_x"
+  [ -f "$SCREENS/offline-idle-empty.$_x" ] || cc_die "the recorded screens are missing in the checkout: $SCREENS"
+  cp -- "$SCREENS/offline-idle-empty.$_x" "$ROOT/conf/replay-screens/1.$_x"
+  cp -- "$SCREENS/offline-paste-collapsed.$_x" "$ROOT/conf/replay-screens/2.$_x"
 done
 printf '%s\n' 'state=idle:app=claude-code' >"$ROOT/conf/replay-screens/report.txt"
 chmod 0600 -- "$ROOT/conf/replay-screens/"*
@@ -455,16 +475,16 @@ write_config() {
   "runtime_root": "$ROOT/runtime",
   "holder": {
     "executable": "$BIN/ataniq-holder",
-    "cols": 120,
-    "rows": 40,
+    "cols": $COLS,
+    "rows": $ROWS,
     "sandbox_inputs": "$INPUTS",
     "profile_digest": "$1"
   },
   "agent": {
     "kind": "$AGENT_KIND",
     "runtime": "claude",
-    "runtime_version": "$RUNTIME_VERSION",
-    "footer_mode": "manual",
+    "runtime_version": "$AGENT_VERSION",
+    "footer_mode": "$FOOTER_MODE",
     "argv": $AGENT_ARGV,
     "env": $AGENT_ENV
   },
@@ -488,7 +508,7 @@ cat >"$INPUTS" <<EOF
 {
   "version": 1, "canary": true, "project": "$CC_PROJECT", "layout_role": "${CC_PROJECT}-lead",
   "state_root": "$ROOT/state", "runtime_root": "$ROOT/runtime",
-  "runtime": "claude", "runtime_version": "$RUNTIME_VERSION",
+  "runtime": "claude", "runtime_version": "$AGENT_VERSION",
   "executables": {"pasta": "$PASTA_USE", "bwrap": "$BWRAP", "probe": "$PROBE_USE"},
   "sources": {
     "agent_install": "$ROOT/agent-install",
@@ -590,7 +610,7 @@ sed \
   -e "s|@RESET@|$(sed_value "$_d/canary-reset.sh")|g" \
   -e "s|@NETCHECK@|$(sed_value "$NETCHECK")|g" \
   -e "s|@MODELNOTE@|$(sed_value "$MODELNOTE")|g" \
-  -e "s|@FOOTER@|manual|g" \
+  -e "s|@FOOTER@|$FOOTER_MODE|g" \
   "$_d/$CHECKLIST_TEMPLATE" >"$CHECKLIST"
 chmod 0600 -- "$CHECKLIST"
 if grep -q '@[A-Z_]*@' "$CHECKLIST"; then cc_die "the checklist template holds a placeholder that was not filled: $CHECKLIST"; fi

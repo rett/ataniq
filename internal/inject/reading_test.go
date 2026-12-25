@@ -1,6 +1,7 @@
 package inject
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -88,6 +89,51 @@ func TestReadingStringPutsTheShapeAfterTheFailedList(t *testing.T) {
 	}
 	if !strings.HasSuffix(line, ", screen 101x24 alt false cursor 2,20 last-row 0") {
 		t.Errorf("the shape does not end the line: %q", line)
+	}
+}
+
+// The hard case of a reading with open tasks: more than the tracker follows,
+// with the longest ids, a composer that is known and holds a draft, and a title
+// whose first glyph was not recorded. The reading keeps the whole detail of the
+// report signal, and the first condition that failed, the one that decided the
+// result, ends inside the first 512 bytes, the wire's cut (a literal, as below).
+// The view's quiet times are whole seconds. Longer ones, such as 12.345s, push it
+// past the cut in this case, because three bytes are left; the result's own
+// detail, at the front of the line, names the condition all the same.
+func TestReadingKeepsTheOpenTasks(t *testing.T) {
+	for _, rt := range runtimes {
+		f := newFake(t, rt).withDraft("a draft", time.Hour)
+		cl, ok := idle.Lookup(rt, f.version)
+		if !ok {
+			t.Fatalf("%s: no classifier", rt)
+		}
+		var tr osc7501.Tracker
+		tr.Observe([]byte("state=working:app="+f.app), time.Time{})
+		for i := range osc7501.MaxTasks + 1 {
+			tr.Observe([]byte(fmt.Sprintf("state=working:id=%064d", i)), time.Time{})
+		}
+		snap, st := f.snapshot(), tr.Status()
+		snap.Title = "★ topic"
+		c := cl.Classify(idle.Input{Report: st, Screen: snap, ExpectedMode: "manual"})
+		if c.State != idle.StateWorking || !c.Screen.Composer || !strings.Contains(c.Signals[1].Detail, "not recorded") {
+			t.Fatalf("%s: not the hard case: %+v", rt, c)
+		}
+		r := newReading(stubView{}, snap, c, st, "")
+		if got := r.Signals[0]; got != c.Signals[0] || !strings.HasSuffix(got.Detail, "; 32+ open tasks: 0000000000000000 and 31 more") {
+			t.Errorf("%s: the reading's report signal %+v, want the whole of %+v", rt, got, c.Signals[0])
+		}
+		r.fail("state working")
+		r.fail("composer not empty")
+		line := Result{Outcome: OutcomeNotIdle, Written: WrittenNothing, Detail: "state working", Before: r}.Readings()
+		const first, second = ", failed: state working", ", composer not empty"
+		at := strings.Index(line, first+second)
+		if at < 0 || at+len(first) > 512 {
+			t.Errorf("%s: the first failed condition starts at %d and ends past the wire's cut: %q", rt, at, line)
+		}
+		if !strings.HasPrefix(line, "not idle, written nothing: state working; ") {
+			t.Errorf("%s: the line does not begin with the result: %q", rt, line)
+		}
+		t.Logf("%s: the first failed condition ends at byte %d", rt, at+len(first))
 	}
 }
 

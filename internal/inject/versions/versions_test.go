@@ -9,7 +9,7 @@ import (
 )
 
 func TestLookup(t *testing.T) {
-	for _, g := range [][3]string{{"claude", "2.1.325", "claude-code"}, {"codex", "0.169", "codex"}, {"codex", "0.169.0", "codex"}} {
+	for _, g := range [][3]string{{"claude", "2.1.325", "claude-code"}, {"claude", "2.1.351", "claude-code"}, {"codex", "0.169", "codex"}, {"codex", "0.169.0", "codex"}} {
 		e, ok := Lookup(g[0], g[1])
 		if !ok || e.Runtime != g[0] || e.App != g[2] {
 			t.Errorf("Lookup(%q, %q) = %+v, %v; want the %s entry with app %s", g[0], g[1], e, ok, g[0], g[2])
@@ -23,6 +23,7 @@ func TestLookupRefusesUntested(t *testing.T) {
 		{"claude", "2.1.325 "}, {"claude", "0.169"}, {"codex", "2.1.325"}, {"codex", "0.169.1"},
 		{"codex", "0.170"}, {"codex", "0.16"}, {"codex", "0.169.00"}, {"gemini", "1"},
 		{"Claude", "2.1.325"}, {"claude-code", "2.1.325"}, {"codex", "v0.169"}, {"codex", "0.169."},
+		{"claude", "2.1.350"}, {"claude", "2.1.352"}, {"claude", "2.1.351 "},
 	} {
 		if e, ok := Lookup(b[0], b[1]); ok {
 			t.Errorf("Lookup(%q, %q) found %+v, want it refused", b[0], b[1], e)
@@ -33,8 +34,9 @@ func TestLookupRefusesUntested(t *testing.T) {
 func TestTested(t *testing.T) {
 	got := Tested()
 	want := []Entry{
-		{Runtime: "claude", Version: "2.1.325", App: "claude-code", Fixtures: "claude-2.1.325", Recordings: recordings},
+		{Runtime: "claude", Version: "2.1.325", App: "claude-code", Fixtures: "claude-2.1.325", Recordings: recordings, IdleWithoutReport: true},
 		{Runtime: "codex", Version: "0.169", Aliases: []string{"0.169.0"}, App: "codex", Fixtures: "codex-0.169", Recordings: recordings},
+		{Runtime: "claude", Version: "2.1.351", App: "claude-code", Fixtures: "claude-2.1.351", Recordings: recordings},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("Tested() = %+v, want %+v", got, want)

@@ -1,0 +1,22 @@
+{
+ "source": "offline/three-blanks",
+ "description": "three typed blanks and nothing else, the cursor after them; the row is the one of an empty composer; recorded offline",
+ "cols": 80,
+ "rows": 24,
+ "cursor_x": 5,
+ "cursor_y": 21,
+ "cursor_hidden": false,
+ "alt_screen": true,
+ "title": "Claude Code",
+ "faint": [],
+ "want": {
+  "known": true,
+  "composer": true,
+  "cursor_in_composer": true,
+  "mode": "acceptEdits",
+  "notes": [
+   "filled composer: this version's footer then shows neither the working hint nor the shell count, so Working and BackgroundTask are not observed; take the working state from the OSC 7501 report"
+  ],
+  "state_hidden": true
+ }
+}
