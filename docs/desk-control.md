@@ -1158,9 +1158,11 @@ holders once, under one bound of 300 ms for all of them, and is refused as
 say yes in time. The desk refreshes its status every 2 seconds with 5 seconds
 for all the reads of a refresh, so a stuck or vanished holder no longer ends
 the desk's session: the desk keeps the row, its stop, brake-stop and window
-request, and shows no `m`. Every other holder call keeps its own bounds: 20
-seconds to connect and 30 seconds for the control exchange, for a stop, the
-inject request of an admitted send and a view.
+request, and shows no `m`. The request of an admitted interrupt connects once
+too and has five seconds in all; when they end, the desk shows
+`uncertain: look at the view`, and nothing is sent again. Every other holder
+call keeps its own bounds: 20 seconds to connect and 30 seconds for the control
+exchange, for a stop, the inject request of an admitted send and a view.
 
 The question whether the holder takes an interrupt follows the same rules and
 shares the one bound of 300 ms. So with a holder that does not answer in time the
