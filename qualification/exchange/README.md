@@ -98,8 +98,9 @@ Its format is package `internal/intake/policy`'s. This folder holds two.
   has no Go toolchain.
 - **`ataniq.policy.json`** is this repository's. It binds
   `ataniq-intake.json` by its SHA-256 and holds the two gates above. Its
-  ordinary list is the changelog fragments (`/changelog.d/*.md`) and the
-  guides (`/docs/*.md`), and nothing else.
+  ordinary list is the changelog fragments (`/changelog.d/*.md`), the guides
+  (`/docs/*.md`) and the Go files of the packages named under
+  [ordinary Go code](#ordinary-go-code), and nothing else.
 - **Both** are for the role `lead`, take the same numbers for the fetch, the
   arrival screen and a small change, and allow only targets below `accepted/`.
   Neither names a login name or a marker: the content scan of the arrival
@@ -124,9 +125,13 @@ Its format is package `internal/intake/policy`'s. This folder holds two.
   same change (`go test ./qualification/exchange/ -run
   TestRepoPolicyBorderGolden -update` rewrites it). Both are owner-first. The
   golden holds the top-level folders that hold an ordinary file and, in each,
-  the entries that are not ordinary. A new changelog fragment or a new guide
-  on the list does not change it; a change of the border does, and so shows
-  in review.
+  the entries that are not ordinary, or hold a file that is not. A new
+  changelog fragment, a new guide on the list and a new file of a package that
+  is there do not change it. A change of the border does, and so shows in
+  review, and so does a new folder directly in `internal`: it is not ordinary,
+  so the change that makes it adds its line. A folder with tests is always in
+  the golden, on the list or not, so a new Go pattern shows in the policy
+  file's own diff and not in the golden.
 - **The confinement and authority code:** a managed lead that works on this
   repository edits the code that confines it or holds authority over it, so
   no path of that code may be on the ordinary list, now or after a later
@@ -135,8 +140,9 @@ Its format is package `internal/intake/policy`'s. This folder holds two.
   a path below one of the folders in `confinementFolders` (`policy_test.go`):
   the folders of the limits, the approval, the keys, the gates, the witnesses,
   the host layout, a lead's environment and records, the intake and the
-  commands that run them, plus the folders planned for the network limit's
-  proxy and the request channel. The list errs on the side of the owner's
+  commands that run them, the proxy of the network limit, and the console with
+  its client and its views of approvals, leads and pairing, plus the folders
+  planned for the request channel. The list errs on the side of the owner's
   sign-off. An `owner_first` rule does not excuse a pattern, since it could be
   taken back. Each folder must exist, and a new package of this kind is added
   to the list in the change that makes it. `TestConfinementReach` tests the function
@@ -171,8 +177,41 @@ Its format is package `internal/intake/policy`'s. This folder holds two.
   walks the working tree from the repository root, skipping only `.git`,
   `build` and `.claude/worktrees`, and judges each file
   as the review would, with its mode from the tree: no file of a mechanical
-  kind (above, and any file that starts with `#!` or has an executable bit),
-  no Go file and no file below `cmd` or `internal` is ordinary. It also holds
-  the golden, the guides by name, and that no path of the tree holds a login
-  name and no file a marker of the policy. Run it on a clean tree: an
-  untracked file is judged like any other.
+  kind (above, and any file that starts with `#!` or has an executable bit) is
+  ordinary, and the ordinary files among the Go files and below `cmd` and
+  `internal` are exactly the Go files of the listed packages, without their
+  test files. It also holds the golden, the guides by name, and that no path
+  of the tree holds a login name and no file a marker of the policy. Run it on
+  a clean tree: an untracked file is judged like any other.
+
+## Ordinary Go code
+
+The Go files directly in these folders are ordinary. Their test files, their
+`testdata` and what they embed are not.
+
+| Folder | What it holds |
+| --- | --- |
+| `internal/appmodel` | the values and the wire form of an application command |
+| `internal/genesis` | the package comment of the interview's packages; each package below it is the owner's |
+| `internal/marshaljson` | the reader of Qargi's JSON documents |
+| `internal/operatorcli` | a provisional command-line adapter over `appmodel` |
+| `internal/terminalconsole/sessionreplay` | the format and the player of the console's sample recordings |
+
+- **What gets on the list:** a package whose code does not run as root and
+  does not run in a service that confines, starts, stops, approves for,
+  journals for or sends to a lead, or that holds or checks a key, a login, a
+  grant or a peer. No such service links one of these packages today:
+  `sessionreplay` is linked by the console, for its samples, and by the tool
+  that makes them, and the others by no program. A package in doubt stays off.
+- **One pattern per folder:** each folder is named in full
+  (`/internal/NAME/*.go`), and a folder below it needs a pattern of its own. A
+  wildcard in place of a folder's name (`/internal/*/*.go`) would also reach
+  the confinement code and every package made later, so
+  `TestRepoPolicyOrdinaryGoFiles` refuses one.
+- **A new package is the owner's** until the list names it, and so is a new
+  folder below a listed one. A new Go file in a listed folder is ordinary.
+- **When a program starts to use a listed package:** Go code runs in every
+  program that links it, so a package that the daemon or another program of the
+  confinement code starts to import comes off the list in the same change. That
+  change edits the importing code and so is the owner's; no test finds the
+  import.

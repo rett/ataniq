@@ -17,7 +17,12 @@
   },
   "ordinary": [
     "/changelog.d/*.md",
-    "/docs/*.md"
+    "/docs/*.md",
+    "/internal/appmodel/*.go",
+    "/internal/genesis/*.go",
+    "/internal/marshaljson/*.go",
+    "/internal/operatorcli/*.go",
+    "/internal/terminalconsole/sessionreplay/*.go"
   ],
   "owner_first": [
     "/docs/authority-host-witness.md",

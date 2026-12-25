@@ -499,16 +499,87 @@ func TestRepoPolicyMechanicalKindsAreNeverOrdinary(t *testing.T) {
 	})
 }
 
-// TestRepoPolicyNoGoFileIsOrdinary: no Go file and no file below cmd or
-// internal is ordinary, and the whole-path matcher of the ordinary list does
-// not call a path ordinary because a run of its elements matches.
-func TestRepoPolicyNoGoFileIsOrdinary(t *testing.T) {
+// ordinaryGoFolders returns the folders whose Go files the raw ordinary list of
+// ataniq.policy.json names. Every pattern that is not one for guides or
+// fragments must be one folder below cmd or internal in full, with no wildcard,
+// and "/*.go": a wildcard in the folder would reach a package that does not
+// exist yet.
+func ordinaryGoFolders(t *testing.T) map[string]bool {
+	t.Helper()
+	folders := map[string]bool{}
+	for _, pat := range readOrdinaryList(t, ataniqPolicyFile) {
+		if strings.HasSuffix(pat, "/*.md") && !reaches(pat, "cmd") && !reaches(pat, "internal") {
+			continue
+		}
+		folder, ok := strings.CutSuffix(strings.TrimPrefix(pat, "/"), "/*.go")
+		if !ok || strings.ContainsAny(folder, "*?") || !strings.HasPrefix(folder, "cmd/") && !strings.HasPrefix(folder, "internal/") {
+			t.Errorf("the ordinary pattern %q is neither for guides or fragments nor one folder below cmd or internal and /*.go", pat)
+			continue
+		}
+		if folders[folder] {
+			t.Errorf("the ordinary list names %s twice", folder)
+		}
+		folders[folder] = true
+	}
+	return folders
+}
+
+// TestRepoPolicyOrdinaryGoFiles: the ordinary Go files of the tree, and the
+// ordinary files below cmd and internal, are exactly the Go files directly in
+// a folder the ordinary list names, without its test files. No test file,
+// import guard, embedded file or file below testdata is among them, each folder
+// named holds an ordinary file, and a package that is not named is not
+// ordinary. The whole-path matcher of the ordinary list does not call a path
+// ordinary because a run of its elements matches.
+func TestRepoPolicyOrdinaryGoFiles(t *testing.T) {
 	p := readPolicy(t, ataniqPolicyFile)
-	for _, f := range treeFiles(t) {
-		if strings.HasSuffix(f.rel, ".go") || strings.HasPrefix(f.rel, "cmd/") || strings.HasPrefix(f.rel, "internal/") {
-			if ordinaryFile(p, f) {
-				t.Errorf("%s is ordinary", f.rel)
+	folders := ordinaryGoFolders(t)
+	if len(folders) == 0 {
+		t.Fatal("the ordinary list names no folder of Go files")
+	}
+	files := treeFiles(t)
+	embedded := embedInputs(t, files)
+	held := map[string]int{}
+	for _, f := range files {
+		isGo := strings.HasSuffix(f.rel, ".go")
+		if !isGo && !strings.HasPrefix(f.rel, "cmd/") && !strings.HasPrefix(f.rel, "internal/") {
+			continue
+		}
+		folder := path.Dir(f.rel)
+		got := ordinaryFile(p, f)
+		if want := isGo && folders[folder] && !strings.HasSuffix(f.rel, "_test.go"); got != want {
+			t.Errorf("%s: ordinary %v, want %v", f.rel, got, want)
+		}
+		if !got {
+			continue
+		}
+		held[folder]++
+		if kind := mechanicalKind(f, fileHead(t, f)); kind != "" {
+			t.Errorf("%s (%s) is ordinary", f.rel, kind)
+		}
+		if slices.Contains(embedded, f.rel) {
+			t.Errorf("%s, an embed input, is ordinary", f.rel)
+		}
+	}
+	for folder := range folders {
+		if held[folder] == 0 {
+			t.Errorf("the ordinary list names %s, which holds no ordinary Go file (renamed? change the list)", folder)
+		}
+		// Files that need not exist: a new one in a listed folder is ordinary
+		// unless it is of a kind that never is, or lies in a folder below.
+		for name, want := range map[string]bool{
+			"new.go": true, "new_test.go": false, "imports_test.go": false, "imports_new_test.go": false,
+			"testdata/new.go": false, "new/new.go": false, "new.json": false, "new.sh": false, "new.golden": false,
+		} {
+			if _, ok := judge(p, folder+"/"+name, modeFile); ok != want {
+				t.Errorf("%s/%s: ordinary %v, want %v", folder, name, ok, want)
 			}
+		}
+	}
+	// A new package is the owner's until the list names it.
+	for _, rel := range []string{"internal/x/y.go", "internal/x/y/z.go", "internal/y.go", "cmd/x/main.go", "cmd/main.go", "main.go"} {
+		if _, ok := judge(p, rel, modeFile); ok {
+			t.Errorf("%s, in a package the list does not name, is ordinary", rel)
 		}
 	}
 	built, err := (execconfig.Set{}).With(readOrdinaryList(t, ataniqPolicyFile))
@@ -567,12 +638,30 @@ var confinementFolders = []string{
 	"internal/leadattach", "internal/controljournal", "internal/instanceid",
 	"internal/seatapp", "internal/seatlink", "internal/seatnotice",
 	"internal/ownerlocal", "internal/viewdrain", "internal/webpush",
+	// The admission and the signed records of a start, a lead's readiness and
+	// its hook port, the canary and scratch modes, a lead's replies, its view
+	// stream and the proxy of the network limit.
+	"internal/agentsession", "internal/assignment", "internal/dispatch",
+	"internal/egressproxy", "internal/journal", "internal/leadcanary",
+	"internal/leadchat", "internal/viewwire",
+	// The filter for text shaped like a key, and the contracts that hold
+	// cursor keys, credential bindings and permissions.
+	"internal/genesis/brief", "internal/appcontract",
+	// The console's side of the owner's authority: the client that sends a
+	// decision, a start, a stop or a message, the views that ask for one and
+	// what they show before it, and the pane and the grid that a lead's output
+	// passes through.
+	"cmd/ataniq-console", "internal/consoleclient",
+	"internal/terminalconsole/approvals", "internal/terminalconsole/deskgrid",
+	"internal/terminalconsole/leadctl", "internal/terminalconsole/limitview",
+	"internal/terminalconsole/pager", "internal/terminalconsole/pairview",
+	"internal/terminalconsole/sessionpane",
 }
 
 // plannedConfinementFolders are judged like confinementFolders but need not
-// exist yet: the network limit's proxy and the request channel.
+// exist yet: the request channel.
 var plannedConfinementFolders = []string{
-	"internal/egressproxy", "internal/leadrequest", "cmd/ataniq-request",
+	"internal/leadrequest", "cmd/ataniq-request",
 }
 
 // reaches reports whether the ordinary pattern can match any path below
@@ -759,8 +848,9 @@ func borderText(t *testing.T, p *policy.Policy, files []treeFile) string {
 }
 
 // TestRepoPolicyBorderGolden: the border of the ordinary list is the golden's.
-// A new changelog fragment or a new guide on the list does not change it; a
-// change of the border does. -update rewrites it.
+// A new changelog fragment, a new guide on the list and a new file of a package
+// that is there do not change it. A change of the border does, and so does a
+// new folder directly in internal, which is not ordinary. -update rewrites it.
 func TestRepoPolicyBorderGolden(t *testing.T) {
 	got := borderText(t, readPolicy(t, ataniqPolicyFile), treeFiles(t))
 	if *updateBorder {
