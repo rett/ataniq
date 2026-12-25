@@ -351,8 +351,12 @@ func (a *app) devLaunchManaged(mc *leaddaemon.ManagedConfig, st activation.State
 
 // refusedStart removes the lead handover file that an earlier daemon may have
 // left for this one, which refused to start and will not take it. It changes no
-// exit code.
+// exit code. A start by another user than the daemon's, root among them, is not
+// the start that the file waits for: it opens, locks and removes nothing.
 func (a *app) refusedStart(c managedConfig) {
+	if checkManagedUser(c, a.effectiveUID()()) != nil {
+		return
+	}
 	if err := leaddaemon.RemoveHandover(c.StateDir, c.RuntimeDir, c.DaemonUID); err != nil {
 		fmt.Fprintf(a.stderr, "ataniqd run: a lead handover left behind is not removed: %s\n", leaddaemon.SafeText(err.Error()))
 	}

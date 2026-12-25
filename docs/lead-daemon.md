@@ -574,6 +574,10 @@ file. The last line is there at every start. The codes after `closed` are:
 A file that is there and cannot be used also has a line of its own,
 `lead handover: not used: CODE: ` and the reason.
 
+A start that is refused removes the file too, because nobody may use it any
+more. A start by another user than the daemon's, also by root, is refused and
+touches nothing.
+
 #### Which daemon can take the leads back
 
 A lead's holder goes on with the build that it was started with, so a daemon can

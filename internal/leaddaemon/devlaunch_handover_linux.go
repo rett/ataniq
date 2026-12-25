@@ -1105,13 +1105,14 @@ func (m *managedDaemon) stopsInDoubt() (map[string]bool, error) {
 
 // RemoveHandover removes a file that was left behind in the runtime folder,
 // for a daemon that refuses to start: nobody may use the secrets in it any
-// more. state is the daemon's state folder and uid its user.
+// more. state is the daemon's state folder and uid its user, which the caller
+// must be.
 //
 // It holds the daemon lock while it does so. If the lock is held, another
 // daemon runs, which owns the file, and nothing is done. It takes the lock on
 // the file that is there and never makes or changes one, because the refusal
-// may be that this is the wrong user or state folder. Without a lock file no
-// daemon has run on this state.
+// may be that this is the wrong state folder. Without a lock file no daemon has
+// run on this state.
 func RemoveHandover(state, runtime string, uid uint32) error {
 	lock, err := controlFile(leadlock.DaemonPath(state), unix.O_RDONLY, uid)
 	if errors.Is(err, fs.ErrNotExist) {
