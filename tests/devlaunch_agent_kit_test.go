@@ -2767,7 +2767,7 @@ func dlakDocSafeModes(t *testing.T) {
 		"`--update` steps write nothing in the workspace.",
 		"No agent types a printed `owner` or `root, owner` step.",
 		"Outside the sandbox none runs the installed agent or reads below a signed-in workspace's state folder; only its exchange unit serves the tree's commits, and only to the collecting lead.",
-		"On scratch the lead may run the installed `ataniq-intake` with `--policy`: `verify` starts bubblewrap, and `integrate` only with `--ordinary`.",
+		"On scratch the lead may run the installed `ataniq-intake` with `--policy`, or its `init` and `branches`: `verify` starts bubblewrap, and `integrate` only with `--ordinary`.",
 		"Every start needs the seat decision", "`./tests/ -run DevLaunchAgentKit`", "(qualification/devlaunch/README.md#the-agent-kit)")
 	forbidPhrases(t, row, strings.Fields("deploy.sh deploy-root.sh prepare.sh unitproof.sh install.sh canary-prepare.sh canary-run.sh canary-reset.sh qualify.sh ap14-level1.sh svc-users.sh desk-kit.sh scratch-seat")...)
 	// A wider leave than the owner's.
