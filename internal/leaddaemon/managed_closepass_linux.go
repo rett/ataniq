@@ -61,6 +61,8 @@ type launchCloser struct {
 
 	mu      sync.Mutex
 	pending map[leadrole.Role]*pendingClose
+	// ran says that run was called: from then on takeOut removes nothing.
+	ran bool
 	// kick wakes the loop when a close is put in the set.
 	kick chan struct{}
 }
@@ -140,6 +142,27 @@ func (c *launchCloser) name(role leadrole.Role, p *pendingClose) *pendingClose {
 		return n
 	}
 	return nil
+}
+
+// takeOut takes the role out of the set without a close, and says whether it
+// did. It is for a launch that is shown to run on as it did before a restart.
+// It removes only a close that names exactly this launch, that nobody is
+// trying and that has not been tried with success, and only before run is
+// called: once the loop runs, a close may have begun, and a launch in the set
+// is closed. The caller holds the role's lifecycle lock.
+func (c *launchCloser) takeOut(role leadrole.Role, launch assignment.LaunchID) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	p := c.pending[role]
+	if c.ran || p == nil || p.unnamed || p.launch != launch || !p.attempt.TryLock() {
+		return false
+	}
+	defer p.attempt.Unlock()
+	if p.proof != nil {
+		return false
+	}
+	delete(c.pending, role)
+	return true
 }
 
 // left says how many roles are still closing.
@@ -242,6 +265,9 @@ func (c *launchCloser) closeLocked(ctx context.Context, role leadrole.Role, p *p
 // cancelled context ends it, its close under that context failing, and its
 // launch is the next restart pass's.
 func (c *launchCloser) run(ctx context.Context) {
+	c.mu.Lock()
+	c.ran = true
+	c.mu.Unlock()
 	if c.onStop != nil {
 		defer c.onStop()
 	}
