@@ -116,6 +116,18 @@ type Reading struct {
 	// True does not rule out blanks behind the cursor: the screen does not show
 	// them.
 	CursorAtEnd bool
+	// CursorPastBlank is true when the cursor is visible, on the last row of the
+	// composer box and exactly one column behind the place that CursorAtEnd asks
+	// for, and that row holds more than blanks (claude only). The cursor stands
+	// there behind one blank that the screen does not show: a typed one, or the one
+	// at which a line was wrapped, which stays when Ctrl+U has taken the wrapped
+	// row away. The two cannot be told apart.
+	//
+	// It is false for a row of uncertain width, as CursorAtEnd is, and when that
+	// column is off the screen. Of 2.1.351 no such row is recorded: its rows end
+	// two columns before the edge at the latest, and the blank behind a row of
+	// that width gets a row of its own, which is empty. CursorAtEnd is true there.
+	CursorPastBlank bool
 	// Dialog is true when the bottom rows carry a mark of an open dialog;
 	// DialogMarks names the marks found. An open dialog replaces the
 	// composer, so Composer is false then.
@@ -419,6 +431,17 @@ func cursorAtEnd(s Snapshot, row int, rs []rune, textFrom int) bool {
 	}
 	n, sure := cells(trimRight(rs))
 	return sure && s.CursorX == n
+}
+
+// cursorPastBlank reports whether the cursor is visible and one column further than
+// cursorAtEnd wants it on a row that holds more than blanks. The arguments are
+// those of cursorAtEnd.
+func cursorPastBlank(s Snapshot, row int, rs []rune, textFrom int) bool {
+	if !cursorIn(s, row, row) || blank(rs[min(textFrom, len(rs)):]) {
+		return false
+	}
+	n, sure := cells(trimRight(rs))
+	return sure && s.CursorX == n+1
 }
 
 // emptyCursor reports whether the cursor is where it sits in an empty

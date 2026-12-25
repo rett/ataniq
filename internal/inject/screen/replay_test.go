@@ -24,8 +24,8 @@ type spanJSON struct {
 	To   int `json:"to"`
 }
 
-// wantJSON is a Reading as a fixture stores it. No fixture stores the last two
-// fields: recordedEnds in clear_test.go holds them.
+// wantJSON is a Reading as a fixture stores it. No fixture stores the last three
+// fields: recordedEnds and recordedPastBlank in clear_test.go hold them.
 type wantJSON struct {
 	Known            bool     `json:"known,omitempty"`
 	Composer         bool     `json:"composer,omitempty"`
@@ -43,6 +43,7 @@ type wantJSON struct {
 	Placeholder      bool     `json:"placeholder,omitempty"`
 	ComposerRows     int      `json:"-"`
 	CursorAtEnd      bool     `json:"-"`
+	CursorPastBlank  bool     `json:"-"`
 }
 
 func toWant(r Reading) wantJSON {
@@ -52,7 +53,7 @@ func toWant(r Reading) wantJSON {
 		Dialog: r.Dialog, DialogMarks: r.DialogMarks, BackgroundTask: r.BackgroundTask,
 		Mode: r.Mode, PastedMarker: r.PastedMarker, Notes: r.Notes, StateHidden: r.StateHidden,
 		Working: r.Working, Placeholder: r.Placeholder,
-		ComposerRows: r.ComposerRows, CursorAtEnd: r.CursorAtEnd,
+		ComposerRows: r.ComposerRows, CursorAtEnd: r.CursorAtEnd, CursorPastBlank: r.CursorPastBlank,
 	}
 }
 
@@ -178,7 +179,7 @@ func TestReplay(t *testing.T) {
 
 // TestWantCoversReading keeps wantJSON in step with Reading: a new field of
 // Reading must be stored in the fixtures too, or be held as recordedEnds holds
-// two.
+// two and recordedPastBlank one.
 func TestWantCoversReading(t *testing.T) {
 	if a, b := reflect.TypeOf(Reading{}).NumField(), reflect.TypeOf(wantJSON{}).NumField(); a != b {
 		t.Fatalf("Reading has %d fields, wantJSON %d", a, b)
@@ -906,6 +907,9 @@ func FuzzRead(f *testing.F) {
 		}
 		if got.PastedMarker && (!got.Composer || got.ComposerEmpty) {
 			t.Fatalf("pasted marker without a composer that holds text: %+v", got)
+		}
+		if got.CursorPastBlank && (got.CursorAtEnd || !got.CursorInComposer || got.ComposerEmpty) {
+			t.Fatalf("the cursor is one column behind the end, and %+v", got)
 		}
 		if got.CursorInComposer && !got.Composer {
 			t.Fatalf("cursor in a composer that is not there: %+v", got)
