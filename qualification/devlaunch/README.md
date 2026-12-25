@@ -695,7 +695,10 @@ The owner types `/etc/ataniq-devlaunch/sandbox-inputs/NAME/lead.remove` as root:
 a regular file of root's, mode 0600 or 0644, with one link, at most 4096 bytes of
 printable ASCII, each line ended by a newline. It is at most 24 hours old at each
 plan and at each apply, and not dated in the future. After that the owner types it
-again. These are its lines, in any order, each once:
+again. A word approves one removal only. When the project was provisioned again and
+the mark of its earlier removal is still there, a word that is not younger than that
+mark is spent (`word-spent`), and the owner types a new one. These are its lines, in
+any order, each once:
 
 ```
 project NAME
@@ -801,6 +804,7 @@ A refusal prints `refused: CODE DETAIL` before anything was changed:
 | `word-form` | a line of the word is unknown, repeated, missing or out of form |
 | `word-project` | the word names another project |
 | `word-old` | the word is more than 24 hours old, or dated in the future |
+| `word-spent` | the word is not younger than the mark of an earlier removal: it was given for that one, and the owner types a new one |
 | `path-form` | the workspace's path has a component outside letters, digits and `.`, `_`, `-` |
 | `shared-account` | another project shares an account, a number or the workspace, or the workspace is, holds or lies in a folder of the dev layout, the script's folder or a temporary folder |
 | `account-mismatch` | the account database does not hold the numbers of the line |

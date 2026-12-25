@@ -6,4 +6,6 @@
   exported captures stay. When only the cleanup of a removal is left, the kit
   leaves a workspace or an upstream that exists again at the old path, and an
   account or a group that exists again under an old name or number, with its
-  files, processes and units: each may be a new project's.
+  files, processes and units: each may be a new project's. A word file approves
+  one removal: the kit refuses one that is not younger than the mark of an
+  earlier removal (`word-spent`).

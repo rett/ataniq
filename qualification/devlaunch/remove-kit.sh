@@ -1725,7 +1725,11 @@ cleanup_only() {
 }
 
 # judge_word: the owner's word, its file and its time. In cleanup_only the
-# record's choices stand.
+# record's choices stand. Otherwise a mark that is there is of an earlier
+# removal (old_mark), and a word that is not younger was given for that one:
+# step 14 wrote the mark and stopped before it removed the word. The times are
+# whole seconds, so an equal one is spent. Step 1 removes the old mark only
+# after this judgement, so a spent word never outlives the mark by the kit.
 judge_word() {
   W_COMMITS='' W_RECORDINGS='' W_UPSTREAM='' W_GIVEN='' W_TIME=''
   if cleanup_only; then
@@ -1804,6 +1808,13 @@ judge_word() {
   if [ $((F_NOW - _jw_time)) -gt $((K_WORD_HOURS * 3600)) ]; then
     fail word-old "$D_WORD is more than $K_WORD_HOURS hours old: the owner types it again"
     return 1
+  fi
+  if [ "$F_mark_ST" != absent ]; then
+    set -- $F_mark_ST
+    if ! [ "$_jw_time" -gt "$6" ]; then
+      fail word-spent "$D_WORD was given for the earlier removal of $A_PROJECT: it is not younger than that removal's mark $D_MARK: the owner types a new one"
+      return 1
+    fi
   fi
   W_TIME=$_jw_time
   W_COMMITS=$(printf '%s\n' "$_jw" | awk '/^COMMITS / { print $2 }')

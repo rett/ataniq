@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The dev removal kit (qualification/devlaunch/remove-kit.sh): it plans the
@@ -339,6 +340,19 @@ func drkReplace(t *testing.T, path, old, new string) {
 func drkSetWord(t *testing.T, r, text string) {
 	t.Helper()
 	drkWrite(t, r+drkInputs+"/alpha/lead.remove", text, 0o600)
+}
+
+// drkWordTime is the time that the sample's facts/files gives the word.
+const drkWordTime = 1699999940
+
+// drkSetMark puts the mark of an earlier removal into the sample, with a time.
+func drkSetMark(t *testing.T, r string, unix int64) {
+	t.Helper()
+	mark := r + drkInputs + "/alpha/lead.removed"
+	drkWrite(t, mark, "", 0o644)
+	if err := os.Chtimes(mark, time.Unix(unix, 0), time.Unix(unix, 0)); err != nil {
+		t.Fatal(err)
+	}
 }
 
 const drkWordText = "project alpha\nlogin ended\ncommits collected\nrecordings delete\nupstream " + drkUp + "\n"
@@ -2129,7 +2143,8 @@ func TestDevLaunchRemoveKitOldMark(t *testing.T) {
 	dlakUnprivileged(t)
 	mark := drkInputs + "/alpha/lead.removed"
 	record := drkInputs + "/alpha/lead.removing"
-	old := func(t *testing.T, r string) { drkWrite(t, r+mark, "", 0o644) }
+	// The old mark is older than the word, which is the one of this removal.
+	old := func(t *testing.T, r string) { drkSetMark(t, r, drkWordTime-1) }
 	first := "\nstep 1 record: do\n  run: rm -f -- " + mark + "\n  note: this mark is of an earlier removal of alpha: it goes before the record is written\n  file: " + record + " root root 0600\n"
 	last := "\nstep 14 mark: do\n  file: " + mark + " root root 0644\n"
 	// ends checks the end of a whole removal: the switches gone, the folder as
@@ -2203,8 +2218,9 @@ func TestDevLaunchRemoveKitOldMark(t *testing.T) {
 		ends(t, r, "delete")
 	})
 	t.Run("ARecordBesideIt", func(t *testing.T) {
-		// The first removal stopped inside step 14, its record is left, and the
-		// line is back: mark and record are both of that removal.
+		// The first removal stopped inside step 14, its record is left, the line
+		// is back and the owner typed a new word: mark and record are both of
+		// that removal.
 		p, r := drkSample(t, drkOpts{})
 		_, d := drkPlan(t, p, r)
 		if out, code := drkRun(t, p, "--self-test", "run", r, "--project", "alpha", "--confirm", d, "--stop-after", "1"); code != 1 {
@@ -2246,6 +2262,182 @@ func TestDevLaunchRemoveKitOldMark(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestDevLaunchRemoveKitSpentWord: a word approves one removal. Outside the
+// cleanup, a word that is not younger than the mark of an earlier removal was
+// given for that one: the plan and the apply refuse it and change nothing. A
+// younger word goes on from every place where its removal can stop.
+func TestDevLaunchRemoveKitSpentWord(t *testing.T) {
+	dlakUnprivileged(t)
+	const (
+		word   = drkInputs + "/alpha/lead.remove"
+		record = drkInputs + "/alpha/lead.removing"
+		mark   = drkInputs + "/alpha/lead.removed"
+		spent  = "refused: word-spent " + word + " was given for the earlier removal of alpha: it is not younger than that removal's mark " + mark + ": the owner types a new one\n"
+	)
+	kit := func(t *testing.T, p drkPlain, r string, extra ...string) (string, int) {
+		t.Helper()
+		return drkRun(t, p, append([]string{"--self-test", "run", r, "--project", "alpha"}, extra...)...)
+	}
+	there := func(r, file string) bool {
+		_, err := os.Lstat(r + file)
+		return err == nil
+	}
+	// refused: the plan, and the apply with each digest, refuse the spent word
+	// and change nothing.
+	refused := func(t *testing.T, p drkPlain, r string, digests ...string) {
+		t.Helper()
+		before := drkSnap(t, r)
+		runs := [][]string{nil}
+		for _, d := range digests {
+			runs = append(runs, []string{"--confirm", d})
+		}
+		for _, extra := range runs {
+			if out, code := kit(t, p, r, extra...); code != 2 || out != spent {
+				t.Errorf("the run with %q exited %d, want 2 and %q:\n%s", extra, code, spent, out)
+			}
+		}
+		if !mapsEqual(before, drkSnap(t, r)) {
+			t.Errorf("the refusal changed the sample")
+		}
+	}
+	// whole: the sample's removal came to its end and wrote its own mark.
+	whole := func(t *testing.T, r string) {
+		t.Helper()
+		drkGone(t, r, word, record, drkWS, drkUp)
+		if info, err := os.Lstat(r + mark); err != nil || info.ModTime().Unix() <= drkWordTime {
+			t.Errorf("the removal left no mark of its own: %v", err)
+		}
+		if s := drkRead(t, r+drkProj); strings.Contains(s, "project=alpha ") {
+			t.Errorf("the line is left:\n%s", s)
+		}
+	}
+	// stopIn applies the sample's removal and lets it fail in a step, at the
+	// call of the program tool on the file name.
+	stopIn := func(t *testing.T, p drkPlain, r, tool, name string, step int) {
+		t.Helper()
+		_, d := drkPlan(t, p, r)
+		q := drkPath(t, drkOpts{calls: r + "/tools/calls", hook: map[string]string{tool: "for a; do case $a in */" + name + ") exit 1 ;; esac; done\n"}})
+		if out, code := kit(t, q, r, "--confirm", d); code != 1 || !strings.Contains(out, "\nfailed step "+strconv.Itoa(step)+": ") {
+			t.Fatalf("the apply exited %d, want a stop in step %d:\n%s", code, step, out)
+		}
+	}
+
+	for _, c := range []struct {
+		name  string
+		mark  int64
+		spent bool
+	}{
+		{"older than the mark", drkWordTime + 1, true},
+		{"as old as the mark", drkWordTime, true},
+		{"younger than the mark", drkWordTime - 1, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p, r := drkSample(t, drkOpts{})
+			_, without := drkPlan(t, p, r)
+			// The plan names no time of the mark: this is the digest that a
+			// plan on the spent word would have.
+			drkSetMark(t, r, drkWordTime-1)
+			_, d := drkPlan(t, p, r)
+			drkSetMark(t, r, c.mark)
+			if c.spent {
+				refused(t, p, r, d, without)
+				p.check(t, "the refusal", true)
+				return
+			}
+			if out, code := kit(t, p, r, "--confirm", d); code != 0 {
+				t.Fatalf("the apply exited %d:\n%s", code, out)
+			}
+			whole(t, r)
+			p.check(t, "the removal", true)
+		})
+	}
+
+	for _, c := range []struct {
+		name, tool, file     string
+		step                 int
+		wantMark, wantRecord bool
+	}{
+		{"before the old mark goes", "rm", "lead.removed", 1, true, false},
+		{"between the old mark and the record", "mv", "lead.removing", 1, false, false},
+		{"before the new mark", "mv", "lead.removed", 14, false, true},
+		{"between the new mark and the word", "rm", "lead.remove", 14, true, true},
+		{"between the word and the record", "rm", "lead.removing", 14, true, true},
+	} {
+		t.Run("resumed after a stop "+c.name, func(t *testing.T) {
+			p, r := drkSample(t, drkOpts{})
+			drkSetMark(t, r, drkWordTime-1)
+			stopIn(t, p, r, c.tool, c.file, c.step)
+			if there(r, mark) != c.wantMark || there(r, record) != c.wantRecord {
+				t.Fatalf("the stop left the mark %v and the record %v, want %v and %v", there(r, mark), there(r, record), c.wantMark, c.wantRecord)
+			}
+			drkApply(t, p, r)
+			whole(t, r)
+			p.check(t, "the resumed removal", true)
+		})
+	}
+	for _, stop := range []int{1, 4, 5, 13} {
+		t.Run("resumed after step "+strconv.Itoa(stop), func(t *testing.T) {
+			p, r := drkSample(t, drkOpts{})
+			drkSetMark(t, r, drkWordTime-1)
+			_, d := drkPlan(t, p, r)
+			if out, code := kit(t, p, r, "--confirm", d, "--stop-after", strconv.Itoa(stop)); code != 1 {
+				t.Fatalf("the stopped apply exited %d:\n%s", code, out)
+			}
+			drkGone(t, r, mark)
+			drkApply(t, p, r)
+			whole(t, r)
+		})
+	}
+
+	t.Run("the cleanup beside the old word", func(t *testing.T) {
+		// The word is older than the mark and the line is gone: this is still
+		// the cleanup, which needs no word and removes the old one.
+		p, r := drkSample(t, drkOpts{})
+		stopIn(t, p, r, "rm", "lead.remove", 14)
+		if !there(r, word) {
+			t.Fatal("the stop left no word")
+		}
+		drkSetMark(t, r, drkWordTime+1)
+		plan, _ := drkPlan(t, p, r)
+		if !strings.Contains(plan, "\nword: none needed: the mark is there, only the cleanup is left\n") ||
+			!strings.Contains(plan, "\nstep 14 mark: do\n  run: rm -f -- "+word+"\n  run: rm -f -- "+record+"\nplan sha256 ") {
+			t.Errorf("the plan is not the one of the cleanup:\n%s", plan)
+		}
+		drkApply(t, p, r)
+		whole(t, r)
+		p.check(t, "the cleanup", true)
+	})
+
+	t.Run("provisioned again beside the old word", func(t *testing.T) {
+		// The removal stops between its mark and the word, and the project is
+		// provisioned again as it was, within the word's 24 hours. Only a new
+		// word removes the new project.
+		p, r := drkSample(t, drkOpts{})
+		_, d := drkPlan(t, p, r)
+		saved := map[string]string{}
+		for _, f := range []string{drkProj, "/etc/passwd", "/etc/group"} {
+			saved[f] = drkRead(t, r+f)
+		}
+		stopIn(t, p, r, "rm", "lead.remove", 14)
+		for f, text := range saved {
+			drkWrite(t, r+f, text, 0o644)
+		}
+		drkWrite(t, r+drkInputs+"/alpha/lead.provisioned", "", 0o644)
+		drkWrite(t, r+drkWS+"/new", "a new project's\n", 0o644)
+		drkSetMark(t, r, drkWordTime+1)
+		refused(t, p, r, d)
+
+		drkSetWord(t, r, strings.Replace(drkWordText, "upstream "+drkUp+"\n", "", 1))
+		drkWrite(t, r+"/facts/files", word+" 0 0 600 1 "+strconv.Itoa(drkWordTime+2)+"\n", 0o644)
+		plan, _ := drkPlan(t, p, r)
+		if st := drkStates(plan); st[1] != "do" || st[5] != "do" || st[7] != "do" || st[12] != "do" {
+			t.Errorf("the new word plans no whole removal:\n%s", plan)
+		}
+		drkApply(t, p, r)
+		whole(t, r)
+	})
 }
 
 // drkSection is the README's section on the removal of a project, up to the
