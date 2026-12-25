@@ -443,7 +443,8 @@ func bar(dst []byte, row, cols int, text string) []byte {
 type deskScreen struct {
 	deskState
 	view       *View
-	viewError  string // fixed broker text for this selection, independent of command receipts
+	play       *playback // the open recording, nil without one; paint then shows nothing else
+	viewError  string    // fixed broker text for this selection, independent of command receipts
 	waiting    string
 	submitting chan uint64 // receives the resize revision after the verified paint and flush
 	missed     keyNote     // the footer's word on a key typed at this screen; only the terminal loop's copy sets it
@@ -503,6 +504,9 @@ func (s *deskScreen) wants(k missedKey, now time.Time) bool {
 		return k.key == keyReview || k.key == keyComposeClose || k.key == 3 || k.key == 4
 	case isQuit([]byte{k.key}):
 		return true
+	case s.play != nil:
+		// p closes the recording, and the others are the keys of its player.
+		return k.key == 'p' || playKey(k.key)
 	case k.key == 0 || s.waiting != "" || s.submitting != nil:
 		return false
 	}
@@ -514,6 +518,8 @@ func (s *deskScreen) wants(k missedKey, now time.Time) bool {
 		return s.pending.canCycle()
 	case 'r':
 		return s.pending.current().Op != ""
+	case 'p':
+		return v.Play
 	}
 	for _, b := range bindings {
 		if b.key == k.key && v.Ops.has(b.op) {
@@ -654,6 +660,9 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 	if !deskFrameFits(rows, cols) {
 		return deskgrid.Text([]byte("\x1b[2J"), 1, 1, min(cols, 9999), "terminal too small")
 	}
+	if s.play != nil {
+		return s.paintPlayback(rows, cols, now)
+	}
 	rows, cols = min(rows, deskgrid.MaxRows), min(cols, deskgrid.MaxCols)
 	v := s.viewAt(now)
 	header := " ataniq-desk   view tier"
@@ -791,6 +800,9 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 				hints = append(hints, string(b.key)+" "+b.label)
 			}
 		}
+		if v.Play {
+			hints = append(hints, playHint) // last: it takes no room from a key that acts
+		}
 		if len(hints) > 0 {
 			help += "   " + strings.Join(hints, "   ")
 		}
@@ -813,10 +825,10 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 }
 
 // viewAt is deskState.viewAt for the screen, which also knows whether the
-// worker is waiting.
+// worker is waiting or submitting.
 func (s *deskScreen) viewAt(now time.Time) deskView {
 	in := s.deskState.viewInput(now)
-	in.Waiting = s.waiting != ""
+	in.Waiting, in.Submitting = s.waiting != "", s.submitting != nil
 	return deriveView(in)
 }
 
@@ -865,6 +877,10 @@ var bindings = []struct {
 	{'x', "stop", clientapi.OpLeadStop}, {'m', "message", clientapi.OpLeadSend}, {'b', "brake-stop", clientapi.OpBrakeStop},
 	{'c', "close window", clientapi.OpWindowClose}, {'L', "lock desk", clientapi.OpDeskLock},
 }
+
+// playHint is the footer's word on p, which is no binding: it asks the daemon for
+// nothing.
+const playHint = "p recording"
 
 // session keeps terminal hangup and quit responsive during a slow handshake,
 // directory read or start. The worker owns the connections and view lifetimes.
@@ -1142,6 +1158,19 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 				continue
 			}
 			if deskFrameFits(rows, cols) {
+				if s.play != nil && key != 'p' {
+					// While a recording is shown the worker gets p and nothing else,
+					// not even a key 0. The player acts on no lead, so its keys also
+					// go past a p that waits. That p can still be dropped by a new
+					// screen, so it keeps its note.
+					if key != 0 {
+						s.play.key(key)
+						if deliver == nil {
+							missed = missedKey{}
+						}
+					}
+					continue
+				}
 				action := deskKey{s, key, rows, cols, prompt.resize}
 				typed := missedKey{key, k.prompt, k.generation}
 				if deliver == nil || !s.wants(waiting(), time.Now()) {
@@ -1177,6 +1206,9 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 			changed = nil
 			if s.view != nil {
 				changed = s.view.Updated()
+			}
+			if s.play != nil {
+				changed = s.play.Updated()
 			}
 		case <-changed:
 		case <-ticks:
