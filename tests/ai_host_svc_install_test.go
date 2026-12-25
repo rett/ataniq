@@ -3654,19 +3654,39 @@ func svcInstallAgentRule(t *testing.T) {
 	})
 	requireAgentModeDeclaration(t, row, "`--dry` or `--self-test` only")
 	requirePhrases(t, row,
-		"Dry prints the phase plan and changes nothing",
-		"Self-test compares the rendered files with the goldens in place and writes nothing",
+		"Dry prints the phase plan, self-test compares goldens. Neither writes.",
 		"Only the release names permit installation of the trust root's executables and digest file from a release manifest",
 		"Go tests run `--run` only where refused",
 		"never starts, stops, enables or reloads a unit",
 		"It runs no `systemctl`, `busctl`, `systemd-run`, `loginctl`, `sudo`, `su`, `runuser` or `ssh` and no executable of the managed path in any mode",
-		"The kit checks that root owns the script and every input, prints the plan and its digest, and applies only with `--confirm` of that digest",
+		"It applies only a printed plan, with `--confirm` of its digest.",
 		"It refuses production markers with dev names and dev hosts with release names",
 		"With the release names file, only the owner runs `--run` by hand as root at sitting S5 on an AI host",
 		"With the dev names file, the lead runs `--run` as root on the scratch machine only, never on the authority host or the AI host and never with the release names file, each run logged",
 		"Every other `--run` is the owner's", "`./tests/ -run AiHostSvcInstall`", "(deploy/ai-host/svc-users/INSTALL.md)")
 	forbidPhrases(t, row, "it is run only by the owner's hand", "an agent runs it only with", "never by an agent",
 		"prepare.sh", "deploy.sh", "witness", "ap14-level1", "svc-users.sh", "desk-kit.sh")
+	// What the row leaves to the guide that it links.
+	for section, phrases := range map[string][]string{
+		"Before you start": {
+			"`--run` refuses a script or a names file that is not a regular file of root's with one link and no group or other write",
+			"Every other input of `--run` (the instance file, the projects file, the release folder and its files) must be root's own in the same way.",
+			"prints the plan with the state of each step (`do` or `already`) and its digest, `plan sha256 HEX`, changes nothing",
+			"the kit builds the plan again, and applies it only when its digest is the one you confirmed",
+		},
+		"For agents": {
+			"It runs only `--dry`, which reads the names file and the files named on its command line and changes nothing",
+			"compares every file the kit renders, for both names files and the sample instance, with the goldens in `install-self-test/golden/`",
+			"reads only the kit's own files in place and writes nothing.",
+		},
+	} {
+		text := svcInstallFlatSection(t, svcInstallGuide, section)
+		for _, want := range phrases {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s, %s, does not say: %s", svcInstallGuide, section, want)
+			}
+		}
+	}
 }
 
 // svcInstallFlatSection returns the lines of the "## TITLE" section of a
