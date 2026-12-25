@@ -1,6 +1,7 @@
 package idle
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -34,6 +35,20 @@ var replayExtras = map[string]replayExtra{
 	"claude/collapsed-paste-footer-a": {"✳ topic", true},
 	"claude/collapsed-paste-footer-b": {"✳ topic", true},
 	"claude/collapsed-paste-footer-c": {"", true},
+
+	// claude 2.1.351 with something in the composer.
+	"claude/offline-blanks":             {"", true},
+	"claude/offline-interrupted":        {"", true},
+	"claude/offline-paste-after-text":   {"", true},
+	"claude/offline-paste-at-menu":      {"", true},
+	"claude/offline-paste-collapsed":    {"", true},
+	"claude/offline-paste-command-menu": {"", true},
+	"claude/offline-paste-one-line":     {"", true},
+	"claude/offline-paste-three-lines":  {"", true},
+	"claude/offline-slash-menu":         {"", true},
+	"claude/offline-text":               {"", true},
+	"claude/offline-two-rows":           {"", true},
+	"claude/offline-two-rows-cut":       {"", true},
 }
 
 const noReport = osc7501.State("")
@@ -42,16 +57,49 @@ const noReport = osc7501.State("")
 // fixture without a row fails the test, so a new recording is classified on
 // purpose.
 var replayWant = map[string]replayCase{
-	// claude 2.1.351: no recorded screen has a visible cursor, so the one after
-	// a turn is unknown and none is idle.
-	"claude/accept-background-running":  {osc7501.StateWorking, "acceptEdits", StateWorking},
-	"claude/accept-continue-start":      {osc7501.StateWorking, "acceptEdits", StateWorking},
-	"claude/accept-idle-after-turn":     {osc7501.StateDone, "acceptEdits", StateUnknown},
-	"claude/accept-plan-attempt":        {osc7501.StateWorking, "acceptEdits", StateWorking},
-	"claude/accept-question-attempt":    {osc7501.StateWorking, "acceptEdits", StateWorking},
-	"claude/accept-refused-tool":        {osc7501.StateWorking, "acceptEdits", StateWorking},
-	"claude/accept-start":               {osc7501.StateWorking, "acceptEdits", StateWorking},
-	"claude/accept-working":             {osc7501.StateWorking, "acceptEdits", StateWorking},
+	// claude 2.1.351 as a managed lead: no screen has a visible cursor, so the
+	// one after a turn is unknown and none is idle.
+	"claude/accept-background-running": {osc7501.StateWorking, "acceptEdits", StateWorking},
+	"claude/accept-continue-start":     {osc7501.StateWorking, "acceptEdits", StateWorking},
+	"claude/accept-idle-after-turn":    {osc7501.StateDone, "acceptEdits", StateUnknown},
+	"claude/accept-plan-attempt":       {osc7501.StateWorking, "acceptEdits", StateWorking},
+	"claude/accept-question-attempt":   {osc7501.StateWorking, "acceptEdits", StateWorking},
+	"claude/accept-refused-tool":       {osc7501.StateWorking, "acceptEdits", StateWorking},
+	"claude/accept-start":              {osc7501.StateWorking, "acceptEdits", StateWorking},
+	"claude/accept-working":            {osc7501.StateWorking, "acceptEdits", StateWorking},
+	// claude 2.1.351 recorded offline, with a visible cursor, each with the
+	// report its session had sent.
+	"claude/offline-blanks":                  {osc7501.StateIdle, "acceptEdits", StateIdle},
+	"claude/offline-config-menu":             {osc7501.StateIdle, "acceptEdits", StateUnknown},
+	"claude/offline-help-panel":              {osc7501.StateIdle, "acceptEdits", StateUnknown},
+	"claude/offline-idle-empty":              {osc7501.StateIdle, "acceptEdits", StateIdle},
+	"claude/offline-interrupted":             {osc7501.StateIdle, "acceptEdits", StateIdle},
+	"claude/offline-interrupted-cleared":     {osc7501.StateIdle, "acceptEdits", StateIdle},
+	"claude/offline-mode-manual":             {osc7501.StateIdle, "manual", StateUnknown},
+	"claude/offline-mode-plan":               {osc7501.StateIdle, "plan", StateUnknown},
+	"claude/offline-model-picker":            {osc7501.StateIdle, "acceptEdits", StateUnknown},
+	"claude/offline-notice-exit":             {osc7501.StateIdle, "acceptEdits", StateUnknown},
+	"claude/offline-paste-after-text":        {osc7501.StateIdle, "acceptEdits", StateIdle},
+	"claude/offline-paste-at-menu":           {osc7501.StateIdle, "acceptEdits", StateIdle},
+	"claude/offline-paste-collapsed":         {osc7501.StateIdle, "acceptEdits", StateIdle},
+	"claude/offline-paste-command-menu":      {osc7501.StateIdle, "acceptEdits", StateIdle},
+	"claude/offline-paste-one-line":          {osc7501.StateIdle, "acceptEdits", StateIdle},
+	"claude/offline-paste-three-lines":       {osc7501.StateIdle, "acceptEdits", StateIdle},
+	"claude/offline-queued":                  {osc7501.StateWorking, "acceptEdits", StateWorking},
+	"claude/offline-send-failed":             {osc7501.StateError, "acceptEdits", StateUnknown},
+	"claude/offline-slash-menu":              {osc7501.StateIdle, "acceptEdits", StateIdle},
+	"claude/offline-start-key":               {osc7501.StateClear, "acceptEdits", StateUnknown},
+	"claude/offline-start-trust":             {osc7501.StateBlocked, "acceptEdits", StateBlocked},
+	"claude/offline-text":                    {osc7501.StateIdle, "acceptEdits", StateIdle},
+	"claude/offline-two-rows":                {osc7501.StateIdle, "acceptEdits", StateIdle},
+	"claude/offline-two-rows-cut":            {osc7501.StateIdle, "acceptEdits", StateIdle},
+	"claude/offline-working-blanks":          {osc7501.StateWorking, "acceptEdits", StateWorking},
+	"claude/offline-working-blanks-back":     {osc7501.StateWorking, "acceptEdits", StateWorking},
+	"claude/offline-working-paste":           {osc7501.StateWorking, "acceptEdits", StateWorking},
+	"claude/offline-working-paste-collapsed": {osc7501.StateWorking, "acceptEdits", StateWorking},
+	"claude/offline-working-retry":           {osc7501.StateWorking, "acceptEdits", StateWorking},
+	"claude/offline-working-text":            {osc7501.StateWorking, "acceptEdits", StateWorking},
+
 	"claude/background-shell-a":         {osc7501.StateIdle, "", StateWorking},
 	"claude/background-shell-b":         {osc7501.StateIdle, "", StateWorking},
 	"claude/blank-main-screen":          {noReport, "", StateUnknown},
@@ -262,14 +310,20 @@ func TestClaudeNoReportEqualsIdleReport(t *testing.T) {
 // allModes are the values of ExpectedMode the tests below try.
 var allModes = []string{"manual", "auto", "acceptEdits", "default", "plan", ""}
 
-// TestHiddenCursorRefuses351: the recorded screens of claude 2.1.351 are never
-// idle and never an empty composer, whatever the session reports and whatever
-// mode is expected. With a visible cursor only the screen after a turn is idle,
-// and only with an idle or done report and in its own mode.
+// offline reports whether a fixture is one of claude 2.1.351 that was recorded
+// offline. The others of that version come from a managed lead and have a hidden
+// cursor.
+func offline(rec recorded) bool { return strings.HasPrefix(rec.name, "offline-") }
+
+// TestHiddenCursorRefuses351: the screens of claude 2.1.351 that were recorded
+// from a managed lead are never idle and never an empty composer, whatever the
+// session reports and whatever mode is expected. With a visible cursor only the
+// screen after a turn is idle, and only with an idle or done report and in its
+// own mode.
 func TestHiddenCursorRefuses351(t *testing.T) {
 	n, idle := 0, 0
 	for _, rec := range loadAll(t) {
-		if rec.runtime != "claude" || rec.version != "2.1.351" {
+		if rec.runtime != "claude" || rec.version != "2.1.351" || offline(rec) {
 			continue
 		}
 		n++
@@ -329,8 +383,9 @@ func TestNarrowScreensRefuse351(t *testing.T) {
 		if rec.snap.Cols != 80 {
 			t.Fatalf("%s: recorded with %d columns, the narrowest known width is 80", rec.name, rec.snap.Cols)
 		}
-		rests := rec.name == "accept-idle-after-turn"
-		if got := c.Classify(replayInput(rec, osc7501.StateDone, "acceptEdits")); (got.State == StateIdle) != rests || !got.Screen.Known {
+		// The offline screens at 80 columns are in the tests below.
+		rests := rec.name == "accept-idle-after-turn" || offline(rec)
+		if got := c.Classify(replayInput(rec, osc7501.StateDone, "acceptEdits")); !offline(rec) && ((got.State == StateIdle) != rests || !got.Screen.Known) {
 			t.Errorf("%s at 80 columns: state %q, screen %+v", rec.name, got.State, got.Screen)
 		}
 		for cols := 20; cols < 80; cols++ {
@@ -394,5 +449,161 @@ func TestDialogsRefuseWithoutTheCursor(t *testing.T) {
 	}
 	if dialogs["claude"] == 0 || dialogs["codex"] == 0 {
 		t.Errorf("recorded dialogs by runtime: %v, want some of each", dialogs)
+	}
+}
+
+// offline351 returns the offline fixtures of claude 2.1.351 that keep says yes
+// to, and fails when their names are not want.
+func offline351(t *testing.T, keep func(recorded, screen.Reading) bool, want ...string) []recorded {
+	t.Helper()
+	var recs []recorded
+	var names []string
+	for _, rec := range loadAll(t) {
+		if rec.runtime == "claude" && rec.version == "2.1.351" && offline(rec) && keep(rec, readScreen(rec, t)) {
+			recs = append(recs, rec)
+			names = append(names, strings.TrimPrefix(rec.name, "offline-"))
+		}
+	}
+	slices.Sort(names)
+	slices.Sort(want)
+	if !slices.Equal(names, want) {
+		t.Errorf("the fixtures are %v, want %v", names, want)
+	}
+	return recs
+}
+
+// withoutWorkingLine blanks the rows of the working line above the composer. It
+// returns false when there is none.
+func withoutWorkingLine(s screen.Snapshot) (screen.Snapshot, bool) {
+	r := strings.Split(s.Text, "\n")
+	for i, l := range r {
+		if strings.HasPrefix(l, "✻ Connection refused") && strings.HasPrefix(r[i+1], "  retrying in") {
+			r[i], r[i+1] = "", ""
+			s.Text = strings.Join(r, "\n")
+			return s, true
+		}
+	}
+	return s, false
+}
+
+// TestFilledComposerHidesTheState351: the footer of a filled composer of claude
+// 2.1.351 is the resting one, also while the client works. The working line
+// above the composer refuses every recorded one of those, whatever the session
+// reports: a report that is late or lost makes none of them idle. Where the line
+// is not shown the idle comes from an idle or done report and says so, and
+// anything else the session reports, or no report, is not idle.
+func TestFilledComposerHidesTheState351(t *testing.T) {
+	filled := offline351(t, func(_ recorded, rd screen.Reading) bool { return rd.Composer && !rd.ComposerEmpty },
+		"blanks", "interrupted", "paste-after-text", "paste-at-menu", "paste-collapsed", "paste-command-menu",
+		"paste-one-line", "paste-three-lines",
+		"slash-menu", "text", "two-rows", "two-rows-cut",
+		"working-blanks", "working-paste", "working-paste-collapsed", "working-text")
+	for _, rec := range filled {
+		c := lookup(t, rec.runtime, rec.version)
+		works := strings.HasPrefix(rec.name, "offline-working-")
+		if rd := readScreen(rec, t); !rd.StateHidden || rd.Working != works || len(rd.Notes) != 1 {
+			t.Errorf("%s: StateHidden %v, Working %v, notes %q", rec.name, rd.StateHidden, rd.Working, rd.Notes)
+		}
+		if works {
+			neverIdleByLine(t, c, rec)
+		}
+		// The line's absence proves nothing: the rest is the same without it.
+		if s, ok := withoutWorkingLine(rec.snap); ok != works {
+			t.Errorf("%s: a working line %v", rec.name, ok)
+		} else {
+			rec.snap = s
+		}
+		if rd := readScreen(rec, t); !rd.StateHidden || rd.Working || len(rd.Notes) != 1 {
+			t.Errorf("%s: StateHidden %v, Working %v, notes %q", rec.name, rd.StateHidden, rd.Working, rd.Notes)
+		}
+		for name, st := range reportVariants(rec.runtime) {
+			for _, mode := range allModes {
+				where := rec.name + " report " + name + " mode " + mode
+				in := Input{Screen: rec.snap, Report: st, ExpectedMode: mode}
+				cl := c.Classify(in)
+				// The paste footer shows no mode. Every other one does, and it
+				// must be the expected one.
+				want := (name == "idle" || name == "done") && (rec.mode == "" || mode == rec.mode)
+				if (cl.State == StateIdle) != want || cl.ReportOnly != want || cl.ComposerEmpty {
+					t.Errorf("%s: state %q, ReportOnly %v, ComposerEmpty %v, want idle %v", where, cl.State, cl.ReportOnly, cl.ComposerEmpty, want)
+				}
+				if name == "working" && cl.State != StateWorking {
+					t.Errorf("%s: state %q, want working", where, cl.State)
+				}
+				checkProperty(t, c, in, cl, where)
+				checkTaskVeto(t, c, in, cl, where)
+			}
+		}
+	}
+
+	// Typed blanks in a working client with the cursor back at the first column:
+	// the composer and the footer are those of an empty one at rest. The line
+	// refuses it. Without the line only the report does.
+	back := loadFixture(t, "claude", "2.1.351", "offline-working-blanks-back")
+	c := lookup(t, back.runtime, back.version)
+	if rd := readScreen(back, t); !rd.ComposerEmpty || rd.StateHidden || !rd.Working {
+		t.Errorf("%s: %+v", back.name, rd)
+	}
+	neverIdleByLine(t, c, back)
+	back.snap, _ = withoutWorkingLine(back.snap)
+	if rd := readScreen(back, t); !rd.ComposerEmpty || rd.StateHidden || rd.Working {
+		t.Errorf("%s: %+v", back.name, rd)
+	}
+	for name, st := range reportVariants(back.runtime) {
+		cl := c.Classify(Input{Screen: back.snap, Report: st, ExpectedMode: back.mode})
+		if want := name == "idle" || name == "done"; (cl.State == StateIdle) != want {
+			t.Errorf("%s report %s: state %q, want idle %v", back.name, name, cl.State, want)
+		}
+	}
+	if cl := c.Classify(replayInput(back, osc7501.StateWorking, back.mode)); cl.State != StateWorking {
+		t.Errorf("%s with its own report: state %q, want working", back.name, cl.State)
+	}
+}
+
+// neverIdleByLine checks that a recorded screen with a working line is working
+// under every report that does not say more, and under none, in every mode.
+func neverIdleByLine(t *testing.T, c Classifier, rec recorded) {
+	t.Helper()
+	for name, st := range reportVariants(rec.runtime) {
+		for _, mode := range allModes {
+			cl := c.Classify(Input{Screen: rec.snap, Report: st, ExpectedMode: mode})
+			if cl.State == StateIdle || cl.ReportOnly {
+				t.Errorf("%s report %s mode %s: state %q, ReportOnly %v", rec.name, name, mode, cl.State, cl.ReportOnly)
+			}
+			if (name == "idle" || name == "done" || name == "none") && cl.State != StateWorking {
+				t.Errorf("%s report %s mode %s: state %q, want working", rec.name, name, mode, cl.State)
+			}
+		}
+	}
+}
+
+// TestMenusNeverIdle351: while a menu, a panel, a notice or a start question of
+// claude 2.1.351 is open, the session goes on reporting idle. None of these
+// screens is idle with an empty composer then, in any mode, so nothing is pasted
+// there. The command menu leaves the composer in place, and what was typed is in
+// it.
+func TestMenusNeverIdle351(t *testing.T) {
+	menus := offline351(t, func(rec recorded, rd screen.Reading) bool { return !rd.Known || rec.name == "offline-slash-menu" },
+		"config-menu", "help-panel", "mode-manual", "mode-plan", "model-picker", "notice-exit", "slash-menu", "start-key", "start-trust")
+	for _, rec := range menus {
+		c := lookup(t, rec.runtime, rec.version)
+		for name, st := range reportVariants(rec.runtime) {
+			for _, mode := range allModes {
+				where := rec.name + " report " + name + " mode " + mode
+				in := Input{Screen: rec.snap, Report: st, ExpectedMode: mode}
+				cl := c.Classify(in)
+				if cl.ComposerEmpty {
+					t.Errorf("%s: state %q with an empty composer", where, cl.State)
+				}
+				if rec.name == "offline-slash-menu" {
+					if cl.State == StateIdle && (!cl.ReportOnly || cl.Screen.ComposerText != "/") {
+						t.Errorf("%s: idle, ReportOnly %v, composer %q", where, cl.ReportOnly, cl.Screen.ComposerText)
+					}
+				} else if cl.State == StateIdle || cl.Screen.Known {
+					t.Errorf("%s: state %q, screen %+v, want an unknown screen", where, cl.State, cl.Screen)
+				}
+				checkProperty(t, c, in, cl, where)
+			}
+		}
 	}
 }

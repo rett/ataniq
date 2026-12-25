@@ -2,7 +2,9 @@
 # the "title" of each screen dump and the OSC 0/2 sequences of the pty logs
 # of the row3 and q13 sessions. Also those of claude 2.1.351, from the capture of
 # a managed lead ("Branch commit and check result", "Claude Code" and the empty
-# title); it showed no spinner glyph, also while it worked.
+# title); it showed no spinner glyph, also while it worked. The sessions of
+# 2.1.351 recorded offline had no other title than "Claude Code", some of them
+# with U+2733 before it at the start, and none while a start question was open.
 #
 # Fields, separated by one tab: runtime, busy, action required, title. The
 # title is the rest of the line and may be empty (a final tab is optional).

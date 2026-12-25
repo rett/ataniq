@@ -533,7 +533,7 @@ func TestOpenTaskVetoesIdle(t *testing.T) {
 		})
 	}
 	if seen["claude"] == 0 || seen["codex"] == 0 || hidden == 0 {
-		t.Errorf("idle fixtures by runtime %v, %d with the paste footer: want some of each", seen, hidden)
+		t.Errorf("idle fixtures by runtime %v, %d with a hidden state: want some of each", seen, hidden)
 	}
 }
 

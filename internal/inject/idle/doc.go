@@ -48,10 +48,14 @@
 // matches, the caller says which mode it expects), no dialog, no background
 // task and no working line. A busy title and a working report give working;
 // a report of error or clear gives unknown; idle, done or no report at all
-// leave the screen's answer. While a collapsed paste is in the composer
-// (screen.Reading.StateHidden, the footer "paste again to expand") the screen
-// shows neither the working line nor the shell count and no mode, so the
-// state comes from the report: without an idle or done report it is unknown.
+// leave the screen's answer. While a collapsed paste is in the composer (the
+// footer "paste again to expand") the screen shows neither the working line nor
+// the shell count and no mode, and while the composer of 2.1.351 holds anything
+// its footer shows the mode and neither of the two. Then
+// screen.Reading.StateHidden is true. The working line that 2.1.351 draws above
+// the composer still gives working; without it the state comes from the report:
+// without an idle or done report it is unknown. A mode that is shown must still
+// be the expected one.
 // That idle sets Classification.ReportOnly. It rests on the report alone and
 // does not rule out a background task that no report showed: only the fence's
 // check after its own paste may accept it, and every other consumer (status,
@@ -59,10 +63,12 @@
 //
 // The last rule but one, that no report leaves the screen's answer, holds for
 // claude 2.1.325 only (versions.Entry.IdleWithoutReport). claude 2.1.351 also
-// needs an idle or done report: with no report it is unknown. No recorded screen
-// of it is idle, because all of them have a hidden cursor. With a visible cursor
-// at a blank composer, the resting footer and such a report it is idle, and no
-// such screen is recorded yet.
+// needs an idle or done report: with no report it is unknown. The recorded screens
+// of a managed lead have a hidden cursor, so none of them is idle. The ones
+// recorded offline have a visible cursor, and an empty composer with a resting
+// footer and such a report is idle. A working client whose composer holds typed
+// blanks, with the cursor moved back to the first column, shows the same composer
+// and footer: the working line above the composer refuses it, and its report.
 //
 // The state does not say whether the composer is empty. Classification.
 // ComposerEmpty is copied from the screen reading and is separate: a composer

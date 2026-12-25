@@ -1,0 +1,23 @@
+{
+ "source": "offline/two-row-text",
+ "description": "typed text that wraps onto a second row; recorded offline",
+ "cols": 80,
+ "rows": 24,
+ "cursor_x": 46,
+ "cursor_y": 21,
+ "cursor_hidden": false,
+ "alt_screen": true,
+ "title": "Claude Code",
+ "faint": [],
+ "want": {
+  "known": true,
+  "composer": true,
+  "composer_text": "This line is longer than one row of the composer at eighty columns, so that\nthe client has to wrap it onto a second row.",
+  "cursor_in_composer": true,
+  "mode": "acceptEdits",
+  "notes": [
+   "filled composer: this version's footer then shows neither the working hint nor the shell count, so Working and BackgroundTask are not observed; take the working state from the OSC 7501 report"
+  ],
+  "state_hidden": true
+ }
+}
