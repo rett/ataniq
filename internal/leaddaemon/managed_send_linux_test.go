@@ -240,6 +240,16 @@ func (f *sendFixture) want(id, uncertain, result, reason string) {
 	}
 }
 
+// wantUnsettled is want for a send that the lock refused: its receipt names
+// lock, the uncertain send that the launch is held for.
+func (f *sendFixture) wantUnsettled(id, uncertain, lock string) {
+	f.t.Helper()
+	got := f.receipt(id, uncertain, "hello")
+	if want := (clientapi.LeadReceipt{Result: resultNotDone, Reason: clientapi.SendUnsettled, Launch: f.launch, UncertainID: lock}); got != want {
+		f.t.Fatalf("lead.send %s: receipt %+v, want %+v", id, got, want)
+	}
+}
+
 // refused holds a send that is refused: forbidden, or refused before its
 // admission with a reason of the list. forbidden and refusedBefore say which.
 func (f *sendFixture) refused(r clientapi.Response) {
@@ -327,6 +337,7 @@ func TestManagedSend(t *testing.T) {
 	t.Run("Results", testSendResults)
 	t.Run("ResultWords", testSendResultWords)
 	t.Run("UncertainLocksTheLaunch", testSendLock)
+	t.Run("UnsettledNamesTheUncertainSend", testSendUnsettledNames)
 	t.Run("RestartReadsTheLocks", testSendRestart)
 	t.Run("LockAfterALostOutcome", testSendLockLostOutcome)
 	t.Run("TwoSendsAtOnce", testSendAtOnce)
@@ -477,15 +488,15 @@ func testSendLock(t *testing.T) {
 	f.holder.set(true, injectSubmitted)
 	// The launch is locked: neither a send without the ID nor one that names
 	// another reaches the holder.
-	f.want("s2", "", resultNotDone, clientapi.SendUnsettled)
-	f.want("s3", "s2", resultNotDone, clientapi.SendUnsettled)
+	f.wantUnsettled("s2", "", "u1")
+	f.wantUnsettled("s3", "s2", "u1")
 	if n := len(f.holder.calls()); n != 1 {
 		t.Fatalf("%d holder requests, want 1", n)
 	}
 	// A send that names it proceeds; its own uncertain result locks again.
 	f.holder.set(true, sendAnswer(wire.InjectOutcomeUncertain, wire.InjectReasonNotSubmitted, wire.InjectWrittenPartial))
 	f.want("s4", "u1", resultUncertain, "not-submitted")
-	f.want("s5", "u1", resultNotDone, clientapi.SendUnsettled)
+	f.wantUnsettled("s5", "u1", "s4")
 	f.holder.set(true, injectSubmitted)
 	f.want("s6", "s4", resultDone, "")
 	// The seventh send of the minute waits for the next.
@@ -513,6 +524,57 @@ func testSendLock(t *testing.T) {
 	}
 }
 
+// testSendUnsettledNames holds that the refusal of a send to a locked launch
+// names the uncertain send, which settles nothing, and that a receipt read from
+// the journal names nothing.
+func testSendUnsettledNames(t *testing.T) {
+	f := newSendFixture(t)
+	f.openWindow(deskcontrol.OpSend)
+	f.holder.set(true, sendLost)
+	f.want("u1", "", resultUncertain, sendUnproven)
+	f.holder.set(true, injectSubmitted)
+	f.wantUnsettled("s2", "", "u1")
+
+	// The same command again, and its lookup, read the journal.
+	f.want("s2", "", resultNotDone, clientapi.SendUnsettled)
+	q, err := json.Marshal(clientapi.ReceiptLookup{Op: clientapi.OpLeadSend, Command: clientapi.LeadSend{Version: 1, CommandID: "s2", Launch: f.launch, WindowEpoch: f.epoch, Text: "hello"}.Command()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	looked := f.ask(clientapi.OpReceiptLookup, string(q))
+	got, err := clientapi.DecodeDeskReceipt(looked.Result, "s2")
+	if want := (clientapi.LeadReceipt{Result: resultNotDone, Reason: clientapi.SendUnsettled, Launch: f.launch}); err != nil || got != want {
+		t.Fatalf("lead.receipt = %+v, %v, want %+v", got, err, want)
+	}
+	if got, n := f.locks(), len(f.holder.calls()); !reflect.DeepEqual(got, f.lockOf("u1")) || n != 1 {
+		t.Fatalf("locks %v after %d holder requests, want u1 after 1", got, n)
+	}
+
+	// A wrong name is refused and gets the right one, which opens the launch.
+	refusal := f.receipt("s3", "s2", "hello")
+	if refusal.Result != resultNotDone || refusal.UncertainID != "u1" {
+		t.Fatalf("a send that names another message: %+v", refusal)
+	}
+	f.want("s4", refusal.UncertainID, resultDone, "")
+	calls := f.holder.calls()
+	if n := len(calls); n != 2 || calls[1].id != "s4" || strings.Contains(calls[1].text, "u1") {
+		t.Fatalf("holder requests %+v", calls)
+	}
+	f.want("s5", "", resultDone, "")
+
+	// Another principal's send can hold the launch under this command's own ID.
+	// The receipt then names nothing, and the next one names it.
+	ss := f.sends()
+	ss.mu.Lock()
+	for at := range f.lockOf("s5") {
+		ss.locks[at] = "s6"
+	}
+	ss.mu.Unlock()
+	f.want("s6", "", resultNotDone, clientapi.SendUnsettled)
+	f.x.cfg.Clock.(*leadunit.FakeClock).Advance(time.Minute)
+	f.wantUnsettled("s7", "", "s6")
+}
+
 func testSendRestart(t *testing.T) {
 	f := newSendFixture(t)
 	f.openWindow(deskcontrol.OpSend)
@@ -533,7 +595,7 @@ func testSendRestart(t *testing.T) {
 		t.Fatalf("after the restart %+v", c)
 	}
 	f.openWindow(deskcontrol.OpSend)
-	f.want("a1", "", resultNotDone, clientapi.SendUnsettled)
+	f.wantUnsettled("a1", "", "lost")
 	if n := len(f.holder.calls()); n != 1 {
 		t.Fatalf("%d holder requests, want 1", n)
 	}
@@ -541,7 +603,7 @@ func testSendRestart(t *testing.T) {
 	// A refused send settles nothing, after a restart too.
 	f.restart()
 	f.openWindow(deskcontrol.OpSend)
-	f.want("b1", "", resultNotDone, clientapi.SendUnsettled)
+	f.wantUnsettled("b1", "", "lost")
 	f.want("b2", "lost", resultDone, "")
 
 	// The uncertain send that a later send settled locks nothing again.
@@ -635,7 +697,7 @@ func testSendLockLostOutcome(t *testing.T) {
 		f := lockedThenLost(t)
 		// A send that names u1 is refused; its recorded refusal leaves the
 		// lock on s2.
-		f.want("s3", "u1", resultNotDone, clientapi.SendUnsettled)
+		f.wantUnsettled("s3", "u1", "s2")
 		if got := f.locks(); !reflect.DeepEqual(got, f.lockOf("s2")) {
 			t.Fatalf("locks %v after a refused send", got)
 		}
@@ -660,7 +722,7 @@ func testSendLockLostOutcome(t *testing.T) {
 			t.Fatalf("locks after the restart %v, want s2", got)
 		}
 		f.openWindow(deskcontrol.OpSend)
-		f.want("r1", "u1", resultNotDone, clientapi.SendUnsettled)
+		f.wantUnsettled("r1", "u1", "s2")
 		if n := len(f.holder.calls()); n != 1 {
 			t.Fatalf("%d holder requests, want 1", n)
 		}
@@ -905,7 +967,7 @@ func testSendAtOnce(t *testing.T) {
 	}{
 		{"FirstUncertain", func(string, string) (wire.Response, error) { return wire.Response{}, errors.New("lost") },
 			clientapi.LeadReceipt{Result: resultUncertain, Reason: sendUnproven},
-			clientapi.LeadReceipt{Result: resultNotDone, Reason: clientapi.SendUnsettled}, 2},
+			clientapi.LeadReceipt{Result: resultNotDone, Reason: clientapi.SendUnsettled, UncertainID: "d1"}, 2},
 		{"FirstDone", injectSubmitted, clientapi.LeadReceipt{Result: resultDone}, clientapi.LeadReceipt{Result: resultDone}, 3},
 	} {
 		t.Run("OtherIDWhileInHolder"+c.name, func(t *testing.T) {
@@ -966,7 +1028,7 @@ func testSendEndLetsGo(t *testing.T) {
 		if got, want := left(t, first, "c1"), (clientapi.LeadReceipt{Result: resultUncertain, Reason: sendUnproven, Launch: launch}); got != want {
 			t.Errorf("the send in the holder: %+v, want %+v", got, want)
 		}
-		if got, want := left(t, second, "c2"), (clientapi.LeadReceipt{Result: resultNotDone, Reason: clientapi.SendUnsettled, Launch: launch}); got != want {
+		if got, want := left(t, second, "c2"), (clientapi.LeadReceipt{Result: resultNotDone, Reason: clientapi.SendUnsettled, Launch: launch, UncertainID: "c1"}); got != want {
 			t.Errorf("the send that waited for it: %+v, want %+v", got, want)
 		}
 	})
@@ -1196,7 +1258,7 @@ func testSendPorts(t *testing.T) {
 	f.want("p2", "", resultNotDone, clientapi.SendBlocked)
 	f.holder.set(true, func(string, string) (wire.Response, error) { return wire.Response{}, errors.New("lost") })
 	f.want("p3", "", resultUncertain, sendUnproven)
-	f.want("p4", "", resultNotDone, clientapi.SendUnsettled)
+	f.wantUnsettled("p4", "", "p3")
 	f.holder.set(true, injectSubmitted)
 	f.want("p5", "p3", resultDone, "")
 	f.holder.set(false, nil)
