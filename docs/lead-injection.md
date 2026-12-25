@@ -117,7 +117,8 @@ delivery on a version, and only its two checks then decide what is written. For
 a live agent with `inject` on, the canary's config takes no `footer_mode` but
 `manual` and `auto`, which 2.1.351 never shows, so such a delivery is refused as
 not idle. A holder that is given `--expected-mode acceptEdits`, by hand or for a
-stand-in, has no such guard.
+stand-in, has no such guard. Pass A of the canary run does that: its stand-in
+replays two recorded screens of 2.1.351.
 
 The table is one variable in `internal/inject/versions`, and `versions.Tested`
 returns it; `idle.Tested` returns the same rows. `title.For`, `screen.For` and
