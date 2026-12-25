@@ -5,7 +5,9 @@
   that it takes messages (`takes_messages`), which no holder says yet. Each
   send has a durable admission and a receipt: `done` when submitted, `not-done`
   with the holder's reason when nothing was written, and `uncertain` otherwise.
-  An uncertain send locks its launch until a later send names it. The daemon
+  An uncertain send locks its launch until a later send names it. The refusal
+  of a send to a locked launch names the uncertain message, so the desk can
+  name it to the owner after a new login too. The daemon
   never sends again by itself, admits six sends a minute per principal and
   never stores the text. Release and canary builds, and a phase 1 waiver, have
   no send.

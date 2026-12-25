@@ -23,8 +23,9 @@ func publish(ctx context.Context, updates chan<- *deskScreen, s *deskScreen) boo
 	}
 }
 
-// Only the last notice and unresolved receipts survive a reconnect. Never
-// carry window state, grants, confirmations or keyboard input across it.
+// Only the last notice, unresolved receipts and, with them, the message that the
+// daemon named (see namedSend) survive a reconnect. Never carry window state,
+// grants, confirmations or keyboard input across it.
 type deskOutcome struct {
 	note     string
 	pending  pendingCommands

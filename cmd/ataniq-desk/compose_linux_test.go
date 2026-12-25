@@ -1314,3 +1314,351 @@ func TestDeskComposeEndedLaunchNote(t *testing.T) {
 		}
 	})
 }
+
+// sendRPC answers every send with receipt, or with err when it is set, and
+// keeps the requests.
+type sendRPC struct {
+	admitRPC
+	receipt clientapi.LeadReceipt
+	err     error
+	sent    []clientapi.LeadSend
+}
+
+func (r *sendRPC) Call(_ context.Context, _, _ string, params, result any) error {
+	s, ok := params.(clientapi.LeadSend)
+	if !ok {
+		return errors.New("not a send")
+	}
+	r.sent = append(r.sent, s)
+	if r.err != nil {
+		return r.err
+	}
+	raw, err := json.Marshal(clientapi.Admitted{CommandID: s.CommandID, Admission: "adm", Receipt: r.receipt})
+	*result.(*json.RawMessage) = raw
+	return err
+}
+
+// sendTo confirms and submits a message to a launch. It returns the request.
+func (r *sendRPC) sendTo(t *testing.T, s *deskState, target, launch string) (clientapi.LeadSend, error) {
+	t.Helper()
+	s.send = sendPrompt{
+		request:   clientapi.LeadSend{Version: 1, CommandID: sendCommandID(), Launch: launch, WindowEpoch: 7, Text: "hello"},
+		uncertain: s.pending.uncertainSend(target, launch),
+	}
+	shown := desk.Confirmation{Selection: desk.Selection{Target: target, Launch: launch, Epoch: 7}, Op: clientapi.OpLeadSend}
+	n := len(r.sent)
+	var outcome string
+	err := s.submitSend(t.Context(), r, shown, &outcome)
+	if len(r.sent) != n+1 {
+		t.Fatalf("%d sends for one confirmation", len(r.sent)-n)
+	}
+	return r.sent[n], err
+}
+
+// unsettledBy is the receipt of a send that the daemon refused because the
+// launch is held for the message id.
+func unsettledBy(id string) clientapi.LeadReceipt {
+	return clientapi.LeadReceipt{Result: "not-done", Reason: clientapi.SendUnsettled, UncertainID: id}
+}
+
+// namedStart is a worker whose first send, of the text hello, was refused for
+// the message id, which this desk did not know.
+func namedStart(t *testing.T, id string) (*controlFixture, *controlWorker) {
+	t.Helper()
+	f, w := composeStart(t)
+	f.set(func() { f.sendReceipts = []clientapi.LeadReceipt{unsettledBy(id)} })
+	w.compose("hello")
+	if w.screen.send.uncertain != "" {
+		t.Fatalf("a new desk names %q", w.screen.send.uncertain)
+	}
+	w.press('y')
+	if sent := f.sends(); len(sent) != 1 || sent[0].UncertainID != "" {
+		t.Fatalf("the first send: %v", sent)
+	}
+	return f, w
+}
+
+// asksAbout checks that the confirmation on the screen names the message id, and
+// that its request does not do so yet.
+func (w *controlWorker) asksAbout(id string) {
+	w.t.Helper()
+	page := string(w.screen.paint(30, testCols, time.Now()))
+	if w.screen.send.uncertain != id || !strings.Contains(page, "Message "+id+" to this launch is uncertain.") {
+		w.t.Fatalf("the confirmation names %q, want %q: %s", w.screen.send.uncertain, id, page)
+	}
+	if named := w.screen.send.request.UncertainID; named != "" {
+		w.t.Fatalf("the request names %q before the confirm key", named)
+	}
+}
+
+// A desk that knows of no uncertain message learns its ID from the refusal. The
+// next confirmation shows it, and only y there names it to the daemon.
+func TestDeskComposeNamed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const k = "from-another.desk"
+		f, w := namedStart(t, k)
+		if !strings.Contains(w.painted(), "not sent: an earlier message's outcome is uncertain; look at it first") ||
+			w.screen.draft.Body() != "hello" || w.screen.pending.count != 0 || w.screen.promptLive() {
+			t.Fatalf("%d unresolved, draft %q: %s", w.screen.pending.count, w.screen.draft.Body(), w.painted())
+		}
+		w.compose("")
+		w.asksAbout(k)
+		w.press('n')
+		if w.screen.promptLive() || len(f.sends()) != 1 {
+			t.Fatal("another key did not cancel, or it sent")
+		}
+		w.compose("")
+		w.asksAbout(k)
+		w.press('y')
+		sent := f.sends()
+		if len(sent) != 2 || sent[1].UncertainID != k {
+			t.Fatalf("after the confirm key: %v", sent)
+		}
+		if text, err := clientapi.SendText(sent[1]); err != nil || strings.Contains(text, k) {
+			t.Fatalf("the lead receives %q, %v", text, err)
+		}
+		if !strings.Contains(w.painted(), "lead.send: sent") || w.screen.pending != (pendingCommands{}) {
+			t.Fatalf("after done %+v is kept: %s", w.screen.pending.named, w.painted())
+		}
+		w.compose("again")
+		if page := string(w.screen.paint(30, testCols, time.Now())); w.screen.send.uncertain != "" || strings.Contains(page, "is uncertain") {
+			t.Fatalf("after done the confirmation names %q: %s", w.screen.send.uncertain, page)
+		}
+	})
+}
+
+// The daemon's ID counts before the desk's own latest entry, which stays in the
+// table and is named once the daemon's is settled.
+func TestDeskComposeNamedAfterLostSend(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const k = "k1"
+		f, w := composeStart(t)
+		f.set(func() { f.dropOp = clientapi.OpLeadSend })
+		w.compose("one")
+		lost := w.screen.send.request.CommandID
+		w.press('y')
+		if w.screen.waiting == "" {
+			t.Fatal("the reply was not lost:", w.painted())
+		}
+		f.set(func() {
+			f.epoch = 0
+			f.sendReceipts = []clientapi.LeadReceipt{unsettledBy(k), {Result: "done"}}
+		})
+		w.next()
+		w.press('w')
+		f.approveWorkerWindow(w)
+		w.compose("two")
+		w.asksAbout(lost)
+		w.press('y')
+		w.compose("")
+		w.asksAbout(k)
+		w.press('y')
+		if sent := f.sends(); len(sent) != 3 || sent[1].UncertainID != lost || sent[2].UncertainID != k {
+			t.Fatalf("sends %v", sent)
+		}
+		if p := w.screen.pending; p.count != 1 || p.items[0].Command.CommandID != lost || p.named != (namedSend{}) {
+			t.Fatalf("%d unresolved, kept %+v", p.count, p.named)
+		}
+		w.press('n')
+		if w.screen.pending.current().Command.CommandID != lost || !strings.Contains(w.painted(), "lead.send: unknown ("+lost+")") {
+			t.Fatal("n does not show the lost send:", w.painted())
+		}
+		w.compose("four")
+		w.asksAbout(lost)
+	})
+}
+
+// What each end of a send leaves of the ID the daemon named before, and of the
+// table. Every send here names that ID, and an older send of the desk is in the
+// table, which no end of another send takes out.
+func TestDeskComposeNamedOutcomes(t *testing.T) {
+	const target, launch, k = "t", "launch/1/a", "k1"
+	type end struct {
+		receipt clientapi.LeadReceipt
+		err     error
+		kept    string // the ID kept afterwards
+		counts  bool   // this send is in the table afterwards, and is the one named next
+		fails   bool   // the outcome is unknown
+	}
+	ends := map[string]end{
+		"refused before admission": {err: &clientapi.Error{Code: clientapi.CodeSendRefused, Message: clientapi.SendRefusedRate}, kept: k},
+		"typed refusal":            {err: &clientapi.Error{Code: clientapi.CodeBusy, Message: "busy"}, kept: k},
+		"unsettled with an ID":     {receipt: unsettledBy("k2"), kept: "k2"},
+		"unsettled without an ID":  {receipt: unsettledBy(""), kept: k},
+		"done":                     {receipt: clientapi.LeadReceipt{Result: "done"}},
+		"launch changed":           {receipt: clientapi.LeadReceipt{Result: "not-done", Reason: "launch-changed"}, kept: k},
+		"no reason":                {receipt: clientapi.LeadReceipt{Result: "not-done"}, kept: k},
+		"uncertain":                {receipt: clientapi.LeadReceipt{Result: "uncertain", Reason: "died"}, counts: true},
+		"reply lost":               {err: errors.New("connection closed"), counts: true, fails: true},
+		"reply not readable":       {receipt: clientapi.LeadReceipt{Result: "done", UncertainID: "k2"}, counts: true, fails: true},
+	}
+	for _, reason := range holderReasons {
+		ends["holder: "+reason] = end{receipt: clientapi.LeadReceipt{Result: "not-done", Reason: reason}}
+	}
+	for name, tc := range ends {
+		t.Run(name, func(t *testing.T) {
+			var s deskState
+			older := unresolved(clientapi.OpLeadSend, target, launch)
+			s.pending.add(older)
+			s.pending.named = namedSend{target, launch, k}
+			req, err := (&sendRPC{receipt: tc.receipt, err: tc.err}).sendTo(t, &s, target, launch)
+			if (err != nil) != tc.fails || req.UncertainID != k {
+				t.Fatalf("the send named %q and ended with %v", req.UncertainID, err)
+			}
+			want := namedSend{}
+			if tc.kept != "" {
+				want = namedSend{target, launch, tc.kept}
+			}
+			if s.pending.named != want {
+				t.Errorf("kept %+v, want %+v", s.pending.named, want)
+			}
+			table, next := []string{older.Command.CommandID}, tc.kept
+			if tc.counts {
+				table = append(table, req.CommandID)
+			}
+			if next == "" {
+				next = table[len(table)-1]
+			}
+			var got []string
+			for _, it := range s.pending.items[:s.pending.count] {
+				got = append(got, it.Command.CommandID)
+			}
+			if !slices.Equal(got, table) {
+				t.Errorf("the table has %q, want %q", got, table)
+			}
+			if named := s.pending.uncertainSend(target, launch); named != next {
+				t.Errorf("the next confirmation names %q, want %q", named, next)
+			}
+		})
+	}
+	// The daemon can name an entry of the desk's own. Its settlement takes that
+	// entry out and no newer one.
+	t.Run("an older entry of its own", func(t *testing.T) {
+		var s deskState
+		first, second := unresolved(clientapi.OpLeadSend, target, launch), unresolved(clientapi.OpLeadSend, target, launch)
+		s.pending.add(first)
+		s.pending.add(second)
+		s.pending.named = namedSend{target, launch, first.Command.CommandID}
+		req, err := (&sendRPC{receipt: clientapi.LeadReceipt{Result: "done"}}).sendTo(t, &s, target, launch)
+		if err != nil || req.UncertainID != first.Command.CommandID {
+			t.Fatalf("the send named %q, %v", req.UncertainID, err)
+		}
+		if s.pending.count != 1 || s.pending.items[0] != second || s.pending.uncertainSend(target, launch) != second.Command.CommandID {
+			t.Errorf("%d unresolved, the next is %q", s.pending.count, s.pending.uncertainSend(target, launch))
+		}
+	})
+}
+
+// The kept ID counts for its own lead and launch only, and only another lead's
+// refusal that names a message takes its place.
+func TestDeskComposeNamedElsewhere(t *testing.T) {
+	const a, b, launch, newer, k = "a", "b", "launch/1/a", "launch/2/b", "k1"
+	kept := namedSend{a, launch, k}
+	start := func() *deskState {
+		s := new(deskState)
+		s.pending.named = kept
+		return s
+	}
+	if s := start(); s.pending.uncertainSend(a, launch) != k || s.pending.uncertainSend(b, launch) != "" || s.pending.uncertainSend(a, newer) != "" {
+		t.Fatal("the kept ID is not that of its own lead and launch alone")
+	}
+	for name, rpc := range map[string]*sendRPC{
+		"done":      {receipt: clientapi.LeadReceipt{Result: "done"}},
+		"uncertain": {receipt: clientapi.LeadReceipt{Result: "uncertain"}},
+		"lost":      {err: errors.New("connection closed")},
+		"unsettled": {receipt: unsettledBy("")},
+	} {
+		for _, to := range [][2]string{{b, launch}, {a, newer}} {
+			s := start()
+			req, err := rpc.sendTo(t, s, to[0], to[1])
+			if (err != nil) != (rpc.err != nil) || req.UncertainID != "" || s.pending.named != kept || s.pending.uncertainSend(a, launch) != k {
+				t.Errorf("%s, to %v: named %q, %v, then kept %+v", name, to, req.UncertainID, err, s.pending.named)
+			}
+		}
+	}
+	s := start()
+	if _, err := (&sendRPC{receipt: unsettledBy("k2")}).sendTo(t, s, b, launch); err != nil || s.pending.named != (namedSend{b, launch, "k2"}) || s.pending.uncertainSend(a, launch) != "" {
+		t.Errorf("after the refusal for another lead: kept %+v, %v", s.pending.named, err)
+	}
+}
+
+// A prompt whose ID no longer counts cannot be confirmed.
+func TestDeskComposeNamedPromptHolds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		_, w := namedStart(t, "k1")
+		w.compose("")
+		w.asksAbout("k1")
+		shown := w.screen.confirm
+		if !w.screen.canSubmit(shown) {
+			t.Fatal("the prompt cannot be confirmed as it is shown")
+		}
+		for _, id := range []string{"k2", ""} {
+			s := w.screen.deskState
+			s.pending.named.id = id
+			if s.canSubmit(shown) {
+				t.Errorf("the prompt names k1 and can be confirmed with %q kept", id)
+			}
+			var outcome string
+			rpc := new(sendRPC)
+			if err := s.submit(t.Context(), rpc, shown, &outcome); err != nil || len(rpc.sent) != 0 || s.note != "Selection or permission changed. Action cancelled." {
+				t.Errorf("with %q kept: %d sends, %v, note %q", id, len(rpc.sent), err, s.note)
+			}
+		}
+	})
+}
+
+// The end of another lead's launch takes its sends out of the table and leaves
+// the kept ID, and a prompt that shows it, alone.
+func TestDeskComposeNamedAfterDrop(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, w := namedStart(t, "k1")
+		w.compose("")
+		w.asksAbout("k1")
+		s := w.screen.deskState
+		other := addOtherLead(f)
+		ended := unresolved(clientapi.OpLeadSend, other.Target, other.Launch.ID())
+		other.Launch = launchOf(15, "d")
+		s.rows = append(slices.Clone(s.rows), other)
+		s.pending.add(ended)
+		s.note = ""
+		kept := s.pending.named
+		s.dropEndedSends(new(deskOutcome))
+		if s.pending.count != 0 || s.note != droppedSend(ended.Command.CommandID) || kept.id != "k1" || s.pending.named != kept {
+			t.Fatalf("%d unresolved, kept %+v, note %q", s.pending.count, s.pending.named, s.note)
+		}
+		var outcome string
+		rpc := &sendRPC{receipt: clientapi.LeadReceipt{Result: "done"}}
+		if err := s.submit(t.Context(), rpc, s.confirm, &outcome); err != nil || len(rpc.sent) != 1 || rpc.sent[0].UncertainID != "k1" {
+			t.Fatalf("the prompt after the drop: %v, %v, note %q", rpc.sent, err, s.note)
+		}
+	})
+}
+
+// The kept ID crosses a lost connection. Nothing is sent by it, and the exit
+// does not list it, since it is no command of this desk.
+func TestDeskComposeNamedReconnect(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, w := namedStart(t, "k1")
+		f.set(func() {
+			f.epoch = 0
+			f.parent.Close()
+		})
+		for w.next(); w.screen.waiting == ""; w.next() {
+		}
+		w.next()
+		if w.screen.waiting != "" || w.screen.pending.named.id != "k1" || w.screen.draft.Body() != "" {
+			t.Fatalf("after the reconnect: kept %+v: %s", w.screen.pending.named, w.painted())
+		}
+		w.press('w')
+		f.approveWorkerWindow(w)
+		if len(f.sends()) != 1 {
+			t.Fatalf("sent by itself: %v", f.sends())
+		}
+		w.compose("hello")
+		w.asksAbout("k1")
+		w.end()
+		if got := w.outcome.diagnostic(); w.outcome.pending.named.id != "k1" || got != "" {
+			t.Errorf("exit diagnostic %q, kept %+v", got, w.outcome.pending.named)
+		}
+	})
+}

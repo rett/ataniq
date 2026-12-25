@@ -602,9 +602,9 @@ ah-switch [--root DIR] [--dry] ack --txn ID[,ID...] --asked WORDS
   with a kept one, ah-fetch --drop ID removes it`. A name there that is not of
   the form `<id>.<16 hex digits>` is no stage and is not shown. The line says
   that a stage is there, not that it passed: a stage takes the lock shared
-  too, so one that is still being made is listed, and so is the one just
-  switched to in the status that `ah-fetch` prints after its switch, before
-  it removes that stage as it ends.
+  too, so one that is still being made is listed. The status that `ah-fetch`
+  prints after its switch comes when it has removed the stage it switched to,
+  and lists that stage only when the removal failed.
 - `boot` qualifies `current` again after a reboot, with decisions
   inhibited meanwhile, and lifts only the inhibit it wrote itself; it takes
   only `--root` and `--allow-exec`. See "Boot requalification" under "The
@@ -1959,20 +1959,55 @@ It prints one line per hit and the exit status:
     `HIT unreadable ...`: the check could not read or resolve what the file
     names. Change the file (a plain `PATH` or a literal path in place of a
     built one, an `eval` or a glob option taken out, a file made readable), or
-    remove it, and run the check again. The check does not read these forms as
-    the shell may, so write the literal name in their place:
+    remove it, and run the check again. A name the check reports in a word
+    that sets nothing (`echo NAME=value`) is a finding as well: take the line
+    out. The check does not read these forms as the shell may, so write the
+    literal name in their place, or take the line out:
     - a glob with a negated bracket (`[!a]`, `[^a]`) or a class in a bracket
       (`[[:alpha:]]`): `env-source` for a profile, `env-syntax` for a unit,
       `release-syntax` for a Caddyfile;
     - a brace list (`{a,b}`, `x{1..3}`) in a sourced path: `env-source`;
-    - an option named by an expansion (`set -o $opt`, `set +o "$opt"`):
+    - a source of what a command prints or a descriptor holds (`. <(cmd)`,
+      `cmd | . /dev/stdin`: `env-source`; fish's `cmd | source`:
+      `env-syntax`);
+    - an option that is an expansion or holds one (`set -o $opt`, `set $x`,
+      `set -$x`, and in a function `declare $x`): `env-syntax`; write
+      `set -- $x` for a parameter;
+    - a variable whose name is an expansion or holds one, or a brace list
+      (`export "$n"`, `declare "$n=v"`, `export A{B,C}=v`, `env "$n=v" cmd`,
+      csh's `setenv $n v`, fish's `set $n v` and `set (cmd) v`):
       `env-syntax`;
-    - an exported variable named by an expansion (`declare -x "$n=v"`, and
-      `typeset`, `readonly` and `local` with `-x`): `env-syntax`.
+    - an assigning expansion that sets the variable another one names
+      (`${!n:=v}`), or that has any of zsh's flags (`${(P)n::=v}`,
+      `${(U)n::=v}`): `env-syntax`; write the assignment plainly (`n=v`);
+    - a `'` in a `${...}` inside double quotes that shells read differently
+      (`"${X:-it's}"`): `env-syntax`; put the text in a variable of its own;
+    - a word behind `>!`, `>>!`, `>&!`, `&>!`, `&>>!` or `<>!` (`cmd >! file`),
+      which shells read differently: `env-syntax`; write `>|`, which writes over
+      the file under `noclobber` too in bash, dash and zsh, or a plain `>`;
+    - zsh's `>>|`, `>&|`, `&>|`, `>>&|` and `>>&!` (csh has the last too):
+      `env-syntax`; write `>|` or `>>`, and `2>&1` behind the file for both
+      outputs;
+    - digits or a `{NAME}` before a redirection where a source has its path
+      (`. 10>file`, `. {fd}>file`), which is the path for dash: `env-syntax`; put
+      the redirection behind the path;
+    - a command that starts with `<(...)` or `>(...)` (`<( ) . file`):
+      `env-syntax`; take it out;
+    - a word of the command behind the file of `&>` or `&>>` (`cmd &>file arg`,
+      `&>file cmd`), which starts another command in dash: `env-syntax`; put the
+      redirection last (`cmd arg &>file`), or write `>file 2>&1`;
+    - a `<(...)` or `>(...)` in a `[[ ... ]]` that is not closed before the `]]`,
+      or that holds a `]]` itself: `env-syntax`; run the command before the
+      conditional;
+    - a here-document inside `<(...)` or `>(...)`: `env-syntax`. One inside
+      `$(...)` or an array can make a clean file `env-syntax` when it holds an
+      apostrophe (`it's`): take the apostrophe out, or move the text to a file
+      of its own.
 
     A file that sets `ZDOTDIR`, an assigning expansion such as
     `${ZDOTDIR:=...}` included, is `env-syntax` too: take the setting out and
-    keep zsh's startup files in the home.
+    keep zsh's startup files in the home. So is one that sets `GLOBIGNORE`:
+    take it out.
 
     A package whose profile needs such a form, or cannot be read by the check
     for another reason, is not installed on this host: remove it.
@@ -2260,12 +2295,48 @@ link above the last component does not change the ID and is not refused.
   a `.fish` file, `set` (a query, `set -q`, and an erasure, `set -e`, set
   nothing; a command after `and`, `or`, `not` or `begin` is read), and the
   name an assigning expansion sets (`${NAME=...}`, `${NAME:=...}`, zsh's `${NAME::=...}`), also in double
-  quotes; comments, single-quoted text, other values, substitutions and
-  here-documents are never read for names, and a `[[ ... ]]` conditional
+  quotes, with a subscript (`${NAME[0]:=...}`) and behind zsh's `=`, `^` and
+  `~` (`${=NAME:=...}`), in backquotes and in a here-document whose delimiter
+  is not quoted; comments, other values, and the commands
+  in a substitution or a here-document are never read for names (but for the
+  command in fish's `(cmd)`, which is read as one), and single-quoted text is
+  not searched for expansions (but a quoted word `'NAME=value'` among the
+  arguments of a command counts, see below). In a `${...}`
+  inside double quotes shells differ on a `'`: one whose text up to the next
+  `'` holds a `}`, `"`, `$` or a backquote, or ends in a backslash, is
+  `HIT incomplete env-syntax <file>`, and a `[[ ... ]]` conditional
   is one expression up to its `]]` (a parenthesis of a regular
-  expression in it starts no command). A command behind `builtin` or
-  `command` (`command -p` and `--` included) is read as if it stood alone;
-  `command -v` and `command -V` only look one up and set nothing. A function
+  expression in it starts no command), and a command right after the `]]` is
+  read. Behind a redirection, an assignment or a word such as `command`, a `[[`
+  is a word like any other (`2>file [[ x || . ~/x` sources `~/x`). A `<(` or
+  `>(` in a conditional that is not closed before the `]]`, or that holds a
+  `]]` itself, is `HIT incomplete env-syntax <file>`, and the lines after it are
+  read. A word `NAME=value` among the
+  arguments of any other command counts too, whatever the command is
+  (`nohup env NAME=value cmd`, `$cmd NAME=value`, and so `echo NAME=value`);
+  only the words of `alias`, of sh's `set` and of a `for` list, and those after
+  a sourced path, do not. A command behind `builtin`, `command`, `exec`,
+  `time` or zsh's `noglob`, `nocorrect` and `-` (`command -p` and `--`
+  included) is read as if it stood alone;
+  `command -v` and `command -V` only look one up and set nothing. A
+  redirection before or between the words of a command (`2>/dev/null export
+  NAME=value`, `{fd}>file`) is passed over with its descriptor and its target.
+  dash knows descriptors of one digit only: for it `10` and `{fd}` are words, so
+  a source with one where its path stands (`. 10>file`) is `HIT incomplete
+  env-syntax <file>`, and behind `<<` they are the here-document's delimiter. A
+  process substitution (`<(cmd)`) is one word, whose commands are not read; one
+  that a command starts with makes the file incomplete too, since an empty one
+  is no word for bash and the next word is the command. Shells differ on some
+  redirections. A word behind `>!`, `>>!` or `>&!` is the file for zsh and csh.
+  For bash the file is named `!` and the word belongs to the command (`. >! ~/x`
+  sources `~/x`), and so it is for dash, which refuses only `>&!`. The same goes
+  for `&>!` and `&>>!`, and `<>!` is treated alike. `>>|`, `>&|`, `&>|`,
+  `>>&|` and `>>&!` are zsh's, the last csh's too, and dash reads
+  `&>|` as a `&` and a `>|`. A `&>` or `&>>` ends the command in dash, so a word
+  behind its file starts another one (`cmd &>file . ~/x` sources `~/x`); with no
+  such word, as in `cmd &>/dev/null`, nothing differs. A file with one of these
+  is read as bash, dash and zsh each do and is `HIT incomplete env-syntax <file>`
+  as well. A function
   body (`NAME() { ... }`, `function NAME { ... }`) is followed by its braces:
   a plain `local`, `declare` or `typeset` in it is the function's own
   variable and is passed over, but one with a global or export flag
@@ -2273,11 +2344,22 @@ link above the last component does not change the ID and is not refused.
   sets the login's variable or one every program the function starts
   sees, so each name it assigns counts, and so does each name a
   `readonly` in a function assigns (it is global). An `export` keeps
-  counting everywhere, and one whose name is an expansion cannot be
-  parsed; nor can a `declare`, `typeset` or `readonly` with `-x`, or a
-  `local -x` in a function, whose name is an expansion. Without `-x` such a
-  declaration is passed over (`-g` alone and `+x` included), and so is a
-  `local` outside a function.
+  counting everywhere. Where a written name would be a finding, a name the
+  check cannot know (one that holds an expansion or a brace list, or is longer
+  than 128 bytes) is `HIT incomplete env-syntax <file>`: of `export`,
+  `setenv`, fish's `set` and `env NAME=value`, of a `declare`, `typeset` or
+  `readonly` outside a function, with `-x` or without, and of a global or
+  exported declaration in one. So is an option of `set`, or of a `declare`,
+  `typeset` or `readonly` in a function, that starts with an expansion or
+  holds one. A word with no `=` after `declare -f`, `-F` or `-p` sets nothing
+  and is passed over, and so is a `local` outside a function.
+
+  Still not found: what `read` and `printf -v` set, a name reference
+  (`declare -n`), the variable of a `for`, an option of `local` built from an
+  expansion, a built name in an argument of another command
+  (`nohup env "$n=v" cmd`), what a command named by an expansion does with
+  words other than `NAME=value`, and what stands between an apostrophe in a
+  here-document inside `$(...)` or an array and the next `'` of the file.
 
   The startup files are read as one scan: the system's
   (`/etc/environment`, `/etc/profile`, `/etc/bash.bashrc`, the zsh system
@@ -2299,7 +2381,9 @@ link above the last component does not change the ID and is not refused.
   read them differently: a glob with a negated bracket (`[!a]`, `[^a]`) or
   with a class in a bracket (`[[:alpha:]]`, `[[.a.]]`, `[[=a=]]`), and a brace
   list (`{a,b}`, `x{1..3}`), a quoted one, which the shell reads literally,
-  included. Each is `HIT incomplete env-source <file>`.
+  included. Each is `HIT incomplete env-source <file>`. So is a path below
+  `/dev`, `/proc` or `/sys` (`/dev/stdin`, `/proc/self/fd/0`): what it holds
+  depends on who runs the file.
   `$XDG_CONFIG_HOME` stands for the home's `.config` and for every folder
   a startup file gives `XDG_CONFIG_HOME` (`export XDG_CONFIG_HOME=...`,
   `XDG_CONFIG_HOME=...` in an environment file), resolved like a source's
@@ -2312,11 +2396,13 @@ link above the last component does not change the ID and is not refused.
   bytes of the one that sets it. A root file that sources below such a folder
   is not blamed for it. Any other
   source at the top level or in a top-level loop (a relative path,
-  another variable, a command substitution, an array) is
+  another variable, a command or process substitution, an array) is
   `HIT incomplete env-source <file>`. A source in a function body runs
   only when the function is called, not at login: one the check can
   resolve is read, and one it cannot is `HIT incomplete env-source
-  <file>` too.
+  <file>` too. A `source` in a `.fish` file that names no file, or names it by
+  a command substitution (`cmd | source`, `source (cmd | psub)`), is
+  `HIT incomplete env-syntax <file>`.
 
   A unit or manager file is read by its `Environment=`,
   `DefaultEnvironment=`, `ManagerEnvironment=` and `PassEnvironment=`
@@ -2331,14 +2417,14 @@ link above the last component does not change the ID and is not refused.
   `/etc/environment`, `environment.d` and the files `EnvironmentFile=`
   names are `KEY=VALUE` lines; `~/.pam_environment` is read by its first
   word. What the check cannot parse (an unclosed quote or substitution, a
-  here-document that never ends, an `export` or a declaration with `-x` whose
-  name is an expansion, another specifier, a line that is not `KEY=VALUE`) is
+  here-document that never ends, a name or an option the check cannot know
+  (see above), another specifier, a line that is not `KEY=VALUE`) is
   `HIT incomplete env-syntax <file>`; so is a profile that changes what a
   glob matches or runs a command the check does not read: `shopt`, `setopt`,
   `unsetopt` or `set -o` naming an option with `glob` in its name (`dotglob`,
   `globdots`, `extglob`, `extendedglob`, `nocaseglob`; not `nullglob` or
-  `failglob`) or an expansion (for `set`, only as the word right after `-o`,
-  `+o` or a group such as `-eo`), an assignment to `GLOBIGNORE`, a `(` right
+  `failglob`) or an expansion (for `set`, only where an option or the name
+  after `-o`, `+o` or a group such as `-eo` stands), a `(` right
   after a sourced path (zsh's glob qualifier `*(D)`, bash's `!(x)`), and
   `eval` with an argument. The check matches a glob as the shell does with
   none of these set, so a profile that sets one is not read as it would run.
@@ -2349,7 +2435,8 @@ link above the last component does not change the ID and is not refused.
   a declaration, `env`, `setenv`, fish's `set` or an assigning expansion
   (`${ZDOTDIR=...}`, `${ZDOTDIR:=...}`, zsh's `${ZDOTDIR::=...}`). A `read
   ZDOTDIR` and a `printf -v ZDOTDIR` are not found. An `unset ZDOTDIR` and a
-  plain use (`$ZDOTDIR`, `${ZDOTDIR:-...}`) are no hit.
+  plain use (`$ZDOTDIR`, `${ZDOTDIR:-...}`) are no hit. All of this goes for
+  `GLOBIGNORE` too: bash then matches other files than the check does.
 - `process`: a running process whose name or executable is named like an
   executable of `ai-names.list`. A process that ends while it is read (its
   `/proc` folder is gone) and a kernel thread are passed over. Only a

@@ -130,13 +130,15 @@ options, the type, no `no-touch-required`, and no key on two accounts.
   mode 0644, in folders only root can write. Each desk home is a root-owned
   folder that group and others cannot write, and nothing below it (found at any
   depth, links not followed) is owned by the desk account, writable by a group
-  it is in or by others, or a link. The state folder is `root:root` 0755 and
+  it is in or by others, a link, or a folder on another filesystem than the
+  home (the check does not search it). The state folder is `root:root` 0755 and
   each desk account has its own folder in it, owned by it, mode 0700. The desk
   folder in the instance's runtime folder is root's, has the desk group and
   mode 0750; the desk socket, when it is there, is root's with the desk group
   and mode 0660, and it is made by the system manager: the socket unit is
-  there, root's, and sets its listen path, user, group, mode and descriptor name
-  once each as the layout says; it hands its connections to the daemon (a
+  there, root's, in folders only root can write (`/etc/systemd` and
+  `/etc/systemd/system` are not links), and sets its listen path, user, group,
+  mode and descriptor name once each as the layout says; it hands its connections to the daemon (a
   `Service=` it gives is `ataniqd.service`, an `Accept=` it gives is `no`; with no
   `Service=` systemd pairs `ataniqd-desk.socket` with `ataniqd-desk.service`, not
   with `ataniqd.service`, and the kit does not judge that, see Limits); and
@@ -212,6 +214,7 @@ with `#` are ignored):
 | `pwclass ACCOUNT CLASS` | the class of a desk account's password field: `star` (`*`), `bang` (`!`, `!!` or `!*`), `empty`, `hash` (anything else, a locked hash `!$...` too), `missing` (no entry) or `unreadable` (no readable shadow file) |
 | `group NAME:GID:MEMBERS` | every line of `/etc/group` |
 | `stat KIND UID GID MODE PATH` | KIND `d`, `f`, `l` (link, never followed), `s` (socket) or `o`; MODE octal with the special bits, from `stat -c %a`; `missing - - - PATH` or `unreadable - - - PATH` when the path cannot be read; for the desk map, `desk.conf`, the desk socket folder and socket, the state folders, each key file, the socket unit, each desk home and every entry below it (at any depth, on one filesystem), the unit of each desk account's user service manager (its record ends with `-> TARGET` when it is a link), and every folder above each of them. An at sign in a path is written as a plus sign |
+| `homemount PATH` | a folder below a desk home whose device number is not the home's, so it is on another filesystem (a mount point, a btrfs subvolume) and the collector did not go into it: nothing below it is in any record. It follows the folder's `stat` record. An at sign in the path is written as a plus sign. A bind mount of the same filesystem has the home's number and is searched like a folder |
 | `deskmapsize BYTES`, `deskmapeof lf`, `nolf` or `empty`, `deskmapbad COUNT` | the size of the desk map, whether its last byte is a line feed, and how many of its bytes are neither a line feed nor printable ASCII |
 | `deskmap N TEXT` | line N of the desk map, a comment line as `#` alone (a link, or a file that is not regular, is not read) |
 | `deskconfsize BYTES`, `deskconfbad COUNT`, `deskconf N TEXT` | the size of `desk.conf`, how many of its bytes are neither printable ASCII nor a tab, a carriage return or a line feed, and its lines the same way as the desk map's (tabs and carriage returns kept, as the desk binary trims them) |
@@ -223,7 +226,7 @@ with `#` are ignored):
 | `crondeny`, `cronallow`, `atdeny`, `atallow ACCOUNT yes`, `no`, `nofile` or `unreadable` | whether the desk account is a whole line of that file (`nofile`: an allow file that is not there); no other name of those files is printed |
 | `yama N` or `yama missing` | `/proc/sys/kernel/yama/ptrace_scope` |
 | `sysctl ORDER PATH VALUE` | each assignment of `kernel.yama.ptrace_scope` in `/etc/sysctl.d`, `/run/sysctl.d`, `/usr/local/lib/sysctl.d` and `/usr/lib/sysctl.d` (by file name across them, an earlier folder hiding a file of the same name) and then in `/etc/sysctl.conf` |
-| `sockunit KEY VALUE` | the `[Socket]` lines of the socket unit, read as systemd reads them (leading blanks stripped; blank and comment lines skipped; an empty value as `-`); a line of that section the check cannot read as `KEY=VALUE`, or that ends in a backslash, is a `badline sockunit N`, a stop |
+| `sockunit KEY VALUE` | the `[Socket]` lines of the socket unit, read as systemd reads them (leading blanks stripped; blank and comment lines skipped; an empty value as `-`); a line of that section the check cannot read as `KEY=VALUE`, or that ends in a backslash, is a `badline sockunit N`, a stop. The unit is not read, and has no `sockunit` record, when it is a link or when `/etc/systemd` or `/etc/systemd/system` is, nor when it or one of the two folders is not root's or can be written by its group or by others |
 | `unit KIND PATH` or `unit l PATH -> TARGET` | each entry named like the socket unit, like its drop-in folder or like the prefix folder `ataniqd-.socket.d`, in the system unit search paths, two levels down; and, of a folder `socket.d` that lies directly in a search path, each `*.conf` file or link, or `socket.d` itself when it is a link (never followed) or on another filesystem than its search path (kind `d`, not entered); and each link directly in a search path whose name ends in `.socket` (not the unit's own) and whose target contains `ataniqd-desk.socket` (it is a finding only when that is one of the target's parts; the target is not resolved or opened). Any other `socket.d` with no `*.conf` gives no record |
 | `badname PATH`, `badline WHAT N` | something the collector could not list safely or parse: a stop |
 
@@ -336,6 +339,9 @@ named), the case of `self-test/` that trips it, and the kind it prints:
 102. [dev 4.3] desk.conf that names the recordings folder of the dev launch (case `desk-conf-dev-recordings`: `DeskConfDevSocket`)
 103. [N2 4.2] a link that gives the socket unit a second name (case `desk-socket-alias`: `DeskSocketNotFromManager`)
 104. [N2 4.2] a folder for the drop-ins of all socket units on another filesystem than its unit path (case `desk-socket-type-folder-mount`: `DeskSocketNotFromManager`)
+105. [N4 5.4] a folder in a desk home that is on another filesystem than the home, which the check does not search (case `desk-home-mount`: `DotfileWritable`)
+106. [N2 4.2] the socket unit below a folder that is a link (case `desk-socket-unit-folder-link`: `DeskSocketNotFromManager`)
+107. [N2 4.2] the socket unit below a folder that others can write (case `desk-socket-unit-folder-writable`: `DeskSocketNotFromManager`)
 
 ## When the kit stops
 
@@ -422,10 +428,15 @@ not owned by root, or can be written by its group or by others, or a folder
 above it can. Make the home a folder of root that nobody else can write.
 
 **16. DotfileWritable.** Something in a desk home is owned by the desk account,
-can be written by a group the account is in or by others, or is a link. The home
-should hold nothing the account can change, so that no rc file or startup file
-can be planted: remove it as root, or make it root's and not writable by the
-account.
+can be written by a group the account is in or by others, is a link, or is a
+folder on another filesystem than the home (a mount point, or a btrfs
+subvolume, which has a device number of its own). The check does not go into
+such a folder, so what is below it cannot be judged, and it is refused even
+when it is empty. The home should hold nothing the account can change, so that
+no rc file or startup file can be planted: remove it as root, or make it
+root's and not writable by the account; for a folder on another filesystem,
+take the mount away, or the folder. A bind mount of the same filesystem has the
+device number of the home and is searched like a folder.
 
 **17. DeskStateFolder.** The desk state folder is not `root:root` with mode 0755,
 or the folder of a desk account in it is missing, is not owned by that account,
@@ -444,7 +455,11 @@ group. Give it the desk group.
 **21. DeskSocketNotFromManager.** The desk socket is not made by the system
 manager as the layout says: the socket is not owned by root with the desk group
 and mode 0660; or the socket unit is missing, is not a regular file of root that
-others cannot write, or does not set `ListenStream` to the desk socket's path,
+others cannot write, stands below a folder that is a link, is not root's or can
+be written by others (`/etc/systemd` and `/etc/systemd/system`, and any other
+folder above it; the kit does not read the unit through a link there, nor when
+it or one of those two folders is not root's or can be written by others, and a
+unit that someone else can replace after the check is never clean), or does not set `ListenStream` to the desk socket's path,
 `SocketUser` to root, `SocketGroup` to the desk group, `SocketMode` to 0660 and
 `FileDescriptorName` to the descriptor name, once each (and no other way to
 listen); or it gives a `Service` other than the daemon's unit, or an `Accept`
@@ -468,7 +483,10 @@ unit, which gets the drop-ins of that name too) is refused with or without a
 folder for them: the layout has no second name, and the kit does not work out
 which link wins or follow the target. Remove the link that gives the second
 name. A link in a wants folder, such as `sockets.target.wants/ataniqd-desk.socket`,
-is no alias and stays. Fix the unit as root, and have the system manager make
+is no alias and stays. Make `/etc/systemd` and `/etc/systemd/system` real
+folders of root that others cannot write (the distribution makes both so, mode
+0755). Any other unit path that is a link is searched through it, as systemd
+does, and is not refused for it. Fix the unit as root, and have the system manager make
 the socket again. An absent socket is only a note: it appears when the unit first listens.
 
 **22. DesksMapWorldReadable.** The desk map can be read by others. N4's older

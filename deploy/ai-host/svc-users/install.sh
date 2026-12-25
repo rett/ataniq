@@ -95,13 +95,15 @@ EGRESS_HOST_PORT=841
 # resolved at install time.
 RENDER_DENY='localhost link-local multicast 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7'
 
-# The system's own folders of units, tmpfiles.d and sysctl.d files, and the
-# file that names the sources of its accounts and groups.
+# The system's own folders of units, tmpfiles.d, sysctl.d and modules-load.d
+# files, and the file that names the sources of its accounts and groups.
 UNIT_DIR=/etc/systemd/system
 NSSWITCH=/etc/nsswitch.conf
 TMPFILES_DIR=/etc/tmpfiles.d
 SYSCTL_DIR=/etc/sysctl.d
+MODULES_DIR=/etc/modules-load.d
 YAMA=/proc/sys/kernel/yama/ptrace_scope
+VSOCK_MODE_PROC=/proc/sys/net/vsock/child_ns_mode
 # The login shells an account of the kit may have, in the order they are
 # chosen; /bin/false when none of the three is there.
 SHELLS='/usr/sbin/nologin /usr/bin/nologin /sbin/nologin /bin/false'
@@ -598,6 +600,8 @@ load_names() {
   RENDER_WITNESS_PATH=$N_RENDER_WITNESS_RUN/$RENDER_WITNESS_SOCK
   TMPFILES_BASE=$TMPFILES_DIR/$STEM.conf
   SYSCTL_FILE=$SYSCTL_DIR/60-$STEM-yama.conf
+  VSOCK_MODULE_FILE=$MODULES_DIR/60-$STEM-vsock.conf
+  VSOCK_SYSCTL_FILE=$SYSCTL_DIR/60-$STEM-vsock.conf
   LAUNCHER_CONFIG=$(dir_of "$N_LAUNCHER_DIGESTS")
   HOME_CONFIG_DIR=$(dir_of "$N_HOME_CONFIG")
   PROJECTS_DIR=$(dir_of "$N_LAUNCHER_PROJECTS")
@@ -987,12 +991,26 @@ r_sysctl() {
   tx 'kernel.yama.ptrace_scope = 2'
 }
 
+r_vsock_module() {
+  T=
+  tx '# Ataniq managed layout: load the vsock module at boot (install.sh, phase base)'
+  tx 'vsock'
+}
+
+r_vsock_sysctl() {
+  T=
+  tx '# Ataniq managed layout: vsock mode local, which a managed start needs (install.sh, phase base)'
+  tx 'net.vsock.child_ns_mode = local'
+}
+
 # text_for ID sets T to the text of the file step ID: the one place that maps a
 # step to its text, for the plan and for the apply.
 text_for() {
   case $1 in
     base.file.tmpfiles) r_tmpfiles_base ;;
     base.file.sysctl) r_sysctl ;;
+    base.file.vsock-module) r_vsock_module ;;
+    base.file.vsock-sysctl) r_vsock_sysctl ;;
     base.unit.top-slice) r_top_slice ;;
     base.unit.home) r_home ;;
     base.unit.launcher-socket) r_launcher_socket ;;
@@ -2068,6 +2086,8 @@ plan_base() {
   SID=base.sysctl
   [ "$RUN" = 0 ] || state_sysctl
   rstep base.sysctl "$SYSCTL_FILE" sysctl -p "$SYSCTL_FILE"
+  fstep base.file.vsock-module "$VSOCK_MODULE_FILE" root root 0644
+  fstep base.file.vsock-sysctl "$VSOCK_SYSCTL_FILE" root root 0644
   fstep base.unit.top-slice "$UNIT_DIR/$TOP_SLICE" root root 0644
   fstep base.unit.home "$UNIT_DIR/$N_HOME_UNIT" root root 0644
   fstep base.unit.launcher-socket "$UNIT_DIR/$N_LAUNCHER_SOCKET" root root 0644
@@ -2271,6 +2291,7 @@ next_base() {
   else
     say "- The dev deploy kit (qualification/devlaunch/) installs the dev executables in $N_LIB_DIR and their digests; this kit does not."
   fi
+  say "- The two vsock files ($VSOCK_MODULE_FILE, $VSOCK_SYSCTL_FILE) take effect at the next boot: the kit loads no module and sets no value. Reboot before the first managed lead, then $VSOCK_MODE_PROC must read local. The kernel keeps the first value written until a reboot."
   next_init
   say "- Then the home: docs/home.md, Managed serving, with --config $N_HOME_CONFIG (state root $N_HOME_ROOT/state, binding folder $N_HOME_RECORDS); the home's config file and $N_MANAGED_CONFIG are yours to write."
   say "- Then phase project once per project: $ME --run --names FILE --phase project --number NN"
@@ -2578,6 +2599,8 @@ self_test() {
     st_cmp "$_m" base.file.tmpfiles "$TMPFILES_BASE"
     st_cmp "$_m" instance.file.tmpfiles "$TMPFILES_INST"
     st_cmp "$_m" base.file.sysctl "$SYSCTL_FILE"
+    st_cmp "$_m" base.file.vsock-module "$VSOCK_MODULE_FILE"
+    st_cmp "$_m" base.file.vsock-sysctl "$VSOCK_SYSCTL_FILE"
     NUMBER=$SAMPLE_NUMBER
     for PHASE in base project instance; do
       build_plan
