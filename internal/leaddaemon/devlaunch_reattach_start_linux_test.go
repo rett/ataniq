@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -853,4 +854,142 @@ func TestDevLaunchReattachStartBound(t *testing.T) {
 		t.Errorf("log:\n%s", s)
 	}
 	wantNoMarker(t, "the log", log.String())
+}
+
+// Each lead ends with the waiver that it was started under, however many
+// daemons it outlives, and no other lead ends with it.
+func TestDevLaunchReattachOwnExpiry(t *testing.T) {
+	h := newRSHost(t, time.Hour, 5*time.Hour)
+	alpha := h.restart(rsAlpha)[0]
+	b := h.start(1, nil)
+	h.back(b, alpha)
+	beta := h.lead(b, rsBeta)
+	h.stop(b)
+	handed := b.handed()
+	if handed == nil {
+		t.Fatalf("no second file\nlog:\n%s", b.log)
+	}
+	got := map[string]handoverOwnWaiver{}
+	for _, l := range handed.Leads {
+		got[l.Role.Project()] = l.Waiver
+	}
+	if want := map[string]handoverOwnWaiver{
+		rsAlpha: {Digest: h.record(0).Digest, NotAfter: h.first.Add(time.Hour)},
+		rsBeta:  {Digest: h.record(1).Digest, NotAfter: h.first.Add(5 * time.Hour)},
+	}; !maps.Equal(got, want) {
+		t.Fatalf("handed over with the waivers %v, want %v", got, want)
+	}
+
+	x := h.start(2, nil)
+	h.back(x, alpha)
+	h.back(x, beta)
+	h.counted(x, 2, 2, 0)
+	h.clock.Advance(time.Hour - time.Second)
+	time.Sleep(50 * time.Millisecond)
+	if len(h.signals(alpha)) != 0 {
+		t.Fatal("stopped before its end")
+	}
+	h.clock.Advance(time.Second)
+	// The watch looks at the clock once more a second later at the latest.
+	for end := time.Now().Add(30 * time.Second); x.has(alpha); time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("not stopped at its end\nlog:\n%s", x.log)
+		}
+		h.clock.Advance(10 * time.Millisecond)
+	}
+	want := []byte{brokerwire.DevExpirySignal, brokerwire.DevExpirySignal}
+	if s := h.signals(alpha); !bytes.Equal(s, want) || !x.m.launchClosed(alpha.role, alpha.id) {
+		t.Fatalf("signals %x\nlog:\n%s", s, x.log)
+	}
+	log := x.log.String()
+	if !strings.Contains(log, "ataniqd: stop alpha/lead who=expiry: stopped\n") || strings.Contains(log, "stop beta/lead") ||
+		strings.Contains(log, "dev waiver expired") {
+		t.Fatalf("not the one lead ended\nlog:\n%s", log)
+	}
+	h.back(x, beta)
+	h.stop(x)
+	if got := x.handed(); got == nil || len(got.Leads) != 1 || got.Leads[0].Role != beta.role {
+		t.Errorf("the lead that goes on is not alone in the file\nlog:\n%s", x.log)
+	}
+}
+
+// A stop at the lead's end that is not proven is tried again, and a later launch
+// of the role is never stopped for the earlier one's end.
+func TestDevLaunchReattachOwnExpiryRetry(t *testing.T) {
+	h := newRSHost(t, time.Hour, 5*time.Hour)
+	l := h.restart(rsAlpha)[0]
+	x := h.start(1, nil)
+	h.back(x, l)
+	k, ok := x.m.kept.find(l.role, l.id)
+	if !ok || len(x.m.kept) != 1 {
+		t.Fatal("the lead's own end was not noted")
+	}
+	h.away(true)
+	done := make(chan bool, 1)
+	go func() { done <- x.m.stopKeptLead(context.Background(), k) }()
+	for tried := false; !tried; {
+		select {
+		case stopped := <-done:
+			if tried = true; stopped {
+				t.Error("an unproven stop counts as one")
+			}
+		case <-time.After(time.Millisecond):
+			// The stop asks a launcher that is away again for a while.
+			h.clock.Advance(100 * time.Millisecond)
+		}
+	}
+	if h.clock.Now().After(h.first.Add(50 * time.Minute)) {
+		t.Fatal("the stop took too long for this test")
+	}
+	if !x.has(l) || !strings.Contains(x.log.String(), "stop alpha/lead who=expiry: ") {
+		t.Fatalf("log:\n%s", x.log)
+	}
+	h.away(false)
+	if !x.m.stopKeptLead(context.Background(), k) || x.has(l) || len(h.signals(l)) != 2 {
+		t.Fatalf("the second try did not stop the lead\nlog:\n%s", x.log)
+	}
+	later := h.lead(x, rsAlpha)
+	if !x.m.stopKeptLead(context.Background(), k) || len(h.signals(later)) != 0 || !x.has(later) {
+		t.Fatal("a later launch of the role was touched")
+	}
+	h.stop(x)
+}
+
+// The end that the handover gives a lead is held against the daemon's own
+// waiver and the longest time that any waiver lasts.
+func TestDevLaunchReattachImpossibleEnd(t *testing.T) {
+	own, another := mrHex("44556677"), mrHex("9") // own is the waiver of the rig's launch
+	for _, c := range []struct {
+		name, daemon string
+		end          time.Duration
+		code         string
+	}{
+		{"another waiver", another, 2 * time.Hour, ""},
+		{"another waiver, the longest", another, 7 * 24 * time.Hour, ""},
+		{"another waiver, too long", another, 7*24*time.Hour + time.Second, reattachLaunch},
+		{"the daemon's own waiver", own, time.Hour, ""},
+		{"the daemon's own waiver, a later end", own, time.Hour + time.Second, reattachLaunch},
+		{"the daemon's own waiver, an earlier end", own, time.Hour - time.Second, reattachLaunch},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			x := newRARig(t)
+			started := activation.Verified{Digest: c.daemon}
+			started.Record.Waiver.NotAfter = dtT0.Add(time.Hour).UTC().Format(time.RFC3339)
+			x.m.cfg.Handover = NewDevHandover(started, nil)
+			x.lead().Waiver.NotAfter = dtT0.Add(c.end)
+			p := x.want("")
+			if code := x.m.keep(context.Background(), p); code != c.code {
+				t.Fatalf("got the code %q, want %q", code, c.code)
+			}
+			k, kept := x.m.kept.find(x.role, x.launch)
+			if kept != (c.code == "") {
+				t.Fatalf("kept %t", kept)
+			}
+			if !kept {
+				x.wantInSet()
+			} else if k.waiver != x.lead().Waiver || x.closer.holds(x.role) {
+				t.Fatal("the lead has another end, or is still to be closed")
+			}
+		})
+	}
 }

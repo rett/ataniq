@@ -11,5 +11,8 @@ import "context"
 // restartPassLine is the log line of the restart pass.
 const restartPassLine = "restart: %d managed launch(es) may still hold a unit or an open name; each is closed (%s), and its role refuses a start until then"
 
+// keptLeads are none.
+type keptLeads struct{}
+
 // reattach does nothing and logs nothing.
 func (*managedDaemon) reattach(context.Context, takenHandover) {}

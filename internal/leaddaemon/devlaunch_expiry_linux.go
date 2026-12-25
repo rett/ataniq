@@ -4,12 +4,15 @@ package leaddaemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"ataniq/internal/launcher/brokerwire"
 	"ataniq/internal/launcher/client"
+	"ataniq/internal/leadlifecycle"
 	"ataniq/internal/leadrole"
 	"ataniq/internal/unitid"
 )
@@ -18,8 +21,10 @@ type devExpiryConfig struct {
 	Expiry *DevExpiry
 }
 
-// DevExpiry holds the deadline of the waiver this daemon booted with. A
-// renewal takes a restart. Once observed, expiry survives a wall-clock step back.
+// DevExpiry holds the deadline of one waiver: the one this daemon booted with,
+// or the one that a lead it took back was started under. A renewal takes a
+// restart and moves neither for a lead that runs. Once observed, expiry survives
+// a wall-clock step back.
 type DevExpiry struct {
 	end   time.Time
 	now   func() time.Time
@@ -65,32 +70,79 @@ func (c devExpiryConfig) startRefusal() string {
 	return ""
 }
 
+// watchDevExpiry stops every lead at the end of the daemon's waiver, and each
+// lead that was taken back at the end of its own, if that comes first. The
+// caller calls the function it returns, which waits for the stops under way.
 func (m *managedDaemon) watchDevExpiry(ctx context.Context) func() {
-	e := m.cfg.Expiry
-	if e == nil {
-		return func() {}
-	}
 	ctx, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for !e.expired() {
-			// Re-read the wall clock across suspend and clock adjustments.
-			if m.Clock.Sleep(ctx, min(e.end.Sub(m.Clock.Now()), time.Second)) != nil {
+	var watches sync.WaitGroup
+	for _, k := range m.kept {
+		watches.Go(func() { m.watchKeptLead(ctx, k) })
+	}
+	if e := m.cfg.Expiry; e != nil {
+		watches.Go(func() {
+			if m.awaitExpiry(ctx, e) != nil {
 				return
 			}
-		}
-		e.log("dev waiver expired")
-		for ctx.Err() == nil {
-			m.stopExpiredLeads(context.WithValue(ctx, expiryStop{}, true), e)
-			// Include a dispatch that was in flight at the deadline, and
-			// retry any role whose lifecycle could not yet prove it stopped.
-			if m.Clock.Sleep(ctx, managedRetryMax) != nil {
-				return
+			e.log("dev waiver expired")
+			for ctx.Err() == nil {
+				m.stopExpiredLeads(context.WithValue(ctx, expiryStop{}, true), e)
+				// Include a dispatch that was in flight at the deadline, and
+				// retry any role whose lifecycle could not yet prove it stopped.
+				if m.Clock.Sleep(ctx, managedRetryMax) != nil {
+					return
+				}
 			}
+		})
+	}
+	return func() { cancel(); watches.Wait() }
+}
+
+// awaitExpiry returns nil once e has expired, or an error if ctx ends first.
+func (m *managedDaemon) awaitExpiry(ctx context.Context, e *DevExpiry) error {
+	for !e.expired() {
+		// Re-read the wall clock across suspend and clock adjustments.
+		if err := m.Clock.Sleep(ctx, min(e.end.Sub(m.Clock.Now()), time.Second)); err != nil {
+			return err
 		}
-	}()
-	return func() { cancel(); <-done }
+	}
+	return nil
+}
+
+// watchKeptLead stops one lead that was taken back at the end of the waiver it
+// was started under, and tries again until the stop is proven. The launcher ends
+// it then too, but without this the daemon would show it running until somebody
+// stopped it.
+func (m *managedDaemon) watchKeptLead(ctx context.Context, k keptLead) {
+	if m.awaitExpiry(ctx, k.end) != nil {
+		return
+	}
+	ctx = context.WithValue(ctx, expiryStop{}, true)
+	for ctx.Err() == nil && !m.stopKeptLead(ctx, k) {
+		if m.Clock.Sleep(ctx, managedRetryMax) != nil {
+			return
+		}
+	}
+}
+
+// stopKeptLead stops exactly the launch that was taken back, never a later one
+// of its role, and reports whether nothing of it is left to stop.
+func (m *managedDaemon) stopKeptLead(ctx context.Context, k keptLead) bool {
+	if !m.launchClosed(k.role, k.launch) {
+		_, _, err := m.ctl.StopLaunchEffect(ctx, k.role, k.launch)
+		switch {
+		case errors.Is(err, leadlifecycle.ErrLaunchMismatch):
+			// The role has a later launch, which began only after this one
+			// was closed.
+		case err != nil:
+			m.logf("stop %s who=expiry: %s", k.role, SafeText(err.Error()))
+			return false
+		default:
+			m.logf("stop %s who=expiry: stopped", k.role)
+		}
+	}
+	m.drive.secrets.forget(k.holder)
+	return true
 }
 
 func (m *managedDaemon) stopExpiredLeads(ctx context.Context, e *DevExpiry) {

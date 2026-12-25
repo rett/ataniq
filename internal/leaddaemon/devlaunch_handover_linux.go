@@ -966,7 +966,9 @@ func (m *managedDaemon) handOver(pin string, sealed bool) {
 // handoverLeads returns the leads that the next daemon may keep, without their
 // secrets. Each is the newest launch of its role, wanted running and released
 // by its drive, with both units observed. It is not closing, no stop of it is
-// in doubt, its own waiver has not ended and next covers its project.
+// in doubt, its own waiver has not ended and next covers its project. A lead
+// that this daemon took back keeps the waiver that it came with, so that no
+// number of restarts moves its end.
 func (m *managedDaemon) handoverLeads(d *DevHandover, table *launchSecrets, next activation.Record) ([]handoverLead, error) {
 	own, err := d.waiver()
 	if err != nil {
@@ -994,6 +996,13 @@ func (m *managedDaemon) handoverLeads(d *DevHandover, table *launchSecrets, next
 		if stops[string(deskLaunchOf(launch.Epoch, launch.Intent))] || next.CheckScope(key.Home, key.Project) != nil {
 			continue
 		}
+		waiver := own
+		if k, ok := m.kept.find(e.Role, launch); ok {
+			if k.end.expired() {
+				continue
+			}
+			waiver = k.waiver
+		}
 		dispatches, err := m.reg.Dispatches(e.Role)
 		if err != nil {
 			return nil, err
@@ -1010,7 +1019,7 @@ func (m *managedDaemon) handoverLeads(d *DevHandover, table *launchSecrets, next
 		}
 		leads = append(leads, handoverLead{handoverLeadHead: handoverLeadHead{
 			Role: e.Role, LaunchEpoch: launch.Epoch, LaunchIntent: launch.Intent,
-			Holder: holder, Workload: workload, Waiver: own, Auth: wire.LaunchAuthVersion,
+			Holder: holder, Workload: workload, Waiver: waiver, Auth: wire.LaunchAuthVersion,
 		}})
 	}
 	return leads, nil

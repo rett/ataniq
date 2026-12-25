@@ -61,6 +61,9 @@ const (
 	// lock of its role. Only a stop that is under way can hold it so long, and
 	// then the lead is not taken back anyway.
 	reattachStepBound = time.Second
+	// reattachMaxLife is the longest time that a waiver may last. No lead's
+	// end is later than this from now.
+	reattachMaxLife = 7 * 24 * time.Hour
 )
 
 // restartPassLine is the log line of the restart pass. The pass runs before the
@@ -76,7 +79,8 @@ const (
 	// reattachCut: the registry lost its last line when it was opened.
 	reattachCut = "registry-cut"
 	// reattachLaunch: the registry does not record exactly this launch as the
-	// role's current one, with both units observed.
+	// role's current one, with both units observed, or the end that the
+	// handover gives the launch's waiver cannot be right.
 	reattachLaunch = "launch-differs"
 	// reattachStopOrdered: the role is not wanted running.
 	reattachStopOrdered = "stop-ordered"
@@ -466,6 +470,29 @@ func (r *reattacher) checkAll(ctx context.Context, leads []handoverLead) ([]*pro
 	return proven, codes
 }
 
+// keptLead is a lead of an earlier daemon that this one took back, with the
+// waiver that it was started under. That waiver ends it, not this daemon's
+// (watchDevExpiry), and is handed over with it again (handoverLeads).
+type keptLead struct {
+	role   leadrole.Role
+	launch assignment.LaunchID
+	holder string
+	waiver handoverOwnWaiver
+	end    *DevExpiry
+}
+
+type keptLeads []keptLead
+
+// find returns the kept lead of exactly this launch.
+func (k keptLeads) find(role leadrole.Role, launch assignment.LaunchID) (keptLead, bool) {
+	for _, l := range k {
+		if l.role == role && l.launch == launch {
+			return l, true
+		}
+	}
+	return keptLead{}, false
+}
+
 // reattach takes back the leads of the handover that pass the checks. All
 // others stay in the closing set, which the closer empties once it runs. It
 // logs one line for each lead and one with the numbers, also when there is
@@ -541,10 +568,34 @@ func (m *managedDaemon) takeLeadsBack(ctx context.Context, h *leadHandover) []st
 	return codes
 }
 
-// keep takes a proven lead back. It returns "" or a code.
+// keep takes a proven lead back and notes its own end. It returns "" or a code.
 func (m *managedDaemon) keep(ctx context.Context, p *provenLead) string {
 	defer p.lead.Secret.wipe()
+	if !m.plausibleEnd(p.lead.Waiver) {
+		return reattachLaunch
+	}
 	ctx, stop := clockBound(ctx, m.Clock, reattachStepBound)
 	defer stop()
-	return p.takeBack(ctx)
+	if code := p.takeBack(ctx); code != "" {
+		return code
+	}
+	m.kept = append(m.kept, keptLead{role: p.lead.Role, launch: launchOf(p.lead), holder: p.lead.Holder.Unit,
+		waiver: p.lead.Waiver, end: NewDevExpiry(p.lead.Waiver.NotAfter, m.Clock.Now, nil)})
+	return ""
+}
+
+// plausibleEnd holds the end that the handover gives a lead's waiver against
+// what the daemon knows. The checks compare only the waiver's digest: the
+// registry has no date. If it is the daemon's own waiver, the date must be the
+// daemon's own, and no waiver ends later than reattachMaxLife from now.
+func (m *managedDaemon) plausibleEnd(w handoverOwnWaiver) bool {
+	d := m.cfg.Handover
+	if d == nil {
+		return false
+	}
+	own, err := d.waiver()
+	if err != nil || w.Digest == own.Digest && !w.NotAfter.Equal(own.NotAfter) {
+		return false
+	}
+	return !w.NotAfter.After(m.Clock.Now().Add(reattachMaxLife))
 }

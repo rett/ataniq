@@ -4,5 +4,6 @@
   and the next one takes back each lead that it can prove to run on as it did,
   without a new start card. It closes all others, as after any other restart, and
   logs what became of each lead and a line
-  `managed-leads handed=N reattached=N closed=N`. To end all leads at a
-  restart, stop them at the desk first.
+  `managed-leads handed=N reattached=N closed=N`. A lead that was taken back
+  keeps its build and still ends with the waiver that it was started under. To
+  end all leads at a restart, stop them at the desk first.

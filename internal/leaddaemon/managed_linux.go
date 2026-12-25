@@ -313,6 +313,9 @@ type managedDaemon struct {
 	sendBuilt bool
 	// interruptBuilt says the same of interrupt.
 	interruptBuilt bool
+	// kept are the leads of an earlier daemon that this one took back. It is
+	// written before the daemon is ready and only read afterwards.
+	kept keptLeads
 }
 
 func (m *managedDaemon) trace(s string) {
