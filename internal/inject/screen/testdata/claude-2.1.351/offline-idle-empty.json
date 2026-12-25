@@ -1,0 +1,19 @@
+{
+ "source": "offline/idle-empty",
+ "description": "empty composer of a session that was sent nothing, the cursor visible, the agents hint in the footer; recorded offline",
+ "cols": 80,
+ "rows": 24,
+ "cursor_x": 2,
+ "cursor_y": 21,
+ "cursor_hidden": false,
+ "alt_screen": true,
+ "title": "Claude Code",
+ "faint": [],
+ "want": {
+  "known": true,
+  "composer": true,
+  "composer_empty": true,
+  "cursor_in_composer": true,
+  "mode": "acceptEdits"
+ }
+}

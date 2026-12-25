@@ -79,6 +79,8 @@ func TestWriterToldOnceThatTheInputIsBroken(t *testing.T) {
 	w2.waitSnapshots(1)
 	w2.input("d")
 	w2.waitNotice(reasonInputBroken)
+	// The notice goes out before it is counted.
+	e.waitCount(cntInputBroken, 2)
 	if got := e.count(cntInputBroken); got != 2 {
 		t.Errorf("counted %d, want 2", got)
 	}

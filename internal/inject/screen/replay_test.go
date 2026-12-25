@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -202,6 +203,7 @@ func TestFixtureCoverage(t *testing.T) {
 			{"background shell", func(w wantJSON) bool { return w.BackgroundTask }},
 			{"manual mode", func(w wantJSON) bool { return w.Mode == "manual" }},
 			{"auto mode", func(w wantJSON) bool { return w.Mode == "auto" }},
+			{"accept-edits mode", func(w wantJSON) bool { return w.Mode == "acceptEdits" }},
 			{"collapsed paste, footer without a mode", func(w wantJSON) bool {
 				return w.Composer && w.PastedMarker && w.Mode == ""
 			}},
@@ -547,9 +549,11 @@ func TestFor(t *testing.T) {
 		ok      bool
 	}{
 		{"claude", "2.1.325", true},
+		{"claude", "2.1.351", true},
 		{"codex", "0.169", true},
 		{"codex", "0.169.0", true},
 		{"claude", "2.1.326", false},
+		{"claude", "2.1.352", false},
 		{"claude", "2.1", false},
 		{"claude", "", false},
 		{"codex", "0.170", false},
@@ -781,7 +785,7 @@ func TestCodexHintIsPinned(t *testing.T) {
 func TestPasteFooterNeedsTheMarker(t *testing.T) {
 	n := 0
 	for _, l := range loadAll(t) {
-		if l.runtime != "claude" || !strings.HasPrefix(l.name, "collapsed-paste-footer") {
+		if all := rows(l.text); l.runtime != "claude" || strings.TrimSpace(all[len(all)-1]) != "paste again to expand" {
 			continue
 		}
 		rec := recogniserFor(t, l)
@@ -808,8 +812,8 @@ func TestPasteFooterNeedsTheMarker(t *testing.T) {
 			}
 		}
 	}
-	if n == 0 {
-		t.Fatal("no mutation ran")
+	if n != 6*4 {
+		t.Fatalf("%d mutations ran, want four on each of six screens", n)
 	}
 }
 
@@ -847,14 +851,18 @@ func TestSizesAtTheCaps(t *testing.T) {
 // FuzzRead: any text and any cursor make no panic, and the invariants of
 // Reading hold.
 func FuzzRead(f *testing.F) {
+	rts := [][2]string{{"claude", "2.1.325"}, {"codex", "0.169"}, {"claude", "2.1.351"}}
 	for _, l := range loadAll(f) {
-		f.Add(byte(len(l.runtime)), l.text, l.fix.Cols, l.fix.Rows, l.fix.CursorX, l.fix.CursorY, l.fix.CursorHidden, l.fix.AltScreen)
+		which := slices.Index(rts, [2]string{l.runtime, l.version})
+		if which < 0 {
+			f.Fatalf("%s %s: not fuzzed", l.runtime, l.version)
+		}
+		f.Add(byte(which), l.text, l.fix.Cols, l.fix.Rows, l.fix.CursorX, l.fix.CursorY, l.fix.CursorHidden, l.fix.AltScreen)
 	}
 	f.Add(byte(0), "", 0, 0, 0, 0, false, false)
-	f.Add(byte(1), strings.Repeat("─", 40)+"\n❯\n"+strings.Repeat("─", 40)+"\n  ⏸ manual mode on", 40, 5, 0, 1, false, true)
+	f.Add(byte(0), strings.Repeat("─", 40)+"\n❯\n"+strings.Repeat("─", 40)+"\n  ⏸ manual mode on", 40, 5, 0, 1, false, true)
 	f.Fuzz(func(t *testing.T, which byte, text string, cols, rows, cx, cy int, hidden, alt bool) {
-		rts := [][2]string{{"claude", "2.1.325"}, {"codex", "0.169"}}
-		rt := rts[int(which)%2]
+		rt := rts[int(which)%len(rts)]
 		rec, ok := For(rt[0], rt[1])
 		if !ok {
 			t.Fatal("no recogniser")
@@ -881,8 +889,11 @@ func FuzzRead(f *testing.F) {
 				t.Fatalf("unknown without a note: %+v", got)
 			}
 		}
-		if got.StateHidden && (!got.Composer || got.Working || got.Mode != "" || len(got.Notes) == 0) {
-			t.Fatalf("state hidden with a working hint, a mode or no note: %+v", got)
+		if got.StateHidden && (!got.Composer || got.ComposerEmpty || got.Working && rt[1] != "2.1.351" || len(got.Notes) == 0) {
+			t.Fatalf("state hidden with an empty composer, a working mark or no note: %+v", got)
+		}
+		if got.StateHidden && got.Mode != "" && rt[1] != "2.1.351" {
+			t.Fatalf("state hidden with a mode: %+v", got)
 		}
 		if got.ComposerEmpty && !got.CursorInComposer {
 			t.Fatalf("empty composer without the cursor in it: %+v", got)
@@ -892,6 +903,9 @@ func FuzzRead(f *testing.F) {
 		}
 		if got.CursorInComposer && !got.Composer {
 			t.Fatalf("cursor in a composer that is not there: %+v", got)
+		}
+		if rt[1] == "2.1.351" && got.Composer && (cols < 80 || got.ComposerText != "" && !got.StateHidden && !got.Working) {
+			t.Fatalf("2.1.351 at %d columns, or with text and nothing said of the state: %+v", cols, got)
 		}
 		got.Holds(text)
 	})

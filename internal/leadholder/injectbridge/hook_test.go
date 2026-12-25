@@ -3,6 +3,7 @@
 package injectbridge
 
 import (
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -49,7 +50,7 @@ func report(t *testing.T, b *Bridge) osc7501.Status {
 	var st osc7501.Status
 	inFrozen(t, b, func(v inject.View, _ func([]byte) error) {
 		st = v.Report()
-		if again := v.Report(); again != st {
+		if again := v.Report(); !reflect.DeepEqual(again, st) {
 			t.Errorf("two reads of the report in one Frozen call differ: %+v and %+v", st, again)
 		}
 	})
@@ -224,7 +225,7 @@ func TestWithoutTheHookTheViewReportsNone(t *testing.T) {
 		"a tracker no hook feeds": {Runtime: sampleRuntime, Version: sampleVersion, Tracker: &tr},
 		"no tracker":              {Runtime: sampleRuntime, Version: sampleVersion},
 	} {
-		if st := report(t, New(s, cfg)); st.Has || st.Stale || st != (osc7501.Status{}) {
+		if st := report(t, New(s, cfg)); !reflect.DeepEqual(st, osc7501.Status{}) {
 			t.Errorf("%s: Report = %+v, want none", name, st)
 		}
 	}

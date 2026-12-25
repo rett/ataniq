@@ -1,0 +1,19 @@
+{
+ "source": "capture/launch-1/0014",
+ "description": "agent working with one background shell, footer with the shell count",
+ "cols": 80,
+ "rows": 24,
+ "cursor_x": 2,
+ "cursor_y": 21,
+ "cursor_hidden": true,
+ "alt_screen": true,
+ "title": "Branch commit and check result",
+ "faint": [],
+ "want": {
+  "known": true,
+  "composer": true,
+  "background_task": true,
+  "mode": "acceptEdits",
+  "working": true
+ }
+}

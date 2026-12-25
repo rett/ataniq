@@ -7,7 +7,8 @@ a live managed launch.
 | --- | --- | --- |
 | Recorded screens for continuity tests | 2.1.325 | 0.169 (alias 0.169.0) |
 | Historical file previews and unrecorded launch policies | 2.1.332 | 0.172.0 |
-| Candidates with no build declaration, managed policy or recordings | 2.1.351 | 0.178.0 |
+| Recorded screens and status reports for the [injection library](lead-injection.md#claude-21351) only, and managed settings for dev launch builds only, with no build declaration and no release policy | 2.1.351 | none |
+| Candidates with no build declaration, managed policy or recordings | none | 0.178.0 |
 
 ## Scratch terminal continuity
 
@@ -24,7 +25,8 @@ console model and a real holder session. The test holds the daemon lock
 and registers tickets itself. No daemon runs.
 The PTY child is the test binary in fake-agent mode. It prints the recorded
 `idle-after-turn.txt` screen for each of the two [terminal builds](../packs/README.md)
-with screen evidence, 2.1.325 and 0.169 (banner alias 0.169.0).
+with screen evidence, 2.1.325 and 0.169 (banner alias 0.169.0). Claude Code
+2.1.351 has recorded screens but no build declaration, so it is not one of them.
 `TestTerminalFixtures` checks the same file digests, declaration sources,
 build spellings and pane snapshot restore without a PTY or socket.
 It also checks that the prompt alone, which quotes `ACK N`, fails the
@@ -550,10 +552,14 @@ establish their origin or freshness on a host.
 
 ## Evidence the owner still needs
 
-No offline result grants activation, policy approval or release. Claude
-Code 2.1.351 and Codex 0.178.0 need their own declarations, managed
-policies and recordings. The historical previews cannot establish any
-of these. Managed tests on a host require support for the complete
+No offline result grants activation, policy approval or release. Codex
+0.178.0 needs its own declaration, managed policy and recordings. Claude
+Code 2.1.351 needs its own declaration and release policy. Its
+[recordings](lead-injection.md#claude-21351) come from a managed lead with a
+hidden cursor and from offline sessions with no login. They still lack a
+permission dialog, a survey, the notices of a signed-in session and an idle
+screen of a managed lead with the visible cursor. The historical previews
+cannot establish any of these. Managed tests on a host require support for the complete
 inventory and independent holder verification first. The following checks
 are for the owner alone during attended qualification of each exact build.
 

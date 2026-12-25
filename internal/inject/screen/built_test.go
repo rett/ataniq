@@ -69,8 +69,10 @@ func TestClaudeFooters(t *testing.T) {
 	}
 }
 
-// TestStateHiddenOnlyUnderThePasteFooter: StateHidden is true exactly for the
-// claude paste footer, on a built screen and on every recorded screen.
+// TestStateHiddenOnlyUnderThePasteFooter: for claude 2.1.325 StateHidden is true
+// exactly for the paste footer, on a built screen and on every recorded screen,
+// and for codex it never is. The composers of claude 2.1.351 are in
+// TestComposer351.
 func TestStateHiddenOnlyUnderThePasteFooter(t *testing.T) {
 	rec := mustFor(t, "claude")
 	marker := "❯ x[Pasted text #1 +20 lines]"
@@ -94,6 +96,9 @@ func TestStateHiddenOnlyUnderThePasteFooter(t *testing.T) {
 	}
 	n := 0
 	for _, l := range loadAll(t) {
+		if l.version == "2.1.351" {
+			continue
+		}
 		got := recogniserFor(t, l).Read(l.snap())
 		rs := strings.Split(strings.TrimRight(l.text, "\n"), "\n")
 		paste := l.runtime == "claude" && got.Known && strings.TrimSpace(rs[len(rs)-1]) == "paste again to expand"
@@ -632,5 +637,657 @@ func TestKnownFalseKeepsOnlyNotes(t *testing.T) {
 	}
 	if n == 0 {
 		t.Fatal("no unknown fixture")
+	}
+}
+
+// TestClaude325ReadingsUnchanged holds the reading of every recorded screen of
+// claude 2.1.325, with the cursor as recorded and with its flag flipped, to
+// values written down before another version had a grammar.
+func TestClaude325ReadingsUnchanged(t *testing.T) {
+	// The composer text with the flag flipped, where it is not the recorded
+	// one: a hint is text once the cursor on it is hidden.
+	flippedText := map[string]string{
+		"idle-ghost-suggestion": "Reply with the numbers 1 to 80, one per line, nothing else",
+		"idle-hint-manual":      `Try "edit <filepath> to..."`,
+		"start-hint-auto":       `Try "edit <filepath> to..."`,
+	}
+	n := 0
+	for _, l := range loadAll(t) {
+		if l.runtime != "claude" || l.version != "2.1.325" {
+			continue
+		}
+		n++
+		rec := recogniserFor(t, l)
+		s, want := l.snap(), normalise(l.fix.Want)
+		if got := normalise(toWant(rec.Read(s))); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s as recorded:\n got  %+v\n want %+v", l.name, got, want)
+		}
+		// Hidden, a composer loses its cursor and its emptiness. Visible, a
+		// dialog, recorded with a hidden cursor, is the same dialog. Nothing
+		// else changes.
+		s.CursorHidden = !s.CursorHidden
+		want.CursorInComposer, want.ComposerEmpty, want.Placeholder = false, false, false
+		if text, ok := flippedText[l.name]; ok {
+			want.ComposerText = text
+		}
+		if got := normalise(toWant(rec.Read(s))); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s with the cursor flag flipped:\n got  %+v\n want %+v", l.name, got, want)
+		}
+	}
+	if n != 24 {
+		t.Errorf("%d recorded screens, want 24", n)
+	}
+}
+
+// TestAcceptEditsFixtures: the screens of claude 2.1.351 that were recorded from
+// a managed lead are these eight, each a blank composer with a hidden cursor
+// under an accept-edits footer. The cursor keeps every one of them from reading
+// as empty. The ones recorded offline are in TestOfflineFixtures351.
+func TestAcceptEditsFixtures(t *testing.T) {
+	base := Reading{Known: true, Composer: true, Mode: "acceptEdits"}
+	working, background := base, base
+	working.Working = true
+	background.Working, background.BackgroundTask = true, true
+	want := map[string]Reading{
+		"accept-start":              working,
+		"accept-idle-after-turn":    base,
+		"accept-working":            working,
+		"accept-background-running": background,
+		"accept-refused-tool":       working,
+		"accept-question-attempt":   working,
+		"accept-plan-attempt":       working,
+		"accept-continue-start":     working,
+	}
+	for _, l := range loadAll(t) {
+		if l.runtime != "claude" || l.version != "2.1.351" || strings.HasPrefix(l.name, "offline-") {
+			continue
+		}
+		w, ok := want[l.name]
+		if !ok {
+			t.Errorf("%s: not one of the eight recorded screens", l.name)
+			continue
+		}
+		delete(want, l.name)
+		if !l.fix.CursorHidden {
+			t.Errorf("%s: recorded with a visible cursor", l.name)
+		}
+		if got := recogniserFor(t, l).Read(l.snap()); !reflect.DeepEqual(got, w) {
+			t.Errorf("%s:\n got  %+v\n want %+v", l.name, got, w)
+		}
+	}
+	for name := range want {
+		t.Errorf("no fixture %s", name)
+	}
+}
+
+// TestFootersArePerVersion: a mode line that only one version of claude was
+// recorded with is unknown to the other, and 2.1.351 takes nothing but its
+// recorded lines. The paste footer was recorded with both, and both take it only
+// with the marker in the composer.
+func TestFootersArePerVersion(t *testing.T) {
+	read := func(version, footer string) Reading {
+		t.Helper()
+		rec, ok := For("claude", version)
+		if !ok {
+			t.Fatalf("no recogniser for claude %s", version)
+		}
+		return rec.Read(claudeScreen([]string{"❯ "}, footer))
+	}
+	const paste = "  paste again to expand"
+
+	// The footers of the recorded composers, by version.
+	recorded := map[string]map[string]bool{"2.1.325": {}, "2.1.351": {}}
+	for _, l := range loadAll(t) {
+		if l.runtime == "claude" && l.fix.Want.Composer {
+			r := rows(l.text)
+			recorded[l.version][r[len(r)-1]] = true
+		}
+	}
+	for version, footers := range recorded {
+		rec, _ := For("claude", version)
+		with := rec.Read(claudeScreen([]string{"❯ [Pasted text #1 +20 lines]"}, paste))
+		if !footers[paste] || !with.Known || !with.StateHidden || with.Mode != "" || read(version, paste).Known {
+			t.Errorf("%s: paste footer recorded %v, with the marker %+v, without %+v", version, footers[paste], with, read(version, paste))
+		}
+		delete(footers, paste)
+	}
+	// Footers the parts of 2.1.325 make, which no screen of it shows whole.
+	for _, f := range []string{
+		"  ⏸ manual mode on · 2 shells · ↓ to manage",
+		"  ⏸ manual mode on · 1 shell · esc to interrupt · ↓ to manage",
+		"  ⏵⏵ auto mode on (shift+tab to cycle)",
+		"  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt",
+	} {
+		recorded["2.1.325"][f] = true
+	}
+	for version, other := range map[string]string{"2.1.325": "2.1.351", "2.1.351": "2.1.325"} {
+		if len(recorded[version]) < 4 {
+			t.Errorf("%s: only %d footers", version, len(recorded[version]))
+		}
+		for f := range recorded[version] {
+			if recorded[other][f] {
+				t.Errorf("footer %q was recorded with both versions", f)
+			}
+			if got := read(version, f); !got.Known {
+				t.Errorf("%s: its own footer %q: %+v", version, f, got)
+			}
+			if got := read(other, f); got.Known {
+				t.Errorf("%s: footer %q of %s: %+v", other, f, version, got)
+			}
+		}
+	}
+
+	for _, f := range []string{
+		// An extra part.
+		"  ⏵⏵ accept edits on (shift+tab to cycle) · ← for agents · ? for shortcuts",
+		"  ⏵⏵ accept edits on (shift+tab to cycle) · ? for shortcuts",
+		"  ⏵⏵ accept edits on (shift+tab to cycle) · 1 shell",
+		"  ⏵⏵ accept edits on (shift+tab to cycle) · esc to interrupt · ? for shortcuts",
+		"  ⏵⏵ accept edits on (shift+tab to cycle) · esc to interrupt · ← for agents · ↓ to manage",
+		"  ⏵⏵ accept edits on (shift+tab to cycle) · 1 shell · esc to interrupt · ↓ to manage",
+		"  ⏵⏵ accept edits on · 1 shell · esc to interrupt · ↓ to manage · ← for agents",
+		// Another order.
+		"  ⏵⏵ accept edits on (shift+tab to cycle) · ← for agents · esc to interrupt",
+		"  ⏵⏵ accept edits on · esc to interrupt · 1 shell · ↓ to manage",
+		"  ⏵⏵ accept edits on · 1 shell · ↓ to manage · esc to interrupt",
+		"  esc to interrupt · ⏵⏵ accept edits on (shift+tab to cycle)",
+		// Another number of blanks.
+		"   ⏵⏵ accept edits on (shift+tab to cycle)",
+		" ⏵⏵ accept edits on (shift+tab to cycle)",
+		"⏵⏵ accept edits on (shift+tab to cycle)",
+		"  ⏵⏵  accept edits on (shift+tab to cycle)",
+		"  ⏵⏵ accept edits on  (shift+tab to cycle)",
+		"  ⏵⏵ accept edits on (shift+tab to cycle) ·  esc to interrupt",
+		"  ⏵⏵ accept edits on\u00a0(shift+tab to cycle)",
+		// A missing hint.
+		"  ⏵⏵ accept edits on",
+		"  ⏵⏵ accept edits on · esc to interrupt",
+		"  ⏵⏵ accept edits on · 1 shell",
+		"  ⏵⏵ accept edits on · 1 shell · ↓ to manage",
+		"  ⏵⏵ accept edits on · 1 shell · esc to interrupt",
+		"  ⏵⏵ accept edits on · esc to interrupt · ↓ to manage",
+		// Another count.
+		"  ⏵⏵ accept edits on · 2 shells · esc to interrupt · ↓ to manage",
+		"  ⏵⏵ accept edits on · 0 shells · esc to interrupt · ↓ to manage",
+		"  ⏵⏵ accept edits on · 1 shells · esc to interrupt · ↓ to manage",
+		// Other words.
+		"  ⏵⏵ Accept edits on (shift+tab to cycle)",
+		"  ⏵⏵ accept edits on (shift+tab to cycle",
+		"  ⏸ accept edits on (shift+tab to cycle)",
+		"  ⏸ plan mode on (shift+tab to cycle)",
+		// Recorded offline, and left unknown.
+		"  ⏸ plan mode on (shift+tab to cycle) · ← for agents",
+		"  ⏸ manual mode on · ? for shortcuts · ← for agents",
+		"  ctrl+c again to exit",
+	} {
+		if got := read("2.1.351", f); got.Known || len(got.Notes) == 0 {
+			t.Errorf("2.1.351: footer %q: %+v", f, got)
+		}
+		if strings.Contains(f, "ccept edits") {
+			if got := read("2.1.325", f); got.Known {
+				t.Errorf("2.1.325: footer %q: %+v", f, got)
+			}
+		}
+	}
+}
+
+// TestComposer351: the composers of claude 2.1.351, built from the recorded
+// screen after a turn with the cursor visible: which are empty, which hold
+// something, and which of them hide the state.
+func TestComposer351(t *testing.T) {
+	l := fixtureNamed(t, "claude", "accept-idle-after-turn")
+	rec := recogniserFor(t, l)
+	const row = 21
+	build := func(foot string, box ...string) Snapshot {
+		r := rows(l.text)
+		if !strings.HasPrefix(r[row], "❯") || len(r) != row+3 {
+			t.Fatalf("the composer is not on row %d of %d", row, len(r))
+		}
+		if foot == "" {
+			foot = r[row+2]
+		}
+		// The box grows upwards, over the transcript.
+		mut := append([]string(nil), r[len(box)-1:row]...)
+		mut = append(mut, box...)
+		mut = append(mut, r[row+1], foot)
+		s := l.fix.snapshot(join(mut))
+		s.CursorHidden = false
+		s.CursorY = row + 1 - len(box)
+		return s
+	}
+	at := func(s Snapshot, x int) Snapshot { s.CursorX = x; return s }
+	hide := func(s Snapshot) Snapshot { s.CursorHidden = true; return s }
+	above := func(s Snapshot) Snapshot { s.CursorY = 0; return s }
+	faint := func(s Snapshot, from, to int) Snapshot {
+		s.Faint = []Span{{Row: s.CursorY, From: from, To: to}}
+		return s
+	}
+	const (
+		paste   = "  paste again to expand"
+		agents  = "  ⏵⏵ accept edits on (shift+tab to cycle) · ← for agents"
+		working = "  ⏵⏵ accept edits on (shift+tab to cycle) · esc to interrupt"
+		shell   = "  ⏵⏵ accept edits on · 1 shell · esc to interrupt · ↓ to manage"
+		marker  = "❯ [Pasted text #1 +20 lines]"
+		hint    = `❯ Try "edit <filepath> to..."`
+	)
+
+	want := Reading{Known: true, Composer: true, ComposerEmpty: true, CursorInComposer: true, Mode: "acceptEdits"}
+	for _, blank := range []string{"❯\u00a0", "❯ ", "❯", "❯" + strings.Repeat(" ", 79)} {
+		if got := rec.Read(build("", blank)); !reflect.DeepEqual(got, want) {
+			t.Fatalf("composer %q: %+v, want %+v", blank, got, want)
+		}
+	}
+	want.Placeholder = true
+	if got := rec.Read(faint(build("", hint), 2, len([]rune(hint)))); !reflect.DeepEqual(got, want) {
+		t.Errorf("a faint hint: %+v, want %+v", got, want)
+	}
+
+	// The agents hint is known over a composer that holds nothing, or that shows
+	// nothing: with the cursor hidden, the recorded blank rows say no more.
+	want.Placeholder = false
+	if got := rec.Read(build(agents, "❯ ")); !reflect.DeepEqual(got, want) {
+		t.Errorf("the agents hint: %+v, want %+v", got, want)
+	}
+	if got := rec.Read(hide(build(agents, "❯ "))); !got.Known || got.ComposerEmpty || got.StateHidden {
+		t.Errorf("the agents hint, cursor hidden: %+v", got)
+	}
+
+	for name, c := range map[string]struct {
+		s       Snapshot
+		text    string
+		hidden  bool
+		working bool
+	}{
+		// Blanks with the cursor moved were typed.
+		"blanks, column 0":  {s: at(build("", "❯     "), 0), hidden: true},
+		"blanks, column 1":  {s: at(build("", "❯     "), 1), hidden: true},
+		"blanks, column 3":  {s: at(build("", "❯     "), 3), hidden: true},
+		"blanks, column 79": {s: at(build("", "❯     "), 79), hidden: true},
+		"two blank rows":    {s: build("", "❯ ", "  "), hidden: true},
+		// Without the cursor on the row nothing says that blanks were typed.
+		"blank, cursor above":  {s: above(build("", "❯ "))},
+		"blank, cursor hidden": {s: hide(build("", "❯ "))},
+
+		"text":                      {s: at(build("", "❯ hello"), 7), text: "hello", hidden: true},
+		"text, cursor at its start": {s: build("", "❯ hello"), text: "hello", hidden: true},
+		"text, cursor hidden":       {s: hide(build("", "❯ hello")), text: "hello", hidden: true},
+		"text, cursor above":        {s: above(build("", "❯ hello")), text: "hello", hidden: true},
+		"text far to the right":     {s: build("", "❯ "+strings.Repeat(" ", 70)+"x"), text: strings.Repeat(" ", 70) + "x", hidden: true},
+		"two rows":                  {s: at(build("", "❯ one", "  two"), 5), text: "one\ntwo", hidden: true},
+		"a blank row and text":      {s: build("", "❯ ", "  two"), text: "\ntwo", hidden: true},
+		"a hint, no style":          {s: build("", hint), text: hint[len("❯ "):], hidden: true},
+		"the marker":                {s: at(build("", marker), 28), text: marker[len("❯ "):], hidden: true},
+		"the marker, paste footer":  {s: at(build(paste, marker), 28), text: marker[len("❯ "):], hidden: true},
+		// Only the second row says that the composer holds something.
+		"two blank rows, cursor hidden":   {s: hide(build("", "❯ ", "  ")), hidden: true},
+		"two blank rows, cursor above":    {s: above(build("", "❯ ", "  ")), hidden: true},
+		"three blank rows, cursor hidden": {s: hide(build("", "❯ ", "  ", "")), hidden: true},
+		// Not recorded: a footer that shows the state is still read.
+		"text, working footer": {s: at(build(working, "❯ hello"), 7), text: "hello", working: true},
+		"text, shell footer":   {s: at(build(shell, "❯ hello"), 7), text: "hello", working: true},
+	} {
+		got := rec.Read(c.s)
+		if !got.Known || got.ComposerEmpty || got.ComposerText != c.text || got.StateHidden != c.hidden || got.Working != c.working {
+			t.Errorf("%s: %+v", name, got)
+		}
+		if (len(got.Notes) == 1) != c.hidden {
+			t.Errorf("%s: notes %q", name, got.Notes)
+		}
+	}
+
+	for name, s := range map[string]Snapshot{
+		"the paste footer, blank": build(paste, "❯ "),
+		"the paste footer, text":  at(build(paste, "❯ hello"), 7),
+		"the exit notice":         build("  ctrl+c again to exit", "❯ "),
+		"text under a notice":     at(build("  ctrl+c again to exit", "❯ hello"), 7),
+		// The agents hint leaves the footer with the first character.
+		"the agents hint, text":           at(build(agents, "❯ hello"), 7),
+		"the agents hint, typed blanks":   at(build(agents, "❯     "), 5),
+		"the agents hint, two blank rows": hide(build(agents, "❯ ", "  ")),
+		"the agents hint, the marker":     at(build(agents, marker), 28),
+	} {
+		if got := rec.Read(s); got.Known || got.ComposerEmpty || len(got.Notes) != 1 {
+			t.Errorf("%s: %+v", name, got)
+		}
+	}
+}
+
+// TestHoldsOnly: a text with nothing beside it, whatever its blanks, and one
+// marker with nothing beside it.
+func TestHoldsOnly(t *testing.T) {
+	const text = "[ataniq-msg id=m1 from=ataniq kind=note]\nthe body"
+	for _, c := range []struct {
+		composer     string
+		only, marker bool
+	}{
+		{text, true, false},
+		{"  [ataniq-msg id=m1 from=ataniq\nkind=note] the\nbo\ndy\u00a0 ", true, false},
+		{"x" + text, false, false},
+		{text + "x", false, false},
+		{text[:len(text)-1], false, false},
+		{"", false, false},
+		{"[Pasted text #1 +20 lines]", false, true},
+		{" [Pasted text #12 +1 line] \n", false, true},
+		{"[Pasted text #2]", false, true},
+		{"[Pasted Content 5000 chars]", false, true},
+		{"[Pasted text #1 +20 lines][Pasted text #2]", false, false},
+		{"[Pasted text #1 +20 lines]\n[Pasted text #2]", false, false},
+		{"kept words [Pasted text #1 +60 lines]", false, false},
+		{"[Pasted text #1 +60 lines]kept words", false, false},
+		{"[Pasted text #1 +60 pages]", false, false},
+		{"[Pasted text #]", false, false},
+	} {
+		r := Reading{Known: true, Composer: true, ComposerText: c.composer, PastedMarker: strings.Contains(c.composer, "[Pasted ")}
+		if r.HoldsOnly(text) != c.only || r.HoldsOnlyMarker() != c.marker {
+			t.Errorf("composer %q: HoldsOnly %t, HoldsOnlyMarker %t", c.composer, r.HoldsOnly(text), r.HoldsOnlyMarker())
+		}
+		r.Composer = false
+		if r.HoldsOnly(text) || r.HoldsOnlyMarker() {
+			t.Errorf("no composer, %q: held", c.composer)
+		}
+	}
+	if (Reading{Composer: true}).HoldsOnly(" \n") {
+		t.Error("a text of blanks is held")
+	}
+	// On the recorded screens: every marker the fence could see alone, and none
+	// that stands beside typed or pasted text.
+	alone := map[string]bool{"offline-paste-collapsed": true, "offline-working-paste-collapsed": true}
+	for _, l := range loadAll(t) {
+		if r := recogniserFor(t, l).Read(l.snap()); r.HoldsOnlyMarker() != alone[l.name] {
+			t.Errorf("%s %s: HoldsOnlyMarker %t for %q", l.version, l.name, r.HoldsOnlyMarker(), r.ComposerText)
+		}
+	}
+}
+
+// TestWorkingLine351: the last block above the composer that starts at the first
+// column with a turning sign means that the client works, whatever the composer
+// holds and the footer says. Only the recorded finished line does not.
+func TestWorkingLine351(t *testing.T) {
+	l := fixtureNamed(t, "claude", "accept-idle-after-turn")
+	rec := recogniserFor(t, l)
+	base := rows(l.text)
+	const upper, finished = 20, "✻ Baked for 31s · done 11:17 AM"
+	if base[18] != finished || base[21][:len("❯")] != "❯" {
+		t.Fatalf("rows 18 and 21 are %q and %q", base[18], base[21])
+	}
+	// build puts the block directly above the upper rule, over the recorded
+	// transcript, whose own finished line is gone.
+	build := func(composer string, block ...string) Snapshot {
+		r := append([]string(nil), base...)
+		r[18] = ""
+		copy(r[upper-len(block):], block)
+		r[21] = composer
+		s := l.fix.snapshot(join(r))
+		s.CursorHidden, s.CursorY, s.CursorX = false, 21, len([]rune(composer))
+		return s
+	}
+	const (
+		verb  = " Marinating… (12s · ↓ 775 tokens)"
+		tip   = "  ⎿  Tip: a hint below the line"
+		retry = "✻ Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED) ·"
+		again = "  retrying in 1s · attempt 3/10"
+	)
+	edge := strings.Repeat(" ", 60) + "◐ medium · /effort"
+	menu := []string{"    + notes.txt", "    + docs/notes-two.txt"}
+
+	type test struct {
+		block   []string
+		working bool
+	}
+	cases := map[string]test{
+		"wrapped":                     {[]string{retry, again, ""}, true},
+		"wrapped, a hint at the edge": {[]string{retry, again, edge}, true},
+		"a tip below":                 {[]string{"✻" + verb, tip, ""}, true},
+		"blank rows below":            {[]string{"✶" + verb, "", "", ""}, true},
+		"at the rule":                 {[]string{"✶" + verb}, true},
+		"text above it":               {[]string{"● Some text.", "", "✽" + verb, ""}, true},
+		"text directly above it":      {[]string{"● Some text.", "✽" + verb, ""}, true},
+		"under a menu":                {append([]string{"✽" + verb, ""}, menu...), true},
+		"wrapped, under a menu":       {append([]string{retry, again, ""}, menu...), true},
+
+		// The finished line, by its shape.
+		"finished":                 {[]string{finished, ""}, false},
+		"finished, a hint":         {[]string{finished, edge}, false},
+		"finished, another verb":   {[]string{"✻ Sautéed for 2s · done 1:31 PM", ""}, false},
+		"finished, under a menu":   {append([]string{finished, ""}, menu...), false},
+		"finished, another sign":   {[]string{"✽ Baked for 31s · done 11:17 AM", ""}, true},
+		"finished, no time":        {[]string{"✻ Baked for 31s", ""}, true},
+		"finished, two verbs":      {[]string{"✻ Baked it for 31s · done 11:17 AM", ""}, true},
+		"finished, minutes":        {[]string{"✻ Baked for 1m 3s · done 11:17 AM", ""}, true},
+		"finished, 24 hours":       {[]string{"✻ Baked for 31s · done 23:17", ""}, true},
+		"finished, more behind it": {[]string{finished + " · more", ""}, true},
+		"finished, a row below":    {[]string{finished, tip, ""}, true},
+
+		// The last block is read and no other.
+		"nothing above":             {[]string{"", "", ""}, false},
+		"text":                      {[]string{"● Some text.", ""}, false},
+		"text after a sign":         {[]string{"✽" + verb, "", "● Some text.", ""}, false},
+		"text after a list":         {[]string{"· one", "· two", "", "● Some text.", ""}, false},
+		"a list in the text":        {[]string{"● Some text:", "  · one", "  ✻ two", ""}, false},
+		"a list in a later block":   {[]string{"● Some text:", "", "  · one", "  · two", ""}, false},
+		"a sign inside a row":       {[]string{"● one · two ✻ three", ""}, false},
+		"an error line":             {[]string{"∷ API Error: Connection refused", ""}, false},
+		"a menu under text":         {append([]string{"● Some text.", ""}, menu...), false},
+		"a menu, a sign further up": {append([]string{"✽" + verb, "", "● Some text.", ""}, menu...), false},
+		"a sign that is not known":  {[]string{"*" + verb, ""}, false},
+		"a sign after one blank":    {[]string{" ✻" + verb, ""}, false},
+		// What remains: such a list as the last block reads as working, until
+		// anything is printed below it.
+		"a list at the first column": {[]string{"● Some text.", "", "· one", "· two", ""}, true},
+	}
+	for _, sign := range claudeSigns {
+		cases["the sign "+string(sign)] = test{[]string{string(sign) + verb, ""}, true}
+		cases["the sign alone "+string(sign)] = test{[]string{string(sign), ""}, true}
+	}
+	for name, c := range cases {
+		for _, composer := range []string{"❯ ", "❯ hello", "❯    "} {
+			got := rec.Read(build(composer, c.block...))
+			if !got.Known || got.Working != c.working || got.ComposerEmpty != (composer == "❯ ") || got.StateHidden == got.ComposerEmpty {
+				t.Errorf("%s, composer %q: %+v, want Working %v", name, composer, got, c.working)
+			}
+		}
+	}
+
+	// A sign inside the composer is not above it, and a composer at the top of
+	// the screen has nothing above it.
+	if got := rec.Read(build("❯ ✻ hello", "", "")); !got.Known || got.Working {
+		t.Errorf("a sign in the composer: %+v", got)
+	}
+	s := build("❯ hello")
+	r := append([]string{base[20], "❯ hello"}, make([]string, 20)...)
+	for i := range r[2:] {
+		r[2+i] = "  more"
+	}
+	s.Text = join(append(r, base[22], base[23]))
+	if got := rec.Read(s); !got.Known || got.Working || !got.StateHidden {
+		t.Errorf("a composer up to the top row: %+v", got)
+	}
+
+	// Every recorded screen of the version, with the footer that says nothing:
+	// the line alone tells the working ones from the others.
+	const rest = "  ⏵⏵ accept edits on (shift+tab to cycle)"
+	seen := 0
+	for _, l := range loadAll(t) {
+		if l.runtime != "claude" || l.version != "2.1.351" {
+			continue
+		}
+		rec := recogniserFor(t, l)
+		before := rec.Read(l.snap())
+		if !before.Known {
+			continue
+		}
+		r := rows(l.text)
+		if strings.Contains(l.text, "Marinating…") || strings.Contains(l.text, "Hullaballooing…") || strings.Contains(l.text, "retrying in") {
+			seen++
+			if !before.Working {
+				t.Errorf("%s: a client that works: %+v", l.name, before)
+			}
+		} else if before.Working {
+			t.Errorf("%s: a client at rest: %+v", l.name, before)
+		}
+		if before.PastedMarker {
+			continue
+		}
+		r[len(r)-1] = rest
+		s := l.snap()
+		s.Text = join(r)
+		if got := rec.Read(s); !got.Known || got.Working != before.Working {
+			t.Errorf("%s with the resting footer: %+v, want Working %v", l.name, got, before.Working)
+		}
+	}
+	if seen != 14 {
+		t.Errorf("%d recorded screens of a client that works, want 14", seen)
+	}
+
+	// 2.1.325 does not read the line: its footer shows the state.
+	old := fixtureNamed(t, "claude", "idle-after-turn")
+	r = rows(old.text)
+	for i := len(r) - 1; i > 0; i-- {
+		if strings.HasPrefix(r[i], "✻ ") {
+			r[i] = "✻" + verb
+			break
+		}
+	}
+	if s := old.snap(); join(r) == s.Text {
+		t.Error("idle-after-turn has no finished line")
+	} else if s.Text = join(r); recogniserFor(t, old).Read(s).Working {
+		t.Error("2.1.325 reads the line above the composer")
+	}
+}
+
+// TestOfflineFixtures351: the screens of claude 2.1.351 that were recorded
+// offline are these, and each reads so. Their cursor is visible.
+func TestOfflineFixtures351(t *testing.T) {
+	const (
+		header = "[ataniq-msg id=sample-1 from=ataniq kind=desk]"
+		three  = header + "\nPlease read the notes.\nTell me what comes next."
+		row    = "This line is longer than one row of the composer at eighty columns, so that"
+		marker = "[Pasted text #1 +5 lines]"
+
+		atMenu      = header + "\nPlease look at @no"
+		commandMenu = header + "\nPlease run /mod"
+	)
+	empty := Reading{Known: true, Composer: true, ComposerEmpty: true, CursorInComposer: true, Mode: "acceptEdits"}
+	hint, working, workingHint := empty, empty, empty
+	hint.Placeholder = true
+	working.Working = true
+	workingHint.Placeholder, workingHint.Working = true, true
+	holds := func(text string) Reading {
+		return Reading{Known: true, Composer: true, CursorInComposer: true, Mode: "acceptEdits", ComposerText: text, StateHidden: true}
+	}
+	pasted := func(text string) Reading {
+		return Reading{Known: true, Composer: true, CursorInComposer: true, ComposerText: text, PastedMarker: true, StateHidden: true}
+	}
+	// The working line above the composer shows that the client works.
+	works := func(r Reading) Reading { r.Working = true; return r }
+	want := map[string]Reading{
+		"idle-empty":          empty,
+		"interrupted-cleared": empty,
+		// Only the line above the composer shows that the client works.
+		"working-blanks-back": working,
+
+		"send-failed":   hint,
+		"queued":        workingHint,
+		"working-retry": working,
+
+		"blanks":            holds(""),
+		"interrupted":       holds("say hello"),
+		"paste-one-line":    holds("Please read the notes and tell me what comes next."),
+		"paste-three-lines": holds(three),
+		"slash-menu":        holds("/"),
+		"text":              holds("hello there"),
+		"two-rows":          holds(row + "\nthe client has to wrap it onto a second row."),
+		"two-rows-cut":      holds(row + "\n."),
+		"working-blanks":    works(holds("")),
+		"working-paste":     works(holds(three)),
+		"working-text":      works(holds("and then say goodbye")),
+
+		"paste-at-menu":      holds(atMenu),
+		"paste-command-menu": holds(commandMenu),
+
+		"paste-after-text":        pasted("kept words [Pasted text #1 +60 lines]"),
+		"paste-collapsed":         pasted(marker),
+		"working-paste-collapsed": works(pasted(marker)),
+	}
+	// What makes the others unknown, as their note says it.
+	unknown := map[string]string{
+		"config-menu":  "no rule line directly above the last row",
+		"help-panel":   "no rule line directly above the last row",
+		"model-picker": "no rule line directly above the last row",
+		"mode-manual":  "footer is not one of the recorded footers",
+		"mode-plan":    "footer is not one of the recorded footers",
+		"notice-exit":  "footer is not one of the recorded footers",
+		"start-key":    "not on the alternate screen",
+		"start-trust":  "not on the alternate screen",
+	}
+	for _, l := range loadAll(t) {
+		name, ok := strings.CutPrefix(l.name, "offline-")
+		if !ok {
+			continue
+		}
+		if l.runtime != "claude" || l.version != "2.1.351" || l.fix.CursorHidden {
+			t.Errorf("%s %s %s: cursor hidden %v", l.runtime, l.version, l.name, l.fix.CursorHidden)
+		}
+		got := recogniserFor(t, l).Read(l.snap())
+		notes := got.Notes
+		got.Notes = nil
+		if note, ok := unknown[name]; ok {
+			delete(unknown, name)
+			if !reflect.DeepEqual(got, Reading{}) || len(notes) != 1 || !strings.Contains(notes[0], note) {
+				t.Errorf("%s: %+v, notes %q, want unknown: %s", name, got, notes, note)
+			}
+			continue
+		}
+		w, ok := want[name]
+		if !ok {
+			t.Errorf("%s: no reading is written down for it", name)
+			continue
+		}
+		delete(want, name)
+		if !reflect.DeepEqual(got, w) || (len(notes) == 1) != (w.StateHidden || name == "working-blanks-back") {
+			t.Errorf("%s:\n got  %+v\n want %+v\n notes %q", name, got, w, notes)
+		}
+		// The header is found on the rows of the text, and in no collapsed paste.
+		if held := strings.HasPrefix(w.ComposerText, header); got.Holds(header) != held {
+			t.Errorf("%s: Holds(header) is %v", name, !held)
+		}
+	}
+	for name := range want {
+		t.Errorf("no fixture offline-%s", name)
+	}
+	for name := range unknown {
+		t.Errorf("no fixture offline-%s", name)
+	}
+}
+
+// TestGrammarDefaultsAreStrict: a grammar that leaves out what it knows of the
+// composer, of its footer or of the width gets the strict rule. It is the grammar of 2.1.325,
+// read on its own screens, with one field taken out at a time.
+func TestGrammarDefaultsAreStrict(t *testing.T) {
+	blank := fixtureNamed(t, "claude", "idle-after-turn").snap()
+	text := fixtureNamed(t, "claude", "typed-one-row").snap()
+	hint := fixtureNamed(t, "claude", "idle-hint-manual").snap()
+	rows := fixtureNamed(t, "claude", "typed-two-rows").snap()
+
+	full := claudeGrammars["2.1.325"]
+	for name, s := range map[string]Snapshot{"blank": blank, "text": text, "hint": hint, "two rows": rows} {
+		if got := (claude{full}).Read(s); !got.Known {
+			t.Errorf("%s as listed: %+v", name, got)
+		}
+		noWidth := full
+		noWidth.narrowest = 0
+		if got := (claude{noWidth}).Read(s); got.Known {
+			t.Errorf("%s with no width: %+v", name, got)
+		}
+		blankOnly := full
+		blankOnly.filled = false
+		if got := (claude{blankOnly}).Read(s); got.Known != (name == "blank") {
+			t.Errorf("%s with filled left out: %+v", name, got)
+		}
+		noShow := full
+		noShow.filledShows = false
+		if got := (claude{noShow}).Read(s); !got.Known || got.StateHidden != (name == "text" || name == "two rows") {
+			t.Errorf("%s with filledShows left out: %+v", name, got)
+		}
 	}
 }

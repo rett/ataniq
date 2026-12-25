@@ -634,7 +634,8 @@ func TestCanaryAcceptingPathReachesSubmitted(t *testing.T) {
 	// The agent has drawn its idle screen, and the screen has been quiet for
 	// longer than the fence's rule (300 ms): an agent that is idle has been for
 	// a while when the daemon sends.
-	w.waitScreen(w.pair.Mode)
+	idleLine, pastedLine := w.pair.lastLines(t)
+	w.waitScreen(idleLine)
 	time.Sleep(screenSettle)
 
 	// 3. The golden requests: the fence writes one paste, reads the second
@@ -664,8 +665,8 @@ func TestCanaryAcceptingPathReachesSubmitted(t *testing.T) {
 	// fence read it before the Enter (an Enter after a screen that was not read
 	// is not a thing the fence does). The stand-in draws it only after the
 	// paste.
-	if line := longestLine(w.pair.pastedText(t)); !strings.Contains(w.screenText(), line) {
-		t.Errorf("the pane does not show the recorded screen after the paste (its line %q); it shows\n%s", line, w.screenText())
+	if !strings.Contains(w.screenText(), pastedLine) {
+		t.Errorf("the pane does not show the recorded screen after the paste (its last line %q); it shows\n%s", pastedLine, w.screenText())
 	}
 
 	// 5. The stand-in committed: its result line, and the commit in the clone.
@@ -689,17 +690,6 @@ func TestCanaryAcceptingPathReachesSubmitted(t *testing.T) {
 		t.Errorf("the commit's parent is %s, want the upstream tip %s", got, w.upstreamTip)
 	}
 	w.stopHolder()
-}
-
-// longestLine is the longest line of text, trimmed.
-func longestLine(text string) string {
-	best := ""
-	for _, l := range strings.Split(text, "\n") {
-		if l = strings.TrimSpace(l); len(l) > len(best) {
-			best = l
-		}
-	}
-	return best
 }
 
 // screenSettle is how long the test lets the drawn screen stand before it

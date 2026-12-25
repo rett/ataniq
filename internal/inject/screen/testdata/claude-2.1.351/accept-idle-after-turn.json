@@ -1,0 +1,17 @@
+{
+ "source": "capture/launch-2/0011",
+ "description": "empty composer after a finished turn; the cursor is hidden",
+ "cols": 80,
+ "rows": 24,
+ "cursor_x": 2,
+ "cursor_y": 21,
+ "cursor_hidden": true,
+ "alt_screen": true,
+ "title": "Branch commit and check result",
+ "faint": [],
+ "want": {
+  "known": true,
+  "composer": true,
+  "mode": "acceptEdits"
+ }
+}

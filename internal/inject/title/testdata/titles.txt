@@ -1,6 +1,10 @@
 # Every distinct window title recorded for claude 2.1.325 and codex 0.169:
 # the "title" of each screen dump and the OSC 0/2 sequences of the pty logs
-# of the row3 and q13 sessions.
+# of the row3 and q13 sessions. Also those of claude 2.1.351, from the capture of
+# a managed lead ("Branch commit and check result", "Claude Code" and the empty
+# title); it showed no spinner glyph, also while it worked. The sessions of
+# 2.1.351 recorded offline had no other title than "Claude Code", some of them
+# with U+2733 before it at the start, and none while a start question was open.
 #
 # Fields, separated by one tab: runtime, busy, action required, title. The
 # title is the rest of the line and may be empty (a final tab is optional).
@@ -11,6 +15,7 @@
 # shows when idle and at an approval prompt, so it sets nothing.
 claude	false	false	
 claude	false	false	ACK message protocol
+claude	false	false	Branch commit and check result
 claude	false	false	Claude Code
 claude	false	false	Numbers 1 to 80 listing
 claude	true	false	◐ Approval test file creation
@@ -20,6 +25,7 @@ claude	true	false	◑ Approval test file creation
 claude	true	false	◑ Claude Code
 claude	true	false	◑ ataniq-msg acknowledgment protocol
 claude	false	false	✳ Approval test file creation
+claude	false	false	✳ Branch commit and check result
 claude	false	false	✳ Claude Code
 claude	false	false	✳ ataniq-msg acknowledgment protocol
 codex	false	false	
