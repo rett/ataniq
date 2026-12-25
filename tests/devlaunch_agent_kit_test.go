@@ -275,6 +275,12 @@ func dlakQuoted(t *testing.T, script, name string) string {
 	return g[1]
 }
 
+// dlakReal is the words with which a stub runs the real tool at p, with the PATH
+// of the test for that command only (see ahfHandOver). dlakExecReal is the same in
+// the place of the stub.
+func dlakReal(p string) string     { return ahfHandOver("PATH=@PATH@ '@REAL@'", p) }
+func dlakExecReal(p string) string { return ahfHandOver("PATH=@PATH@ exec '@REAL@'", p) }
+
 // dlakPlain is a folder of recording wrappers and failing stubs, to be the
 // whole of a PATH. called holds the names of the failing stubs that ran; used
 // the names of the wrappers that ran.
@@ -301,7 +307,7 @@ func dlakPath(t *testing.T, failing []string, idZero bool) dlakPlain {
 		if err != nil {
 			continue
 		}
-		body := testShebang + "echo \"" + n + "\" >> '" + p.used + "'\nexec '" + bin + "' \"$@\"\n"
+		body := testShebang + "echo \"" + n + "\" >> '" + p.used + "'\n" + dlakExecReal(bin) + " \"$@\"\n"
 		if n == "id" && idZero {
 			body = testShebang + "echo id >> '" + p.used + "'\necho 0\n"
 		}
@@ -1649,7 +1655,7 @@ func dlakClaudePin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(p.dir, "cp"), []byte(testShebang+"'"+cp+"' \"$@\" && echo more >> \"$3\"\n"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(p.dir, "cp"), []byte(testShebang+dlakReal(cp)+" \"$@\" && echo more >> \"$3\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	text, code = dlakRun(t, dlakRunOpts{plain: p}, "--self-test", "write", r, out, "claude")
@@ -4222,6 +4228,7 @@ func TestDevLaunchAgentKitRootCopies(t *testing.T) {
 		{"CommandsOnSampleFolders", dlakRootRun},
 		{"FolderOrFailedRename", dlakRootRename},
 		{"GenerationWithEveryMV", dlakRootGeneration},
+		{"ToolsBehindAWrapper", dlakRootWrapped},
 		{"PastaIsHashedByTheKit", dlakRootPasta},
 		{"Guide", dlakRootGuide},
 	} {
@@ -4570,7 +4577,7 @@ func (h dlakRootHost) run(t *testing.T, id string, n int) (string, string, int) 
 		}
 	}
 	for name, body := range map[string]string{
-		"install": `d=; m=; for a; do shift; case $a in -o | -g) skip=1; continue ;; -d) d=1 ;; esac; if [ -n "$skip" ]; then skip=; continue; fi; set -- "$@" "$a"; done; if [ -n "$d" ]; then for a; do shift; [ "$a" != 0555 ] || a=0755; set -- "$@" "$a"; done; fi; exec '` + found["install"] + `' "$@"`,
+		"install": `d=; m=; for a; do shift; case $a in -o | -g) skip=1; continue ;; -d) d=1 ;; esac; if [ -n "$skip" ]; then skip=; continue; fi; set -- "$@" "$a"; done; if [ -n "$d" ]; then for a; do shift; [ "$a" != 0555 ] || a=0755; set -- "$@" "$a"; done; fi; ` + dlakExecReal(found["install"]) + ` "$@"`,
 		"mv": `n=; for a; do case $a in --*) ;; -*n*) n=1 ;; esac; done; case $a in *'` + noMove + `') echo "mv: no rename" >&2; exit 1 ;; esac
 [ -z "$n" ] || {
 :
@@ -4580,8 +4587,8 @@ if [ -n "$n" ] && { [ -e "$a" ] || [ -L "$a" ]; }; then
 :
 ` + h.taken + `
 fi
-exec '` + found["mv"] + `' "$@"`,
-		"rm": `for a; do [ ! -d "$a" ] || '` + found["chmod"] + `' -R u+w -- "$a"; done; exec '` + found["rm"] + `' "$@"`,
+` + dlakExecReal(found["mv"]) + ` "$@"`,
+		"rm": `for a; do [ ! -d "$a" ] || ` + dlakReal(found["chmod"]) + ` -R u+w -- "$a"; done; ` + dlakExecReal(found["rm"]) + ` "$@"`,
 	} {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(testShebang+"skip=\n"+body+"\n"), 0o755); err != nil {
 			t.Fatal(err)
@@ -4824,7 +4831,7 @@ func dlakRootGeneration(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return "'" + p + "'"
+		return dlakReal(p)
 	}
 	for _, a := range dlakAgents {
 		for _, mv := range []struct{ what, taken string }{
@@ -4923,6 +4930,27 @@ func dlakRootGeneration(t *testing.T) {
 				h.meanwhile = ""
 				step("after it", "", name)
 			})
+		}
+	}
+}
+
+// dlakRootWrapped: the stubs of dlakRootHost.run and the recording wrappers of
+// dlakPath hand over to the real tool also where that tool is a wrapper which runs
+// the next one on PATH. cp is a tool of the sample write. The second run of the
+// inputs step removes its stage with rm.
+func dlakRootWrapped(t *testing.T) {
+	for _, n := range []string{"cp", "install", "mv", "rm"} {
+		ahfWrapTool(t, n)
+	}
+	h := dlakRootHostOf(t, dlakStandin)
+	for _, what := range []string{"the first run", "a run over what is there"} {
+		if out, errOut, code := h.run(t, "inputs", -1); code != 0 || out+errOut != "" {
+			t.Fatalf("%s: exit %d, %q, %q", what, code, out, errOut)
+		}
+	}
+	for p := range h.files(t) {
+		if strings.Contains(p, ".new") {
+			t.Errorf("the stage is left: %s", p)
 		}
 	}
 }
@@ -7067,7 +7095,7 @@ func dlakRecHandOverChain(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		stubs[n] = `printf '%s\n' "` + n + ` $*" >> '` + log + `'` + "\nexec '" + p + `' "$@"` + "\n"
+		stubs[n] = `printf '%s\n' "` + n + ` $*" >> '` + log + `'` + "\n" + dlakExecReal(p) + ` "$@"` + "\n"
 	}
 	if out, errOut, code := dlakChainRun(t, c.root, dlakHandOverScript(t), []string{c.base, strconv.Itoa(os.Getuid()), strconv.Itoa(os.Getgid())}, stubs, "stat", "tr"); code != 0 || !strings.Contains(out, "handed over") {
 		t.Fatalf("the recorded hand-over: exit %d, %q (%s)", code, out, errOut)
@@ -7519,7 +7547,7 @@ func dlakMemWrite(t *testing.T, tree, body string) (out, text string, code int) 
 		if err != nil {
 			t.Fatal(err)
 		}
-		stub := testShebang + "for d; do :; done\n" + strings.ReplaceAll(body, "CP", "'"+cp+"'") + "\n"
+		stub := testShebang + "for d; do :; done\n" + strings.ReplaceAll(body, "CP", dlakReal(cp)) + "\n"
 		if err := os.WriteFile(filepath.Join(p.dir, "cp"), []byte(stub), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -7668,7 +7696,7 @@ func dlakMemCopies(t *testing.T) {
 	} {
 		tree := dlakTree(t)
 		p := filepath.Join(tree, dlakMemSample, c.rel)
-		out := stopped(c.what, tree, `case $d in */out/claude) '`+mv+`' '`+p+`' '`+p+`.moved' && '`+ln+`' -s '`+p+`.moved' '`+p+`' || exit 1 ;; esac; CP "$@"`,
+		out := stopped(c.what, tree, `case $d in */out/claude) `+dlakReal(mv)+` '`+p+`' '`+p+`.moved' && `+dlakReal(ln)+` -s '`+p+`.moved' '`+p+`' || exit 1 ;; esac; CP "$@"`,
 			"the memory files pass no longer: "+c.want)
 		if ents, err := os.ReadDir(filepath.Join(out, "memory")); err != nil || len(ents) != 0 {
 			t.Errorf("%s: OUT/memory holds %v: %v", c.what, ents, err)
@@ -7679,7 +7707,7 @@ func dlakMemCopies(t *testing.T) {
 	tree = dlakTree(t)
 	target := filepath.Join(t.TempDir(), "target")
 	dlakWrite(t, target, "outside the folder\n")
-	out = stopped("a file turned into a link", tree, `case $d in */memory/MEMORY.md) '`+ln+`' -sf '`+target+`' '`+filepath.Join(tree, dlakMemSample, "memory", dlakMemIndex)+`' ;; esac; CP "$@"`,
+	out = stopped("a file turned into a link", tree, `case $d in */memory/MEMORY.md) `+dlakReal(ln)+` -sf '`+target+`' '`+filepath.Join(tree, dlakMemSample, "memory", dlakMemIndex)+`' ;; esac; CP "$@"`,
 		"the copies in memory do not pass: LINE 1: "+dlakMemRegular)
 	if got, err := os.Readlink(filepath.Join(out, "memory", dlakMemIndex)); err != nil || got != target {
 		t.Errorf("the copy of the link is not the link itself: %q %v", got, err)
@@ -8027,7 +8055,7 @@ func (s dlakSeed) command(t *testing.T, printed string, tools ...string) *exec.C
 			before, after = after, ""
 		}
 		body := testShebang + "echo >> '" + count + "'\nc=0; while read -r _; do c=$((c + 1)); done < '" + count + "'\n" +
-			"case " + strconv.Itoa(hook.n) + " in 0 | $c)\n:\n" + before + "\n'" + p + "' \"$@\"; r=$?\n" + after + "\nexit $r ;;\nesac\nexec '" + p + "' \"$@\"\n"
+			"case " + strconv.Itoa(hook.n) + " in 0 | $c)\n:\n" + before + "\n" + dlakReal(p) + " \"$@\"; r=$?\n" + after + "\nexit $r ;;\nesac\n" + dlakExecReal(p) + " \"$@\"\n"
 		if err := os.WriteFile(filepath.Join(bin, n), []byte(body), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -8301,7 +8329,7 @@ func TestDevLaunchAgentKitMemorySeedPrivate(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return "'" + p + "'"
+		return dlakReal(p)
 	}
 	rm, mv, ln := bin("rm"), bin("mv"), bin("ln")
 	// The room has outside, a folder beside OUT that holds, below memory, a file of
@@ -8445,6 +8473,18 @@ func TestDevLaunchAgentKitMemorySeedPrivate(t *testing.T) {
 		})
 	}
 
+	// The rm of the machine may be a wrapper that runs the next rm on PATH. A hook on
+	// every call and one on a call that never comes take the two ways in which the
+	// stub hands over.
+	t.Run("rm behind a wrapper", func(t *testing.T) {
+		ahfWrapTool(t, "rm")
+		for _, n := range []int{0, 99} {
+			s := dlakSeedRoom(t)
+			s.hook = &dlakSeedHook{tool: "rm", n: n, text: ":"}
+			s.good(t)
+		}
+	})
+
 	// While the seed writes, root's folder is there, only root can enter it, and a
 	// signal removes it and prints a stop line. No later signal stops the removal,
 	// and none is lost to a folder that mktemp just made.
@@ -8456,11 +8496,15 @@ func TestDevLaunchAgentKitMemorySeedPrivate(t *testing.T) {
 		again bool
 		end   string // the end of the error output; empty when the seed ends as if no signal came
 	}
-	wait := bin("sleep")
+	sleep, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wait, hang := dlakReal(sleep), dlakExecReal(sleep)
 	ats := []at{
-		{"while a note is written", dlakSeedHook{tool: "cat", n: 1, before: true, text: "echo > REACHED; exec " + wait + " 50"}, false, written},
-		{"and again while root's folder is removed", dlakSeedHook{tool: "cat", n: 1, before: true, text: "echo > REACHED; exec " + wait + " 50"}, true, written},
-		{"while the copies are compared", dlakSeedHook{tool: "sha256sum", n: 2, before: true, text: "echo > REACHED; exec " + wait + " 50"}, false, unwritten},
+		{"while a note is written", dlakSeedHook{tool: "cat", n: 1, before: true, text: "echo > REACHED; " + hang + " 50"}, false, written},
+		{"and again while root's folder is removed", dlakSeedHook{tool: "cat", n: 1, before: true, text: "echo > REACHED; " + hang + " 50"}, true, written},
+		{"while the copies are compared", dlakSeedHook{tool: "sha256sum", n: 2, before: true, text: "echo > REACHED; " + hang + " 50"}, false, unwritten},
 		{"while root's folder is made", dlakSeedHook{tool: "mktemp", n: 1, before: true, text: "d=$(" + bin("mktemp") + " \"$@\"); echo > REACHED; " + wait + " 1; echo \"$d\"; exit 0"}, false, ""},
 		{"while root's folder is removed at the end", dlakSeedHook{tool: "rm", n: 1, before: true, text: "echo > REACHED; " + wait + " 1"}, false, ""},
 	}
