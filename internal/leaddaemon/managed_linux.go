@@ -569,6 +569,7 @@ func (m *managedDaemon) run(ctx context.Context) error {
 	}()
 	listeners := m.serveListeners(serveCtx)
 	m.logf("%s", controlLine(m.controls()))
+	m.logHandoverLine()
 	loopCtx, loopCancel := context.WithCancel(serveCtx)
 	loopDone := make(chan struct{})
 	go func() {

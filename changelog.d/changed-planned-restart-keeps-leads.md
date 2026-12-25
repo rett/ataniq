@@ -6,4 +6,8 @@
   logs what became of each lead and a line
   `managed-leads handed=N reattached=N closed=N`. A lead that was taken back
   keeps its build and still ends with the waiver that it was started under. To
-  end all leads at a restart, stop them at the desk first.
+  end all leads at a restart, stop them at the desk first. The new command
+  `ataniqd-devlaunch lead-handover` prints which leads a build can take back, as
+  `lead-handover format=1 auth=3-3`, and the running daemon logs the same of
+  itself as `managed-handover format=1 auth=3-3`, at its start and every 10
+  minutes.

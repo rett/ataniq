@@ -8,9 +8,11 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -636,6 +638,92 @@ func TestDevLaunchReattachLastStep(t *testing.T) {
 			t.Fatalf("got %q", c)
 		}
 		x.wantInSet()
+	})
+}
+
+// setReattachAuth gives the build another range until the test ends.
+func setReattachAuth(t *testing.T, r wire.VersionRange) {
+	t.Helper()
+	before := ReattachAuth
+	t.Cleanup(func() { ReattachAuth = before })
+	ReattachAuth = r
+}
+
+// TestDevLaunchReattachVersion holds the launch-auth versions of which a holder
+// is taken back to the one range, in the file and in the checks. The present
+// version alone decides nothing: a range takes its older and newer ones too.
+func TestDevLaunchReattachVersion(t *testing.T) {
+	if want := (wire.VersionRange{Min: 3, Max: 3}); ReattachAuth != want {
+		t.Fatalf("the build takes back the versions %v, want %v", ReattachAuth, want)
+	}
+	for _, c := range []struct {
+		r       wire.VersionRange
+		yes, no []int
+	}{
+		{wire.VersionRange{Min: 3, Max: 3}, []int{3}, []int{1, 2, 4, 0, -1, 1<<16 + 3}},
+		{wire.VersionRange{Min: 3, Max: 4}, []int{3, 4}, []int{2, 5}},
+		{wire.VersionRange{Min: 2, Max: 3}, []int{2, 3}, []int{1, 4}},
+		{wire.VersionRange{Min: 4, Max: 5}, []int{4, 5}, []int{3, 6}},
+	} {
+		t.Run(fmt.Sprintf("%d-%d", c.r.Min, c.r.Max), func(t *testing.T) {
+			h := handoverOf(t, 1)
+			data := handoverBytes(t, h)
+			line := string(data[:len(data)-handoverTail])
+			setReattachAuth(t, c.r)
+			for _, v := range slices.Concat(c.yes, c.no) {
+				h.Leads[0].Auth = v
+				_, encodeErr := h.encode()
+				file := handoverSealed(strings.Replace(line, `"auth":3`, fmt.Sprintf(`"auth":%d`, v), 1))
+				got, err := decodeHandover(file)
+				if !slices.Contains(c.yes, v) {
+					wantHandoverCode(t, fmt.Sprintf("write version %d", v), encodeErr, handoverBad)
+					wantHandoverCode(t, fmt.Sprintf("read version %d", v), err, handoverBad)
+				} else if encodeErr != nil || err != nil || got.Leads[0].Auth != v {
+					t.Errorf("version %d: write %v, read %v", v, encodeErr, err)
+				}
+			}
+		})
+	}
+
+	// The checks refuse the version before they dial, whoever made the record.
+	for v, code := range map[int]string{3: "", 1: reattachProof, 2: reattachProof, 4: reattachProof} {
+		x := newRARig(t)
+		x.lead().Auth = v
+		x.want(code)
+		if dialled := x.dials.Load() != 0; dialled != (code == "") {
+			t.Errorf("version %d: dialled %t", v, dialled)
+		}
+	}
+
+	// A holder keeps the version that it was started with, however often its
+	// lead is handed over.
+	t.Run("handed over again", func(t *testing.T) {
+		setReattachAuth(t, wire.VersionRange{Min: 2, Max: 3})
+		h := newRSHost(t)
+		alpha := h.restart(rsAlpha)[0]
+		b, err := os.ReadFile(h.path(handoverName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		line := strings.Replace(string(b[:len(b)-handoverTail]), `"auth":3`, `"auth":2`, 1)
+		if err := os.WriteFile(h.path(handoverName), handoverSealed(line), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		x := h.start(1, nil)
+		h.back(x, alpha)
+		beta := h.lead(x, rsBeta)
+		h.stop(x)
+		handed := x.handed()
+		if handed == nil {
+			t.Fatalf("no second file\nlog:\n%s", x.log)
+		}
+		got := map[leadrole.Role]int{}
+		for _, l := range handed.Leads {
+			got[l.Role] = l.Auth
+		}
+		if want := map[leadrole.Role]int{alpha.role: 2, beta.role: 3}; !maps.Equal(got, want) {
+			t.Errorf("handed over with the versions %v, want %v", got, want)
+		}
 	})
 }
 

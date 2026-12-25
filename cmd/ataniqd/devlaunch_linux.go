@@ -40,7 +40,9 @@ const (
 // devLaunchBegin is the setter. It builds the banner from the verified dev
 // waiver st holds, sets cfg.DevLaunch to it, writes the start line and the
 // banner line to cfg.Log and starts a goroutine that writes the banner line
-// again every 10 minutes. The returned stop ends the goroutine and returns only
+// again every 10 minutes, and after it the line that says which leads the
+// daemon can take back. The daemon writes that one first itself, once it is
+// ready. The returned stop ends the goroutine and returns only
 // after it has ended; it is safe to call more than once, and no line is
 // written after it returns.
 //
@@ -107,6 +109,7 @@ func devLaunchBegin(cfg *leaddaemon.Config, st activation.State) (stop func(), e
 				return
 			}
 			log.Write([]byte(devLaunchLine(*own, reason, clock.Now())))
+			log.Write([]byte("ataniqd: " + leaddaemon.ManagedHandoverLine() + "\n"))
 		}
 	}()
 	var once sync.Once
@@ -114,6 +117,22 @@ func devLaunchBegin(cfg *leaddaemon.Config, st activation.State) (stop func(), e
 		once.Do(cancel)
 		<-done
 	}, nil
+}
+
+// devCommand handles the commands that only the dev launch build has. The one
+// there is, lead-handover, prints which leads a daemon of this build can take
+// back over a planned restart. It reads no file and no configuration, so that a
+// build can be asked before it is installed.
+func (a *app) devCommand(args []string) (int, bool) {
+	if args[0] != "lead-handover" {
+		return 0, false
+	}
+	if len(args) != 1 {
+		fmt.Fprint(a.stderr, usageText())
+		return leaddaemon.ExitUsage, true
+	}
+	fmt.Fprintln(a.stdout, leaddaemon.LeadHandoverLine())
+	return leaddaemon.ExitOK, true
 }
 
 // devAdmin handles the scratch machine's root-only definition command.
@@ -217,12 +236,17 @@ const managedComposes = true
 // devManagedUsage is the dev launch build's paragraph of the usage.
 const devManagedUsage = `
        ataniqd-devlaunch admin define --project NAME [--config CONFIG]
+       ataniqd-devlaunch lead-handover
 
 This dev launch build composes run --managed CONFIG, on the scratch machine
 only and never in a release: after the host, sunset and waiver checks it
 serves the daemon socket (hello and status), the inherited desk and root
 admin sockets and the seat gate, checks the home and settles the launches a
 previous run left unsent. It starts no lead.
+
+  lead-handover   print, as one line, the format of the lead handover file and
+                  the range of holder versions that a daemon of this build can
+                  take back over a planned restart; it reads no file
 `
 
 // The host and sunset checks of the dev run, the daemon's own executable and

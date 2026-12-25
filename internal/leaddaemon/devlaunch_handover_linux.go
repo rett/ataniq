@@ -56,7 +56,12 @@ import (
 const (
 	handoverName    = "lead-handover.v1"
 	handoverTmpName = handoverName + ".tmp"
-	handoverFormat  = "ataniq.lead-handover/1"
+
+	// handoverFormat names the format of the file. Its number, which a daemon
+	// also says of itself (handoverLine), is raised with any change of the file
+	// that the build before does not read.
+	handoverFormat       = "ataniq.lead-handover/" + handoverFormatNumber
+	handoverFormatNumber = "1"
 
 	// handoverMaxLine bounds the first line, without its LF, and
 	// handoverMaxLeads the leads in it.
@@ -70,6 +75,26 @@ const (
 	// handoverMaxAge is how old a file may be when it is taken.
 	handoverMaxAge = 120 * time.Second
 )
+
+// LeadHandoverLine is what the command lead-handover prints: which leads a
+// daemon of this build can take back over a planned restart.
+func LeadHandoverLine() string { return handoverLine("lead-handover") }
+
+// ManagedHandoverLine is what a running daemon logs of itself, in the same
+// words. All leads that it has are in its own range. So the daemon that starts
+// next can take them back if its format is the same and its range holds the
+// whole range of this one. A plan of a restart compares the two lines, and the
+// holders themselves need not be asked.
+func ManagedHandoverLine() string { return handoverLine("managed-handover") }
+
+// handoverLine makes both lines. Scripts compare them, so the words and their
+// order are fixed.
+func handoverLine(name string) string {
+	return fmt.Sprintf("%s format=%s auth=%d-%d", name, handoverFormatNumber, ReattachAuth.Min, ReattachAuth.Max)
+}
+
+// logHandoverLine writes the daemon's line to its log.
+func (m *managedDaemon) logHandoverLine() { m.logf("%s", ManagedHandoverLine()) }
 
 // The codes of a file that is not used. In every case no secret is used.
 const (
@@ -208,7 +233,7 @@ type handoverLeadHead struct {
 	Holder       handoverUnit      `json:"holder"`
 	Workload     handoverUnit      `json:"workload"`
 	Waiver       handoverOwnWaiver `json:"waiver"`
-	Auth         int               `json:"auth"` // wire.LaunchAuthVersion
+	Auth         int               `json:"auth"` // the holder's launch-auth version, in ReattachAuth
 }
 
 // handoverLead is one running lead.
@@ -366,7 +391,7 @@ func (h *leadHandover) problem() string {
 			return "workload"
 		case !handoverHex(l.Waiver.Digest, 64) || end.IsZero() || end.Location() != time.UTC || end.Nanosecond() != 0:
 			return "waiver"
-		case l.Auth != wire.LaunchAuthVersion:
+		case !reattachesAuth(l.Auth):
 			return "auth"
 		case wire.CheckLaunchAuthSecret(l.Secret.bytes()) != nil:
 			return "secret"
@@ -968,7 +993,7 @@ func (m *managedDaemon) handOver(pin string, sealed bool) {
 // by its drive, with both units observed. It is not closing, no stop of it is
 // in doubt, its own waiver has not ended and next covers its project. A lead
 // that this daemon took back keeps the waiver that it came with, so that no
-// number of restarts moves its end.
+// number of restarts moves its end, and the launch-auth version of its holder.
 func (m *managedDaemon) handoverLeads(d *DevHandover, table *launchSecrets, next activation.Record) ([]handoverLead, error) {
 	own, err := d.waiver()
 	if err != nil {
@@ -996,12 +1021,12 @@ func (m *managedDaemon) handoverLeads(d *DevHandover, table *launchSecrets, next
 		if stops[string(deskLaunchOf(launch.Epoch, launch.Intent))] || next.CheckScope(key.Home, key.Project) != nil {
 			continue
 		}
-		waiver := own
+		waiver, auth := own, wire.LaunchAuthVersion
 		if k, ok := m.kept.find(e.Role, launch); ok {
 			if k.end.expired() {
 				continue
 			}
-			waiver = k.waiver
+			waiver, auth = k.waiver, k.auth
 		}
 		dispatches, err := m.reg.Dispatches(e.Role)
 		if err != nil {
@@ -1019,7 +1044,7 @@ func (m *managedDaemon) handoverLeads(d *DevHandover, table *launchSecrets, next
 		}
 		leads = append(leads, handoverLead{handoverLeadHead: handoverLeadHead{
 			Role: e.Role, LaunchEpoch: launch.Epoch, LaunchIntent: launch.Intent,
-			Holder: holder, Workload: workload, Waiver: waiver, Auth: wire.LaunchAuthVersion,
+			Holder: holder, Workload: workload, Waiver: waiver, Auth: auth,
 		}})
 	}
 	return leads, nil

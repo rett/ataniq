@@ -537,6 +537,29 @@ func TestDevLaunchReattachStart(t *testing.T) {
 	}
 }
 
+// TestDevLaunchHandoverLines holds the bytes of the two lines, that both follow
+// the one range, and that a daemon logs its line once at its start, after the
+// controls line.
+func TestDevLaunchHandoverLines(t *testing.T) {
+	h := newRSHost(t)
+	x := h.start(0, nil)
+	x.waitLog("managed-handover ")
+	h.stop(x)
+	log := x.log.String()
+	_, after, ok := strings.Cut(log, "ataniqd: managed-controls journal=")
+	if !ok || strings.Count(log, "managed-handover") != 1 || !strings.Contains(after, "\nataniqd: managed-handover format=1 auth=3-3\n") {
+		t.Errorf("not one line after the controls line\nlog:\n%s", log)
+	}
+
+	setReattachAuth(t, wire.VersionRange{Min: 3, Max: 12})
+	if got, want := LeadHandoverLine(), "lead-handover format=1 auth=3-12"; got != want {
+		t.Errorf("the command's line is %q, want %q", got, want)
+	}
+	if got, want := ManagedHandoverLine(), "managed-handover format=1 auth=3-12"; got != want {
+		t.Errorf("the daemon's line is %q, want %q", got, want)
+	}
+}
+
 func TestDevLaunchReattachWithoutFile(t *testing.T) {
 	h := newRSHost(t)
 	a := h.start(0, nil)

@@ -48,8 +48,17 @@ import (
 // prove one to be taken back. It is the only place that states it: whoever
 // reports or plans a restart reads it here. A version that is added to the
 // protocol must not raise Min, or the leads that run under the older version
-// are closed by the next restart.
+// are closed by the next restart. The daemon's client must then go on speaking
+// every version of the range; a stored exchange with a holder of version 3
+// guards that (internal/leadholder/wire/testdata/holder-auth3). Only tests
+// assign the range.
 var ReattachAuth = wire.VersionRange{Min: 3, Max: wire.LaunchAuthVersion}
+
+// reattachesAuth reports whether a holder of this launch-auth version can be
+// taken back. The number is as a handover file has it, and may be any.
+func reattachesAuth(version int) bool {
+	return version >= int(ReattachAuth.Min) && version <= int(ReattachAuth.Max)
+}
 
 const (
 	// reattachLeadBound is the time that the checks of one lead have together,
@@ -319,7 +328,7 @@ func (r *reattacher) checkUnits(ctx context.Context, lead handoverLead) string {
 // daemon's proof over a nonce of its own: an answer shows that it takes this
 // daemon for its own.
 func (r *reattacher) checkHolder(ctx context.Context, lead handoverLead, ent leadregistry.DispatchEntry) string {
-	if v := uint16(lead.Auth); int(v) != lead.Auth || v < ReattachAuth.Min || v > ReattachAuth.Max {
+	if !reattachesAuth(lead.Auth) {
 		return reattachProof
 	}
 	binding, err := bindingOf(ent.Binding)
@@ -472,12 +481,15 @@ func (r *reattacher) checkAll(ctx context.Context, leads []handoverLead) ([]*pro
 
 // keptLead is a lead of an earlier daemon that this one took back, with the
 // waiver that it was started under. That waiver ends it, not this daemon's
-// (watchDevExpiry), and is handed over with it again (handoverLeads).
+// (watchDevExpiry), and is handed over with it again (handoverLeads). So is
+// auth, the launch-auth version of its holder, which stays the one that the
+// holder was started with.
 type keptLead struct {
 	role   leadrole.Role
 	launch assignment.LaunchID
 	holder string
 	waiver handoverOwnWaiver
+	auth   int
 	end    *DevExpiry
 }
 
@@ -580,7 +592,7 @@ func (m *managedDaemon) keep(ctx context.Context, p *provenLead) string {
 		return code
 	}
 	m.kept = append(m.kept, keptLead{role: p.lead.Role, launch: launchOf(p.lead), holder: p.lead.Holder.Unit,
-		waiver: p.lead.Waiver, end: NewDevExpiry(p.lead.Waiver.NotAfter, m.Clock.Now, nil)})
+		waiver: p.lead.Waiver, auth: p.lead.Auth, end: NewDevExpiry(p.lead.Waiver.NotAfter, m.Clock.Now, nil)})
 	return ""
 }
 

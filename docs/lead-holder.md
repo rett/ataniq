@@ -561,6 +561,15 @@ it was written. A refusal names the check and never a value. The daemon's
 proof alone opens `start.sock` only while the waiver lists `pk4-client`; the
 agreement opens it in every build. The release build has none of this.
 
+A holder of this build can outlive its daemon: a lead can
+[run on over a planned restart](lead-daemon.md#leads-that-run-on-over-a-planned-restart),
+and its holder then serves a daemon of a newer build. The holder is not told and
+changes nothing. It takes the next daemon for its own because that one proves
+that it knows the launch's secret. The holder refuses a request with a member
+that it does not know, so a newer daemon sends a new optional member only to a
+holder whose status says that it takes it. The rules are in the section on
+versions of `internal/leadholder/wire/doc.go`.
+
 The dev launch build adds four optional parts to the managed session, in a
 fixed order: first the capture (`managed_capture_linux.go`), then the inject
 part (`managed_inject_linux.go`), which needs the capture's tracker, then the
