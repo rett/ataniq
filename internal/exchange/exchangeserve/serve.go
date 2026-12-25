@@ -397,9 +397,16 @@ func packArgv(clone string) []string {
 
 // packSettings are the settings of the final step, given through
 // GIT_CONFIG_COUNT, which git reads as command-line settings: they win over
-// the clone's own config. They allow no filter and no want of an object or a
-// ref that is not advertised, start no fsmonitor and no command for the refs
-// of an alternate, and bound the work of the pack.
+// the clone's own config. They allow no filter and no want of a ref by its
+// name, start no fsmonitor and no command for the refs of an alternate, and
+// bound the work of the pack.
+//
+// They do not limit a want to what is advertised. Under protocol version 2,
+// which [packEnv] sets, git-upload-pack takes a want of any object that the
+// repository holds, also of one that no ref reaches, from a caller that knows
+// its id (tried with git 2.56.1). uploadpack.allowAnySHA1InWant=false refuses
+// such a want under version 0 only. What bounds the caller is that this is
+// the one repository in the view.
 var packSettings = [][2]string{
 	{"uploadpack.allowFilter", "false"},
 	{"uploadpack.allowAnySHA1InWant", "false"},

@@ -428,6 +428,14 @@ The dev server's template for this is
 `connect` checks that root owns the socket's folder and that root listens on
 it before it sends the project and the role.
 
+The serving side gives out more than the fetch takes. It advertises every ref of
+the tree to the collecting account, also `refs/stash`, the tags and
+`refs/remotes`, unless the tree's own git config hides one. The fetch takes only
+`refs/heads`. An object whose id is known can be asked for even if no ref
+reaches it, such as a commit that was dropped or a file that was staged and
+never committed: git allows this under protocol version 2, which `serve` sets,
+and no setting of `serve` stops it. It is still only that one repository.
+
 The policy is the project's file of the owner's rules, read only when it and
 its folder are owned by root and not writable by their group or others (its
 format is in the package comment of `internal/intake/policy`). Before anything runs, `fetch`
