@@ -4187,6 +4187,8 @@ var (
 	dlakRootInstall = regexp.MustCompile(`^install -T -o root -g root -m 0600 (\S+) (\S+)$`)
 	dlakRootLine    = regexp.MustCompile(`'([0-9a-f]{64})  ([^']+)'`)
 	dlakRootMode    = regexp.MustCompile(`; chmod (0[0-7]{3}) -- `)
+	// GNU mv names itself as it was started, by its name or by its path.
+	dlakRootNotReplacing = regexp.MustCompile(`\A(?:[^\n]*/)?mv: not replacing [^\n]*\n\z`)
 )
 
 // dlakRootFaults reads the root steps in the order they print. sums are the
@@ -4780,7 +4782,7 @@ func dlakRootGeneration(t *testing.T) {
 	for _, a := range dlakAgents {
 		for _, mv := range []struct{ what, taken string }{
 			{"this machine's mv", ""},
-			{"an mv that refuses a taken name", `echo "mv: not replacing '$a'" >&2; exit 1`},
+			{"an mv that refuses a taken name", `echo "$0: not replacing '$a'" >&2; exit 1`},
 			{"an mv that passes over a taken name", "exit 0"},
 		} {
 			t.Run(a.name+"/"+strings.ReplaceAll(mv.what, " ", "_"), func(t *testing.T) {
@@ -4868,7 +4870,7 @@ func dlakRootGeneration(t *testing.T) {
 				step("an empty folder made meanwhile", "skill generation differs", name)
 				dlakRemove(t, gen)
 				h.meanwhile = tool("cp") + " -R -- '" + good + `' "$a"`
-				if out, errOut, code := h.run(t, "inputs", -1); code != 0 || out != "" || errOut != "" && !strings.HasPrefix(errOut, "mv: not replacing ") {
+				if out, errOut, code := h.run(t, "inputs", -1); code != 0 || out != "" || errOut != "" && !dlakRootNotReplacing.MatchString(errOut) {
 					t.Errorf("a good generation made meanwhile: exit %d, %q, %q", code, out, errOut)
 				}
 				h.meanwhile = ""
