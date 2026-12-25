@@ -8,7 +8,7 @@ do, and each step names the one that holds the detail.
 It describes only what exists today: scratch leads, the console's leads view,
 `ataniqd run --scratch`, `ataniq-canary scratch-init` and `scratch-clean`, the
 canary run kit's owner-only scripts, the install kit of the managed layout (section 7),
-sending from the managed desk of a dev launch build (section 2.7),
+sending from the managed desk of a dev launch build (sections 2.7 and 2.8),
 and the dev agent kit's renewal of a managed Claude lead's login (section 3.4). Everything here is provisional and
 unqualified, and it all runs on throwaway repositories (see [the scratch leads
 guide](scratch-leads.md)). **A step that depends on something that is not built
@@ -409,6 +409,40 @@ This part is about the managed desk, not the console's leads view.
   build with a phase 2 waiver offers it, and only for a lead whose holder takes
   messages (see
   [when send is offered](desk-control.md#when-send-is-offered)).
+
+### 2.8 The lead's composer holds text
+
+This part is about the managed desk, not the console's leads view.
+
+- You see: `not sent: the composer holds other text; stop and start the lead`.
+- It proves: the lead was at rest, its composer holds text, and nothing was
+  written. The text can be a message of the desk that got no Enter, a message that
+  the client put back after an interrupt, or something a person typed. The line
+  does not say which.
+- Do: look at the lead's view, and note the text if you need it. Note your draft
+  too: it belongs to this launch, and `m` on the next one opens an empty draft. Then
+  stop the lead with `x` and start it again with `s` (see
+  [managed lead stops](desk-control.md#managed-lead-stops)). The new launch has an
+  empty composer. Sending to it needs a window opened after its start: close the old
+  one with `c`, ask for a new one with `w`, and write the message with `m`.
+- If it does not work: if the new launch says the same, look at its view again and
+  go to section 6.
+
+No text goes by itself today. The lead's holder can take its own earlier text out
+of the composer before a send, but only for a version of the agent that has a
+removal key, and no version has one yet. Once a version has one:
+
+- These go by themselves at the next send: the message that this launch's holder
+  pasted last, whole or as the client's marker for it, also when the client put it
+  back after an interrupt. The desk then says
+  `sent; an earlier message was still in the composer and was removed`. After
+  `not sent: removing an earlier message from the composer; send again` part of it
+  may still be there: send the draft again, and the holder goes on.
+- These stay, and need the stop and start above: text that a person typed or added
+  to, also one blank; an older message than the last one; a text over more than 12
+  rows; and a marker that the holder did not see right after its own paste. For some
+  of them the desk says `not sent: the lead is working or not at its prompt`: look at
+  the view when a lead at rest gets that line.
 
 ## 3. A revoked or expired agent login
 
