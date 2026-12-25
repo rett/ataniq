@@ -18,10 +18,10 @@ is untrusted. The owner's design decision R18 says how it comes out:
   one, and the gates run in a sandbox.
 
 `ataniq-intake` is the command for this. On the scratch machine the coordinating
-lead runs `fetch`, `branches`, `review`, `verify` and `integrate --ordinary`
-under the project's policy; `integrate` with typed paths is the owner's, and no
-form moves develop, master or a release branch. Everywhere else it is the
-owner's command.
+lead runs the installed one: `init` and `branches`, and with `--policy`
+`fetch --remote`, `review`, `verify`, `integrate --ordinary` and `classify`.
+None of these moves develop, master or a release branch. `integrate` with typed
+paths is the owner's. Everywhere else it is the owner's command.
 
 It has nine subcommands. Six of them make the intake: `init`, `fetch`,
 `branches`, `review`, `verify` and `integrate`. Two, `connect` and `serve`, are
@@ -108,7 +108,7 @@ The mirror has two ref namespaces:
 
 | Namespace | Who writes it | Meaning |
 | --- | --- | --- |
-| `refs/heads/*` and `refs/tags/*` | The owner only: a push, or `integrate` | The upstream branches and tags. |
+| `refs/heads/*` and `refs/tags/*` | The mirror's owner only: a push, a plain `git fetch` from a repository of its own, or `integrate` | The upstream branches and tags. |
 | `refs/leads/<role>/heads/*` | `fetch`, from the lead's branches | The lead's branches. Untrusted. |
 
 A lead's branch `develop` is `refs/leads/coder/heads/develop`. It is a
@@ -428,6 +428,14 @@ The dev server's template for this is
 `connect` checks that root owns the socket's folder and that root listens on
 it before it sends the project and the role.
 
+The serving side gives out more than the fetch takes. It advertises every ref of
+the tree to the collecting account, also `refs/stash`, the tags and
+`refs/remotes`, unless the tree's own git config hides one. The fetch takes only
+`refs/heads`. An object whose id is known can be asked for even if no ref
+reaches it, such as a commit that was dropped or a file that was staged and
+never committed: git allows this under protocol version 2, which `serve` sets,
+and no setting of `serve` stops it. It is still only that one repository.
+
 The policy is the project's file of the owner's rules, read only when it and
 its folder are owned by root and not writable by their group or others (its
 format is in the package comment of `internal/intake/policy`). Before anything runs, `fetch`
@@ -478,13 +486,19 @@ Two things follow that the command does not tell you, nor the lead:
   To see the code, run the template's launcher by hand with `--measure`, for
   example `ataniq-intake connect --socket SOCKET --project PROJECT --role ROLE
   --measure`; it prints the size, or "ataniq-intake connect: refused: CODE".
+  On the scratch machine the coordinating lead runs it only as the printed step
+  `exchange-check` of
+  [the agent kit](../qualification/devlaunch/README.md#the-exchange-units) has
+  it. Any other run by hand is the owner's.
 - A branch that the screen refuses stays refused, at every fetch, until the
   lead rewrites it. The command does not tell the lead that it was refused.
 
 Give the mirror the commit the lead's tree was cloned from before the first
 remote fetch, as the plain `git fetch` of your own repository does in
-[the worked example](#a-worked-example). The screen counts every commit that
-the mirror does not hold yet as new. A first fetch into a mirror without the
+[the worked example](#a-worked-example). On the scratch machine the coordinating
+lead does this, with a plain `git fetch` from its own repository into the
+mirror, which is the collecting account's own. The screen counts every commit
+that the mirror does not hold yet as new. A first fetch into a mirror without the
 project's base therefore judges the whole history of the project as the
 lead's, and ends with the kind limit, with no other word.
 
@@ -1020,7 +1034,8 @@ sandbox, the template used a stand-in launcher that confines nothing, and the
 use a launcher like that for a real lead.
 
 Create the mirror. Then put the upstream branch `develop` in it. Here that is
-a fetch of your own repository into the mirror, which is a write by the owner:
+a fetch of your own repository into the mirror, which is a write by the mirror's
+owner:
 
 ```text
 $ ataniq-intake init --state /srv/ataniq-state --project myproject
