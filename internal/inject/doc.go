@@ -5,7 +5,7 @@
 // presses Enter.
 //
 // The package is provisional and unqualified: it is built from recorded
-// sessions of one version per runtime, with no live qualification yet.
+// sessions of the tested versions, with no live qualification yet.
 //
 // # What it is
 //
@@ -28,10 +28,12 @@
 //   - Never Enter unless the composer is known to be idle and known to hold the
 //     text. The Enter is written only after a second check, made after the
 //     paste has settled, found the state idle, the composer on screen with the
-//     cursor in it, and the header (or the runtime's pasted-text marker, where
-//     there was none before) in it. Both checks refuse an idle that rests on the
-//     OSC 7501 report alone (idle.Classification.ReportOnly); the second accepts
-//     it only with the new marker.
+//     cursor in it, and in it the whole message (or one pasted-text marker of
+//     the runtime, where there was none before) and nothing else. Both checks
+//     refuse an idle that rests on the OSC 7501 report alone
+//     (idle.Classification.ReportOnly); the second accepts it only with the new
+//     marker, or with the message in a composer that the first check read as
+//     empty.
 //   - When the guard cannot tell, the answer is "not idle". A screen the
 //     recogniser does not know, a stale or foreign report, a parser in the
 //     middle of a sequence, an open synchronized-output frame, bracketed paste
@@ -120,27 +122,29 @@
 // reaches the agent without passing the holder (Remote Control) cannot be seen
 // or held. That a paste into an open dialog does nothing rests on one
 // observation per agent, so it is a live case per version, not an assumption.
-// The recognisers read the screen as it was recorded for one version of each
-// runtime; a different layout is unknown, and unknown is not idle.
+// The recognisers read the screen as it was recorded for the tested versions of
+// each runtime; a different layout is unknown, and unknown is not idle.
 //
 // # Not shown by the recordings
 //
 // What the tests assume and no recording shows:
 //
-//   - No recording shows a multi-line paste displayed in either composer, in
-//     the production form (a header, a carriage return and a body inside one
-//     bracketed paste). The fake's collapse threshold for claude (over 1000
-//     bytes or over 10 lines become a marker) and its inline display of a short
-//     multi-line paste are assumptions. If they are wrong the fence fails safe
+//   - Only for claude 2.1.351 does a recording show a multi-line paste in the
+//     production form (a header, a carriage return and a body inside one
+//     bracketed paste): three lines inline, six lines as a marker, and nothing
+//     between the two. The fake's collapse threshold for claude 2.1.325 (over
+//     1000 bytes or over 10 lines become a marker) and its inline display of a
+//     short multi-line paste are assumptions. If they are wrong the fence fails safe
 //     with not submitted, but case I-1 (an idle composer gets the paste and
 //     then Enter) does not then hold live: it needs a live check with a real
 //     multi-line message for each runtime.
 //   - "Enter at a dialog approves its default" comes from the earlier
 //     injection runs, not from the fenced runs. The fake models it so that an
 //     approval is detected.
-//   - Holds proves that the header is in the composer, not that the body
-//     arrived whole: a truncated or partly echoed paste with the header intact
-//     passes.
+//   - Every recorded composer that shows a pasted text shows it unchanged but
+//     for blanks and line breaks, and the second check compares it so. All of
+//     them are ASCII. An agent that shows another character in another way gets
+//     no Enter (not submitted).
 //   - On the marker path nothing ties the marker to this message: the
 //     marker's count of lines or characters is not compared with the text.
 //

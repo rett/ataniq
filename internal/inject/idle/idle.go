@@ -1,6 +1,7 @@
 package idle
 
 import (
+	"strconv"
 	"strings"
 
 	"ataniq/internal/inject/osc7501"
@@ -29,12 +30,19 @@ const (
 	SourceProcess = "process"
 )
 
-// maxDetail bounds the text copied from outside into a Signal.
-const maxDetail = 64
+const (
+	// maxDetail bounds the text copied from outside into a Signal.
+	maxDetail = 64
+	// maxTaskID bounds the one task id the report signal names. It is short,
+	// so that the conditions that failed, which follow the signals in a
+	// reading of package inject, stay inside what the wire keeps of it.
+	maxTaskID = 16
+)
 
 // Input is what the holder knows about one session at one moment.
 type Input struct {
-	// Report is the last OSC 7501 status of the agent.
+	// Report is the last OSC 7501 status of the agent, its open background
+	// tasks included.
 	Report osc7501.Status
 	// Screen is the snapshot of the agent's screen. Its Title is the window
 	// title.
@@ -56,8 +64,9 @@ type Signal struct {
 	Source string
 	// Says is a short fixed word for what the source said.
 	Says string
-	// Detail adds the particulars. It holds fixed text and at most a short
-	// token of the agent's own.
+	// Detail adds the particulars. It holds fixed text and at most two short
+	// tokens of the agent's own (its app, the id of an open task), never a
+	// task's title or msg.
 	Detail string
 }
 
@@ -71,13 +80,15 @@ type Classification struct {
 	// text of the composer.
 	ComposerEmpty bool
 	// ReportOnly is true when the state is idle and the screen could not
-	// show the working state or the shell count (claude's collapsed-paste
-	// footer, Screen.StateHidden), so the idle rests on the OSC 7501 report
-	// alone. This idle does not rule out a background task. Only the fence's
-	// check after its own paste may accept it, as a caller that saw idle
-	// with no background task and no paste marker before the paste. Every
-	// other consumer (the status, the notices, the check before a paste)
-	// must treat a classification with ReportOnly as not idle.
+	// show the working state or the shell count (Screen.StateHidden: claude's
+	// collapsed-paste footer, and for 2.1.351 any composer that holds
+	// something), so the idle rests on the OSC 7501 report alone. This idle
+	// does not rule out a background task that no report with a task id
+	// showed. Only the fence's check after its own paste may accept it, as a
+	// caller that saw idle with no background task and an empty composer
+	// before the paste and finds its own text in the composer now. Every other consumer (the status, the
+	// notices, the check before a paste) must treat a classification with
+	// ReportOnly as not idle.
 	ReportOnly bool
 	// Screen is what the recogniser read.
 	Screen screen.Reading
@@ -97,6 +108,9 @@ type Entry struct {
 	Aliases []string
 	// App is the app name the runtime's OSC 7501 reports carry.
 	App string
+	// IdleWithoutReport is true when the version can be idle with no report of
+	// the session (versions.Entry.IdleWithoutReport).
+	IdleWithoutReport bool
 }
 
 // Tested returns the table of package versions: every runtime and version
@@ -105,7 +119,7 @@ func Tested() []Entry {
 	tested := versions.Tested()
 	out := make([]Entry, len(tested))
 	for i, e := range tested {
-		out[i] = Entry{Runtime: e.Runtime, Version: e.Version, Aliases: e.Aliases, App: e.App}
+		out[i] = Entry{Runtime: e.Runtime, Version: e.Version, Aliases: e.Aliases, App: e.App, IdleWithoutReport: e.IdleWithoutReport}
 	}
 	return out
 }
@@ -116,8 +130,10 @@ func Tested() []Entry {
 type Classifier struct {
 	runtime string
 	app     string
-	rec     screen.Recogniser
-	rules   title.Rules
+	// withoutReport is the entry's IdleWithoutReport.
+	withoutReport bool
+	rec           screen.Recogniser
+	rules         title.Rules
 }
 
 // Lookup returns the classifier for a runtime and version from the table of
@@ -129,15 +145,20 @@ func Lookup(runtime, version string) (Classifier, bool) {
 	if !ok {
 		return Classifier{}, false
 	}
-	rec, ok := screen.For(runtime, version)
+	return newClassifier(e)
+}
+
+// newClassifier returns the classifier of a table entry.
+func newClassifier(e versions.Entry) (Classifier, bool) {
+	rec, ok := screen.For(e.Runtime, e.Version)
 	if !ok {
 		return Classifier{}, false
 	}
-	rules, ok := title.For(runtime, version)
+	rules, ok := title.For(e.Runtime, e.Version)
 	if !ok {
 		return Classifier{}, false
 	}
-	return Classifier{runtime: runtime, app: e.App, rec: rec, rules: rules}, true
+	return Classifier{runtime: e.Runtime, app: e.App, withoutReport: e.IdleWithoutReport, rec: rec, rules: rules}, true
 }
 
 // Runtime returns the runtime of the classifier, or an empty string for the
@@ -189,6 +210,43 @@ func (r report) says(states ...osc7501.State) bool {
 	return false
 }
 
+// taskOpen reports whether a background task of the agent is open, or may be
+// because the tracker cannot tell (osc7501.Status.TasksUncertain).
+func taskOpen(st osc7501.Status) bool {
+	return st.OpenTasks > 0 || st.TasksUncertain
+}
+
+// withTasks adds the open tasks to the detail of the report signal: their
+// number, with a "+" when the tracker cannot tell it, the first id, cut to
+// maxTaskID bytes, and how many more there are.
+func withTasks(detail string, st osc7501.Status) string {
+	if !taskOpen(st) {
+		return detail
+	}
+	if detail != "" {
+		detail += "; "
+	}
+	n := max(st.OpenTasks, 1)
+	detail += strconv.Itoa(n)
+	switch {
+	case st.TasksUncertain:
+		detail += "+ open tasks"
+	case n > 1:
+		detail += " open tasks"
+	default:
+		detail += " open task"
+	}
+	if len(st.TaskIDs) == 0 {
+		return detail
+	}
+	id := clip(st.TaskIDs[0])
+	detail += ": " + id[:min(len(id), maxTaskID)]
+	if n > 1 {
+		detail += " and " + strconv.Itoa(n-1) + " more"
+	}
+	return detail
+}
+
 // Classify joins the report, the title and the screen of one session into a
 // classification. It never panics and keeps no state.
 func (c Classifier) Classify(in Input) Classification {
@@ -202,7 +260,7 @@ func (c Classifier) Classify(in Input) Classification {
 	return Classification{
 		State:         state,
 		ComposerEmpty: scr.ComposerEmpty,
-		ReportOnly:    state == StateIdle && c.runtime == "claude" && claudePasteHidden(scr),
+		ReportOnly:    state == StateIdle && c.runtime == "claude" && scr.StateHidden,
 		Screen:        scr,
 		Title:         tit,
 		Signals:       c.signals(in, scr, tit, rep),
@@ -232,11 +290,17 @@ func (c Classifier) decide(in Input, scr screen.Reading, tit title.Reading, rep 
 	if !onScreen(in, scr) {
 		return StateUnknown
 	}
+	// A task that still runs can open a prompt, whatever the session's report
+	// and the screen say. The task's own state is not the session's, so an
+	// open task that is blocked is working too.
+	if taskOpen(in.Report) {
+		return StateWorking
+	}
 	switch c.runtime {
 	case "codex":
 		return decideCodex(scr, tit, rep)
 	case "claude":
-		return decideClaude(in, scr, tit, rep)
+		return decideClaude(in, scr, tit, rep, c.withoutReport)
 	}
 	return StateUnknown
 }
@@ -262,16 +326,16 @@ func decideCodex(scr screen.Reading, tit title.Reading, rep report) State {
 	return StateIdle
 }
 
-// claudePasteHidden reports whether the reading is the collapsed-paste footer,
+// claudePasteFooter reports whether the reading is the collapsed-paste footer,
 // where the screen shows neither the working line, nor the shell count, nor a
-// mode.
-func claudePasteHidden(scr screen.Reading) bool {
-	return scr.StateHidden
+// mode. Any other footer that hides the state still shows the mode.
+func claudePasteFooter(scr screen.Reading) bool {
+	return scr.StateHidden && scr.Mode == ""
 }
 
 // decideClaude: the recogniser is required, the report and the title can only
-// veto.
-func decideClaude(in Input, scr screen.Reading, tit title.Reading, rep report) State {
+// veto. Unless withoutReport is true, an idle or done report is required as well.
+func decideClaude(in Input, scr screen.Reading, tit title.Reading, rep report, withoutReport bool) State {
 	switch {
 	case rep.says(osc7501.StateWorking):
 		return StateWorking
@@ -284,12 +348,14 @@ func decideClaude(in Input, scr screen.Reading, tit title.Reading, rep report) S
 	if !scr.Composer || scr.Dialog || !scr.CursorInComposer {
 		return StateUnknown
 	}
-	if claudePasteHidden(scr) {
-		// The state is not shown on screen: it comes from the report, and a
-		// background task is not observed (Classification.ReportOnly).
-		if !rep.says(osc7501.StateIdle, osc7501.StateDone) {
-			return StateUnknown
-		}
+	if (!withoutReport || scr.StateHidden) && !rep.says(osc7501.StateIdle, osc7501.StateDone) {
+		return StateUnknown
+	}
+	// With StateHidden the state is not shown on screen: it came from the
+	// report, and a background task without a report of its own is not observed
+	// (Classification.ReportOnly). A mode that is shown must still be the
+	// expected one.
+	if claudePasteFooter(scr) {
 		return StateIdle
 	}
 	if in.ExpectedMode == "" || scr.Mode != in.ExpectedMode {
@@ -320,6 +386,7 @@ func (c Classifier) signals(in Input, scr screen.Reading, tit title.Reading, rep
 		rs.Says = string(rep.state)
 		rs.Detail = "app " + rep.app
 	}
+	rs.Detail = withTasks(rs.Detail, in.Report)
 	out = append(out, rs)
 
 	ts := Signal{Source: SourceTitle, Says: "no mark"}
@@ -386,8 +453,11 @@ func (c Classifier) composerDetail(in Input, scr screen.Reading) string {
 		parts = append(parts, "cursor outside")
 	}
 	if c.runtime == "claude" {
+		if scr.StateHidden && !claudePasteFooter(scr) {
+			parts = append(parts, "state not shown")
+		}
 		switch {
-		case claudePasteHidden(scr):
+		case claudePasteFooter(scr):
 			parts = append(parts, "paste footer: state not shown")
 		case in.ExpectedMode == "":
 			parts = append(parts, "no expected mode")

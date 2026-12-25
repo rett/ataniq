@@ -1,0 +1,23 @@
+{
+ "source": "offline/before-enter",
+ "description": "a paste of a header line and a line that ends in /mod: it is shown as text, and a menu of commands opened above the composer; recorded offline",
+ "cols": 80,
+ "rows": 24,
+ "cursor_x": 17,
+ "cursor_y": 21,
+ "cursor_hidden": false,
+ "alt_screen": true,
+ "title": "Claude Code",
+ "faint": [],
+ "want": {
+  "known": true,
+  "composer": true,
+  "composer_text": "[ataniq-msg id=sample-1 from=ataniq kind=desk]\nPlease run /mod",
+  "cursor_in_composer": true,
+  "mode": "acceptEdits",
+  "notes": [
+   "filled composer: this version's footer then shows neither the working hint nor the shell count, so Working and BackgroundTask are not observed; take the working state from the OSC 7501 report"
+  ],
+  "state_hidden": true
+ }
+}

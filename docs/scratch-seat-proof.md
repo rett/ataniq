@@ -311,7 +311,7 @@ version, and e runs pasta, bubblewrap, ip, curl and a throwaway user unit.
    | --- | --- |
    | `scratch.json` | The scratch config (mode 0600): `state_root` the trial's state folder, `runtime_root` `$ROOT/runtime` (the daemon makes it), `max_running` 1, and the leads below. |
    | `owner-settings/scratch.json` | The owner channel's non-trial settings (the folder 0700, the file 0600), which the daemon reads with `--owner-settings`: the stand-in door, the sample project `proof-project`, the scratch root `$ROOT/owner-channel` with the drop folder in it, and a sandbox template that is never written, so that no request can be verified and no suite sandbox starts. |
-   | `conf/` | The managed settings, which name a PreToolUse hook and hold the marker `guard-hook`; the hook itself, which exits 0 and guards nothing (the holder refuses a claude start without the marker, the canary kit writes the same no-op); and the replay screens of the checkout. |
+   | `conf/` | The managed settings, which name a PreToolUse hook and hold the marker `guard-hook`; the hook itself, which exits 0 and guards nothing (the holder refuses a claude start without the marker, the canary kit writes the same no-op); and the replay screens the canary kit copies too, which provisioning wants and nothing draws here: the command that switches the stand-in to them, `ataniq-canary replay-on`, refuses a scratch config. |
    | `agent-install/` | A copy of the stand-in and of the claude file (`claude`, mode 0700). The copy is not run. |
    | `bin/ataniq-probe` | A copy of the probe (the checkout is never mounted), and a copy of pasta when `/usr/bin/pasta` is a link. |
    | `upstream/` | A throwaway repository, one commit on `develop`, that both leads' mirrors are made from. Git runs with a cleared environment, a fixed `PATH` and `/usr/bin/git`, `HOME` in the root, no system or global config, no hooks and no signing. |
@@ -347,7 +347,7 @@ version, and e runs pasta, bubblewrap, ip, curl and a throwaway user unit.
    H=$(mktemp -d "$ROOT/version-home.XXXXXX") && env -i HOME="$H" "$ROOT/agent-install/claude" --version
    ```
 
-   It must name 2.1.325, the version the recorded screens are of. The `&&`
+   It must name 2.1.325, the version the config declares. The `&&`
    runs claude only when the home was made: a failed `mktemp` runs nothing.
 - **d. The firewall is your rule.** The gate's port admits TCP from the
    authority host only, as [the firewall](seat-gate.md#the-firewall) says.
