@@ -103,8 +103,21 @@ Its format is package `internal/intake/policy`'s. This folder holds two.
   [ordinary Go code](#ordinary-go-code), and nothing else.
 - **Both** are for the role `lead`, take the same numbers for the fetch, the
   arrival screen and a small change, and allow only targets below `accepted/`.
-  Neither names a login name or a marker: the content scan of the arrival
-  screen is empty until the owner approves a list of markers.
+- **Login names and markers:** `proof.policy.json` names none.
+  `ataniq.policy.json` holds the list the owner approved, and
+  [the arrival screen](../../docs/lead-intake.md#a-remote-source)
+  refuses a fetch that holds one. It finds a file or folder named exactly
+  `.credentials.json` or `active_config`, and a marker in a file, a path, a
+  commit (message, author or committer) or a ref name. The markers are written
+  as hex. They are the beginnings of API keys, of admin API keys, of OAuth
+  access and refresh tokens and of session keys, and the name of the field
+  that holds the OAuth login in a login file. It is a plain search for those
+  bytes: a login that was re-encoded, split or renamed passes. So the list
+  does not replace the lead's network limit. No file of this repository may
+  hold a marker in plain text, or a path one of the names: the screen would
+  refuse a change of it. Before the policy is installed, the owner checks the
+  list against the field names of a real login file. That check prints
+  beginnings only, never a value.
 - **An allow list:** the ordinary list names what is ordinary, and every
   changed path that is not on it comes to the owner. A pattern of the list is
   anchored at the repository root and matches a whole path, element by
@@ -181,8 +194,10 @@ Its format is package `internal/intake/policy`'s. This folder holds two.
   ordinary, and the ordinary files among the Go files and below `cmd` and
   `internal` are exactly the Go files of the listed packages, without their
   test files. It also holds the golden, the guides by name, and that no path
-  of the tree holds a login name and no file a marker of the policy. Run it on
-  a clean tree: an untracked file is judged like any other.
+  of the tree holds a login name and no file a marker of the policy. It gives
+  the screen made from `ataniq.policy.json` samples of each name and marker in
+  a repository of its own, and expects each refused. Run it on a clean tree:
+  an untracked file is judged like any other.
 
 ## Ordinary Go code
 
