@@ -493,6 +493,9 @@ var holderReasons = []string{clientapi.SendNotReady, clientapi.SendBlocked, clie
 func sendResultWords(r clientapi.LeadReceipt) string {
 	switch r.Result {
 	case "done":
+		if r.Reason == clientapi.SendEarlierRemoved {
+			return "sent; an earlier message was still in the composer and was removed"
+		}
 		return "sent"
 	case "uncertain":
 		return "uncertain: look at the view; it is not sent again"
@@ -508,6 +511,10 @@ func sendResultWords(r clientapi.LeadReceipt) string {
 			return "not sent: the lead's holder refused this text"
 		case clientapi.SendDisabled:
 			return "not sent: this lead takes no messages"
+		case clientapi.SendComposer:
+			return "not sent: the composer holds other text; stop and start the lead"
+		case clientapi.SendEarlierRemoved:
+			return "not sent: removing an earlier message from the composer; send again"
 		case clientapi.SendUnsettled:
 			return "not sent: an earlier message's outcome is uncertain; look at it first"
 		}
