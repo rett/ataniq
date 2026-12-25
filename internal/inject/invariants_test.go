@@ -178,13 +178,16 @@ func checkKeys(t *testing.T, f *fake, m Message, res Result, inv invariants) {
 	if res.Keys != len(f.keys) || len(f.keys) > 24 {
 		t.Errorf("%d removal keys were written, the result says %d", len(f.keys), res.Keys)
 	}
-	// No row of the caller's text gets into what is kept of the result.
+	// No row of the caller's text or of the message gets into what is kept of the
+	// result, or into the result as it is printed.
+	kept := res.Readings() + res.Detail + fmt.Sprintf("%+v %+v %v %+v %#v %s", res.Before, res.After, res, res, res, res)
+	texts := m.Text
 	if f.removal != nil {
-		kept := res.Readings() + res.Detail + fmt.Sprintf("%+v %+v", res.Before, res.After)
-		for _, row := range strings.Split(f.removal.Text, "\n") {
-			if len(row) > 8 && strings.Contains(kept, row) {
-				t.Errorf("the result holds the row %q: %s", row, kept)
-			}
+		texts += "\n" + f.removal.Text
+	}
+	for _, row := range strings.Split(texts, "\n") {
+		if len(row) > 8 && strings.Contains(kept, row) {
+			t.Errorf("the result holds the row %q: %s", row, kept)
 		}
 	}
 	if n := strings.Contains(res.Readings(), ", keys "); n != (res.Keys > 0) {

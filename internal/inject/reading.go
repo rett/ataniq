@@ -210,6 +210,13 @@ func (r Result) Readings() string {
 	return clipText(s, maxReadingText)
 }
 
+// Format prints the result as the line of Readings, with HeldText and with Pasted as
+// Removal.Format prints it, for every verb. So it never shows the message, with the
+// exceptions named there.
+func (r Result) Format(s fmt.State, _ rune) {
+	fmt.Fprintf(s, "inject.Result{%s; held text %t; pasted %v}", r.Readings(), r.HeldText, r.Pasted)
+}
+
 // lastRow returns the zero-based index of the last row of text that holds a
 // character other than a blank, or -1 when none does. It returns a number
 // only: the text is never kept.

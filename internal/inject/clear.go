@@ -2,6 +2,7 @@ package inject
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -50,6 +51,18 @@ type Removal struct {
 	// Begun is true when an earlier removal of Text stopped half way, so that
 	// the composer may hold only a beginning of it.
 	Begun bool
+}
+
+// Format prints the removal with the length of its text in place of the text, for
+// every verb, so that no log line or test failure shows a message. Go calls it for a
+// value, for a pointer and for one inside a struct, a list or a map.
+//
+// Go does not call it for a Removal in an unexported field of another struct, and
+// prints the text then: such a field should be a pointer, which prints as an
+// address, or its struct should have a Format of its own. The field Text itself and
+// what does not print with package fmt, such as encoding/json, show the text too.
+func (m Removal) Format(s fmt.State, _ rune) {
+	fmt.Fprintf(s, "inject.Removal{Text: %d bytes, Marker: %t, MarkerLines: %d, Begun: %t}", len(m.Text), m.Marker, m.MarkerLines, m.Begun)
 }
 
 // cleaned returns the removal with a text that cannot be the caller's paste left

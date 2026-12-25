@@ -918,6 +918,67 @@ func TestRemovalRemembersRefusals(t *testing.T) {
 	})
 }
 
+// TestRemovalPrintsNoText: package fmt prints a Removal, and a Result with one,
+// without the text, alone and inside other values.
+func TestRemovalPrintsNoText(t *testing.T) {
+	const secret = "SECRET words"
+	m := Removal{Text: secret + "\nand more", Marker: true, MarkerLines: 5, Begun: true}
+	r := Result{Written: WrittenPaste, Outcome: OutcomeNotSubmitted, Keys: 3, HeldText: true, Detail: "state working", Pasted: m}
+	type inner struct{ Result }
+	type outer struct {
+		Name    string
+		Removal Removal
+		Pointer *Removal
+		Result  Result
+		List    []Removal
+		Map     map[string]Result
+		Any     any
+		Options Options
+	}
+	const removal = "inject.Removal{Text: 21 bytes, Marker: true, MarkerLines: 5, Begun: true}"
+	const result = "inject.Result{not submitted, written paste, keys 3: state working; before: not read; after: not read; held text true; pasted " + removal + "}"
+	whole := outer{"name", m, &m, r, []Removal{m}, map[string]Result{"k": r}, m, Options{Removal: &m}}
+	for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q", "%x", "%d", "%40v"} {
+		for name, c := range map[string]struct {
+			value any
+			want  string // the whole of it, or "" when Go prints something around it
+		}{
+			"a removal": {m, removal}, "a pointer to one": {&m, removal},
+			"a result": {r, result}, "a pointer to a result": {&r, result}, "an embedded result": {inner{r}, result},
+			"a struct": {whole, ""}, "a pointer to a struct": {&whole, ""},
+			"a list": {[]Result{r}, ""}, "an error": {fmt.Errorf("a call: "+verb, r), ""},
+		} {
+			got := fmt.Sprintf(verb, c.value)
+			if c.want != "" && got != c.want {
+				t.Errorf("%s with %s: %s", name, verb, got)
+			}
+			if strings.Contains(got, "SECRET") || strings.Contains(got, "and more") || strings.Contains(got, fmt.Sprintf("%x", secret)) {
+				t.Errorf("%s with %s shows the text: %s", name, verb, got)
+			}
+			if name == "a struct" && strings.Count(got, removal) != 7 {
+				t.Errorf("%s with %s: %s", name, verb, got)
+			}
+		}
+	}
+	if got := fmt.Sprint(m, r) + fmt.Sprintln(whole); strings.Contains(got, "SECRET") {
+		t.Errorf("print shows the text: %s", got)
+	}
+	if got := fmt.Sprintf("%v %+v", (*Removal)(nil), Options{}); !strings.HasPrefix(got, "<nil> ") {
+		t.Errorf("no removal prints as %s", got)
+	}
+
+	// Where Go does not allow it: a value in an unexported field. A pointer there
+	// prints as an address.
+	type hides struct{ m Removal }
+	type points struct{ m *Removal }
+	if got := fmt.Sprintf("%v", hides{m}); !strings.Contains(got, secret) {
+		t.Errorf("the comment of Removal.Format is out of date: %s", got)
+	}
+	if got := fmt.Sprintf("%v %+v %#v", points{&m}, points{&m}, points{&m}); strings.Contains(got, "SECRET") {
+		t.Errorf("a pointer in an unexported field shows the text: %s", got)
+	}
+}
+
 // TestClearKeyIsEmpty: no version has a removal key, so a fence that only has the
 // table writes none, whatever the composer holds. No file of the package but a test
 // gives the fence another key.
