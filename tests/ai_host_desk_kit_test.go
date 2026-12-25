@@ -1393,6 +1393,14 @@ func deskKitDeskConfGrammarMatchesBroker(t *testing.T) {
 		{"recordings with a dot-dot element", "socket=" + sock + "\nuid=989\nrecordings=/var/../rec\n", true},
 		{"recordings the root alone", "socket=" + sock + "\nuid=989\nrecordings=/\n", true},
 		{"an empty recordings", "socket=" + sock + "\nuid=989\nrecordings=\n", true},
+		{"playback on with recordings", "socket=" + sock + "\nuid=989\nrecordings=/var/lib/rec\nplayback=on\n", false},
+		{"playback on before recordings", "playback=on\nsocket=" + sock + "\nuid=989\nrecordings=/var/lib/rec\n", false},
+		{"playback with spaces around the equals sign", "socket=" + sock + "\nuid=989\nrecordings=/var/lib/rec\nplayback \t= on\t\n", false},
+		{"playback on without recordings", "socket=" + sock + "\nuid=989\nplayback=on\n", true},
+		{"playback twice", "socket=" + sock + "\nuid=989\nrecordings=/var/lib/rec\nplayback=on\nplayback=on\n", true},
+		{"playback off", "socket=" + sock + "\nuid=989\nrecordings=/var/lib/rec\nplayback=off\n", true},
+		{"an empty playback", "socket=" + sock + "\nuid=989\nrecordings=/var/lib/rec\nplayback=\n", true},
+		{"playback in capitals", "socket=" + sock + "\nuid=989\nrecordings=/var/lib/rec\nplayback=ON\n", true},
 		{"recordings with no socket", "uid=989\nrecordings=/var/lib/rec\n", true},
 		{"a carriage return inside a socket", "socket=/run/a\rb\nuid=989\n", false},
 		{"a carriage return inside a recordings folder", "socket=" + sock + "\nuid=989\nrecordings=/var/a\rb\n", false},
@@ -1433,10 +1441,13 @@ func deskKitDeskConfGrammarMatchesBroker(t *testing.T) {
 			t.Errorf("%s: the listing or the report holds the byte", c.name)
 		}
 	}
-	// The finding names the reason of a refused recordings line.
+	// The finding names the reason of a refused recordings or playback line.
 	for _, c := range []struct{ name, text, reason string }{
 		{"recordings twice", "socket=" + sock + "\nuid=989\nrecordings=/var/lib/rec\nrecordings=/var/lib/rec\n", "recordings is given twice"},
 		{"recordings with a dot-dot element", "socket=" + sock + "\nuid=989\nrecordings=/var/../rec\n", "recordings is not a clean absolute path"},
+		{"playback twice", "socket=" + sock + "\nuid=989\nrecordings=/var/lib/rec\nplayback=on\nplayback=on\n", "playback is given twice"},
+		{"playback off", "socket=" + sock + "\nuid=989\nrecordings=/var/lib/rec\nplayback=off\n", "playback has a value that is not allowed"},
+		{"playback on without recordings", "playback=on\nsocket=" + sock + "\nuid=989\n", "playback is given without recordings"},
 	} {
 		records := deskKitTreeRecords(t, "etc/ataniq/desk.conf", c.text, drop...)
 		out, _ := deskKitJudge(t, deskKitSplice(clean, drop, records))

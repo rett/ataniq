@@ -15,8 +15,9 @@ const snapshotCodec = "ataniq/internal/terminalconsole/sessionpane/snapshotcodec
 // allowedOwn are the packages of this repository the command imports directly:
 // the authenticated desk and view protocols, the control display, the
 // peer-credential leaf, the grid codec, the renderer's snapshot decoder and its
-// confinement, and the recording format, of which the broker reads only a
-// segment's header. What the closure may hold is checked from tests/.
+// confinement, and the recording format, of which the broker reads the headers
+// and the records of segments but never decodes the screen bytes in them. What
+// the closure may hold is checked from tests/.
 var allowedOwn = map[string]bool{
 	"ataniq/internal/clientapi":                    true,
 	"ataniq/internal/leadholder/wire":              true,
