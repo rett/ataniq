@@ -14,6 +14,10 @@
   "composer": true,
   "composer_empty": true,
   "cursor_in_composer": true,
-  "mode": "acceptEdits"
+  "mode": "acceptEdits",
+  "notes": [
+   "working by the line above the composer; the footer does not show it"
+  ],
+  "working": true
  }
 }

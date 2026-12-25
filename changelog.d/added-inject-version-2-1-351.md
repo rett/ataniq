@@ -3,13 +3,15 @@
   offline with a visible cursor. The version has its own, stricter reading: only
   its recorded accept-edits footers and the footer of a collapsed paste are
   known, a screen of fewer than 80 columns is unknown, and idle also needs an
-  idle or done report. This version takes the working hint off its footer as soon
-  as the composer holds anything, so the reading then says that the state is
-  hidden, and idle rests on the report alone. The fence's check after its paste
-  accepts such an idle with the message's own header in a composer that was empty
-  before the paste, as it already did with a new pasted-text marker; the check
-  before the paste still refuses it. The menus, panels and start questions of the
-  version never read as an idle, empty composer. No permission dialog is
+  idle or done report. This version takes the working hint off its footer as
+  soon as the composer holds anything, so the reading then says that the state
+  is hidden, and idle rests on the report alone. The fence's check after its
+  paste accepts such an idle with the message's own header in a composer that
+  was empty before the paste, as it already did with a new pasted-text marker;
+  the check before the paste still refuses it. The working line above the
+  composer of this version is read as well: a client that shows it is working,
+  also when its report is late or lost. The menus, panels and start questions of
+  the version never read as an idle, empty composer. No permission dialog is
   recorded for it, and no idle screen of a managed lead with the visible cursor.
   On the managed path nothing becomes sendable by this, because the send table
   has no row. A canary build does not ask that table: there the entry lets the

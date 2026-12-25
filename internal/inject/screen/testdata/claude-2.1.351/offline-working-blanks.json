@@ -15,8 +15,9 @@
   "cursor_in_composer": true,
   "mode": "acceptEdits",
   "notes": [
-   "filled composer: this version's footer then shows neither the working hint nor the shell count, so Working and BackgroundTask are not observed; take the working state from the OSC 7501 report"
+   "working by the line above the composer; the footer does not show it"
   ],
-  "state_hidden": true
+  "state_hidden": true,
+  "working": true
  }
 }

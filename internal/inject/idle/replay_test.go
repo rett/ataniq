@@ -37,16 +37,18 @@ var replayExtras = map[string]replayExtra{
 	"claude/collapsed-paste-footer-c": {"", true},
 
 	// claude 2.1.351 with something in the composer.
-	"claude/offline-blanks":            {"", true},
-	"claude/offline-interrupted":       {"", true},
-	"claude/offline-paste-after-text":  {"", true},
-	"claude/offline-paste-collapsed":   {"", true},
-	"claude/offline-paste-one-line":    {"", true},
-	"claude/offline-paste-three-lines": {"", true},
-	"claude/offline-slash-menu":        {"", true},
-	"claude/offline-text":              {"", true},
-	"claude/offline-two-rows":          {"", true},
-	"claude/offline-two-rows-cut":      {"", true},
+	"claude/offline-blanks":             {"", true},
+	"claude/offline-interrupted":        {"", true},
+	"claude/offline-paste-after-text":   {"", true},
+	"claude/offline-paste-at-menu":      {"", true},
+	"claude/offline-paste-collapsed":    {"", true},
+	"claude/offline-paste-command-menu": {"", true},
+	"claude/offline-paste-one-line":     {"", true},
+	"claude/offline-paste-three-lines":  {"", true},
+	"claude/offline-slash-menu":         {"", true},
+	"claude/offline-text":               {"", true},
+	"claude/offline-two-rows":           {"", true},
+	"claude/offline-two-rows-cut":       {"", true},
 }
 
 const noReport = osc7501.State("")
@@ -78,7 +80,9 @@ var replayWant = map[string]replayCase{
 	"claude/offline-model-picker":            {osc7501.StateIdle, "acceptEdits", StateUnknown},
 	"claude/offline-notice-exit":             {osc7501.StateIdle, "acceptEdits", StateUnknown},
 	"claude/offline-paste-after-text":        {osc7501.StateIdle, "acceptEdits", StateIdle},
+	"claude/offline-paste-at-menu":           {osc7501.StateIdle, "acceptEdits", StateIdle},
 	"claude/offline-paste-collapsed":         {osc7501.StateIdle, "acceptEdits", StateIdle},
+	"claude/offline-paste-command-menu":      {osc7501.StateIdle, "acceptEdits", StateIdle},
 	"claude/offline-paste-one-line":          {osc7501.StateIdle, "acceptEdits", StateIdle},
 	"claude/offline-paste-three-lines":       {osc7501.StateIdle, "acceptEdits", StateIdle},
 	"claude/offline-queued":                  {osc7501.StateWorking, "acceptEdits", StateWorking},
@@ -468,17 +472,47 @@ func offline351(t *testing.T, keep func(recorded, screen.Reading) bool, want ...
 	return recs
 }
 
+// withoutWorkingLine blanks the rows of the working line above the composer. It
+// returns false when there is none.
+func withoutWorkingLine(s screen.Snapshot) (screen.Snapshot, bool) {
+	r := strings.Split(s.Text, "\n")
+	for i, l := range r {
+		if strings.HasPrefix(l, "✻ Connection refused") && strings.HasPrefix(r[i+1], "  retrying in") {
+			r[i], r[i+1] = "", ""
+			s.Text = strings.Join(r, "\n")
+			return s, true
+		}
+	}
+	return s, false
+}
+
 // TestFilledComposerHidesTheState351: the footer of a filled composer of claude
-// 2.1.351 is the resting one, also while the client works. So on every recorded
-// one the idle comes from an idle or done report and says so, and anything else
-// the session reports, or no report, is not idle.
+// 2.1.351 is the resting one, also while the client works. The working line
+// above the composer refuses every recorded one of those, whatever the session
+// reports: a report that is late or lost makes none of them idle. Where the line
+// is not shown the idle comes from an idle or done report and says so, and
+// anything else the session reports, or no report, is not idle.
 func TestFilledComposerHidesTheState351(t *testing.T) {
 	filled := offline351(t, func(_ recorded, rd screen.Reading) bool { return rd.Composer && !rd.ComposerEmpty },
-		"blanks", "interrupted", "paste-after-text", "paste-collapsed", "paste-one-line", "paste-three-lines",
+		"blanks", "interrupted", "paste-after-text", "paste-at-menu", "paste-collapsed", "paste-command-menu",
+		"paste-one-line", "paste-three-lines",
 		"slash-menu", "text", "two-rows", "two-rows-cut",
 		"working-blanks", "working-paste", "working-paste-collapsed", "working-text")
 	for _, rec := range filled {
 		c := lookup(t, rec.runtime, rec.version)
+		works := strings.HasPrefix(rec.name, "offline-working-")
+		if rd := readScreen(rec, t); !rd.StateHidden || rd.Working != works || len(rd.Notes) != 1 {
+			t.Errorf("%s: StateHidden %v, Working %v, notes %q", rec.name, rd.StateHidden, rd.Working, rd.Notes)
+		}
+		if works {
+			neverIdleByLine(t, c, rec)
+		}
+		// The line's absence proves nothing: the rest is the same without it.
+		if s, ok := withoutWorkingLine(rec.snap); ok != works {
+			t.Errorf("%s: a working line %v", rec.name, ok)
+		} else {
+			rec.snap = s
+		}
 		if rd := readScreen(rec, t); !rd.StateHidden || rd.Working || len(rd.Notes) != 1 {
 			t.Errorf("%s: StateHidden %v, Working %v, notes %q", rec.name, rd.StateHidden, rd.Working, rd.Notes)
 		}
@@ -502,11 +536,16 @@ func TestFilledComposerHidesTheState351(t *testing.T) {
 		}
 	}
 
-	// What the screen cannot show: typed blanks in a working client with the
-	// cursor back at the first column are an empty composer at rest. Only the
-	// report refuses it.
+	// Typed blanks in a working client with the cursor back at the first column:
+	// the composer and the footer are those of an empty one at rest. The line
+	// refuses it. Without the line only the report does.
 	back := loadFixture(t, "claude", "2.1.351", "offline-working-blanks-back")
 	c := lookup(t, back.runtime, back.version)
+	if rd := readScreen(back, t); !rd.ComposerEmpty || rd.StateHidden || !rd.Working {
+		t.Errorf("%s: %+v", back.name, rd)
+	}
+	neverIdleByLine(t, c, back)
+	back.snap, _ = withoutWorkingLine(back.snap)
 	if rd := readScreen(back, t); !rd.ComposerEmpty || rd.StateHidden || rd.Working {
 		t.Errorf("%s: %+v", back.name, rd)
 	}
@@ -518,6 +557,23 @@ func TestFilledComposerHidesTheState351(t *testing.T) {
 	}
 	if cl := c.Classify(replayInput(back, osc7501.StateWorking, back.mode)); cl.State != StateWorking {
 		t.Errorf("%s with its own report: state %q, want working", back.name, cl.State)
+	}
+}
+
+// neverIdleByLine checks that a recorded screen with a working line is working
+// under every report that does not say more, and under none, in every mode.
+func neverIdleByLine(t *testing.T, c Classifier, rec recorded) {
+	t.Helper()
+	for name, st := range reportVariants(rec.runtime) {
+		for _, mode := range allModes {
+			cl := c.Classify(Input{Screen: rec.snap, Report: st, ExpectedMode: mode})
+			if cl.State == StateIdle || cl.ReportOnly {
+				t.Errorf("%s report %s mode %s: state %q, ReportOnly %v", rec.name, name, mode, cl.State, cl.ReportOnly)
+			}
+			if (name == "idle" || name == "done" || name == "none") && cl.State != StateWorking {
+				t.Errorf("%s report %s mode %s: state %q, want working", rec.name, name, mode, cl.State)
+			}
+		}
 	}
 }
 

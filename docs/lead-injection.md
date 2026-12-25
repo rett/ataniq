@@ -288,7 +288,7 @@ proves little. Its reading is therefore stricter:
   | Footer line | Says |
   | --- | --- |
   | `⏵⏵ accept edits on (shift+tab to cycle)` | no working hint and no shell count |
-  | `⏵⏵ accept edits on (shift+tab to cycle) · ← for agents` | the same |
+  | `⏵⏵ accept edits on (shift+tab to cycle) · ← for agents` | the same; known only over a composer that holds nothing |
   | `⏵⏵ accept edits on (shift+tab to cycle) · esc to interrupt` | working |
   | `⏵⏵ accept edits on (shift+tab to cycle) · esc to interrupt · ← for agents` | working |
   | `⏵⏵ accept edits on · 1 shell · esc to interrupt · ↓ to manage` | working, with a background task |
@@ -309,19 +309,33 @@ proves little. Its reading is therefore stricter:
   was not recorded over such a composer, and is taken to leave it as well. So
   `StateHidden` is true for every composer that holds something: text, a second
   row, a paste, or blanks with the visible cursor in the composer but not at its
-  first input column. An `idle` there has `ReportOnly` true and needs a usable
+  first input column. The working line, below, can still show that the client
+  works; that it is not there proves nothing. An `idle` there has `ReportOnly`
+  true and needs a usable
   `idle` or `done` report. The mode is still shown, except under the paste footer,
   and must be the expected one. The first check of the fence refuses such an
   idle. The second check meets it after every paste, and accepts it with the
   message's header or a new marker (see [The fence](#the-fence)).
+- **The working line.** A client that works draws a line above the composer, on
+  every recorded screen, also over a filled composer:
+  `✽ Marinating… (2s · ↓ 142 tokens)`, or
+  `✻ Connection refused — … · retrying in 1s · attempt 3/10`, wrapped onto an
+  indented row. So the last block of rows above the composer is read. When it
+  starts at the first column with one of the signs `·`, `✢`, `✳`, `✶`, `✻` and
+  `✽`, the client works. Blank rows and the hint at the right edge may follow the
+  block, and a menu that touches the composer is passed over. One form is taken
+  for rest, by its shape and with any verb, alone on its row:
+  `✻ Baked for 31s · done 11:17 AM`. Every other form counts as working, so the
+  line can only make a screen less idle. 2.1.325 is read without this line,
+  because its footer shows the state.
 - **Menus.** Settings, help and the model picker have no rule line directly above
   the last row, so their screens are unknown. The two start questions (the folder,
   a key in the environment) are not on the alternate screen and are unknown too.
-  They show none of the dialog marks of 2.1.325. The command menu opens above the
-  composer and leaves it in place. Its rows are not read. What is read is the
-  composer with the typed `/` in it, which is not empty and holds no header, so
-  nothing is pasted and no Enter is written. During the menus and panels the
-  session's report stays `idle`: the screen is what refuses them.
+  They show none of the dialog marks of 2.1.325. The menus of commands and of
+  file names open above the composer and leave it in place. Their rows are not
+  read. What is read is the composer. With a typed `/` in it, it is not empty and
+  holds no message, so nothing is pasted and no Enter is written. During the menus
+  and panels the session's report stays `idle`: the screen is what refuses them.
 - **Width.** A screen of fewer than 80 columns, the width of every recorded one,
   is unknown. A working footer that is cut at the right edge can be the resting
   line to the letter.
@@ -329,15 +343,19 @@ proves little. Its reading is therefore stricter:
   report at all gives `unknown`. After a turn that failed the report stays
   `error`, so the lead is `unknown` until its next turn.
 
-One case cannot be seen on the screen: blanks typed while the client works, with
-the cursor then moved back to the first input column. The composer and the footer
-are those of an empty composer at rest, and `StateHidden` is false. Only the
-report, which says `working`, refuses it.
+In one case the composer and the footer say nothing at all: blanks typed while
+the client works, with the cursor then moved back to the first input column. They
+are those of an empty composer at rest, and `StateHidden` is false. The working
+line refuses it, and so does the report, which says `working`.
 
 Not recorded for this version: a permission dialog, a survey, the notices of a
 signed-in session, and an idle screen of a managed lead with the visible cursor.
-The dialog marks of 2.1.325 are looked for on its screens as well, but whether its
-permission dialogs show them is not established. There is no send row and no
+The dialog marks of 2.1.325 are looked for on its screens as well, but they
+probably do not fit its permission dialog: the start questions of this version end
+in the lower-case line `enter to confirm · esc to cancel`, and the mark is
+`Esc to cancel`. Such a dialog would read as an unknown screen, and the lead as
+`unknown` and not `blocked`, unless the report says `blocked`. Nothing is written
+in either case. There is no send row and no
 canary delivery run for this version before an idle screen of a managed lead with
 the visible cursor is recorded and read.
 
@@ -1125,9 +1143,19 @@ bluntly as we can state them.
   what is drawn above an intact composer without a known dialog mark does not
   count: a question indented by two or more blanks or behind a border, a survey
   or a notice. The lead then reads idle when the report says `idle` or `done`.
-  The client draws its command menu there, above the composer that holds the
-  typed `/`, and a queued message, while it works. Whether it draws a question or
+  The client draws its menus there, above the composer that holds what was typed
+  or pasted, and a queued message, while it works. Whether it draws a question or
   a survey there is not recorded, and no rule is guessed for them.
+- **The working line of claude 2.1.351 is known by its signs.** A client that
+  works behind another sign, or whose line is pushed off the screen by a high
+  composer, is seen only in its report. In the other direction, a lead reads
+  `working` and is sent nothing while the last block above its composer starts at
+  the first column with such a sign and is not the recorded finished line. That
+  can be a list or a notice printed there; text of the agent starts with `●` or is
+  indented, so it does not count. It can also be the finished line in a form that
+  is not recorded: a turn of a minute or more, or a clock of 24 hours. Only turns
+  of some seconds were recorded, so whether a longer one ends in the same shape is
+  open. The lead reads as before when anything else is printed below it.
 - **Every recorded claude screen is from the fullscreen renderer.** claude
   2.1.325 draws either with a fullscreen renderer on the alternate screen or
   with a classic one on the main screen, and it chooses per process: the
@@ -1156,8 +1184,8 @@ bluntly as we can state them.
 - **Blanks typed and the cursor moved home.** A composer of blanks that the
   owner typed, with the cursor then moved back to the first column, shows the
   same as an empty composer and reads as empty. In claude 2.1.351 such blanks
-  also take the working hint off the footer. Then only the report says that the
-  client works, or that a task is open.
+  also take the working hint off the footer. Then the working line and the report
+  say that the client works, and only the report that a task is open.
 - **Only claude 2.1.351 was recorded with the fence's form of a multi-line
   paste.** A header line and two more lines, written as one bracketed paste, are
   shown as text on three rows, and a paste of six lines as the marker alone.
@@ -1187,22 +1215,27 @@ bluntly as we can state them.
   first check saw a footer without a working hint or a shell count and a report
   that said `idle` or `done`. What starts between the two checks is seen like
   this:
-  - A turn that starts: only by its `working` report, and by `Pending` while that
-    report is not applied. If the report came later than the second check, the
-    Enter would reach a working client. The client was recorded to queue a message
-    that is entered while it works.
+  - A turn that starts: by its `working` report, by `Pending` while output is not
+    applied, and for 2.1.351 by the working line above the composer. If all came
+    later than the second check, the Enter would reach a working client. The
+    client was recorded to queue a message that is entered while it works.
   - A background task: by its report with an `id`. One that no report shows cannot
     be ruled out. No Enter answers a task itself.
   - A dialog: by the composer that is gone, by its marks or by a `blocked` report.
     For 2.1.351 no permission dialog is recorded.
 - **A menu that a paste opens.** The rows above the composer are not read as a
-  menu. The command menu of claude 2.1.351 opens there when a `/` is typed. A
-  message starts with its header, so it does not open that one. The help panel
-  also names `@` for file paths. Whether a paste whose last word starts with `@`
-  opens a menu is not recorded. If it does, the check after the paste does not see
-  it, and the Enter goes to the menu and not to the message. Then no user turn
-  appears in the conversation file, the command ends as
-  `submitted-not-confirmed`, and an operator has to look.
+  menu. In claude 2.1.351 a message whose last word is `@` or `@no` opens the menu
+  of file names there, and one that ends in `/mod` the menu of commands. The check
+  after the paste does not see the menu. It was recorded that the Enter then sends
+  the text as it stands: no entry of the menu was selected, and none was put into
+  the message. Other last words, a menu with a selected entry, and the other
+  versions are not recorded.
+- **A file named with `@`.** claude 2.1.351 reads a file that a message names with
+  `@` (`Please look at @notes.txt`) into the turn by itself. The recorded screen
+  after the Enter shows `Read notes.txt (1 line)` below the message, before any
+  answer. So a sender who writes `@` and a path decides what the lead's client
+  reads, without a question on the recorded screen. The fence does not look for
+  it.
 - **An open task that never closes.** Four things keep a lead `working`, so
   that nothing is sent to it, until it is started again: a close that was lost, a
   task that reported `error` and never closes, more open tasks than the tracker

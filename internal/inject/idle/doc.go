@@ -52,7 +52,8 @@
 // footer "paste again to expand") the screen shows neither the working line nor
 // the shell count and no mode, and while the composer of 2.1.351 holds anything
 // its footer shows the mode and neither of the two. Then
-// screen.Reading.StateHidden is true and the state comes from the report:
+// screen.Reading.StateHidden is true. The working line that 2.1.351 draws above
+// the composer still gives working; without it the state comes from the report:
 // without an idle or done report it is unknown. A mode that is shown must still
 // be the expected one.
 // That idle sets Classification.ReportOnly. It rests on the report alone and
@@ -65,9 +66,9 @@
 // needs an idle or done report: with no report it is unknown. The recorded screens
 // of a managed lead have a hidden cursor, so none of them is idle. The ones
 // recorded offline have a visible cursor, and an empty composer with a resting
-// footer and such a report is idle. On that screen too the report is what
-// refuses a working client whose composer holds typed blanks with the cursor
-// moved back to the first column: the screen shows an empty composer at rest.
+// footer and such a report is idle. A working client whose composer holds typed
+// blanks, with the cursor moved back to the first column, shows the same composer
+// and footer: the working line above the composer refuses it, and its report.
 //
 // The state does not say whether the composer is empty. Classification.
 // ComposerEmpty is copied from the screen reading and is separate: a composer

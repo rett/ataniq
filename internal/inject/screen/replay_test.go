@@ -889,8 +889,8 @@ func FuzzRead(f *testing.F) {
 				t.Fatalf("unknown without a note: %+v", got)
 			}
 		}
-		if got.StateHidden && (!got.Composer || got.ComposerEmpty || got.Working || len(got.Notes) == 0) {
-			t.Fatalf("state hidden with an empty composer, a working hint or no note: %+v", got)
+		if got.StateHidden && (!got.Composer || got.ComposerEmpty || got.Working && rt[1] != "2.1.351" || len(got.Notes) == 0) {
+			t.Fatalf("state hidden with an empty composer, a working mark or no note: %+v", got)
 		}
 		if got.StateHidden && got.Mode != "" && rt[1] != "2.1.351" {
 			t.Fatalf("state hidden with a mode: %+v", got)

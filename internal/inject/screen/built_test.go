@@ -857,6 +857,7 @@ func TestComposer351(t *testing.T) {
 	}
 	at := func(s Snapshot, x int) Snapshot { s.CursorX = x; return s }
 	hide := func(s Snapshot) Snapshot { s.CursorHidden = true; return s }
+	above := func(s Snapshot) Snapshot { s.CursorY = 0; return s }
 	faint := func(s Snapshot, from, to int) Snapshot {
 		s.Faint = []Span{{Row: s.CursorY, From: from, To: to}}
 		return s
@@ -881,10 +882,16 @@ func TestComposer351(t *testing.T) {
 		t.Errorf("a faint hint: %+v, want %+v", got, want)
 	}
 
-	up := build("", "❯ ")
-	up.CursorY--
-	upText := build("", "❯ hello")
-	upText.CursorY--
+	// The agents hint is known over a composer that holds nothing, or that shows
+	// nothing: with the cursor hidden, the recorded blank rows say no more.
+	want.Placeholder = false
+	if got := rec.Read(build(agents, "❯ ")); !reflect.DeepEqual(got, want) {
+		t.Errorf("the agents hint: %+v, want %+v", got, want)
+	}
+	if got := rec.Read(hide(build(agents, "❯ "))); !got.Known || got.ComposerEmpty || got.StateHidden {
+		t.Errorf("the agents hint, cursor hidden: %+v", got)
+	}
+
 	for name, c := range map[string]struct {
 		s       Snapshot
 		text    string
@@ -898,20 +905,23 @@ func TestComposer351(t *testing.T) {
 		"blanks, column 79": {s: at(build("", "❯     "), 79), hidden: true},
 		"two blank rows":    {s: build("", "❯ ", "  "), hidden: true},
 		// Without the cursor on the row nothing says that blanks were typed.
-		"blank, cursor above":  {s: up},
+		"blank, cursor above":  {s: above(build("", "❯ "))},
 		"blank, cursor hidden": {s: hide(build("", "❯ "))},
 
 		"text":                      {s: at(build("", "❯ hello"), 7), text: "hello", hidden: true},
 		"text, cursor at its start": {s: build("", "❯ hello"), text: "hello", hidden: true},
 		"text, cursor hidden":       {s: hide(build("", "❯ hello")), text: "hello", hidden: true},
-		"text, cursor above":        {s: upText, text: "hello", hidden: true},
+		"text, cursor above":        {s: above(build("", "❯ hello")), text: "hello", hidden: true},
 		"text far to the right":     {s: build("", "❯ "+strings.Repeat(" ", 70)+"x"), text: strings.Repeat(" ", 70) + "x", hidden: true},
 		"two rows":                  {s: at(build("", "❯ one", "  two"), 5), text: "one\ntwo", hidden: true},
 		"a blank row and text":      {s: build("", "❯ ", "  two"), text: "\ntwo", hidden: true},
 		"a hint, no style":          {s: build("", hint), text: hint[len("❯ "):], hidden: true},
 		"the marker":                {s: at(build("", marker), 28), text: marker[len("❯ "):], hidden: true},
 		"the marker, paste footer":  {s: at(build(paste, marker), 28), text: marker[len("❯ "):], hidden: true},
-		"text, agents hint":         {s: at(build(agents, "❯ hello"), 7), text: "hello", hidden: true},
+		// Only the second row says that the composer holds something.
+		"two blank rows, cursor hidden":   {s: hide(build("", "❯ ", "  ")), hidden: true},
+		"two blank rows, cursor above":    {s: above(build("", "❯ ", "  ")), hidden: true},
+		"three blank rows, cursor hidden": {s: hide(build("", "❯ ", "  ", "")), hidden: true},
 		// Not recorded: a footer that shows the state is still read.
 		"text, working footer": {s: at(build(working, "❯ hello"), 7), text: "hello", working: true},
 		"text, shell footer":   {s: at(build(shell, "❯ hello"), 7), text: "hello", working: true},
@@ -930,10 +940,171 @@ func TestComposer351(t *testing.T) {
 		"the paste footer, text":  at(build(paste, "❯ hello"), 7),
 		"the exit notice":         build("  ctrl+c again to exit", "❯ "),
 		"text under a notice":     at(build("  ctrl+c again to exit", "❯ hello"), 7),
+		// The agents hint leaves the footer with the first character.
+		"the agents hint, text":           at(build(agents, "❯ hello"), 7),
+		"the agents hint, typed blanks":   at(build(agents, "❯     "), 5),
+		"the agents hint, two blank rows": hide(build(agents, "❯ ", "  ")),
+		"the agents hint, the marker":     at(build(agents, marker), 28),
 	} {
 		if got := rec.Read(s); got.Known || got.ComposerEmpty || len(got.Notes) != 1 {
 			t.Errorf("%s: %+v", name, got)
 		}
+	}
+}
+
+// TestWorkingLine351: the last block above the composer that starts at the first
+// column with a turning sign means that the client works, whatever the composer
+// holds and the footer says. Only the recorded finished line does not.
+func TestWorkingLine351(t *testing.T) {
+	l := fixtureNamed(t, "claude", "accept-idle-after-turn")
+	rec := recogniserFor(t, l)
+	base := rows(l.text)
+	const upper, finished = 20, "✻ Baked for 31s · done 11:17 AM"
+	if base[18] != finished || base[21][:len("❯")] != "❯" {
+		t.Fatalf("rows 18 and 21 are %q and %q", base[18], base[21])
+	}
+	// build puts the block directly above the upper rule, over the recorded
+	// transcript, whose own finished line is gone.
+	build := func(composer string, block ...string) Snapshot {
+		r := append([]string(nil), base...)
+		r[18] = ""
+		copy(r[upper-len(block):], block)
+		r[21] = composer
+		s := l.fix.snapshot(join(r))
+		s.CursorHidden, s.CursorY, s.CursorX = false, 21, len([]rune(composer))
+		return s
+	}
+	const (
+		verb  = " Marinating… (12s · ↓ 775 tokens)"
+		tip   = "  ⎿  Tip: a hint below the line"
+		retry = "✻ Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED) ·"
+		again = "  retrying in 1s · attempt 3/10"
+	)
+	edge := strings.Repeat(" ", 60) + "◐ medium · /effort"
+	menu := []string{"    + notes.txt", "    + docs/notes-two.txt"}
+
+	type test struct {
+		block   []string
+		working bool
+	}
+	cases := map[string]test{
+		"wrapped":                     {[]string{retry, again, ""}, true},
+		"wrapped, a hint at the edge": {[]string{retry, again, edge}, true},
+		"a tip below":                 {[]string{"✻" + verb, tip, ""}, true},
+		"blank rows below":            {[]string{"✶" + verb, "", "", ""}, true},
+		"at the rule":                 {[]string{"✶" + verb}, true},
+		"text above it":               {[]string{"● Some text.", "", "✽" + verb, ""}, true},
+		"text directly above it":      {[]string{"● Some text.", "✽" + verb, ""}, true},
+		"under a menu":                {append([]string{"✽" + verb, ""}, menu...), true},
+		"wrapped, under a menu":       {append([]string{retry, again, ""}, menu...), true},
+
+		// The finished line, by its shape.
+		"finished":                 {[]string{finished, ""}, false},
+		"finished, a hint":         {[]string{finished, edge}, false},
+		"finished, another verb":   {[]string{"✻ Sautéed for 2s · done 1:31 PM", ""}, false},
+		"finished, under a menu":   {append([]string{finished, ""}, menu...), false},
+		"finished, another sign":   {[]string{"✽ Baked for 31s · done 11:17 AM", ""}, true},
+		"finished, no time":        {[]string{"✻ Baked for 31s", ""}, true},
+		"finished, two verbs":      {[]string{"✻ Baked it for 31s · done 11:17 AM", ""}, true},
+		"finished, minutes":        {[]string{"✻ Baked for 1m 3s · done 11:17 AM", ""}, true},
+		"finished, 24 hours":       {[]string{"✻ Baked for 31s · done 23:17", ""}, true},
+		"finished, more behind it": {[]string{finished + " · more", ""}, true},
+		"finished, a row below":    {[]string{finished, tip, ""}, true},
+
+		// The last block is read and no other.
+		"nothing above":             {[]string{"", "", ""}, false},
+		"text":                      {[]string{"● Some text.", ""}, false},
+		"text after a sign":         {[]string{"✽" + verb, "", "● Some text.", ""}, false},
+		"text after a list":         {[]string{"· one", "· two", "", "● Some text.", ""}, false},
+		"a list in the text":        {[]string{"● Some text:", "  · one", "  ✻ two", ""}, false},
+		"a list in a later block":   {[]string{"● Some text:", "", "  · one", "  · two", ""}, false},
+		"a sign inside a row":       {[]string{"● one · two ✻ three", ""}, false},
+		"an error line":             {[]string{"∷ API Error: Connection refused", ""}, false},
+		"a menu under text":         {append([]string{"● Some text.", ""}, menu...), false},
+		"a menu, a sign further up": {append([]string{"✽" + verb, "", "● Some text.", ""}, menu...), false},
+		"a sign that is not known":  {[]string{"*" + verb, ""}, false},
+		"a sign after one blank":    {[]string{" ✻" + verb, ""}, false},
+		// What remains: such a list as the last block reads as working, until
+		// anything is printed below it.
+		"a list at the first column": {[]string{"● Some text.", "", "· one", "· two", ""}, true},
+	}
+	for _, sign := range claudeSigns {
+		cases["the sign "+string(sign)] = test{[]string{string(sign) + verb, ""}, true}
+		cases["the sign alone "+string(sign)] = test{[]string{string(sign), ""}, true}
+	}
+	for name, c := range cases {
+		for _, composer := range []string{"❯ ", "❯ hello", "❯    "} {
+			got := rec.Read(build(composer, c.block...))
+			if !got.Known || got.Working != c.working || got.ComposerEmpty != (composer == "❯ ") || got.StateHidden == got.ComposerEmpty {
+				t.Errorf("%s, composer %q: %+v, want Working %v", name, composer, got, c.working)
+			}
+		}
+	}
+
+	// A sign inside the composer is not above it, and a composer at the top of
+	// the screen has nothing above it.
+	if got := rec.Read(build("❯ ✻ hello", "", "")); !got.Known || got.Working {
+		t.Errorf("a sign in the composer: %+v", got)
+	}
+	s := build("❯ hello")
+	r := append([]string{base[20], "❯ hello"}, make([]string, 20)...)
+	for i := range r[2:] {
+		r[2+i] = "  more"
+	}
+	s.Text = join(append(r, base[22], base[23]))
+	if got := rec.Read(s); !got.Known || got.Working || !got.StateHidden {
+		t.Errorf("a composer up to the top row: %+v", got)
+	}
+
+	// Every recorded screen of the version, with the footer that says nothing:
+	// the line alone tells the working ones from the others.
+	const rest = "  ⏵⏵ accept edits on (shift+tab to cycle)"
+	seen := 0
+	for _, l := range loadAll(t) {
+		if l.runtime != "claude" || l.version != "2.1.351" {
+			continue
+		}
+		rec := recogniserFor(t, l)
+		before := rec.Read(l.snap())
+		if !before.Known {
+			continue
+		}
+		r := rows(l.text)
+		if strings.Contains(l.text, "Marinating…") || strings.Contains(l.text, "Hullaballooing…") || strings.Contains(l.text, "retrying in") {
+			seen++
+			if !before.Working {
+				t.Errorf("%s: a client that works: %+v", l.name, before)
+			}
+		} else if before.Working {
+			t.Errorf("%s: a client at rest: %+v", l.name, before)
+		}
+		if before.PastedMarker {
+			continue
+		}
+		r[len(r)-1] = rest
+		s := l.snap()
+		s.Text = join(r)
+		if got := rec.Read(s); !got.Known || got.Working != before.Working {
+			t.Errorf("%s with the resting footer: %+v, want Working %v", l.name, got, before.Working)
+		}
+	}
+	if seen != 14 {
+		t.Errorf("%d recorded screens of a client that works, want 14", seen)
+	}
+
+	// 2.1.325 does not read the line: its footer shows the state.
+	old := fixtureNamed(t, "claude", "idle-after-turn")
+	r = rows(old.text)
+	for i := len(r) - 1; i > 0; i-- {
+		if strings.HasPrefix(r[i], "✻ ") {
+			r[i] = "✻" + verb
+			break
+		}
+	}
+	if s := old.snap(); join(r) == s.Text {
+		t.Error("idle-after-turn has no finished line")
+	} else if s.Text = join(r); recogniserFor(t, old).Read(s).Working {
+		t.Error("2.1.325 reads the line above the composer")
 	}
 }
 
@@ -945,6 +1116,9 @@ func TestOfflineFixtures351(t *testing.T) {
 		three  = header + "\nPlease read the notes.\nTell me what comes next."
 		row    = "This line is longer than one row of the composer at eighty columns, so that"
 		marker = "[Pasted text #1 +5 lines]"
+
+		atMenu      = header + "\nPlease look at @no"
+		commandMenu = header + "\nPlease run /mod"
 	)
 	empty := Reading{Known: true, Composer: true, ComposerEmpty: true, CursorInComposer: true, Mode: "acceptEdits"}
 	hint, working, workingHint := empty, empty, empty
@@ -957,11 +1131,13 @@ func TestOfflineFixtures351(t *testing.T) {
 	pasted := func(text string) Reading {
 		return Reading{Known: true, Composer: true, CursorInComposer: true, ComposerText: text, PastedMarker: true, StateHidden: true}
 	}
+	// The working line above the composer shows that the client works.
+	works := func(r Reading) Reading { r.Working = true; return r }
 	want := map[string]Reading{
 		"idle-empty":          empty,
 		"interrupted-cleared": empty,
-		// The client works, and the screen does not show it.
-		"working-blanks-back": empty,
+		// Only the line above the composer shows that the client works.
+		"working-blanks-back": working,
 
 		"send-failed":   hint,
 		"queued":        workingHint,
@@ -975,13 +1151,16 @@ func TestOfflineFixtures351(t *testing.T) {
 		"text":              holds("hello there"),
 		"two-rows":          holds(row + "\nthe client has to wrap it onto a second row."),
 		"two-rows-cut":      holds(row + "\n."),
-		"working-blanks":    holds(""),
-		"working-paste":     holds(three),
-		"working-text":      holds("and then say goodbye"),
+		"working-blanks":    works(holds("")),
+		"working-paste":     works(holds(three)),
+		"working-text":      works(holds("and then say goodbye")),
+
+		"paste-at-menu":      holds(atMenu),
+		"paste-command-menu": holds(commandMenu),
 
 		"paste-after-text":        pasted("kept words [Pasted text #1 +60 lines]"),
 		"paste-collapsed":         pasted(marker),
-		"working-paste-collapsed": pasted(marker),
+		"working-paste-collapsed": works(pasted(marker)),
 	}
 	// What makes the others unknown, as their note says it.
 	unknown := map[string]string{
@@ -1018,11 +1197,11 @@ func TestOfflineFixtures351(t *testing.T) {
 			continue
 		}
 		delete(want, name)
-		if !reflect.DeepEqual(got, w) || (len(notes) == 1) != w.StateHidden {
+		if !reflect.DeepEqual(got, w) || (len(notes) == 1) != (w.StateHidden || name == "working-blanks-back") {
 			t.Errorf("%s:\n got  %+v\n want %+v\n notes %q", name, got, w, notes)
 		}
-		// The header is found on the three rows, and in no collapsed paste.
-		if held := strings.HasSuffix(name, "paste-three-lines") || name == "working-paste"; got.Holds(header) != held {
+		// The header is found on the rows of the text, and in no collapsed paste.
+		if held := strings.HasPrefix(w.ComposerText, header); got.Holds(header) != held {
 			t.Errorf("%s: Holds(header) is %v", name, !held)
 		}
 	}

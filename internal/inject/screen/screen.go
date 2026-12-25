@@ -80,8 +80,9 @@ type Reading struct {
 	// CursorInComposer and not Dialog. Known limit: blanks the owner typed,
 	// with the cursor then moved back to the first input column (Home), read
 	// as empty too, because the screen shows the same as an empty composer.
-	// For claude 2.1.351 that hides the working state as well, and StateHidden
-	// cannot say so: only the runtime's own report tells that it works.
+	// For claude 2.1.351 the footer then hides the working state as well, and
+	// StateHidden cannot say so: only the working line above the composer and the
+	// runtime's own report tell that it works.
 	ComposerEmpty bool
 	// ComposerText is what the composer holds, rows joined by "\n", without
 	// the prompt glyph and without a faint hint. Empty for an empty
@@ -118,19 +119,20 @@ type Reading struct {
 	// blanks with a visible cursor in the composer but not at its first input
 	// column. That footer is the resting one to the letter, also while the
 	// agent works, and it still shows the mode; the paste footer shows none.
-	// Then Working and the footer part of BackgroundTask are not observed,
-	// and their false values are not observations. A consumer must take the
-	// working state from the runtime's own report (OSC 7501) and not from
-	// Working then. A Note says so as well. False does not promise that the
-	// state is shown: see the known limit of ComposerEmpty.
+	// Then the false values of Working and of the footer part of
+	// BackgroundTask are not observations. A consumer must not take a false
+	// Working for rest then, and needs the runtime's own report (OSC 7501). A
+	// Note says so as well. A true Working stands: for claude 2.1.351 the working
+	// line above the composer is read too. False does not promise that the state
+	// is shown: see the known limit of ComposerEmpty.
 	StateHidden bool
 
 	// Working is true when the screen shows the runtime's working line:
-	// claude's footer "esc to interrupt", codex's "Working (... esc to
-	// interrupt)" line. It is a mark, not a verdict on idleness. It is not
-	// observed when StateHidden is true: false then does not mean that the
-	// agent is idle, and the consumer must take the working state from the
-	// OSC 7501 report.
+	// claude's footer "esc to interrupt", for claude 2.1.351 also the line that
+	// starts with a turning sign above the composer, and codex's "Working (...
+	// esc to interrupt)" line. It is a mark, not a verdict on idleness. When
+	// StateHidden is true, false does not mean that the agent is idle, and the
+	// consumer needs the OSC 7501 report.
 	Working bool
 	// Placeholder is true when the composer shows only the runtime's faint
 	// hint text, which ComposerEmpty counts as empty.

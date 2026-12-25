@@ -49,6 +49,12 @@ func TestFake351MatchesFixtures(t *testing.T) {
 				t.Errorf("%s: row %d is %q, recorded %q", c.fixture, i, mine[i], rows[i])
 			}
 		}
+		// The working line is two rows, above the row over the upper rule.
+		top := len(rows) - 6 - c.box
+		sign, retry := strings.HasPrefix(rows[top], "✻ "), strings.HasPrefix(rows[top+1], "  retrying in")
+		if works := c.mode == mWorking; sign != works || retry != works || mine[top] != rows[top] || strings.HasPrefix(mine[top+1], "  retrying in") != works {
+			t.Errorf("%s: the rows of the working line are %q, recorded %q", c.fixture, mine[top:top+2], rows[top:top+2])
+		}
 		rec, _ := screen.For(f.rt, f.version)
 		if got := wantOf(rec.Read(snap)); got.Known != fx.Want.Known || got.ComposerEmpty != fx.Want.ComposerEmpty ||
 			got.StateHidden != fx.Want.StateHidden || got.Working != fx.Want.Working || got.Mode != fx.Want.Mode || got.PastedMarker != fx.Want.PastedMarker {
@@ -72,11 +78,24 @@ func evScreen(snap screen.Snapshot) func(*fake) {
 	return func(f *fake) { f.push(f.echoDelay, func(e *emuState) { e.snap = snap }) }
 }
 
+// evTurn starts a turn whose report is lost, or comes later than any settle: the
+// screen shows the working line, and the last report still says idle.
+func evTurn(late bool) func(*fake) {
+	return func(f *fake) {
+		f.mode = mWorking
+		f.draw(f.echoDelay, false)
+		if st := f.status(); late {
+			f.push(10*time.Second, func(e *emuState) { e.status = st })
+		}
+	}
+}
+
 // TestFenceDelivers351: on 2.1.351, from the recorded screen of an idle,
 // empty composer, a message ends in one Enter, whether the client shows it as
-// text or as the marker. The screen then hides the state, so a turn, a task or a
-// question that starts after the paste must be seen in the report or by the
-// composer that is gone. No Enter follows then.
+// text or as the marker. The footer then hides the state, so a turn that starts
+// after the paste must be seen in the working line above the composer or in the
+// report, a task in the report, and a question in the report or by the composer
+// that is gone. No Enter follows then.
 func TestFenceDelivers351(t *testing.T) {
 	one := Message{Text: message("m1", "").Header, Header: message("m1", "").Header}
 	three := Message{Text: sampleText, Header: strings.SplitN(sampleText, "\n", 2)[0]}
@@ -108,6 +127,8 @@ func TestFenceDelivers351(t *testing.T) {
 			do           func(*fake)
 		}{
 			{"a turn starts", "state working", evStartWorking},
+			{"a turn starts, its report is lost", "state working", evTurn(false)},
+			{"a turn starts, its report is late", "state working", evTurn(true)},
 			{"a working report", "state working", evReport(osc7501.StateWorking, false, 0)},
 			{"an open task", "state working", evReport(osc7501.StateIdle, false, 1)},
 			{"an open task after a turn", "state working", evReport(osc7501.StateDone, false, 1)},
@@ -131,16 +152,17 @@ func TestFenceDelivers351(t *testing.T) {
 				}
 			})
 		}
-		// The client that works draws the very screen of the idle one: only the
-		// report differs.
+		// The client that works draws the box and the footer of the idle one: only
+		// the line above and the report differ.
 		idle, working := newFake351(t), newFake351(t)
 		working.mode = mWorking
 		for _, f := range []*fake{idle, working} {
 			f.onPaste(c.m.Text)
 			f.sync()
 		}
-		if idle.emu.snap.Text != working.emu.snap.Text || idle.emu.snap.CursorX != working.emu.snap.CursorX {
-			t.Errorf("%s: the screens of an idle and a working client differ", c.name)
+		_, line, _ := strings.Cut(working.emu.snap.Text, "\n"+strings.Join(working.line, "\n")+"\n")
+		if line == "" || !strings.HasSuffix(idle.emu.snap.Text, "\n"+line) || idle.emu.snap.CursorX != working.emu.snap.CursorX {
+			t.Errorf("%s: the screens of an idle and a working client differ below the working line", c.name)
 		}
 	}
 
@@ -157,13 +179,16 @@ func TestFenceDelivers351(t *testing.T) {
 		}
 	})
 	t.Run("a client that works under typed blanks", func(t *testing.T) {
-		f := newFake351(t)
-		f.emu.snap = recordedSnap(t, "offline-working-blanks-back", true)
-		f.emu.status.Report.State = osc7501.StateWorking
-		res := deliver(t, f, three)
-		wantResult(t, res, WrittenNothing, OutcomeNotIdle)
-		if len(res.Before.Failed) != 1 || !hasFailed(res.Before, "state working") {
-			t.Errorf("failed %q, want the report alone to refuse", res.Before.Failed)
+		// With its report, and with one that is lost or late.
+		for _, st := range []osc7501.State{osc7501.StateWorking, osc7501.StateIdle, osc7501.StateDone} {
+			f := newFake351(t)
+			f.emu.snap = recordedSnap(t, "offline-working-blanks-back", true)
+			f.emu.status.Report.State = st
+			res := deliver(t, f, three)
+			wantResult(t, res, WrittenNothing, OutcomeNotIdle)
+			if len(res.Before.Failed) != 1 || !hasFailed(res.Before, "state working") {
+				t.Errorf("report %s: failed %q, want the state alone to refuse", st, res.Before.Failed)
+			}
 		}
 	})
 }

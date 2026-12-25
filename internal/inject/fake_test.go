@@ -155,8 +155,9 @@ type fake struct {
 	// frozenDeadlines are the deadlines Frozen was given, in order.
 	frozenDeadlines []time.Time
 
-	// base is the recorded screen the fake of claude 2.1.351 draws on.
-	base []string
+	// base is the recorded screen the fake of claude 2.1.351 draws on, and line
+	// the two rows of its recorded working line.
+	base, line []string
 }
 
 // newFake makes an idle agent of the runtime, in the state of a session that
@@ -192,6 +193,8 @@ func newFake351(t *testing.T) *fake {
 	f := newFake(t, "claude")
 	f.version, f.expected = "2.1.351", "acceptEdits"
 	_, f.base = loadFixture(t, fixtures351, "offline-idle-empty")
+	_, working := loadFixture(t, fixtures351, "offline-working-retry")
+	f.line = working[17:19]
 	f.sync()
 	return f
 }
@@ -794,7 +797,7 @@ func (f *fake) claudeSnap() screen.Snapshot {
 // claude351Snap draws claude 2.1.351 on the recorded screen of an idle, empty
 // composer: the box grows upwards, and the footer is one of the recorded ones. As
 // recorded, a composer that holds anything has the resting footer, also while the
-// agent works. No approval dialog of the version is recorded, so there is none
+// agent works, and only the line above the composer shows that. No approval dialog of the version is recorded, so there is none
 // here: mDialog fails the test.
 func (f *fake) claude351Snap() screen.Snapshot {
 	const cols, footer = 80, "  ⏵⏵ accept edits on (shift+tab to cycle)"
@@ -811,6 +814,9 @@ func (f *fake) claude351Snap() screen.Snapshot {
 	}
 	n := len(f.base)
 	rows := append([]string(nil), f.base[:n-3-len(box)]...)
+	if f.mode == mWorking {
+		copy(rows[len(rows)-3:], f.line)
+	}
 	rows = append(rows, f.base[n-4])
 	rows = append(rows, box...)
 	rows = append(rows, f.base[n-2])
