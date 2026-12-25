@@ -174,7 +174,7 @@ KIND_TABLE='1|finding|DeskOwnerMissing|the desk owner account does not exist. Cr
 24|finding|DesksMapGrammar|the desk map breaks the grammar the daemon reads: printable ASCII only, every line ending in a line feed, at most 16 KiB and 64 entries, each line empty, a comment or exactly a user number, an account, desk: and a name, and owner, with single spaces, and at least one entry, with no user number, account or name twice. The daemon would refuse the whole file. Make the file as the line it names says.
 25|finding|DesksMapAccountMismatch|a line of the desk map names an account that is not a desk account of this host, or whose user number is not the account'\''s, or a desk account has no line, or the line of the desk owner is not desk:owner. Make the map and the accounts agree.
 26|finding|DeskConfMode|desk.conf is missing, is a link or not a regular file, is not exactly root:root with mode 0644 (the desk binary runs as the desk account and must read it), or stands below a folder that is not root'\''s or that others can write. Make it so.
-27|finding|DeskConfGrammar|desk.conf breaks the grammar the desk binary reads, or holds a byte that is not printable ASCII, a tab, a carriage return or a line feed (the check refuses such a byte anywhere in the file, in a comment too): lines of key=value (spaces, tabs and carriage returns around key and value trimmed), blank lines and comments, the keys socket and uid once each, the optional key recordings at most once and nothing else, an absolute clean socket path of at most 107 bytes, a recordings path that is absolute and clean (no empty, . or .. element, no trailing slash, not the root alone), a positive uid that fits 32 bits, at most 4 KiB. Make the file as the reason says.
+27|finding|DeskConfGrammar|desk.conf breaks the grammar the desk binary reads, or holds a byte that is not printable ASCII, a tab, a carriage return or a line feed (the check refuses such a byte anywhere in the file, in a comment too): lines of key=value (spaces, tabs and carriage returns around key and value trimmed), blank lines and comments, the keys socket and uid once each, the optional key recordings at most once, with it the optional key playback at most once, whose only value is on, and nothing else, an absolute clean socket path of at most 107 bytes, a recordings path that is absolute and clean (no empty, . or .. element, no trailing slash, not the root alone), a positive uid that fits 32 bits, at most 4 KiB. Make the file as the reason says.
 28|finding|DeskConfDevSocket|desk.conf names a socket under the dev launch run folders, or a recordings folder that is the dev launch'\''s or lies below it, which is residue of a dev launch on a production host. Remove what the dev launch left, and write desk.conf again.
 29|finding|DeskConfTarget|desk.conf does not name the desk socket of this instance, or the user number of the daemon. Write it again with this instance'\''s desk socket path and the daemon'\''s number.
 30|finding|SshdMatchMissing|sshd has no Match block for the desk account of its own (one line, Match User and the account name, in the sshd configuration or a file it includes from sshd_config.d). Add the block, as the install steps say.
@@ -1120,10 +1120,10 @@ function mapparse(   i, t, f, nf, line) {
 # there. It accepts each of them in a comment, and trims those that it takes
 # for a blank (a form feed, a vertical tab, some blanks that are not ASCII) at
 # the ends of a line, a key and a value. The check refuses all of them
-# everywhere. The optional recordings line is
-# judged by the rule of the desk binary. Its value is not kept, only the mark
+# everywhere. The optional recordings and playback lines are
+# judged by the rule of the desk binary. The value of recordings is not kept, only the mark
 # confdevrec: it is the dev launch recordings folder, or lies below it.
-function confparse(   i, t, p, k, v, n, e, j, z, haverec) {
+function confparse(   i, t, p, k, v, n, e, j, z, haverec, haveplay) {
   conferr = ""
   confsock = ""
   confuid = ""
@@ -1156,9 +1156,14 @@ function confparse(   i, t, p, k, v, n, e, j, z, haverec) {
       if (length(v) < 2 || substr(v, 1, 1) != "/") { conferr = "recordings is not a clean absolute path"; return }
       for (j = 2; j <= n; j++) if (e[j] == "" || e[j] == "." || e[j] == "..") { conferr = "recordings is not a clean absolute path"; return }
       haverec = 1; confdevrec = v == DEVREC || index(v, DEVREC "/") == 1
+    } else if (k == "playback") {
+      if (haveplay) { conferr = "playback is given twice"; return }
+      if (v != "on") { conferr = "playback has a value that is not allowed"; return }
+      haveplay = 1
     } else { conferr = "unknown key " k; return }
   }
   if (!havesock || !haveuid) conferr = "socket and uid are both required"
+  else if (haveplay && !haverec) conferr = "playback is given without recordings"
 }
 # build is the first thing every judge does at the end of its input: it parses
 # the map and desk.conf and finds the desk accounts (those that start with the

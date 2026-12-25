@@ -93,7 +93,8 @@ streams on the daemon's desk socket, reads the keyboard and draws the screen. A 
 lead into a grid of cells. Lead output is hostile text, so the broker never
 parses it: it hands the bytes to the lead's own renderer, one process per viewed
 lead, and accepts only a grid back. A snapshot of the lead's screen is hostile
-too, so only the renderer decodes it.
+too, so only the renderer decodes it. A recording that the desk plays is lead
+output too, and has a renderer of its own.
 
 ### What the broker does
 
@@ -110,10 +111,15 @@ too, so only the renderer decodes it.
    selected lead is being recorded (see
    [using the managed view](#using-the-managed-view)). The path must be
    absolute and clean (no empty, `.` or `..` element and no trailing slash).
+   A second optional line `playback=on`, at most once, lets `p` play that
+   recording (see [playing a recording](#playing-a-recording)). `on` is its
+   only value, and it needs the `recordings` line, before or after it. Without
+   it playback is off, and the selection row shows the recording state all the
+   same.
    Any other key, or a key given twice, stops the desk before it connects.
-   Without the line the desk reads no recording and every screen is as
-   before. The AI-host desk kit's check judges the `recordings` line by the
-   same rule as the desk: at most once, absolute and clean.
+   Without the `recordings` line the desk reads no recording and every screen
+   is as before. The AI-host desk kit's check judges both lines by the
+   same rules as the desk.
 5. Connects to the socket and reads the socket's own credentials from the kernel
    through `internal/peercred`. The socket must be root's: the system manager
    makes it and the daemon only inherits it, so the kernel names root, not the
@@ -227,14 +233,15 @@ number. It is one of four texts:
 The launch comes from each segment's header, never from its name alone. A
 damaged header, a cut-off one, one of another format version, a link and
 anything but a regular file count as no segment. A segment whose header was
-written and whose snapshot was not counts as one. The desk reads the
-folders without following a link and only the headers of the newest
+written and whose snapshot was not counts as one. For this state the desk reads
+the folders without following a link and only the headers of the newest
 segments, writes nothing there and never shows a path or a name from them.
 The listing runs off the screen and off the keyboard, once per refresh and
 at most one at a time. Until its answer for the selected lead and launch
 has come, after the start of the session and after `j` or `k`, the row
 shows no recording text. The compose and confirmation screens replace the
-row as before. A refused open
+row as before, and so does a recording that you [play](#playing-a-recording).
+A refused open
 or a view that failed leaves the command receipt and its ID in place. Opening
 the view successfully or changing the selected lead or launch clears the
 view error.
@@ -368,6 +375,184 @@ or the lead has ended.
 
 The text stays on the selection row until you press `v` to open the view
 again, select another lead, or the lead starts a new launch.
+
+### Playing a recording
+
+Playback is off until `desk.conf` holds `playback=on` beside its `recordings`
+line. The `recordings` line alone gives only the recording state on the selection
+row. The desk reads the file once, when it starts. Opening a recording needs no
+phone card and leaves no trace in any journal, so with playback on anyone at the
+desk can play what the folder still holds of a lead's screens.
+
+With playback on, press `p` to play the recording of the
+selected lead. The footer shows `p recording` as its last hint. On a narrow
+terminal the end of the footer is cut, and `p` works all the same. An open view
+is closed first and does not open again by itself. The recording starts at the
+newest segment that the desk can read, whatever launch the row shows.
+
+The desk offers `p` only when all of this holds:
+
+- playback is on. While it is off there is no hint, and `p` does nothing and
+  leaves no note;
+- the row names a lead and a valid project key;
+- the desk has read the row's window status, and the desk is not locked. A
+  locked desk never offers `p`, and neither does a row whose status is missing or
+  refused;
+- nothing waits for the owner: no seat code, no start card, no window request
+  that is not open yet and no other decision;
+- no command waits for its receipt, and no confirmation and no compose screen is
+  open.
+
+A recorded screen can look like a live one, so it has a frame of its own. Two
+reversed bars, the first row and the row above the footer, start with
+`RECORDING   not live` at every size that the desk can draw, from 8 rows by 24
+columns. A smaller terminal shows only `terminal too small`. A live view never
+shows these bars. The recorded screen has only the rows between the third row and
+the launch bar. The frame shows nothing of the row's launch, notes, receipts or
+codes.
+
+```text
+ RECORDING   not live   2026-01-02T03:04:05Z   x1
+playing   entry 7/9   launch 2/3   4 rows hidden above   tools/lead
+another launch starts here   2026-01-02T03:00:00Z
+
+Recording of launch epoch 12   intent 0123456789abcdef0123456789abcdef
+ RECORDING   not live   no key here reaches a lead
+p close   space pause   [ ] minute   { } entry   ( ) launch   + - speed   q quit
+```
+
+While a recording is shown, no key reaches a lead. The desk holds back every key
+twice: in the part that reads the keyboard, and again in the part that talks to
+the daemon. To act on the lead, press `p` to close the recording and then the keys
+of the row.
+
+| Key | Action |
+| --- | --- |
+| `p` | Close the recording. |
+| space | Pause, or go on. |
+| `[` `]` | Go a minute back or forward in recorded time, inside the segment. At the end of an entry `]` goes to the next one. |
+| `{` `}` | Go to the entry before or after this one. |
+| `(` `)` | `(` goes to the first segment of this launch, or from there to that of the launch before. `)` goes to the first segment of the next launch. |
+| `+` `-` | Double or halve the speed, from `x1` to `x8`. |
+| `q` | Leave the desk, as Ctrl-C and Ctrl-D do. |
+
+A key that has nowhere to go does nothing. When several segment or launch keys
+come quickly, the desk opens only the last segment they lead to. On a narrow
+terminal the footer leaves out keys, but `p close` and `q quit` stay. The notes
+`Key waits.` and `Key missed. Press again.` (see
+[asking for control](#asking-for-control)) stand before the keys, or alone when
+there is no room for both. While a `p` waits, the recording's other keys still act
+and the `p` goes on waiting.
+
+The first bar also shows a time and the speed, or `paused`. The time is that of
+the last record given to the renderer, in UTC. Before the first record of an
+entry it is the entry's start, and before an entry is loaded there is none. The
+speed is the most, not the exact speed: reading and drawing take time too, so a
+recording can play slower than the bar says. Idle time is shortened: no wait for
+the next record is longer than a second.
+
+The second row starts with the state:
+
+| State | Meaning |
+| --- | --- |
+| `reading the recordings folder (N files)` | The desk reads the header of every segment in the project's folder, and has dealt with N. |
+| `playing` | The recording plays. |
+| `paused` | You paused it, or it is at its end. A key that goes from the end to another place plays on there, unless you had paused it. |
+| `moving` | The desk goes to the place that `[` or `]` asked for. The pane is empty until it is there. |
+| `quiet for H:MM:SS (shortened)` | Nothing was recorded for that time, and the desk waits a second for it. |
+| `disk slow: nothing read for Ns` | One operation on the folder or on a file has run for N seconds, at least two. |
+| `recording view failed` | The recording's renderer failed or could not be started. |
+| `recording view failed: too many restarts` | It failed too often in the last ten minutes. |
+| `no recording of this lead in the folder` | The project has no folder, or the desk found no segment of this lead in it. |
+| `recordings folder holds too many entries` | The project's folder holds more than 65536 entries. |
+| `recording state unknown` | The recordings folder is missing, or it or the project's folder is wrongly owned, of the wrong mode, a link or unreadable. |
+
+Then come the parts that apply, as many as fit:
+
+- `entry I/N`: the number of the entry, and how many there are. An entry is a
+  segment of this lead, or a file with a segment's name that the desk cannot read
+  or that has another format. The desk steps through those files too, so that you
+  see where something is missing.
+- `launch A/B`: the same for the launches.
+- `N rows hidden above`, or `1 row hidden above`: the recorded screen is taller
+  than the pane, which ends at the last row with content.
+- `N of other leads`, `N unreadable` and `N other format`: how many segments in the
+  project's folder are of another lead, cannot be read, or have another version of
+  the format.
+- the lead's role.
+
+The third row says what is missing or special at a place of the recording, with
+the recorded time of that place:
+
+| Line | Meaning |
+| --- | --- |
+| `first segment listed` | No entry is before this one. Older segments can have been removed. |
+| `another launch starts here` | The segment before is of another launch. |
+| `nothing recorded for about H:MM:SS before this segment` | The time from the last write of the segment before to the start of this one. |
+| `times overlap with the segment before` | This segment starts before the last write of the one before it. |
+| `the entry before this one could not be read` | The desk does not know what is missing before this segment. |
+| `segment could not be read` | The file cannot be opened or read, has no valid header, or is not the one that was listed. |
+| `segment of another format version: not shown` | Another version of the recorder wrote it. |
+| `resync: output is missing here` | The recorder fell behind and output was dropped. The recording goes on from a new snapshot. |
+| `no record for H:MM:SS here` | More than two minutes without a record. A healthy holder writes a check once a minute. |
+| `last record cut off` | The segment ends inside a record. |
+| `segment damaged here: the rest is not shown` | A record is not valid. |
+| `segment breaks the stream's rules here: the rest is not shown` | A record does not follow from the one before it. |
+| `segment over the size limit: the rest is not shown` | The desk reads at most 64 MiB of a segment. |
+| `the holder reported the lead's end here` | The lead ended. |
+| `nothing to show in this segment` | The segment has no snapshot that a screen could start from. |
+| `end of recording as listed at TIME` | The last entry is over. TIME is when the desk read the folder. |
+
+Between two segments of a quiet lead, up to about a minute with nothing recorded is
+normal: the last thing recorded in a quiet segment is the holder's check, which
+comes once a minute. After a line that ends an entry the desk goes on to the next
+entry after two seconds, unless the recording is paused. During those two seconds
+space, `+` and `-` go on to the next entry at once, and so does `[` on an entry
+that is no readable segment.
+
+The launch bar names the launch of the segment shown, as
+`Recording of launch epoch E   intent I`. It can be another launch than the row's.
+On a narrow terminal the bar leaves out the intent, then it shows `Launch epoch E`
+or `Enlarge for launch`. It never shows a part of an epoch or an intent.
+
+The list of segments is read once, when the recording is opened. To see newer
+segments, press `p` twice: once to close the recording and once to open it again.
+If the desk still waits for the disk then, it shows
+`The last recording is still closing. Try again later.` The only other note
+that `p` can leave is `Recording unavailable.`: the desk refuses to open a recording while playback is
+off, even if a fault made it offer `p`. Every other failure is shown as a state
+inside the recording's frame.
+
+The desk closes a recording by itself when a refresh shows that the row is gone or
+that `p` would no longer be offered. The note is then
+`Recording closed: the desk's state changed.` That happens when the desk is locked,
+when something waits for the owner, and when the desk can no longer read the row's
+status, for example while another connection holds the window. As long as that
+lasts, `p` is not offered. A lost connection and the end of the session close a
+recording too. A new launch of the same lead does not. Nor does a change of the
+window's size: it only changes how much of the recorded screen is shown.
+
+After `recording view failed`, a segment or launch key that has somewhere to go
+starts a new renderer. Otherwise, as with one entry in the list, press `p` twice to
+close the recording and open it again. A recording has a renderer of its own,
+confined like that of a view. Its failures are counted apart from the live view's,
+by the [same rule](#what-a-renderer-does). So after
+`recording view failed: too many restarts` neither way helps until the oldest
+failed start is ten minutes old.
+
+A recorded screen can be false or incomplete. The lead controls what its own
+screen shows, and the oldest segments are removed first when the size limit of the
+recordings is reached.
+
+The desk reads recordings through its own group and writes nothing. The checks of
+the folders are those of the recording status: no link is followed, and the owner
+and mode of both folders must be right. To play, the desk reads the header of every
+segment in the project's folder and the whole of the segment shown, for as long as
+the disk takes. The limits of the recording status stay as they are.
+
+An agent never opens, copies or plays a recording of a lead's screen, except a
+capture the owner exported from a disposable project. Only the owner names a
+project disposable.
 
 ### Asking for control
 

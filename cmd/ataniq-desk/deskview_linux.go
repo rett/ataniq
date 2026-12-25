@@ -46,6 +46,14 @@ type viewInput struct {
 	InterruptSoon                  bool // this desk's last interrupt of the row is younger than clientapi.InterruptSpacing
 	TableFull                      bool // no place for another unresolved command ID
 	Now                            time.Time
+
+	// The rest only decides Play.
+	Playback   bool // desk.conf lets this desk play recordings
+	Playable   bool // a row is selected and names a lead whose recording can be looked for
+	Unresolved bool // a command waits for its receipt
+	Prompt     bool // a confirmation is on the screen
+	Compose    bool // the compose screen is
+	Submitting bool // a confirmed command is being submitted
 }
 
 type rowMatch uint8
@@ -138,6 +146,8 @@ func deriveView(in viewInput) deskView {
 	liveCard := !in.Now.IsZero() && in.Now.Before(in.Card.Expires) && (st.PendingExpiresAt == nil || in.Now.Before(*st.PendingExpiresAt))
 	code := pending && !locked && liveCard && (windowCard || startCard) &&
 		in.Card.ID == st.PendingID && in.Card.Code != "" && in.Card.Code == st.ShortCode
+	// Nothing that was asked for waits for the owner or the daemon.
+	settled := !cardHeld && !startHeld && (!held || in.Opened || epoch != 0) && !pending
 	launch := in.Selected.Target != "" && in.Selected.Launch != ""
 	countKnown := in.count() >= 0
 	offered := func(op string) bool { return slices.Contains(in.RowOps, op) }
@@ -151,7 +161,11 @@ func deriveView(in viewInput) deskView {
 		NoteCountUnknown:     offered(clientapi.OpBrakeStop) && !countKnown,
 		NoteStopCountUnknown: root && !rootCountKnown,
 		NoteDialogWaiting:    readable && st.DialogWaiting != nil && *st.DialogWaiting,
-		Select:               in.Rows >= 2 && !cardHeld && !startHeld && (!held || in.Opened || epoch != 0) && !pending,
+		Select:               in.Rows >= 2 && settled,
+		// A recording hides the whole screen, so it is offered only while the
+		// screen asks for nothing and the desk is known not to be locked.
+		Play: in.Playback && in.Playable && readable && !locked && settled && !in.Unresolved &&
+			!in.Prompt && !in.Compose && !in.Waiting && !in.Submitting,
 		Ops: deskOps{
 			View:  launch && offered(viewwire.OpViewOpen),
 			Brake: !in.BrakeBlocked && in.Confirmable && launch && countKnown && offered(clientapi.OpBrakeStop),
@@ -254,4 +268,5 @@ type deskView struct {
 	Code                                bool   // the comparison code line is shown
 	Ops                                 deskOps
 	Select                              bool // j and k move the selection
+	Play                                bool // p plays the selected lead's recording; no operation of the daemon
 }

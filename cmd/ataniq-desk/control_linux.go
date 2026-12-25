@@ -75,6 +75,8 @@ type deskState struct {
 	// the last listing for them (see recordingWatch). The selection row shows
 	// it only while that lead and launch are selected.
 	recording recordingState
+	// playback is whether desk.conf lets this desk play recordings.
+	playback bool
 }
 
 // Screens derived from the same prompt share this cancellation flag. A new
@@ -91,14 +93,14 @@ type confirmationGeneration struct {
 // change only costs a key press. shown is the screen that was published, never
 // the last read, so that small differences cannot add up unseen.
 //
-// Other goroutines write behind view, generation and compose, so these are
+// Other goroutines write behind view, play, generation and compose, so these are
 // compared by pointer only and nothing here may follow them. The rootExpires of
 // a generation never changes once a screen has it.
 //
 // submitting and missed are left out: the worker's own state never has them.
 func (s *deskScreen) unchanged(shown *deskScreen) bool {
 	return shown != nil &&
-		s.view == shown.view && s.generation == shown.generation && s.compose == shown.compose &&
+		s.view == shown.view && s.play == shown.play && s.generation == shown.generation && s.compose == shown.compose &&
 		s.viewError == shown.viewError && s.waiting == shown.waiting &&
 		// The rows and capabilities hold plain values and pointers to them.
 		reflect.DeepEqual(s.rows, shown.rows) && s.index == shown.index &&
@@ -116,7 +118,8 @@ func (s *deskScreen) unchanged(shown *deskScreen) bool {
 		s.confirm == shown.confirm && s.send == shown.send &&
 		s.draft == shown.draft && s.draftRow == shown.draftRow &&
 		s.note == shown.note && s.pending == shown.pending && s.recording == shown.recording &&
-		s.interrupted == shown.interrupted
+		s.interrupted == shown.interrupted &&
+		s.playback == shown.playback
 }
 
 func sameStatus(a, b statusRead) bool {
@@ -205,7 +208,8 @@ func (s deskState) offered(op string) bool {
 	return slices.Contains(s.caps[s.operationTarget(op)], op)
 }
 
-// can reports whether the desk offers op now. deriveView decides.
+// can reports whether the desk offers op now. deriveView decides. It does not
+// know whether the screen waits, so only deskScreen.viewAt can say Play.
 func (s deskState) can(op string) bool { return s.viewAt(time.Now()).Ops.has(op) }
 
 func (s deskState) viewAt(now time.Time) deskView { return deriveView(s.viewInput(now)) }
@@ -239,6 +243,12 @@ func (s deskState) viewInput(now time.Time) viewInput {
 		StartID:        s.startCard,
 		StartEpoch:     s.startEpoch,
 		Card:           s.card,
+		Playback:       s.playback,
+		Playable: row.Target != "" && row.Target == row.DirectoryTarget.ID() && row.LeadRole != "" &&
+			validRecordingProject(row.ProjectID),
+		Unresolved: s.pending.count != 0,
+		Prompt:     s.promptLive(),
+		Compose:    s.compose != nil,
 	}
 }
 
