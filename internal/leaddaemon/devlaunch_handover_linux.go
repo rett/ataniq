@@ -56,7 +56,12 @@ import (
 const (
 	handoverName    = "lead-handover.v1"
 	handoverTmpName = handoverName + ".tmp"
-	handoverFormat  = "ataniq.lead-handover/1"
+
+	// handoverFormat names the format of the file. Its number, which a daemon
+	// also says of itself (handoverLine), is raised with any change of the file
+	// that the build before does not read.
+	handoverFormat       = "ataniq.lead-handover/" + handoverFormatNumber
+	handoverFormatNumber = "1"
 
 	// handoverMaxLine bounds the first line, without its LF, and
 	// handoverMaxLeads the leads in it.
@@ -70,6 +75,26 @@ const (
 	// handoverMaxAge is how old a file may be when it is taken.
 	handoverMaxAge = 120 * time.Second
 )
+
+// LeadHandoverLine is what the command lead-handover prints: which leads a
+// daemon of this build can take back over a planned restart.
+func LeadHandoverLine() string { return handoverLine("lead-handover") }
+
+// ManagedHandoverLine is what a running daemon logs of itself, in the same
+// words. All leads that it has are in its own range. So the daemon that starts
+// next can take them back if its format is the same and its range holds the
+// whole range of this one. A plan of a restart compares the two lines, and the
+// holders themselves need not be asked.
+func ManagedHandoverLine() string { return handoverLine("managed-handover") }
+
+// handoverLine makes both lines. Scripts compare them, so the words and their
+// order are fixed.
+func handoverLine(name string) string {
+	return fmt.Sprintf("%s format=%s auth=%d-%d", name, handoverFormatNumber, ReattachAuth.Min, ReattachAuth.Max)
+}
+
+// logHandoverLine writes the daemon's line to its log.
+func (m *managedDaemon) logHandoverLine() { m.logf("%s", ManagedHandoverLine()) }
 
 // The codes of a file that is not used. In every case no secret is used.
 const (

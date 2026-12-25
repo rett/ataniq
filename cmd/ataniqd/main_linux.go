@@ -222,6 +222,10 @@ func (a *app) run(args []string) int {
 		fmt.Fprint(a.stdout, usageText())
 		return leaddaemon.ExitOK
 	}
+	// The commands that only the dev launch build has.
+	if code, ok := a.devCommand(args); ok {
+		return code
+	}
 	// The command that only a build with the ataniq_ownerchannel tag has.
 	if code, ok := a.seatGateCommand(args); ok {
 		return code

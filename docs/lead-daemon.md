@@ -288,8 +288,11 @@ ataniqd activation check
 ataniqd seat-gate init|pins [--state-dir DIR]
 ataniqd genesis list [--state-dir DIR]
 ataniqd genesis handoff TAG [--state-dir DIR]
+ataniqd-devlaunch lead-handover
 ```
 
+`lead-handover` is in the dev launch build only (see
+[which daemon can take the leads back](#which-daemon-can-take-the-leads-back)).
 `--owner-channel`, `--seat-gate`, `seat-gate` and `genesis` are in the tagged
 build only (see [the owner channel](#the-owner-channel-tagged-build-only) and
 [the guided interview at the desk](#the-guided-interview-at-the-desk)).
@@ -553,7 +556,7 @@ file. The last line is there at every start. The codes after `closed` are:
 | Code | Why the lead was not taken back |
 | --- | --- |
 | `no-handover` | There was no file, or it does not name the lead. |
-| `handover-bad` | The file is not whole, or is not of this instance. |
+| `handover-bad` | The file is not whole, is not of this instance, or names a holder version that the daemon cannot take back. |
 | `handover-stale` | The file is of another boot, is older than 120 seconds or is from the future. |
 | `handover-waiver`, `handover-build` | The file is for a daemon with another activation record, or for another build. |
 | `handover-unsafe` | The file or its folder is not private to the daemon or not in memory storage, or the file could not be removed. |
@@ -570,6 +573,35 @@ file. The last line is there at every start. The codes after `closed` are:
 
 A file that is there and cannot be used also has a line of its own,
 `lead handover: not used: CODE: ` and the reason.
+
+#### Which daemon can take the leads back
+
+A lead's holder goes on with the build that it was started with, so a daemon can
+meet a holder that is older than itself. Each dev launch build states what it can
+take back: the number of the file's format, and the range of versions of the
+launch authentication, the proof between the daemon and a holder, of which the
+holder must have one. A build says it without being installed. The command reads
+no file and needs no configuration:
+
+```console
+$ ataniqd-devlaunch lead-handover
+lead-handover format=1 auth=3-3
+```
+
+A running daemon says the same of itself in its log, once after the
+`managed-controls` line and again every 10 minutes after the line of the waiver:
+
+```text
+managed-handover format=1 auth=3-3
+```
+
+Compare the two before a restart. The next daemon can take over every lead of the
+running one if the formats are equal and the range of the next one holds the
+whole range of the running one. A running daemon has only leads whose holder is
+in its own range, so the holders need not be asked. A build that does not know the
+command prints its usage and exits 2: it takes no lead back. The lines say what
+the builds can do, not what will happen to a lead. Each lead must still pass
+every check above.
 
 **What this means for the owner.**
 

@@ -21,6 +21,9 @@ func (*handoverFile) remove() error { return nil }
 // devHandoverConfig has no member: no restart is told from another stop.
 type devHandoverConfig struct{}
 
+// logHandoverLine logs nothing: such a build takes no lead back.
+func (*managedDaemon) logHandoverLine() {}
+
 // takenHandover is nothing taken.
 type takenHandover struct{}
 
