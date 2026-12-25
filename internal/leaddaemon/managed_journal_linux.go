@@ -525,18 +525,31 @@ func (j *managedJournal) OpenKeyAdds() []controljournal.OpenKeyAdd {
 // Close is the joined shutdown path. A broken run never clears the
 // fence, even if the failed write left apparently valid bytes behind.
 func (j *managedJournal) Close() error {
+	_, _, err := j.closeSealed()
+	return err
+}
+
+// closeSealed is Close, and also tells whether this call sealed the
+// journal. Only then is digest set: the SHA-256, in hex, of every byte of
+// the sealed pin. A broken or inactive journal is not sealed although err
+// is nil. After any error the seal is not claimed, even if its rename
+// already took effect.
+func (j *managedJournal) closeSealed() (digest string, sealed bool, err error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	var err error
 	if j.active && j.log.Available() {
 		if err = j.verifyPin(); err == nil {
 			if err = j.log.Close(); err == nil {
-				err = j.seal()
+				digest, err = j.seal()
+				sealed = err == nil
 			}
 		}
 	}
 	j.active = false
-	return errors.Join(err, j.release())
+	if err = errors.Join(err, j.release()); err != nil {
+		return "", false, err
+	}
+	return digest, sealed, nil
 }
 
 func (j *managedJournal) release() error {

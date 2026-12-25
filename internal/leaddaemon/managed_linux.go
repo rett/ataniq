@@ -600,7 +600,7 @@ func (m *managedDaemon) run(ctx context.Context) error {
 			"a listener or the launch check did not stop within %s; the registry is left open and the daemon lock held, the socket lock too, and all end with this process", m.ShutdownGrace)}
 	}
 	if !abandoned {
-		m.closeStores()
+		_, _ = m.closeStoresSealed() // nothing uses the seal yet
 	}
 	if s := m.cfg.Starts; s != nil {
 		s.bind(nil, managedPlanner{})
@@ -1519,17 +1519,21 @@ func (m *managedDaemon) shutdownListeners(ls *managedListeners, loopCancel conte
 	return ok
 }
 
-// closeStores closes the seat's key list and the control journal.
-func (m *managedDaemon) closeStores() {
+// closeStoresSealed closes the seat's key list and the control
+// journal. It passes on whether the journal was sealed and the digest of
+// the sealed pin (closeSealed); without a journal nothing was sealed.
+func (m *managedDaemon) closeStoresSealed() (digest string, sealed bool) {
 	m.startWorkers.Wait()
 	if m.keys != nil {
 		m.keys.Close()
 	}
 	if m.journal != nil {
-		if err := m.journal.Close(); err != nil {
+		var err error
+		if digest, sealed, err = m.journal.closeSealed(); err != nil {
 			m.logf("control journal shutdown: %s", SafeText(err.Error()))
 		}
 	}
+	return digest, sealed
 }
 
 // loop is the launch check loop (N6 4.3), from Ready until the daemon stops:
