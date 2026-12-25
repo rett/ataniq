@@ -521,8 +521,25 @@ func TestSeatLinkWatchAnyAnswerLiftsOffline(t *testing.T) {
 	desk.hold = time.Minute
 	r := newWatchRig(t, desk, []string{"pair", "read", "watch"})
 	times := fastTimes(nil)
-	times.call = 60 * time.Millisecond
+	// The call's time is set for each wait just before it is sent, on the
+	// watcher's own goroutine: a short one (500 ms) for the waits meant to get
+	// no answer, and a minute for all the others, so that no pause of the test
+	// or of the machine can time out a wait that the desk answers at once, or
+	// the one it holds. (StartWatch copies the times, so setting them after it
+	// has no effect, and a write from the test would be a data race.)
+	var sent int
+	times.beforeSend = func(time.Time) {
+		sent++
+		if sent == 1 || sent == 3 || sent == 5 {
+			r.d.w.t.call = 500 * time.Millisecond
+		} else {
+			r.d.w.t.call = time.Minute
+		}
+	}
 	r.d.wt = times
+	// silent holds the waits that get no answer until the test ends.
+	silent := make(chan struct{})
+	defer close(silent)
 	// offlineAt is the state's offline mark as each wait arrived.
 	var mu sync.Mutex
 	offlineAt := map[int]bool{}
@@ -534,7 +551,7 @@ func TestSeatLinkWatchAnyAnswerLiftsOffline(t *testing.T) {
 		case 1, 3, 5:
 			// No answer within the call's time: the caller's call fails
 			// with its own timeout.
-			time.Sleep(400 * time.Millisecond)
+			<-silent
 			return true, seatgate.NewCodedError("late")
 		case 2:
 			return true, seatgate.NewCodedError("bad-params")
