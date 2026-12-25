@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 )
 
@@ -123,5 +124,38 @@ func TestImportUpstreamTakesOnlyTheNamedBranch(t *testing.T) {
 	}
 	if _, err := m.Resolve(ctx, "refs/tags/v1"); !errors.Is(err, ErrNoRef) {
 		t.Errorf("a tag arrived: %v", err)
+	}
+}
+
+// TestImportUpstreamReadOnly holds that an import refuses a mirror opened with
+// OwnedBy and writes one made for readers so that they can read it.
+func TestImportUpstreamReadOnly(t *testing.T) {
+	setUmask(t, 0o077)
+	ctx := context.Background()
+	g, m := newReadersMirror(t)
+	src := newSource(t, g)
+	if err := m.ImportUpstream(ctx, src.dir, "main"); err != nil {
+		t.Fatalf("a mirror for readers: %v", err)
+	}
+	checkReadable(t, "after the import", m)
+	was := mirrorRefs(t, m)
+
+	// The source moves on, so that an import would have something to write.
+	fixtureGit(t, g, src.dir, "commit", "--quiet", "--no-gpg-sign", "--allow-empty", "-m", "two")
+	ro, err := Open(ctx, g, m.Path(), OwnedBy(uint32(os.Geteuid())))
+	if err != nil {
+		t.Fatal(err)
+	}
+	limited, err := ro.WithLimits(Limits{MaxRefs: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, r := range map[string]*Mirror{"as opened": ro, "after WithLimits": limited} {
+		if err := r.ImportUpstream(ctx, src.dir, "main"); !errors.Is(err, ErrReadOnly) {
+			t.Errorf("%s: ImportUpstream = %v, want ErrReadOnly", name, err)
+		}
+		if got := mirrorRefs(t, m); !reflect.DeepEqual(got, was) {
+			t.Errorf("%s: the refs are %v, want %v", name, got, was)
+		}
 	}
 }

@@ -821,11 +821,10 @@ func TestPullQualifAgentRule(t *testing.T) {
 	row := instructionRow(t, "qualification/pull-deploy/qualify.sh")
 	requireAgentModeDeclaration(t, row, "`--dry` or `--self-test` only")
 	requirePhrases(t, row,
-		"On exit the script removes what it made",
 		"Dry prints every step and runs nothing",
 		"Self-test computes and prints and runs nothing",
 		"Only the owner by hand as root on a throwaway scratch machine, never on the authority host",
-		"Its `--run` creates transient units, a slice, a user, a network link, an sshd and the authority host's layout, and switches the scratch machine to a test release",
+		"Its `--run` changes the machine (the guide lists how) and switches it to a test release.",
 		"`./tests/ -run PullQualif`", "(qualification/pull-deploy/README.md)")
 	for file, want := range map[string]string{
 		pqScript: "An agent runs this script only with --dry or --self-test, never with --run.",
@@ -836,7 +835,11 @@ func TestPullQualifAgentRule(t *testing.T) {
 		}
 	}
 	readme := pqFlat(string(mustRead(t, filepath.Join(root(t), pqReadme))))
-	for _, want := range []string{"**`--run` is the owner's alone.**", "qualify.sh --dry [--bins DIR] [--src DIR] [--results DIR]", "qualify.sh --self-test", "-run PullQualif"} {
+	for _, want := range []string{"**`--run` is the owner's alone.**", "qualify.sh --dry [--bins DIR] [--src DIR] [--results DIR]", "qualify.sh --self-test", "-run PullQualif",
+		// What the row leaves to the guide that it links.
+		"It needs root, a terminal and a throwaway machine with systemd 257 or newer, and refuses otherwise.",
+		"It makes transient units, a slice, a user, a network link with two addresses, an sshd, folders and, with the authority host's bootstrap, the authority host's layout, and switches that machine to a test release.",
+		"On exit the script removes what it made and keeps the results folder (see [Cleanup](#cleanup))."} {
 		if !strings.Contains(readme, want) {
 			t.Errorf("the README does not say: %s", want)
 		}

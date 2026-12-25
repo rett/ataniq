@@ -34,6 +34,22 @@ func TestRawReadRefusalsAreRefusals(t *testing.T) {
 	}
 }
 
+// TestNotOrdinaryIsARefusal: an error that wraps intake.ErrNotOrdinary is a
+// refusal, status 1.
+func TestNotOrdinaryIsARefusal(t *testing.T) {
+	if got := classify(fmt.Errorf("integrate: %w: detail", intake.ErrNotOrdinary)); got != exitRefused {
+		t.Errorf("status %d, want %d", got, exitRefused)
+	}
+}
+
+// TestReadOnlyMirrorIsARefusal: no subcommand writes a mirror that it opened
+// for another account; should one ever do so, it is a refusal, status 1.
+func TestReadOnlyMirrorIsARefusal(t *testing.T) {
+	if got := classify(fmt.Errorf("fetch: %w", mirror.ErrReadOnly)); got != exitRefused {
+		t.Errorf("status %d, want %d", got, exitRefused)
+	}
+}
+
 // TestRepositoryPathHintIsTrueForBothChecks: the refusal comes from the check
 // before the measure (nothing has run) or from the check before git starts
 // (the measure has run and the staging folder was made and removed), and the

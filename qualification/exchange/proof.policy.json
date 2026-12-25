@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "project": "exchange-proof",
+  "role": "lead",
+  "template_sha256": "da6daf600f2dcf3c74eabcbde23e168f7eecc7464fb51ea12e150ebd09722f71",
+  "fetch": {
+    "max_source": 268435456,
+    "max_staged": 67108864,
+    "max_mirror": 2147483648,
+    "timeout_seconds": 300
+  },
+  "screen": {
+    "max_commits": 2000,
+    "max_blob_bytes": 4194304,
+    "login_names": [],
+    "markers_hex": []
+  },
+  "ordinary": [
+    "/*.md",
+    "/*.txt",
+    "/*/*.md",
+    "/*/*.txt",
+    "/*/*/*.md",
+    "/*/*/*.txt",
+    "/*/*/*/*.md",
+    "/*/*/*/*.txt",
+    "/*/*/*/*/*.md",
+    "/*/*/*/*/*.txt",
+    "/*/*/*/*/*/*.md",
+    "/*/*/*/*/*/*.txt",
+    "/*/*/*/*/*/*/*.md",
+    "/*/*/*/*/*/*/*.txt",
+    "/*/*/*/*/*/*/*/*.md",
+    "/*/*/*/*/*/*/*/*.txt"
+  ],
+  "owner_first": [],
+  "targets": ["accepted/*"],
+  "small": {
+    "max_commits": 20,
+    "max_paths": 40,
+    "max_patch_bytes": 262144,
+    "max_file_bytes": 262144
+  },
+  "gates": [
+    {"name": "tree", "command": "test -f README.md"}
+  ]
+}

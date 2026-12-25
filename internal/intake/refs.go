@@ -121,6 +121,26 @@ func (r *runner) verifyCommit(ctx context.Context, id string) (string, error) {
 	return got, nil
 }
 
+// TreeOf returns the full object id of the tree of a commit: its files,
+// whatever its message, its author, its date and its parents are. commit is a
+// full object id; a ref name and a short id are refused before git runs, and
+// an object that leads to no tree is an error of git. It runs one git
+// command, with the time limit of [DefaultLimits].
+func TreeOf(ctx context.Context, src Source, commit string) (string, error) {
+	if !gitenv.IsObjectID(commit) {
+		return "", errors.New("intake: the commit to read the tree of is not a full object id")
+	}
+	out, err := newRunner(src, DefaultLimits()).git(ctx, []string{"rev-parse", "--verify", "--end-of-options", commit + "^{tree}"}, nil, smallOutput, nil)
+	if err != nil {
+		return "", err
+	}
+	tree := strings.TrimSuffix(string(out), "\n")
+	if !gitenv.IsObjectID(tree) || len(tree) != len(commit) {
+		return "", errors.New("intake: unexpected output of git rev-parse")
+	}
+	return tree, nil
+}
+
 // requireAncestor returns a *NotFastForwardError unless base is an ancestor
 // of tip.
 func (r *runner) requireAncestor(ctx context.Context, base, tip string) error {

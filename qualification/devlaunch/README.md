@@ -14,11 +14,17 @@ them up to date. It has two files:
 The kit also installs the release `ataniq-seat`, built from the deployed
 commit by the static recipe of `deploy/authority-host/DEPLOY.md`
 (`CGO_ENABLED=0`, `-trimpath`, no tag), into the dev executable folder
-beside the other ten, so that the dev seat runs from the deployed commit
+beside the others, so that the dev seat runs from the deployed commit
 and a deploy never leaves it on an older build than the daemon whose gate it
 talks to. The seat is pinned in the launcher's digests with the others and
 is not in the waiver's `builds`. The kit try-restarts the dev seat's unit,
 `ataniq-dev-seat.service`, only when that unit is already running.
+
+The twelfth executable, last in every list, is the release `ataniq-intake`,
+built from the deployed commit without a tag and used by the exchange, which
+collects a managed lead's commits. It is installed like the others, with its
+hash in the launcher's digests and the summary; it is not in the waiver's
+`builds`, and the kit queries, restarts, enables and starts no unit for it.
 
 The dev build selects the dev layout in `internal/hostlayout` and the waiver
 profile in `internal/activation`. It builds the daemon, holder, launcher and
@@ -29,14 +35,14 @@ The render broker from `cmd/ataniq-render` and its witness from
 ([the render broker guide](../../docs/render-broker.md)).
 
 The dev witness, built with the dev launch tag by `make devlaunch-build` as
-`ataniq-witness-devlaunch`, is one of the eleven executables the kit installs,
+`ataniq-witness-devlaunch`, is one of the twelve executables the kit installs,
 with the same mode and owner as the others, and its hash is in the launcher's
 digests and the summary. It has no unit yet, so the kit queries, restarts,
 enables and starts none for it, and it is not one of the eight hashes of the
 waiver's `builds`. Its keys, its slot and its certificate are the owner's.
 
 The dev render broker, `ataniq-render-devlaunch`, and the dev render witness,
-`ataniq-render-witness-devlaunch`, are the ninth and the tenth of the eleven,
+`ataniq-render-witness-devlaunch`, are the ninth and the tenth of the twelve,
 built with the dev launch tag by `make devlaunch-build` too, and installed
 like the other dev executables, with their hashes in the launcher's digests
 and the summary. Unlike the dev witness they have units
@@ -137,6 +143,11 @@ As root, on the scratch machine only:
    installed helper matches the working tree's. A change to the helper, such
    as the seat's, needs this reinstall before the next deploy: a new
    `deploy.sh` meets an old helper as `helper-mismatch`, before any build.
+   The intake's change to the helper needs it too: from the commit that adds
+   `ataniq-intake` to the kit, every `deploy.sh --run` is refused until the
+   owner has reinstalled the helper from that commit or a later one with the
+   same helper, and from then on a deploy from a checkout without that change
+   is refused the same way.
 
 **After the key-add change merges**, the owner reinstalls the helper as
 root on the scratch machine from the reviewed checkout (step 2) before
@@ -230,10 +241,11 @@ the same run, after it installs the binaries and before any restart, the
 helper rewrites:
 
 - the launcher's digests, `/etc/ataniq-devlaunch/launcher/digests`, with the
-  eleven installed hashes (the lines `sha256sum` prints, in the kit's order,
-  the dev witness's and the render pair's among them and the seat's last);
-- only the eight hashes of `builds` of the dev waiver (the seat and the dev
-  witness are not among them),
+  twelve installed hashes (the lines `sha256sum` prints, in the kit's order,
+  the dev witness's, the render pair's and the seat's among them and the
+  intake's last);
+- only the eight hashes of `builds` of the dev waiver (the seat, the dev
+  witness and the intake are not among them),
   `/etc/ataniq-devlaunch/waiver.json`, and its `activation_epoch`, raised by
   exactly one, so that the launcher's rollback rule (the same epoch with a new
   digest is refused) accepts the new waiver after an earlier start. It does
@@ -318,9 +330,10 @@ deploy.sh --self-test
 `--run HOST` builds `REV` (default `HEAD`, resolved in this checkout) in a
 temporary tree made by `git archive`: `make devlaunch-build`,
 `make desk-build`, `make qualification-leadsandbox-build`, the untagged
-hook (canary-build's hook line without its tag, into `build/hook/`) and the
+hook (canary-build's hook line without its tag, into `build/hook/`), the
 release seat (the static recipe of `DEPLOY.md`, `CGO_ENABLED=0 sh
-scripts/go-tool.sh build -trimpath`, into `build/seat/`). It does no git
+scripts/go-tool.sh build -trimpath`, into `build/seat/`) and the release
+intake (the hook's line, into `build/intake/`). It does no git
 write. It refuses before any copy when the preflight fails: the helper
 on `HOST` must answer its own hash, equal to this checkout's
 `deploy-root.sh`, and `check: ok`. After the build and before anything is
@@ -335,12 +348,12 @@ script prints what the listing found and goes on, and it stops no lead itself.
 The check is one look: a lead started after it still ends with the restart,
 and a daemon restart outside a deploy is not guarded. The script judges each executable's build
 information (the seven dev ones, the witness and the render pair among them,
-carry exactly the dev launch tag, the three shared ones no tag, and the seat
-is judged as below),
-copies the eleven executables and their manifest into the lead's stage folder
+carry exactly the dev launch tag, the three shared ones and the intake no tag,
+and the seat is judged as below),
+copies the twelve executables and their manifest into the lead's stage folder
 `~/.cache/ataniq-devlaunch/stage` on `HOST`, runs the helper's `install`,
 judges its reply (the smoke check), empties the stage and prints the commit,
-`HOST`, the eleven hashes and what is now pinned. The smoke check holds that
+`HOST`, the twelve hashes and what is now pinned. The smoke check holds that
 the action of each unit line follows from its state before: a unit that was
 `active` was `restarted`, and one that was `inactive` or `failed` was
 `not-active` or `not-installed`; a line whose action does not follow is a
@@ -414,7 +427,7 @@ One item per line, exactly:
   proxy's service have settled. If a render unit or the egress proxy's service
   is active, the helper also read the UTC clock and checked the waiver's signing
   window, expiry and dev sunset.
-- `installed NAME HEX`: eleven lines, in order;
+- `installed NAME HEX`: twelve lines, in order;
 - `pin digests written`;
 - `pin waiver written` or `pin waiver absent`;
 - `unit UNIT BEFORE AFTER ACTION`: seven lines, the home, the launcher,
@@ -451,9 +464,9 @@ The helper's refusal codes:
 - `unsafe-file`: the digests file or the waiver breaks the reader's rule;
 - `not-sudo`: not run as root through sudo from a plain account;
 - `stage`: the stage or a staged file is not as it must be;
-- `manifest`: the manifest is not the eleven lines `HEX  NAME` (a stage and
-  manifest of an older kit's seven to nine, without the witness or the render
-  pair, are refused too, `stage` or `manifest`);
+- `manifest`: the manifest is not the twelve lines `HEX  NAME` (a stage and
+  manifest of an older kit's seven to eleven, without the witness, the render
+  pair or the intake, are refused too, `stage` or `manifest`);
 - `build-info`: an executable does not carry the build information it must;
   the seat is judged by its Go build information section `.go.buildinfo`,
   found by the ELF section headers: the command `ataniq/cmd/ataniq-seat`,
@@ -498,7 +511,7 @@ The helper's refusal codes:
 
 ## The render pair on the scratch machine
 
-The kit installs eleven executables, the dev render broker and the dev render
+The kit installs twelve executables, the dev render broker and the dev render
 witness (the ninth and the tenth) among them. This section is what the pair
 adds to a deploy and to a managed lead's start
 ([the render broker guide](../../docs/render-broker.md)).
@@ -544,7 +557,7 @@ except where the owner is named:
    work from the next boot on: reboot before the first managed lead.
 2. If upgrading a pre-anchor render witness, move the old render state
    aside as described under [Running a deploy](#running-a-deploy).
-3. Deploy with `deploy.sh --run HOST` (it installs the eleven executables and
+3. Deploy with `deploy.sh --run HOST` (it installs the twelve executables and
    rewrites the digests and the waiver's `builds`).
 4. Write the dev signers file, the packs and the gate peers file (the dev
    names' `RENDER_SIGNERS`, `RENDER_PACKS` and `RENDER_GATE_PEERS`, root's,
@@ -1362,7 +1375,7 @@ and egress words, is the same.
 | Runtime version | `2.1.351` |
 | Folders on the host | its own for the agent and for the guard hook, in the second table of The files below |
 | Arguments | `--model=` with `--model`'s value, `--effort=medium`, `--permission-mode=acceptEdits`, `--strict-mcp-config` and a fixed prompt to do the task in the instructions |
-| Environment | `DISABLE_UPDATES`, `DISABLE_INSTALLATION_CHECKS`, `DISABLE_TELEMETRY`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL`, `DISABLE_ERROR_REPORTING` and `CLAUDE_CODE_NO_FLICKER`, each `1`, and `BUN_ENABLE_CRASH_REPORTING`, which is `0` |
+| Environment | `DISABLE_UPDATES`, `DISABLE_INSTALLATION_CHECKS`, `DISABLE_TELEMETRY`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL`, `DISABLE_ERROR_REPORTING`, `CLAUDE_CODE_NO_FLICKER` and `CLAUDE_CODE_ACCESSIBILITY`, each `1`, and `BUN_ENABLE_CRASH_REPORTING`, which is `0` |
 | Terminal | also `colorterm` `truecolor` and `lang` `C.UTF-8` |
 | Settings and guard hook | the pack's two files, copied byte for byte. Each must have the SHA-256 that `agent-kit-self-test/golden-claude/SHA256SUMS` holds for it |
 | Instructions | the text of `--task`, an empty line and the kit's fixed paragraph on messages from Ataniq |
@@ -1372,7 +1385,12 @@ and egress words, is the same.
 | Profile digest | its own constant, held to the holder's by the same test |
 
 The switches in the environment bind the client's own features and are no
-control on a program the lead runs.
+control on a program the lead runs. `CLAUDE_CODE_ACCESSIBILITY` keeps the
+terminal's own cursor visible, which the rules of a delivery into the lead's screen
+read: see [lead injection](../../docs/lead-injection.md). The environment is part of
+the pinned inputs and of the profile digest. A lead that was provisioned before this
+entry keeps its old environment until the steps of an `--update` are done: see
+[The update mode](#the-update-mode).
 
 The instructions of every lead, the stand-in's included, end with one fixed
 paragraph of the kit, `K_LEAD_MESSAGES`, after one empty line. No text of a
@@ -1419,12 +1437,16 @@ What to know before a Claude lead's first start:
 agent-kit.sh --dry
 agent-kit.sh --self-test
 agent-kit.sh --self-test case DIR
-agent-kit.sh --self-test write ROOT OUT [standin|claude|claude-memory]
-agent-kit.sh --self-test update ROOT OUT fresh|continue
+agent-kit.sh --self-test write ROOT OUT [standin|claude|claude-memory|exchange|claude-exchange]
+agent-kit.sh --self-test update ROOT OUT fresh|continue [exchange]
 agent-kit.sh --write OUT --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH] [--standin PATH]
 agent-kit.sh --write OUT --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH] [--capture-disposable PROJECT] [--memory-dir DIR --memory-list FILE]
 agent-kit.sh --update OUT --start fresh|continue --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --provider-host NAME [--revision N] [--pasta PATH] [--bwrap PATH]
 ```
+
+`--write` and `--update` also take
+`[--collector NAME --exchange-policy FILE --exchange-template FILE]`: see
+[The exchange units](#the-exchange-units).
 
 - `--write` and `--update` are the lead's to run, on the scratch machine only,
   never on the authority host or the AI host (owner ruling O4 (a)). Each refuses
@@ -1443,11 +1465,13 @@ agent-kit.sh --update OUT --start fresh|continue --agent claude --agent-file PAT
   anywhere. `--self-test write ROOT OUT` is the code of `--write` over a
   sample root, with the sample's arguments and the reserved provider host, for
   the stand-in or the agent named after `OUT`, or with `claude-memory` for the
-  Claude lead with the sample's memory files:
+  Claude lead with the sample's memory files, or with `exchange` or
+  `claude-exchange` for one of the two agents with a sample `--collector`:
   `ROOT` must hold the regular file `.devlaunch-agent-kit-sample`, and `OUT`
   lies below it. `--self-test update ROOT OUT fresh|continue` is the code of
   `--update` in the same way, with the arguments of `sample-update/args`, over a
-  `ROOT` that also holds the stamp and an installed `lead.json`. The Go tests
+  `ROOT` that also holds the stamp and an installed `lead.json`; a last word
+  `exchange` adds the sample `--collector`. The Go tests
   reach the write code only these ways. The self-test also renders the three
   update goldens: `golden-update-fresh` and `golden-update-continue` over the
   first mode's `golden-claude/lead.json`, and `golden-update-version` over
@@ -1455,7 +1479,8 @@ agent-kit.sh --update OUT --start fresh|continue --agent claude --agent-file PAT
 - With `--write`, in order and with nothing made before the last check passed:
   the arguments, the projects file, the task, the memory list with its files and
   the pack's files are judged first (a refusal there reads nothing else of the
-  host); then `OUT`; then the host, with the hash of a Claude lead's agent last;
+  host); then `OUT`; then the host, with the hash of pasta, which the `agent` step
+  compares, and with the hash of a Claude lead's agent last;
   then `OUT` is made (mode 0700), the agent is copied into it (mode 0600) and
   hashed there, the memory files are copied and hashed there in the same way,
   and the files, `SHA256SUMS` (in the form `sha256sum -c` takes, in the order of
@@ -1573,6 +1598,28 @@ the name. The self-test's sample with the options, `sample-claude-memory/`,
 renders `golden-claude-memory/memory.sha256` and `golden-claude-memory/STEPS`,
 that folder's two files; every other file is `golden-claude`'s.
 
+`--collector NAME`, `--exchange-policy FILE` and `--exchange-template FILE` are
+for `--write` and `--update` and for both agents, all three or none. `--dry`
+takes none of them. With them the kit renders the two unit files and prints the
+five steps of [The exchange units](#the-exchange-units). Without them no output
+of the kit changes.
+
+- `--collector NAME`: the account that the coordinating lead collects under:
+  lower-case letters, digits and hyphens, starting with a letter, because systemd
+  reads a number as a user id. It may not be `root`, an account with the holder or
+  workload prefix of the dev names file, or an account that this file names.
+- `--exchange-policy FILE` and `--exchange-template FILE`: the project's intake
+  policy and its sandbox template, for example two files of
+  [`qualification/exchange`](../exchange/README.md). Each is the absolute clean
+  physical path of a non-empty regular file, not a link, inside the checkout the
+  kit runs from. The kit hashes both and does not judge what they say: the intake
+  does when it reads them.
+
+The rules are the refusal code `exchange`. The self-test's two samples with the
+option render `golden-exchange` and `golden-update-exchange`. Each folder holds
+the two unit files, `SHA256SUMS` and `STEPS`; every other file is that of `golden`
+or `golden-update-fresh`.
+
 ### The files
 
 Each file is rendered whole or not at all. In `OUT` each is mode 0600 and
@@ -1630,16 +1677,57 @@ then holds private notes.
 Remove `OUT/memory` after the lead's first start, and at once after a write that
 failed: `OUT` is kept as evidence then and still holds the notes.
 
+With `--collector`, `OUT` also holds the two unit files of
+[The exchange units](#the-exchange-units), each mode 0600, and `SHA256SUMS` lists
+them. The `check` step does not compare them: `exchange-units` does.
+
 The holder hashes the agent and the settings at each start. It does not hash the
-guard hook: only the `check` step compares that.
+guard hook: only the `agent` and `check` steps compare that.
+
+`OUT` belongs to the account that ran the kit, and that account can change it after the
+kit's check, also into links. No root step takes an expected value from `OUT`: each
+stands in the step's own text.
+
+In the `agent` step root copies the agent, the guard hook and pasta, and in the
+`inputs` step the settings, the Git identity and `lead.json`, each with mode 0600
+beside its final name, as `NAME.new`. The last command of the step compares the three
+copies with these values, and only then gives them their modes and their names.
+`install` follows a link, so a copy can hold a file of root's until the compare. Nobody
+but root can read it, and it never gets the final name. The skill files of `inputs` go
+another way, below. `exchange-units` and `exchange-policy` make no `NAME.new`: they
+install with mode 0600 under the final name, and the values are compared afterwards
+([The exchange units](#the-exchange-units)).
+
+When a copy differs, or a folder has one of the three final names, the last command
+installs none of the three, and what was installed before stays. The three renames
+follow one another. When one fails, an earlier one stays, and the line says that some
+of the three files may be new: type the step again from its first command. Each of
+these failures prints a line that starts with `stop:` and removes the copies that are
+left. A file in use is replaced by a rename, at once and whole. An `install` that does
+not end was given a FIFO or a device: end it with Ctrl-C and stop.
+
+`STEPS` lies in `OUT` too. Type the commands from what the kit printed when it ran, or
+read them before you type them as root.
+
+The value for `tools/pasta` is the hash of the file that `--pasta` led to when the kit
+ran. When an upgrade of the host replaces that file before the step, the compare fails:
+run the kit again.
 
 The `inputs` step creates the skill directories as `root:root` mode 0555.
-Root stages the named files in a private directory and checks their hashes,
-then publishes the directory without replacing an existing generation. A retry
-compares the existing files quietly. A mismatch prints `skill generation
-differs` and the operator stops before installing the inputs. An interrupted
-stage can leave an unpublished `.new.*` directory. The holder verifies the
-installed bytes, ownership and directory membership before every pinned start.
+Root stages the named files in a private directory, mode 0600, and checks their hashes,
+then publishes the directory by a rename that never replaces anything. A generation that
+is there already is left as it is, whatever the installed version of `mv -n` says or
+returns for a name that is taken. It is held to the same values and to its list of names
+and types, never to `OUT`. A mismatch prints `skill generation differs` and the operator
+stops before installing the inputs. A link or anything else that is not a folder in its
+place stops the step, and so does a rename that failed. Each of these two prints a line
+that starts with `stop:`.
+
+The stage is removed at the end of a good run and at each of these stops. A step that
+ends before the rename, by a failed `install` or a signal, leaves its unpublished
+`.new.*` directory beside the generations. No lead reads it: remove it by hand, by its
+full name. The holder verifies the installed bytes, ownership and directory membership
+before every pinned start.
 
 The steps also make, and the kit does not render: the folders of the sandbox
 inputs (`PROJECT`, `lead.d`, `lead.d/git-identity` and the empty
@@ -1700,7 +1788,9 @@ eleven more, five before the stamp and six after the start: see
 prints four more: `capture-on` before the stamp, and `capture-export`,
 `capture-hand-over` and `capture-off` after the start. With `--memory-dir` and
 `--memory-list` it prints two more, `memory-list` and `memory-seed`, after
-`trust`: see [The memory seed](#the-memory-seed). The recording steps and
+`trust`: see [The memory seed](#the-memory-seed). With `--collector` either agent
+prints five more after all others: see
+[The exchange units](#the-exchange-units). The recording steps and
 the capture steps are in
 [Recordings and the capture](#recordings-and-the-capture).
 
@@ -1712,7 +1802,7 @@ the capture steps are in
 | `clone` | root, lead | the lead's clone of the mirror on `--branch`, its remote set to the mirror's place inside the sandbox, and an empty `.git/info/exclude` created as the workload user for prepare |
 | `agent` | root, lead | the agents folder, the agent, the guard hook and the pasta copy, root-owned and read-only |
 | `inputs` | root, lead | the folders and sources of the sandbox inputs, the lock, and last `lead.json` |
-| `check` | lead | the installed files' hashes against `OUT/SHA256SUMS`, and their owners and modes |
+| `check` | lead | the installed files' hashes against the values in the step's own text, and their owners and modes, but not those of `tools/pasta`: the `agent` step compared it at its install, and an update without that step leaves it as it is, while the host's file may have changed since |
 | `prepare` | root, lead | `ataniq-probe --managed-prepare --inputs INPUTS` as the workload user in the workspace; it must print one line and exit 0 |
 | `recordings` | root, lead | the recordings folder and the switch folder (`root:root` 0755), the free space, and the project's folder (the holder's uid, the desk group, 2750) |
 | `recordings-age` | root, lead | the age rule, a systemd-tmpfiles file of the kit's own name (`root:root` 0644), its dry run and the clean timer |
@@ -1789,6 +1879,21 @@ later renewal waits until the kit knows that name.
 A failed start is searched through the journals of the holder, the launcher and
 the daemon. The rule ends only when the workspace is removed. That is the owner's decision. It is done as
 root, after `remove-login`, and no kit prints a command for it yet.
+
+One more thing reaches below the state folder, and it is no agent: the exchange
+unit that root installs for the project. For each connection of the collecting
+account it starts, as the workload user, a view that holds only the lead's tree,
+read-only, and the system's programs; it has no network, no process list and no
+other folder of the workspace, so it cannot see the login. It checks the view,
+then serves the commits of the tree's repository and nothing else. The
+coordinating lead reads only what passed the checks and lies in the exchange
+mirror, outside every workspace. No agent opens the tree or its repository, and
+none reads what a fetch refused: a refusal shows kinds and counts. The socket is
+closed before the workspace is removed.
+
+The steps `exchange-units`, `exchange-on`, `exchange-check` and `exchange-off`
+are printed by the kit; `exchange-check` shows the view only for a stand-in
+workspace.
 
 Five steps come after `prepare` and before the recording steps and `stamp`:
 
@@ -2042,27 +2147,40 @@ the seed is not typed after `sign-in`.
    Without it nothing is copied. The kit cannot tell what a note says, so whoever
    chose the list has read every file.
 2. `memory-seed` (root, lead): on the scratch machine the lead types it, logged;
-   on every other host it is the owner's hand, as root. The first command holds
-   the list and the copies in `OUT` to the digest. The second makes the folder
-   `projects/-work-PROJECT/memory` in the config folder and fails when `projects`
-   exists. The third writes each file as the workload user with mode 0600, never
-   over a file that is there, and stops at the first one that fails with a line
-   that starts with `stop:`. Its exit status is 0 even then, so read what it
-   prints. The fourth holds the files in place to the same digest and prints
-   `the memory is seeded`. The fifth lists the names: those of the list and no
-   other.
+   on every other host it is the owner's hand, as root. The first command does all
+   of it, in this order. Root makes a private folder,
+   `/run/ataniq-devlaunch-memory-seed.XXXXXXXX`, mode 0700, and copies the list
+   into it. It holds that copy to the digest, which stands in the command. It
+   copies each file that the checked list names and holds the copies to the list.
+   Then it prints `the memory list and its copies are the ones shown`. Only now
+   does anything reach the workload user: it makes the folder
+   `projects/-work-PROJECT/memory` in the config folder, which fails when
+   `projects` exists, and writes each file with mode 0600 from root's copy, never
+   over a file that is there. The files in place are held to the same list, and
+   the command prints `the memory is seeded`. The second command lists the names:
+   those of the list and no other.
 
-Root reads the list and the copies from `OUT` again after the first command has
-checked them, so nothing may write to `OUT` between the first command and the
-fourth.
+`OUT` belongs to the account that ran the kit, which can change it at any time, also
+into links. So root hands on nothing that it reads there before it has compared its
+own copy, and the workload user gets those copies as its input and never a path of
+`OUT`. Root opens each file with `dd` and the flags `nofollow` and `nonblock`. A link
+in the place of a file is an error, and a FIFO is one too or reads as empty, so
+nothing waits for a writer. A link in the place of a whole folder is followed. That
+does no harm, because what lies there is not what the list says, and the step stops.
+At most 64 KiB and one byte are read of each file.
 
-If the second command says at the first try that `projects` exists, the folder is
-not new: remove nothing, stop and report. If the step stops half way, and only
-before the sign-in, remove what it made with the `rm` command that its text
-writes out, and type it again from the first command. After a good seed the step
-is not typed again. A second run overwrites no note. Its second command fails,
-and whoever types it stops there, because going on could bring back a note that
-the lead has removed.
+A failure prints a line that starts with `stop:`, and the exit status is 1. A signal
+such as Ctrl-C prints one too, `stop: a signal ended the step`. Root's private folder
+is removed at the end, on every stop and on a signal, and a second signal does not
+stop the removal. Only a `kill -9` leaves it: then root removes it by hand. `/run` is
+in memory, so no copy outlives a reboot.
+
+If the line ends with `nothing was made`, the config folder is as it was: remove
+nothing, stop and report. If `mkdir` says before it at the first try that `projects`
+exists, the folder is not new. If the step stops half way, and only before the
+sign-in, remove what it made with the `rm` command that its text writes out, and type
+it again from the first command. After a good seed the step is not typed again. A
+second run stops at `projects` and changes nothing.
 
 `sign-in-check` then also shows the folder `projects`. A renewal leaves the notes
 alone, because it moves only the login file. So does the update mode, which takes
@@ -2304,13 +2422,17 @@ workspace:
 `OUT` gets the same files as with `--write`. The steps are these, in order:
 
 - `after` (rule): the form, and that the steps come only after the lead has
-  ended and its units are gone.
+  ended and its units are gone. With `--collector` it names the one exception, the
+  exchange steps.
 - `agent` (root, lead): only when the installed `lead.json` names another client
   version than the kit's one build, 2.1.351. It is the step of `--write`.
 - `inputs` (root, lead): the step of `--write` without the lock. The lock and
   the stamp stay as they are. A new lock file could let a second start take a
   lock while an earlier one holds the old.
 - `check` (lead) and `start` (rule): the steps of `--write`.
+- With `--collector`, the five steps of
+  [The exchange units](#the-exchange-units) after them, and nothing else. What the
+  next paragraph says of the commands is about the steps above.
 
 No printed step writes into the workspace or below the lead's state folder. No
 command runs as the workload user, and every path a command names lies in the
@@ -2331,6 +2453,115 @@ mode, and the planner rereads root's file at each start card and shows its
 digest. Every start still needs an open window, its own start card and the seat
 decision.
 
+### The exchange units
+
+The coordinating lead collects a managed lead's commits with `ataniq-intake
+fetch`. The lead's tree is served to it by a socket of the project's own, so the
+collecting account needs no right on the workspace. That account is the one that
+the coordinating lead already works under. With `--collector NAME` the kit
+renders that socket's two unit files into `OUT` and prints the five steps that
+install them, switch the socket on, check it and take it away.
+
+- `ataniq-dev-exchange-PROJECT.socket`: the socket
+  `/run/ataniq-devlaunch-exchange/PROJECT/lead.sock`, of `NAME` with the group
+  `root` and mode 0600, in a folder of root's with mode 0755. Only `NAME` and root
+  can open it. systemd starts one service instance for each connection, two at a
+  time at most, and removes the socket file when the socket stops.
+- `ataniq-dev-exchange-PROJECT@.service`: one instance, as the project's workload
+  account, with the connection as its input and output. It starts bubblewrap with
+  the serve view of
+  [`canary-intake.json`](../canary/templates/canary-intake.json), and in it the
+  installed `ataniq-intake serve`, which checks the view and then starts
+  `git-upload-pack`.
+
+Neither name starts with `ataniq-m2-`, the prefix of the managed units: the listing
+of a renewal and the deploy kit's guard look for that prefix and must not take a
+collection for a running lead.
+
+What the view holds: `/usr` read-only with the links `/bin`, `/lib` and `/lib64`, a
+small `/dev`, and the lead's tree read-only at `/ataniq/clone/PROJECT`. What it does
+not hold: `/proc`, `/etc`, `/run`, a home folder, the lead's config folder with a
+login in it, its mailbox, the mirror and anything else of the workspace, any other
+project, a network and any variable of the environment but `PWD`.
+
+The service has a second layer below its `ExecStart`, between two comment lines: the
+sandbox that systemd makes around bubblewrap. It hides the workspace but for the tree,
+gives the instance no network, and bounds its memory, its processes and its time.
+`RuntimeMaxSec=660` is needed and not a detail: a `git-upload-pack` that waits on a
+FIFO that the lead put into its tree does not see that its connection was closed, and
+while the socket is on only this limit ends it.
+
+Nobody loosens a line of the second layer by hand on the host. systemd does not
+refuse a line that it does not know or that stands in the wrong section: it ignores
+the line and starts the unit without it. The `systemd-analyze verify` of
+`exchange-units` shows such a line. Then do `exchange-off`, and correct it by a
+reviewed change of the kit.
+
+The instance needs no network at all (`PrivateNetwork=yes`), so it gets no part of
+the managed leads' network limit, `provider-only/1`.
+
+The first two steps install their copies with mode 0600, compare the SHA-256 and only
+then give them mode 0644: `install` follows a link that was swapped in after the kit's
+check, and a copy with mode 0644 would show a file of root's to every account.
+
+The steps, in the order they print, after all others:
+
+1. `exchange-units` (root, lead): installs the two files into `/etc/systemd/system`,
+   as root's, and prints the `sha256sum` of the installed copies. The text of the step
+   holds the two values that the kit computed of the files it rendered. If a value
+   differs, type no further command of this step, do `exchange-off`, which removes both
+   installed copies, and report: the socket may still be on from an earlier run.
+   Otherwise they get mode 0644, and `systemd-analyze verify` reads them. It must print
+   nothing: its exit status is 0 even for a key that systemd ignores, so the output
+   counts. On any line the step stops and `exchange-off` comes next. Only then comes the
+   reload of the unit manager. The step starts nothing.
+2. `exchange-policy` (root, owner): the owner installs the project's policy and
+   template as `/etc/ataniq-devlaunch/exchange/PROJECT.policy.json` and
+   `PROJECT.intake.json`, as root's. They come from the lead's checkout, so the
+   owner first compares the two SHA-256 that the kit printed with the files at
+   `develop`, and after the install the `sha256sum` of the copies with the same two
+   values in the text. If a value differs, both installed copies are removed and the
+   step stops. Otherwise they get mode 0644. No agent types it.
+3. `exchange-on` (root, lead): enables and starts the socket unit. It starts no lead
+   and no service instance. The socket stays on between collections, as long as the
+   workspace exists.
+4. `exchange-check` (root, lead): the state of the socket unit, the owner, group, mode
+   and type of the socket file, and one try to connect as the project's holder account
+   and one as the workload account. Each try must print
+   `ataniq-intake connect: refused: connect` and end with status 1. A socket that is
+   off gives the same line, so the state comes first. Then the same line runs as the
+   collecting account. It must print one line with a whole number, the size in bytes of
+   the lead's object store, and end with status 0. This is the only command of the step
+   that shows that the service itself works: it runs all checks of the serving side and
+   returns only that size, so it shows nothing of the workspace, and it is printed for a
+   stand-in and for a Claude lead alike. The line `ataniq-intake connect: refused: CODE`
+   with any code, or anything else, means `exchange-off`, stop and report. For a
+   stand-in the step then also lists the view: `/`, `/ataniq` and `/ataniq/clone`, and a
+   try to list `/proc`, which must fail.
+5. `exchange-off` (root, lead): the removal: stops and disables the socket unit, stops
+   every service instance of the project, removes the two files and reloads the unit
+   manager. It comes before the workspace is removed, and whenever a SHA-256 of
+   `exchange-units` differed, its `systemd-analyze` printed a line or `exchange-check`
+   did not pass. Type every command, also when an earlier one says that the unit is
+   not loaded or that its file does not exist, because the files may be gone already. It
+   ends every collection that still runs, and it does so before the files go: an
+   instance whose unit file is gone may lose its time limit. The policy and the template
+   stay installed. The last command, `systemctl is-active`, must not print `active`:
+   `inactive` or `unknown` is right. If it prints `active`, stop and report.
+
+`exchange-check` shows the view only for a stand-in workspace. A Claude lead's holds a
+login, and a workspace that holds a login is looked at by no one. The kit then prints
+no listing, with `--write` or `--update`, and the step says why.
+
+`--write` refuses a lead that has its stamp (`provisioned`), with these options too. So
+a stand-in that has its stamp gets no exchange steps from the kit: use a new project
+for it. For a Claude lead that has its stamp, `--update` prints the exchange steps
+after its own. They may be typed on their own while the lead runs, and then only these:
+they change no file of the lead, stop none of its units and need nothing that comes
+with its end. The other steps of an update wait until the lead has ended.
+
+Nobody has tried the two units on a host yet.
+
 ### Refusals and exit codes
 
 A refusal prints `refused: CODE DETAIL` before anything was made:
@@ -2348,6 +2579,8 @@ A refusal prints `refused: CODE DETAIL` before anything was made:
   with `--update` or for the stand-in, the checkout's `AGENTS.md` does not
   hold the agent rule on recordings, or the kit runs as the project's holder
   or workload account;
+- `exchange`: a rule of `--collector`, of `--exchange-policy` or of
+  `--exchange-template`;
 - `memory`: a rule of `--memory-dir`, of `--memory-list`, of the list or of a
   file it names, or the options are given with `--update` or for the stand-in;
 - `workspace`, `upstream`, `branch`, `provider-host`, `revision`, `tool`,
