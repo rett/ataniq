@@ -2,6 +2,7 @@ package screen
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -209,6 +210,17 @@ func (r Reading) HoldsOnly(text string) bool {
 	return want != "" && r.Composer && squash(r.ComposerText) == want
 }
 
+// HoldsStartOf reports whether the composer holds a beginning of text and
+// nothing else, with blanks and line breaks removed from both, as in HoldsOnly.
+// The whole text counts as a beginning. Nothing does not: a composer that is
+// empty, or holds only blanks or blank rows, holds no beginning, and a text of
+// only blanks has none. It says what the composer holds and not who put it
+// there: one character that a person typed can be the beginning of a text.
+func (r Reading) HoldsStartOf(text string) bool {
+	have := squash(r.ComposerText)
+	return have != "" && r.Composer && strings.HasPrefix(squash(text), have)
+}
+
 // markerAlone is one marker for pasted text, as claude and codex draw it.
 var markerAlone = regexp.MustCompile(`^\[Pasted (text #[0-9]+( \+[0-9]+ lines?)?|Content [0-9]+ chars)\]$`)
 
@@ -216,6 +228,38 @@ var markerAlone = regexp.MustCompile(`^\[Pasted (text #[0-9]+( \+[0-9]+ lines?)?
 // text and nothing else but blanks.
 func (r Reading) HoldsOnlyMarker() bool {
 	return r.Composer && r.PastedMarker && markerAlone.MatchString(strings.TrimSpace(r.ComposerText))
+}
+
+// claudeMarker is one marker for pasted text as claude draws it, with its
+// number of lines.
+var claudeMarker = regexp.MustCompile(`^\[Pasted text #[0-9]+(?: \+([0-9]+) lines?)?\]$`)
+
+// PastedLines returns the number of lines that claude's marker for pasted text
+// shows, when the composer holds that one marker and nothing else but blanks
+// (HoldsOnlyMarker). A marker without a number of lines gives 0. ok is false, and
+// lines 0, for everything else: codex's marker, which counts characters, and a
+// number too large for an int. The number is the one the marker shows: a paste of
+// six lines was recorded as "+5 lines".
+//
+// The marker's own number (the 1 of "#1") is not returned, because it does not
+// say which paste the marker stands for: after an interrupted send claude 2.1.351
+// puts the same pasted text back under another number.
+func (r Reading) PastedLines() (lines int, ok bool) {
+	if !r.HoldsOnlyMarker() {
+		return 0, false
+	}
+	m := claudeMarker.FindStringSubmatch(strings.TrimSpace(r.ComposerText))
+	if m == nil {
+		return 0, false
+	}
+	if m[1] == "" {
+		return 0, true
+	}
+	n, err := strconv.Atoi(m[1])
+	if err != nil {
+		return 0, false
+	}
+	return n, true
 }
 
 // squash removes every blank and line break.
