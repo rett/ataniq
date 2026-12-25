@@ -472,6 +472,12 @@ func (m *managedDaemon) run(ctx context.Context) error {
 			m.stopped("socket-lock")
 		}
 	}()
+	// A handover that the daemon before may have left is taken now, at every
+	// start and before anything can refuse it: both locks are held, so nobody
+	// else takes it, and no file is left for a later start. Its leads are taken
+	// back after the composition (reattach).
+	handed := m.takeHandover()
+	defer handed.wipe()
 	if ctx.Err() != nil {
 		return nil
 	}
@@ -544,6 +550,10 @@ func (m *managedDaemon) run(ctx context.Context) error {
 	if m.cfg.composed != nil {
 		m.cfg.composed(m)
 	}
+	// Every launch that the restart pass found open is in the closing set. The
+	// leads that are proven to run on leave it here, before the daemon answers
+	// a desk and before the closer begins.
+	m.reattach(serveCtx, handed)
 	m.trace("ready")
 	if m.Ready != nil {
 		m.Ready(socket)

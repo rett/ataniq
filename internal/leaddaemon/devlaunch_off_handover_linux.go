@@ -21,5 +21,13 @@ func (*handoverFile) remove() error { return nil }
 // devHandoverConfig has no member: no restart is told from another stop.
 type devHandoverConfig struct{}
 
+// takenHandover is nothing taken.
+type takenHandover struct{}
+
+func (takenHandover) wipe() {}
+
+// takeHandover looks for no file.
+func (*managedDaemon) takeHandover() takenHandover { return takenHandover{} }
+
 // handOver does nothing: the next daemon closes every lead.
 func (*managedDaemon) handOver(string, bool) {}

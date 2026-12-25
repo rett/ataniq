@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"slices"
+	"sync"
 	"time"
 
 	"ataniq/internal/assignment"
@@ -23,7 +24,8 @@ import (
 )
 
 // This file decides whether a managed lead that was left running over a
-// planned restart is taken back. Nothing calls it yet.
+// planned restart is taken back. The daemon's start calls it once (reattach),
+// between the composition and Ready.
 //
 // After a restart the restart pass puts every open launch in the closing set,
 // and the closer's loop ends them. A lead of the handover leaves the set only
@@ -32,7 +34,7 @@ import (
 // understood, any check that is not reached and any time that runs out is a
 // "no", and the lead is closed like every other.
 //
-// It works in two parts:
+// It works in two parts, which reattach calls for the leads of the handover:
 //   - check asks everything and writes nothing. It may run for all leads at
 //     once;
 //   - takeBack is the one step that changes something. It holds the role's
@@ -49,8 +51,21 @@ import (
 // are closed by the next restart.
 var ReattachAuth = wire.VersionRange{Min: 3, Max: wire.LaunchAuthVersion}
 
-// reattachLeadBound is the time that the checks of one lead have together.
-const reattachLeadBound = 3 * time.Second
+const (
+	// reattachLeadBound is the time that the checks of one lead have together,
+	// and reattachAllBound the time that the start waits for the checks of all
+	// leads.
+	reattachLeadBound = 3 * time.Second
+	reattachAllBound  = 5 * time.Second
+	// reattachStepBound is how long the last step of one lead may wait for the
+	// lock of its role. Only a stop that is under way can hold it so long, and
+	// then the lead is not taken back anyway.
+	reattachStepBound = time.Second
+)
+
+// restartPassLine is the log line of the restart pass. The pass runs before the
+// leads of a handover are looked at.
+const restartPassLine = "restart: %d managed launch(es) may still hold a unit or an open name; each is closed (%s) unless it is taken back before the daemon is ready, and its role refuses a start until then"
 
 // The codes of a lead that is not taken back, in the order of the checks.
 // codeHolderPeer and codeDriveHolderUnreachable are the dial's own.
@@ -83,9 +98,10 @@ const (
 	// reattachEnded: the holder says that the lead's terminal, program or
 	// process tree has ended.
 	reattachEnded = "ended"
-	// reattachNotTaken: the checks passed and the last step was not made: the
-	// start was ended, the closing set does not hold exactly this launch any
-	// more, or the table has a secret for the holder already.
+	// reattachNotTaken: the checks did not end in the time that all leads have
+	// together, or they passed and the last step was not made: the start was
+	// ended, the role's lock was held, the closing set does not hold exactly
+	// this launch any more, or the table has a secret for the holder already.
 	reattachNotTaken = "not-taken"
 )
 
@@ -145,7 +161,7 @@ func (provenLead) Format(f fmt.State, _ rune) { io.WriteString(f, handoverRedact
 // that does not. It writes nothing, tries nothing twice and ends within
 // reattachLeadBound, or earlier with ctx. It may run for several leads at once.
 func (r *reattacher) check(ctx context.Context, lead handoverLead) (*provenLead, string) {
-	ctx, stop := r.bound(ctx)
+	ctx, stop := clockBound(ctx, r.clock, reattachLeadBound)
 	defer stop()
 	holder, code := r.checkRecords(lead)
 	if code == "" {
@@ -160,14 +176,14 @@ func (r *reattacher) check(ctx context.Context, lead handoverLead) (*provenLead,
 	return &provenLead{r: r, lead: lead}, ""
 }
 
-// bound ends the context once reattachLeadBound has passed on the clock. The
-// caller calls the function it returns.
-func (r *reattacher) bound(ctx context.Context) (context.Context, func()) {
+// clockBound ends the context once d has passed on the clock. The caller calls
+// the function it returns.
+func clockBound(ctx context.Context, clock leadunit.Clock, d time.Duration) (context.Context, func()) {
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		if r.clock.Sleep(ctx, reattachLeadBound) == nil {
+		if clock.Sleep(ctx, d) == nil {
 			cancel()
 		}
 	}()
@@ -407,4 +423,128 @@ func (p *provenLead) takeBack(ctx context.Context) string {
 		return reattachNotTaken
 	}
 	return code
+}
+
+// checkAll runs the checks of all leads at once and waits for them for
+// reattachAllBound at most. For each lead it returns the proven lead or a code.
+// A check that ends later is dropped: nothing can take its lead back any more.
+// Each check has its own copy of the secret, because a late one may still read
+// it after the handover was wiped.
+func (r *reattacher) checkAll(ctx context.Context, leads []handoverLead) ([]*provenLead, []string) {
+	ctx, stop := clockBound(ctx, r.clock, reattachAllBound)
+	defer stop()
+	proven, codes := make([]*provenLead, len(leads)), make([]string, len(leads))
+	var (
+		mu   sync.Mutex
+		over bool // the start waits no longer: proven and codes are its own
+		wg   sync.WaitGroup
+	)
+	for i, lead := range leads {
+		codes[i] = reattachNotTaken
+		lead.Secret = lead.Secret.clone()
+		wg.Go(func() {
+			p, code := r.check(ctx, lead)
+			mu.Lock()
+			defer mu.Unlock()
+			if p == nil || over {
+				lead.Secret.wipe()
+			}
+			if !over {
+				proven[i], codes[i] = p, code
+			}
+		})
+	}
+	all := make(chan struct{})
+	go func() { wg.Wait(); close(all) }()
+	select {
+	case <-all:
+	case <-ctx.Done():
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	over = true
+	return proven, codes
+}
+
+// reattach takes back the leads of the handover that pass the checks. All
+// others stay in the closing set, which the closer empties once it runs. It
+// logs one line for each lead and one with the numbers, also when there is
+// neither a handover nor a lead. It wipes the handover.
+func (m *managedDaemon) reattach(ctx context.Context, taken takenHandover) {
+	defer taken.wipe()
+	// A lead that no usable file names is closed for the file's code.
+	var leads []handoverLead
+	code := taken.code
+	if taken.h != nil {
+		leads, code = taken.h.Leads, handoverNone
+	}
+	type roleLaunch struct {
+		role   leadrole.Role
+		launch assignment.LaunchID
+	}
+	said, back := map[roleLaunch]bool{}, 0
+	say := func(l roleLaunch, code string) {
+		said[l] = true
+		what := "reattached"
+		if code != "" {
+			what = "closed " + code
+		}
+		m.logf("managed reattach of %s, launch %d/%s: %s", l.role, l.launch.Epoch, l.launch.Intent, what)
+	}
+	for i, code := range m.takeLeadsBack(ctx, taken.h) {
+		if code == "" {
+			back++
+		}
+		say(roleLaunch{leads[i].Role, launchOf(leads[i])}, code)
+	}
+	closed := map[roleLaunch]bool{}
+	if m.drive != nil {
+		open, err := m.reg.OpenDispatches()
+		if err != nil {
+			m.logf("managed reattach: the open launches cannot be read: %s", SafeText(err.Error()))
+		}
+		for _, d := range open {
+			l := roleLaunch{d.Role, d.Launch}
+			if closed[l] || !m.drive.closer.holds(d.Role) {
+				continue
+			}
+			closed[l] = true
+			if !said[l] {
+				say(l, code)
+			}
+		}
+	}
+	m.logf("managed-leads handed=%d reattached=%d closed=%d", len(leads), back, len(closed))
+}
+
+// takeLeadsBack returns for each lead of the handover "" if it was taken back,
+// and otherwise the code. A start that was ended takes nothing back: takeBack
+// refuses then.
+func (m *managedDaemon) takeLeadsBack(ctx context.Context, h *leadHandover) []string {
+	if h == nil {
+		return nil
+	}
+	r := m.newReattacher(h)
+	if r == nil {
+		code := reattachNotTaken
+		if m.journal == nil {
+			code = reattachPin
+		}
+		return slices.Repeat([]string{code}, len(h.Leads))
+	}
+	proven, codes := r.checkAll(ctx, h.Leads)
+	for i, p := range proven {
+		if p != nil {
+			codes[i] = m.keep(ctx, p)
+		}
+	}
+	return codes
+}
+
+// keep takes a proven lead back. It returns "" or a code.
+func (m *managedDaemon) keep(ctx context.Context, p *provenLead) string {
+	defer p.lead.Secret.wipe()
+	ctx, stop := clockBound(ctx, m.Clock, reattachStepBound)
+	defer stop()
+	return p.takeBack(ctx)
 }

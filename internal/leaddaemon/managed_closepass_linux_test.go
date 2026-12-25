@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"ataniq/internal/assignment"
+	"ataniq/internal/hostlayout"
 	"ataniq/internal/launcher/brokerwire"
 	"ataniq/internal/leadlifecycle"
 	"ataniq/internal/leadregistry"
@@ -437,6 +438,21 @@ func restartCases(t *testing.T) {
 			t.Fatalf("a closer with no current: %v, held %t", err, z.closer.holds(alpha))
 		}
 	})
+}
+
+// The restart pass says what becomes of the launches that it found open. Only in
+// the dev launch build can one of them be taken back.
+func TestRestartPassLine(t *testing.T) {
+	x := newRPRig(t)
+	x.launch("alpha", []leadregistry.DispatchStage{rpReq, rpObs}, []leadregistry.DispatchStage{rpReq, rpObs}, leadregistry.OutcomeLaunched)
+	x.pass()
+	want := "restart: 1 managed launch(es) may still hold a unit or an open name; each is closed (daemon-restart), and its role refuses a start until then"
+	if hostlayout.Mode == "devlaunch" {
+		want = "restart: 1 managed launch(es) may still hold a unit or an open name; each is closed (daemon-restart) unless it is taken back before the daemon is ready, and its role refuses a start until then"
+	}
+	if got, _, _ := strings.Cut(x.log(), "\n"); got != want {
+		t.Errorf("the pass logged\n%s\nwant\n%s", got, want)
+	}
 }
 
 func TestCloserTakeOut(t *testing.T) {

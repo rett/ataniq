@@ -34,8 +34,9 @@ import (
 // This file holds the lead handover: one file, used once, that carries the
 // launch secrets of the running managed leads from a daemon that ends in a
 // planned restart to the daemon that starts next. The daemon writes it when it
-// stops (handOver). Nothing takes it yet: a daemon that refuses to start
-// removes it (RemoveHandover).
+// stops (handOver), and the next one takes it at its start (takeHandover) and
+// takes back the leads that pass its checks (devlaunch_reattach_linux.go). A
+// daemon that refuses to start removes it (RemoveHandover).
 //
 // It is the only file of the package that may take secrets out of the table
 // to write them. The rules that keep them safe:
@@ -72,7 +73,7 @@ const (
 
 // The codes of a file that is not used. In every case no secret is used.
 const (
-	// handoverNone: there is no file.
+	// handoverNone: there is no file, or it does not name the lead.
 	handoverNone = "no-handover"
 	// handoverBad: the file is not a whole, well-formed handover of this
 	// instance.
@@ -138,6 +139,13 @@ func (s handoverSecret) bytes() []byte {
 func (handoverSecret) Format(f fmt.State, _ rune) { io.WriteString(f, "launch secret (redacted)") }
 
 func (s handoverSecret) wipe() { clear(s.bytes()) }
+
+// clone returns a second copy of the secret, which has to be wiped too.
+func (s handoverSecret) clone() handoverSecret {
+	c := newHandoverSecret()
+	copy(c.bytes(), s.bytes())
+	return c
+}
 
 // UnmarshalJSON reads the lower hex of a secret straight from the input.
 func (s *handoverSecret) UnmarshalJSON(raw []byte) error {
@@ -763,6 +771,49 @@ func (f *handoverFile) checkTaken(h *leadHandover, want handoverWant) error {
 		return refuseHandover(handoverBuild, "the file is for another daemon executable", nil)
 	}
 	return nil
+}
+
+// takenHandover is what a daemon's start got from the file: the record, or the
+// code of the reason why there is none.
+type takenHandover struct {
+	h    *leadHandover
+	code string
+}
+
+// wipe zeroes the secrets of the record, if there is one.
+func (t takenHandover) wipe() {
+	if t.h != nil {
+		t.h.wipe()
+	}
+}
+
+// takeHandover takes the file that the daemon before may have left. The caller
+// holds both locks. After it no file is left, whole or not, unless its name
+// cannot be removed, and then nothing of it is used. A file that is not used is
+// no error of the start: every lead is then closed.
+func (m *managedDaemon) takeHandover() takenHandover {
+	file := newHandoverFile(m.RuntimeDir)
+	want := handoverWant{Authority: m.cfg.Instance.Authority, Incarnation: m.cfg.Instance.Incarnation}
+	// A daemon that does not know its own record names none, which no file is
+	// for.
+	if d := m.cfg.Handover; d != nil {
+		want.Record = handoverRecordID{Digest: d.started.Digest, Epoch: d.started.Record.ActivationEpoch}
+		if d.place != nil {
+			d.place(file)
+		}
+	}
+	h, err := file.take(want)
+	if err == nil {
+		return takenHandover{h: h}
+	}
+	code := handoverUnsafe
+	if he := (*handoverError)(nil); errors.As(err, &he) {
+		code = he.code
+	}
+	if code != handoverNone {
+		m.logf("lead handover: not used: %s", SafeText(err.Error()))
+	}
+	return takenHandover{code: code}
 }
 
 // The reasons for which a daemon that stops writes no file. The first five
