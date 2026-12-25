@@ -2528,8 +2528,15 @@ The steps, in the order they print, after all others:
    and type of the socket file, and one try to connect as the project's holder account
    and one as the workload account. Each try must print
    `ataniq-intake connect: refused: connect` and end with status 1. A socket that is
-   off gives the same line, so the state comes first. For a stand-in it also lists the
-   view: `/`, `/ataniq` and `/ataniq/clone`, and a try to list `/proc`, which must fail.
+   off gives the same line, so the state comes first. Then the same line runs as the
+   collecting account. It must print one line with a whole number, the size in bytes of
+   the lead's object store, and end with status 0. This is the only command of the step
+   that shows that the service itself works: it runs all checks of the serving side and
+   returns only that size, so it shows nothing of the workspace, and it is printed for a
+   stand-in and for a Claude lead alike. The line `ataniq-intake connect: refused: CODE`
+   with any code, or anything else, means `exchange-off`, stop and report. For a
+   stand-in the step then also lists the view: `/`, `/ataniq` and `/ataniq/clone`, and a
+   try to list `/proc`, which must fail.
 5. `exchange-off` (root, lead): the removal: stops and disables the socket unit, stops
    every service instance of the project, removes the two files and reloads the unit
    manager. It comes before the workspace is removed, and whenever a SHA-256 of

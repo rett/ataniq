@@ -2042,7 +2042,8 @@ recording_end_steps() {
 # Each SHA-256 that a step compares is written into its text, so that no step
 # reads an expected value from a file of the lead's. The view of the service is
 # listed only for a stand-in: a workspace that holds a login is looked at by no
-# one.
+# one. The collecting account's measure is printed for both agents: it runs every
+# check of the serving side and returns a size, and nothing of the workspace.
 exchange_steps() {
   step exchange-units "install the two unit files of the project's exchange socket, $X_SOCKET and $X_SERVICE, check the installed copies, let systemd-analyze read them, and only then reload the unit manager. This step starts nothing. If the socket is on from an earlier run, do exchange-off first. $K_EXCHANGE_CLOSED The third command is the sha256sum of the two installed files. It must print $X_SOCKET_SHA for $D_XSOCKET and $X_SERVICE_SHA for $D_XSERVICE, the SHA-256 that the kit computed of the files it rendered: if a value differs, type no further command of this step, do exchange-off, which removes both installed copies, and report. Type the fourth command, the chmod, only when both values are the same. The fifth command is systemd-analyze verify. It must print nothing. Its exit status is 0 even for a key that systemd does not know and ignores, so the output counts, not the status: on any line stop, type exchange-off and tell the lead. Type the sixth command, the reload, only when the fifth printed nothing."
   cmd "install -T -o root -g root -m 0600 $S_OUT/$X_SOCKET $D_XSOCKET"
@@ -2062,13 +2063,13 @@ exchange_steps() {
   if [ "$AGENT" = claude ]; then
     _xv='The kit prints no listing of what the service sees here, because this workspace holds a login, or will hold one, and a workspace that holds a login is looked at by no one. The same view is listed for a stand-in workspace.'
   else
-    _xv="The sixth runs the bubblewrap words of the service unit, as the workload user, with a listing of /, /ataniq and $K_EXCHANGE_INSIDE. It must print these lines and no other name: under /: the names ataniq, bin, dev, lib, lib64 and usr, under /ataniq: the name clone, and under $K_EXCHANGE_INSIDE: the name $S_PROJECT. The seventh tries to list /proc in the same view. It must print /usr/bin/ls: cannot access '/proc': No such file or directory, and then status 2."
+    _xv="The seventh runs the bubblewrap words of the service unit, as the workload user, with a listing of /, /ataniq and $K_EXCHANGE_INSIDE. It must print these lines and no other name: under /: the names ataniq, bin, dev, lib, lib64 and usr, under /ataniq: the name clone, and under $K_EXCHANGE_INSIDE: the name $S_PROJECT. The eighth tries to list /proc in the same view. It must print /usr/bin/ls: cannot access '/proc': No such file or directory, and then status 2."
   fi
-  step exchange-check "check the socket and who may open it, after exchange-on. The first command must print enabled and the second active. The third must print $S_COLLECTOR:root 600 socket. The fourth tries one connection as the project's holder account $S_HU and the fifth one as the workload account $S_WU. The expected result of both is refused: each must print exactly the line ataniq-intake connect: refused: connect, and then status 1. A socket that is off gives the same line, so the two tries count only after the first three commands passed. $_xv On anything else do exchange-off, stop and report."
+  step exchange-check "check the socket and who may open it, after exchange-on. The first command must print enabled and the second active. The third must print $S_COLLECTOR:root 600 socket. The fourth tries one connection as the project's holder account $S_HU and the fifth one as the workload account $S_WU. The expected result of both is refused: each must print exactly the line ataniq-intake connect: refused: connect, and then status 1. A socket that is off gives the same line, so the two tries count only after the first three commands passed. The sixth runs the same line as the collecting account $S_COLLECTOR. It must print one line with a whole number, the size in bytes of the lead's object store, and then status 0. This is the only command of the step that shows that the service itself works: it runs all checks of the serving side and returns only that size, so it shows nothing of the workspace. The line ataniq-intake connect: refused: CODE with any code, or anything else, means exchange-off, stop and report. $_xv On anything else do exchange-off, stop and report."
   cmd "systemctl is-enabled $X_SOCKET"
   cmd "systemctl is-active $X_SOCKET"
   cmd "stat -c '%U:%G %a %F' -- $D_XSOCK"
-  for _xu in $S_HU $S_WU; do
+  for _xu in $S_HU $S_WU $S_COLLECTOR; do
     cmd "runuser -u $_xu -- env -i PATH=/usr/bin:/bin $D_XEXE connect --socket $D_XSOCK --project $S_PROJECT --role $K_LAYOUT_ROLE --measure; echo \"status \$?\""
   done
   if [ "$AGENT" = standin ]; then
