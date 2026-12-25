@@ -1345,7 +1345,7 @@ and egress words, is the same.
 | Runtime version | `2.1.351` |
 | Folders on the host | its own for the agent and for the guard hook, in the second table of The files below |
 | Arguments | `--model=` with `--model`'s value, `--effort=medium`, `--permission-mode=acceptEdits`, `--strict-mcp-config` and a fixed prompt to do the task in the instructions |
-| Environment | `DISABLE_UPDATES`, `DISABLE_INSTALLATION_CHECKS`, `DISABLE_TELEMETRY`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL`, `DISABLE_ERROR_REPORTING` and `CLAUDE_CODE_NO_FLICKER`, each `1`, and `BUN_ENABLE_CRASH_REPORTING`, which is `0` |
+| Environment | `DISABLE_UPDATES`, `DISABLE_INSTALLATION_CHECKS`, `DISABLE_TELEMETRY`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL`, `DISABLE_ERROR_REPORTING`, `CLAUDE_CODE_NO_FLICKER` and `CLAUDE_CODE_ACCESSIBILITY`, each `1`, and `BUN_ENABLE_CRASH_REPORTING`, which is `0` |
 | Terminal | also `colorterm` `truecolor` and `lang` `C.UTF-8` |
 | Settings and guard hook | the pack's two files, copied byte for byte. Each must have the SHA-256 that `agent-kit-self-test/golden-claude/SHA256SUMS` holds for it |
 | Instructions | the text of `--task`, an empty line and the kit's fixed paragraph on messages from Ataniq |
@@ -1355,7 +1355,12 @@ and egress words, is the same.
 | Profile digest | its own constant, held to the holder's by the same test |
 
 The switches in the environment bind the client's own features and are no
-control on a program the lead runs.
+control on a program the lead runs. `CLAUDE_CODE_ACCESSIBILITY` keeps the
+terminal's own cursor visible, which the rules of a delivery into the lead's screen
+read: see [lead injection](../../docs/lead-injection.md). The environment is part of
+the pinned inputs and of the profile digest. A lead that was provisioned before this
+entry keeps its old environment until the steps of an `--update` are done: see
+[The update mode](#the-update-mode).
 
 The instructions of every lead, the stand-in's included, end with one fixed
 paragraph of the kit, `K_LEAD_MESSAGES`, after one empty line. No text of a
@@ -1444,7 +1449,8 @@ agent-kit.sh --update OUT --start fresh|continue --agent claude --agent-file PAT
 - With `--write`, in order and with nothing made before the last check passed:
   the arguments, the projects file, the task, the memory list with its files and
   the pack's files are judged first (a refusal there reads nothing else of the
-  host); then `OUT`; then the host, with the hash of a Claude lead's agent last;
+  host); then `OUT`; then the host, with the hash of pasta, which the `agent` step
+  compares, and with the hash of a Claude lead's agent last;
   then `OUT` is made (mode 0700), the agent is copied into it (mode 0600) and
   hashed there, the memory files are copied and hashed there in the same way,
   and the files, `SHA256SUMS` (in the form `sha256sum -c` takes, in the order of
@@ -1646,13 +1652,43 @@ With `--collector`, `OUT` also holds the two unit files of
 them. The `check` step does not compare them: `exchange-units` does.
 
 The holder hashes the agent and the settings at each start. It does not hash the
-guard hook: only the `check` step compares that.
+guard hook: only the `agent` and `check` steps compare that.
+
+`OUT` belongs to the account that ran the kit, and that account can change it after the
+kit's check, also into links. No root step takes an expected value from `OUT`: each
+stands in the step's own text.
+
+In the `agent` step root copies the agent, the guard hook and pasta, and in the
+`inputs` step the settings, the Git identity and `lead.json`, each with mode 0600
+beside its final name, as `NAME.new`. The last command of the step compares the three
+copies with these values, and only then gives them their modes and their names.
+`install` follows a link, so a copy can hold a file of root's until the compare. Nobody
+but root can read it, and it never gets the final name. The skill files of `inputs` go
+another way, below. `exchange-units` and `exchange-policy` make no `NAME.new`: they
+install with mode 0600 under the final name, and the values are compared afterwards
+([The exchange units](#the-exchange-units)).
+
+When a copy differs, or a folder has one of the three final names, the last command
+installs none of the three, and what was installed before stays. The three renames
+follow one another. When one fails, an earlier one stays, and the line says that some
+of the three files may be new: type the step again from its first command. Each of
+these failures prints a line that starts with `stop:` and removes the copies that are
+left. A file in use is replaced by a rename, at once and whole. An `install` that does
+not end was given a FIFO or a device: end it with Ctrl-C and stop.
+
+`STEPS` lies in `OUT` too. Type the commands from what the kit printed when it ran, or
+read them before you type them as root.
+
+The value for `tools/pasta` is the hash of the file that `--pasta` led to when the kit
+ran. When an upgrade of the host replaces that file before the step, the compare fails:
+run the kit again.
 
 The `inputs` step creates the skill directories as `root:root` mode 0555.
-Root stages the named files in a private directory and checks their hashes,
-then publishes the directory without replacing an existing generation. A retry
-compares the existing files quietly. A mismatch prints `skill generation
-differs` and the operator stops before installing the inputs. An interrupted
+Root stages the named files in a private directory, mode 0600, and checks their hashes,
+then publishes the directory without replacing an existing generation. A generation that
+is there already is held to the same values and to its list of names and types, never
+to `OUT`. A mismatch prints `skill generation differs` and the operator stops
+before installing the inputs. An interrupted
 stage can leave an unpublished `.new.*` directory. The holder verifies the
 installed bytes, ownership and directory membership before every pinned start.
 
@@ -1729,7 +1765,7 @@ the capture steps are in
 | `clone` | root, lead | the lead's clone of the mirror on `--branch`, its remote set to the mirror's place inside the sandbox, and an empty `.git/info/exclude` created as the workload user for prepare |
 | `agent` | root, lead | the agents folder, the agent, the guard hook and the pasta copy, root-owned and read-only |
 | `inputs` | root, lead | the folders and sources of the sandbox inputs, the lock, and last `lead.json` |
-| `check` | lead | the installed files' hashes against `OUT/SHA256SUMS`, and their owners and modes |
+| `check` | lead | the installed files' hashes against the values in the step's own text, and their owners and modes, but not those of `tools/pasta`: the `agent` step compared it at its install, and an update without that step leaves it as it is, while the host's file may have changed since |
 | `prepare` | root, lead | `ataniq-probe --managed-prepare --inputs INPUTS` as the workload user in the workspace; it must print one line and exit 0 |
 | `recordings` | root, lead | the recordings folder and the switch folder (`root:root` 0755), the free space, and the project's folder (the holder's uid, the desk group, 2750) |
 | `recordings-age` | root, lead | the age rule, a systemd-tmpfiles file of the kit's own name (`root:root` 0644), its dry run and the clean timer |
@@ -2059,27 +2095,40 @@ the seed is not typed after `sign-in`.
    Without it nothing is copied. The kit cannot tell what a note says, so whoever
    chose the list has read every file.
 2. `memory-seed` (root, lead): on the scratch machine the lead types it, logged;
-   on every other host it is the owner's hand, as root. The first command holds
-   the list and the copies in `OUT` to the digest. The second makes the folder
-   `projects/-work-PROJECT/memory` in the config folder and fails when `projects`
-   exists. The third writes each file as the workload user with mode 0600, never
-   over a file that is there, and stops at the first one that fails with a line
-   that starts with `stop:`. Its exit status is 0 even then, so read what it
-   prints. The fourth holds the files in place to the same digest and prints
-   `the memory is seeded`. The fifth lists the names: those of the list and no
-   other.
+   on every other host it is the owner's hand, as root. The first command does all
+   of it, in this order. Root makes a private folder,
+   `/run/ataniq-devlaunch-memory-seed.XXXXXXXX`, mode 0700, and copies the list
+   into it. It holds that copy to the digest, which stands in the command. It
+   copies each file that the checked list names and holds the copies to the list.
+   Then it prints `the memory list and its copies are the ones shown`. Only now
+   does anything reach the workload user: it makes the folder
+   `projects/-work-PROJECT/memory` in the config folder, which fails when
+   `projects` exists, and writes each file with mode 0600 from root's copy, never
+   over a file that is there. The files in place are held to the same list, and
+   the command prints `the memory is seeded`. The second command lists the names:
+   those of the list and no other.
 
-Root reads the list and the copies from `OUT` again after the first command has
-checked them, so nothing may write to `OUT` between the first command and the
-fourth.
+`OUT` belongs to the account that ran the kit, which can change it at any time, also
+into links. So root hands on nothing that it reads there before it has compared its
+own copy, and the workload user gets those copies as its input and never a path of
+`OUT`. Root opens each file with `dd` and the flags `nofollow` and `nonblock`. A link
+in the place of a file is an error, and a FIFO is one too or reads as empty, so
+nothing waits for a writer. A link in the place of a whole folder is followed. That
+does no harm, because what lies there is not what the list says, and the step stops.
+At most 64 KiB and one byte are read of each file.
 
-If the second command says at the first try that `projects` exists, the folder is
-not new: remove nothing, stop and report. If the step stops half way, and only
-before the sign-in, remove what it made with the `rm` command that its text
-writes out, and type it again from the first command. After a good seed the step
-is not typed again. A second run overwrites no note. Its second command fails,
-and whoever types it stops there, because going on could bring back a note that
-the lead has removed.
+A failure prints a line that starts with `stop:`, and the exit status is 1. A signal
+such as Ctrl-C prints one too, `stop: a signal ended the step`. Root's private folder
+is removed at the end, on every stop and on a signal, and a second signal does not
+stop the removal. Only a `kill -9` leaves it: then root removes it by hand. `/run` is
+in memory, so no copy outlives a reboot.
+
+If the line ends with `nothing was made`, the config folder is as it was: remove
+nothing, stop and report. If `mkdir` says before it at the first try that `projects`
+exists, the folder is not new. If the step stops half way, and only before the
+sign-in, remove what it made with the `rm` command that its text writes out, and type
+it again from the first command. After a good seed the step is not typed again. A
+second run stops at `projects` and changes nothing.
 
 `sign-in-check` then also shows the folder `projects`. A renewal leaves the notes
 alone, because it moves only the login file. So does the update mode, which takes
