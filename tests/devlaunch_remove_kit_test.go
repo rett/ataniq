@@ -411,7 +411,8 @@ func TestDevLaunchRemoveKit(t *testing.T) {
 			"case after-12: the plan is the golden", "case last-project: the plan is the golden",
 			"case recordings-keep: the plan is the golden", "case recordings-none: the plan is the golden",
 			"case old-mark: the plan is the golden",
-			"case after-mark-recordings: the plan is the golden"} {
+			"case after-mark-recordings: the plan is the golden",
+			"case after-mark-workspace: the plan is the golden", "case after-mark-upstream: the plan is the golden"} {
 			if !strings.Contains(out, "self-test: ok "+s) {
 				t.Errorf("--self-test does not report %q", s)
 			}
@@ -1111,6 +1112,39 @@ func TestDevLaunchRemoveKitResume(t *testing.T) {
 			p.check(t, "the continued apply", true)
 		})
 	}
+	t.Run("OnlyTheCleanupIsLeft", func(t *testing.T) {
+		// The mark and the record are there and the line is gone. A workspace
+		// and an upstream at the old paths were made since, for all the kit
+		// knows for a new project: the rest of the removal leaves both.
+		p, r := drkSample(t, drkOpts{})
+		_, d := drkPlan(t, p, r)
+		q := drkPath(t, drkOpts{calls: r + "/tools/calls", hook: map[string]string{"rm": "for a; do case $a in */lead.remove) exit 1 ;; esac; done\n"}})
+		out, code := drkRun(t, q, "--self-test", "run", r, "--project", "alpha", "--confirm", d)
+		if code != 1 || !strings.Contains(out, "\nfailed step 14: ") {
+			t.Fatalf("the apply exited %d:\n%s", code, out)
+		}
+		drkGone(t, r, drkWS, drkUp)
+		drkWrite(t, r+drkWS+"/new", "a new project's\n", 0o644)
+		drkWrite(t, r+drkUp+"/new", "a new project's\n", 0o644)
+		plan, _ := drkPlan(t, p, r)
+		st := drkStates(plan)
+		for n := 1; n <= 13; n++ {
+			if st[n] != "already" {
+				t.Errorf("step %d is %q in the cleanup:\n%s", n, st[n], plan)
+			}
+		}
+		if st[14] != "do" || !strings.Contains(plan, "\nupstream: "+drkUp+", there again: it stays\n") {
+			t.Errorf("the cleanup does not leave the upstream, or step 14 is not left to do:\n%s", plan)
+		}
+		drkApply(t, p, r)
+		for _, f := range []string{drkWS + "/new", drkUp + "/new"} {
+			if got := drkRead(t, r+f); got != "a new project's\n" {
+				t.Errorf("%s is %q after the cleanup", f, got)
+			}
+		}
+		drkGone(t, r, drkInputs+"/alpha/lead.remove", drkInputs+"/alpha/lead.removing")
+		p.check(t, "the cleanup", true)
+	})
 }
 
 func TestDevLaunchRemoveKitRecheckKeepsTheLine(t *testing.T) {

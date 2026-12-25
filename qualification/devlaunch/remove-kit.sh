@@ -190,7 +190,7 @@ HERE=''
 RUN_MODE=''
 A_PROJECT='' A_CONFIRM='' A_STOP=''
 ERR=''
-F_STATE=''
+F_STATE='' F_mark_ST=absent F_record_ST=absent S_FROM=''
 FACT=''
 PRED=''
 FMT=''
@@ -1125,8 +1125,11 @@ END {
 # mount_plan: M_PLAN from F_MOUNTS and the prune list; M_SKIPPED, its skipped
 # and note lines, odd bytes replaced.
 mount_plan() {
-  _mp_own=$S_WS
-  if [ -n "$W_UPSTREAM" ]; then _mp_own="$_mp_own$NL$W_UPSTREAM"; fi
+  _mp_own=''
+  if ! cleanup_only; then
+    _mp_own=$S_WS
+    if [ -n "$W_UPSTREAM" ]; then _mp_own="$_mp_own$NL$W_UPSTREAM"; fi
+  fi
   if recordings_left; then _mp_own="$_mp_own$NL$D_REC"; fi
   _mp_other=$(printf '%s\n' "$S_OTHERS" | awk '$1 == "OTHER" { print $9 }')
   _mp_rest="$L_SANDBOX_INPUTS/$A_PROJECT"
@@ -1705,7 +1708,10 @@ old_mark() {
 
 # cleanup_only: the mark and the record exist and the line is gone: step 14 was
 # reached, since step 1 leaves no older mark beside the record. Only the word
-# and the record are left to remove, and no word is needed.
+# and the record are left to remove, and no word is needed. The workspace, the
+# upstream and the recordings folder are gone or given away by then: what lies at
+# one of these paths now was made since, perhaps for a new project. Steps 7, 8 and
+# 9 leave it, and the search enters it as any other folder.
 cleanup_only() {
   [ "$F_mark_ST" != absent ] && [ "$F_record_ST" != absent ] && [ "$S_FROM" = 'the record' ]
 }
@@ -1916,12 +1922,17 @@ gather_upstream_repo() {
 # judge_upstream_repo: an upstream that exists has the form of a repository: a
 # regular file HEAD and real folders objects and refs directly in it (a bare
 # repository), or a real folder .git that holds those three. W_UPFORM says
-# which, for the plan.
+# which, for the plan. In cleanup_only nothing removes it, so its form is not
+# judged.
 judge_upstream_repo() {
   W_UPFORM=''
   [ -n "$W_UPSTREAM" ] || return 0
   if [ "$F_UPREPO" = gone ]; then
     W_UPFORM='gone'
+    return 0
+  fi
+  if cleanup_only; then
+    W_UPFORM='there again: it stays'
     return 0
   fi
   _ju=$(printf '%s\n' "$F_UPREPO" | awk '
@@ -2045,6 +2056,15 @@ switches_left() {
   return 1
 }
 
+# workspace_left, upstream_left: whether step 7 still has the workspace to
+# remove, and step 8 the upstream the word names.
+workspace_left() {
+  state workspace && ! cleanup_only
+}
+upstream_left() {
+  [ -n "$W_UPSTREAM" ] && state upstream && ! cleanup_only
+}
+
 # recordings_left: whether the project's recordings folder is there and step 9
 # still has it to remove or to give away. A kept folder counts again in a run
 # that was stopped after step 9: the owner of the folder itself does not prove
@@ -2158,8 +2178,8 @@ judge_foreign() {
 # recordings folder is one until step 9 (after: the searches after that step).
 prune_list() {
   P_LIST=''
-  if state workspace; then P_LIST="$S_WS$NL"; fi
-  if [ -n "$W_UPSTREAM" ] && state upstream; then P_LIST="$P_LIST$W_UPSTREAM$NL"; fi
+  if workspace_left; then P_LIST="$S_WS$NL"; fi
+  if upstream_left; then P_LIST="$P_LIST$W_UPSTREAM$NL"; fi
   if [ "${1-}" != after ] && recordings_left; then P_LIST="$P_LIST$D_REC$NL"; fi
   _pl=$(printf '%s\n' "$S_OTHERS" | awk '$1 == "OTHER" { print $9 }')
   if [ -n "$_pl" ]; then P_LIST="$P_LIST$_pl$NL"; fi
@@ -2245,9 +2265,9 @@ plan_states() {
   ST_6=already ST_11=already
   if [ "$ACCOUNTS_LEFT" = 1 ]; then ST_6=do ST_11=do; fi
   ST_7=already
-  if state workspace; then ST_7=do; fi
+  if workspace_left; then ST_7=do; fi
   ST_8=already
-  if [ -n "$W_UPSTREAM" ] && state upstream; then ST_8=do; fi
+  if upstream_left; then ST_8=do; fi
   ST_9=already
   if recordings_left || switches_left; then ST_9=do; fi
   ST_10=already
