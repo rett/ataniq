@@ -953,10 +953,9 @@ func (l *shLexer) word() shWord {
 		}
 		switch c {
 		case '\\':
-			plain = false
 			if l.i+1 < len(l.s) {
-				if l.s[l.i+1] != '\n' {
-					w.quoted = true
+				if l.s[l.i+1] != '\n' { // else the word goes on, as if on one line
+					plain, w.quoted = false, true
 					lit.WriteByte(l.s[l.i+1])
 				}
 				l.i += 2
@@ -1456,7 +1455,7 @@ func parseShell(r *envParse, data string, fish bool, funcs map[string]bool, m *p
 		setRest          // it is a positional parameter, and so are the ones after it
 	)
 	cmdPos, args, redirect, here, strip := true, argNone, false, false, false
-	begun := false    // a word of the command is read, though cmdPos holds: no { or function behind it is a reserved word
+	begun := false    // a word of the command is read, or a redirection, though cmdPos holds: no {, [[ or function behind it is a reserved word
 	decl := ""        // the command of an argExport, argDeclare or argFuncDecl
 	declFlag := false // a function's declaration is global or exported (argFuncDecl)
 	declX := false    // a declaration has -x (argDeclare, argFuncDecl)
@@ -1651,10 +1650,10 @@ loop:
 			continue // the file of zsh's and csh's >!
 		case here:
 			l.heredocs = append(l.heredocs, heredoc{delim: w.lit, strip: strip, quoted: w.quoted})
-			here = false
+			here, begun = false, true
 			continue
 		case redirect:
-			redirect = false
+			redirect, begun = false, true
 			banged = force >= 0 && strings.ReplaceAll(l.s[force:l.i], "\\\n", "") == "!"
 			continue
 		case !w.exp && !w.quoted && w.lit == "{" && (cmdPos || pending || args != argExport && args != argDeclare && args != argFuncDecl && args != argEnv && (args != argEval || l.lineEnds())):
@@ -1704,7 +1703,7 @@ loop:
 				begun = begun || w.quoted
 				continue
 			}
-			if !w.exp && w.lit == "[[" {
+			if !w.exp && !w.quoted && !begun && w.lit == "[[" {
 				l.cond = true
 				continue
 			}
@@ -1724,7 +1723,12 @@ loop:
 			}
 			if prefix != "" && strings.HasPrefix(w.lit, "-") {
 				// The command word is still to come, but for command -v and
-				// -V, which only look one up.
+				// -V, which only look one up. Behind one -p of time it may be
+				// a reserved word.
+				begun = begun || w.quoted || prefix != "time" || w.lit != "-p"
+				if prefix == "time" {
+					prefix = "time -p"
+				}
 				cmdPos = prefix != "command" || !strings.ContainsAny(w.lit, "vV")
 				if !cmdPos {
 					args = argNone
@@ -1789,6 +1793,11 @@ loop:
 		}
 		switch args {
 		case argWord:
+			if !w.exp && !w.quoted && w.lit == "]]" {
+				// zsh knows a [[ behind a redirection: if >x [[ a ]] cmd.
+				cmdPos, begun = true, true
+				continue
+			}
 			if n, known := w.name(); known && w.eq >= 0 {
 				r.add(n)
 			}

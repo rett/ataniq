@@ -17,24 +17,24 @@ import (
 // shellScript makes a small script of the forms whose words a shell and the
 // check may tell apart differently: redirections with a descriptor or a target
 // like one, here-documents with such a delimiter, assignments that are quoted,
-// braces, and words that run a command. Its last command sets SEAT_API_KEY or
-// sources a file that does. Most are no valid script for a shell.
+// braces, conditionals, and words that run a command. Its last command sets
+// SEAT_API_KEY or sources a file that does. Most are no valid script for a shell.
 //
-// It makes no { and no function behind a redirection of the same command: the
-// check still reads them as reserved words there, and no shell does.
+// A [[ that is not closed comes only where it is no reserved word for bash. dash
+// knows no [[ at all, and the check reads a file as bash does there.
 func shellScript(r *rand.Rand) string {
 	pick := func(s ...string) string { return s[r.IntN(len(s))] }
 	var b strings.Builder
 	var delims []string
-	redirected := false // in the command so far
+	begun := false // the command, for bash too: a [[ is a word
 	target := func() string { return pick("f", "f", " f", "10", "{k}", "1") }
 	redir := func() string {
-		redirected = true
+		begun = true
 		return pick(">", ">>", "<", "<>", ">|", ">&", "<&", "&>", "&>>") + target()
 	}
 	end := func(sep string) {
 		b.WriteString(sep)
-		redirected = false
+		begun = false
 		if sep != "\n" {
 			return
 		}
@@ -44,7 +44,7 @@ func shellScript(r *rand.Rand) string {
 		delims = nil
 	}
 	word := func() {
-		switch r.IntN(8) {
+		switch r.IntN(9) {
 		case 0, 1:
 			b.WriteString(pick("", "", "1", "2", "10", "{k}") + redir())
 			if r.IntN(4) == 0 {
@@ -53,25 +53,27 @@ func shellScript(r *rand.Rand) string {
 		case 2:
 			d := pick("E", "10", "{E}", "1")
 			delims = append(delims, d)
-			redirected = true
+			begun = true
 			b.WriteString(pick("<<", "<<-") + pick(d, d, "'"+d+"'"))
 			if r.IntN(2) == 0 {
 				b.WriteString(redir())
 			}
 		case 3, 4:
-			b.WriteString(pick("'A=1'", `\A=1`, `"A=1"`, "A=1", "A[0]=1", "'A[0]=1'", "A[0]'=1'"))
+			b.WriteString(pick("'A=1'", `\A=1`, `"A=1"`, "A=1", "A[0]=1", "'A[0]=1'", "A[0]'=1'", "A\\\n=1"))
+			begun = true
 		case 5:
-			if redirected {
-				b.WriteString("x")
+			b.WriteString("{")
+		case 6:
+			if begun {
+				b.WriteString(pick("[[", "[[ x ||", "[[ x ||", "[[ a && b ]]"))
 			} else {
-				b.WriteString("{")
+				b.WriteString(pick("'[[' x ||", "[[ a && b ]]"))
 			}
+			begun = false
 		default:
 			w := pick(":", "command", "exec", "eval", "time", "!", "}", "<( )", ">( )", "function g", "g()", ".", "export",
-				"'{'", `\{`, "'}'", "'time'", "'!'", "'function' g", "then", "x")
-			if redirected && w == "function g" {
-				w = "x"
-			}
+				"'{'", `\{`, "'}'", "'time'", "'!'", "'function' g", "then", "x", "time -p", "time -p#")
+			begun = begun || w == ":" || w == "command" || w == "x"
 			b.WriteString(w)
 		}
 	}

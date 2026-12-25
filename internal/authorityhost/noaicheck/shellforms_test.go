@@ -254,6 +254,46 @@ func TestShellBraceThatOpensNoGroup(t *testing.T) {
 	}...))
 }
 
+// Nor does a [[ start a conditional there, and behind a redirection no word is a
+// reserved one: what follows a || is a command.
+func TestShellReservedWordThatIsNone(t *testing.T) {
+	var forms []shellForm
+	for _, w := range []string{"A[0]=1 [[", "A=1 [[", "2>f [[", ">f [[", ">f 2>&1 [[", "command [[", "'[['", `\[[`, "A=1 2>f [["} {
+		forms = append(forms,
+			shellForm{"a source behind " + w, w + " x || . ~/d/k.sh\n", "d/k.sh"},
+			shellForm{"an eval behind " + w, w + " x || eval EV=1\n", "bad"},
+			shellForm{"an export behind " + w, w + " x || export SEAT_API_KEY=v\n", "SEAT_API_KEY"})
+	}
+	for _, w := range []string{"2>f {", ">f {", "2>f function g {", "<<E {\nE", "2>f ! {", "time -p# {", "time -p -p {", "time '-p' {", "time -p 2>f {"} {
+		forms = append(forms, shellForm{"a function's end behind " + w, "f() {\n" + w + "\n}\ndeclare SEAT_API_KEY=v\n", "SEAT_API_KEY"})
+	}
+	checkShellForms(t, bashFile, append(forms, []shellForm{
+		{"a source behind a here-document and [[", "<<E [[ x || . ~/d/k.sh\nE\n", "d/k.sh"},
+		{"a function behind a redirection", "2>f function g {\ndeclare SEAT_API_KEY=v\n", "SEAT_API_KEY"},
+		{"zsh's conditional behind a redirection", "if >f [[ a ]] export SEAT_API_KEY=v\n", "SEAT_API_KEY"},
+
+		{"a conditional and a redirection", "[[ a && b ]] >f\n[[ a || eval ]] 2>f\n", ""},
+		{"a conditional behind if", "if [[ a || eval ]]; then x; fi\n", ""},
+		{"a conditional behind !", "! [[ a || eval ]]\n", ""},
+		{"a conditional behind time", "time [[ a || eval ]]\ntime -p [[ a || eval ]]\n", ""},
+		{"a conditional on the line behind a redirection", "x 2>f\n[[ a || eval ]]; >f\n[[ a || eval ]]\n", ""},
+		{"a function with a redirection", "f() { declare SEAT_API_KEY=v; } 2>f\ng() { { x; } 2>f; declare SEAT_API_KEY=v; }\n", ""},
+		{"a group behind time -p", "f() { time -p { x; }; declare SEAT_API_KEY=v; }\n", ""},
+	}...))
+}
+
+// A backslash at the end of a line quotes nothing: the word goes on.
+func TestShellAssignmentOverTwoLines(t *testing.T) {
+	checkShellForms(t, bashFile, []shellForm{
+		{"before a source", "A\\\n=1 . ~/d/k.sh\n", "d/k.sh"},
+		{"before an eval", "A\\\nB=1 eval EV=1\n", "bad"},
+		{"an addition", "A\\\n+=1 . ~/d/k.sh\n", "d/k.sh"},
+		{"split behind the =", "A=\\\n1 . ~/d/k.sh\n", "d/k.sh"},
+		{"of a key", "SEAT_API\\\n_KEY=v\n", "SEAT_API_KEY"},
+		{"a quoted name", "\\A\\\n=1 eval x\n", ""},
+	})
+}
+
 // An empty process substitution is no word for bash, so the word behind it is
 // the command.
 func TestShellProcessSubstitutionAsACommand(t *testing.T) {

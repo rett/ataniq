@@ -2307,7 +2307,9 @@ link above the last component does not change the ID and is not refused.
   `HIT incomplete env-syntax <file>`, and a `[[ ... ]]` conditional
   is one expression up to its `]]` (a parenthesis of a regular
   expression in it starts no command), and a command right after the `]]` is
-  read. A `<(` or `>(` in it that is not closed before the `]]`, or that holds a
+  read. Behind a redirection, an assignment or a word such as `command`, a `[[`
+  is a word like any other (`2>file [[ x || . ~/x` sources `~/x`). A `<(` or
+  `>(` in a conditional that is not closed before the `]]`, or that holds a
   `]]` itself, is `HIT incomplete env-syntax <file>`, and the lines after it are
   read. A word `NAME=value` among the
   arguments of any other command counts too, whatever the command is
@@ -2325,12 +2327,13 @@ link above the last component does not change the ID and is not refused.
   process substitution (`<(cmd)`) is one word, whose commands are not read; one
   that a command starts with makes the file incomplete too, since an empty one
   is no word for bash and the next word is the command. Shells differ on some
-  redirections. A word behind `>!`, `>>!` or `>&!` is the file for zsh and csh. For bash the file is named `!` and the word
-  belongs to the command (`. >! ~/x` sources `~/x`), and so it is for dash, which
-  refuses only `>&!`. The same goes for `&>!` and `&>>!`, and `<>!` is treated
-  alike. `>>|`, `>&|`, `&>|`, `>>&|` and `>>&!` are zsh's, the last csh's too,
-  and dash reads `&>|` as a `&` and a `>|`. A `&>` or `&>>` ends the command in
-  dash, so a word behind its file starts another one (`cmd &>file . ~/x` sources `~/x`); with no
+  redirections. A word behind `>!`, `>>!` or `>&!` is the file for zsh and csh.
+  For bash the file is named `!` and the word belongs to the command (`. >! ~/x`
+  sources `~/x`), and so it is for dash, which refuses only `>&!`. The same goes
+  for `&>!` and `&>>!`, and `<>!` is treated alike. `>>|`, `>&|`, `&>|`,
+  `>>&|` and `>>&!` are zsh's, the last csh's too, and dash reads
+  `&>|` as a `&` and a `>|`. A `&>` or `&>>` ends the command in dash, so a word
+  behind its file starts another one (`cmd &>file . ~/x` sources `~/x`); with no
   such word, as in `cmd &>/dev/null`, nothing differs. A file with one of these
   is read as bash, dash and zsh each do and is `HIT incomplete env-syntax <file>`
   as well. A function
