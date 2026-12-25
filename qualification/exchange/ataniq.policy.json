@@ -12,8 +12,15 @@
   "screen": {
     "max_commits": 2000,
     "max_blob_bytes": 4194304,
-    "login_names": [],
-    "markers_hex": []
+    "login_names": [".credentials.json", "active_config"],
+    "markers_hex": [
+      "736b2d616e742d617069",
+      "736b2d616e742d61646d696e",
+      "736b2d616e742d6f6174",
+      "736b2d616e742d6f7274",
+      "736b2d616e742d736964",
+      "636c6175646541694f61757468"
+    ]
   },
   "ordinary": [
     "/changelog.d/*.md",
