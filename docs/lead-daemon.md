@@ -494,10 +494,100 @@ daemon lock) to the end of the process and exits with code 19. The listener
 was closed by then, so the socket is gone.
 
 It does not stop a lead or any unit, and it signals nothing. A lead that runs
-when the daemon goes away keeps running. A SIGKILL or a crash skips all of it;
+when the daemon goes away keeps running. What the next daemon does with a
+managed lead is in
+[the next section](#leads-that-run-on-over-a-planned-restart). A SIGKILL or a crash skips all of it;
 the kernel releases the locks, and a socket file may stay behind, which the
 next daemon removes after it holds both locks. A lock file that stays behind is
 no obstacle: the lock is the `flock`, not the file.
+
+### Leads that run on over a planned restart
+
+Only the dev launch build does this. Every other build, and every restart that
+is not a planned one, ends each managed lead as
+[the next section](#ending-the-managed-leads-of-one-instance-while-the-daemon-is-down)
+says of the next daemon start.
+
+**What a planned restart is.** A restart is planned when root has installed the
+next activation record before the daemon stops. That record must be valid, have
+a higher epoch, name the build of the daemon that starts next, and otherwise
+differ from the record that the running daemon started with only in the builds,
+the time of signing and the end of the waiver. A deploy does that. So does a
+renewal of the waiver that is followed by a restart by hand. A restart by hand
+with no new record, a plain stop, a crash and a reboot are not planned, and
+neither is a restart after any other change of the record, for example of the
+phase or of the projects.
+
+**What happens.** The daemon that stops writes one file,
+`DAEMON_RUN/lead-handover.v1`, mode 0600, with the launch secrets of the leads
+that run. It writes it only in memory storage, and only if a lead can be kept.
+Its log then says
+
+```text
+lead handover: written for 2 lead(s) and the record of epoch 8
+```
+
+or `lead handover: none: CODE` with the reason, such as `record-same` for a
+restart without a new record. The next daemon takes the file at its start, as
+soon as it holds both locks, and removes it before it uses anything of it. It
+can use the file once, on the same boot, within 120 seconds, and only if it is
+the build and has the record that the file names. Before it serves, it checks
+each lead of the file, for 5 s in all: the control journal and the registry are
+as the daemon before left them, no stop of the lead is ordered or in doubt, both
+units are the recorded ones, and the holder and the daemon prove to each other
+that they know the launch's secret. A lead that passes every check is taken
+back. Every other lead is closed with the reason `daemon-restart`, as after any
+other restart. The log has one line for each lead and one with the numbers:
+
+```text
+restart: 2 managed launch(es) may still hold a unit or an open name; each is closed (daemon-restart) unless it is taken back before the daemon is ready, and its role refuses a start until then
+managed reattach of alpha/lead, launch 3/INTENT: reattached
+managed reattach of beta/lead, launch 5/INTENT: closed unit-differs
+managed-leads handed=2 reattached=1 closed=1
+```
+
+`handed` counts the leads in the file, `reattached` those that were taken back
+and `closed` the launches that the daemon now closes, also those that were in no
+file. The last line is there at every start. The codes after `closed` are:
+
+| Code | Why the lead was not taken back |
+| --- | --- |
+| `no-handover` | There was no file, or it does not name the lead. |
+| `handover-bad` | The file is not whole, or is not of this instance. |
+| `handover-stale` | The file is of another boot, is older than 120 seconds or is from the future. |
+| `handover-waiver`, `handover-build` | The file is for a daemon with another activation record, or for another build. |
+| `handover-unsafe` | The file or its folder is not private to the daemon or not in memory storage, or the file could not be removed. |
+| `handover-pin` | The control journal is not open, or it has changed since the file was written, for example because another daemon ran in between. |
+| `registry-cut` | The registry lost its last line. |
+| `launch-differs` | The registry does not show this launch as the role's current one with both units observed, or the end of its waiver cannot be right. |
+| `stop-ordered`, `stop-uncertain` | A stop of the lead was ordered, or one has no known outcome. |
+| `scope` | The waiver does not cover the project. |
+| `waiver-ended` | The waiver that the lead was started under has ended. |
+| `unit-differs`, `launcher-unavailable` | A unit is gone or is not the recorded one, or the launcher did not say. |
+| `holder-unreachable`, `holder-peer`, `holder-proof` | The holder did not answer, is not the recorded process, or the proof of the secret failed. |
+| `not-released`, `ended` | The holder does not show the lead as released, or shows that it has ended. |
+| `not-taken` | The checks ran out of time, the start was ended, or something else had begun to act on the lead. |
+
+A file that is there and cannot be used also has a line of its own,
+`lead handover: not used: CODE: ` and the reason.
+
+**What this means for the owner.**
+
+- A deploy puts a running lead under a new daemon without a new card. The start
+  that was approved goes on; nothing is started and nothing is approved again.
+- The lead's holder goes on with the build that it was started with, and so does
+  the lead. Only a new start uses the new build.
+- The lead still ends with the waiver that it was started under, however often
+  the daemon restarts. A renewal does not move that end. The daemon then stops
+  that lead alone and logs `stop ROLE who=expiry: stopped`. If the waiver of the
+  daemon ends first, every lead ends with it.
+- **To end all leads at a restart, stop them at the desk first** (see
+  [managed lead stops](desk-control.md#managed-lead-stops)). A lead that is
+  stopped, or whose stop is ordered, is never taken back. Do not count on a
+  deploy to end a lead.
+- A daemon from before this behaviour, for example after a rollback, does not
+  look for the file and leaves it where it is. It closes every lead. The file is
+  useless after 120 seconds, and the next daemon that knows it removes it.
 
 ### Ending the managed leads of one instance while the daemon is down
 
@@ -632,14 +722,18 @@ because the socket answers no other user (see [who may connect](#who-may-connect
 runuser -u DAEMON_USER -- LIB_DIR/DAEMON_EXE status --socket DAEMON_RUN/daemon.sock
 ```
 
-`DAEMON_RUN` is the `runtime_dir` of the managed configuration. A restart
-resumes nothing and adopts nothing: it puts every managed role whose newest
-launch may still hold a unit or an open name in the closing set with the reason
-`daemon-restart`, and logs
+`DAEMON_RUN` is the `runtime_dir` of the managed configuration. A restart puts
+every managed role whose newest launch may still hold a unit or an open name in
+the closing set with the reason `daemon-restart`, and logs
 
 ```text
-restart: 1 managed launch(es) may still hold a unit or an open name; each is closed (daemon-restart), and its role refuses a start until then
+restart: 1 managed launch(es) may still hold a unit or an open name; each is closed (daemon-restart) unless it is taken back before the daemon is ready, and its role refuses a start until then
 ```
+
+It starts nothing again. After a
+[planned restart](#leads-that-run-on-over-a-planned-restart) it takes back the
+leads that are proven to run on as they did, and these leave the set without a
+close. A lead whose units you ended here is not one of them.
 
 Once serving, the daemon tries each close at once and again every 10 s until it
 has the proof. Each try asks the launcher, for every unit of the launch, whether
@@ -872,8 +966,9 @@ whole unit name. A step marked read-only changes nothing.
    at step 2. If none is, report the role's line. With `not-done` nothing was
    stopped: report that too.
 
-   A restart of the daemon closes the launch too, but it also ends every other
-   managed lead. Use it only when no other lead runs.
+   A restart of the daemon closes the launch too. Without a new activation
+   record it also ends every other managed lead, so use it only when no other
+   lead runs.
 7. **Before the next start, remove the reason (this can change the host).** A
    reason that is still there makes the next launch fail in the same way. If
    step 2 showed a drop-in, look at the file and at who put it there, which is

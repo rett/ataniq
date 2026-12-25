@@ -273,10 +273,12 @@ receipt can leave no space for the pane or launch details.
 
 Once the daemon in the dev launch build has released the
 lead's start, it relays a read-only view of the holder's screen. Before release,
-after a stop, or after a daemon restart (which stops every managed lead), the
-view ends `no-launch` and the broker reports `View unavailable`. A release
-build reports the same for every view. Directory browsing and stop confirmations
-do not depend on the pane.
+after a stop, or after a daemon restart that stopped the lead, the view ends
+`no-launch` and the broker reports `View unavailable`. A restart stops every
+managed lead but those that
+[run on over a planned one](#after-a-managed-restart). A release build reports
+`View unavailable` for every view. Directory browsing and stop confirmations do
+not depend on the pane.
 
 ### The screen of a view
 
@@ -971,6 +973,18 @@ its views.
 
 ### After a managed restart
 
+A restart of the daemon ends the desk's connection and its views, and stops every
+managed lead, with one exception in the dev launch build. After a deploy, or
+after a renewal of the waiver and a restart, the daemon takes back each lead that
+it can prove to run on as it did (see
+[leads that run on over a planned restart](lead-daemon.md#leads-that-run-on-over-a-planned-restart)).
+Such a lead shows as running, without a new start card. Press `v` again for its
+view, and ask for a new window to control it. A start request for it is refused
+with `lead-running`. The lead still ends with the waiver that it was started
+under, also when the waiver was renewed since. To end all leads at a restart,
+stop them here first: a lead that is stopped, or whose stop is ordered, is not
+taken back.
+
 Before taking the desk listener the daemon verifies the
 [pinned control history](lead-daemon.md#managed-control-journal-recovery).
 It orders desk events and admissions by run and `desk_seq`. A gap,
@@ -1543,7 +1557,8 @@ request with `policy-unavailable` and raises no card. Approving the window
 gives no start grant.
 At the boot waiver's deadline, a new request or start is refused with
 `waiver-expired`, and a pending card's approval is void. The daemon requests
-stops for running leads. The launcher independently watches the deadline
+stops for running leads. A lead that ran on over a planned restart is stopped
+earlier if the waiver that it was started under ends earlier. The launcher independently watches the deadline
 while it is running with a trusted waiver-uses record.
 The desk operations replace the former dev-only root request command.
 
