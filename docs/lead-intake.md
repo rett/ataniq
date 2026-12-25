@@ -17,17 +17,22 @@ is untrusted. The owner's design decision R18 says how it comes out:
   fast-forward only. The owner signs off the execution-config paths one by
   one, and the gates run in a sandbox.
 
-`ataniq-intake` is the owner's command for this. It has nine subcommands.
-Six of them make the intake: `init`, `fetch`, `branches`, `review`, `verify` and
-`integrate`. Two, `connect` and `serve`, are the two halves of a
-fetch from a lead whose clone you cannot see, and you do not type them: git
-starts `connect` as the launcher that a sandbox template names, and a unit
-starts `serve` on the lead's side for each connection. The ninth, `classify`,
-lists the changed paths of a merge that come to the owner under a policy (see
-[the merge listing](#the-merge-listing)). Only those last three read standard
-input: for `connect` and `serve` it carries git's stream, and `classify` reads
-from it the changes that git listed. The command never asks a question. The
-sign-off is made of arguments you type.
+`ataniq-intake` is the command for this. On the scratch machine the coordinating
+lead runs `fetch`, `branches`, `review`, `verify` and `integrate --ordinary`
+under the project's policy; `integrate` with typed paths is the owner's, and no
+form moves develop, master or a release branch. Everywhere else it is the
+owner's command.
+
+It has nine subcommands. Six of them make the intake: `init`, `fetch`,
+`branches`, `review`, `verify` and `integrate`. Two, `connect` and `serve`, are
+the two halves of a fetch from a lead whose clone you cannot see, and you do not
+type them: git starts `connect` as the launcher that a sandbox template names,
+and a unit starts `serve` on the lead's side for each connection. The ninth,
+`classify`, lists the changed paths of a merge that come to the owner under a
+policy (see [the merge listing](#the-merge-listing)). Only those last three read
+standard input: for `connect` and `serve` it carries git's stream, and
+`classify` reads from it the changes that git listed. The command never asks a
+question. The sign-off is made of arguments that are typed.
 
 **Status: provisional.** Read these limits before you rely on it.
 
@@ -408,7 +413,9 @@ The command accepts this file as a template. That shows only that it parses.
 ## A remote source
 
 A managed lead's clone belongs to the lead's account, and the account that
-collects its work cannot see it. Its fetch is `fetch --remote --policy FILE`.
+collects its work cannot see it. The collecting account is the one that the
+coordinating lead already works under.
+Its fetch is `fetch --remote --policy FILE`.
 The two flags go only together; either alone is a usage error. The work moves
 through a socket between the two halves of the command, which you do not
 type. On the lead's side a unit listens on the socket and, for each
@@ -1434,7 +1441,10 @@ would be that account's word only.
   and a command without `--policy` does not know that there is a policy.
 - **No owner channel.** The sign-off is typed arguments, and the command cannot
   tell who typed them. That holds for both forms under a policy: a record with
-  the form `owner` says which form was typed, not who typed it. The lead whose
+  the form `owner` says which form was typed, not who typed it. Under a policy
+  the lead's form refuses what the owner must see, but the same account could
+  type the owner's form. What holds is the listing of owner-first paths before a
+  merge into develop (`classify`) and the owner's merge. The lead whose
   work it is cannot run `integrate`, because the mirror is
   read-only in its sandbox and the records folder is not mounted there. That is
   a job of the sandbox profile and is not checked here. The profile that

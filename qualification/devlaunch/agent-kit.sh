@@ -88,6 +88,17 @@
 # after). A failed start is searched through the journals of the holder, the
 # launcher and the daemon.
 #
+# One more thing reaches below the state folder, and it is no agent: the
+# exchange unit that root installs for the project. For each connection of the
+# collecting account it starts, as the workload user, a view that holds only
+# the lead's tree, read-only, and the system's programs; it has no network, no
+# process list and no other folder of the workspace, so it cannot see the
+# login. It checks the view, then serves the commits of the tree's repository
+# and nothing else. The coordinating lead reads only what passed the checks and
+# lies in the exchange mirror, outside every workspace. No agent opens the tree
+# or its repository, and none reads what a fetch refused: a refusal shows kinds
+# and counts. The socket is closed before the workspace is removed.
+#
 # Exit status: 0 done (the self-test: all checks passed); 1 the self-test
 # failed, or a write failed after OUT was made (failed: DETAIL, OUT kept);
 # 2 refused before anything was made (refused: CODE DETAIL), or usage.
