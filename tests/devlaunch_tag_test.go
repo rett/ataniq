@@ -2840,9 +2840,9 @@ func TestDevLaunchBuildTarget(t *testing.T) {
 		requireInstructionImport(t, instructionEntry)
 		row := instructionRow(t, "make devlaunch-build")
 		requirePhrases(t, row, "Sole build with the dev tag", "`build/devlaunch/`", "No release, CI job or other target uses or depends on it",
-			"The deploy kit installs the dev authority-host witness (`ataniq-witness-devlaunch`) with the others. It has no unit. The lead may run it by hand on the scratch machine only, for the render-broker anchor only, with throwaway keys made there, each run logged",
+			"The deploy kit installs the dev authority-host witness (`ataniq-witness-devlaunch`) with the others. It has no unit. The lead may run it by hand on scratch only, for the render-broker anchor only, with throwaway keys made there, each run logged",
 			"Its other keys, slot and certificate are the owner's", "daemon, holder, launcher, home, authority-host witness, render broker and render witness",
-			"The dev render units are installed by the dev install kit and never started by it", "`./tests/ -run 'DevLaunchTag\\|DevLaunchBuild'`")
+			"The dev install kit installs the dev render units and never starts them", "`./tests/ -run 'DevLaunchTag\\|DevLaunchBuild'`")
 		rules := agentInstructions(t)
 		requirePhrases(t, rules, "An agent never runs a file of `build/devlaunch/`",
 			"The `ataniq_devlaunch` tag is for the scratch machine only", "Never pair it with the canary or owner channel tag",

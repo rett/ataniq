@@ -2277,11 +2277,9 @@ func devLaunchKitAgentRule(t *testing.T) {
 	row := instructionRow(t, "qualification/devlaunch/prepare.sh")
 	requireAgentModeDeclaration(t, row, "`--dry` or `--self-test` only, never as root")
 	requirePhrases(t, row,
-		"It writes into a new folder outside the checkout",
-		"Lead alone runs `--write` unprivileged on the scratch machine only, never on the authority host or the AI host",
+		"Lead alone runs `--write` unprivileged on the scratch machine only, never on the authority host or the AI host, into a new folder outside the checkout",
 		"The kit refuses a production marker of `internal/hostlayout` or a missing dev config folder",
-		"The kit never runs as root and runs none of the printed steps",
-		"It installs no file, writes no unit file, never starts, enables or reloads a unit, and runs no `systemctl`, `sudo`, `runuser` or `ssh` and no executable of the managed path",
+		"It runs none of the printed steps, installs no file, writes no unit file, never starts, enables or reloads a unit, and runs no `systemctl`, `sudo`, `runuser` or `ssh` and no executable of the managed path",
 		"The waiver, production pins file, seat pairing and teardown stay the owner's, as do the dev witness's keys",
 		"Every start needs the seat decision", "`./tests/ -run DevLaunchKit`",
 		"(qualification/devlaunch/README.md#the-configuration-kit)")

@@ -2864,16 +2864,16 @@ func devLaunchDeployAgentRule(t *testing.T) {
 		"Lead alone runs `--run HOST` on the scratch machine only, never on the authority host or the AI host",
 		"It copies the twelve executables and their manifest into the lead's stage folder on HOST",
 		"It refuses while a managed lead unit is loaded or cannot be listed, unless `--end-leads` is given, and stops no lead itself",
-		"HOST is always an argument", "Keep host names out of the repository", "Every start needs the seat decision",
+		"HOST is always an argument", "Every start needs the seat decision",
 		"(qualification/devlaunch/README.md)", "`./tests/ -run DevLaunchDeploy`")
 	forbidPhrases(t, row, "qualify.sh", "canary-run.sh", "canary-prepare.sh", "canary-reset.sh", "prepare.sh --", "ap14-level1.sh", "svc-users.sh", "desk-kit.sh")
 	helper := instructionRow(t, "qualification/devlaunch/deploy-root.sh")
 	requireAgentModeDeclaration(t, helper, "`--self-test` only")
-	requirePhrases(t, helper, "The standalone self-test makes its own sample trees",
-		"Go tests exercise only that mode, on sample trees",
+	requirePhrases(t, helper, "Standalone it makes its own sample trees",
+		"Go tests run only that mode, on sample trees",
 		"Other modes run only through the lead's `deploy.sh --run`, which invokes the owner-installed copy `/usr/lib/ataniq-devlaunch/ataniq-devlaunch-deploy` as root through the owner's sudo rule on the scratch machine only, never on the authority host or the AI host",
 		"The helper refuses production markers or missing dev folders",
-		"It installs the twelve executables into `/usr/lib/ataniq-devlaunch/`. ",
+		"It installs the twelve executables beside itself. ",
 		"It never queries, restarts, enables or starts a witness unit",
 		"It rewrites only the launcher's digests and the dev waiver's `builds` and epoch (+1), never production pins",
 		"It restarts only running dev service units and creates, enables or starts none",
@@ -2895,7 +2895,8 @@ func devLaunchDeployAgentRule(t *testing.T) {
 		}
 	}
 	rules := agentInstructions(t)
-	requirePhrases(t, rules, "`ataniqd activation set-builds` only as the lead's user, never as root")
+	requirePhrases(t, rules, "`ataniqd activation set-builds` only as the lead's user, never as root",
+		"Keep private names (hosts, users, home paths) and secrets out of files and commit messages.")
 	forbidPhrases(t, rules, "writes neither the waiver")
 }
 

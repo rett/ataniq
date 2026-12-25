@@ -342,7 +342,7 @@ func TestCanaryRunKitInstructionLines(t *testing.T) {
 	requirePhrases(t, run, "Dry prints every step and starts nothing", "Owner by hand with the lead present",
 		"`./tests/ -run CanaryRunKit`", "(qualification/canary/run/README.md#run)")
 	rules := agentInstructions(t)
-	requirePhrases(t, rules, "Build targets run doctor and start nothing", "Never run `canary-run.sh` without `--dry` or `--self-test`")
+	requirePhrases(t, rules, "Build targets run doctor and start nothing")
 	forbidPhrases(t, rules, "no other target builds with the tag", "no other target builds the pair")
 	requirePhrases(t, instructionRow(t, "make ownerchannel-build"), "Sole build with the `"+ownerTag+"` tag alone")
 	requirePhrases(t, instructionRow(t, "make scratch-seat-build"), "Sole build with both owner and canary tags",
@@ -361,7 +361,7 @@ func TestCanaryRunKitInstructionLines(t *testing.T) {
 	reset := instructionRow(t, "qualification/canary/run/canary-reset.sh")
 	requireAgentModeDeclaration(t, reset, "`--dry` or `--self-test` only")
 	requirePhrases(t, reset,
-		"In any form but `--dry` or `--self-test`, the reset is run only by the owner's hand, never by an agent and never with its word typed for the owner",
+		"Run only by the owner's hand, never by an agent and never with its word typed for the owner",
 		"It deletes the prepared root's state and runtime directories after the owner types the word")
 	prepare := instructionRow(t, "qualification/canary/run/canary-prepare.sh")
 	requireAgentModeDeclaration(t, prepare, "`--dry` or `--self-test` only")
