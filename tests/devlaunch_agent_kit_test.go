@@ -9020,10 +9020,12 @@ func dlakXWant(t *testing.T) map[string][]string {
 			view + ` /usr/bin/ls /proc; echo "status $?"`,
 		},
 		"exchange-off": {
-			"systemctl disable --now " + dlakXSocket,
+			"systemctl stop " + dlakXSocket,
+			"systemctl disable " + dlakXSocket,
 			"systemctl stop 'ataniq-dev-exchange-sample@*.service'",
-			"rm -- " + dlakXUnits + dlakXSocket + " " + dlakXUnits + dlakXService,
+			"rm -f -- " + dlakXUnits + dlakXSocket + " " + dlakXUnits + dlakXService,
 			"systemctl daemon-reload",
+			"systemctl is-active " + dlakXSocket,
 		},
 	}
 }
@@ -9038,6 +9040,26 @@ func dlakXCommands(t *testing.T) {
 			if !slices.Equal(s.cmds, want) {
 				t.Errorf("%s: the commands of %s are\n%s\nwant\n%s", dir, s.id, strings.Join(s.cmds, "\n"), strings.Join(want, "\n"))
 			}
+		}
+	}
+	// exchange-off works when a unit file is gone. A disable --now may fail on the
+	// missing file before it stops anything, so the stop of the socket is a command
+	// of its own and the first. No connection starts an instance after it, the
+	// instances end before their file goes, and the last command shows the state.
+	dlakUnprivileged(t)
+	for _, x := range dlakXRuns() {
+		out, _ := x.run(t, "")
+		cmds := dlakStepByID(dlakXSteps(t, dlakXOut(t, out, "STEPS")), "exchange-off").cmds
+		last := -1
+		for _, start := range []string{"systemctl stop " + dlakXSocket, "systemctl disable ", "systemctl stop 'ataniq-dev-exchange-sample@", "rm -f -- ", "systemctl daemon-reload", "systemctl is-active " + dlakXSocket} {
+			at := slices.IndexFunc(cmds, func(c string) bool { return strings.HasPrefix(c, start) })
+			if at != last+1 {
+				t.Errorf("%s: exchange-off has %q as command %d, want %d: %q", x.name, start, at+1, last+2, cmds)
+			}
+			last = at
+		}
+		if last != len(cmds)-1 || strings.Contains(strings.Join(cmds, "\n"), "--now") {
+			t.Errorf("%s: exchange-off does not end with the state of the socket, or stops it by a disable --now: %q", x.name, cmds)
 		}
 	}
 }
@@ -9133,8 +9155,10 @@ func dlakXWords(t *testing.T) {
 				"exactly the line ataniq-intake connect: refused: connect, and then status 1.", "A socket that is off gives the same line", "On anything else do exchange-off, stop and report."},
 			"exchange-off": {"stop and disable the socket unit, end every collection that still runs, remove the two unit files and reload the unit manager.", dlakXKeep, "before the workspace is removed",
 				"whenever the systemd-analyze of exchange-units printed a line or exchange-check did not pass.",
-				"so it ends every collection that still runs. It comes before the rm", "its limit of 660 seconds, the limit of a collection while the socket is on.",
-				"The policy and the template of exchange-policy stay installed in /etc/ataniq-devlaunch/exchange."},
+				"Type every command, also when an earlier one says that the unit is not loaded or that its file does not exist, because the files may be gone already.",
+				"The third command stops every service instance of this project, so it ends every collection that still runs. It comes before the rm", "its limit of 660 seconds, the limit of a collection while the socket is on.",
+				"The policy and the template of exchange-policy stay installed in /etc/ataniq-devlaunch/exchange.",
+				"The last command must not print active: inactive or unknown is right. If it prints active, stop and report."},
 		} {
 			for _, p := range phrases {
 				if text := dlakStepByID(steps, id).text; !strings.Contains(text, p) {
@@ -9174,6 +9198,8 @@ func dlakXGuide(t *testing.T) {
 		"it gets no part of the managed leads' network limit, `provider-only/1`", "`exchange-check` shows the view only for a stand-in workspace.",
 		"`ataniq-intake connect: refused: connect`", dlakXKeep, "the removal: stops and disables the socket unit, stops every service instance of the project, removes the two files",
 		"It ends every collection that still runs", "The policy and the template stay installed.",
+		"Type every command, also when an earlier one says that the unit is not loaded or that its file does not exist, because the files may be gone already.",
+		"The last command, `systemctl is-active`, must not print `active`: `inactive` or `unknown` is right. If it prints `active`, stop and report.",
 		"a stand-in that has its stamp gets no exchange steps from the kit: use a new project for it.",
 		"They may be typed on their own while the lead runs, and then only these", "The other steps of an update wait until the lead has ended."} {
 		if !strings.Contains(flat, want) {

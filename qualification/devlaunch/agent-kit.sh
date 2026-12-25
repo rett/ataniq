@@ -2075,11 +2075,13 @@ exchange_steps() {
     cmd "$S_W $X_VIEW /usr/bin/ls -1A / /ataniq $K_EXCHANGE_INSIDE"
     cmd "$S_W $X_VIEW /usr/bin/ls /proc; echo \"status \$?\""
   fi
-  step exchange-off "stop and disable the socket unit, end every collection that still runs, remove the two unit files and reload the unit manager. $K_EXCHANGE_KEEP Do this step before the workspace is removed, and whenever the systemd-analyze of exchange-units printed a line or exchange-check did not pass. The second command stops every service instance of this project, so it ends every collection that still runs. It comes before the rm, because an instance whose unit file is gone may lose its limit of $K_EXCHANGE_SECONDS seconds, the limit of a collection while the socket is on. The policy and the template of exchange-policy stay installed in $D_XDIR."
-  cmd "systemctl disable --now $X_SOCKET"
+  step exchange-off "stop and disable the socket unit, end every collection that still runs, remove the two unit files and reload the unit manager. $K_EXCHANGE_KEEP Do this step before the workspace is removed, and whenever the systemd-analyze of exchange-units printed a line or exchange-check did not pass. Type every command, also when an earlier one says that the unit is not loaded or that its file does not exist, because the files may be gone already. The third command stops every service instance of this project, so it ends every collection that still runs. It comes before the rm, because an instance whose unit file is gone may lose its limit of $K_EXCHANGE_SECONDS seconds, the limit of a collection while the socket is on. The policy and the template of exchange-policy stay installed in $D_XDIR. The last command must not print active: inactive or unknown is right. If it prints active, stop and report."
+  cmd "systemctl stop $X_SOCKET"
+  cmd "systemctl disable $X_SOCKET"
   cmd "systemctl stop '$K_EXCHANGE_UNIT$S_PROJECT@*.service'"
-  cmd "rm -- $D_XSOCKET $D_XSERVICE"
+  cmd "rm -f -- $D_XSOCKET $D_XSERVICE"
   cmd 'systemctl daemon-reload'
+  cmd "systemctl is-active $X_SOCKET"
 }
 
 # --- --dry ---------------------------------------------------------------------

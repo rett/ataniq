@@ -2531,9 +2531,13 @@ The steps, in the order they print, after all others:
    view: `/`, `/ataniq` and `/ataniq/clone`, and a try to list `/proc`, which must fail.
 5. `exchange-off` (root, lead): the removal: stops and disables the socket unit, stops
    every service instance of the project, removes the two files and reloads the unit
-   manager. It comes before the workspace is removed. It ends every collection that
-   still runs, and it does so before the files go: an instance whose unit file is gone
-   may lose its time limit. The policy and the template stay installed.
+   manager. It comes before the workspace is removed. Type every command, also when an
+   earlier one says that the unit is not loaded or that its file does not exist, because
+   the files may be gone already. It ends every collection that still runs, and it does
+   so before the files go: an instance whose unit file is gone may lose its time limit.
+   The policy and the template stay installed. The last command, `systemctl is-active`,
+   must not print `active`: `inactive` or `unknown` is right. If it prints `active`,
+   stop and report.
 
 `exchange-check` shows the view only for a stand-in workspace. A Claude lead's holds a
 login, and a workspace that holds a login is looked at by no one. The kit then prints
