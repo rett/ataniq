@@ -336,8 +336,8 @@ type sendPrompt struct {
 	// pressed the confirm key (see submitSend).
 	request clientapi.LeadSend
 	text    string
-	// uncertain is the command ID of the earlier send to this launch whose
-	// outcome the desk does not know, which the confirmation names.
+	// uncertain is the command ID of the earlier send to this launch that the
+	// confirmation names (see uncertainSend).
 	uncertain string
 }
 
@@ -423,6 +423,12 @@ func (s *deskState) submitSend(ctx context.Context, c deskRPC, shown desk.Confir
 	req.UncertainID = s.send.uncertain
 	kept := s.send.uncertain
 	s.send = sendPrompt{}
+	// From here this send counts for its launch, also when its reply is lost.
+	// Only a refusal that settled nothing puts the message named before back.
+	named := s.pending.named
+	if named.target == shown.Target && named.launch == shown.Launch {
+		s.pending.named = namedSend{}
+	}
 	s.pending.add(pendingCommand{shown.Target, clientapi.ReceiptLookup{Op: clientapi.OpLeadSend, Command: req.Command()}, "unknown"})
 	s.note, *outcome = "", ""
 	var raw json.RawMessage
@@ -433,6 +439,7 @@ func (s *deskState) submitSend(ctx context.Context, c deskRPC, shown desk.Confir
 			// and the uncertain send it named stays unresolved. The next try
 			// gets a new command ID.
 			s.pending.settle()
+			s.pending.named = named
 			*outcome = sendRefusedWords(reason)
 			s.note = *outcome
 			return nil
@@ -441,6 +448,7 @@ func (s *deskState) submitSend(ctx context.Context, c deskRPC, shown desk.Confir
 		if errors.As(err, &refused) {
 			// Nothing was admitted: the draft stays for another try.
 			s.pending.settle()
+			s.pending.named = named
 			*outcome = refused.Error() + " (" + req.CommandID + ")"
 			s.note = *outcome
 			return nil
@@ -460,9 +468,21 @@ func (s *deskState) submitSend(ctx context.Context, c deskRPC, shown desk.Confir
 	// the uncertain one; an uncertain send takes its place.
 	if receipt.Result != "not-done" || slices.Contains(holderReasons, receipt.Reason) {
 		s.pending.forget(clientapi.OpLeadSend, kept)
+		return nil
+	}
+	s.pending.named = named
+	if receipt.UncertainID != "" {
+		s.pending.named = namedSend{shown.Target, shown.Launch, receipt.UncertainID}
 	}
 	return nil
 }
+
+// namedSend is the message that the daemon named when it refused a send to a
+// locked launch: the only one that opens the launch again. It may be another
+// desk's, or from before this login. The desk keeps one, the latest of any lead:
+// the next refusal for another names its message again. It is no command of this
+// desk, so r, n and the exit diagnostic do not have it.
+type namedSend struct{ target, launch, id string }
 
 // holderReasons are the reasons of a send that the lead's holder refused:
 // the send went to the holder, so the daemon settled the launch's uncertain
@@ -516,10 +536,14 @@ func sendRefusedWords(reason string) string {
 	return "not sent: refused before it was admitted"
 }
 
-// uncertainSend is the command ID of the latest send to target at launch
-// whose outcome the desk does not know: its reply was lost, or it is
-// uncertain. A send to that launch names it once the owner confirms.
+// uncertainSend is the command ID that a send to target at launch names once
+// the owner confirms: the one the daemon named for that launch, or else the
+// latest send of this desk to it whose outcome the desk does not know, because
+// its reply was lost or it is uncertain.
 func (p *pendingCommands) uncertainSend(target, launch string) string {
+	if p.named.id != "" && p.named.target == target && p.named.launch == launch {
+		return p.named.id
+	}
 	for i := p.count - 1; i >= 0; i-- {
 		it := p.items[i]
 		if it.Op == clientapi.OpLeadSend && it.target == target && it.Command.Launch == launch {
@@ -578,7 +602,7 @@ func (s *deskState) dropEndedSends(o *deskOutcome) {
 	if s.note != "" && s.note != o.dropNote {
 		return
 	}
-	var kept pendingCommands
+	kept := pendingCommands{named: s.pending.named}
 	var dropped []string
 	for _, it := range s.pending.items[:s.pending.count] {
 		if it.Op == clientapi.OpLeadSend && s.launchEnded(it.target, it.Command.Launch) {

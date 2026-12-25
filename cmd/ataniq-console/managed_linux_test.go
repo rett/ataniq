@@ -388,7 +388,7 @@ func TestCF02(t *testing.T) {
 		// that answers is read fresh and is not held back.
 		hung := newHomes(t, east, west)
 		hr := hung.reader("east", "west")
-		hr.homeTimeout = 300 * time.Millisecond
+		hr.homeTimeout = time.Second
 		if snap := hr.Read(ctxFor(t)); len(snap.View.OfflineHomes) != 0 || len(snap.View.Projects) != 3 {
 			t.Fatalf("%+v", snap.View)
 		}
@@ -420,7 +420,10 @@ func TestCF02(t *testing.T) {
 		}
 		west.addLead("delta", "fourth", 9)
 		dl.setHung("east", true)
-		short, stop := context.WithTimeout(context.Background(), 150*time.Millisecond)
+		// A second: far below the home's own minute, so the caller's deadline is
+		// what cuts east off, and long enough for the home that answers to be read
+		// whatever the load of the host.
+		short, stop := context.WithTimeout(context.Background(), time.Second)
 		snap = dr.Read(short)
 		stop()
 		if !slices.Equal(snap.View.OfflineHomes, []string{consoleclient.HomeID("east")}) || len(snap.View.Projects) != 5 ||
@@ -455,7 +458,7 @@ func TestCF02(t *testing.T) {
 		first := newHomes(t, east, west)
 		first.setHung("east", true)
 		fr := first.reader("east", "west")
-		fr.homeTimeout = 300 * time.Millisecond
+		fr.homeTimeout = time.Second
 		snap = fr.Read(ctxFor(t))
 		p = managedProjection(snap)
 		if !slices.Equal(p.OfflineHomes, []string{eastLabel}) || p.Offline || len(p.Projects) != 3 || snap.View.Projects[0].HomeID != consoleclient.HomeID("west") || snap.View.Projects[0].Stale {

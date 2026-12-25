@@ -513,21 +513,58 @@ func TestClientTakesSilenceForDeath(t *testing.T) {
 	untilTrue(t, "a second connection", func() bool { return conns.Load() >= 2 })
 }
 
+// The link is idle for four idle timeouts of the server (300 ms) and three
+// dead-after times of the client (250 ms), and only the pings, 50 ms apart,
+// keep it up. The test runs in virtual time on an in-memory listener: a real
+// clock would let a pause of about 200 ms of either end, which a busy host
+// causes, break a link that the pings keep up, and the test then could not
+// tell that from a client that does not ping.
 func TestClientStaysConnectedOnAnIdleLinkByPinging(t *testing.T) {
-	leakCheck(t)
-	e := startServer(t, func(c *ServerConfig) { c.IdleTimeout = 300 * time.Millisecond; bigRate(c) }, echo())
-	c := dial(t, e, func(cfg *ClientConfig) {
-		cfg.PingInterval = 50 * time.Millisecond
-		cfg.DeadAfter = 250 * time.Millisecond
+	synctest.Test(t, func(t *testing.T) {
+		ln := newPresListener()
+		srv, seat := newID(t, "gate"), newID(t, "seat")
+		cfg := ServerConfig{
+			TLS:         ServerTLS(srv, []string{seat.Fingerprint()}),
+			Caps:        []string{"owner.read", "seat.pair"},
+			IdleTimeout: 300 * time.Millisecond,
+		}
+		bigRate(&cfg)
+		ctx, cancel := context.WithCancel(context.Background())
+		served := make(chan struct{})
+		go func() {
+			defer close(served)
+			Serve(ctx, ln, cfg, echo())
+		}()
+		c, err := Dial(ctx, "gate.example.invalid:7443", ClientConfig{
+			TLS:          ClientTLS(seat, srv.Fingerprint(), "gate.example.invalid"),
+			Caps:         []string{"owner.read"},
+			PingInterval: 50 * time.Millisecond,
+			DeadAfter:    250 * time.Millisecond,
+			BackoffMin:   10 * time.Millisecond,
+			BackoffMax:   80 * time.Millisecond,
+			Dial:         ln.dial,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Everything that was started ends before the bubble does.
+		defer func() {
+			c.Close()
+			cancel()
+			<-served
+		}()
+		since, ok := c.Connected()
+		if !ok {
+			t.Fatalf("dial: not connected after Dial returned (%v)", c.LastError())
+		}
+		time.Sleep(1200 * time.Millisecond) // four idle timeouts
+		if s2, ok := c.Connected(); !ok || !s2.Equal(since) {
+			t.Fatalf("the connection was lost and remade: %v %v (was %v)", s2, ok, since)
+		}
+		if err := c.Call(context.Background(), "owner.list", nil, nil); err != nil {
+			t.Fatal(err)
+		}
 	})
-	since, _ := c.Connected()
-	time.Sleep(1200 * time.Millisecond) // four idle timeouts
-	if s2, ok := c.Connected(); !ok || !s2.Equal(since) {
-		t.Fatalf("the connection was lost and remade: %v %v (was %v)", s2, ok, since)
-	}
-	if err := c.Call(context.Background(), "owner.list", nil, nil); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func TestClientWithoutPingsIsClosedByTheServer(t *testing.T) {
