@@ -8,6 +8,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"ataniq/internal/activation"
@@ -16,10 +17,11 @@ import (
 )
 
 // A dev waiver may say phase 1 or 2. A waiver of phase 2 passes the dev start
-// checks as one of phase 1 does, and adds one operation, send: the desk's
-// windows may then allow send beside stop and start, never interrupt. The
-// phase alone sends nothing: a window must list send, and the lead's holder
-// must say it takes messages (devlaunch_send_linux_test.go).
+// checks as one of phase 1 does, and adds two operations, send and interrupt:
+// the desk's windows may then allow them beside stop and start. The phase
+// alone sends and interrupts nothing: a window must list the operation, and
+// the lead's holder must say it takes messages, or an interrupt
+// (devlaunch_send_linux_test.go, devlaunch_interrupt_linux_test.go).
 
 // phaseTwoDrive is preflightDevDrive with a valid waiver of phase 2.
 func phaseTwoDrive(x *mrRun) {
@@ -76,38 +78,46 @@ func TestDevWaiverPhaseTwo(t *testing.T) {
 		}
 	})
 
-	t.Run("AddsSendOnly", func(t *testing.T) {
+	t.Run("AddsSendAndInterrupt", func(t *testing.T) {
+		withInterrupt := [][]deskcontrol.Op{
+			{deskcontrol.OpInterrupt}, {deskcontrol.OpStart, deskcontrol.OpInterrupt},
+			{deskcontrol.OpStop, deskcontrol.OpStart, deskcontrol.OpSend, deskcontrol.OpInterrupt},
+		}
+		request := func(f *startFixture, ops []deskcontrol.Op) error {
+			p := f.x.r.owner()
+			_, err := f.m.desk.Request(p, f.m.desk.State(p).Conn, deskcontrol.WindowRequest{Ops: ops, Targets: f.m.targetsOf(p), Nonce: cgNonce})
+			return err
+		}
 		f := newStartFixtureWith(t, phaseTwoDrive)
 		if st := f.m.drive.readActivation(); st.Verified == nil || st.Verified.Record.Phase != 2 {
 			t.Fatalf("the composed drive reads %+v, want a waiver of phase 2", st)
 		}
 		p := f.x.r.owner()
-		targets := f.m.targetsOf(p)
-		request := func(ops ...deskcontrol.Op) error {
-			_, err := f.m.desk.Request(p, f.m.desk.State(p).Conn, deskcontrol.WindowRequest{Ops: ops, Targets: targets, Nonce: cgNonce})
-			return err
-		}
-		// A request that names interrupt is malformed for this desk.
-		for _, ops := range [][]deskcontrol.Op{
-			{deskcontrol.OpInterrupt}, {deskcontrol.OpStart, deskcontrol.OpInterrupt},
-			{deskcontrol.OpStop, deskcontrol.OpStart, deskcontrol.OpSend, deskcontrol.OpInterrupt},
-		} {
-			if err := request(ops...); !errors.Is(err, deskcontrol.ErrBadRequest) {
-				t.Errorf("a window request for %v: %v, want %v", ops, err, deskcontrol.ErrBadRequest)
-			}
-		}
-		// Stop, start and send pass that check and meet the open window
-		// instead.
-		for _, ops := range [][]deskcontrol.Op{
+		// Stop, start, send and interrupt pass the check of the request and
+		// meet the open window instead.
+		for _, ops := range append([][]deskcontrol.Op{
 			{deskcontrol.OpStop, deskcontrol.OpStart}, {deskcontrol.OpSend}, {deskcontrol.OpStop, deskcontrol.OpSend},
 			{deskcontrol.OpStop, deskcontrol.OpStart, deskcontrol.OpSend},
-		} {
-			if err := request(ops...); !errors.Is(err, deskcontrol.ErrWindowOpen) {
+		}, withInterrupt...) {
+			if err := request(f, ops); !errors.Is(err, deskcontrol.ErrWindowOpen) {
 				t.Errorf("a window request for %v: %v, want %v", ops, err, deskcontrol.ErrWindowOpen)
 			}
 		}
 		if w := f.m.desk.State(p).Window; w == nil || !slices.Equal(w.Ops, []deskcontrol.Op{deskcontrol.OpStart}) {
 			t.Errorf("the open window is %+v, want one that allows start alone", w)
+		}
+
+		// At phase 1 a request that names interrupt is malformed.
+		var phase atomic.Int64
+		phase.Store(1)
+		one := newStartFixtureWith(t, func(x *mrRun) { phaseDrive(x, &phase) })
+		if st := one.m.drive.readActivation(); st.Verified == nil || st.Verified.Record.Phase != 1 {
+			t.Fatalf("the composed drive reads %+v, want a waiver of phase 1", st)
+		}
+		for _, ops := range withInterrupt {
+			if err := request(one, ops); !errors.Is(err, deskcontrol.ErrBadRequest) {
+				t.Errorf("phase 1: a window request for %v: %v, want %v", ops, err, deskcontrol.ErrBadRequest)
+			}
 		}
 	})
 }

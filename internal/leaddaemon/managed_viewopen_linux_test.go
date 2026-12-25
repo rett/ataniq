@@ -417,7 +417,7 @@ func testViewFilesUntaggedNoPaths(t *testing.T) {
 		"path/filepath": true, "log": true, "log/slog": true,
 	}
 	forbiddenNames := map[string]bool{
-		"TypeInput": true, "TypePaste": true, "TypeResize": true, "OpInject": true,
+		"TypeInput": true, "TypePaste": true, "TypeResize": true, "OpInject": true, "OpInterrupt": true,
 		"OpReleaseWriter": true, "OpStop": true, "OpDrain": true, "RoleWriter": true,
 	}
 	for _, name := range []string{"managed_viewrelay_linux.go", "managed_viewopen_linux.go"} {

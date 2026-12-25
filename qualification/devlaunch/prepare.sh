@@ -15,8 +15,9 @@
 #   prepare.sh --write OUT --inputs FILE [--daemon-export FILE] [--home-pins FILE] [--waiver-phase 1|2]
 #
 # The waiver draft says phase 1 unless --waiver-phase 2 is given. Phase 2 lets
-# the desk send messages to a running lead when a control window lists send;
-# a message approves nothing. The kit says so when it writes such a draft.
+# the desk send messages to a running lead when a control window lists send,
+# and interrupt one when a window lists interrupt; a message or an interrupt
+# approves nothing. The kit says so when it writes such a draft.
 #
 # Who runs what. --write is the lead's to run, on the scratch machine only,
 # never on the authority host or the AI host: it refuses a host that shows a
@@ -114,7 +115,7 @@ HERE=''
 WAIVER_PHASE=1
 PHASE_GIVEN=0
 # What the kit prints when it writes a draft of phase 2.
-PHASE2_TEXT='waiver phase 2: with this waiver the desk may send messages to a running lead when a control window lists send. A message approves nothing.'
+PHASE2_TEXT='waiver phase 2: with this waiver the desk may send messages to a running lead when a control window lists send, and may interrupt one when a window lists interrupt. A message or an interrupt approves nothing.'
 # The words that only a desk which takes the recordings line of desk.conf
 # holds: the error of cmd/ataniq-desk parseConf for a second recordings line.
 # An older desk refuses the whole file, and the desk account then cannot open

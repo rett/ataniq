@@ -47,7 +47,7 @@ func TestControlWindowSend(t *testing.T) {
 			c.Window.Ops = ops
 			f.cards[c.ID] = c
 			page := r.body(t, "/cards/"+c.ID, s)
-			if strings.Contains(page, "<dt>Messages</dt>") || strings.Contains(page, "approves nothing") {
+			if strings.Contains(page, "<dt>Messages</dt>") || strings.Contains(page, "A message approves nothing") {
 				t.Errorf("ops %q: the card speaks of messages", ops)
 			}
 		}
