@@ -10,14 +10,21 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
 
+	"ataniq/internal/activation"
+	"ataniq/internal/assignment"
+	"ataniq/internal/controljournal"
 	"ataniq/internal/homeclient"
 	"ataniq/internal/leadholder/wire"
+	"ataniq/internal/leadlock"
 	"ataniq/internal/leadregistry"
 	"ataniq/internal/leadrole"
 	"ataniq/internal/pidfd"
@@ -26,7 +33,9 @@ import (
 
 // This file holds the lead handover: one file, used once, that carries the
 // launch secrets of the running managed leads from a daemon that ends in a
-// planned restart to the daemon that starts next. Nothing calls it yet.
+// planned restart to the daemon that starts next. The daemon writes it when it
+// stops (handOver). Nothing takes it yet: a daemon that refuses to start
+// removes it (RemoveHandover).
 //
 // It is the only file of the package that may take secrets out of the table
 // to write them. The rules that keep them safe:
@@ -754,4 +763,287 @@ func (f *handoverFile) checkTaken(h *leadHandover, want handoverWant) error {
 		return refuseHandover(handoverBuild, "the file is for another daemon executable", nil)
 	}
 	return nil
+}
+
+// The reasons for which a daemon that stops writes no file. The first five
+// say that the restart is not a planned one.
+const (
+	// handoverRecordInvalid: there is no activation record that is valid now.
+	handoverRecordInvalid = "record-invalid"
+	// handoverRecordSame: the record is the one the daemon started with.
+	handoverRecordSame = "record-same"
+	// handoverRecordNotNewer: another record, whose epoch is not higher.
+	handoverRecordNotNewer = "record-not-newer"
+	// handoverRecordNoBuild: the record names no daemon executable.
+	handoverRecordNoBuild = "record-no-build"
+	// handoverRecordDiffers: the record permits something else than the one
+	// the daemon started with.
+	handoverRecordDiffers = "record-differs"
+
+	// handoverNotSealed: the control journal was not sealed.
+	handoverNotSealed = "control-not-sealed"
+	// handoverUnreadable: the control journal or the registry cannot be read.
+	handoverUnreadable = "state-unreadable"
+	// handoverNoLead: no lead qualifies.
+	handoverNoLead = "no-lead"
+)
+
+// devHandoverConfig is the handover's part of ManagedConfig.
+type devHandoverConfig struct {
+	// Handover tells a planned restart from any other stop. Without one the
+	// daemon writes no file.
+	Handover *DevHandover
+}
+
+// DevHandover is the activation record that this daemon started with, and the
+// way to read the record that is installed when it stops.
+//
+// The daemon cannot tell one stop signal from another. A planned restart is one
+// where root has already installed the next record: a deploy and a renewal of
+// the waiver both do that before they restart the daemon.
+type DevHandover struct {
+	started activation.Verified
+	read    func() activation.State
+	// place changes the file's place before it is used. Tests only.
+	place func(*handoverFile)
+}
+
+// NewDevHandover takes the record that the daemon started with and the reader
+// that read it.
+func NewDevHandover(started activation.Verified, read func() activation.State) *DevHandover {
+	return &DevHandover{started: started, read: read}
+}
+
+// next reads the installed record again. It returns the record if the stop is
+// part of a planned restart, and otherwise the reason why it is not.
+func (d *DevHandover) next() (activation.Verified, string) {
+	st := d.read()
+	if st.Status != activation.Valid || st.Verified == nil {
+		return activation.Verified{}, handoverRecordInvalid
+	}
+	v := *st.Verified
+	switch {
+	case v.Digest == d.started.Digest:
+		return activation.Verified{}, handoverRecordSame
+	case v.Record.ActivationEpoch <= d.started.Record.ActivationEpoch:
+		return activation.Verified{}, handoverRecordNotNewer
+	case !handoverHex(v.Record.Builds.Ataniqd, 2*sha256.Size):
+		return activation.Verified{}, handoverRecordNoBuild
+	case !onlyRenewed(d.started.Record, v.Record):
+		return activation.Verified{}, handoverRecordDiffers
+	}
+	return v, ""
+}
+
+// onlyRenewed reports whether next is old but for the members that a deploy or
+// a renewal changes: the epoch, the builds and the two times. The whole records
+// are compared, so a member that is added to the record later counts as a
+// difference until it is listed here.
+func onlyRenewed(old, next activation.Record) bool {
+	old.ActivationEpoch = next.ActivationEpoch
+	old.Builds = next.Builds
+	old.SignedAt = next.SignedAt
+	old.Waiver.NotAfter = next.Waiver.NotAfter
+	return reflect.DeepEqual(old, next)
+}
+
+// waiver is the waiver of the leads that this daemon started.
+func (d *DevHandover) waiver() (handoverOwnWaiver, error) {
+	end, err := time.Parse(time.RFC3339, d.started.Record.Waiver.NotAfter)
+	if err != nil {
+		return handoverOwnWaiver{}, errors.New("lead handover: the waiver's end cannot be read")
+	}
+	return handoverOwnWaiver{Digest: d.started.Digest, NotAfter: end.UTC()}, nil
+}
+
+// handOver writes the file for the next daemon if this stop is part of a
+// planned restart and a lead qualifies. It is the last thing a daemon does
+// before it gives its locks back: nothing runs any more that could change a
+// lead or the control journal. pin is the digest of the sealed control pin.
+//
+// It cannot fail the stop. Without a file the next daemon closes every lead,
+// as it does after any other stop.
+func (m *managedDaemon) handOver(pin string, sealed bool) {
+	d := m.cfg.Handover
+	if d == nil || m.drive == nil {
+		return
+	}
+	table, ok := m.drive.secrets.(*launchSecrets)
+	if !ok {
+		return
+	}
+	none := func(why string) { m.logf("lead handover: none: %s", why) }
+	if !sealed {
+		none(handoverNotSealed)
+		return
+	}
+	next, why := d.next()
+	if why != "" {
+		none(why)
+		return
+	}
+	leads, err := m.handoverLeads(d, table, next.Record)
+	if err != nil {
+		none(handoverUnreadable)
+		return
+	}
+	if len(leads) == 0 {
+		none(handoverNoLead)
+		return
+	}
+	h := &leadHandover{Leads: leads, handoverHead: handoverHead{
+		Authority: m.cfg.Instance.Authority, Incarnation: m.cfg.Instance.Incarnation, ControlPinSHA256: pin,
+		From: handoverRecordID{Digest: d.started.Digest, Epoch: d.started.Record.ActivationEpoch},
+		To: handoverNext{handoverRecordID: handoverRecordID{Digest: next.Digest, Epoch: next.Record.ActivationEpoch},
+			Ataniqd: next.Record.Builds.Ataniqd},
+	}}
+	file := newHandoverFile(m.RuntimeDir)
+	if d.place != nil {
+		d.place(file)
+	}
+	if err := h.fillSecrets(table); err != nil {
+		none(handoverNoLead)
+		return
+	}
+	if err := file.write(h); err != nil {
+		m.logf("lead handover: not written: %s", SafeText(err.Error()))
+		return
+	}
+	m.logf("lead handover: written for %d lead(s) and the record of epoch %d", len(leads), next.Record.ActivationEpoch)
+}
+
+// handoverLeads returns the leads that the next daemon may keep, without their
+// secrets. Each is the newest launch of its role, wanted running and released
+// by its drive, with both units observed. It is not closing, no stop of it is
+// in doubt, its own waiver has not ended and next covers its project.
+func (m *managedDaemon) handoverLeads(d *DevHandover, table *launchSecrets, next activation.Record) ([]handoverLead, error) {
+	own, err := d.waiver()
+	if err != nil {
+		return nil, err
+	}
+	if m.cfg.Expiry.expired() || !m.Clock.Now().Before(own.NotAfter) {
+		return nil, nil
+	}
+	stops, err := m.stopsInDoubt()
+	if err != nil {
+		return nil, err
+	}
+	entries, err := m.reg.List()
+	if err != nil {
+		return nil, err
+	}
+	released := table.releasedHolders()
+	var leads []handoverLead
+	for _, e := range entries {
+		if e.Intent == nil || e.Assignment == nil || e.Desired != leadregistry.DesiredRunning || m.drive.closer.holds(e.Role) {
+			continue
+		}
+		launch := assignment.LaunchID{Epoch: e.Intent.Epoch, Intent: e.Intent.ID}
+		key := e.Assignment.Head.Key
+		if stops[string(deskLaunchOf(launch.Epoch, launch.Intent))] || next.CheckScope(key.Home, key.Project) != nil {
+			continue
+		}
+		dispatches, err := m.reg.Dispatches(e.Role)
+		if err != nil {
+			return nil, err
+		}
+		units := map[unitid.Purpose]handoverUnit{}
+		for _, u := range dispatches {
+			if u.Launch == launch && u.Stage == leadregistry.StageObserved && u.InvocationID != "" && u.ControlGroupPath != "" {
+				units[u.Purpose] = handoverUnit{Unit: u.Name, Invocation: u.InvocationID, ControlGroup: u.ControlGroupPath}
+			}
+		}
+		holder, workload := units[unitid.Holder], units[unitid.Workload]
+		if workload.Unit == "" || !released[holder.Unit] {
+			continue
+		}
+		leads = append(leads, handoverLead{handoverLeadHead: handoverLeadHead{
+			Role: e.Role, LaunchEpoch: launch.Epoch, LaunchIntent: launch.Intent,
+			Holder: holder, Workload: workload, Waiver: own, Auth: wire.LaunchAuthVersion,
+		}})
+	}
+	return leads, nil
+}
+
+// releasedHolders names the holders whose secret is marked released.
+func (s *launchSecrets) releasedHolders() map[string]bool {
+	out := map[string]bool{}
+	for holder, c := range s.released() {
+		clear(c.b[:])
+		out[holder] = true
+	}
+	return out
+}
+
+// stopsInDoubt names the launches, in the form of the control journal, with a
+// stop or brake-stop that was admitted and has no outcome that settles it: none
+// at all, or an uncertain one. Such a stop may not have reached the registry,
+// which then still shows the lead as wanted. It reads the closed journal and
+// takes only the bytes that the seal covers.
+func (m *managedDaemon) stopsInDoubt() (map[string]bool, error) {
+	j := m.journal
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	f, err := controlFile(filepath.Join(m.cfg.ControlDir, controljournal.FileName), unix.O_RDONLY, j.uid)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	type command struct {
+		p  controljournal.Principal
+		id string
+	}
+	open := map[command]string{}
+	sum := sha256.New()
+	err = controljournal.Replay(io.TeeReader(f, sum), func(r controljournal.Record) error {
+		c := command{controljournal.Principal{Issuer: r.Issuer, ClientID: r.ClientID}, r.CommandID}
+		switch {
+		case r.Kind == controljournal.KindAdmitted && (r.Op == controljournal.OpStop || r.Op == controljournal.OpBrakeStop):
+			open[c] = r.LaunchID
+		case r.Kind == controljournal.KindOutcome && r.Result != controljournal.ResultUncertain:
+			delete(open, c)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !bytes.Equal(sum.Sum(nil), j.digest.Sum(nil)) {
+		return nil, errors.New("lead handover: the control journal is not the sealed one")
+	}
+	launches := map[string]bool{}
+	for _, launch := range open {
+		launches[launch] = true
+	}
+	return launches, nil
+}
+
+// RemoveHandover removes a file that was left behind in the runtime folder,
+// for a daemon that refuses to start: nobody may use the secrets in it any
+// more. state is the daemon's state folder and uid its user.
+//
+// It holds the daemon lock while it does so. If the lock is held, another
+// daemon runs, which owns the file, and nothing is done. It takes the lock on
+// the file that is there and never makes or changes one, because the refusal
+// may be that this is the wrong user or state folder. Without a lock file no
+// daemon has run on this state.
+func RemoveHandover(state, runtime string, uid uint32) error {
+	lock, err := controlFile(leadlock.DaemonPath(state), unix.O_RDONLY, uid)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return refuseHandover(handoverUnsafe, "the daemon lock cannot be opened", err)
+	}
+	defer lock.Close()
+	if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB); err == unix.EWOULDBLOCK {
+		return nil
+	} else if err != nil {
+		return refuseHandover(handoverUnsafe, "the daemon lock cannot be taken", err)
+	}
+	// A lock on a file that was replaced meanwhile keeps nobody out.
+	if _, err := checkControlFile(lock, uid); err != nil {
+		return refuseHandover(handoverUnsafe, "the daemon lock was replaced", err)
+	}
+	return newHandoverFile(runtime).remove()
 }

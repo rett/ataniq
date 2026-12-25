@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -15,8 +16,10 @@ import (
 
 	"ataniq/internal/activation"
 	"ataniq/internal/clientapi"
+	"ataniq/internal/homegate"
 	"ataniq/internal/hostlayout"
 	"ataniq/internal/leaddaemon"
+	"ataniq/internal/leadlock"
 	"ataniq/internal/leadunit"
 )
 
@@ -408,5 +411,104 @@ func TestDevDeskRecheckPhase(t *testing.T) {
 		if err := mc.DeskRecheck(context.Background(), g); (err == nil) != c.ok {
 			t.Errorf("phase %d: recheck %v, want passing %v", c.phase, err, c.ok)
 		}
+	}
+}
+
+// TestDevLaunchRefusedStartRemovesHandover holds that every refusal after the
+// config was read, and a run that ended in an error, removes the lead handover
+// file that an earlier daemon left, and that nothing else does.
+func TestDevLaunchRefusedStartRemovesHandover(t *testing.T) {
+	const marker = "handover-secret-marker"
+	names := []string{"lead-handover.v1", "lead-handover.v1.tmp"}
+	failed := func(context.Context, leaddaemon.ManagedConfig) error { return errors.New("the run failed") }
+	for _, c := range []struct {
+		name   string
+		before func(*testing.T, *devRun)
+		// ok says that the start is not refused, says is in the output.
+		ok   bool
+		says string
+		kept bool
+	}{
+		{name: "wrong user", says: "user", before: func(_ *testing.T, d *devRun) {
+			d.geteuid = func() int { return os.Geteuid() + 1 }
+		}},
+		{name: "no launch log", says: "home-log-pending", before: func(_ *testing.T, d *devRun) { d.cfg.Home.LogID = "" }},
+		{name: "another instance", says: "instance", before: func(_ *testing.T, d *devRun) {
+			d.cfg.Instance.Incarnation = strings.Repeat("0", len(d.cfg.Instance.Incarnation))
+		}},
+		{name: "sunset", says: "devlaunch-sunset", before: func(_ *testing.T, d *devRun) {
+			devManagedSunset = hostlayout.CheckSunset
+			d.now = func() time.Time { return hostlayout.Sunset }
+		}},
+		{name: "host refused", says: "production-host", before: func(*testing.T, *devRun) {
+			devManagedHost = func() error { return errors.New("a production marker is present") }
+		}},
+		{name: "no waiver", says: "devlaunch-waiver: off", before: func(_ *testing.T, d *devRun) {
+			d.loadActivation = func() activation.State { return activation.State{Status: activation.Off} }
+		}},
+		{name: "waiver ended", says: "ataniqd run: ", before: func(t *testing.T, d *devRun) {
+			st := fixtureState(t)
+			d.loadActivation = func() activation.State { return st }
+		}},
+		{name: "production key", says: "a key of the run", before: func(_ *testing.T, d *devRun) {
+			d.pins(homegate.KeyID(d.cfg.Home.PublicKey))
+		}},
+		{name: "run failed", says: "the run failed", before: func(_ *testing.T, d *devRun) { d.runManaged = failed }},
+		// Another daemon that runs owns the file.
+		{name: "lock held", says: "the run failed", kept: true, before: func(t *testing.T, d *devRun) {
+			d.runManaged = failed
+			l, err := leadlock.Acquire(leadlock.DaemonPath(d.cfg.StateDir))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { l.Release() })
+		}},
+		// The file of a daemon that ran and stopped is for the next one.
+		{name: "stopped", ok: true, kept: true, before: func(_ *testing.T, d *devRun) {
+			d.runManaged = func(context.Context, leaddaemon.ManagedConfig) error { return nil }
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			run := func(left bool) (int, string, []string) {
+				d := newDevRun(t)
+				l, err := leadlock.Acquire(leadlock.DaemonPath(d.cfg.StateDir))
+				if err != nil {
+					t.Fatal(err)
+				}
+				l.Release()
+				if err := os.MkdirAll(d.cfg.RuntimeDir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				for _, name := range names {
+					if left {
+						if err := os.WriteFile(filepath.Join(d.cfg.RuntimeDir, name), []byte(marker), 0o600); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				c.before(t, d)
+				code := d.run([]string{"run", "--managed", "/etc/managed.json"})
+				var there []string
+				for _, name := range names {
+					if _, err := os.Lstat(filepath.Join(d.cfg.RuntimeDir, name)); err == nil {
+						there = append(there, name)
+					}
+				}
+				return code, d.out.String() + d.err.String(), there
+			}
+			code, out, there := run(true)
+			if (code == leaddaemon.ExitOK) != c.ok || !strings.Contains(out, c.says) {
+				t.Errorf("exit %d, output %q", code, out)
+			}
+			if want := map[bool][]string{true: names}[c.kept]; !slices.Equal(there, want) {
+				t.Errorf("left in the folder: %q, want %q", there, want)
+			}
+			if strings.Contains(out, marker) || strings.Contains(out, "handover") {
+				t.Errorf("the output shows the file: %q", out)
+			}
+			if without, _, _ := run(false); without != code {
+				t.Errorf("exit %d with a file, %d without one", code, without)
+			}
+		})
 	}
 }

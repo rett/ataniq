@@ -293,9 +293,13 @@ func (a *app) devLaunchManaged(mc *leaddaemon.ManagedConfig, st activation.State
 	mc.Expiry = leaddaemon.NewDevExpiry(banner.NotAfter, now, func(event string) {
 		fmt.Fprint(log, devLaunchPrefix+event+"\n"+devLaunchLine(*banner, reason, now()))
 	})
+	// The daemon reads the record again when it stops, to tell a planned
+	// restart from any other stop.
+	read := a.activationReader()
+	mc.Handover = leaddaemon.NewDevHandover(*st.Verified, read)
 	// Re-read host and waiver at both sides of the bind. A changed waiver
 	// requires a new daemon run and seat decision.
-	read, clock, digest := a.activationReader(), a.wallClock(), st.Verified.Digest
+	clock, digest := a.wallClock(), st.Verified.Digest
 	mc.DeskRecheck = func(ctx context.Context, g leaddaemon.StartGrant) error {
 		now := clock()
 		if ctx.Err() != nil || g.Root || devManagedSunset(now) != nil || devManagedHost() != nil {
@@ -314,4 +318,13 @@ func (a *app) devLaunchManaged(mc *leaddaemon.ManagedConfig, st activation.State
 	}
 	mc.KeyCheck = func(ids []string) error { return hostlayout.CheckPins(os.DirFS(devManagedRoot), ids) }
 	return stop, -1
+}
+
+// refusedStart removes the lead handover file that an earlier daemon may have
+// left for this one, which refused to start and will not take it. It changes no
+// exit code.
+func (a *app) refusedStart(c managedConfig) {
+	if err := leaddaemon.RemoveHandover(c.StateDir, c.RuntimeDir, c.DaemonUID); err != nil {
+		fmt.Fprintf(a.stderr, "ataniqd run: a lead handover left behind is not removed: %s\n", leaddaemon.SafeText(err.Error()))
+	}
 }

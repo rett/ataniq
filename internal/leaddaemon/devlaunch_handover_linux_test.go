@@ -3,25 +3,41 @@
 package leaddaemon
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"golang.org/x/sys/unix"
 
+	"ataniq/internal/activation"
+	"ataniq/internal/assignment"
+	"ataniq/internal/clientapi"
+	"ataniq/internal/controljournal"
+	"ataniq/internal/deskcontrol"
+	"ataniq/internal/homegate"
 	"ataniq/internal/leadholder/wire"
+	"ataniq/internal/leadlifecycle"
+	"ataniq/internal/leadlock"
+	"ataniq/internal/leadregistry"
 	"ataniq/internal/leadrole"
+	"ataniq/internal/unitid"
 )
 
 const (
@@ -902,4 +918,685 @@ func TestManagedSecretRestore(t *testing.T) {
 			t.Errorf("no secret: %v", err)
 		}
 	})
+}
+
+// handoverRecordOf is a whole activation record for the rig's instance and
+// projects, as the reader returns it, whose waiver ends at end.
+func handoverRecordOf(t *testing.T, r *mrRig, end time.Time, projects ...string) activation.Verified {
+	t.Helper()
+	b, err := os.ReadFile("../activation/testdata/waiver.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := activation.Decode(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.ActivationEpoch = 7
+	rec.Instance = activation.Instance{Authority: r.id.Authority, Incarnation: r.id.Incarnation}
+	rec.Scope = nil
+	for _, p := range projects {
+		rec.Scope = append(rec.Scope, activation.Scope{Home: r.id.Authority, Project: p})
+	}
+	rec.Waiver.NotAfter = end.UTC().Format("2006-01-02T15:04:05Z")
+	return activation.Verified{Record: rec, Digest: strings.Repeat("f", 64)}
+}
+
+// handoverRenewed is the record that a deploy installs over v.
+func handoverRenewed(v activation.Verified) activation.State {
+	v.Digest = strings.Repeat("d", 64)
+	v.Record.ActivationEpoch++
+	v.Record.Builds.Ataniqd = strings.Repeat("e", 64)
+	v.Record.Builds.Release = "0.2.0-test"
+	v.Record.SignedAt = "2026-01-03T03:04:05Z"
+	return activation.State{Status: activation.Valid, Verified: &v}
+}
+
+func TestDevLaunchHandoverPlanned(t *testing.T) {
+	started := handoverRecordOf(t, newMRRig(t), time.Now().Add(time.Hour), "alpha", "beta")
+	next := func(change func(*activation.State)) (activation.Verified, string) {
+		st := handoverRenewed(started)
+		if change != nil {
+			change(&st)
+		}
+		return NewDevHandover(started, func() activation.State { return st }).next()
+	}
+	record := func(change func(*activation.Record)) func(*activation.State) {
+		return func(st *activation.State) { change(&st.Verified.Record) }
+	}
+
+	for name, change := range map[string]func(*activation.State){
+		"higher epoch":   nil,
+		"renewed waiver": record(func(r *activation.Record) { r.Waiver.NotAfter = "2099-01-01T00:00:00Z" }),
+		"skipped epochs": record(func(r *activation.Record) { r.ActivationEpoch += 5 }),
+	} {
+		got, why := next(change)
+		if why != "" || got.Digest != strings.Repeat("d", 64) || got.Record.ActivationEpoch <= started.Record.ActivationEpoch {
+			t.Errorf("%s: not planned (%s), epoch %d", name, why, got.Record.ActivationEpoch)
+		}
+	}
+	for _, c := range []struct {
+		name   string
+		change func(*activation.State)
+		want   string
+	}{
+		{"same record", func(st *activation.State) { *st.Verified = started }, handoverRecordSame},
+		{"same digest", func(st *activation.State) { st.Verified.Digest = started.Digest }, handoverRecordSame},
+		{"same epoch", record(func(r *activation.Record) { r.ActivationEpoch = started.Record.ActivationEpoch }), handoverRecordNotNewer},
+		{"lower epoch", record(func(r *activation.Record) { r.ActivationEpoch = started.Record.ActivationEpoch - 1 }), handoverRecordNotNewer},
+		{"no record", func(st *activation.State) { *st = activation.State{Status: activation.Off} }, handoverRecordInvalid},
+		{"invalid record", func(st *activation.State) { st.Status = activation.Invalid }, handoverRecordInvalid},
+		{"valid without a record", func(st *activation.State) { st.Verified = nil }, handoverRecordInvalid},
+		{"no ataniqd hash", record(func(r *activation.Record) { r.Builds.Ataniqd = "" }), handoverRecordNoBuild},
+		{"project not in scope", record(func(r *activation.Record) { r.Scope = r.Scope[:1] }), handoverRecordDiffers},
+		{"other absent_checks", record(func(r *activation.Record) { r.Waiver.AbsentChecks = r.Waiver.AbsentChecks[1:] }), handoverRecordDiffers},
+		{"other machine", record(func(r *activation.Record) { r.Waiver.Machine = strings.Repeat("0", 64) }), handoverRecordDiffers},
+		{"other phase", record(func(r *activation.Record) { r.Phase++ }), handoverRecordDiffers},
+		{"other hash of the pins", record(func(r *activation.Record) { r.Waiver.ProductionPinsSHA256 = strings.Repeat("0", 64) }), handoverRecordDiffers},
+	} {
+		if got, why := next(c.change); why != c.want || got.Digest != "" {
+			t.Errorf("%s: %q, want %q", c.name, why, c.want)
+		}
+	}
+
+	// Every member of the record, also one that is added later, counts as a
+	// difference unless it is one of these.
+	renewed := []string{"ActivationEpoch", "Builds.", "SignedAt", "Waiver.NotAfter"}
+	base := handoverRenewed(started).Verified.Record
+	free := 0
+	var walk func(path string, get func(*activation.Record) reflect.Value)
+	walk = func(path string, get func(*activation.Record) reflect.Value) {
+		rec := base
+		v := get(&rec)
+		if v.Kind() == reflect.Pointer && !v.IsNil() {
+			// The copy of the record gets a value of its own.
+			own := reflect.New(v.Type().Elem())
+			own.Elem().Set(v.Elem())
+			v.Set(own)
+			walk(path, func(r *activation.Record) reflect.Value {
+				p := get(r)
+				own := reflect.New(p.Type().Elem())
+				own.Elem().Set(p.Elem())
+				p.Set(own)
+				return own.Elem()
+			})
+			return
+		}
+		switch v.Kind() {
+		case reflect.Struct:
+			for i := range v.NumField() {
+				walk(path+"."+v.Type().Field(i).Name, func(r *activation.Record) reflect.Value { return get(r).Field(i) })
+			}
+			return
+		case reflect.String:
+			v.SetString(v.String() + "x")
+		case reflect.Bool:
+			v.SetBool(!v.Bool())
+		case reflect.Int:
+			v.SetInt(v.Int() + 1)
+		case reflect.Uint64:
+			v.SetUint(v.Uint() + 1)
+		case reflect.Slice:
+			v.Set(reflect.Append(v.Slice3(0, v.Len(), v.Len()), reflect.Zero(v.Type().Elem())))
+		case reflect.Pointer:
+			v.Set(reflect.New(v.Type().Elem()))
+		default:
+			t.Fatalf("%s: a member of the kind %s: teach this test to change it", path, v.Kind())
+		}
+		path = strings.TrimPrefix(path, ".")
+		want := slices.ContainsFunc(renewed, func(m string) bool {
+			return path == m || strings.HasSuffix(m, ".") && strings.HasPrefix(path, m)
+		})
+		if want {
+			free++
+		}
+		if onlyRenewed(started.Record, rec) != want {
+			t.Errorf("%s: a change of it is a renewal: %v, want %v", path, !want, want)
+		}
+	}
+	walk("", func(r *activation.Record) reflect.Value { return reflect.ValueOf(r).Elem() })
+	if free < len(renewed) {
+		t.Errorf("only %d members of a renewal were changed", free)
+	}
+}
+
+// handoverRun is the composed daemon of a dev build with its real drive, table
+// of secrets and journals. The next record is installed already, so its stop is
+// a planned restart. The table draws the marker.
+type handoverRun struct {
+	*mrRun
+	m       *managedDaemon
+	started activation.Verified
+	next    activation.State
+	// place changes the file's place further.
+	place func(*handoverFile)
+}
+
+func newHandoverRun(t *testing.T, before func(*handoverRun)) *handoverRun {
+	t.Helper()
+	r := newMRRig(t)
+	r.define(dvProject)
+	x := &handoverRun{mrRun: newMRRun(t, r), started: handoverRecordOf(t, r, time.Now().Add(time.Hour), dvProject)}
+	x.next = handoverRenewed(x.started)
+	x.home.rows = []homegate.SnapshotRow{mrRow(t, r, dvProject)}
+	w := &mrWitness{}
+	w.sess.SessionKeyID, w.sess.Fence = x.home.session()
+	x.cfg.Home.Witness = w
+	withDrive(x.mrRun, func() ([]byte, error) { return []byte("2"), nil })
+	seams := x.cfg.driveSeams
+	x.cfg.driveSeams = func(d *managedDrive) {
+		seams(d)
+		d.secrets = newLaunchSecrets(bytes.NewReader(bytes.Repeat(secretMarker, 4)))
+		d.readActivation = func() activation.State { return activation.State{Status: activation.Valid, Verified: &x.started} }
+	}
+	if before != nil {
+		before(x)
+	}
+	x.cfg.Handover = NewDevHandover(x.started, func() activation.State { return x.next })
+	x.cfg.Handover.place = func(f *handoverFile) {
+		f.memory = func(int) (bool, error) { return true, nil }
+		if x.place != nil {
+			x.place(f)
+		}
+	}
+	x.m = x.start()
+	x.firstSleep()
+	x.r.reg = x.m.reg
+	return x
+}
+
+func (x *handoverRun) table() *launchSecrets { return x.m.drive.secrets.(*launchSecrets) }
+
+// inDrive runs f when the context of a drive ends, before the drive is over.
+func (x *handoverRun) inDrive(f func()) {
+	x.t.Helper()
+	ctx, leave, ok := x.m.drive.enter(context.Background())
+	if !ok {
+		x.t.Fatal("no drive can begin")
+	}
+	go func() {
+		<-ctx.Done()
+		f()
+		leave()
+	}()
+}
+
+// observed launches the lead of project as a drive does up to its release, with
+// both units observed, and returns the record's line and the launch.
+func (x *handoverRun) observed(project string) ([]byte, assignment.LaunchID) {
+	x.t.Helper()
+	role := mrRole(x.t, project)
+	if _, err := x.m.reg.SetDesired(role, leadregistry.DesiredRunning); err != nil {
+		x.t.Fatal(err)
+	}
+	line, in := x.r.launch(project)
+	id := assignment.LaunchID{Epoch: in.Epoch, Intent: in.ID}
+	holder, _ := mrUnits(x.t, line)
+	secret, err := x.table().draw(holder)
+	if err != nil {
+		x.t.Fatal(err)
+	}
+	clear(secret)
+	unit := func(p unitid.Purpose, invocation string) leadregistry.UnitEvidence {
+		ev := leadregistry.UnitEvidence{InvocationID: strings.Repeat(invocation, 32), ControlGroupPath: "/test.slice/" + string(p) + ".service"}
+		for _, c := range []leadregistry.DispatchChange{{Stage: leadregistry.StageRequested},
+			{Stage: leadregistry.StageObserved, InvocationID: ev.InvocationID, ControlGroupPath: ev.ControlGroupPath}} {
+			if _, err := x.m.reg.RecordDispatch(role, id, p, c); err != nil {
+				x.t.Fatal(err)
+			}
+		}
+		return ev
+	}
+	ev := unit(unitid.Holder, "1")
+	if _, err := x.m.reg.RecordOutcomeWith(role, in.ID, in.Epoch, leadregistry.OutcomeLaunched, ev, leadregistry.OutcomeOptions{}); err != nil {
+		x.t.Fatal(err)
+	}
+	unit(unitid.Workload, "2")
+	return line, id
+}
+
+// lead is observed for the project of every run, with the lead released.
+func (x *handoverRun) lead() ([]byte, assignment.LaunchID) {
+	x.t.Helper()
+	line, id := x.observed(dvProject)
+	holder, _ := mrUnits(x.t, line)
+	if !x.table().markReleased(holder) {
+		x.t.Fatal("the lead has no secret")
+	}
+	return line, id
+}
+
+// admitted records a stop of the launch in the control journal, and its outcome
+// if result is not empty.
+func (x *handoverRun) admitted(op deskcontrol.Op, launch deskcontrol.LaunchID, seq uint64, result controljournal.Result) {
+	x.t.Helper()
+	owner, id := x.r.owner(), fmt.Sprintf("s%d", seq)
+	rec := deskcontrol.AdmittedRecord{Principal: owner, Seq: seq, AdmissionID: fmt.Sprintf("%032x", seq), CommandID: id,
+		ConnHash: deskcontrol.HashConn(deskcontrol.ConnID{1}), Target: x.r.target(dvProject), Launch: launch, Op: op, PayloadDigest: mrHex("1234")}
+	if op != deskcontrol.OpBrakeStop {
+		rec.Epoch = 1
+	}
+	err := x.m.journal.AppendAdmitted(rec)
+	if err == nil && result != "" {
+		err = x.m.journal.Outcome(controljournal.Outcome{Issuer: owner.Issuer, ClientID: owner.ClientID, CommandID: id, Result: result})
+	}
+	if err != nil {
+		x.t.Fatal(err)
+	}
+}
+
+// handed reads the file that the stopped daemon left, or returns nil if there
+// is none. The log shows no secret and the folder no unfinished file.
+func (x *handoverRun) handed() *leadHandover {
+	x.t.Helper()
+	wantNoMarker(x.t, "the log", x.log.String())
+	if _, err := os.Lstat(filepath.Join(x.cfg.RuntimeDir, handoverTmpName)); !errors.Is(err, fs.ErrNotExist) {
+		x.t.Errorf("an unfinished file is left: %v", err)
+	}
+	b, err := os.ReadFile(filepath.Join(x.cfg.RuntimeDir, handoverName))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		x.t.Fatal(err)
+	}
+	h, err := decodeHandover(b)
+	if err != nil {
+		x.t.Fatalf("the file does not decode: %v", err)
+	}
+	return h
+}
+
+func TestDevLaunchHandoverWrittenLast(t *testing.T) {
+	x := newHandoverRun(t, nil)
+	line, id := x.lead()
+	holder, workload := mrUnits(t, line)
+	event := x.cfg.stopped
+	x.place = func(f *handoverFile) {
+		f.at = func(step string) error {
+			event(step)
+			if step != handoverStepWrite {
+				return nil
+			}
+			for _, path := range []string{leadlock.DaemonPath(x.r.state), SocketLockPath(x.cfg.RuntimeDir)} {
+				l, err := leadlock.Acquire(path)
+				if err == nil {
+					l.Release()
+				}
+				var held leadlock.ErrHeld
+				if !errors.As(err, &held) {
+					t.Errorf("a lock is not held at the write: %v", err)
+				}
+			}
+			event("pin " + pinDigest(t, x.r))
+			return nil
+		}
+	}
+	x.inDrive(func() { event("drive") })
+	if err := x.stop(); err != nil {
+		t.Fatalf("stop: %v", err)
+	}
+
+	h := x.handed()
+	if h == nil {
+		t.Fatalf("no file\nlog:\n%s", x.log)
+	}
+	want := []string{"gate", "admin", "desk", "loop", "socket", handoverStepWrite, "pin " + h.ControlPinSHA256,
+		handoverStepRename, "registry", "socket-lock", "lock"}
+	// The drive ends beside the listeners, at any place before the write.
+	got := x.stopList()
+	if i := slices.Index(got, "drive"); i < 0 || i > slices.Index(got, handoverStepWrite) {
+		t.Errorf("the drive did not end before the write: %v", got)
+	} else if got = slices.Delete(got, i, i+1); !slices.Equal(got, want) {
+		t.Errorf("shutdown %v, want %v", got, want)
+	}
+	if pinDigest(t, x.r) != h.ControlPinSHA256 {
+		t.Error("the file does not name the sealed control pin")
+	}
+	next := x.next.Verified
+	if h.Authority != x.r.id.Authority || h.Incarnation != x.r.id.Incarnation ||
+		h.From != (handoverRecordID{Digest: x.started.Digest, Epoch: 7}) ||
+		h.To != (handoverNext{handoverRecordID{Digest: next.Digest, Epoch: 8}, next.Record.Builds.Ataniqd}) {
+		t.Error("the file does not name this daemon's instance, its record and the next one")
+	}
+	end, err := time.Parse(time.RFC3339, x.started.Record.Waiver.NotAfter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lead := handoverLeadHead{Role: mrRole(t, dvProject), LaunchEpoch: id.Epoch, LaunchIntent: id.Intent,
+		Holder:   handoverUnit{Unit: holder, Invocation: strings.Repeat("1", 32), ControlGroup: "/test.slice/holder.service"},
+		Workload: handoverUnit{Unit: workload, Invocation: strings.Repeat("2", 32), ControlGroup: "/test.slice/workload.service"},
+		Waiver:   handoverOwnWaiver{Digest: x.started.Digest, NotAfter: end}, Auth: wire.LaunchAuthVersion}
+	if len(h.Leads) != 1 || !reflect.DeepEqual(h.Leads[0].handoverLeadHead, lead) || !bytes.Equal(h.Leads[0].Secret.bytes(), secretMarker) {
+		t.Error("the leads are not the one released lead with its secret")
+	}
+	if !strings.Contains(x.log.String(), "lead handover: written for 1 lead(s) and the record of epoch 8") {
+		t.Errorf("log:\n%s", x.log)
+	}
+}
+
+// handoverNoClose never closes a launch.
+type handoverNoClose struct{}
+
+func (handoverNoClose) CloseLaunch(context.Context, leadrole.Role, assignment.LaunchID, leadlifecycle.CloseOptions) (leadlifecycle.CloseResult, error) {
+	return leadlifecycle.CloseResult{}, errors.New("not closed")
+}
+
+// takeDesk puts the server that with returns in the place of the rig's.
+func (x *handoverRun) takeDesk(with func(*mrDeskServer) DeskServer) {
+	take := x.cfg.TakeDesk
+	x.cfg.TakeDesk = func(h clientapi.ManagedHandler, mo clientapi.ManagedOptions, o clientapi.DeskOptions) (DeskServer, error) {
+		if _, err := take(h, mo, o); err != nil {
+			return nil, err
+		}
+		return with(x.desk), nil
+	}
+}
+
+func TestDevLaunchHandoverNotWritten(t *testing.T) {
+	stopOf := func(op deskcontrol.Op, result controljournal.Result) func(*testing.T, *handoverRun) {
+		return func(_ *testing.T, x *handoverRun) {
+			_, id := x.lead()
+			x.admitted(op, deskLaunchOf(id.Epoch, id.Intent), 1, result)
+		}
+	}
+	placed := func(change func(*handoverFile)) func(*testing.T, *handoverRun) {
+		return func(_ *testing.T, x *handoverRun) { x.lead(); x.place = change }
+	}
+	for _, c := range []struct {
+		name   string
+		before func(*handoverRun)
+		run    func(*testing.T, *handoverRun)
+		// log is the logged reason. Without one the daemon logs nothing,
+		// and its stop ends in an error.
+		log string
+	}{
+		{name: "abandoned stop",
+			before: func(x *handoverRun) { x.cfg.ShutdownGrace = 200 * time.Millisecond },
+			run: func(t *testing.T, x *handoverRun) {
+				x.lead()
+				over := make(chan struct{})
+				t.Cleanup(func() { close(over) })
+				x.inDrive(func() { <-over })
+			}},
+		{name: "journal not sealed", log: handoverNotSealed,
+			run: func(_ *testing.T, x *handoverRun) { x.lead(); x.m.journal.Break() }},
+		{name: "start in flight", log: handoverNoLead,
+			run: func(_ *testing.T, x *handoverRun) { x.observed(dvProject); x.inDrive(func() {}) }},
+		{name: "close pending", log: handoverNoLead,
+			before: func(x *handoverRun) {
+				seams := x.cfg.driveSeams
+				x.cfg.driveSeams = func(d *managedDrive) {
+					seams(d)
+					d.closer = newLaunchCloser(handoverNoClose{}, d.clock, d.logf)
+				}
+			},
+			run: func(t *testing.T, x *handoverRun) {
+				_, id := x.lead()
+				x.m.drive.closer.pend(mrRole(t, dvProject), id, leadlifecycle.RetireWhenClosed, "test")
+			}},
+		{name: "desired stopped", log: handoverNoLead,
+			run: func(t *testing.T, x *handoverRun) {
+				x.lead()
+				if _, err := x.m.reg.SetDesired(mrRole(t, dvProject), leadregistry.DesiredStopped); err != nil {
+					t.Fatal(err)
+				}
+			}},
+		{name: "stop without an outcome", log: handoverNoLead, run: stopOf(deskcontrol.OpStop, "")},
+		{name: "brake-stop without an outcome", log: handoverNoLead, run: stopOf(deskcontrol.OpBrakeStop, "")},
+		{name: "uncertain stop", log: handoverNoLead, run: stopOf(deskcontrol.OpStop, controljournal.ResultUncertain)},
+		{name: "own waiver ended", log: handoverNoLead,
+			before: func(x *handoverRun) {
+				x.started.Record.Waiver.NotAfter = "2020-01-01T00:00:00Z"
+				x.next.Verified.Record.Waiver.NotAfter = "2099-01-01T00:00:00Z"
+			},
+			run: func(_ *testing.T, x *handoverRun) { x.lead() }},
+		{name: "no released lead", log: handoverNoLead,
+			run: func(_ *testing.T, x *handoverRun) { x.observed(dvProject) }},
+		{name: "no lead", log: handoverNoLead, run: func(*testing.T, *handoverRun) {}},
+		{name: "workload gone", log: handoverNoLead,
+			run: func(t *testing.T, x *handoverRun) {
+				_, id := x.lead()
+				if _, err := x.m.reg.RecordDispatch(mrRole(t, dvProject), id, unitid.Workload,
+					leadregistry.DispatchChange{Stage: leadregistry.StageGone, InvocationID: strings.Repeat("2", 32)}); err != nil {
+					t.Fatal(err)
+				}
+			}},
+		{name: "project outside the scope", log: handoverNoLead,
+			before: func(x *handoverRun) {
+				scope := []activation.Scope{{Home: x.r.id.Authority, Project: "other"}}
+				x.started.Record.Scope, x.next.Verified.Record.Scope = scope, scope
+			},
+			run: func(_ *testing.T, x *handoverRun) { x.lead() }},
+		{name: "record as at the start", log: handoverRecordSame,
+			run: func(_ *testing.T, x *handoverRun) {
+				x.lead()
+				x.next = activation.State{Status: activation.Valid, Verified: &x.started}
+			}},
+		{name: "another record", log: handoverRecordDiffers,
+			run: func(_ *testing.T, x *handoverRun) { x.lead(); x.next.Verified.Record.Phase++ }},
+		{name: "changed journal", log: handoverUnreadable,
+			run: func(t *testing.T, x *handoverRun) {
+				_, id := x.lead()
+				x.admitted(deskcontrol.OpStop, deskLaunchOf(id.Epoch, id.Intent), 1, "")
+				// The next record is read after the seal and before the journal.
+				read := x.cfg.Handover.read
+				x.cfg.Handover.read = func() activation.State {
+					// Without the stop's record the journal is still well formed.
+					path := filepath.Join(x.cfg.ControlDir, controljournal.FileName)
+					b, err := os.ReadFile(path)
+					if at := bytes.Index(b, []byte(`"s1"`)); err != nil || at < 0 {
+						t.Errorf("the stop is not in the journal: %v", err)
+					} else if err := os.Truncate(path, int64(bytes.LastIndexByte(b[:at], '\n')+1)); err != nil {
+						t.Error(err)
+					}
+					return read()
+				}
+			}},
+		{name: "folder on a disk", log: "not written: " + handoverUnsafe,
+			run: placed(func(f *handoverFile) { f.memory = func(int) (bool, error) { return false, nil } })},
+		{name: "folder open to others", log: "not written: " + handoverUnsafe,
+			run: placed(func(f *handoverFile) {
+				if err := os.Chmod(f.dir, 0o750); err != nil {
+					t.Error(err)
+				}
+			})},
+		{name: "write fails", log: "not written: ",
+			run: placed(func(f *handoverFile) {
+				f.at = func(step string) error {
+					if step == handoverStepRename {
+						return errors.New("no space")
+					}
+					return nil
+				}
+			})},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			x := newHandoverRun(t, c.before)
+			c.run(t, x)
+			if err := x.stop(); (err != nil) != (c.log == "") {
+				t.Errorf("the stop returned %v", err)
+			}
+			if x.handed() != nil {
+				t.Errorf("a file was written\nlog:\n%s", x.log)
+			}
+			log := x.log.String()
+			if strings.Contains(log, "lead handover: ") != (c.log != "") || !strings.Contains(log, c.log) {
+				t.Errorf("want %q in the log:\n%s", c.log, log)
+			}
+		})
+	}
+
+	// A lead that does not qualify holds no other back.
+	t.Run("one of two", func(t *testing.T) {
+		x := newHandoverRun(t, func(x *handoverRun) {
+			x.r.define("other")
+			x.home.rows = append(x.home.rows, mrRow(t, x.r, "other"))
+			scope := append(x.started.Record.Scope, activation.Scope{Home: x.r.id.Authority, Project: "other"})
+			x.started.Record.Scope, x.next.Verified.Record.Scope = scope, scope
+		})
+		x.observed("other")
+		_, id := x.lead()
+		if err := x.stop(); err != nil {
+			t.Fatal(err)
+		}
+		if h := x.handed(); h == nil || len(h.Leads) != 1 || h.Leads[0].LaunchIntent != id.Intent {
+			t.Errorf("the released lead is not alone in the file\nlog:\n%s", x.log)
+		}
+	})
+
+	// A stop that is settled, or of another launch, holds nothing back.
+	t.Run("settled stops", func(t *testing.T) {
+		x := newHandoverRun(t, nil)
+		_, id := x.lead()
+		x.admitted(deskcontrol.OpStop, deskLaunchOf(id.Epoch, id.Intent), 1, controljournal.ResultNotDone)
+		x.admitted(deskcontrol.OpBrakeStop, deskLaunchOf(id.Epoch+1, id.Intent), 2, "")
+		if err := x.stop(); err != nil {
+			t.Fatal(err)
+		}
+		if h := x.handed(); h == nil || len(h.Leads) != 1 {
+			t.Errorf("the lead is not in the file\nlog:\n%s", x.log)
+		}
+	})
+}
+
+// handoverDesk serves the real managed server as the production desk listener
+// does: each connection lives in the context of Serve, which returns only after
+// all of them ended.
+type handoverDesk struct {
+	*mrDeskServer
+	conns chan net.Conn
+}
+
+func (d handoverDesk) Serve(ctx context.Context) error {
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case c := <-d.conns:
+			wg.Go(func() { d.srv.ServeConn(ctx, c) })
+		}
+	}
+}
+
+// handoverSends reaches the fake holders by the daemon's own code for a send.
+// asked answers whether the lead takes messages, silent gets the message.
+type handoverSends struct {
+	x             *handoverRun
+	asked, silent *pk4Net
+}
+
+func (s *handoverSends) holders(n *pk4Net) managedSendHolders {
+	m := s.x.m
+	return managedSendHolders{views: managedViewHolders{launches: managedDeskDirectory{m}, reg: m.reg, secrets: m.drive.secrets,
+		timeout: managedControlTimeout,
+		dial:    func(context.Context, string, string, string) (holderDialer, error) { return dvDialer{n}, nil }}}
+}
+
+func (s *handoverSends) takesMessages(ctx context.Context, p clientapi.Principal, target string, launch deskcontrol.LaunchID) bool {
+	return s.holders(s.asked).takesMessages(ctx, p, target, launch)
+}
+
+func (s *handoverSends) inject(ctx context.Context, p clientapi.Principal, target string, launch deskcontrol.LaunchID, id, text string) (wire.Response, error) {
+	return s.holders(s.silent).inject(ctx, p, target, launch, id, text)
+}
+
+// A holder that never answers a send must not hold up the stop: the end of the
+// daemon's context cuts the call, the send's outcome is recorded, and the
+// journal is sealed within the grace.
+func TestDevLaunchHandoverSendInFlightStillSeals(t *testing.T) {
+	conns, sends := make(chan net.Conn), &handoverSends{}
+	x := newHandoverRun(t, func(x *handoverRun) {
+		sends.x = x
+		x.cfg.ShutdownGrace = DefaultShutdownGrace
+		x.cfg.sendPermit = func() error { return nil }
+		x.cfg.sendHolders = sends
+		x.takeDesk(func(d *mrDeskServer) DeskServer { return handoverDesk{d, conns} })
+	})
+	line, id := x.lead()
+	launch := deskLaunchOf(id.Epoch, id.Intent)
+	binding, err := bindingOf(line)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The holder answers every status request, and only reads the message.
+	asked, silent := pk4NewFake(t), pk4NewFake(t)
+	asked.status.TakesMessages, asked.status.Epoch, asked.status.Lead = true, binding.Epoch, binding.Role
+	entered, over := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() { close(over) })
+	silent.answer = func(wire.LaunchAuthOffer, wire.LaunchAuthProof) []byte {
+		close(entered)
+		<-over
+		return nil
+	}
+	for _, f := range []*pk4Fake{asked, silent} {
+		f.secret, f.binding = secretMarker, binding
+	}
+	sends.asked, sends.silent = pk4NewNet(asked.peer), pk4NewNet(silent.peer)
+
+	owner := x.r.owner()
+	server, conn := net.Pipe()
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(60 * time.Second))
+	conns <- mrConn{server, owner}
+	br := bufio.NewReader(conn)
+	if _, err := io.WriteString(conn, `{"protocol":"ataniq.client/2","request_id":"o","frame":"open","kind":"control"}`+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	if ans, err := br.ReadString('\n'); err != nil || strings.Contains(ans, `"error"`) {
+		t.Fatalf("the open frame: %s %v", ans, err)
+	}
+	info, err := x.m.desk.Request(owner, x.m.desk.State(owner).Conn,
+		deskcontrol.WindowRequest{Ops: []deskcontrol.Op{deskcontrol.OpSend}, Targets: x.m.targetsOf(owner), Nonce: cgNonce})
+	if err != nil {
+		t.Fatal(err)
+	}
+	win, err := x.m.desk.DecideVerified(info.ID, true, fixtureDecision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	params, err := json.Marshal(clientapi.LeadSend{Version: 1, CommandID: "s1", Launch: "launch/" + string(launch), WindowEpoch: win.Window.Epoch, Text: "hello"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fmt.Fprintf(conn, `{"protocol":"ataniq.client/2","request_id":"r","target":%q,"op":%q,"params":%s}`+"\n",
+		string(x.r.target(dvProject)), string(clientapi.OpLeadSend), params); err != nil {
+		t.Fatal(err)
+	}
+	answer := make(chan string, 1)
+	go func() { s, _ := br.ReadString('\n'); answer <- s; io.Copy(io.Discard, br) }()
+	select {
+	case <-entered:
+	case s := <-answer:
+		t.Fatalf("the send was answered: %s", s)
+	case <-time.After(30 * time.Second):
+		t.Fatalf("the message did not reach the holder\nlog:\n%s", x.log)
+	}
+
+	begun := time.Now()
+	if err := x.stop(); err != nil {
+		t.Fatalf("the stop did not end within the grace: %v", err)
+	}
+	if took := time.Since(begun); took >= DefaultShutdownGrace {
+		t.Errorf("the stop took %s", took)
+	}
+	h := x.handed()
+	if h == nil || len(h.Leads) != 1 || h.Leads[0].LaunchIntent != id.Intent || h.ControlPinSHA256 != pinDigest(t, x.r) {
+		t.Fatalf("the lead is not in a file for the sealed journal\nlog:\n%s", x.log)
+	}
+	b, err := os.ReadFile(filepath.Join(x.cfg.ControlDir, controljournal.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var outcomes []string
+	if err := controljournal.Replay(bytes.NewReader(b), func(r controljournal.Record) error {
+		if r.Kind == controljournal.KindOutcome {
+			outcomes = append(outcomes, r.CommandID+" "+string(r.Result)+" "+r.Reason)
+		}
+		return nil
+	}); err != nil || !slices.Equal(outcomes, []string{"s1 uncertain " + sendUnproven}) {
+		t.Errorf("outcomes %q, %v", outcomes, err)
+	}
 }

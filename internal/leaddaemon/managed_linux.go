@@ -105,6 +105,7 @@ const managedKeysFile = "keys.log"
 type ManagedConfig struct {
 	Config
 	devExpiryConfig
+	devHandoverConfig
 
 	// Instance is the daemon's instance, the state root's.
 	Instance instanceid.Identity
@@ -600,7 +601,11 @@ func (m *managedDaemon) run(ctx context.Context) error {
 			"a listener or the launch check did not stop within %s; the registry is left open and the daemon lock held, the socket lock too, and all end with this process", m.ShutdownGrace)}
 	}
 	if !abandoned {
-		_, _ = m.closeStoresSealed() // nothing uses the seal yet
+		// Nothing runs any more and both locks are still held. Only a stop
+		// that was asked for hands its leads over, not a server that failed.
+		if pin, sealed := m.closeStoresSealed(); serveErr == nil {
+			m.handOver(pin, sealed)
+		}
 	}
 	if s := m.cfg.Starts; s != nil {
 		s.bind(nil, managedPlanner{})
