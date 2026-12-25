@@ -17,3 +17,9 @@ func newHandoverFile(string) *handoverFile { return &handoverFile{} }
 
 // remove does nothing.
 func (*handoverFile) remove() error { return nil }
+
+// devHandoverConfig has no member: no restart is told from another stop.
+type devHandoverConfig struct{}
+
+// handOver does nothing: the next daemon closes every lead.
+func (*managedDaemon) handOver(string, bool) {}

@@ -293,9 +293,13 @@ func (a *app) devLaunchManaged(mc *leaddaemon.ManagedConfig, st activation.State
 	mc.Expiry = leaddaemon.NewDevExpiry(banner.NotAfter, now, func(event string) {
 		fmt.Fprint(log, devLaunchPrefix+event+"\n"+devLaunchLine(*banner, reason, now()))
 	})
+	// The daemon reads the record again when it stops, to tell a planned
+	// restart from any other stop.
+	read := a.activationReader()
+	mc.Handover = leaddaemon.NewDevHandover(*st.Verified, read)
 	// Re-read host and waiver at both sides of the bind. A changed waiver
 	// requires a new daemon run and seat decision.
-	read, clock, digest := a.activationReader(), a.wallClock(), st.Verified.Digest
+	clock, digest := a.wallClock(), st.Verified.Digest
 	mc.DeskRecheck = func(ctx context.Context, g leaddaemon.StartGrant) error {
 		now := clock()
 		if ctx.Err() != nil || g.Root || devManagedSunset(now) != nil || devManagedHost() != nil {
