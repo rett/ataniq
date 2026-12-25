@@ -887,6 +887,8 @@ The count excludes never-launched coordinators and proven stops with no
 open dispatch. When the daemon offers seat status, both stop confirmations
 need its count and agreement with any count in the directory row.
 The daemon omits `dialog_waiting` while it has no provider dialog evidence.
+The directory row's `removed` is true for a role whose project was removed and
+is at rest; such a row keeps its brake and window targets.
 
 ### Root emergency Stop
 
