@@ -49,6 +49,36 @@ func loadReplayScreen(t *testing.T, path string) screen.Snapshot {
 		CursorHidden: s.CursorHidden, AltScreen: s.AltScreen, Title: s.Title, Faint: s.Faint}
 }
 
+// replayPlan reads out of a kit's dry run the two recorded screens it copies,
+// and the runtime and version they are recorded from, with a blank between.
+func replayPlan(t *testing.T, plan string) (idle, pasted, recorded string) {
+	t.Helper()
+	m := replayPlanLine.FindStringSubmatch(plan)
+	if m == nil {
+		t.Fatalf("the plan does not name the two replay screens and their version:\n%s", plan)
+	}
+	return m[1], m[2], m[3] + " " + m[4]
+}
+
+// checkReplayFolder checks the folder of replay screens a kit wrote: copies of
+// the two recorded screens of the entry, and an idle report of its app.
+func checkReplayFolder(t *testing.T, folder string, entry versions.Entry, idle, pasted string) {
+	t.Helper()
+	for n, name := range map[string]string{"1": idle, "2": pasted} {
+		for _, ext := range []string{".json", ".txt"} {
+			got, _ := os.ReadFile(filepath.Join(folder, n+ext))
+			want, err := os.ReadFile(filepath.Join(root(t), "internal/inject/screen/testdata", entry.Fixtures, name+ext))
+			if err != nil || !bytes.Equal(got, want) {
+				t.Errorf("%s%s is not a copy of the recorded %s of %s: %v", n, ext, name, entry.Fixtures, err)
+			}
+		}
+	}
+	report, err := os.ReadFile(filepath.Join(folder, "report.txt"))
+	if want := "state=idle:app=" + entry.App + "\n"; err != nil || string(report) != want {
+		t.Errorf("report.txt is %q (%v), want %q", report, err, want)
+	}
+}
+
 // checkReplayPair says why the fence would not press Enter on a replay of the
 // two screens, on a holder started with the pair, the mode and the size: the
 // first must be an empty composer in that mode, and the second one marker for a
@@ -90,11 +120,7 @@ func TestCanaryRunKitReplayScreensAreOnesTheFenceAccepts(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit status %d:\n%s", code, plan)
 	}
-	m := replayPlanLine.FindStringSubmatch(plan)
-	if m == nil {
-		t.Fatalf("the plan does not name the two replay screens and their version:\n%s", plan)
-	}
-	idleName, pastedName, recorded := m[1], m[2], m[3]+" "+m[4]
+	idleName, pastedName, recorded := replayPlan(t, plan)
 
 	if out, code := e.run(t, canaryPrepareScript, "", e.prepareArgs(t, r)...); code != 0 {
 		t.Fatalf("exit status %d:\n%s", code, out)
@@ -125,22 +151,10 @@ func TestCanaryRunKitReplayScreensAreOnesTheFenceAccepts(t *testing.T) {
 		t.Fatalf("the config declares version %s, which the table does not list", cfg.Agent.RuntimeVersion)
 	}
 	screens := filepath.Join(r, "conf/replay-screens")
-	for n, name := range map[string]string{"1": idleName, "2": pastedName} {
-		for _, ext := range []string{".json", ".txt"} {
-			got, _ := os.ReadFile(filepath.Join(screens, n+ext))
-			want, err := os.ReadFile(filepath.Join(root(t), "internal/inject/screen/testdata", entry.Fixtures, name+ext))
-			if err != nil || !bytes.Equal(got, want) {
-				t.Errorf("%s%s is not a copy of the recorded %s of %s: %v", n, ext, name, entry.Fixtures, err)
-			}
-		}
-	}
+	checkReplayFolder(t, screens, entry, idleName, pastedName)
 	if err := checkReplayPair(cfg.Agent.Runtime, cfg.Agent.RuntimeVersion, cfg.Agent.FooterMode, cfg.Holder.Cols, cfg.Holder.Rows,
 		loadReplayScreen(t, filepath.Join(screens, "1")), loadReplayScreen(t, filepath.Join(screens, "2"))); err != nil {
 		t.Errorf("the second epoch of pass A would not end submitted: %v", err)
-	}
-	report, err := os.ReadFile(filepath.Join(screens, "report.txt"))
-	if want := "state=idle:app=" + entry.App + "\n"; err != nil || string(report) != want {
-		t.Errorf("report.txt is %q (%v), want %q", report, err, want)
 	}
 }
 
