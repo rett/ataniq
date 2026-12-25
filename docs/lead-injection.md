@@ -118,7 +118,8 @@ a live agent with `inject` on, the canary's config takes no `footer_mode` but
 `manual` and `auto`, which 2.1.351 never shows, so such a delivery is refused as
 not idle. A holder that is given `--expected-mode acceptEdits`, by hand or for a
 stand-in, has no such guard. Pass A of the canary run does that: its stand-in
-replays two recorded screens of 2.1.351.
+replays two recorded screens of 2.1.351. That shows the plumbing with a stand-in,
+not a delivery to the live client.
 
 The table is one variable in `internal/inject/versions`, and `versions.Tested`
 returns it; `idle.Tested` returns the same rows. `title.For`, `screen.For` and
@@ -337,6 +338,8 @@ proves little. Its reading is therefore stricter:
   read. What is read is the composer. With a typed `/` in it, it is not empty and
   holds no message, so nothing is pasted and no Enter is written. During the menus
   and panels the session's report stays `idle`: the screen is what refuses them.
+  A menu that the pasted message itself opens is not refused; see "A menu that a
+  paste opens" under [Limits](#limits-and-what-is-not-established).
 - **Width.** A screen of fewer than 80 columns, the width of every recorded one,
   is unknown. A working footer that is cut at the right edge can be the resting
   line to the letter.
@@ -356,9 +359,30 @@ probably do not fit its permission dialog: the start questions of this version e
 in the lower-case line `enter to confirm · esc to cancel`, and the mark is
 `Esc to cancel`. Such a dialog would read as an unknown screen, and the lead as
 `unknown` and not `blocked`, unless the report says `blocked`. Nothing is written
-in either case. There is no send row and no
-canary delivery run for this version before an idle screen of a managed lead with
-the visible cursor is recorded and read.
+in either case. There is no send row for this version, and no canary run that
+delivers to its live client, before an idle screen of a managed lead with the
+visible cursor is recorded and read. Pass A is no such run: it takes two recorded
+screens of this version through the fence with a stand-in.
+
+#### Why nothing can be sent until a person acts
+
+A lead of this version that works, or that has a background task open, can take a
+message later without help. In these states it cannot until a person acts at the
+lead. The first check of the fence refuses each of them as `not idle`, so nothing
+is sent: no paste and no Enter.
+
+- **An error report after a failed turn.** The report stays `error`, which reads as
+  `unknown`, until a person starts the next turn.
+- **A paste that was not submitted.** It stays in the composer, and the fence does
+  not clean up. The composer is not empty until a person submits or deletes the
+  text.
+- **A screen of fewer than 80 columns.** It is unknown until it is made wider.
+- **A finished line in a form that is not recorded.** It reads as `working` until
+  something else stands below it. If the next turn ends in such a line too, the
+  lead reads as `working` again.
+
+An open task that never closes is under
+[Limits](#limits-and-what-is-not-established).
 
 ### codex 0.169
 
@@ -1235,8 +1259,9 @@ bluntly as we can state them.
   of file names there, and one that ends in `/mod` the menu of commands. The check
   after the paste does not see the menu. It was recorded that the Enter then sends
   the text as it stands: no entry of the menu was selected, and none was put into
-  the message. Other last words, a menu with a selected entry, and the other
-  versions are not recorded.
+  the message. The screens of `@no` and `/mod` are fixtures, the one of `@` alone is
+  not. Other last words, a menu with a selected entry, and the other versions are
+  not recorded.
 - **A file named with `@`.** claude 2.1.351 reads a file that a message names with
   `@` (`Please look at @notes.txt`) into the turn by itself. The recorded screen
   after the Enter shows `Read notes.txt (1 line)` below the message, before any
