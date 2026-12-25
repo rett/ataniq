@@ -8,7 +8,9 @@ import (
 	"net"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"ataniq/internal/clientapi"
@@ -118,6 +120,84 @@ func TestInterruptHolderRequests(t *testing.T) {
 	}
 	if len(unreleased.opened) != 0 {
 		t.Fatalf("opened %d sockets of a holder that was not released", len(unreleased.opened))
+	}
+}
+
+// TestInterruptCallBound holds the bound of an admitted interrupt's request to
+// a holder that takes the request: one that never answers is given up at
+// interruptCallBound, uncertain and after one request, and one that answers
+// late, but inside the bound, is heard. The time is the bubble's: no test waits.
+func TestInterruptCallBound(t *testing.T) {
+	x := vhReleased(t)
+	v := newVHView(t, x)
+	hs, launch := managedSendHolders{views: v.source}, deskLaunchOf(x.binding.Epoch, x.binding.Intent)
+	ok, err := wire.EncodeResponse(wire.Response{OK: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := wire.Request{Op: wire.OpInterrupt, Epoch: x.binding.Epoch, CommandID: "i1"}
+	// call sends one interrupt to a holder that answers it with ok when
+	// answer returns, and holds the reading, the time taken and the one request.
+	call := func(t *testing.T, answer func(ended <-chan struct{}), took time.Duration, result string) {
+		ended := make(chan struct{})
+		fake := x.fake()
+		fake.answer = func(wire.LaunchAuthOffer, wire.LaunchAuthProof) []byte { answer(ended); return ok }
+		v.controlNet = pk4NewNet(fake.peer)
+		start := time.Now()
+		resp, err := hs.interrupt(context.Background(), vrOwner, v.target, launch, "i1")
+		spent := time.Since(start)
+		close(ended)
+		if got, _ := interruptResult(resp, err); got != result || spent != took {
+			t.Errorf("interrupt = %+v, %v: %s after %v, want %s after %v", resp, err, got, spent, result, took)
+		}
+		if req := intrAskRequest(t, v.controlNet.wait(t)); !reflect.DeepEqual(req, want) {
+			t.Errorf("interrupt request %+v, want %+v", req, want)
+		}
+	}
+
+	t.Run("a holder that never answers", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			call(t, func(ended <-chan struct{}) { <-ended }, interruptCallBound, resultUncertain)
+		})
+	})
+	t.Run("a holder that answers late", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			late := interruptCallBound - time.Second
+			call(t, func(<-chan struct{}) { time.Sleep(late) }, late, resultDone)
+		})
+	})
+}
+
+// TestInterruptDialsOnce holds that the request of an admitted interrupt tries
+// the real dial once: a holder whose socket is gone or refuses leaves it
+// uncertain at once. The dial's clock is a fake one that nobody advances, so a
+// second try would wait for the call's whole bound.
+func TestInterruptDialsOnce(t *testing.T) {
+	for _, mode := range []sbMode{sbMissing, sbRefused} {
+		t.Run(mode.String(), func(t *testing.T) {
+			x := newSBRig(t)
+			ss := x.sends()
+			ss.mu.Lock()
+			hs := ss.holders.(managedSendHolders)
+			ss.mu.Unlock()
+			launch := deskcontrol.LaunchID(strings.TrimPrefix(x.launch, "launch/"))
+			call := func(id, want string) {
+				t.Helper()
+				start := time.Now()
+				resp, err := hs.interrupt(context.Background(), x.x.r.owner(), x.target, launch, id)
+				took := time.Since(start)
+				if got, _ := interruptResult(resp, err); got != want || took >= sbDesk {
+					t.Fatalf("interrupt %s = %+v, %v: %s after %v, want %s under %v", id, resp, err, got, took, want, sbDesk)
+				}
+				// settled holds that the dial never slept for a retry.
+				x.settled(id)
+			}
+			// The way to the holder is whole before its socket goes.
+			x.set(sbTakes)
+			call("i1", resultDone)
+			x.set(mode)
+			call("i2", resultUncertain)
+		})
 	}
 }
 

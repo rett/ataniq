@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"ataniq/internal/clientapi"
 	"ataniq/internal/deskcontrol"
@@ -33,6 +34,22 @@ import (
 // nothing. It raises, decides and withdraws no card. The control journal holds
 // its command ID, target, launch and result, and nothing of the lead's screen.
 
+// interruptCallBound is the one bound of the request of an admitted interrupt:
+// the dial, the authenticated greeting, the request and the holder's answer
+// together. The dial under it tries once (withSingleTry). The desk's worker
+// waits for this request, so while it runs no key of that desk acts, stop
+// included, and the dial and control timeouts of the other holder calls would
+// be too long. A holder that is missing, refuses or does not answer in time
+// leaves the interrupt uncertain, and nothing is sent again.
+//
+// It must stay above the time in which the holder answers the request,
+// InterruptTimeout of internal/leadholder/serve (3 s), with room for the dial,
+// the greeting and the answer's way back, or an answer that the holder still
+// gives is lost. It is a number here because that constant is in a tagged part
+// of a package that the daemon does not import; a test of the dev launch build
+// holds the two together.
+const interruptCallBound = 5 * time.Second
+
 // errInterruptNotPermitted: the waiver does not permit an interrupt now.
 var errInterruptNotPermitted = errors.New("leaddaemon: the waiver does not permit an interrupt")
 
@@ -49,7 +66,9 @@ type interruptHolders interface {
 	takesInterrupt(ctx context.Context, p clientapi.Principal, target string, launch deskcontrol.LaunchID) bool
 	// interrupt sends one interrupt request with the command ID and returns
 	// the holder's answer as it gave it. An error says that no answer was
-	// read; the request may have left.
+	// read; the request may have left. Its dial tries once, and its dial and
+	// exchange together end at interruptCallBound or with ctx, whichever is
+	// first; its reads of the directory and the registry are not cut off.
 	interrupt(ctx context.Context, p clientapi.Principal, target string, launch deskcontrol.LaunchID, commandID string) (wire.Response, error)
 }
 
@@ -187,6 +206,8 @@ func (h managedSendHolders) takesInterrupt(ctx context.Context, p clientapi.Prin
 }
 
 func (h managedSendHolders) interrupt(ctx context.Context, p clientapi.Principal, target string, launch deskcontrol.LaunchID, commandID string) (wire.Response, error) {
+	ctx, cancel := context.WithTimeout(withSingleTry(ctx), interruptCallBound)
+	defer cancel()
 	holder, done, err := h.holder(ctx, p, target, launch)
 	if err != nil {
 		return wire.Response{}, err
