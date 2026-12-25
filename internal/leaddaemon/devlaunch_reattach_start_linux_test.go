@@ -94,9 +94,9 @@ func (h *rsHost) record(n int) activation.Verified {
 		end = h.ends[min(n, len(h.ends)-1)]
 	}
 	v := handoverRecordOf(h.t, h.r, h.first.Add(end), rsAlpha, rsBeta)
-	v.Digest = strings.Repeat(fmt.Sprintf("%d%d", n+1, n+1), 32)
+	v.Digest = strings.Repeat(fmt.Sprintf("%04x", n+1), 16)
 	v.Record.ActivationEpoch = uint64(7 + n)
-	v.Record.Builds.Ataniqd = strings.Repeat(fmt.Sprintf("%de", n+1), 32)
+	v.Record.Builds.Ataniqd = strings.Repeat(fmt.Sprintf("%03xe", n+1), 16)
 	return v
 }
 
