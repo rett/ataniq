@@ -268,8 +268,8 @@ otherwise `unknown`. That `idle` sets `Classification.ReportOnly`: it rests on
 the report alone and does not rule out a background task that no report showed.
 claude 2.1.325 was recorded with no report of a task. Only the fence's check after
 its own paste may accept it, and then only for the text it pasted: with a
-pasted-text marker that was not there before the paste, or with the message's
-header in a composer that was empty before it. Every other consumer (a status, a notice, the
+pasted-text marker that was not there before the paste, or with the message in a
+composer that was empty before it, and nothing beside either. Every other consumer (a status, a notice, the
 check before a paste) must treat `ReportOnly` as not idle.
 
 ### claude 2.1.351
@@ -315,7 +315,7 @@ proves little. Its reading is therefore stricter:
   `idle` or `done` report. The mode is still shown, except under the paste footer,
   and must be the expected one. The first check of the fence refuses such an
   idle. The second check meets it after every paste, and accepts it with the
-  message's header or a new marker (see [The fence](#the-fence)).
+  message or a new marker alone in the composer (see [The fence](#the-fence)).
 - **The working line.** A client that works draws a line above the composer, on
   every recorded screen, also over a filled composer:
   `✽ Marinating… (2s · ↓ 142 tokens)`, or
@@ -626,9 +626,10 @@ The steps, in order:
 6. **The second check**, in one `Frozen` call. The session has not ended; the
    parser is at ground with no frame open and bracketed paste still on; the
    classification is `idle` again; the composer is on screen with the cursor
-   in it; the composer holds the header, or shows the pasted-text marker where
-   there was none before the paste; an idle that rests on the report alone is
-   accepted only with that new marker, or with the header in a composer that the
+   in it; the composer holds the message and nothing else, compared without
+   blanks and line breaks, or one pasted-text marker and nothing else where there
+   was none before the paste; an idle that rests on the report alone is
+   accepted only with that new marker, or with the message in a composer that the
    first check read as empty; and the deadline has not passed and,
    read last, `View.Pending` is false. If all hold, a carriage return is
    written, as its own write, inside this same call. Otherwise nothing is
@@ -668,7 +669,8 @@ gives `died`, with `Written` as `nothing` when no write was attempted and
 `unknown` after one was.
 
 The outcome `submitted` is not delivery. It says that the paste and the Enter
-were written while the screen showed an idle composer that held the header.
+were written while the screen showed an idle composer that held the message or
+its marker.
 Only the agent's conversation file can show that the agent took the message.
 
 A `Result` carries `Written`, `Outcome`, `State`, both readings (`Before` and
@@ -1198,20 +1200,24 @@ bluntly as we can state them.
   paste inline. If it is wrong, the fence fails safe with `not submitted`, but then
   case I-1 (below) does not hold live. It needs a live check with a real
   multi-line message for each runtime.
-- **Header-only check.** The check after the paste looks for the header, or
-  the runtime's pasted-text marker where there was none before. It proves that
-  the header is in the composer, not that the body arrived whole: a truncated or
-  partly echoed paste with the header intact passes. The header of an older
-  message does not pass, because each has an id of its own, and the first check
-  wants an empty composer.
+- **The whole text, without its blanks.** The check after the paste compares the
+  composer with the message once blanks and line breaks are taken out of both,
+  because the composer wraps long lines. So text before or after the message, a
+  message that arrived cut, and another message that quotes this header get no
+  Enter, and a message that differs only in its blanks does. Every recorded
+  composer that shows a pasted text shows it unchanged, for each version, but all
+  of them are ASCII. A client that shows some other character in another way, or a
+  message too tall for the composer to show whole, ends as `not submitted`, with
+  the text left in the composer. That fails safe and needs an operator.
 - **The marker path ties nothing to this message.** When the check passes on
   the pasted-text marker, nothing ties the marker to this message: the marker's
-  count of lines or characters is not compared with the text.
+  count of lines or characters is not compared with the text. The marker must
+  stand alone: with text or a second marker beside it there is no Enter.
 - **A claude idle that rests on the report.** Under the collapsed-paste footer,
   and for 2.1.351 over every composer that holds something, the screen shows
   neither the working hint nor the shell count. So the check after a paste
   accepts `idle` from the report alone, and only with a marker that was not there
-  before the paste or with the header in a composer that was empty before it. The
+  before the paste or with the message in a composer that was empty before it. The
   first check saw a footer without a working hint or a shell count and a report
   that said `idle` or `done`. What starts between the two checks is seen like
   this:

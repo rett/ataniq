@@ -28,11 +28,12 @@
 //   - Never Enter unless the composer is known to be idle and known to hold the
 //     text. The Enter is written only after a second check, made after the
 //     paste has settled, found the state idle, the composer on screen with the
-//     cursor in it, and the header (or the runtime's pasted-text marker, where
-//     there was none before) in it. Both checks refuse an idle that rests on the
-//     OSC 7501 report alone (idle.Classification.ReportOnly); the second accepts
-//     it only with the new marker, or with the header in a composer that the
-//     first check read as empty.
+//     cursor in it, and in it the whole message (or one pasted-text marker of
+//     the runtime, where there was none before) and nothing else. Both checks
+//     refuse an idle that rests on the OSC 7501 report alone
+//     (idle.Classification.ReportOnly); the second accepts it only with the new
+//     marker, or with the message in a composer that the first check read as
+//     empty.
 //   - When the guard cannot tell, the answer is "not idle". A screen the
 //     recogniser does not know, a stale or foreign report, a parser in the
 //     middle of a sequence, an open synchronized-output frame, bracketed paste
@@ -140,9 +141,10 @@
 //   - "Enter at a dialog approves its default" comes from the earlier
 //     injection runs, not from the fenced runs. The fake models it so that an
 //     approval is detected.
-//   - Holds proves that the header is in the composer, not that the body
-//     arrived whole: a truncated or partly echoed paste with the header intact
-//     passes.
+//   - Every recorded composer that shows a pasted text shows it unchanged but
+//     for blanks and line breaks, and the second check compares it so. All of
+//     them are ASCII. An agent that shows another character in another way gets
+//     no Enter (not submitted).
 //   - On the marker path nothing ties the marker to this message: the
 //     marker's count of lines or characters is not compared with the text.
 //

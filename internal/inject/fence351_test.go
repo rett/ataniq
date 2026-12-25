@@ -194,9 +194,9 @@ func TestFenceDelivers351(t *testing.T) {
 }
 
 // TestFenceSecondCheckHeader: an idle that rests on the report alone passes the
-// second check with the header of this message in a composer that the first check
-// read as empty. The header of an older message, or a header that was there
-// before the paste, does not pass.
+// second check with this message in a composer that the first check read as empty.
+// The header of an older message, or a message that was there before the paste,
+// does not pass.
 func TestFenceSecondCheckHeader(t *testing.T) {
 	m := message("m2", "the body")
 	older := message("m1", "the body")

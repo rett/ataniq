@@ -75,8 +75,8 @@ type Message struct {
 	// body. It must be valid UTF-8 of printable runes and newlines only,
 	// 1 to 4096 bytes.
 	Text string
-	// Header is the first line of Text, which the composer must hold before
-	// the fence presses Enter. It must not be empty or blank.
+	// Header is the first line of Text. It must not be empty or blank. A
+	// reading says whether the composer holds it.
 	Header string
 }
 
@@ -170,7 +170,7 @@ type Options struct {
 //
 // A Result of outcome submitted is not delivery. It says that the paste and the
 // Enter were written to the agent's terminal while the screen showed an idle
-// composer holding the header. Whether the agent took the message is known only
+// composer holding the message or its marker. Whether the agent took the message is known only
 // from its conversation file, which the daemon reads, and the command stays
 // dispatching until it does.
 type Result struct {
@@ -223,10 +223,11 @@ type Result struct {
 //  6. One Frozen call, the second check. The session must not have ended,
 //     the parser must be at ground with no frame open and bracketed paste still
 //     on, the classification must be idle again, the composer must be on
-//     screen with the cursor in it and must hold the header, or show the
-//     pasted-text marker where it did not before the paste (an idle that rests
-//     on the report alone is accepted only with that new marker, or with the
-//     header in a composer that the first check read as empty), the deadline
+//     screen with the cursor in it and must hold the message and nothing else
+//     (compared without blanks and line breaks), or one pasted-text marker and
+//     nothing else where there was none before the paste (an idle that rests on
+//     the report alone is accepted only with that new marker, or with the
+//     message in a composer that the first check read as empty), the deadline
 //     must not have passed and, read last, View.Pending must be false. If all
 //     hold, a carriage return is written as its
 //     own write inside this same call. Otherwise nothing is written and the
@@ -658,8 +659,19 @@ func (r *run) secondCheck(v View, write func([]byte) error) error {
 	if !cl.Screen.Composer {
 		rd.fail("no composer")
 	}
-	newMarker := cl.Screen.PastedMarker && (r.res.Before == nil || !r.res.Before.Screen.PastedMarker)
-	if !rd.Screen.HeaderHeld && !newMarker {
+	// The composer must hold what this fence pasted and nothing else: the whole
+	// text, or the one marker that was not there before. Text before or after it
+	// would be submitted with it, and another message can quote this header.
+	whole := cl.Screen.HoldsOnly(r.msg.Text)
+	hadMarker := r.res.Before != nil && r.res.Before.Screen.PastedMarker
+	newMarker := cl.Screen.HoldsOnlyMarker() && !hadMarker
+	switch {
+	case whole, newMarker:
+	case rd.Screen.HeaderHeld:
+		rd.fail("the composer holds the header but not the message alone")
+	case cl.Screen.PastedMarker && !hadMarker:
+		rd.fail("the composer holds more than one new marker")
+	default:
 		rd.fail("the composer does not hold the header")
 	}
 	if !cl.Screen.CursorInComposer {
@@ -667,10 +679,10 @@ func (r *run) secondCheck(v View, write func([]byte) error) error {
 	}
 	// A screen that hides the state leaves the report to say idle. That is
 	// enough only for the text this fence pasted: a marker that was not there
-	// before, or the header in a composer that was empty before.
-	newHeader := rd.Screen.HeaderHeld && r.res.Before != nil && r.res.Before.Screen.ComposerEmpty
-	if cl.ReportOnly && !newMarker && !newHeader {
-		rd.fail("idle rests on the report alone without a new marker or header")
+	// before, or the message in a composer that was empty before.
+	newText := whole && r.res.Before != nil && r.res.Before.Screen.ComposerEmpty
+	if cl.ReportOnly && !newMarker && !newText {
+		rd.fail("idle rests on the report alone without a new marker or message")
 	}
 	// The clock and the PTY are read last, directly before the write.
 	if why := r.stopped(); why != "" {

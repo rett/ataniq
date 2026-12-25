@@ -1,6 +1,7 @@
 package screen
 
 import (
+	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -177,6 +178,24 @@ func (r Reading) Holds(header string) bool {
 		return false
 	}
 	return strings.Contains(squash(r.ComposerText), want)
+}
+
+// HoldsOnly reports whether the composer holds text and nothing else, with
+// blanks and line breaks removed from both: the composer wraps long lines, and
+// the snapshot drops the blanks at the end of a row. A text of only blanks is
+// never held.
+func (r Reading) HoldsOnly(text string) bool {
+	want := squash(text)
+	return want != "" && r.Composer && squash(r.ComposerText) == want
+}
+
+// markerAlone is one marker for pasted text, as claude and codex draw it.
+var markerAlone = regexp.MustCompile(`^\[Pasted (text #[0-9]+( \+[0-9]+ lines?)?|Content [0-9]+ chars)\]$`)
+
+// HoldsOnlyMarker reports whether the composer holds one marker for pasted
+// text and nothing else but blanks.
+func (r Reading) HoldsOnlyMarker() bool {
+	return r.Composer && r.PastedMarker && markerAlone.MatchString(strings.TrimSpace(r.ComposerText))
 }
 
 // squash removes every blank and line break.

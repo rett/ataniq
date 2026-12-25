@@ -6,13 +6,15 @@
   idle or done report. This version takes the working hint off its footer as
   soon as the composer holds anything, so the reading then says that the state
   is hidden, and idle rests on the report alone. The fence's check after its
-  paste accepts such an idle with the message's own header in a composer that
-  was empty before the paste, as it already did with a new pasted-text marker;
-  the check before the paste still refuses it. The working line above the
-  composer of this version is read as well: a client that shows it is working,
-  also when its report is late or lost. The menus, panels and start questions of
-  the version never read as an idle, empty composer. No permission dialog is
-  recorded for it, and no idle screen of a managed lead with the visible cursor.
-  On the managed path nothing becomes sendable by this, because the send table
-  has no row. A canary build does not ask that table: there the entry lets the
-  fence try a delivery on this version. The reading of 2.1.325 is unchanged.
+  paste accepts such an idle with the message itself in a composer that was
+  empty before the paste, as it already did with a new pasted-text marker; the
+  check before the paste still refuses it. For every version the message, or its
+  marker, must now stand alone in the composer: with other text beside it, or
+  cut, it gets no Enter. The working line above the composer of this version is
+  read as well: a client that shows it is working, also when its report is late
+  or lost. The menus, panels and start questions of the version never read as an
+  idle, empty composer. No permission dialog is recorded for it, and no idle
+  screen of a managed lead with the visible cursor. On the managed path nothing
+  becomes sendable by this, because the send table has no row. A canary build
+  does not ask that table: there the entry lets the fence try a delivery on this
+  version. The reading of 2.1.325 is unchanged.

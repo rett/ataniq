@@ -952,6 +952,53 @@ func TestComposer351(t *testing.T) {
 	}
 }
 
+// TestHoldsOnly: a text with nothing beside it, whatever its blanks, and one
+// marker with nothing beside it.
+func TestHoldsOnly(t *testing.T) {
+	const text = "[ataniq-msg id=m1 from=ataniq kind=note]\nthe body"
+	for _, c := range []struct {
+		composer     string
+		only, marker bool
+	}{
+		{text, true, false},
+		{"  [ataniq-msg id=m1 from=ataniq\nkind=note] the\nbo\ndy\u00a0 ", true, false},
+		{"x" + text, false, false},
+		{text + "x", false, false},
+		{text[:len(text)-1], false, false},
+		{"", false, false},
+		{"[Pasted text #1 +20 lines]", false, true},
+		{" [Pasted text #12 +1 line] \n", false, true},
+		{"[Pasted text #2]", false, true},
+		{"[Pasted Content 5000 chars]", false, true},
+		{"[Pasted text #1 +20 lines][Pasted text #2]", false, false},
+		{"[Pasted text #1 +20 lines]\n[Pasted text #2]", false, false},
+		{"kept words [Pasted text #1 +60 lines]", false, false},
+		{"[Pasted text #1 +60 lines]kept words", false, false},
+		{"[Pasted text #1 +60 pages]", false, false},
+		{"[Pasted text #]", false, false},
+	} {
+		r := Reading{Known: true, Composer: true, ComposerText: c.composer, PastedMarker: strings.Contains(c.composer, "[Pasted ")}
+		if r.HoldsOnly(text) != c.only || r.HoldsOnlyMarker() != c.marker {
+			t.Errorf("composer %q: HoldsOnly %t, HoldsOnlyMarker %t", c.composer, r.HoldsOnly(text), r.HoldsOnlyMarker())
+		}
+		r.Composer = false
+		if r.HoldsOnly(text) || r.HoldsOnlyMarker() {
+			t.Errorf("no composer, %q: held", c.composer)
+		}
+	}
+	if (Reading{Composer: true}).HoldsOnly(" \n") {
+		t.Error("a text of blanks is held")
+	}
+	// On the recorded screens: every marker the fence could see alone, and none
+	// that stands beside typed or pasted text.
+	alone := map[string]bool{"offline-paste-collapsed": true, "offline-working-paste-collapsed": true}
+	for _, l := range loadAll(t) {
+		if r := recogniserFor(t, l).Read(l.snap()); r.HoldsOnlyMarker() != alone[l.name] {
+			t.Errorf("%s %s: HoldsOnlyMarker %t for %q", l.version, l.name, r.HoldsOnlyMarker(), r.ComposerText)
+		}
+	}
+}
+
 // TestWorkingLine351: the last block above the composer that starts at the first
 // column with a turning sign means that the client works, whatever the composer
 // holds and the footer says. Only the recorded finished line does not.
