@@ -172,10 +172,10 @@ the owner pastes the message into that console at step 17. In the second epoch
 the fence writes the message and the owner only watches, so step 14 mints a
 viewer ticket (`--attach-role viewer`). That is deliberate: the writer's attach
 sets the size of the session to the console's session pane, the stand-in draws
-the recorded 120 by 36 screen once and does not redraw, and the fence recognises
-that screen only in a pane of at most 120 columns and at least 36 rows. At most
-windows a writer would make the second epoch's inject end `not-now, not-ready`
-and record a finding. A viewer's attach sets no size (only the writer's Hello
+the recorded 80 by 24 screen once and does not redraw, and the fence recognises
+that screen only in a pane of exactly 80 columns and at least 24 rows, so pass
+A's config starts the holder at 80 by 24. At most windows a writer would make
+the second epoch's inject end `not-now, not-ready` and record a finding. A viewer's attach sets no size (only the writer's Hello
 does), and the console, as a viewer, sends no key, no paste and no size, so the
 screen stays as recorded and the window's size does not matter in the second
 epoch. The owner pastes nothing there. The used-ticket behaviour does not
@@ -450,7 +450,8 @@ the config), `evidence/`, `upstream/` (a throwaway repository with one commit
 on `develop`, by a made-up author at `example.invalid`), the mirror
 `state/mirrors/throwaway-one.git` (made with `ataniq-intake init`, with
 `develop` pushed into it), `conf/` (the sandbox inputs file and the config's
-other files: the replay screens copied from the recorded set of claude 2.1.325,
+other files: the replay screens `offline-idle-empty` (as `1`) and
+`offline-paste-collapsed` (as `2`), copied from the recorded set of claude 2.1.351,
 a managed-settings file that names the guard hook as its PreToolUse hook, and a no-op guard hook; the inputs file carries `sources.managed_marker`, `guard-hook`, a text the managed settings hold), `agent-install/` with
 a copy of the built stand-in, `bin/` with a copy of the built probe (mode 0700; the probe is a bind source and the checkout, where `build/canary` lies, is in `never_mounted`, which the holder refuses, so the inputs file names this copy as `executables.probe`, as it names the copy of pasta), `config.json`, `mirror-qual/config.json`,
 `answers.hint` (the hints for the path prompts: `mirror-report` always, the
@@ -458,8 +459,12 @@ path `qualify-mirror` is told to write; `unit-report`, `plan-summary` and
 `template-review` only for the matching argument; mode 0600, no word and no
 secret), `CHECKLIST.txt` (your one page, from `checklist.txt.in` in this folder, or `checklist-b.txt.in` for pass B,
 mode 0600) and the mark `.canary-prepared`. The config is the one under "The config" below,
-with the stand-in agent, the runtime `claude` 2.1.325, `footer_mode` `manual`,
-`inject` true and the proposed limits; the provider host is `api.anthropic.com`,
+with the stand-in agent, the runtime `claude` 2.1.351, `footer_mode` `acceptEdits`,
+a screen of 80 by 24, `inject` true and the proposed limits. The version, the mode and the size are
+those of the replay screens. The fence presses Enter only when the composer
+holds the message, or one new marker for a pasted text, and nothing else, and
+no recorded screen of claude 2.1.325, the version of pass B, shows such a marker
+alone; the provider host is `api.anthropic.com`,
 a name that resolves, because the reserved example names fail assertion 4. It
 runs `ataniq-canary profile-digest` and writes the pin into
 `holder.profile_digest`, then runs `ataniq-canary check-inputs`. It prints no
@@ -478,7 +483,7 @@ carries the mark of a finished prepare is the one `canary-reset.sh` puts back.
 `canary-prepare.sh --pass B --claude PATH` makes a pass B root the way pass A's
 is made (the roots, the mirror, the throwaway repository, the probe and pasta
 copies, the managed settings with the marker and the no-op guard hook, the
-replay screens that pass B's provisioning needs, `answers.hint`, the config of
+replay screens that pass B's provisioning needs and no agent of pass B draws, `answers.hint`, the config of
 `qualify-mirror` and the mark), for the live agent. The one thing it does not do is
 run `qualify-mirror`: that is yours, for this root (the end of step 1).
 
@@ -502,7 +507,8 @@ run `qualify-mirror`: that is yours, for this root (the end of step 1).
    It writes `config.json` with `agent.kind` `live`, `agent.argv`
    `["/ataniq/agent/claude"]` (plus `--model NAME` when you gave it), `agent.env`
    `["DISABLE_AUTOUPDATER=1", "CLAUDE_CODE_NO_FLICKER=1"]`, `footer_mode` `manual` (the recogniser's name of
-   the mode, `manual` or `auto`, not the footer's text) and `inject` true;
+   the mode, `manual` or `auto`, not the footer's text), the runtime version 2.1.325,
+   a screen of 120 by 40 and `inject` true;
    `conf/sandbox-inputs.json` with `sources.agent_install` `ROOT/agent-install`,
    the terminal values `xterm-256color`, `truecolor` and `C.UTF-8`, and the managed settings with
    `defaultMode` `default`. Those terminal values are not all of the conditions
@@ -674,8 +680,8 @@ path.
   "runtime_root": "/srv/canary/runtime",
   "holder": {
     "executable": "/srv/checkout/build/canary/ataniq-holder",
-    "cols": 120,
-    "rows": 40,
+    "cols": 80,
+    "rows": 24,
     "sandbox_inputs": "/srv/canary/conf/sandbox-inputs.json",
     "profile_digest": "0000000000000000000000000000000000000000000000000000000000000000"
   },
@@ -683,7 +689,7 @@ path.
     "kind": "stand-in",
     "runtime": "<a runtime key the registry accepts for a lead>",
     "runtime_version": "1.2.3",
-    "footer_mode": "manual",
+    "footer_mode": "acceptEdits",
     "argv": ["/ataniq/agent/ataniq-canary-standin"],
     "env": []
   },
@@ -723,7 +729,8 @@ path.
   strips that prefix and runs the file, and `check-inputs` refuses a name that
   is not a file there).
 - `agent.footer_mode` is the recogniser's name of the mode the footer must
-  show, `manual` or `auto` for claude 2.1.325, not the footer's text. A live
+  show, `manual` or `auto` for claude 2.1.325, not the footer's text. For the
+  stand-in it is the mode of the recorded screens it replays, `acceptEdits`. A live
   agent with `inject` true is refused at `show` and `check-inputs` with any
   other value.
 - `agent.env` is the agent's whole environment and is part of the profile

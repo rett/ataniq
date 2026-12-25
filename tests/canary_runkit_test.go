@@ -2882,6 +2882,7 @@ func TestCanaryRunKitPrepareMakesTheSetUp(t *testing.T) {
 			Executable    string
 			SandboxInputs string `json:"sandbox_inputs"`
 			ProfileDigest string `json:"profile_digest"`
+			Cols, Rows    int
 		}
 		Agent struct {
 			Kind, Runtime  string
@@ -2909,7 +2910,8 @@ func TestCanaryRunKitPrepareMakesTheSetUp(t *testing.T) {
 	cfg.Provision.ReplayScreens = strings.TrimPrefix(cfg.Provision.ReplayScreens, r)
 	for what, ok := range map[string]bool{
 		"the digest is the stub's":    cfg.Holder.ProfileDigest == canaryStubDigest,
-		"the stand-in":                cfg.Agent.Kind == "stand-in" && cfg.Agent.Runtime == "claude" && cfg.Agent.RuntimeVersion == "2.1.325" && cfg.Agent.FooterMode == "manual",
+		"the stand-in":                cfg.Agent.Kind == "stand-in" && cfg.Agent.Runtime == "claude" && cfg.Agent.RuntimeVersion == "2.1.351" && cfg.Agent.FooterMode == "acceptEdits",
+		"the screen of the replay":    cfg.Holder.Cols == 80 && cfg.Holder.Rows == 24,
 		"the agent's command":         len(cfg.Agent.Argv) == 1 && cfg.Agent.Argv[0] == "/ataniq/agent/ataniq-canary-standin",
 		"inject":                      cfg.Inject,
 		"the roots":                   cfg.StateRoot == r+"/state" && cfg.RuntimeRoot == r+"/runtime",
@@ -2968,12 +2970,12 @@ func TestCanaryRunKitPrepareMakesTheSetUp(t *testing.T) {
 		t.Errorf("conf/guard-hook is not an executable script: %q", hook)
 	}
 	// What was copied, and what was recorded.
-	screens := filepath.Join(root(t), "internal/inject/screen/testdata/claude-2.1.325")
+	screens := filepath.Join(root(t), "internal/inject/screen/testdata/claude-2.1.351")
 	for dst, src := range map[string]string{
-		"conf/replay-screens/1.json":          filepath.Join(screens, "idle-before-paste.json"),
-		"conf/replay-screens/1.txt":           filepath.Join(screens, "idle-before-paste.txt"),
-		"conf/replay-screens/2.json":          filepath.Join(screens, "collapsed-paste-footer-c.json"),
-		"conf/replay-screens/2.txt":           filepath.Join(screens, "collapsed-paste-footer-c.txt"),
+		"conf/replay-screens/1.json":          filepath.Join(screens, "offline-idle-empty.json"),
+		"conf/replay-screens/1.txt":           filepath.Join(screens, "offline-idle-empty.txt"),
+		"conf/replay-screens/2.json":          filepath.Join(screens, "offline-paste-collapsed.json"),
+		"conf/replay-screens/2.txt":           filepath.Join(screens, "offline-paste-collapsed.txt"),
 		"agent-install/ataniq-canary-standin": filepath.Join(e.bin, "ataniq-canary-standin"),
 		"bin/ataniq-probe":                    filepath.Join(e.bin, "ataniq-probe"),
 	} {

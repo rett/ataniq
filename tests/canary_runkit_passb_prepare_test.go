@@ -118,7 +118,7 @@ func TestCanaryRunKitPassBPrepareDryWritesNothing(t *testing.T) {
 			t.Fatalf("exit status %d:\n%s", code, out)
 		}
 		for _, want := range append(c.want, "[dry]", "pass B, live agent", r+"/agent-install/claude", "--version", "DISABLE_AUTOUPDATER=1", "CLAUDE_CODE_NO_FLICKER=1",
-			"footer_mode manual", "sources.agent_install "+r+"/agent-install", "terminal xterm-256color, truecolor, C.UTF-8", "the environment is part of the digest",
+			"runtime claude "+passBVersion+",", "footer_mode manual, screen 120 by 40,", "sources.agent_install "+r+"/agent-install", "terminal xterm-256color, truecolor, C.UTF-8", "the environment is part of the digest",
 			r+"/netcheck.sh", "checklist-b.txt.in", "canary-reset.sh", ".canary-prepared") {
 			if !strings.Contains(out, want) {
 				t.Errorf("the dry run does not name %q:\n%s", want, out)
@@ -303,6 +303,9 @@ func TestCanaryRunKitPassBPrepareMakesTheLiveSetUp(t *testing.T) {
 			if got := passBGet(t, cfg, "agent", path); got != want {
 				t.Errorf("agent.%s is %v, want %v", path, got, want)
 			}
+		}
+		if c, r := passBGet(t, cfg, "holder", "cols"), passBGet(t, cfg, "holder", "rows"); c != float64(120) || r != float64(40) {
+			t.Errorf("the holder's screen is %v by %v, want 120 by 40", c, r)
 		}
 		if got := passBGet(t, cfg, "inject"); got != true {
 			t.Errorf("inject is %v", got)
