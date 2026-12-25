@@ -754,9 +754,16 @@ The key is Escape, the one byte 0x1B. Both recognised clients name it on their
 screens as the key that interrupts a running turn, and a dialog names it as the
 key that cancels, so it approves nothing. Ctrl+C is not used: the holder holds
 it back while the terminal would turn it into a signal, and in a client in raw
-mode it is a key whose repetition can end the client. How an installed client
-build reacts to the key, in a turn, in a dialog and in what its composer holds
-afterwards, is shown at a sitting and has not been shown yet.
+mode it is a key whose repetition can end the client.
+
+A client can put the interrupted message back into its composer. A message is
+then not sent, because the fence refuses a composer that is not empty (see
+[why nothing can be sent](lead-injection.md#why-nothing-can-be-sent-until-a-person-acts)).
+No key of the desk clears a composer. The way out is to stop the lead and start
+it again. One recorded screen shows this, of a turn that was interrupted before
+any answer. How else an installed client build reacts to the key, later in a
+turn, in a dialog and in what its composer then holds, is still to be shown at a
+sitting.
 
 The holder checks only that the injection library has recorded screens of the
 start's runtime (`internal/inject/versions`), at any version. It does not check
