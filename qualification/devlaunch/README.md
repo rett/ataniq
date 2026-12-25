@@ -1652,18 +1652,29 @@ With `--collector`, `OUT` also holds the two unit files of
 them. The `check` step does not compare them: `exchange-units` does.
 
 The holder hashes the agent and the settings at each start. It does not hash the
-guard hook: only the `check` step compares that.
+guard hook: only the `agent` and `check` steps compare that.
 
 `OUT` belongs to the account that ran the kit, and that account can change it after the
 kit's check, also into links. No root step takes an expected value from `OUT`: each
-stands in the step's own text. Root copies each file with mode 0600 beside its final
-name, as `NAME.new`, compares all copies of the step with these values, and only then
-gives them their modes and their names. `install` follows a link, so a copy can hold a
-file of root's until the compare. Nobody but root can read it, and it never gets the
-final name. When one copy differs, the command removes all of them, prints a line that
-starts with `stop:` and fails, and what was installed before stays. A file in use is
-replaced by a rename, at once and whole. An `install` that does not end was given a
-FIFO or a device: end it with Ctrl-C and stop.
+stands in the step's own text.
+
+In the `agent` step root copies the agent, the guard hook and pasta, and in the
+`inputs` step the settings, the Git identity and `lead.json`, each with mode 0600
+beside its final name, as `NAME.new`. The last command of the step compares the three
+copies with these values, and only then gives them their modes and their names.
+`install` follows a link, so a copy can hold a file of root's until the compare. Nobody
+but root can read it, and it never gets the final name. The skill files of `inputs` go
+another way, below. `exchange-units` and `exchange-policy` make no `NAME.new`: they
+install with mode 0600 under the final name, and the values are compared afterwards
+([The exchange units](#the-exchange-units)).
+
+When a copy differs, or a folder has one of the three final names, the last command
+installs none of the three, and what was installed before stays. The three renames
+follow one another. When one fails, an earlier one stays, and the line says that some
+of the three files may be new: type the step again from its first command. Each of
+these failures prints a line that starts with `stop:` and removes the copies that are
+left. A file in use is replaced by a rename, at once and whole. An `install` that does
+not end was given a FIFO or a device: end it with Ctrl-C and stop.
 
 `STEPS` lies in `OUT` too. Type the commands from what the kit printed when it ran, or
 read them before you type them as root.

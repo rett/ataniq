@@ -355,6 +355,9 @@ K_MEMORY_SEED_SCRIPT='umask 077; o=$0; d=$1; q=$2; j=$3; k=$4; shift 4; p= m=", 
 # link, between the kit's check and the step.
 K_ROOT_COPIES="Each file is copied with mode 0600 beside its final name, compared with the SHA-256 in this step's command, and only then gets its mode and its name, because install follows a link that was swapped in after the kit's check, and an open copy would show a file of root's to every account."
 
+# K_PLACED: what place does when it stops, for the same two steps.
+K_PLACED="If one of them differs or a folder has a final name, it installs none of them. Then it renames them one after the other. A line that starts with stop: is its failure. If that line says that some of the three files may be new, a mode or a rename failed: type the step again from the first command, and if that fails too, stop and report. If one of the three copies fails, type the last command all the same: it removes the others."
+
 # The steps of the update mode, in the form of K_WHO. The agent step is printed
 # only when the installed lead.json names another client version.
 K_UPDATE_WHO='
@@ -1704,25 +1707,28 @@ sum_lines() {
   printf '%s' "$_sl"
 }
 
-# place MODE HEX PATH [HEX PATH]...: the one command that gives the copies PATH.new
-# their names. It compares all of them first, and removes them all when one is not
-# the file of its HEX. A rename replaces a file in use at once and whole.
+# place MODE HEX PATH HEX PATH HEX PATH: the one command that gives the three copies
+# PATH.new their names. It compares all of them first and looks for a folder in the
+# place of a final name, onto which mv renames no file. Up to there a stop leaves the
+# installed files as they were. A rename replaces a file in use at once and whole,
+# but the three are three renames: when a later one fails, an earlier one stays. Every
+# stop removes the copies that are left.
 place() {
   _mode=$1
   shift
-  _lines='' _new='' _mv=''
+  _lines='' _new='' _dirs='' _mv=''
   while [ $# -gt 0 ]; do
-    _lines="$_lines$(sum_lines "$1" "$2.new")" _new="$_new $2.new" _mv="$_mv && mv -f -T -- $2.new $2"
+    _lines="$_lines$(sum_lines "$1" "$2.new")" _new="$_new $2.new" _dirs="$_dirs && test ! -d $2" _mv="$_mv && mv -f -T -- $2.new $2"
     shift 2
   done
-  cmd "printf '%s\n'$_lines | sha256sum --check --strict --quiet && chmod $_mode --$_new$_mv || { rm -f --$_new; echo 'stop: a copy is not the file named here' >&2; false; }"
+  cmd "(stop() { rm -f --$_new; echo \"stop: \$1\" >&2; exit 1; }; printf '%s\n'$_lines | sha256sum --check --strict --quiet || stop 'a copy is not the file named here, the three installed files are as they were'; ${_dirs# && } || stop 'a folder has the name of one of the three files, which are as they were'; chmod $_mode --$_new$_mv || stop 'a mode or a rename failed, so some of the three files may be new: type the step again')"
 }
 
 # agent_step, inputs_step and check_step: three steps that both modes print.
 # Every line is a call of step or cmd, or of place, but for what only one agent
 # has: the stand-in its skill file.
 agent_step() {
-  step agent "install the agent's copy: $V_WHAT, the guard hook and a copy of the file the pasta path leads to, named pasta, root-owned and read-only, below $L_AGENTS and outside $N_LIB_DIR. $K_ROOT_COPIES Stop on any failed command. The last command compares the three copies and installs all of them or none. If a copy fails, type the last command all the same: it removes the others."
+  step agent "install the agent's copy: $V_WHAT, the guard hook and a copy of the file the pasta path leads to, named pasta, root-owned and read-only, below $L_AGENTS and outside $N_LIB_DIR. $K_ROOT_COPIES Stop on any failed command. The last command compares the three copies. $K_PLACED"
   cmd "install -d -o root -g root -m 0755 $L_AGENTS $D_AGENT_DIR $D_HOOK_DIR $D_TOOLS"
   cmd "install -T -o root -g root -m 0600 $S_OUT/$V_NAME $D_AGENT.new"
   cmd "install -T -o root -g root -m 0600 $S_OUT/guard-hook $D_HOOK.new"
@@ -1736,7 +1742,7 @@ agent_step() {
 # published whole. One that is there already is held to the same literals, with
 # its names and types, and never to OUT. lead.json is the last to be placed.
 inputs_step() {
-  _tail=" $K_ROOT_COPIES The files of the skill generation are copied into a folder that only root can enter and compared there in the same way. The last command compares the last three copies and installs all of them or none, lead.json last. If one of the three copies fails, type the last command all the same: it removes the others."
+  _tail=" $K_ROOT_COPIES The files of the skill generation are copied into a folder that only root can enter and compared there in the same way. The last command compares the last three copies, and lead.json is the last to get its name. $K_PLACED"
   if [ "$KIT_MODE" = update ]; then
     step inputs "install the role's sources and, last, root's managed inputs file in $L_SANDBOX_INPUTS. Stop on any failed command. The lock and the stamp stay as they are: no command here names either.$_tail"
   else
