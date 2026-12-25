@@ -58,12 +58,13 @@
 //
 // A paste that got no Enter stays in the composer, and the first check then
 // refuses every later message. With Options.Removal the caller says what its last
-// paste was (Result.Pasted of that call), and the fence may take that text out
-// before it pastes: one Ctrl+U at a time, each written inside the Frozen call that
-// has just read the composer and found that text and nothing else, or its marker,
-// or, once a removal has begun, a beginning of it. The conditions, their order and
-// the bounds are in the comment of Deliver. The first check then runs unchanged, on
-// an empty composer.
+// paste was (Result.Pasted of the last call, also of one that wrote nothing), and
+// the fence may take that text out before it pastes: one Ctrl+U at a time, each
+// written inside the Frozen call that has just read the composer and found that text
+// and nothing else, or its marker, or, once a removal has begun, a beginning of it.
+// The conditions, their order and the bounds are in the comment of Deliver. The
+// first check then runs unchanged, on an empty composer. The tests hold the removal
+// against the recorded screens of a client that got one Ctrl+U after another.
 //
 // It is switched off. The key is in the table of package versions, it is empty for
 // every version, and with an empty key no removal key is ever written. Then the
@@ -125,7 +126,8 @@
 // ran. Readings is one bounded line of fixed words and short tokens: it never
 // holds the message, the owner's draft or a line the agent drew. Result.Pasted does
 // hold the text of the message, for the next call: it is not for a journal line or
-// a notice.
+// a notice. Printed with package fmt, a Result and a Removal show its length only
+// (see Removal.Format for what that does not cover).
 //
 // # Outcomes
 //

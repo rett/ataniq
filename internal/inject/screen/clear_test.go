@@ -16,11 +16,11 @@ func cursorAt(s Snapshot, x, up int) Snapshot {
 	return s
 }
 
-// withoutEnd returns the reading without ComposerRows and CursorAtEnd, for the
-// tests that compare a whole reading with one written down without the two.
-// TestCursorAtEnd holds them.
+// withoutEnd returns the reading without ComposerRows, CursorAtEnd and
+// CursorPastBlank, for the tests that compare a whole reading with one written down
+// without them. TestCursorAtEnd and TestCursorPastBlank hold them.
 func withoutEnd(r Reading) Reading {
-	r.ComposerRows, r.CursorAtEnd = 0, false
+	r.ComposerRows, r.CursorAtEnd, r.CursorPastBlank = 0, false, false
 	return r
 }
 
@@ -51,9 +51,18 @@ var recordedEnds = map[string]struct {
 	"2.1.325/idle-hint-manual":      {1, false},
 	"2.1.325/start-hint-auto":       {1, false},
 
+	"2.1.351/offline-clear-long":              {5, true},
+	"2.1.351/offline-clear-long-2":            {4, true},
+	"2.1.351/offline-clear-long-4":            {2, true},
+	"2.1.351/offline-clear-rows-1":            {3, true},
+	"2.1.351/offline-clear-rows-2":            {2, true},
+	"2.1.351/offline-clear-rows-3":            {2, true},
+	"2.1.351/offline-clear-rows-4":            {1, true},
+	"2.1.351/offline-clear-rows-5":            {1, true},
 	"2.1.351/offline-idle-empty":              {1, true},
 	"2.1.351/offline-interrupted":             {1, true},
 	"2.1.351/offline-interrupted-cleared":     {1, true},
+	"2.1.351/offline-marker-back":             {1, true},
 	"2.1.351/offline-paste-after-text":        {1, true},
 	"2.1.351/offline-paste-at-menu":           {2, true},
 	"2.1.351/offline-paste-collapsed":         {1, true},
@@ -68,6 +77,9 @@ var recordedEnds = map[string]struct {
 	"2.1.351/offline-working-paste-collapsed": {1, true},
 	"2.1.351/offline-working-retry":           {1, true},
 	"2.1.351/offline-working-text":            {1, true},
+	// A row that wrapped below it is gone, and the cursor is one column further.
+	"2.1.351/offline-clear-long-1": {4, false},
+	"2.1.351/offline-clear-long-3": {2, false},
 	// Typed blanks, with the cursor after them.
 	"2.1.351/offline-blanks":         {1, false},
 	"2.1.351/offline-working-blanks": {1, false},
@@ -213,6 +225,134 @@ func TestCursorAtEnd(t *testing.T) {
 	}
 }
 
+// recordedPastBlank names the recorded claude composers with CursorPastBlank: the
+// last row of a wrapped line is gone, and the blank of the wrap is still there.
+var recordedPastBlank = map[string]bool{
+	"2.1.351/offline-clear-long-1": true,
+	"2.1.351/offline-clear-long-3": true,
+}
+
+func TestCursorPastBlank(t *testing.T) {
+	rec := mustFor(t, "claude")
+	edge := strings.Repeat("x", 118) // fills a row of 120 cells behind the prompt
+	for _, c := range []struct {
+		name string
+		box  []string
+		x    int
+		up   int // rows above the last row of the box
+		want bool
+	}{
+		{"behind the text", []string{"❯ hello"}, 7, 0, false},
+		{"one column behind that", []string{"❯ hello"}, 8, 0, true},
+		{"two columns", []string{"❯ hello"}, 9, 0, false},
+		{"in the text", []string{"❯ hello"}, 6, 0, false},
+		{"the blank drawn", []string{"❯ hello "}, 8, 0, true},
+		{"more blanks drawn", []string{"❯ hello   "}, 8, 0, true},
+		{"after more typed blanks", []string{"❯ hello   "}, 10, 0, false},
+		{"on the rule above", []string{"❯ hello"}, 8, 1, false},
+		{"on the rule below", []string{"❯ hello"}, 8, -1, false},
+		{"a marker", []string{"❯ [Pasted text #1 +5 lines]"}, 28, 0, true},
+
+		{"a wrapped row", []string{"❯ first row", "  second"}, 9, 0, true},
+		{"behind the row above", []string{"❯ first row", "  second"}, 12, 1, false},
+		{"the last row's column, a row above", []string{"❯ first row", "  second"}, 9, 1, false},
+
+		// A blank row has no last character.
+		{"an empty composer", []string{"❯ "}, 2, 0, false},
+		{"after one typed blank", []string{"❯ "}, 3, 0, false},
+		{"a bare prompt glyph", []string{"❯"}, 3, 0, false},
+		{"behind the prompt glyph", []string{"❯"}, 1, 0, false},
+		{"an empty last row", []string{"❯ first row", "  "}, 2, 0, false},
+		{"an empty last row, one column off", []string{"❯ first row", "  "}, 3, 0, false},
+		{"an empty last row with its blanks dropped", []string{"❯ first row", ""}, 1, 0, false},
+
+		{"wide characters", []string{"❯ 日本"}, 7, 0, true},
+		{"wide characters, counted as one cell each", []string{"❯ 日本"}, 5, 0, false},
+		{"a combining character", []string{"❯ cafe\u0301"}, 7, 0, true},
+		{"a combining character, counted as a cell", []string{"❯ cafe\u0301"}, 8, 0, false},
+		// The two ways of measuring disagree: 4 or 6 cells, 3 or 4.
+		{"a joined emoji as one", []string{"❯ \U0001F468\u200D\U0001F469"}, 5, 0, false},
+		{"a joined emoji as its parts", []string{"❯ \U0001F468\u200D\U0001F469"}, 7, 0, false},
+		{"a character with a selector, narrow", []string{"❯ \u2764\uFE0F"}, 4, 0, false},
+		{"a character with a selector, wide", []string{"❯ \u2764\uFE0F"}, 5, 0, false},
+
+		{"two cells free at the edge", []string{"❯ " + edge[2:]}, 119, 0, true},
+		{"one cell free, at the edge", []string{"❯ " + edge[1:]}, 119, 0, false},
+		{"one cell free, behind the screen", []string{"❯ " + edge[1:]}, 120, 0, false},
+		{"a row filled to the edge", []string{"❯ " + edge}, 119, 0, false},
+		{"a row filled to the edge, behind the screen", []string{"❯ " + edge}, 121, 0, false},
+	} {
+		s := cursorAt(claudeScreen(c.box, restingFooter), c.x, c.up)
+		got := rec.Read(s)
+		if !got.Known || got.ComposerRows != len(c.box) || got.CursorPastBlank != c.want {
+			t.Errorf("%s: CursorPastBlank %v, want %v: %+v", c.name, got.CursorPastBlank, c.want, got)
+		}
+		s.CursorHidden = true
+		if got := rec.Read(s); got.CursorPastBlank {
+			t.Errorf("%s, the cursor hidden: %+v", c.name, got)
+		}
+	}
+
+	codexText := codexScreen([]string{"› hello"}, "  status")
+	codexText.CursorX = 8
+	for name, got := range map[string]Reading{
+		"unknown screen": rec.Read(cursorAt(claudeScreen([]string{"❯ hello"}, "  no footer"), 8, 0)),
+		"dialog":         rec.Read(cursorAt(claudeScreen([]string{"❯ hello"}, " Esc to cancel"), 8, 0)),
+		"codex, text":    mustFor(t, "codex").Read(codexText),
+	} {
+		if got.CursorPastBlank {
+			t.Errorf("%s: %+v", name, got)
+		}
+	}
+
+	seen := 0
+	for _, l := range loadAll(t) {
+		name := l.version + "/" + l.name
+		rec := recogniserFor(t, l)
+		got := rec.Read(l.snap())
+		if got.CursorPastBlank != recordedPastBlank[name] {
+			t.Errorf("%s: CursorPastBlank is %v", name, got.CursorPastBlank)
+		}
+		if got.CursorPastBlank {
+			seen++
+		}
+		if l.runtime != "claude" || !got.Composer {
+			continue
+		}
+		// Of all the places on the last row, the one is right behind the other,
+		// or neither is there, or the row is blank and only the end is.
+		s := l.snap()
+		s.CursorHidden = false
+		end, past := -1, -1
+		for x := 0; x < s.Cols; x++ {
+			r := rec.Read(cursorAt(s, x, 0))
+			if r.CursorAtEnd {
+				end = x
+			}
+			if r.CursorPastBlank {
+				if past >= 0 {
+					t.Errorf("%s: columns %d and %d are one behind the end", name, past, x)
+				}
+				past = x
+			}
+		}
+		if past >= 0 && past != end+1 || past < 0 && end != 2 {
+			t.Errorf("%s: the end is column %d, the blank behind it %d", name, end, past)
+		}
+	}
+	if seen != len(recordedPastBlank) {
+		t.Errorf("%d recorded screens have the cursor behind a blank, want %d", seen, len(recordedPastBlank))
+	}
+
+	// A row of the full width is recorded above an empty one: its blank is on the
+	// row below, and there the cursor is at the end.
+	full := fixtureNamed(t, "claude", "offline-clear-long-2")
+	r := rows(full.text)
+	if n := len([]rune(r[full.fix.CursorY-1])); n != full.fix.Cols-2 || strings.TrimSpace(r[full.fix.CursorY]) != "" || full.fix.CursorX != 2 {
+		t.Errorf("offline-clear-long-2: a row of %d cells above %q, the cursor in column %d", n, r[full.fix.CursorY], full.fix.CursorX)
+	}
+}
+
 // recordedReading returns the reading of a recorded screen of claude.
 func recordedReading(t *testing.T, name string) Reading {
 	t.Helper()
@@ -336,8 +476,8 @@ func TestPastedLines(t *testing.T) {
 		}
 	}
 
-	// Of the recorded screens only these two hold one marker alone.
-	alone := map[string]int{"offline-paste-collapsed": 5, "offline-working-paste-collapsed": 5}
+	// Of the recorded screens only these three hold one marker alone.
+	alone := map[string]int{"offline-paste-collapsed": 5, "offline-working-paste-collapsed": 5, "offline-marker-back": 5}
 	n := 0
 	for _, l := range loadAll(t) {
 		lines, ok := recogniserFor(t, l).Read(l.snap()).PastedLines()

@@ -207,14 +207,22 @@ type Result struct {
 	// has no key. All that a look reads before the composer's content held. The
 	// outcome is then not idle. It is always false without Options.Removal.
 	HeldText bool
-	// Pasted is what the caller must remember and give the next call as
-	// Options.Removal. When a paste was attempted, it is this message's text,
-	// with the marker the second check saw: Marker is false when that check did
-	// not run, and for a marker whose lines cannot be read. When only removal
-	// keys were written, it is the caller's Removal with Begun true. Otherwise it
-	// is zero, and what the caller remembered before still holds. It says what
-	// was pasted, not what the composer holds now: after submitted that text is
-	// normally gone from it.
+	// Pasted is what the caller must remember in place of what it remembered
+	// before, and give the next call as Options.Removal:
+	//   - a paste was attempted: this message's text, with the marker the second
+	//     check saw. Marker is false when that check did not run, and for a marker
+	//     whose lines cannot be read;
+	//   - no paste, and removal keys were attempted: zero when the composer was read
+	//     as empty after them, for the text is gone, else the caller's Removal with
+	//     Begun true;
+	//   - neither: the caller's Removal as it was given, also when the session was
+	//     not touched. Only with Begun a composer read as empty makes it zero.
+	// An empty composer without Begun does not mean that the text is gone: the
+	// client that works on a message shows one, and an interrupt puts the text back.
+	//
+	// Without Options.Removal it is zero when no paste was attempted, and what the
+	// caller remembered before still holds. It says what was pasted, not what the
+	// composer holds now: after submitted that text is normally gone from it.
 	Pasted Removal
 	// Detail is a short fixed phrase for the first reason the fence ended as
 	// it did, or an error text of the session, cut to printable ASCII.
@@ -280,15 +288,21 @@ type Result struct {
 // composer is on screen; it holds the caller's text whole and nothing else, or one
 // marker alone with the caller's number of lines, or, after the first key of this
 // call or with Removal.Begun, a beginning of the text or blank rows; the version
-// has a key; the cursor is at the end; the composer has at most 12 rows; the owner
-// has been quiet long enough and, before the first key only, the screen too; the
-// last two keys did not both leave the composer as it was; fewer than 24 were
-// written, the first of them less than 4 s ago; the context is alive and at least
-// 4 s are left before the deadline; and, read last, View.Pending is false. If not,
-// the fence ends: not idle, or blocked. After a key it settles (at least 50 ms) and
-// looks again. When the composer is then empty it settles once more (at least the
-// screen quiet), and step 4 follows unchanged: only an empty composer, on a screen
-// that shows the state, gets the paste.
+// has a key; the cursor is at the end or, after the first key of this call or with
+// Removal.Begun, one column behind it, where the blank of a wrapped line keeps it;
+// the composer has at most 12 rows; the owner has been quiet long enough and, before
+// the first key only, the screen too; the last two keys did not both leave the
+// composer as it was; fewer than 24 were written, the first of them less than 4 s
+// ago; the context is alive and at least 4 s are left before the deadline; and, read
+// last, View.Pending is false. If not, the fence ends: not idle, or blocked. After a
+// key it settles (at least 50 ms) and looks again. When the composer is then empty
+// it settles once more (at least the screen quiet), and step 4 follows unchanged:
+// only an empty composer, on a screen that shows the state, gets the paste.
+//
+// Behind a row filled to the edge of the screen there is no column for the cursor.
+// No such row is recorded: the widest ends two columns before the edge, and the
+// blank of its wrap has a row of its own. The fence would end there with not idle
+// and leave the text as it is.
 //
 // No version has a key today, so a look writes nothing, and text in the composer of
 // an idle client ends the fence with Result.HeldText.
@@ -333,32 +347,37 @@ func Deliver(ctx context.Context, s Session, msg Message, opts Options) Result {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	var given Removal
+	if opts.Removal != nil {
+		given = *opts.Removal
+	}
+	// refused is a result before the lock: the caller goes on remembering its text.
+	refused := func(o Outcome, detail string) Result {
+		return Result{Written: WrittenNothing, Outcome: o, Pasted: given, Detail: detail}
+	}
 	if why := checkText(msg); why != "" {
-		return Result{Written: WrittenNothing, Outcome: OutcomeRefusedText, Detail: why}
+		return refused(OutcomeRefusedText, why)
 	}
 	if s == nil {
-		return Result{Written: WrittenNothing, Outcome: OutcomeDied, Detail: "no session"}
+		return refused(OutcomeDied, "no session")
 	}
 	runtime, version := s.Runtime()
 	cl, ok := idle.Lookup(runtime, version)
 	if !ok {
-		return Result{
-			Written: WrittenNothing, Outcome: OutcomeUntestedVersion,
-			Detail: "runtime " + clipToken(runtime) + " version " + clipToken(version) + " is not in the tested table",
-		}
+		return refused(OutcomeUntestedVersion, "runtime "+clipToken(runtime)+" version "+clipToken(version)+" is not in the tested table")
 	}
 	if opts.Deadline.IsZero() {
-		return Result{Written: WrittenNothing, Outcome: OutcomeNotIdle, Detail: "no deadline given"}
+		return refused(OutcomeNotIdle, "no deadline given")
 	}
 	r := &run{ctx: ctx, cl: cl, msg: msg, timing: opts.Timing.normalised(), mode: opts.ExpectedMode, deadline: opts.Deadline, now: opts.Now}
 	if r.now == nil {
 		r.now = time.Now
 	}
 	if opts.Removal != nil {
-		r.removal = &remover{Removal: opts.Removal.cleaned(), key: clearKeyOf(runtime, version, opts)}
+		r.removal = &remover{Removal: given.cleaned(), given: given, key: clearKeyOf(runtime, version, opts)}
 	}
 	if why := r.stopped(); why != "" {
-		return Result{Written: WrittenNothing, Outcome: OutcomeNotIdle, Detail: why}
+		return refused(OutcomeNotIdle, why)
 	}
 	err := s.WithInputLock(ctx, r.fence)
 	return r.finish(err)

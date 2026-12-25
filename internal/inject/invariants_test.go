@@ -178,13 +178,16 @@ func checkKeys(t *testing.T, f *fake, m Message, res Result, inv invariants) {
 	if res.Keys != len(f.keys) || len(f.keys) > 24 {
 		t.Errorf("%d removal keys were written, the result says %d", len(f.keys), res.Keys)
 	}
-	// No row of the caller's text gets into what is kept of the result.
+	// No row of the caller's text or of the message gets into what is kept of the
+	// result, or into the result as it is printed.
+	kept := res.Readings() + res.Detail + fmt.Sprintf("%+v %+v %v %+v %#v %s", res.Before, res.After, res, res, res, res)
+	texts := m.Text
 	if f.removal != nil {
-		kept := res.Readings() + res.Detail + fmt.Sprintf("%+v %+v", res.Before, res.After)
-		for _, row := range strings.Split(f.removal.Text, "\n") {
-			if len(row) > 8 && strings.Contains(kept, row) {
-				t.Errorf("the result holds the row %q: %s", row, kept)
-			}
+		texts += "\n" + f.removal.Text
+	}
+	for _, row := range strings.Split(texts, "\n") {
+		if len(row) > 8 && strings.Contains(kept, row) {
+			t.Errorf("the result holds the row %q: %s", row, kept)
 		}
 	}
 	if n := strings.Contains(res.Readings(), ", keys "); n != (res.Keys > 0) {
@@ -202,9 +205,16 @@ func checkKeys(t *testing.T, f *fake, m Message, res Result, inv invariants) {
 	switch {
 	case len(f.writes) > 0:
 		pasted = Removal{Text: m.Text, Marker: res.Pasted.Marker, MarkerLines: res.Pasted.MarkerLines}
-	case len(f.keys) > 0:
+	case f.removal != nil:
 		pasted = *f.removal
-		pasted.Begun = true
+		pasted.Begun = pasted.Begun || len(f.keys) > 0
+		// Once a removal has begun, an empty composer means that the text is gone.
+		for _, l := range f.looked {
+			rec, ok := screen.For(f.rt, f.version)
+			if ok && (l.keys > 0 || f.removal.Begun) && rec.Read(l.snap).ComposerEmpty {
+				pasted = Removal{}
+			}
+		}
 	}
 	if res.Pasted != pasted {
 		t.Errorf("the caller is to remember %+v, want %+v", res.Pasted, pasted)
@@ -238,7 +248,10 @@ func checkKeys(t *testing.T, f *fake, m Message, res Result, inv invariants) {
 		if !rd.Composer || rd.ComposerEmpty || !whole && !part {
 			t.Errorf("key %d was written over %q, which is not the caller's text alone", n, rd.ComposerText)
 		}
-		if s := e.snap; s.CursorHidden || !rd.CursorAtEnd || rd.ComposerRows > 12 {
+		// One column behind the end is the blank of a wrap, and only a key can have
+		// brought the cursor there.
+		atEnd := rd.CursorAtEnd || (i > 0 || f.removal.Begun) && rd.CursorPastBlank
+		if s := e.snap; s.CursorHidden || !atEnd || rd.ComposerRows > 12 {
 			t.Errorf("key %d was written with the cursor at %d,%d (hidden %t) of a composer of %d rows", n, s.CursorX, s.CursorY, s.CursorHidden, rd.ComposerRows)
 		}
 		// Never while the agent works or asks something, as far as anything
