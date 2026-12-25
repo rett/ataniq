@@ -109,7 +109,9 @@
 // [InjectResult]: three words from closed sets ([InjectOutcome],
 // [InjectReason], [InjectWritten]), of which only the combinations listed on
 // [InjectResult] are valid, on encode and on decode, and a detail of printable
-// ASCII. A refusal ([CodeDisabled], [CodeWrongEpoch], [CodeBusy],
+// ASCII. A result may also say in "keys" how many keys were written to remove
+// the holder's own earlier, unsent text before the message (see
+// [InjectResult]); the member is additive and left out when there were none. A refusal ([CodeDisabled], [CodeWrongEpoch], [CodeBusy],
 // [CodeBadRequest]) always means that nothing was written. The package judges
 // the form only: whether a delivery may happen, and what the text says, are
 // the holder's affair. A holder that delivers messages says so in its
