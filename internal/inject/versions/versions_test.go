@@ -136,3 +136,56 @@ func TestEveryFixtureFolderIsListed(t *testing.T) {
 		}
 	}
 }
+
+// TestClearKeyEmpty holds that no version has a key that removes text, and what
+// the table's check lets one be. To set a key is a deliberate change of this
+// test, made together with the recorded screens of the removal.
+func TestClearKeyEmpty(t *testing.T) {
+	for _, e := range Tested() {
+		if e.ClearKey != "" {
+			t.Errorf("%s %s has the clear key %q, want none", e.Runtime, e.Version, e.ClearKey)
+		}
+	}
+	for _, c := range []struct {
+		runtime, key string
+		ok           bool
+	}{
+		{"claude", "", true},
+		{"claude", "\x15", true},
+		{"claude", "\x15\x15", false},
+		{"claude", "\x15\r", false},
+		{"claude", " \x15", false},
+		{"claude", "\r", false},
+		{"claude", "\x03", false},
+		{"claude", "\x17", false},
+		{"claude", "\x1b", false},
+		{"claude", "\x7f", false},
+		{"claude", "u", false},
+		{"claude", "^U", false},
+		{"claude", " ", false},
+		{"codex", "", true},
+		{"codex", "\x15", false},
+		{"", "\x15", false},
+	} {
+		if got := (Entry{Runtime: c.runtime, ClearKey: c.key}).clearKeyOK(); got != c.ok {
+			t.Errorf("runtime %q, clear key %q: the check says %v, want %v", c.runtime, c.key, got, c.ok)
+		}
+	}
+
+	// Lookup asks the check, for every spelling of an entry.
+	saved := table
+	t.Cleanup(func() { table = saved })
+	table = []Entry{
+		{Runtime: "claude", Version: "1", Aliases: []string{"1.0"}, ClearKey: "\x15\r"},
+		{Runtime: "claude", Version: "2", ClearKey: "\x15"},
+		{Runtime: "codex", Version: "3", ClearKey: "\x15"},
+	}
+	for _, c := range []struct {
+		runtime, version string
+		ok               bool
+	}{{"claude", "1", false}, {"claude", "1.0", false}, {"claude", "2", true}, {"codex", "3", false}} {
+		if e, ok := Lookup(c.runtime, c.version); ok != c.ok {
+			t.Errorf("Lookup(%q, %q) = %+v, %v; want found=%v", c.runtime, c.version, e, ok, c.ok)
+		}
+	}
+}
