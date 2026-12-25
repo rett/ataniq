@@ -34,13 +34,17 @@ type conf struct {
 	// path, or empty when the file does not name one: the desk then reads
 	// no recording state.
 	recordings string
+	// playback is whether the desk may play the recordings in that folder. The
+	// file never has it without recordings.
+	playback bool
 }
 
 // readConf reads and checks the file at path: a regular file that was opened
 // without following a link, owned by owner (root in a real run), writable by
 // no one else, at most maxConfBytes. The file is lines of key=value, with
 // blank lines and lines starting # ignored; the keys are socket and uid, each
-// once, and the optional recordings, at most once. No other key is accepted.
+// once, and the optional recordings and playback, each at most once. No other
+// key is accepted.
 func readConf(path string, owner uint32) (conf, error) {
 	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
 	if err != nil {
@@ -73,11 +77,11 @@ func readConf(path string, owner uint32) (conf, error) {
 }
 
 // parseConf reads the lines of the file. socket and uid are required, once
-// each; recordings may be given once. An error names a key or a rule, never a
-// value.
+// each; recordings may be given once, and only with it playback once, whose one
+// value is on. An error names a key or a rule, never the value given.
 func parseConf(text string) (conf, error) {
 	var c conf
-	var haveSocket, haveUID, haveRecordings bool
+	var haveSocket, haveUID, haveRecordings, havePlayback bool
 	sc := bufio.NewScanner(strings.NewReader(text))
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
@@ -115,6 +119,14 @@ func parseConf(text string) (conf, error) {
 				return conf{}, errors.New("desk configuration: recordings is not a clean absolute path")
 			}
 			c.recordings, haveRecordings = value, true
+		case "playback":
+			if havePlayback {
+				return conf{}, errors.New("desk configuration: playback given twice")
+			}
+			if value != "on" {
+				return conf{}, errors.New("desk configuration: playback has a value that is not allowed")
+			}
+			c.playback, havePlayback = true, true
 		default:
 			return conf{}, fmt.Errorf("desk configuration: unknown key %q", key)
 		}
@@ -124,6 +136,9 @@ func parseConf(text string) (conf, error) {
 	}
 	if !haveSocket || !haveUID {
 		return conf{}, errors.New("desk configuration: socket and uid are both required")
+	}
+	if havePlayback && !haveRecordings {
+		return conf{}, errors.New("desk configuration: playback without recordings")
 	}
 	return c, nil
 }
