@@ -1,0 +1,24 @@
+
+ ▐▛███▛█   Claude Code v2.1.351
+▝▜██████▀  Model name with medium effort · API Usage Billing
+ ▝▝   ▝▝   /work/sample
+
+
+
+
+
+
+
+
+
+
+
+
+                                                  ctrl+y to paste deleted text
+────────────────────────────────────────────────────────────────────────────────
+❯ One long line for the test: word00 word01 word02 word03 word04 word05 word06
+  word07 word08 word09 word10 word11 word12 word13 word14 word15 word16
+  word17 word18 word19 word20 word21 word22 word23 word24 word25 word26 word27
+
+────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ accept edits on (shift+tab to cycle)

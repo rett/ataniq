@@ -51,9 +51,18 @@ var recordedEnds = map[string]struct {
 	"2.1.325/idle-hint-manual":      {1, false},
 	"2.1.325/start-hint-auto":       {1, false},
 
+	"2.1.351/offline-clear-long":              {5, true},
+	"2.1.351/offline-clear-long-2":            {4, true},
+	"2.1.351/offline-clear-long-4":            {2, true},
+	"2.1.351/offline-clear-rows-1":            {3, true},
+	"2.1.351/offline-clear-rows-2":            {2, true},
+	"2.1.351/offline-clear-rows-3":            {2, true},
+	"2.1.351/offline-clear-rows-4":            {1, true},
+	"2.1.351/offline-clear-rows-5":            {1, true},
 	"2.1.351/offline-idle-empty":              {1, true},
 	"2.1.351/offline-interrupted":             {1, true},
 	"2.1.351/offline-interrupted-cleared":     {1, true},
+	"2.1.351/offline-marker-back":             {1, true},
 	"2.1.351/offline-paste-after-text":        {1, true},
 	"2.1.351/offline-paste-at-menu":           {2, true},
 	"2.1.351/offline-paste-collapsed":         {1, true},
@@ -68,6 +77,9 @@ var recordedEnds = map[string]struct {
 	"2.1.351/offline-working-paste-collapsed": {1, true},
 	"2.1.351/offline-working-retry":           {1, true},
 	"2.1.351/offline-working-text":            {1, true},
+	// A row that wrapped below it is gone, and the cursor is one column further.
+	"2.1.351/offline-clear-long-1": {4, false},
+	"2.1.351/offline-clear-long-3": {2, false},
 	// Typed blanks, with the cursor after them.
 	"2.1.351/offline-blanks":         {1, false},
 	"2.1.351/offline-working-blanks": {1, false},
@@ -336,8 +348,8 @@ func TestPastedLines(t *testing.T) {
 		}
 	}
 
-	// Of the recorded screens only these two hold one marker alone.
-	alone := map[string]int{"offline-paste-collapsed": 5, "offline-working-paste-collapsed": 5}
+	// Of the recorded screens only these three hold one marker alone.
+	alone := map[string]int{"offline-paste-collapsed": 5, "offline-working-paste-collapsed": 5, "offline-marker-back": 5}
 	n := 0
 	for _, l := range loadAll(t) {
 		lines, ok := recogniserFor(t, l).Read(l.snap()).PastedLines()
