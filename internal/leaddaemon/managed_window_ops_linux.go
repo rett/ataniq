@@ -90,11 +90,19 @@ func (h *deskOperations) requestWindow(ctx context.Context, p clientapi.Principa
 	for _, op := range params.Ops {
 		req.Ops = append(req.Ops, deskcontrol.Op(op))
 	}
-	// A window may list send only for leads that are offered send now, asked
-	// once each within one bound for all of them (sendQuestionBound). A desk
-	// composed without send refuses the operation itself, as before.
-	if h.m.sendBuilt && slices.Contains(req.Ops, deskcontrol.OpSend) && !h.offersSend(ctx, p, req.Targets...) {
-		return nil, controlForbidden
+	// A window may list send, or interrupt, only for leads that are offered it
+	// now, asked once each for each of the two within one bound for all of
+	// them (sendQuestionBound). A desk composed without an operation refuses
+	// it itself, as before.
+	send := h.m.sendBuilt && slices.Contains(req.Ops, deskcontrol.OpSend)
+	interrupt := h.m.interruptBuilt && slices.Contains(req.Ops, deskcontrol.OpInterrupt)
+	if send || interrupt {
+		bounded, cancel := context.WithTimeout(ctx, sendQuestionBound)
+		offered := (!send || h.offersSend(bounded, p, req.Targets...)) && (!interrupt || h.interrupts.offers(bounded, p, req.Targets...))
+		cancel()
+		if !offered {
+			return nil, controlForbidden
+		}
 	}
 	cards := h.m.cards.Load()
 	if cards == nil || !cards.Reachable() {
@@ -215,13 +223,24 @@ func (h *deskOperations) windowStatus(ctx context.Context, p clientapi.Principal
 		}
 	}
 	// The list is there only when it offers more than stop and start: the
-	// row's holder says, in one status call within sendQuestionBound, that it
-	// takes messages. A status read is of this one row: no other row's holder
-	// is asked, and a holder that does not answer in time takes no messages,
-	// so the read never waits on a holder longer than the bound and never
-	// fails for it.
-	if !st.Locked && h.offersSend(ctx, p, ref) {
-		s.OfferedOps = []string{string(deskcontrol.OpStop), string(deskcontrol.OpStart), clientapi.WindowOpSend}
+	// row's holder says, in one status call for each of the two, that it takes
+	// messages or an interrupt. Both calls share one sendQuestionBound. A
+	// status read is of this one row: no other row's holder is asked, and a
+	// holder that does not answer in time takes neither, so the read never
+	// waits on a holder longer than the bound and never fails for it.
+	if !st.Locked {
+		bounded, cancel := context.WithTimeout(ctx, sendQuestionBound)
+		defer cancel()
+		var more []string
+		if h.offersSend(bounded, p, ref) {
+			more = append(more, clientapi.WindowOpSend)
+		}
+		if h.interrupts.offers(bounded, p, ref) {
+			more = append(more, clientapi.WindowOpInterrupt)
+		}
+		if more != nil {
+			s.OfferedOps = append([]string{string(deskcontrol.OpStop), string(deskcontrol.OpStart)}, more...)
+		}
 	}
 	return s, nil
 }

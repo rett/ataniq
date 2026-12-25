@@ -209,6 +209,10 @@ type ManagedConfig struct {
 	// set, for the holders a send reaches.
 	sendPermit  func() error
 	sendHolders sendHolders
+	// interruptPermit and interruptHolders are the same two for
+	// lead.interrupt.
+	interruptPermit  func() error
+	interruptHolders interruptHolders
 }
 
 // ManagedSeat is the seat gate's address and the seat origin of the managed
@@ -308,6 +312,8 @@ type managedDaemon struct {
 	// sendBuilt says that the desk was composed with send among its
 	// operations: only the dev launch build with a waiver that permits it.
 	sendBuilt bool
+	// interruptBuilt says the same of interrupt.
+	interruptBuilt bool
 }
 
 func (m *managedDaemon) trace(s string) {
@@ -910,6 +916,12 @@ func (m *managedDaemon) compose(ctx context.Context) {
 		sendPermit = m.cfg.sendPermit
 	}
 	m.sendBuilt = sendPermit != nil && sendPermit() == nil
+	// Interrupt likewise, by its own check, whether or not send is there.
+	interruptPermit := m.interruptPermit()
+	if m.cfg.interruptPermit != nil {
+		interruptPermit = m.cfg.interruptPermit
+	}
+	m.interruptBuilt = interruptPermit != nil && interruptPermit() == nil
 
 	journal, desk, err := m.openJournal()
 	if err != nil {
@@ -934,6 +946,14 @@ func (m *managedDaemon) compose(ctx context.Context) {
 			m.logf("send: on: a control window may allow send to a lead whose holder takes messages")
 		}
 	}
+	var interrupts *managedInterrupts
+	if m.interruptBuilt {
+		interrupts = &managedInterrupts{permit: interruptPermit, holders: managedSendHolders{views: holders}}
+		if m.cfg.interruptHolders != nil {
+			interrupts.holders = m.cfg.interruptHolders
+		}
+		m.logf("interrupt: on: a control window may allow interrupt to a lead whose holder takes it")
+	}
 
 	var desks []ControlDeskName
 	if m.cfg.DeskOff != "" {
@@ -946,7 +966,7 @@ func (m *managedDaemon) compose(ctx context.Context) {
 			}
 		}
 		ops := &deskOperations{ManagedHandler: ViewOpen{Tokens: desk}.Wrap(m.dir), m: m, starts: m.deskStarts(planner),
-			sends: sends, replyTime: replyClock(m.Clock.Now),
+			sends: sends, interrupts: interrupts, replyTime: replyClock(m.Clock.Now),
 		}
 		srv, err := take(ops,
 			clientapi.ManagedOptions{Gate: desk, ServeView: relay.Serve, OnClose: desk.OnClose, ViewWriteTimeout: deskViewWrite}, m.cfg.Desk)
@@ -1055,9 +1075,12 @@ func (m *managedDaemon) compose(ctx context.Context) {
 }
 
 func (m *managedDaemon) newDesk(journal *managedJournal) (*deskcontrol.Desk, error) {
-	var ops []deskcontrol.Op // stop and start
+	ops := []deskcontrol.Op{deskcontrol.OpStop, deskcontrol.OpStart}
 	if m.sendBuilt {
-		ops = []deskcontrol.Op{deskcontrol.OpStop, deskcontrol.OpStart, deskcontrol.OpSend}
+		ops = append(ops, deskcontrol.OpSend)
+	}
+	if m.interruptBuilt {
+		ops = append(ops, deskcontrol.OpInterrupt)
 	}
 	return deskcontrol.New(deskcontrol.Config{
 		Ops:     ops,

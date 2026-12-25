@@ -36,11 +36,19 @@ const (
 	// every viewer it took out has returned. A scratch holder answers
 	// [CodeBadRequest]; one for another launch answers [CodeWrongLaunch].
 	OpDrain Operation = "drain"
+	// OpInterrupt asks the holder to write its one interrupt key to the lead.
+	// The request carries the epoch and, optionally, a command id, and nothing
+	// else. The answer is a bare ok when the key was written whole, or a
+	// refusal; every refusal but [CodeInterruptUnproven] means that nothing
+	// was written. It is an operation of its own and not a form of [OpInject]:
+	// a message waits for an idle screen and an interrupt must not. A holder
+	// that writes no interrupt key answers [CodeDisabled].
+	OpInterrupt Operation = "interrupt"
 )
 
 func (o Operation) check() error {
 	switch o {
-	case OpTicket, OpStatus, OpStop, OpReleaseWriter, OpInject, OpDrain:
+	case OpTicket, OpStatus, OpStop, OpReleaseWriter, OpInject, OpDrain, OpInterrupt:
 		return nil
 	}
 	return invalidf("op is %q", string(o))
@@ -61,7 +69,8 @@ const (
 	// that is taken is this. A writer
 	// ticket is accepted only while there is no writer, and a viewer ticket
 	// only while there is no viewer. It also answers an inject request while
-	// another delivery runs.
+	// another delivery runs, and an interrupt request when nothing was written
+	// and a later try may succeed.
 	CodeBusy = "busy"
 	// CodeBadRequest answers a request that does not make sense.
 	CodeBadRequest = "bad-request"
@@ -74,6 +83,9 @@ const (
 	// CodeFenced answers a ticket request whose binding names a desk
 	// connection that the holder has drained.
 	CodeFenced = "fenced"
+	// CodeInterruptUnproven answers an interrupt request when the holder
+	// cannot say whether the key was written.
+	CodeInterruptUnproven = "interrupt-unproven"
 )
 
 // Request is the payload of a control request. Every request carries the
@@ -306,12 +318,18 @@ type Status struct {
 	// and means no, and a present false or null is refused on decode. An
 	// older holder never writes it.
 	TakesMessages bool `json:"takes_messages,omitempty"`
+	// TakesInterrupt says that the holder writes its interrupt key when it is
+	// asked ([OpInterrupt]). It has the rule of TakesMessages: written only
+	// when true, absent means no, and a present value that is not true is
+	// refused on decode.
+	TakesInterrupt bool `json:"takes_interrupt,omitempty"`
 }
 
-// checkTakesMessages refuses what the decoded struct cannot show of the
-// takes_messages member of a response's status: a present false or null, each
-// of which decodes as an absent member.
-func checkTakesMessages(payload []byte) error {
+// checkOnlyTrue refuses what the decoded struct cannot show of the members of
+// a response's status that are written only when true (takes_messages and
+// takes_interrupt): a present false or null, each of which decodes as an
+// absent member.
+func checkOnlyTrue(payload []byte) error {
 	var top map[string]json.RawMessage
 	if json.Unmarshal(payload, &top) != nil {
 		return nil
@@ -320,13 +338,15 @@ func checkTakesMessages(payload []byte) error {
 	if json.Unmarshal(top["status"], &status) != nil {
 		return nil
 	}
-	raw, ok := status["takes_messages"]
-	if !ok {
-		return nil
-	}
-	var v *bool
-	if json.Unmarshal(raw, &v) != nil || v == nil || !*v {
-		return invalidf("takes_messages is present and not true")
+	for _, name := range []string{"takes_messages", "takes_interrupt"} {
+		raw, ok := status[name]
+		if !ok {
+			continue
+		}
+		var v *bool
+		if json.Unmarshal(raw, &v) != nil || v == nil || !*v {
+			return invalidf("%s is present and not true", name)
+		}
 	}
 	return nil
 }
@@ -453,7 +473,7 @@ func DecodeResponse(payload []byte) (Response, error) {
 		err = checkStartMembers(payload)
 	}
 	if err == nil {
-		err = checkTakesMessages(payload)
+		err = checkOnlyTrue(payload)
 	}
 	return pick(r, err)
 }

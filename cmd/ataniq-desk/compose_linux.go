@@ -406,13 +406,12 @@ func (s *deskState) review() {
 }
 
 // sendStillShown reports whether the send the confirmation shows can still be
-// submitted: the same lead, launch and window, and the same uncertain send.
-// Unlike a stop, a changed coordinator count or start card does not matter.
+// submitted: the same lead, launch and window (see leadStillShown), and the same
+// uncertain send.
 func (s deskState) sendStillShown(c desk.Confirmation) bool {
-	cur := s.selectionFor(c.Op)
 	return s.send.request.CommandID != "" && s.send.request.Launch == c.Launch && s.send.request.WindowEpoch == c.Epoch &&
 		s.send.uncertain == s.pending.uncertainSend(c.Target, c.Launch) &&
-		cur.Target == c.Target && cur.Launch == c.Launch && cur.Role == c.Role && cur.Epoch == c.Epoch && s.can(c.Op)
+		s.leadStillShown(c)
 }
 
 // submitSend sends the confirmed message. It names the uncertain send the
@@ -632,37 +631,42 @@ func droppedSend(id string) string {
 	return "lead.send: arrival unknown, launch ended (" + id + ")"
 }
 
-// awaits reports whether a command other than a send is unresolved. An
-// unresolved send by itself withholds no key: m stays offered until maxSends
-// sends are unresolved (see blocksSend), and a stop, start or brake is never
-// withheld for a send, so the owner can stop a lead whose message is uncertain.
+// sendLike reports whether op is a send or an interrupt. An unresolved one by
+// itself withholds no key: m and i stay offered until maxSends of the two are
+// unresolved (see blocksSend), and a stop, start or brake is never withheld for
+// one, so the owner can stop a lead whose message or interrupt is uncertain.
+func sendLike(op string) bool {
+	return op == clientapi.OpLeadSend || op == clientapi.OpLeadInterrupt
+}
+
+// awaits reports whether a command other than a send or an interrupt is
+// unresolved.
 func (p *pendingCommands) awaits() bool {
 	for _, it := range p.items[:p.count] {
-		if it.Op != clientapi.OpLeadSend {
+		if !sendLike(it.Op) {
 			return true
 		}
 	}
 	return false
 }
 
-// maxSends is the most unresolved sends the desk keeps, so sends alone never
-// fill the table. The last two places go to commands other than sends: after
-// one unresolved stop or start no other stop or start is offered (awaits), so
-// the other place can go only to a brake-stop of another lead, and two
-// brake-stops can take both.
+// maxSends is the most unresolved sends and interrupts, counted together, that
+// the desk keeps, so these two alone never fill the table. The last two places
+// go to other commands: after one unresolved stop or start no other stop or
+// start is offered (awaits), so the other place can go only to a brake-stop of
+// another lead, and two brake-stops can take both.
 const maxSends = len(pendingCommands{}.items) - 2
 
-// blocksSend reports whether a send cannot be added: maxSends sends are
-// unresolved, the table is full, or another command than a send is
-// unresolved.
+// blocksSend reports whether no send and no interrupt can be added: maxSends of
+// the two are unresolved, the table is full, or another command is unresolved.
 func (p *pendingCommands) blocksSend() bool {
-	sends := 0
+	n := 0
 	for _, it := range p.items[:p.count] {
-		if it.Op == clientapi.OpLeadSend {
-			sends++
+		if sendLike(it.Op) {
+			n++
 		}
 	}
-	return sends >= maxSends || p.full() || p.awaits()
+	return n >= maxSends || p.full() || p.awaits()
 }
 
 // blankCell reports whether nobody can see r on the screen: the plain space, the

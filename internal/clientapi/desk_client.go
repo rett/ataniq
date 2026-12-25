@@ -189,13 +189,13 @@ var errSubmitPointer = fmt.Errorf("%w: a submitted lead command must be a LeadCo
 // error is that of [SendText].
 //
 // The ID is read from a [LeadCommand] or a [LeadSend] value. A pointer to
-// either, for one of the four submitting operations, and any params of
+// either, for one of the five submitting operations, and any params of
 // [OpLeadSend] other than a [LeadSend] value are refused with [ErrBadParams]
 // before anything is sent, so the text is always checked and the ID kept.
 func (d *DeskClient) Call(ctx context.Context, target, op string, params, result any) error {
 	var id string
 	var submits bool
-	commands := op == OpLeadStart || op == OpLeadStop || op == OpBrakeStop
+	commands := op == OpLeadStart || op == OpLeadStop || op == OpBrakeStop || op == OpLeadInterrupt
 	switch cmd := params.(type) {
 	case LeadCommand:
 		id, submits = cmd.CommandID, commands
@@ -215,12 +215,16 @@ func (d *DeskClient) Call(ctx context.Context, target, op string, params, result
 	err := d.ManagedClient.Call(ctx, target, op, params, result)
 	if submits {
 		// The server can withhold an admitted receipt on a principal recheck
-		// or fail while producing the reply after dispatch. Only a send has
-		// a refusal that says it was never admitted: CodeSendRefused, which
-		// the caller gets as it is (see SendRefusalReason).
+		// or fail while producing the reply after dispatch. Only a send and
+		// an interrupt have a refusal that says it was never admitted:
+		// CodeSendRefused and CodeInterruptRefused, which the caller gets as
+		// they are (see SendRefusalReason and InterruptRefusalReason). On
+		// any other operation, and for the other one's code, they read as an
+		// unknown outcome.
 		var reply *Error
 		if errors.As(err, &reply) && (reply.Code == CodeForbidden || reply.Code == CodeInternal ||
-			(reply.Code == CodeSendRefused && op != OpLeadSend)) {
+			(reply.Code == CodeSendRefused && op != OpLeadSend) ||
+			(reply.Code == CodeInterruptRefused && op != OpLeadInterrupt)) {
 			err = fmt.Errorf("%w: %s after submission", ErrBadResponse, reply.Code)
 		}
 		if errors.Is(err, ErrBadResponse) {

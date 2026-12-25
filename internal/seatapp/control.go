@@ -235,6 +235,18 @@ func (w ControlWindowCard) AllowsSend() bool {
 	return false
 }
 
+// AllowsInterrupt reports whether the window's operations list interrupt.
+// The card then says in plain words what an interrupt may do and that it
+// approves nothing.
+func (w ControlWindowCard) AllowsInterrupt() bool {
+	for _, op := range w.Ops {
+		if op == "interrupt" {
+			return true
+		}
+	}
+	return false
+}
+
 // ControlQueued is the sends one lead has queued.
 type ControlQueued struct {
 	Project, Role, Authority string

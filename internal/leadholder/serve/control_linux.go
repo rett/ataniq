@@ -249,6 +249,9 @@ func (s *Server) execute(req wire.Request) wire.Response {
 		return s.inject(req)
 	case wire.OpDrain:
 		return s.drain(req)
+	case wire.OpInterrupt:
+		// By build, in the files of the inject.
+		return s.interrupt(req)
 	}
 	return refusal(wire.CodeBadRequest, "unknown operation")
 }
@@ -258,6 +261,13 @@ func (s *Server) execute(req wire.Request) wire.Response {
 func (s *Server) injectDisabled() wire.Response {
 	_ = s.sess.Inject(session.InjectRequest{})
 	return refusal(wire.CodeDisabled, "injection is disabled")
+}
+
+// interruptDisabled is the answer to an interrupt request when the holder
+// writes no interrupt key. The session is not told: its stub logs a refused
+// message, and an interrupt is none.
+func interruptDisabled() wire.Response {
+	return refusal(wire.CodeDisabled, "interrupt is disabled")
 }
 
 // issueTicket registers a ticket for a role. A writer ticket is refused with
@@ -375,15 +385,16 @@ func (s *Server) status() wire.Status {
 	if s.pane != nil {
 		title = wire.Sanitize(s.pane.Title(), wire.MaxTitle, false)
 	}
-	// Outside the lock: the injection's own answer (inject_canary_linux.go).
-	takes := s.takesMessages()
+	// Outside the lock: the injection's and the interrupt's own answers
+	// (inject_canary_linux.go).
+	takes, takesInterrupt := s.takesMessages(), s.takesInterrupt()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st := wire.Status{
 		Lead: s.cfg.Lead, Epoch: s.cfg.Epoch, Runtime: s.cfg.Runtime, Idle: wire.IdleUnknown, Title: title,
 		Size: wire.Size{Columns: cols, Rows: rows}, Caps: wire.DefaultCaps(),
 		WriterPresent: s.writer != nil, ViewerPresent: s.viewer != nil,
-		Counters: counters, Facts: facts, TakesMessages: takes,
+		Counters: counters, Facts: facts, TakesMessages: takes, TakesInterrupt: takesInterrupt,
 	}
 	// The phase of the answer is the one read here, under the lock.
 	if s.cfg.LaunchAuth != nil {

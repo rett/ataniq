@@ -2235,7 +2235,7 @@ func devLaunchKitReadmeSection(t *testing.T) {
 		// The waiver phase: the draft's two values, the kit's one line (the
 		// script's PHASE2_TEXT) and its refusal (take_phase), and what the
 		// self-test judges.
-		"With `--waiver-phase 2` it says `\"phase\":2`", "`waiver phase 2: with this waiver the desk may send messages to a running lead when a control window lists send. A message approves nothing.`",
+		"With `--waiver-phase 2` it says `\"phase\":2`", "`waiver phase 2: with this waiver the desk may send messages to a running lead when a control window lists send, and may interrupt one when a window lists interrupt. A message or an interrupt approves nothing.`",
 		"`refused: usage --waiver-phase is given at most once, as 1 or 2`", "The phase alone makes nothing sendable",
 		"renders that draft with phase 2 and holds it to the full golden"} {
 		if !strings.Contains(strings.Join(strings.Fields(section), " "), want) {

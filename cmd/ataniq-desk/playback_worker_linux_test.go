@@ -411,11 +411,12 @@ func TestPlaybackWorkerRefusesKeys(t *testing.T) {
 	d := newPlaybackDesk(t)
 	addOtherLead(d.controlFixture)
 	d.sendOffered, d.sendGranted = true, true
+	d.interruptOffered, d.interruptGranted = true, true
 	w := d.worker()
 	w.press('w')
 	d.approveWorkerWindow(w)
 	for _, op := range []string{viewwire.OpViewOpen, clientapi.OpStartRequest, clientapi.OpLeadStop, clientapi.OpLeadSend,
-		clientapi.OpBrakeStop, clientapi.OpWindowClose, clientapi.OpDeskLock} {
+		clientapi.OpLeadInterrupt, clientapi.OpBrakeStop, clientapi.OpWindowClose, clientapi.OpDeskLock} {
 		if !w.screen.can(op) {
 			t.Fatalf("%s is not offered, so this test does not prove that its key is refused", op)
 		}
