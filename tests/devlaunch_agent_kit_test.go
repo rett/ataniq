@@ -8540,6 +8540,7 @@ const (
 	dlakXStamped   = " A stand-in that has its stamp gets no exchange steps from the kit (refusal provisioned): use a new project for it."
 	dlakXAlone     = " The exchange steps are the exception: while the lead runs they may be typed on their own, only these, because they change no file of the lead, stop none of its units and need nothing that comes with its end."
 	dlakXDiffers   = ": if a value differs, remove both installed copies and stop."
+	dlakXUnitsOff  = ": if a value differs, type no further command of this step, do exchange-off, which removes both installed copies, and report."
 	dlakXClosed    = "The copies get mode 0600 first and 0644 only when their values match, because install follows a link that was swapped in after the kit's check, and a copy with mode 0644 would show a file of root's to every account."
 	dlakXCompare   = ": compare with the files at develop."
 )
@@ -9098,13 +9099,21 @@ func dlakXDigests(t *testing.T) {
 		}
 		socket, service := sha(dlakXGolden+"/"+dlakXSocket), sha(dlakXGolden+"/"+dlakXService)
 		_, installed, ok = strings.Cut(dlakStepByID(steps, "exchange-units").text, "The third command is the sha256sum of the two installed files.")
-		if want := " It must print " + socket + " for " + dlakXUnits + dlakXSocket + " and " + service + " for " + dlakXUnits + dlakXService + ", the SHA-256 that the kit computed of the files it rendered" + dlakXDiffers; !ok || !strings.HasPrefix(installed, want) {
+		if want := " It must print " + socket + " for " + dlakXUnits + dlakXSocket + " and " + service + " for " + dlakXUnits + dlakXService + ", the SHA-256 that the kit computed of the files it rendered" + dlakXUnitsOff; !ok || !strings.HasPrefix(installed, want) {
 			t.Errorf("%s: after the sha256sum the text of exchange-units does not say %q: %s", what, want, installed)
 		}
 		if want := " Type the fourth command, the chmod, only when both values are the same. The fifth command is systemd-analyze verify. It must print nothing." +
 			" Its exit status is 0 even for a key that systemd does not know and ignores, so the output counts, not the status:" +
 			" on any line stop, type exchange-off and tell the lead. Type the sixth command, the reload, only when the fifth printed nothing."; !strings.HasSuffix(installed, want) {
 			t.Errorf("%s: exchange-units does not end with %q: %s", what, want, installed)
+		}
+		// After a difference the socket may still be on from an earlier run, so
+		// exchange-units ends with exchange-off. exchange-policy has no unit: it
+		// removes its two copies and stops.
+		for id, words := range map[string][2]string{"exchange-units": {dlakXUnitsOff, dlakXDiffers}, "exchange-policy": {dlakXDiffers, dlakXUnitsOff}} {
+			if text := dlakStepByID(steps, id).text; strings.Count(text, "if a value differs") != 1 || !strings.Contains(text, words[0]) || strings.Contains(text, words[1]) {
+				t.Errorf("%s: the step %s does not say %q alone for a difference: %s", what, id, words[0], text)
+			}
 		}
 		// No command reads an expected value from a file.
 		for _, s := range steps {
@@ -9154,7 +9163,7 @@ func dlakXWords(t *testing.T) {
 				"the project's holder account ataniq-dev-h01", "the workload account ataniq-dev-w01", "The expected result of both is refused",
 				"exactly the line ataniq-intake connect: refused: connect, and then status 1.", "A socket that is off gives the same line", "On anything else do exchange-off, stop and report."},
 			"exchange-off": {"stop and disable the socket unit, end every collection that still runs, remove the two unit files and reload the unit manager.", dlakXKeep, "before the workspace is removed",
-				"whenever the systemd-analyze of exchange-units printed a line or exchange-check did not pass.",
+				"whenever a SHA-256 of exchange-units differed, the systemd-analyze of exchange-units printed a line or exchange-check did not pass.",
 				"Type every command, also when an earlier one says that the unit is not loaded or that its file does not exist, because the files may be gone already.",
 				"The third command stops every service instance of this project, so it ends every collection that still runs. It comes before the rm", "its limit of 660 seconds, the limit of a collection while the socket is on.",
 				"The policy and the template of exchange-policy stay installed in /etc/ataniq-devlaunch/exchange.",
@@ -9197,6 +9206,9 @@ func dlakXGuide(t *testing.T) {
 		"The first two steps install their copies with mode 0600, compare the SHA-256 and only then give them mode 0644",
 		"it gets no part of the managed leads' network limit, `provider-only/1`", "`exchange-check` shows the view only for a stand-in workspace.",
 		"`ataniq-intake connect: refused: connect`", dlakXKeep, "the removal: stops and disables the socket unit, stops every service instance of the project, removes the two files",
+		"If a value differs, type no further command of this step, do `exchange-off`, which removes both installed copies, and report: the socket may still be on from an earlier run.",
+		"whenever a SHA-256 of `exchange-units` differed, its `systemd-analyze` printed a line or `exchange-check` did not pass.",
+		"If a value differs, both installed copies are removed and the step stops.",
 		"It ends every collection that still runs", "The policy and the template stay installed.",
 		"Type every command, also when an earlier one says that the unit is not loaded or that its file does not exist, because the files may be gone already.",
 		"The last command, `systemctl is-active`, must not print `active`: `inactive` or `unknown` is right. If it prints `active`, stop and report.",
