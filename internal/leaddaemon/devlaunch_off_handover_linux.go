@@ -32,5 +32,8 @@ func (takenHandover) wipe() {}
 // takeHandover looks for no file.
 func (*managedDaemon) takeHandover() takenHandover { return takenHandover{} }
 
+// dropHandover does nothing: there is no file to remove.
+func (*managedDaemon) dropHandover() {}
+
 // handOver does nothing: the next daemon closes every lead.
 func (*managedDaemon) handOver(string, bool) {}

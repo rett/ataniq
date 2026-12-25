@@ -29,6 +29,7 @@ import (
 	"ataniq/internal/homegate/frame"
 	"ataniq/internal/launcher/brokerwire"
 	"ataniq/internal/leadholder/wire"
+	"ataniq/internal/leadlock"
 	"ataniq/internal/leadregistry"
 	"ataniq/internal/leadrole"
 	"ataniq/internal/leadunit"
@@ -832,6 +833,61 @@ func TestDevLaunchReattachStartEnded(t *testing.T) {
 	h.closed(y, leads[1], handoverNone)
 	h.counted(y, 0, 0, 2)
 	h.stop(y)
+}
+
+// A start that is ended before it takes the file counts as a run that ended, and
+// still leaves no file: the next daemon closes the lead.
+func TestDevLaunchHandoverCancelledStart(t *testing.T) {
+	// ended runs a daemon that is ended while it begins the step.
+	ended := func(h *rsHost, last Step) {
+		h.t.Helper()
+		x := h.prepare(1, func(x *handoverRun) {
+			observe := x.cfg.Observe
+			x.cfg.Observe = func(s Step) {
+				if observe(s); s == last {
+					x.cancel()
+				}
+			}
+			x.onReady = append(x.onReady, func() { h.t.Error("the daemon became ready") })
+		})
+		if err := x.launch(); err != nil {
+			h.t.Fatalf("the start did not end cleanly: %v", err)
+		}
+		if n := len(x.steps); n == 0 || x.steps[n-1] != last {
+			h.t.Fatalf("the start took the steps %v, want %v as the last one", x.steps, last)
+		}
+		if log := x.log.String(); log != "" {
+			h.t.Errorf("log:\n%s", log)
+		}
+	}
+	for _, last := range []Step{StepConfig, StepState, StepLock} {
+		t.Run(fmt.Sprint(last), func(t *testing.T) {
+			h := newRSHost(t)
+			l := h.restart(rsAlpha)[0]
+			if err := os.WriteFile(h.path(handoverTmpName), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			ended(h, last)
+			h.noFile()
+			x := h.start(1, nil)
+			h.closed(x, l, handoverNone)
+			h.counted(x, 0, 0, 1)
+			h.stop(x)
+		})
+	}
+	t.Run("another daemon has the lock", func(t *testing.T) {
+		h := newRSHost(t)
+		h.restart(rsAlpha)
+		lock, err := leadlock.Acquire(leadlock.DaemonPath(h.r.state))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lock.Release()
+		ended(h, StepState)
+		if _, err := os.Lstat(h.path(handoverName)); err != nil {
+			t.Fatalf("the file of the other daemon: %v", err)
+		}
+	})
 }
 
 // The start waits 5 s for the checks. A check that does not end by then takes

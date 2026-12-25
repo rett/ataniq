@@ -574,9 +574,20 @@ file. The last line is there at every start. The codes after `closed` are:
 A file that is there and cannot be used also has a line of its own,
 `lead handover: not used: CODE: ` and the reason.
 
-A start that is refused removes the file too, because nobody may use it any
-more. A start by another user than the daemon's, also by root, is refused and
-touches nothing.
+A start that is refused, or that is ended before it takes the file, removes the
+file too, because nobody may use it any more. The file can stay only in these
+cases:
+
+- The daemon is killed or crashes before it takes the file.
+- The daemon that starts is from before this behaviour (see below).
+- The start cannot read its configuration, and so does not know the folder.
+- The start is by another user than the daemon's, also by root. It is refused
+  and touches nothing.
+- Another daemon holds the daemon lock. The file is then the business of that
+  daemon.
+- The file cannot be removed. The log then says so, with the reason.
+
+The next start of a daemon that knows the file takes it or removes it.
 
 #### Which daemon can take the leads back
 

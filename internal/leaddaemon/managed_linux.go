@@ -316,6 +316,9 @@ type managedDaemon struct {
 	// kept are the leads of an earlier daemon that this one took back. It is
 	// written before the daemon is ready and only read afterwards.
 	kept keptLeads
+	// handoverTaken says that the start got as far as takeHandover, whatever
+	// that found.
+	handoverTaken bool
 }
 
 func (m *managedDaemon) trace(s string) {
@@ -376,7 +379,13 @@ func RunManaged(ctx context.Context, cfg ManagedConfig) error {
 			}
 		}()
 	}
-	return m.run(ctx)
+	err := m.run(ctx)
+	if err == nil && !m.handoverTaken {
+		// The start was ended before it took the handover. After an error the
+		// caller removes the file, but this start counts as a run that ended.
+		m.dropHandover()
+	}
+	return err
 }
 
 func (m *managedDaemon) checkConfig() error {
@@ -475,10 +484,12 @@ func (m *managedDaemon) run(ctx context.Context) error {
 			m.stopped("socket-lock")
 		}
 	}()
-	// A handover that the daemon before may have left is taken now, at every
-	// start and before anything can refuse it: both locks are held, so nobody
-	// else takes it, and no file is left for a later start. Its leads are taken
-	// back after the composition (reattach).
+	// A handover that the daemon before may have left is taken now, as soon as
+	// both locks are held, so that nobody else takes it. A start that is refused
+	// or ended before this line removes the file unused (RemoveHandover). So the
+	// file stays for a later start only if this one is killed before, or cannot
+	// remove it. The leads are taken back after the composition (reattach).
+	m.handoverTaken = true
 	handed := m.takeHandover()
 	defer handed.wipe()
 	if ctx.Err() != nil {

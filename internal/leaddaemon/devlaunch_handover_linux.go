@@ -36,7 +36,8 @@ import (
 // planned restart to the daemon that starts next. The daemon writes it when it
 // stops (handOver), and the next one takes it at its start (takeHandover) and
 // takes back the leads that pass its checks (devlaunch_reattach_linux.go). A
-// daemon that refuses to start removes it (RemoveHandover).
+// daemon that refuses to start, or that is ended before it takes the file,
+// removes it (RemoveHandover).
 //
 // It is the only file of the package that may take secrets out of the table
 // to write them. The rules that keep them safe:
@@ -841,6 +842,15 @@ func (m *managedDaemon) takeHandover() takenHandover {
 	return takenHandover{code: code}
 }
 
+// dropHandover removes the file for a start that was ended before takeHandover,
+// as RemoveHandover does for one that is refused. The start has given back the
+// locks that it had, because the removal takes the daemon lock itself.
+func (m *managedDaemon) dropHandover() {
+	if err := RemoveHandover(m.StateDir, m.RuntimeDir, uint32(m.EUID())); err != nil {
+		m.logf("lead handover: not removed: %s", SafeText(err.Error()))
+	}
+}
+
 // The reasons for which a daemon that stops writes no file. The first five
 // say that the restart is not a planned one.
 const (
@@ -1104,8 +1114,8 @@ func (m *managedDaemon) stopsInDoubt() (map[string]bool, error) {
 }
 
 // RemoveHandover removes a file that was left behind in the runtime folder,
-// for a daemon that refuses to start: nobody may use the secrets in it any
-// more. state is the daemon's state folder and uid its user, which the caller
+// for a daemon that refuses to start, or whose start was ended before it took
+// the file: nobody may use the secrets in it any more. state is the daemon's state folder and uid its user, which the caller
 // must be.
 //
 // It holds the daemon lock while it does so. If the lock is held, another
