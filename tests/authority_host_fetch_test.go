@@ -301,6 +301,45 @@ func ahfStubText(body, name, shebang, ctl, calls, stages string) string {
 	return fill.Replace(strings.ReplaceAll(body, "@NAME@", name))
 }
 
+// ahfQuote quotes s as one word of the shell.
+func ahfQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// ahfHandOver fills in what a stub needs to hand over to the real tool:
+// @REAL@ is the tool and @PATH@, a quoted word, the PATH of the test. The
+// real tool may be a wrapper that runs the next tool of its name on PATH: on
+// the helper's own PATH, which holds only the fixture's tools, that is the
+// stub again.
+func ahfHandOver(stub, real string) string {
+	return strings.NewReplacer("@REAL@", real, "@PATH@", ahfQuote(os.Getenv("PATH"))).Replace(stub)
+}
+
+// ahfWrapTool puts such a wrapper of the tool first on the PATH of the test.
+// It runs the next tool of its name after its own folder, with the PATH after
+// that folder, and stops when it is started from itself more than three
+// times.
+func ahfWrapTool(t *testing.T, name string) {
+	t.Helper()
+	ahfTool(t, name)
+	const wrapper = `self=@SELF@
+AHF_WRAPPED=$((${AHF_WRAPPED:-0} + 1))
+if [ "$AHF_WRAPPED" -gt 4 ]; then
+  echo "the wrapper of @NAME@ was started from itself more than 3 times, last with PATH=$PATH" >&2
+  exit 97
+fi
+next=:$PATH:
+case $next in *":$self:"*) next=:${next#*":$self:"} ;; esac
+next=${next#:}
+PATH=${next%:}
+export AHF_WRAPPED PATH
+exec @NAME@ "$@"
+`
+	dir := t.TempDir()
+	ahfWrite(t, filepath.Join(dir, name), testShebang+strings.NewReplacer("@SELF@", ahfQuote(dir), "@NAME@", name).Replace(wrapper), 0o755)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
 func newAhf(t *testing.T) *ahfFix {
 	t.Helper()
 	base := t.TempDir()
@@ -1329,7 +1368,7 @@ func TestAuthorityHostFetch(t *testing.T) {
 	// real cat. With --local FILE the calls are the stage 1, the dry run 2,
 	// the switch 3 and the status 4. The switch's result never depends on the
 	// terminal: a switch that was made is not reported as failed.
-	t.Run("UnshownOutputStopsBeforeTheYes", func(t *testing.T) {
+	unshown := func(t *testing.T) {
 		realCat := ahfTool(t, "cat")
 		const catStub = `#!/bin/sh
 CTL='@CTL@'
@@ -1337,9 +1376,9 @@ if [ $# = 1 ] && [ "$1" = -v ]; then
   n=0; [ ! -f "$CTL/vis-n" ] || read -r n <"$CTL/vis-n"
   n=$((n + 1)); echo "$n" >"$CTL/vis-n"
   k=0; [ ! -f "$CTL/vis-fail" ] || read -r k <"$CTL/vis-fail"
-  if [ "$n" = "$k" ]; then IFS= read -r l; printf '%s\n' "$l" | '@REAL@' -v; : >"$CTL/vis-gone"; exit 1; fi
+  if [ "$n" = "$k" ]; then IFS= read -r l; printf '%s\n' "$l" | PATH=@PATH@ '@REAL@' -v; : >"$CTL/vis-gone"; exit 1; fi
 fi
-exec '@REAL@' "$@"
+PATH=@PATH@ exec '@REAL@' "$@"
 `
 		newFix := func(fail int, extra string) *ahfFix {
 			f := newAhf(t)
@@ -1347,7 +1386,7 @@ exec '@REAL@' "$@"
 			if err := os.Remove(cat); err != nil {
 				t.Fatal(err)
 			}
-			ahfWrite(t, cat, strings.ReplaceAll(ahfStubText(catStub, "cat", testShebang, f.ctl, f.calls, f.stages), "@REAL@", realCat), 0o755)
+			ahfWrite(t, cat, ahfHandOver(ahfStubText(catStub, "cat", testShebang, f.ctl, f.calls, f.stages), realCat), 0o755)
 			f.ctlSet("vis-fail", strconv.Itoa(fail)+"\n")
 			if extra != "" {
 				f.ctlSet(extra, "")
@@ -1428,6 +1467,12 @@ exec '@REAL@' "$@"
 		if strings.Contains(out, "could not be shown whole") || !f.kept() {
 			t.Errorf("the dry run's own failure is reported as a terminal's, or its stage is not kept:\n%s", out)
 		}
+	}
+	t.Run("UnshownOutputStopsBeforeTheYes", unshown)
+	// The same where the cat of the machine is a wrapper.
+	t.Run("UnshownOutputStopsBeforeTheYesBehindAWrapper", func(t *testing.T) {
+		ahfWrapTool(t, "cat")
+		unshown(t)
 	})
 
 	t.Run("InterruptAtPassphraseRemovesStage", func(t *testing.T) {
@@ -1741,16 +1786,16 @@ exec '@REAL@' "$@"
 	// the status, which names it, and is tried again as the helper ends. The
 	// fixture's rm is a stub that fails once on a stage and else runs the real
 	// rm. The removal never changes the result of the switch.
-	t.Run("StageThatStaysIsNamedAndTriedAgain", func(t *testing.T) {
+	stageStays := func(t *testing.T) {
 		realRm := ahfTool(t, "rm")
 		const rmStub = `#!/bin/sh
 CTL='@CTL@'
 if [ $# = 3 ] && [ "$1" = -rf ] && [ "$2" = -- ] && [ -f "$CTL/rm-fail" ]; then
   case $3 in
-    '@STAGES@'/*) '@REAL@' -f "$CTL/rm-fail"; echo "rm: cannot remove $3: stub" >&2; exit 1 ;;
+    '@STAGES@'/*) PATH=@PATH@ '@REAL@' -f "$CTL/rm-fail"; echo "rm: cannot remove $3: stub" >&2; exit 1 ;;
   esac
 fi
-exec '@REAL@' "$@"
+PATH=@PATH@ exec '@REAL@' "$@"
 `
 		for _, rc := range []string{"0", "1"} {
 			f := newAhf(t)
@@ -1758,7 +1803,7 @@ exec '@REAL@' "$@"
 			if err := os.Remove(rm); err != nil {
 				t.Fatal(err)
 			}
-			ahfWrite(t, rm, strings.ReplaceAll(ahfStubText(rmStub, "rm", testShebang, f.ctl, f.calls, f.stages), "@REAL@", realRm), 0o755)
+			ahfWrite(t, rm, ahfHandOver(ahfStubText(rmStub, "rm", testShebang, f.ctl, f.calls, f.stages), realRm), 0o755)
 			f.ctlSet("rm-fail", "")
 			f.ctlSet("switch-rc", rc)
 			out, code := f.run("yes\n", "--local", f.local, ahfID)
@@ -1777,6 +1822,12 @@ exec '@REAL@' "$@"
 			}
 			f.clean()
 		}
+	}
+	t.Run("StageThatStaysIsNamedAndTriedAgain", stageStays)
+	// The same where the rm of the machine is a wrapper.
+	t.Run("StageThatStaysIsNamedAndTriedAgainBehindAWrapper", func(t *testing.T) {
+		ahfWrapTool(t, "rm")
+		stageStays(t)
 	})
 
 	t.Run("HelperNoticeAfterSwitch", func(t *testing.T) {
