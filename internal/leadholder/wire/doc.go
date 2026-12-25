@@ -111,13 +111,14 @@
 // [InjectResult] are valid, on encode and on decode, and a detail of printable
 // ASCII. A result may also say in "keys" how many keys were written to remove
 // the holder's own earlier, unsent text before the message (see
-// [InjectResult]); the member is additive and left out when there were none. A refusal ([CodeDisabled], [CodeWrongEpoch], [CodeBusy],
-// [CodeBadRequest]) always means that nothing was written. The package judges
-// the form only: whether a delivery may happen, and what the text says, are
-// the holder's affair. A holder that delivers messages says so in its
-// [Status] (TakesMessages, the member "takes_messages", written only when
-// true and refused when present with another value): a status without it, as
-// every earlier build wrote, takes none.
+// [InjectResult]); the member is additive and left out when there were none. A
+// refusal ([CodeDisabled], [CodeWrongEpoch], [CodeBusy], [CodeBadRequest])
+// always means that nothing was written. The package judges the form only:
+// whether a delivery may happen, and what the text says, are the holder's
+// affair. A holder that delivers messages says so in its [Status]
+// (TakesMessages, the member "takes_messages", written only when true and
+// refused when present with another value): a status without it, as every
+// earlier build wrote, takes none.
 //
 // An [OpInterrupt] request asks the holder to write its one interrupt key to
 // the lead. It carries the epoch and, optionally, a command id, and any other
