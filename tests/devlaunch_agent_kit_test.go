@@ -477,7 +477,7 @@ const (
 	dlakStopCopy   = "a copy is not the file named here, the three installed files are as they were"
 	dlakStopFolder = "a folder has the name of one of the three files, which are as they were"
 	// dlakChecked are the words of a good check. They leave out pasta, as it does.
-	dlakChecked    = "each of these files is the one named here, tools/pasta is not among them"
+	dlakChecked    = "each of these files is the one named here, the copy of pasta is not among them"
 	dlakStopRename = "a mode or a rename failed, so some of the three files may be new: type the step again"
 )
 

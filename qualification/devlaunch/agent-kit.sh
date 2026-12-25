@@ -1779,8 +1779,8 @@ inputs_step() {
 check_step() {
   _skill='' _skillsum=''
   if [ "$AGENT" != claude ]; then _skill=" $D_SKILLS/standin/SKILL.md" _skillsum=$(sum_lines "$S_FILE_SHA" "$D_SKILLS/standin/SKILL.md"); fi
-  step check "read back what was installed, as the lead's own account. The first command holds each file that it names to its SHA-256, which stands in the command, and must print only the words each of these files is the one named here, tools/pasta is not among them. The second prints the owners and modes: they are the table's of the README. Neither command names the copy tools/pasta: the agent step compared it when it installed it, and an update without an agent step leaves it as it is, while the host's own pasta, whose hash the kit takes, may have changed since."
-  cmd "printf '%s\n'$(sum_lines "$S_LEAD_SHA" "$D_JSON" "$S_MS_SHA" "$D_MS" "$S_INS_SHA" "$D_INS" "$S_MANIFEST_SHA" "$D_MANIFEST")$_skillsum$(sum_lines "$S_GI_SHA" "$D_GI" "$S_HOOK_SHA" "$D_HOOK" "$S_AGENT_SHA" "$D_AGENT") | sha256sum --check --strict --quiet && echo each of these files is the one named here, tools/pasta is not among them"
+  step check "read back what was installed, as the lead's own account. The first command holds each file that it names to its SHA-256, which stands in the command, and must print only the words each of these files is the one named here, the copy of pasta is not among them. The second prints the owners and modes: they are the table's of the README. Neither command names the copy tools/pasta: the agent step compared it when it installed it, and an update without an agent step leaves it as it is, while the host's own pasta, whose hash the kit takes, may have changed since."
+  cmd "printf '%s\n'$(sum_lines "$S_LEAD_SHA" "$D_JSON" "$S_MS_SHA" "$D_MS" "$S_INS_SHA" "$D_INS" "$S_MANIFEST_SHA" "$D_MANIFEST")$_skillsum$(sum_lines "$S_GI_SHA" "$D_GI" "$S_HOOK_SHA" "$D_HOOK" "$S_AGENT_SHA" "$D_AGENT") | sha256sum --check --strict --quiet && echo each of these files is the one named here, the copy of pasta is not among them"
   cmd "stat -c '%U:%G %a %n' -- $D_JSON $D_MS $D_INS $D_MANIFEST$_skill $D_GI $D_HOOK $D_AGENT $D_LOCK"
 }
 
