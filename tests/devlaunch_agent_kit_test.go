@@ -476,6 +476,8 @@ func dlakPlace(mode string, f [3][2]string) string {
 const (
 	dlakStopCopy   = "a copy is not the file named here, the three installed files are as they were"
 	dlakStopFolder = "a folder has the name of one of the three files, which are as they were"
+	// dlakChecked are the words of a good check. They leave out pasta, as it does.
+	dlakChecked    = "each of these files is the one named here, tools/pasta is not among them"
 	dlakStopRename = "a mode or a rename failed, so some of the three files may be new: type the step again"
 )
 
@@ -554,7 +556,7 @@ func dlakWant(t *testing.T, a dlakAgent, v dlakVals) map[string][]string {
 		}),
 		"check": {
 			`printf '%s\n' 'LEAD_SHA256  ` + lead + "' 'SETTINGS_SHA256  " + settings + "' 'INSTRUCTION_SHA256  " + set + "/instructions.md' 'MANIFEST_SHA256  " + manifest + "' " + skillRead +
-				"'IDENTITY_SHA256  " + identity + "' 'HOOK_SHA256  " + hook + "' 'AGENT_SHA256  " + agent + "' | sha256sum --check --strict --quiet && echo every installed file is the one named here",
+				"'IDENTITY_SHA256  " + identity + "' 'HOOK_SHA256  " + hook + "' 'AGENT_SHA256  " + agent + "' | sha256sum --check --strict --quiet && echo " + dlakChecked,
 			"stat -c '%U:%G %a %n' -- " + files + " " + d + "/lead.lock",
 		},
 		"prepare": {w + " " + c.probe + " --managed-prepare --inputs " + d + "/lead.json"},
@@ -4413,6 +4415,11 @@ func dlakRootCheck(t *testing.T) {
 		if text := check.text + strings.Join(check.cmds, " "); dlakRootSource.MatchString(text) || strings.Contains(text, "SHA256SUMS") {
 			t.Errorf("%s: the check step names OUT: %s", o.what, text)
 		}
+		// Neither command names pasta, and the text and the printed words say so.
+		if strings.Contains(strings.ReplaceAll(strings.Join(check.cmds, " "), dlakChecked, ""), "pasta") ||
+			!strings.Contains(check.text, "must print only the words "+dlakChecked+". ") || !strings.Contains(check.text, " Neither command names the copy tools/pasta: the agent step compared it when it installed it, and an update without an agent step leaves it as it is,") {
+			t.Errorf("%s: the check step does not say that it leaves out pasta: %s", o.what, check.text)
+		}
 		var got []string
 		for _, g := range dlakRootLine.FindAllStringSubmatch(check.cmds[0], -1) {
 			got = append(got, g[1])
@@ -4575,7 +4582,7 @@ func dlakRootRun(t *testing.T) {
 			if got := h.files(t); !maps.Equal(got, want) {
 				t.Errorf("%s: %s left %v, want %v", a.name, again, got, want)
 			}
-			if out, errOut, code := h.run(t, "check", 1); code != 0 || out != "every installed file is the one named here\n" || errOut != "" {
+			if out, errOut, code := h.run(t, "check", 1); code != 0 || out != dlakChecked+"\n" || errOut != "" {
 				t.Errorf("%s: %s: check exited %d with %q and %q", a.name, again, code, out, errOut)
 			}
 		}
@@ -4583,7 +4590,7 @@ func dlakRootRun(t *testing.T) {
 		hook := filepath.Join(h.host, h.installed(t)["guard-hook"])
 		dlakChmod(t, hook, 0o755)
 		dlakWrite(t, hook, "another hook\n")
-		if out, _, code := h.run(t, "check", 1); code == 0 || strings.Contains(out, "every installed file") {
+		if out, _, code := h.run(t, "check", 1); code == 0 || strings.Contains(out, dlakChecked) {
 			t.Errorf("%s: check takes another guard hook: %d %q", a.name, code, out)
 		}
 		// So does the compare of a generation that is there, by its bytes and names.
@@ -4762,7 +4769,7 @@ func dlakRootGuide(t *testing.T) {
 		"When a copy differs, or a folder has one of the three final names, the last command installs none of the three, and what was installed before stays.",
 		"When one fails, an earlier one stays, and the line says that some of the three files may be new: type the step again from its first command.",
 		"A file in use is replaced by a rename, at once and whole.", "`STEPS` lies in `OUT` too",
-		"the installed files' hashes against the values in the step's own text, and their owners and modes"} {
+		"the installed files' hashes against the values in the step's own text, and their owners and modes, but not those of `tools/pasta`: the `agent` step compared it at its install, and an update without that step leaves it as it is,"} {
 		if !strings.Contains(flat, want) {
 			t.Errorf("the README's agent kit section does not say: %s", want)
 		}

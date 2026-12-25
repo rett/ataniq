@@ -1765,7 +1765,7 @@ the capture steps are in
 | `clone` | root, lead | the lead's clone of the mirror on `--branch`, its remote set to the mirror's place inside the sandbox, and an empty `.git/info/exclude` created as the workload user for prepare |
 | `agent` | root, lead | the agents folder, the agent, the guard hook and the pasta copy, root-owned and read-only |
 | `inputs` | root, lead | the folders and sources of the sandbox inputs, the lock, and last `lead.json` |
-| `check` | lead | the installed files' hashes against the values in the step's own text, and their owners and modes |
+| `check` | lead | the installed files' hashes against the values in the step's own text, and their owners and modes, but not those of `tools/pasta`: the `agent` step compared it at its install, and an update without that step leaves it as it is, while the host's file may have changed since |
 | `prepare` | root, lead | `ataniq-probe --managed-prepare --inputs INPUTS` as the workload user in the workspace; it must print one line and exit 0 |
 | `recordings` | root, lead | the recordings folder and the switch folder (`root:root` 0755), the free space, and the project's folder (the holder's uid, the desk group, 2750) |
 | `recordings-age` | root, lead | the age rule, a systemd-tmpfiles file of the kit's own name (`root:root` 0644), its dry run and the clean timer |
