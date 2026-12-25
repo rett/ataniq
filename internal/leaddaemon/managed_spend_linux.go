@@ -120,14 +120,20 @@ func (j *managedJournal) cleanValue() string {
 	return fmt.Sprintf("%s%x\n", payload, sha256.Sum256([]byte(payload)))
 }
 
-func (j *managedJournal) seal() error {
+// sealDigest names a clean seal: the SHA-256, in hex, of the pin's bytes.
+func sealDigest(seal string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(seal)))
+}
+
+// seal returns the digest of the seal that it published.
+func (j *managedJournal) seal() (string, error) {
 	// Include even an empty run and the initial header.
 	if n := len(j.clock.Bands); n == 0 || j.clock.Bands[n-1].Through < j.lines {
 		if err := j.clock.append(j.lines); err != nil {
-			return err
+			return "", err
 		}
 	} else if err := j.clock.resume(j.clock.Boot); err != nil {
-		return err
+		return "", err
 	}
 	// A failed sync must not make the live pin look sealed, even to a
 	// reader that can see the dirty page cache. Publish only synced bytes.
@@ -135,50 +141,58 @@ func (j *managedJournal) seal() error {
 	state := filepath.Dir(j.pin.Name())
 	root, err := os.Open(state)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer root.Close()
 	path := filepath.Join(state, controlSeal)
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
-		return err
+		return "", err
 	}
-	err = j.writePin(f, j.cleanValue())
+	value := j.cleanValue()
+	err = j.writePin(f, value)
 	if err == nil {
 		_, err = checkControlFile(f, j.uid)
 	}
 	if err = errors.Join(err, f.Close()); err != nil {
-		return err
+		return "", err
 	}
 	if err = j.verifyPin(); err != nil {
-		return err
+		return "", err
 	}
 	if err = os.Rename(path, j.pin.Name()); err != nil {
-		return err
+		return "", err
 	}
-	return root.Sync()
+	if err = root.Sync(); err != nil {
+		return "", err
+	}
+	return sealDigest(value), nil
 }
 
-func (j *managedJournal) recoverSealed(boot string, now func() time.Time, restore func(*managedJournal) error) error {
+// recoverSealed returns the digest of the seal that it accepted.
+func (j *managedJournal) recoverSealed(boot string, now func() time.Time, restore func(*managedJournal) error) (string, error) {
 	if err := j.readClean(); err != nil {
-		return err
+		return "", err
 	}
 	// resume advances the in-memory spending evidence. Keep the exact
 	// original seal for the final check before opening for append.
 	seal := j.cleanValue()
 	if err := j.clock.resume(boot); err != nil {
-		return err
+		return "", err
 	}
 	if err := restore(j); err != nil {
-		return err
+		return "", err
 	}
 	if now().Before(j.newest) {
-		return errors.New("control clock behind sealed history")
+		return "", errors.New("control clock behind sealed history")
 	}
 	if err := j.verifyValue(seal); err != nil {
-		return err
+		return "", err
 	}
-	return j.checkHistorySize()
+	if err := j.checkHistorySize(); err != nil {
+		return "", err
+	}
+	return sealDigest(seal), nil
 }
 
 func (j *managedJournal) readClean() error {
