@@ -2766,10 +2766,57 @@ func dlakDocSafeModes(t *testing.T) {
 		"It runs no printed step, agent, `git`, `runuser`, `install` or managed-path executable, installs no file and starts no unit",
 		"`--update` steps write nothing in the workspace.",
 		"No agent types a printed `owner` or `root, owner` step.",
-		"Outside the sandbox none reads anything below a signed-in workspace's state folder or runs the installed agent.",
+		"Outside the sandbox none runs the installed agent or reads below a signed-in workspace's state folder; only its exchange unit serves the tree's commits, and only to the collecting lead.",
+		"On scratch the lead may run the installed `ataniq-intake` with `--policy`: `verify` starts bubblewrap, and `integrate` only with `--ordinary`.",
 		"Every start needs the seat decision", "`./tests/ -run DevLaunchAgentKit`", "(qualification/devlaunch/README.md#the-agent-kit)")
 	forbidPhrases(t, row, strings.Fields("deploy.sh deploy-root.sh prepare.sh unitproof.sh install.sh canary-prepare.sh canary-run.sh canary-reset.sh qualify.sh ap14-level1.sh svc-users.sh desk-kit.sh scratch-seat")...)
+	// A wider leave than the owner's.
+	forbidPhrases(t, row, "may read below", "may open", "state folder except")
 	requirePhrases(t, string(dlakRead(t, dlakReadme)), "stand-in that `make canary-build` builds")
+}
+
+// dlakExchangeRule is the one exception to the rule that nothing below a
+// signed-in workspace's state folder is read, in the owner's full words.
+const dlakExchangeRule = "One more thing reaches below the state folder, and it is no agent: the exchange unit that root installs for the project. " +
+	"For each connection of the collecting account it starts, as the workload user, a view that holds only the lead's tree, read-only, and the system's programs; " +
+	"it has no network, no process list and no other folder of the workspace, so it cannot see the login. " +
+	"It checks the view, then serves the commits of the tree's repository and nothing else. " +
+	"The coordinating lead reads only what passed the checks and lies in the exchange mirror, outside every workspace. " +
+	"No agent opens the tree or its repository, and none reads what a fetch refused: a refusal shows kinds and counts. " +
+	"The socket is closed before the workspace is removed."
+
+// dlakTreeLeave matches words that let an agent look into a workspace.
+var dlakTreeLeave = regexp.MustCompile(`(?i)\b(?:agents?|leads?)\s+(?:may|can|is allowed to|are allowed to)\s+(?:\w+\s+)?(?:open|read|search|copy|archive|list|look)\b`)
+
+// TestDevLaunchAgentKitRuleTexts: the kit's header and the dev guide say the
+// exception in the same words, each right after the rule that it belongs to,
+// and neither lets an agent open the tree.
+func TestDevLaunchAgentKitRuleTexts(t *testing.T) {
+	header, _, ok := strings.Cut(string(dlakRead(t, dlakScript)), "\nLC_ALL=C\n")
+	if !ok {
+		t.Fatal("the kit has no header")
+	}
+	header = strings.Join(strings.Fields(strings.ReplaceAll(header, "\n#", "\n")), " ")
+	guide := strings.Join(strings.Fields(dlakSignInPart(t)), " ")
+	for _, c := range []struct{ what, text, rule string }{
+		{"the kit's header", header, "A failed start is searched through the journals of the holder, the launcher and the daemon. "},
+		{"the dev guide", guide, "It is done as root, after `remove-login`, and no kit prints a command for it yet. "},
+	} {
+		if strings.Count(c.text, dlakExchangeRule) != 1 || !strings.Contains(c.text, c.rule+dlakExchangeRule) {
+			t.Errorf("%s does not hold the exception once, right after the rule: %s", c.what, dlakExchangeRule)
+		}
+		if m := dlakTreeLeave.FindString(c.text); m != "" {
+			t.Errorf("%s lets an agent look into a workspace: %q", c.what, m)
+		}
+	}
+	if want := "The steps `exchange-units`, `exchange-on`, `exchange-check` and `exchange-off` are printed by the kit; `exchange-check` shows the view only for a stand-in workspace."; !strings.Contains(guide, dlakExchangeRule+" "+want) {
+		t.Errorf("the dev guide does not say after the exception: %s", want)
+	}
+	for _, bad := range []string{"The coordinating lead may open the tree.", "An agent can also read the repository.", "Agents are allowed to list the config folder."} {
+		if !dlakTreeLeave.MatchString(bad) {
+			t.Errorf("the check does not find %q", bad)
+		}
+	}
 }
 
 func dlakDocWho(t *testing.T) {

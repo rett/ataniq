@@ -2871,15 +2871,29 @@ func devLaunchDeployAgentRule(t *testing.T) {
 	requireAgentModeDeclaration(t, helper, "`--self-test` only")
 	requirePhrases(t, helper, "The standalone self-test makes its own sample trees",
 		"Go tests exercise only that mode, on sample trees",
-		"It derives the launcher and waiver hashes from the installed binaries",
 		"Other modes run only through the lead's `deploy.sh --run`, which invokes the owner-installed copy `/usr/lib/ataniq-devlaunch/ataniq-devlaunch-deploy` as root through the owner's sudo rule on the scratch machine only, never on the authority host or the AI host",
 		"The helper refuses production markers or missing dev folders",
-		"It installs the twelve executables into `/usr/lib/ataniq-devlaunch/`, the witness with the others' mode and owner and its hash in the digests and summary",
+		"It installs the twelve executables into `/usr/lib/ataniq-devlaunch/`. ",
 		"It never queries, restarts, enables or starts a witness unit",
 		"It rewrites only the launcher's digests and the dev waiver's `builds` and epoch (+1), never production pins",
 		"It restarts only running dev service units and creates, enables or starts none",
-		"It refuses with `refused: legacy-rollback` if a candidate's help probe fails or omits its rollback check while the gate holds `keys.log` or `keys.enrolled`, or the daemon's control folder or seat journal folder holds `key-add.used`",
-		"It always refuses either folder if it cannot check it")
+		"It refuses a candidate without a rollback check (`legacy-rollback`) once a key record that the guide lists exists, and always if it cannot check for one.")
+	// What the row leaves to the guide that it links.
+	guide := strings.Join(strings.Fields(string(devLaunchDeployRead(t, filepath.Join(root(t), devLaunchDeployDir, "README.md")))), " ")
+	for _, want := range []string{
+		"is one of the twelve executables the kit installs, with the same mode and owner as the others, and its hash is in the launcher's digests and the summary.",
+		"after it installs the binaries and before any restart, the helper rewrites: - the launcher's digests, `/etc/ataniq-devlaunch/launcher/digests`, with the twelve installed hashes",
+		"with exactly the epoch value and the eight hash values changed, the epoch the old one plus one and each hash the installed one.",
+		"Each file below requires the corresponding usage line.",
+		"| `keys.log` or `keys.enrolled` in the daemon's gate folder | `ataniqd check-legacy-rollback --managed CONFIG` |",
+		"| `key-add.used` in the daemon's control folder | `ataniqd check-key-add-rollback --managed CONFIG` |",
+		"| `key-add.used` in the seat journal folder | `ataniq-seat check-journal-rollback --seat-journal DIR` |",
+		"The helper refuses with `refused: legacy-rollback` if a required probe fails or lacks its line, or if it cannot check either journal folder.",
+	} {
+		if !strings.Contains(guide, want) {
+			t.Errorf("the README does not say: %s", want)
+		}
+	}
 	rules := agentInstructions(t)
 	requirePhrases(t, rules, "`ataniqd activation set-builds` only as the lead's user, never as root")
 	forbidPhrases(t, rules, "writes neither the waiver")

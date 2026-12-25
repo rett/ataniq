@@ -1879,6 +1879,21 @@ A failed start is searched through the journals of the holder, the launcher and
 the daemon. The rule ends only when the workspace is removed. That is the owner's decision. It is done as
 root, after `remove-login`, and no kit prints a command for it yet.
 
+One more thing reaches below the state folder, and it is no agent: the exchange
+unit that root installs for the project. For each connection of the collecting
+account it starts, as the workload user, a view that holds only the lead's tree,
+read-only, and the system's programs; it has no network, no process list and no
+other folder of the workspace, so it cannot see the login. It checks the view,
+then serves the commits of the tree's repository and nothing else. The
+coordinating lead reads only what passed the checks and lies in the exchange
+mirror, outside every workspace. No agent opens the tree or its repository, and
+none reads what a fetch refused: a refusal shows kinds and counts. The socket is
+closed before the workspace is removed.
+
+The steps `exchange-units`, `exchange-on`, `exchange-check` and `exchange-off`
+are printed by the kit; `exchange-check` shows the view only for a stand-in
+workspace.
+
 Five steps come after `prepare` and before the recording steps and `stamp`:
 
 1. `off-check` (root, lead): the host's `net.vsock.child_ns_mode` is `local`, the
@@ -2441,9 +2456,10 @@ decision.
 
 The coordinating lead collects a managed lead's commits with `ataniq-intake
 fetch`. The lead's tree is served to it by a socket of the project's own, so the
-collecting account needs no right on the workspace. With `--collector NAME` the
-kit renders that socket's two unit files into `OUT` and prints the five steps
-that install them, switch the socket on, check it and take it away.
+collecting account needs no right on the workspace. That account is the one that
+the coordinating lead already works under. With `--collector NAME` the kit
+renders that socket's two unit files into `OUT` and prints the five steps that
+install them, switch the socket on, check it and take it away.
 
 - `ataniq-dev-exchange-PROJECT.socket`: the socket
   `/run/ataniq-devlaunch-exchange/PROJECT/lead.sock`, of `NAME` with the group
