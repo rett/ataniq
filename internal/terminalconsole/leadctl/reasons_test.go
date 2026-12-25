@@ -469,7 +469,7 @@ func holderResults(t *testing.T) (combos []deliveryKey, outcomes, reasons, writt
 			}
 		}
 	}
-	if len(combos) < 10 || len(outcomes) != 4 || len(reasons) != 7 ||len(writtens) != 4 {
+	if len(combos) < 10 || len(outcomes) != 4 || len(reasons) != 7 || len(writtens) != 4 {
 		t.Fatalf("read %d combinations, %d outcomes, %d reasons, %d amounts: the holder's wire was not read",
 			len(combos), len(outcomes), len(reasons), len(writtens))
 	}
