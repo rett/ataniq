@@ -358,6 +358,10 @@ K_ROOT_COPIES="Each file is copied with mode 0600 beside its final name, compare
 # K_PLACED: what place does when it stops, for the same two steps.
 K_PLACED="If one of them differs or a folder has a final name, it installs none of them. Then it renames them one after the other. A line that starts with stop: is its failure. If that line says that some of the three files may be new, a mode or a rename failed: type the step again from the first command, and if that fails too, stop and report. If one of the three copies fails, type the last command all the same: it removes the others."
 
+# K_GENERATION: how the inputs step publishes the skill generation, and what
+# becomes of the stage folder.
+K_GENERATION="The files of the skill generation are copied into a new folder beside it, named .new. and eight characters, that only root can enter, and compared there in the same way. The next command gives that folder the generation's name, by a rename that replaces nothing. A generation that is there already, as in an update or when the step is typed again, is left as it is, and the new folder is removed. If a link or anything else that is not a folder has the name, or the rename failed, that command prints a line that starts with stop:, and it removes the new folder too. The command after it compares the generation, a new one or the one that was there. So the new folder stays only when the step ends before the rename, by a failed install or a signal, or when its removal fails, which rm says. No lead reads it. Remove it by hand, by its full name, with rm -r."
+
 # The steps of the update mode, in the form of K_WHO. The agent step is printed
 # only when the installed lead.json names another client version.
 K_UPDATE_WHO='
@@ -1740,9 +1744,13 @@ agent_step() {
 # place could let a second start take a lock while an earlier one holds the old.
 # The skill generation is staged in a folder that only root can enter and
 # published whole. One that is there already is held to the same literals, with
-# its names and types, and never to OUT. lead.json is the last to be placed.
+# its names and types, and never to OUT. Versions of GNU mv differ in what mv -n
+# says and returns when the name is taken, so the command that publishes looks at
+# what has the name, before and after, and never at mv's exit status. -n still
+# keeps the rename from replacing a folder that got the name in between.
+# lead.json is the last to be placed.
 inputs_step() {
-  _tail=" $K_ROOT_COPIES The files of the skill generation are copied into a folder that only root can enter and compared there in the same way. The last command compares the last three copies, and lead.json is the last to get its name. $K_PLACED"
+  _tail=" $K_ROOT_COPIES $K_GENERATION The last command compares the last three copies, and lead.json is the last to get its name. $K_PLACED"
   if [ "$KIT_MODE" = update ]; then
     step inputs "install the role's sources and, last, root's managed inputs file in $L_SANDBOX_INPUTS. Stop on any failed command. The lock and the stamp stay as they are: no command here names either.$_tail"
   else
@@ -1766,8 +1774,7 @@ inputs_step() {
   cmd "install -T -o root -g root -m 0600 $S_OUT/instructions.md \"\$stage/instructions.md\""
   cmd "install -T -o root -g root -m 0600 $S_OUT/lead.skills.json \"\$stage/lead.skills.json\""
   cmd "(cd -- \"\$stage\" && printf '%s\n'$_staged | sha256sum --check --strict --quiet) && chmod 0444 -- $_open || { rm -r -- \"\$stage\"; echo 'stop: a staged copy is not the file named here' >&2; false; }"
-  cmd "chmod 0555 -- \"\$stage\" && mv -nT -- \"\$stage\" $D_GEN"
-  cmd 'if test -d "$stage"; then rm -r -- "$stage"; fi'
+  cmd "(stop() { rm -r -- \"\$stage\"; echo \"stop: \$1\" >&2; exit 1; }; test -e $D_GEN || test -L $D_GEN || { chmod 0555 -- \"\$stage\" && mv -nT -- \"\$stage\" $D_GEN; }; test -e $D_GEN || test -L $D_GEN || stop 'the skill generation did not get its name: type the step again'; test ! -L $D_GEN && test -d $D_GEN || stop 'a link or something else that is not a folder has the name of the skill generation'; if test -d \"\$stage\"; then rm -r -- \"\$stage\"; fi)"
   cmd "test ! -L $D_GEN && (cd -- $D_GEN && printf '%s\n'$_staged | sha256sum --check --strict --status) && test \"\$(find $D_GEN -printf '%y:%P\n' | LC_ALL=C sort | tr '\n' ' ')\" = '$_holds' || { echo 'skill generation differs' >&2; false; }"
   [ "$KIT_MODE" = update ] || cmd "install -o root -g $S_WGID -m 0640 /dev/null $D_LOCK"
   cmd "install -T -o root -g root -m 0600 $S_OUT/managed-settings.json $D_MS.new"

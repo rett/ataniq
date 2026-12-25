@@ -1714,12 +1714,19 @@ run the kit again.
 
 The `inputs` step creates the skill directories as `root:root` mode 0555.
 Root stages the named files in a private directory, mode 0600, and checks their hashes,
-then publishes the directory without replacing an existing generation. A generation that
-is there already is held to the same values and to its list of names and types, never
-to `OUT`. A mismatch prints `skill generation differs` and the operator stops
-before installing the inputs. An interrupted
-stage can leave an unpublished `.new.*` directory. The holder verifies the
-installed bytes, ownership and directory membership before every pinned start.
+then publishes the directory by a rename that never replaces anything. A generation that
+is there already is left as it is, whatever the installed version of `mv -n` says or
+returns for a name that is taken. It is held to the same values and to its list of names
+and types, never to `OUT`. A mismatch prints `skill generation differs` and the operator
+stops before installing the inputs. A link or anything else that is not a folder in its
+place stops the step, and so does a rename that failed. Each of these two prints a line
+that starts with `stop:`.
+
+The stage is removed at the end of a good run and at each of these stops. A step that
+ends before the rename, by a failed `install` or a signal, leaves its unpublished
+`.new.*` directory beside the generations. No lead reads it: remove it by hand, by its
+full name. The holder verifies the installed bytes, ownership and directory membership
+before every pinned start.
 
 The steps also make, and the kit does not render: the folders of the sandbox
 inputs (`PROJECT`, `lead.d`, `lead.d/git-identity` and the empty

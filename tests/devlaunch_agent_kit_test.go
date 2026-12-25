@@ -473,6 +473,21 @@ func dlakPlace(mode string, f [3][2]string) string {
 		" || stop '" + dlakStopRename + "')"
 }
 
+// dlakPublish is the command of the inputs step that gives the staged skill
+// generation its name set, or leaves the generation that is there.
+func dlakPublish(set string) string {
+	return `(stop() { rm -r -- "$stage"; echo "stop: $1" >&2; exit 1; }; ` +
+		"test -e " + set + " || test -L " + set + ` || { chmod 0555 -- "$stage" && mv -nT -- "$stage" ` + set + "; }; " +
+		"test -e " + set + " || test -L " + set + " || stop '" + dlakStopPublish + "'; " +
+		"test ! -L " + set + " && test -d " + set + " || stop '" + dlakStopNoFolder + "'; " +
+		`if test -d "$stage"; then rm -r -- "$stage"; fi)`
+}
+
+const (
+	dlakStopPublish  = "the skill generation did not get its name: type the step again"
+	dlakStopNoFolder = "a link or something else that is not a folder has the name of the skill generation"
+)
+
 const (
 	dlakStopCopy   = "a copy is not the file named here, the three installed files are as they were"
 	dlakStopFolder = "a folder has the name of one of the three files, which are as they were"
@@ -545,8 +560,7 @@ func dlakWant(t *testing.T, a dlakAgent, v dlakVals) map[string][]string {
 			"install -T -o root -g root -m 0600 " + v.out + `/instructions.md "$stage/instructions.md"`,
 			"install -T -o root -g root -m 0600 " + v.out + `/lead.skills.json "$stage/lead.skills.json"`,
 			`(cd -- "$stage" && ` + staged + `--quiet) && chmod 0444 -- ` + skillOpen + `"$stage/lead.skills.json" "$stage/instructions.md" || { rm -r -- "$stage"; echo 'stop: a staged copy is not the file named here' >&2; false; }`,
-			`chmod 0555 -- "$stage" && mv -nT -- "$stage" ` + set,
-			`if test -d "$stage"; then rm -r -- "$stage"; fi`,
+			dlakPublish(set),
 			"test ! -L " + set + " && (cd -- " + set + " && " + staged + `--status) && test "$(find ` + set + ` -printf '%y:%P\n' | LC_ALL=C sort | tr '\n' ' ')" = '` + holds + `' || { echo 'skill generation differs' >&2; false; }`,
 			"install -o root -g " + v.gid + " -m 0640 /dev/null " + d + "/lead.lock",
 			"install -T -o root -g root -m 0600 " + v.out + "/managed-settings.json " + settings + ".new",
@@ -4160,6 +4174,7 @@ func TestDevLaunchAgentKitRootCopies(t *testing.T) {
 		{"CheckHoldsLiterals", dlakRootCheck},
 		{"CommandsOnSampleFolders", dlakRootRun},
 		{"FolderOrFailedRename", dlakRootRename},
+		{"GenerationWithEveryMV", dlakRootGeneration},
 		{"PastaIsHashedByTheKit", dlakRootPasta},
 		{"Guide", dlakRootGuide},
 	} {
@@ -4442,6 +4457,8 @@ type dlakRootHost struct {
 	steps      []dlakStep
 	conf, libs string // the two folders below host
 	noMove     string // mv renames nothing onto a path that ends with it
+	taken      string // the shell words of mv -n for a name that is taken; the machine's own mv if empty
+	meanwhile  string // the shell words that run just before mv -n, with the new name in $a
 }
 
 func dlakRootHostOf(t *testing.T, a dlakAgent) dlakRootHost {
@@ -4505,8 +4522,17 @@ func (h dlakRootHost) run(t *testing.T, id string, n int) (string, string, int) 
 	}
 	for name, body := range map[string]string{
 		"install": `d=; m=; for a; do shift; case $a in -o | -g) skip=1; continue ;; -d) d=1 ;; esac; if [ -n "$skip" ]; then skip=; continue; fi; set -- "$@" "$a"; done; if [ -n "$d" ]; then for a; do shift; [ "$a" != 0555 ] || a=0755; set -- "$@" "$a"; done; fi; exec '` + found["install"] + `' "$@"`,
-		"mv":      `for a; do :; done; case $a in *'` + noMove + `') echo "mv: no rename" >&2; exit 1 ;; esac; exec '` + found["mv"] + `' "$@"`,
-		"rm":      `for a; do [ ! -d "$a" ] || '` + found["chmod"] + `' -R u+w -- "$a"; done; exec '` + found["rm"] + `' "$@"`,
+		"mv": `n=; for a; do case $a in --*) ;; -*n*) n=1 ;; esac; done; case $a in *'` + noMove + `') echo "mv: no rename" >&2; exit 1 ;; esac
+[ -z "$n" ] || {
+:
+` + h.meanwhile + `
+}
+if [ -n "$n" ] && { [ -e "$a" ] || [ -L "$a" ]; }; then
+:
+` + h.taken + `
+fi
+exec '` + found["mv"] + `' "$@"`,
+		"rm": `for a; do [ ! -d "$a" ] || '` + found["chmod"] + `' -R u+w -- "$a"; done; exec '` + found["rm"] + `' "$@"`,
 	} {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(testShebang+"skip=\n"+body+"\n"), 0o755); err != nil {
 			t.Fatal(err)
@@ -4737,6 +4763,121 @@ func dlakRootRename(t *testing.T) {
 	}
 }
 
+// dlakRootGeneration: versions of GNU mv differ in what mv -n does when the name
+// is taken: some say so and exit 1, some say nothing and exit 0. The inputs step
+// ends the same with the machine's own mv and with a stand-in for each of the two.
+// A generation that is there stays the same folder and is compared, and only a
+// folder counts as one. A failed rename stops the step. No run leaves its stage.
+func dlakRootGeneration(t *testing.T) {
+	tool := func(name string) string {
+		t.Helper()
+		p, err := exec.LookPath(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return "'" + p + "'"
+	}
+	for _, a := range dlakAgents {
+		for _, mv := range []struct{ what, taken string }{
+			{"this machine's mv", ""},
+			{"an mv that refuses a taken name", `echo "mv: not replacing '$a'" >&2; exit 1`},
+			{"an mv that passes over a taken name", "exit 0"},
+		} {
+			t.Run(a.name+"/"+strings.ReplaceAll(mv.what, " ", "_"), func(t *testing.T) {
+				h := dlakRootHostOf(t, a)
+				h.taken = mv.taken
+				gen := filepath.Dir(filepath.Join(h.host, h.installed(t)["instructions.md"]))
+				sets := filepath.Dir(gen)
+				// step runs the inputs step. It holds the exit status and the last line
+				// on stderr (none for a good run), and that sets has only these names.
+				step := func(what, last string, names ...string) {
+					t.Helper()
+					out, errOut, code := h.run(t, "inputs", -1)
+					if last == "" && (code != 0 || out+errOut != "") || last != "" && (code != 1 || out != "" || !strings.HasSuffix("\n"+errOut, "\n"+last+"\n")) {
+						t.Errorf("%s: exit %d, %q, %q, want the last line %q", what, code, out, errOut, last)
+					}
+					var got []string
+					entries, err := os.ReadDir(sets)
+					if err != nil {
+						t.Fatal(err)
+					}
+					for _, e := range entries {
+						got = append(got, e.Name())
+					}
+					if !slices.Equal(got, names) {
+						t.Errorf("%s: the folder of the generations holds %q, want %q", what, got, names)
+					}
+				}
+				stat := func() os.FileInfo {
+					t.Helper()
+					i, err := os.Lstat(gen)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return i
+				}
+				name := filepath.Base(gen)
+
+				// A failed rename, then the step typed again, twice.
+				h.noMove = "/" + name
+				step("a failed rename", "stop: "+dlakStopPublish)
+				h.noMove = ""
+				step("the first good run", "", name)
+				first, files := stat(), h.files(t)
+				if first.Mode() != fs.ModeDir|0o555 {
+					t.Errorf("the generation has the mode %v", first.Mode())
+				}
+				// A generation that is there needs no rename.
+				h.noMove = "/" + name
+				step("over a generation that is there", "", name)
+				h.noMove = ""
+				step("again", "", name)
+				if !os.SameFile(first, stat()) || !maps.Equal(h.files(t), files) {
+					t.Error("the generation that was there is another one now")
+				}
+
+				// Something else than a folder has the name. The good generation lies
+				// outside, so a link would even pass the compare.
+				good := filepath.Join(h.host, "good")
+				dlakChmod(t, gen, 0o755)
+				if err := os.Rename(gen, good); err != nil {
+					t.Fatal(err)
+				}
+				for _, c := range []struct {
+					what string
+					put  func()
+				}{
+					{"a link to a good generation", func() { dlakLink(t, good, gen) }},
+					{"a dangling link", func() { dlakLink(t, "nowhere", gen) }},
+					{"a file", func() { dlakWrite(t, gen, "x") }},
+				} {
+					c.put()
+					was := stat()
+					step(c.what, "stop: "+dlakStopNoFolder, name)
+					if !os.SameFile(was, stat()) {
+						t.Errorf("%s: it was replaced", c.what)
+					}
+					dlakRemove(t, gen)
+				}
+
+				// The name is taken between the look and the rename.
+				h.meanwhile = tool("ln") + ` -s nowhere "$a"`
+				step("a link made meanwhile", "stop: "+dlakStopNoFolder, name)
+				dlakRemove(t, gen)
+				h.meanwhile = tool("mkdir") + ` "$a"`
+				step("an empty folder made meanwhile", "skill generation differs", name)
+				dlakRemove(t, gen)
+				h.meanwhile = tool("cp") + " -R -- '" + good + `' "$a"`
+				if out, errOut, code := h.run(t, "inputs", -1); code != 0 || out != "" || errOut != "" && !strings.HasPrefix(errOut, "mv: not replacing ") {
+					t.Errorf("a good generation made meanwhile: exit %d, %q, %q", code, out, errOut)
+				}
+				h.meanwhile = ""
+				step("after it", "", name)
+			})
+		}
+	}
+}
+
 // dlakRootPasta: the value of pasta in the agent step is the hash of the file that
 // --pasta leads to, and one that cannot be read is refused before OUT is made.
 func dlakRootPasta(t *testing.T) {
@@ -4776,6 +4917,19 @@ func dlakRootGuide(t *testing.T) {
 	}
 	if strings.Contains(flat, "hashes against `OUT/SHA256SUMS`") {
 		t.Error("the README still says that the check step reads OUT/SHA256SUMS")
+	}
+	for _, want := range []string{"A generation that is there already is left as it is, whatever the installed version of `mv -n` says or returns for a name that is taken.",
+		"A link or anything else that is not a folder in its place stops the step, and so does a rename that failed.",
+		"The stage is removed at the end of a good run and at each of these stops."} {
+		if !strings.Contains(flat, want) {
+			t.Errorf("the README's agent kit section does not say: %s", want)
+		}
+	}
+	for _, o := range dlakRootOutputs(t) {
+		if text := dlakStepByID(o.steps, "inputs").text; !strings.Contains(text, " A generation that is there already, as in an update or when the step is typed again, is left as it is, and the new folder is removed. ") ||
+			!strings.Contains(text, " So the new folder stays only when the step ends before the rename,") || !strings.Contains(text, " Remove it by hand, by its full name, with rm -r.") {
+			t.Errorf("%s: the inputs step does not say what becomes of the stage: %s", o.what, text)
+		}
 	}
 	script := string(dlakRead(t, dlakScript))
 	if strings.Contains(script+flat, "all of them or none") {
@@ -5338,7 +5492,7 @@ func dlakRenewSwapNoCopy(t *testing.T) {
 	if _, err := os.Lstat(lead); err == nil {
 		t.Error("the lead's login was made")
 	}
-	if !strings.Contains(string(dlakRead(t, dlakScript)), `cmd "chmod 0555 -- \"\$stage\" && mv -nT -- \"\$stage\" $D_GEN"`) {
+	if !strings.Contains(string(dlakRead(t, dlakScript)), `{ chmod 0555 -- \"\$stage\" && mv -nT -- \"\$stage\" $D_GEN; }`) {
 		t.Error("the inputs step no longer moves the skill set with GNU mv -nT")
 	}
 }
