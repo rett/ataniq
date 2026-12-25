@@ -1135,11 +1135,8 @@ END {
 # mount_plan: M_PLAN from F_MOUNTS and the prune list; M_SKIPPED, its skipped
 # and note lines, odd bytes replaced.
 mount_plan() {
-  _mp_own=''
-  if ! cleanup_only; then
-    _mp_own=$S_WS
-    if [ -n "$W_UPSTREAM" ]; then _mp_own="$_mp_own$NL$W_UPSTREAM"; fi
-  fi
+  _mp_own=$S_WS
+  if [ -n "$W_UPSTREAM" ]; then _mp_own="$_mp_own$NL$W_UPSTREAM"; fi
   if recordings_left; then _mp_own="$_mp_own$NL$D_REC"; fi
   _mp_other=$(printf '%s\n' "$S_OTHERS" | awk '$1 == "OTHER" { print $9 }')
   _mp_rest="$L_SANDBOX_INPUTS/$A_PROJECT"
@@ -1719,9 +1716,10 @@ old_mark() {
 # cleanup_only: the mark and the record exist and the line is gone: step 14 was
 # reached, since step 1 leaves no older mark beside the record. Only the word
 # and the record are left to remove, and no word is needed. The workspace, the
-# upstream and the recordings folder are gone or given away by then: what lies at
-# one of these paths now was made since, perhaps for a new project. Steps 7, 8 and
-# 9 leave it, and the search enters it as any other folder.
+# upstream and the recordings folder are gone or given away by then, and steps 12
+# and 13 are over: what lies at one of these paths now, and an account that has
+# one of the two names or the four numbers now, was made since, perhaps for a new
+# project. Steps 6 to 13 leave it all, and no check asks for it (plan_cleanup).
 cleanup_only() {
   [ "$F_mark_ST" != absent ] && [ "$F_record_ST" != absent ] && [ "$S_FROM" = 'the record' ]
 }
@@ -1990,10 +1988,15 @@ END {
 }
 '
 
+# read_accounts: ACCT, the answer of AWK_ACCOUNTS for the gathered facts.
+read_accounts() {
+  ACCT=$(printf '%s\n' "$F_ACCT" | awk -v hu="$S_HU" -v wu="$S_WU" -v huid="$S_HUID" -v hgid="$S_HGID" -v wuid="$S_WUID" -v wgid="$S_WGID" "$AWK_ACCOUNTS")
+}
+
 # judge_accounts: the account database holds the line's numbers, or, once the
 # accounts are gone, none of them.
 judge_accounts() {
-  ACCT=$(printf '%s\n' "$F_ACCT" | awk -v hu="$S_HU" -v wu="$S_WU" -v huid="$S_HUID" -v hgid="$S_HGID" -v wuid="$S_WUID" -v wgid="$S_WGID" "$AWK_ACCOUNTS")
+  read_accounts
   _ja=$(printf '%s\n' "$ACCT" | awk '/^MISMATCH / { print substr($0, 10) }')
   if [ -n "$_ja" ]; then
     fail account-mismatch "the account database does not hold the line's numbers for $A_PROJECT:$NL$(cap_list "$_ja")"
@@ -2201,14 +2204,20 @@ prune_list() {
 # lines: "  run: COMMAND" (the exact command), "  file: PATH OWNER GROUP MODE"
 # with the file's text as "  | LINE" lines, "  check: WHAT" and notes. DO holds
 # the run, file and check lines of the do steps, "N run WORDS", "N file KIND"
-# or "N check KIND", which alone the apply carries out.
+# or "N check KIND", which alone the apply carries out. In cleanup_only an
+# already step shows no run and no check line: its paths, names and numbers may be
+# a new project's, and nothing is run or checked there.
 
 PLAN=''
 DO=''
 p() { PLAN="$PLAN$1$NL"; }
 
+# shown STATE: whether the plan shows the run and check lines of a step.
+shown() { [ "$1" = do ] || ! cleanup_only; }
+
 # prun N STATE COMMAND: a run line.
 prun() {
+  shown "$2" || return 0
   p "  run: $3"
   if [ "$2" = do ]; then DO="$DO$1 run $3$NL"; fi
 }
@@ -2228,6 +2237,7 @@ EOF
 
 # pcheck N STATE KIND TEXT: a check line.
 pcheck() {
+  shown "$2" || return 0
   p "  check: $4"
   if [ "$2" = do ]; then DO="$DO$1 check $3$NL"; fi
 }
@@ -2287,7 +2297,10 @@ plan_states() {
   ST_12=already
   if [ "$ACCOUNTS_LEFT" = 1 ] || [ -n "$GROUPS_LEFT" ]; then ST_12=do; fi
   ST_13=do ST_14=do
-  if cleanup_only; then ST_1=already ST_9=already ST_13=already; fi
+  if cleanup_only; then
+    ST_1=already ST_6=already ST_9=already ST_10=already
+    ST_11=already ST_12=already ST_13=already
+  fi
 }
 
 # plan_recordings: step 9: the two switches first, then the project's folder as
@@ -2342,7 +2355,11 @@ EOF
 $P_LIST
 EOF
   if [ -n "$M_SKIPPED" ]; then p "$M_SKIPPED"; fi
-  p "search: $(count_lines "$T_HITS") hits of the two accounts, all in /tmp, /var/tmp and /dev/shm"
+  if cleanup_only; then
+    p 'search: none: the two accounts were deleted before the mark was written'
+  else
+    p "search: $(count_lines "$T_HITS") hits of the two accounts, all in /tmp, /var/tmp and /dev/shm"
+  fi
   p "step 1 record: $ST_1"
   if old_mark; then
     prun 1 "$ST_1" "rm -f -- $D_MARK"
@@ -2366,7 +2383,7 @@ EOF
   pcheck 6 "$ST_6" recheck-gone 'no process and no unit of the two accounts; on a hit put the line back'
   p "step 7 workspace: $ST_7"
   prun 7 "$ST_7" "rm -rf --one-file-system -- $S_WS"
-  p "  note: $K_UNSEEN"
+  if shown "$ST_7"; then p "  note: $K_UNSEEN"; fi
   if [ -n "$W_UPSTREAM" ]; then
     p "step 8 upstream: $ST_8"
     prun 8 "$ST_8" "rm -rf --one-file-system -- $W_UPSTREAM"
@@ -2392,12 +2409,19 @@ EOF
   if exists "$S_HU"; then prun 12 "$ST_12" "userdel $S_HU"; fi
   if exists "$S_WU"; then prun 12 "$ST_12" "userdel $S_WU"; fi
   pcheck 12 "$ST_12" groups "groupdel of $S_HU and $S_WU where the group is left with no member and is no account's primary group"
-  if [ -n "$GROUPS_KEPT" ]; then p "$(printf '%s\n' "$GROUPS_KEPT" | awk '{ print "  keep: " $0 }')"; fi
+  if cleanup_only; then
+    _bp_again=$(printf '%s\n' "$ACCT" | awk '$1 == "EXISTS" { printf "%sthe account %s", s, $2; s = ", " } $1 == "GROUP" { printf "%sthe group %s", s, $2; s = ", " }')
+    if [ -n "$_bp_again" ]; then p "  note: these have an old name and stay, each made since or a group that step 12 kept: $_bp_again"; fi
+  elif [ -n "$GROUPS_KEPT" ]; then
+    p "$(printf '%s\n' "$GROUPS_KEPT" | awk '{ print "  keep: " $0 }')"
+  fi
   pcheck 12 "$ST_12" getent 'getent finds neither name nor number as an account'
   p "step 13 numbers: $ST_13"
   pcheck 13 "$ST_13" numbers "the search by $NUMS finds nothing; files without an owner or a group are noted"
   _bp_oth=$(printf '%s\n' "$S_OTHERS" | awk '$1 == "OTHER" { printf "%s%s", s, $9; s = " " }')
-  if [ -n "$_bp_oth" ]; then
+  if ! shown "$ST_13"; then
+    :
+  elif [ -n "$_bp_oth" ]; then
     p "  note: the number search never enters the other projects' workspaces ($_bp_oth) or the inputs folder $L_SANDBOX_INPUTS/$A_PROJECT: a file of the freed numbers there is not found"
   else
     p "  note: the number search never enters the inputs folder $L_SANDBOX_INPUTS/$A_PROJECT: a file of the freed numbers there is not found"
@@ -2416,6 +2440,24 @@ EOF
 print_plan() {
   printf '%s' "$PLAN"
   say "plan sha256 $DIGEST"
+}
+
+# plan_cleanup: the plan of cleanup_only. The accounts are read for one note
+# alone, and the workspace, the upstream and the recordings folder for what the
+# plan says of them. No other check runs: a folder, a file, a process, a unit, an
+# entry or a line of the projects file that has one of the old paths, names or
+# numbers now was made since, and it neither stops the cleanup nor is touched.
+plan_cleanup() {
+  gather_accounts || return 1
+  read_accounts
+  gather_upstream_repo || {
+    fail upstream-form "the folder $W_UPSTREAM cannot be read"
+    return 1
+  }
+  judge_upstream_repo || return 1
+  gather_state || return 1
+  F_SWITCHES='' P_LIST='' M_SKIPPED='' T_HITS=''
+  build_plan
 }
 
 # plan_all: every refusal, then the plan. Status 1 with ERR on a refusal.
@@ -2438,6 +2480,10 @@ plan_all() {
   judge_projects || return 1
   judge_mark || return 1
   judge_word || return 1
+  if cleanup_only; then
+    plan_cleanup
+    return
+  fi
   judge_relations || return 1
   judge_upstream_name || return 1
   gather_accounts || return 1

@@ -753,8 +753,14 @@ Each step of the plan is `do`, or `already` when the host shows that it is done:
 A run that stopped is planned again with the same command, and the new plan has
 its own digest. The word must still be valid then. After the mark is written only
 the cleanup is left, the removal of the word and the record, and that needs no
-word. A workspace, an upstream or a recordings folder that exists at the old path
-by then is left alone, since it may be a new project's.
+word. Whatever has an old path, name or number by then was made since, perhaps for
+a new project, and is left alone: a workspace, an upstream or a recordings folder,
+an account or a group, its processes, its units and its files, the temporary
+folders included. None of it stops the cleanup, because the checks and the searches
+of a removal are not made again. Steps 1 to 13 are then `already`, except that step
+2 or 3 still removes a stamp or inputs that are in the project's inputs folder. The
+plan says in one note which accounts and groups have an old name and stay. A group
+in that note can also be one that step 12 kept because it had a member.
 
 **The two searches.** Both go over every mounted local file system and look for a
 file that belongs to one of the two accounts or groups. They enter no network or

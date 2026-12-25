@@ -4,5 +4,6 @@
   the lead to commit its work, the commands of the agent kit's `exchange-off`,
   the two runs of `admin retire` and the kit's own runs. Its plan says that
   exported captures stay. When only the cleanup of a removal is left, the kit
-  leaves a workspace or an upstream that exists again at the old path: it may be
-  a new project's.
+  leaves a workspace or an upstream that exists again at the old path, and an
+  account or a group that exists again under an old name or number, with its
+  files, processes and units: each may be a new project's.

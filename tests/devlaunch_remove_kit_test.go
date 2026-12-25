@@ -1186,6 +1186,167 @@ func TestDevLaunchRemoveKitResume(t *testing.T) {
 	})
 }
 
+// TestDevLaunchRemoveKitCleanupLeavesAccounts: once the mark and the record are
+// there and the line is gone, an account, a group, a process, a unit or a file
+// of the old names or numbers was made since. The rest of the removal neither
+// touches it nor stops at it. Without the mark every check and every deletion
+// is as before.
+func TestDevLaunchRemoveKitCleanupLeavesAccounts(t *testing.T) {
+	dlakUnprivileged(t)
+	const (
+		mark   = drkInputs + "/alpha/lead.removed"
+		record = drkInputs + "/alpha/lead.removing"
+		word   = drkInputs + "/alpha/lead.remove"
+		inTemp = "/tmp/o921_921_new"
+		other  = "/srv/elsewhere/o911_911_new"
+		users  = "ataniq-dev-h01:x:911:911::/:/usr/sbin/nologin\nataniq-dev-w01:x:921:921::/:/usr/sbin/nologin\n"
+		groups = "ataniq-dev-h01:x:911:\nataniq-dev-w01:x:921:\n"
+		note   = "  note: these have an old name and stay, each made since or a group that step 12 kept: "
+	)
+	add := func(t *testing.T, path, text string) { drkWrite(t, path, drkRead(t, path)+text, 0o644) }
+	// marked is a sample whose removal stopped inside step 14, right after the
+	// mark was written.
+	marked := func(t *testing.T) (drkPlain, string) {
+		t.Helper()
+		p, r := drkSample(t, drkOpts{})
+		_, d := drkPlan(t, p, r)
+		q := drkPath(t, drkOpts{calls: r + "/tools/calls", hook: map[string]string{"rm": "for a; do case $a in */lead.remove) exit 1 ;; esac; done\n"}})
+		if out, code := drkRun(t, q, "--self-test", "run", r, "--project", "alpha", "--confirm", d); code != 1 || !strings.Contains(out, "\nfailed step 14: ") {
+			t.Fatalf("the apply exited %d:\n%s", code, out)
+		}
+		for _, f := range []string{mark, record, word} {
+			if _, err := os.Lstat(r + f); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if s := drkRead(t, r+"/etc/passwd") + drkRead(t, r+"/etc/group") + drkRead(t, r+drkProj); strings.Contains(s, "ataniq-dev-h01") || strings.Contains(s, "ataniq-dev-w01") {
+			t.Fatalf("the accounts or the line are left before the cleanup:\n%s", s)
+		}
+		return p, r
+	}
+	// cleans plans and applies the cleanup: the word and the record go and
+	// nothing else in the sample changes.
+	cleans := func(t *testing.T, p drkPlain, r, again string) {
+		t.Helper()
+		drkWrite(t, r+"/tools/calls", "", 0o644)
+		p.reset(t)
+		before := drkSnap(t, r)
+		plan, _ := drkPlan(t, p, r)
+		st := drkStates(plan)
+		for n := 1; n <= 13; n++ {
+			if st[n] != "already" {
+				t.Errorf("step %d is %q in the cleanup", n, st[n])
+			}
+		}
+		if n := strings.Count(plan, note); n != 1 || !strings.Contains(plan, "\n"+note+again+"\n") {
+			t.Errorf("the plan has %d notes on an old name, want one, of %s", n, again)
+		}
+		_, last, _ := strings.Cut(plan, "\nstep 14 mark: do\n")
+		if want := "  run: rm -f -- " + word + "\n  run: rm -f -- " + record + "\nplan sha256 "; !strings.HasPrefix(last, want) {
+			t.Errorf("step 14 is not the removal of the word and the record alone")
+		}
+		if n := len(regexp.MustCompile(`\brm\b`).FindAllString(plan, -1)); n != 2 || strings.Contains(plan, "userdel") || strings.Contains(plan, "groupdel") || strings.Contains(plan, "rmdir") {
+			t.Errorf("the plan has %d rm, want the 2 of step 14, or a userdel, a groupdel or an rmdir", n)
+		}
+		if t.Failed() {
+			t.Logf("the plan:\n%s", plan)
+		}
+		drkApply(t, p, r)
+		for _, c := range drkLines(r + "/tools/calls") {
+			name, _, _ := strings.Cut(c, " ")
+			if name != "getent" && c != "rm -f -- "+r+word && c != "rm -f -- "+r+record {
+				t.Errorf("the cleanup called %q", c)
+			}
+		}
+		after := drkSnap(t, r)
+		for _, f := range []string{word, record} {
+			f = strings.TrimPrefix(f, "/")
+			if _, ok := before[f]; !ok {
+				t.Fatalf("the listing before the cleanup has no %s", f)
+			}
+			delete(before, f)
+		}
+		if !mapsEqual(before, after) {
+			t.Errorf("the cleanup changed more than the word and the record:\nbefore %v\nafter  %v", before, after)
+		}
+		p.check(t, "the cleanup", true)
+	}
+	const all = "the account ataniq-dev-h01, the account ataniq-dev-w01, the group ataniq-dev-h01, the group ataniq-dev-w01"
+	t.Run("BothAccounts", func(t *testing.T) {
+		p, r := marked(t)
+		add(t, r+"/etc/passwd", users)
+		add(t, r+"/etc/group", groups)
+		drkWrite(t, r+inTemp, "new\n", 0o644)
+		drkWrite(t, r+other, "new\n", 0o644)
+		cleans(t, p, r, all)
+		for _, f := range []string{inTemp, other} {
+			if got := drkRead(t, r+f); got != "new\n" {
+				t.Errorf("%s is %q after the cleanup", f, got)
+			}
+		}
+	})
+	t.Run("OnlyAGroup", func(t *testing.T) {
+		p, r := marked(t)
+		add(t, r+"/etc/group", "ataniq-dev-w01:x:921:\n")
+		cleans(t, p, r, "the group ataniq-dev-w01")
+	})
+	t.Run("AnotherProjectAtWork", func(t *testing.T) {
+		// Another project got the names, a number and the workspace's path and
+		// runs: each of these is a refusal of a removal that is not over.
+		p, r := marked(t)
+		add(t, r+"/etc/passwd", "ataniq-dev-h01:x:913:913::/:/usr/sbin/nologin\nataniq-dev-w01:x:921:921::/:/usr/sbin/nologin\n")
+		add(t, r+"/etc/group", "ataniq-dev-h01:x:913:\nataniq-dev-w01:x:921:ataniq-dev-h01\n")
+		add(t, r+drkProj, "project=gamma holder=ataniq-dev-h01:913:913 workload=ataniq-dev-w01:921:921 workspace="+drkWS+" memory=4294967296 swap=0 tasks=512\n")
+		add(t, r+"/facts/units", "ataniq-m2-1123456789abcdef0123456789abcdef-workload.service ataniq-dev-w01\n")
+		add(t, r+"/etc/ataniq-devlaunch/render-gate-peers", "unit=ataniq-m2-*-workload.service user=ataniq-dev-w01\n")
+		drkWrite(t, r+"/run/systemd/system/gamma.service", "[Service]\nUser=ataniq-dev-w01\n", 0o644)
+		drkWrite(t, r+"/proc/5100/status", "Name:\tlead\nUid:\t921\t921\t921\t921\nGid:\t921\t921\t921\t921\nGroups:\t921\n", 0o644)
+		drkWrite(t, r+drkRunDir+"/1123456789abcdef/o921_921_socket", "", 0o644)
+		drkWrite(t, r+"/dev/pts/o921_921_3", "", 0o644)
+		drkWrite(t, r+drkWS+"/o921_921_work", "gamma's\n", 0o644)
+		cleans(t, p, r, all)
+	})
+	t.Run("WithoutTheMark", func(t *testing.T) {
+		p, r := marked(t)
+		add(t, r+"/etc/passwd", users)
+		add(t, r+"/etc/group", groups)
+		drkWrite(t, r+inTemp, "new\n", 0o644)
+		drkWrite(t, r+other, "new\n", 0o644)
+		if err := os.Remove(r + mark); err != nil {
+			t.Fatal(err)
+		}
+		out, code := drkRun(t, p, "--self-test", "run", r, "--project", "alpha")
+		if code != 2 || !strings.HasPrefix(out, "refused: foreign-files 1 files ") || !strings.HasSuffix(out, "\n  911:911 f "+other+"\n") {
+			t.Errorf("a file outside the temporary folders: exit %d:\n%s", code, out)
+		}
+		if err := os.Remove(r + other); err != nil {
+			t.Fatal(err)
+		}
+		plan, _ := drkPlan(t, p, r)
+		st := drkStates(plan)
+		for _, n := range []int{6, 10, 11, 12, 13, 14} {
+			if st[n] != "do" {
+				t.Errorf("step %d is %q without the mark:\n%s", n, st[n], plan)
+			}
+		}
+		if strings.Contains(plan, note) || !strings.Contains(plan, "\n  run: userdel ataniq-dev-h01\n  run: userdel ataniq-dev-w01\n") {
+			t.Errorf("the plan without the mark does not delete the accounts:\n%s", plan)
+		}
+		drkWrite(t, r+"/tools/calls", "", 0o644)
+		drkApply(t, p, r)
+		calls := drkLines(r + "/tools/calls")
+		for _, c := range []string{"userdel ataniq-dev-h01", "userdel ataniq-dev-w01", "groupdel ataniq-dev-h01", "groupdel ataniq-dev-w01"} {
+			if !slices.Contains(calls, c) {
+				t.Errorf("the apply without the mark did not call %q", c)
+			}
+		}
+		drkGone(t, r, inTemp, word, record)
+		if _, err := os.Lstat(r + mark); err != nil {
+			t.Errorf("the apply left no mark: %v", err)
+		}
+	})
+}
+
 func TestDevLaunchRemoveKitRecheckKeepsTheLine(t *testing.T) {
 	dlakUnprivileged(t)
 	r := drkRoot(t)

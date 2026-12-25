@@ -6,13 +6,7 @@ workload: ataniq-dev-w01 921 921
 workspace: /srv/devlaunch-sample/alpha
 word: none needed: the mark is there, only the cleanup is left
 upstream: /srv/devlaunch-sample/upstream/alpha.git, gone
-search pruned: /srv/devlaunch-sample/beta
-search pruned: /etc/ataniq-devlaunch/sandbox-inputs/alpha
-skipped nfs4 /mnt/share
-note: btrfs /srv/data: nested subvolumes and snapshots are not searched
-skipped below-workspace
-skipped fuse.sshfs /media/stick
-search: 0 hits of the two accounts, all in /tmp, /var/tmp and /dev/shm
+search: none: the two accounts were deleted before the mark was written
 step 1 record: already
   file: /etc/ataniq-devlaunch/sandbox-inputs/alpha/lead.removing root root 0600
   | remove-kit record 1
@@ -24,42 +18,20 @@ step 1 record: already
   | recordings delete
   | upstream /srv/devlaunch-sample/upstream/alpha.git
 step 2 stamp: already
-  run: rm -f -- /etc/ataniq-devlaunch/sandbox-inputs/alpha/lead.provisioned
 step 3 inputs: already
-  run: rm -f -- /etc/ataniq-devlaunch/sandbox-inputs/alpha/lead.json /etc/ataniq-devlaunch/sandbox-inputs/alpha/lead.lock
-  run: rm -rf --one-file-system -- /etc/ataniq-devlaunch/sandbox-inputs/alpha/lead.d
 step 4 recheck: already
-  check: no process and no unit of the two accounts, the line still in place
 step 5 line: already
   note: /etc/ataniq-devlaunch/launcher/projects holds no line of alpha
 step 6 recheck: already
-  check: no process and no unit of the two accounts; on a hit put the line back
 step 7 workspace: already
-  run: rm -rf --one-file-system -- /srv/devlaunch-sample/alpha
-  note: Work that was never committed in the workspace is destroyed unseen.
 step 8 upstream: already
-  run: rm -rf --one-file-system -- /srv/devlaunch-sample/upstream/alpha.git
 step 9 recordings: already
-  run: rm -f -- /etc/ataniq-devlaunch/recording/capture/alpha /etc/ataniq-devlaunch/recording/alpha
   note: exported captures lie in /var/lib/ataniq-devlaunch-recordings-exports and are the owner's: exports of the project, if any, stay
   note: the project's recordings folder holds a folder capture
-  run: rm -rf --one-file-system -- /var/lib/ataniq-devlaunch-recordings/alpha
 step 10 temp: already
-  check: the search lists in the temporary folders exactly the hits above
-  run: find /tmp -xdev -depth ( -uid 911 -o -uid 921 -o -gid 911 -o -gid 921 ) ! -type d -execdir rm -f -- {} ;
-  run: find /tmp -xdev -depth ( -uid 911 -o -uid 921 -o -gid 911 -o -gid 921 ) -type d -execdir rmdir -- {} ;
-  run: find /var/tmp -xdev -depth ( -uid 911 -o -uid 921 -o -gid 911 -o -gid 921 ) ! -type d -execdir rm -f -- {} ;
-  run: find /var/tmp -xdev -depth ( -uid 911 -o -uid 921 -o -gid 911 -o -gid 921 ) -type d -execdir rmdir -- {} ;
-  run: find /dev/shm -xdev -depth ( -uid 911 -o -uid 921 -o -gid 911 -o -gid 921 ) ! -type d -execdir rm -f -- {} ;
-  run: find /dev/shm -xdev -depth ( -uid 911 -o -uid 921 -o -gid 911 -o -gid 921 ) -type d -execdir rmdir -- {} ;
 step 11 search: already
-  check: the whole search finds nothing of the two accounts
 step 12 accounts: already
-  check: groupdel of ataniq-dev-h01 and ataniq-dev-w01 where the group is left with no member and is no account's primary group
-  check: getent finds neither name nor number as an account
 step 13 numbers: already
-  check: the search by 911 911 921 921 finds nothing; files without an owner or a group are noted
-  note: the number search never enters the other projects' workspaces (/srv/devlaunch-sample/beta) or the inputs folder /etc/ataniq-devlaunch/sandbox-inputs/alpha: a file of the freed numbers there is not found
 step 14 mark: do
   run: rm -f -- /etc/ataniq-devlaunch/sandbox-inputs/alpha/lead.removing
-plan sha256 83ab422f005aacb5a93291bf0247147e9157e9d3ae836158a1e6075a5ea5efa4
+plan sha256 4be327aea19241ec52ea82368ead5a18a38badcebb099f961163840403f9849f
