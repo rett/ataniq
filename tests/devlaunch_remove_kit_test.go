@@ -2218,3 +2218,19 @@ func TestDevLaunchRemoveKitGuide(t *testing.T) {
 		t.Errorf("the section Teardown does not lead to the removal of a project")
 	}
 }
+
+// TestDevLaunchRemoveKitInstructionRow holds the kit's row of the rule file: who
+// runs which mode, and right after the agent kit's row.
+func TestDevLaunchRemoveKitInstructionRow(t *testing.T) {
+	row := instructionRow(t, drkScript)
+	requireAgentModeDeclaration(t, row, "`--dry` or `--self-test` only, never as root")
+	requirePhrases(t, row, "Self-test writes only below a folder the caller made.",
+		"Lead alone runs `--run` as root on the scratch machine only, never on the authority host or the AI host, each run logged, and only with the owner's word file for that project.",
+		"The lead types the printed root steps, `admin retire` included, each logged.",
+		"No agent types the word file.",
+		"`./tests/ -run DevLaunchRemoveKit`", "(qualification/devlaunch/README.md#removing-a-project)")
+	forbidPhrases(t, row, strings.Fields("deploy.sh deploy-root.sh prepare.sh agent-kit.sh seat-kit.sh unitproof.sh install.sh")...)
+	if agent := instructionRow(t, "qualification/devlaunch/agent-kit.sh"); !strings.Contains(agentInstructions(t), "\n"+agent+"\n"+row+"\n") {
+		t.Errorf("the kit's row does not come right after the agent kit's")
+	}
+}
