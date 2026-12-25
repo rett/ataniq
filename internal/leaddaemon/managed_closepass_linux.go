@@ -341,10 +341,12 @@ func registryLaunch(reg *leadregistry.Registry) func(leadrole.Role) (assignment.
 // restartPass is the restart pass's start (N7 section 7): from the registry
 // alone, before the daemon is ready, it puts in the closing set every managed
 // role whose newest launch may still hold a unit or an open name, to be closed
-// by the loop with the reason daemon-restart. A restart resumes nothing and
-// adopts nothing, so a released lead is stopped like any other, and the pass
-// does not ask whether one was. Per role, for its newest launch (the role's
-// current one):
+// by the loop with the reason daemon-restart. A released lead is put in the set
+// like any other, and the pass does not ask whether one was. A lead leaves the
+// set without a close only in the dev launch build, after a planned restart and
+// before the loop begins, when every check of devlaunch_reattach_linux.go shows
+// that it runs on as it did (takeOut). Per role, for its newest launch (the
+// role's current one):
 //
 //   - the holder's entry is open, whatever the workload's shows: the close;
 //   - the holder's entry is closed and the workload's is open: the close;
@@ -402,7 +404,7 @@ func restartPass(reg *leadregistry.Registry, c *launchCloser, logf func(string, 
 		c.pend(role, launch, leadlifecycle.RetireIfNeverSent, codeDaemonRestart)
 	}
 	if n := c.left(); n > 0 {
-		logf("restart: %d managed launch(es) may still hold a unit or an open name; each is closed (%s), and its role refuses a start until then", n, codeDaemonRestart)
+		logf(restartPassLine, n, codeDaemonRestart)
 	}
 	return nil
 }

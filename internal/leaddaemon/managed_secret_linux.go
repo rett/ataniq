@@ -15,17 +15,18 @@ import (
 // (N7 5.1): 32 bytes from crypto/rand, drawn when the composer makes the
 // launch's handle, kept in memory only, behind one mutex, keyed by the
 // launch's holder unit name (one-to-one with the launch's stem). No file
-// holds a secret, in stage 1 or after a restart: a restarted daemon has none
-// and so proves no holder, views no lead and controls none; it stops the
-// managed launches it finds open (N7 5.1, O3). managed-start-drive draws a
-// secret at the composer's handle and forgets it when the launch is closed or
-// retired.
+// holds a secret, in stage 1 or after a restart, but the one named below: a
+// restarted daemon has none and so proves no holder, views no lead and controls
+// none; it stops the managed launches it finds open (N7 5.1, O3).
+// managed-start-drive draws a secret at the composer's handle and forgets it
+// when the launch is closed or retired.
 //
-// A dev launch build also has the code of a one-use file that carries the
-// secrets of released launches over a planned restart. That code, with the
-// table's two methods for it, is in devlaunch_handover_linux.go and in no
-// other build. Nothing calls it yet, so every restart is the one described
-// above.
+// The one exception is a planned restart of a dev launch build. The daemon
+// that stops writes the secrets of its released launches to a one-use file in
+// memory storage, and the next daemon takes the file at its start and puts the
+// secret of each lead that it takes back into its own table, as released. It
+// stops the other launches as above. That code, with the table's two methods
+// for it, is in devlaunch_handover_linux.go and in no other build.
 //
 // This file imports nothing that writes a file or encodes bytes: it can write
 // no file and encode no secret. Every value that holds a secret formats

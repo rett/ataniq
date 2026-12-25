@@ -297,8 +297,13 @@ func (a *app) devLaunchManaged(mc *leaddaemon.ManagedConfig, st activation.State
 	// restart from any other stop.
 	read := a.activationReader()
 	mc.Handover = leaddaemon.NewDevHandover(*st.Verified, read)
-	// Re-read host and waiver at both sides of the bind. A changed waiver
-	// requires a new daemon run and seat decision.
+	// Re-read host and waiver at both sides of the bind. A start rests on the
+	// waiver that this daemon started with: after any change of it a start needs
+	// a new daemon run and a new seat decision. A lead that runs already needs
+	// no new decision if the change is a deploy's or a renewal's, which leave
+	// everything but the epoch, the builds and the two times as it is. The next
+	// daemon then takes the lead back if it proves to run on unchanged, and
+	// still ends it at the end of the waiver that it was started under.
 	clock, digest := a.wallClock(), st.Verified.Digest
 	mc.DeskRecheck = func(ctx context.Context, g leaddaemon.StartGrant) error {
 		now := clock()

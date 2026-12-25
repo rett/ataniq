@@ -37,6 +37,7 @@ import (
 	"ataniq/internal/leadlock"
 	"ataniq/internal/leadregistry"
 	"ataniq/internal/leadrole"
+	"ataniq/internal/leadunit"
 	"ataniq/internal/unitid"
 )
 
@@ -1076,7 +1077,16 @@ func newHandoverRun(t *testing.T, before func(*handoverRun)) *handoverRun {
 	t.Helper()
 	r := newMRRig(t)
 	r.define(dvProject)
-	x := &handoverRun{mrRun: newMRRun(t, r), started: handoverRecordOf(t, r, time.Now().Add(time.Hour), dvProject)}
+	x := prepareHandoverRun(t, r, handoverRecordOf(t, r, time.Now().Add(time.Hour), dvProject), before)
+	x.begin()
+	return x
+}
+
+// prepareHandoverRun is newHandoverRun without the daemon's start, over a rig
+// that is there already and with the record that the daemon starts with.
+func prepareHandoverRun(t *testing.T, r *mrRig, started activation.Verified, before func(*handoverRun)) *handoverRun {
+	t.Helper()
+	x := &handoverRun{mrRun: newMRRun(t, r), started: started}
 	x.next = handoverRenewed(x.started)
 	x.home.rows = []homegate.SnapshotRow{mrRow(t, r, dvProject)}
 	w := &mrWitness{}
@@ -1099,10 +1109,29 @@ func newHandoverRun(t *testing.T, before func(*handoverRun)) *handoverRun {
 			x.place(f)
 		}
 	}
-	x.m = x.start()
-	x.firstSleep()
-	x.r.reg = x.m.reg
 	return x
+}
+
+// begin starts the daemon and waits until nothing runs in it but its loops.
+func (x *handoverRun) begin() {
+	x.t.Helper()
+	x.m = x.start()
+	if x.cfg.Clock == leadunit.Clock(x.clock) {
+		x.firstSleep()
+	} else {
+		x.waitLog("home: the launch check passed")
+	}
+	x.r.reg = x.m.reg
+}
+
+// waitLog waits until the daemon's log has the text.
+func (x *handoverRun) waitLog(text string) {
+	x.t.Helper()
+	for end := time.Now().Add(30 * time.Second); !strings.Contains(x.log.String(), text); time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			x.t.Fatalf("no %q in the log:\n%s", text, x.log)
+		}
+	}
 }
 
 func (x *handoverRun) table() *launchSecrets { return x.m.drive.secrets.(*launchSecrets) }
