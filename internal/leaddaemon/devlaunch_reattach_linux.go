@@ -82,6 +82,9 @@ const restartPassLine = "restart: %d managed launch(es) may still hold a unit or
 // The codes of a lead that is not taken back, in the order of the checks.
 // codeHolderPeer and codeDriveHolderUnreachable are the dial's own.
 const (
+	// reattachPtrace: the kernel's ptrace floor is below the one that a start
+	// needs, or it cannot be read. Then no lead is taken back.
+	reattachPtrace = "ptrace-floor"
 	// reattachPin: the control journal is not open, or it was not sealed by
 	// the daemon that wrote the handover.
 	reattachPin = "handover-pin"
@@ -570,6 +573,11 @@ func (m *managedDaemon) takeLeadsBack(ctx context.Context, h *leadHandover) []st
 			code = reattachPin
 		}
 		return slices.Repeat([]string{code}, len(h.Leads))
+	}
+	// The floor is the host's and the same for every lead, so it is read once,
+	// before any check gets a secret.
+	if b, err := m.drive.ptrace(); err != nil || !ptraceFloorOK(b) {
+		return slices.Repeat([]string{reattachPtrace}, len(h.Leads))
 	}
 	proven, codes := r.checkAll(ctx, h.Leads)
 	for i, p := range proven {

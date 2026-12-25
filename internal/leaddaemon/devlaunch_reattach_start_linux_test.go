@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -833,6 +834,55 @@ func TestDevLaunchReattachStartEnded(t *testing.T) {
 	h.closed(y, leads[1], handoverNone)
 	h.counted(y, 0, 0, 2)
 	h.stop(y)
+}
+
+// The floor that a start of a lead needs is needed to take one back too. It is
+// read once for all leads, and below it no lead's secret is used.
+func TestDevLaunchReattachPtraceFloor(t *testing.T) {
+	for _, c := range []struct {
+		name, floor string
+		err         error
+		ok          bool
+	}{
+		{"1", "1\n", nil, false},
+		{"unreadable", "", errors.New("unreadable"), false},
+		{"2", "2\n", nil, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newRSHost(t)
+			leads := h.restart(rsAlpha, rsBeta)
+			var reads, dials atomic.Int32
+			for _, l := range leads {
+				h.dial[l.holder] = func(context.Context) error { dials.Add(1); return nil }
+			}
+			x := h.start(1, func(x *handoverRun) {
+				seams := x.cfg.driveSeams
+				x.cfg.driveSeams = func(d *managedDrive) {
+					seams(d)
+					d.ptrace = func() ([]byte, error) { reads.Add(1); return []byte(c.floor), c.err }
+				}
+			})
+			for _, l := range leads {
+				if c.ok {
+					h.back(x, l)
+				} else {
+					h.closed(x, l, "ptrace-floor")
+				}
+			}
+			if c.ok {
+				h.counted(x, 2, 2, 0)
+			} else {
+				h.counted(x, 2, 0, 2)
+			}
+			if n := reads.Load(); n != 1 {
+				t.Errorf("the floor was read %d times", n)
+			}
+			if n := dials.Load(); (n != 0) != c.ok {
+				t.Errorf("%d calls to the holders", n)
+			}
+			h.stop(x)
+		})
+	}
 }
 
 // A start that is ended before it takes the file counts as a run that ended, and

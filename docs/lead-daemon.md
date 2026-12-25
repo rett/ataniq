@@ -534,12 +534,13 @@ or `lead handover: none: CODE` with the reason, such as `record-same` for a
 restart without a new record. The next daemon takes the file at its start, as
 soon as it holds both locks, and removes it before it uses anything of it. It
 can use the file once, on the same boot, within 120 seconds, and only if it is
-the build and has the record that the file names. Before it serves, it checks
-each lead of the file, for 5 s in all: the control journal and the registry are
-as the daemon before left them, no stop of the lead is ordered or in doubt, both
-units are the recorded ones, and the holder and the daemon prove to each other
-that they know the launch's secret. A lead that passes every check is taken
-back. Every other lead is closed with the reason `daemon-restart`, as after any
+the build and has the record that the file names. The host's
+`kernel.yama.ptrace_scope` must be 2 or more, as for every start of a lead.
+Before it serves, the daemon checks each lead of the file, for 5 s in all: the
+control journal and the registry are as the daemon before left them, no stop of
+the lead is ordered or in doubt, both units are the recorded ones, and the
+holder and the daemon prove to each other that they know the launch's secret. A
+lead that passes every check is taken back. Every other lead is closed with the reason `daemon-restart`, as after any
 other restart. The log has one line for each lead and one with the numbers:
 
 ```text
@@ -560,6 +561,7 @@ file. The last line is there at every start. The codes after `closed` are:
 | `handover-stale` | The file is of another boot, is older than 120 seconds or is from the future. |
 | `handover-waiver`, `handover-build` | The file is for a daemon with another activation record, or for another build. |
 | `handover-unsafe` | The file or its folder is not private to the daemon or not in memory storage, or the file could not be removed. |
+| `ptrace-floor` | `kernel.yama.ptrace_scope` of the host is below 2 or cannot be read. Then no lead is taken back, and no start is possible either. |
 | `handover-pin` | The control journal is not open, or it has changed since the file was written, for example because another daemon ran in between. |
 | `registry-cut` | The registry lost its last line. |
 | `launch-differs` | The registry does not show this launch as the role's current one with both units observed, or the end of its waiver cannot be right. |
