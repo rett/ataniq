@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -152,7 +153,7 @@ func injectUnknown(detail string) wire.InjectResult {
 // never a refusal. The inject events (one when it starts, one with the answer,
 // and a third when a deliverer that the answer did not wait for returns) carry
 // the message id, the command id and the SHA-256 of the text in hex, never the
-// text.
+// text. The state of the last two says what was written ([writtenState]).
 //
 // A deliverer that panics, or does not return within the delivery's time, is
 // answered uncertain, died, unknown. One that outlasts the time may still write,
@@ -235,7 +236,7 @@ func (s *Server) inject(req wire.Request) wire.Response {
 
 	after := ev
 	after.Outcome, after.Reason = string(res.Outcome), string(res.Reason)
-	after.State = "written-" + string(res.Written)
+	after.State = writtenState(res)
 	s.emit(eventlog.EventInject, after)
 	return wire.Response{OK: true, Inject: &res}
 }
@@ -273,17 +274,30 @@ func (s *Server) deliver(ctx context.Context, cancel context.CancelFunc, d Deliv
 
 // lateEvent is the event for the result that a deliverer returned after the
 // handler had answered: ev (the message, command and digest) with the
-// outcome "late-" and the result's, its reason, and its written count as the
-// state. A result that the wire does not carry is "late-invalid", with
-// nothing else of it: its words are not trusted in the log.
+// outcome "late-" and the result's, its reason, and its [writtenState]. A
+// result that the wire does not carry is "late-invalid", with nothing else of
+// it: its words are not trusted in the log.
 func lateEvent(ev eventlog.Fields, res wire.InjectResult) eventlog.Fields {
 	if encodable(res) != res {
 		ev.Outcome = "late-invalid"
 		return ev
 	}
 	ev.Outcome, ev.Reason = "late-"+string(res.Outcome), string(res.Reason)
-	ev.State = "written-" + string(res.Written)
+	ev.State = writtenState(res)
 	return ev
+}
+
+// writtenState is the state of the event of a result: "written-" and how much
+// of the message was written, and, only when removal keys were written before
+// it, "_keys-" and their number, as in "written-nothing_keys-3". The log's
+// states hold no blank, so the two parts are joined with the sign that the log
+// puts in a blank's place.
+func writtenState(res wire.InjectResult) string {
+	state := "written-" + string(res.Written)
+	if res.Keys > 0 {
+		state += "_keys-" + strconv.Itoa(res.Keys)
+	}
+	return state
 }
 
 // encodable returns res when the wire carries it, else the result for one that

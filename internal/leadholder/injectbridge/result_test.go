@@ -3,6 +3,7 @@
 package injectbridge
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -164,5 +165,60 @@ func TestWireResultDetail(t *testing.T) {
 	got = WireResult(inject.Result{Outcome: inject.OutcomeDied, Written: inject.WrittenPaste, Detail: "a\tb 語"})
 	if !strings.HasPrefix(got.Detail, "a?b ??? | died, written paste") {
 		t.Errorf("detail %q, want each byte outside printable ASCII as a question mark", got.Detail)
+	}
+}
+
+// TestWireResultKeys: the number of removal keys goes to the wire with every
+// row that takes keys, held text answers composer, and keys that the wire does
+// not take with a row, or more than it takes at all, are the contradictory
+// result, whose detail still says the library's number.
+func TestWireResultKeys(t *testing.T) {
+	if wire.MaxInjectKeys != 24 {
+		t.Fatalf("the wire takes %d keys, want 24", wire.MaxInjectKeys)
+	}
+	check := func(r inject.Result, want wireWordsWant, keys int, contradiction bool) {
+		t.Helper()
+		got := WireResult(r)
+		if err := got.Validate(); err != nil {
+			t.Errorf("%v: the result %+v is not valid: %v", r, got, err)
+		}
+		if (wireWordsWant{got.Outcome, got.Reason, got.Written}) != want || got.Keys != keys {
+			t.Errorf("%v: mapped to %+v, want %v with %d keys", r, got, want, keys)
+		}
+		if strings.HasPrefix(got.Detail, "contradictory result: ") != contradiction {
+			t.Errorf("%v: detail %q, want a contradiction %t", r, got.Detail, contradiction)
+		}
+		if said := fmt.Sprintf(", keys %d: ", r.Keys); strings.Contains(got.Detail, said) != (r.Keys > 0) {
+			t.Errorf("%v: detail %q, want the library's %d keys in it when there are any", r, got.Detail, r.Keys)
+		}
+	}
+	unknown := wireWordsWant{"uncertain", "died", "unknown"}
+	for pair, want := range mappingRows {
+		for _, keys := range []int{-1, 0, 1, 3, 24, 25, 1000} {
+			r := inject.Result{Outcome: pair.outcome, Written: pair.written, Keys: keys, Detail: "a sample detail"}
+			switch {
+			case keys < 0:
+				check(r, unknown, 0, true)
+			case keys > 24:
+				check(r, unknown, 24, true)
+			case keys > 0 && want.outcome == "refused":
+				check(r, unknown, keys, true)
+			default:
+				check(r, want, keys, false)
+			}
+		}
+	}
+	// A pair outside the table keeps the keys that were attempted.
+	check(inject.Result{Outcome: "submitted", Written: "nothing", Keys: 2, Detail: "a sample detail"}, unknown, 2, true)
+
+	// Held text is composer with not idle and nothing, and without a key only.
+	held := inject.Result{Outcome: inject.OutcomeNotIdle, Written: inject.WrittenNothing, HeldText: true, Detail: "a sample detail"}
+	check(held, wireWordsWant{"not-now", "composer", "nothing"}, 0, false)
+	held.Keys = 1
+	check(held, unknown, 1, true)
+	for pair, want := range mappingRows {
+		if pair.outcome != inject.OutcomeNotIdle {
+			check(inject.Result{Outcome: pair.outcome, Written: pair.written, HeldText: true, Detail: "a sample detail"}, want, 0, false)
+		}
 	}
 }
