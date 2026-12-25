@@ -2106,10 +2106,11 @@ nothing waits for a writer. A link in the place of a whole folder is followed. T
 does no harm, because what lies there is not what the list says, and the step stops.
 At most 64 KiB and one byte are read of each file.
 
-A failure prints a line that starts with `stop:`, and the exit status is 1. Root's
-private folder is removed at the end, on every stop and on a signal. Only a `kill -9`
-leaves it: then root removes it by hand. `/run` is in memory, so no copy outlives a
-reboot.
+A failure prints a line that starts with `stop:`, and the exit status is 1. A signal
+such as Ctrl-C prints one too, `stop: a signal ended the step`. Root's private folder
+is removed at the end, on every stop and on a signal, and a second signal does not
+stop the removal. Only a `kill -9` leaves it: then root removes it by hand. `/run` is
+in memory, so no copy outlives a reboot.
 
 If the line ends with `nothing was made`, the config folder is as it was: remove
 nothing, stop and report. If `mkdir` says before it at the first try that `projects`

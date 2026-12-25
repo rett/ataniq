@@ -7602,8 +7602,8 @@ func dlakSeedCommands(t *testing.T) {
 			"That is not confirmed for this build: the first start shows it.", "Stop on any failed command.",
 			"into a new folder " + dlakSeedPrivate + ".XXXXXXXX that only root can enter. It follows no link in the place of a file and waits for no FIFO.",
 			"There it compares the list with the digest and the files with the list. Only then does it make the three folders and write the files as the workload user, from root's copies and never from OUT,",
-			"It removes root's folder at the end and on every stop.",
-			"It must print the words the memory list and its copies are the ones shown, and then the words the memory is seeded.", "A line that starts with stop: is its failure.",
+			"It removes root's folder at the end, on every stop and on a signal.",
+			"It must print the words the memory list and its copies are the ones shown, and then the words the memory is seeded.", "A line that starts with stop: is its failure, and a signal such as Ctrl-C ends with one too.",
 			"If that line ends with nothing was made, the config folder is as it was: remove nothing, stop and report.",
 			"If mkdir says before it at the first try that projects exists, the folder is not new.",
 			"The second command must print the names of the list and no other, in any order.", "sign-in-check will then also show the folder projects.",
@@ -7634,14 +7634,14 @@ func dlakSeedCommands(t *testing.T) {
 // dlakSeedPrivate the start of the name of root's private folder.
 const (
 	dlakSeedPrivate = "/run/ataniq-devlaunch-memory-seed"
-	dlakSeedScript  = `umask 077; o=$0; d=$1; q=$2; j=$3; k=$4; shift 4; p=; end() { test -z "$p" || rm -r -f -- "$p"; }; stop() { printf "stop: %s\n" "$1" >&2; exit 1; }; ` +
-		`take() { dd if="$o/$1" of="$p/$1" iflag=nofollow,nonblock,fullblock bs=65537 count=1 status=none || stop "$1 could not be copied, nothing was made"; }; ` +
-		`trap end 0; trap "exit 1" 1 2 3 13 15; p=$(mktemp -d -- "$q.XXXXXXXX") && mkdir -- "$p/memory" || stop "there is no private folder, nothing was made"; ` +
-		`take memory.sha256; test "$(sha256sum < "$p/memory.sha256")" = "$d  -" || stop "the list is not the one shown, nothing was made"; ` +
+	dlakSeedScript  = `umask 077; o=$0; d=$1; q=$2; j=$3; k=$4; shift 4; p= m=", nothing was made"; end() { trap "" 1 2 3 13 15; test -z "$p" || rm -r -f -- "$p"; }; stop() { printf "stop: %s\n" "$1" >&2; exit 1; }; ` +
+		`hit() { end; stop "a signal ended the step$m"; }; take() { dd if="$o/$1" of="$p/$1" iflag=nofollow,nonblock,fullblock bs=65537 count=1 status=none || stop "$1 could not be copied, nothing was made"; }; ` +
+		`trap end 0; trap "" 1 2 3 13 15; p=$(mktemp -d -- "$q.XXXXXXXX") && mkdir -- "$p/memory" || stop "there is no private folder, nothing was made"; ` +
+		`trap hit 1 2 3 13 15; take memory.sha256; test "$(sha256sum < "$p/memory.sha256")" = "$d  -" || stop "the list is not the one shown, nothing was made"; ` +
 		`while read -r h n; do take "memory/$n"; done < "$p/memory.sha256"; ` +
 		`(cd -- "$p/memory" && sha256sum --check --strict --quiet -- ../memory.sha256) || stop "a copy is not the one shown, nothing was made"; ` +
 		`echo the memory list and its copies are the ones shown; ` +
-		`"$@" mkdir -- "$j" || stop "the folder projects was not made, nothing was made"; "$@" mkdir -- "$j/$k" "$j/$k/memory" || stop "the folder of the notes was not made"; ` +
+		`m=; "$@" mkdir -- "$j" || stop "the folder projects was not made, nothing was made"; "$@" mkdir -- "$j/$k" "$j/$k/memory" || stop "the folder of the notes was not made"; ` +
 		`while read -r h n; do "$@" sh -c "set -C && cat > \"\$0\"" "$j/$k/memory/$n" < "$p/memory/$n" || stop "$n was not written"; done < "$p/memory.sha256"; ` +
 		`"$@" sh -c "cd -- \"\$0\" && sha256sum --check --strict --quiet" "$j/$k/memory" < "$p/memory.sha256" || stop "a file in place is not the one shown"; echo the memory is seeded`
 )
@@ -7653,12 +7653,13 @@ type dlakSeed struct {
 	out, ws, cfg, notes, run string
 	names                    []string
 	steps                    []dlakStep
-	hook                     *dlakSeedHook
+	hook, also               *dlakSeedHook // also is a second one, of another tool
 }
 
 // dlakSeedHook is shell text that runs right after (or, with before, right
-// before) the call n of tool, counted from 1 over one printed command: a change
-// that another account makes while root's command runs.
+// before) the call n of tool, counted from 1 over one printed command, or with 0
+// every call: a change that another account makes while root's command runs, or a
+// signal.
 type dlakSeedHook struct {
 	tool   string
 	n      int
@@ -7713,16 +7714,20 @@ func (s dlakSeed) command(t *testing.T, printed string, tools ...string) *exec.C
 		if err != nil {
 			t.Fatal(err)
 		}
-		if s.hook == nil || s.hook.tool != n {
+		hook := s.hook
+		if s.also != nil && s.also.tool == n {
+			hook = s.also
+		}
+		if hook == nil || hook.tool != n {
 			dlakLink(t, p, filepath.Join(bin, n))
 			continue
 		}
-		count, before, after := filepath.Join(t.TempDir(), "count"), "", s.hook.text
-		if s.hook.before {
+		count, before, after := filepath.Join(t.TempDir(), "count"), "", hook.text
+		if hook.before {
 			before, after = after, ""
 		}
 		body := testShebang + "echo >> '" + count + "'\nc=0; while read -r _; do c=$((c + 1)); done < '" + count + "'\n" +
-			"if [ $c = " + strconv.Itoa(s.hook.n) + " ]; then\n:\n" + before + "\n'" + p + "' \"$@\"; r=$?\n" + after + "\nexit $r\nfi\nexec '" + p + "' \"$@\"\n"
+			"case " + strconv.Itoa(hook.n) + " in 0 | $c)\n:\n" + before + "\n'" + p + "' \"$@\"; r=$?\n" + after + "\nexit $r ;;\nesac\nexec '" + p + "' \"$@\"\n"
 		if err := os.WriteFile(filepath.Join(bin, n), []byte(body), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -7944,7 +7949,8 @@ func dlakSeedGuide(t *testing.T) {
 	for _, w := range []string{"A trial lead gets nothing real.", "The notes are copied once, before the sign-in, and never back", "right after `trust` and before `account`",
 		"gives their word for this digest", "`projects/-work-PROJECT/memory`", "`" + strings.TrimSpace(dlakSeedShown) + "`", "`" + strings.TrimSpace(dlakSeedDone) + "`",
 		"`" + dlakSeedPrivate + ".XXXXXXXX`, mode 0700", "the workload user gets those copies as its input and never a path of `OUT`", "with `dd` and the flags `nofollow` and `nonblock`",
-		"A link in the place of a whole folder is followed. That does no harm", "Root's private folder is removed at the end, on every stop and on a signal.",
+		"A link in the place of a whole folder is followed. That does no harm", "Root's private folder is removed at the end, on every stop and on a signal, and a second signal does not stop the removal.",
+		"such as Ctrl-C prints one too, `stop: a signal ended the step`.", "Only a `kill -9` leaves it",
 		"remove nothing, stop and report", "only before the sign-in, remove what it made with the `rm` command that its text writes out", "A renewal leaves the notes alone",
 		"So does the update mode", "Remove `OUT/memory` after that start.", "Nobody has confirmed it for this build. The first start has to show"} {
 		if !strings.Contains(flat(part), w) {
@@ -8140,50 +8146,80 @@ func TestDevLaunchAgentKitMemorySeedPrivate(t *testing.T) {
 	}
 
 	// While the seed writes, root's folder is there, only root can enter it, and a
-	// signal removes it.
-	for _, sig := range []syscall.Signal{syscall.SIGHUP, syscall.SIGINT, syscall.SIGTERM} {
-		t.Run("a signal: "+sig.String(), func(t *testing.T) {
-			s := dlakSeedRoom(t)
-			reached := filepath.Join(t.TempDir(), "reached")
-			if err := syscall.Mkfifo(reached, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			s.hook = &dlakSeedHook{tool: "cat", n: 1, before: true, text: "echo > '" + reached + "'; exec " + bin("sleep") + " 50"}
-			cmd := s.command(t, dlakStepByID(s.steps, "memory-seed").cmds[0], dlakSeedTools...)
-			if err := cmd.Start(); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := os.ReadFile(reached); err != nil { // waits for the hook
-				t.Fatal(err)
-			}
-			private := 0
-			for p, v := range dlakSnapshot(t, s.run) {
-				if p == "." {
-					continue
+	// signal removes it and prints a stop line. No later signal stops the removal,
+	// and none is lost to a folder that mktemp just made.
+	const written, unwritten = "stop: a signal ended the step\n", "stop: a signal ended the step" + dlakSeedNone
+	type at struct {
+		what string
+		hook dlakSeedHook // where the first signal comes; its text says so to the test and waits
+		// again sends the signal again whenever rm starts.
+		again bool
+		end   string // the end of the error output; empty when the seed ends as if no signal came
+	}
+	wait := bin("sleep")
+	ats := []at{
+		{"while a note is written", dlakSeedHook{tool: "cat", n: 1, before: true, text: "echo > REACHED; exec " + wait + " 50"}, false, written},
+		{"and again while root's folder is removed", dlakSeedHook{tool: "cat", n: 1, before: true, text: "echo > REACHED; exec " + wait + " 50"}, true, written},
+		{"while the copies are compared", dlakSeedHook{tool: "sha256sum", n: 2, before: true, text: "echo > REACHED; exec " + wait + " 50"}, false, unwritten},
+		{"while root's folder is made", dlakSeedHook{tool: "mktemp", n: 1, before: true, text: "d=$(" + bin("mktemp") + " \"$@\"); echo > REACHED; " + wait + " 1; echo \"$d\"; exit 0"}, false, ""},
+		{"while root's folder is removed at the end", dlakSeedHook{tool: "rm", n: 1, before: true, text: "echo > REACHED; " + wait + " 1"}, false, ""},
+	}
+	for name, sig := range map[string]syscall.Signal{"HUP": syscall.SIGHUP, "INT": syscall.SIGINT, "TERM": syscall.SIGTERM} {
+		for _, c := range ats {
+			t.Run("a signal: "+name+" "+c.what, func(t *testing.T) {
+				s := dlakSeedRoom(t)
+				reached := filepath.Join(t.TempDir(), "reached")
+				if err := syscall.Mkfifo(reached, 0o600); err != nil {
+					t.Fatal(err)
 				}
-				private++
-				if want := map[bool]string{true: "drwx------", false: "-rw-------"}[v[0] == 'd']; !strings.HasPrefix(v, want) {
-					t.Errorf("root's %s has the mode %s", p, v)
+				hook := c.hook
+				hook.text = strings.ReplaceAll(hook.text, "REACHED", "'"+reached+"'")
+				s.hook = &hook
+				if c.again {
+					s.also = &dlakSeedHook{tool: "rm", n: 0, before: true, text: "kill -s " + name + " 0"}
 				}
-			}
-			if private != 3+len(s.names) {
-				t.Errorf("root's private folder holds %d entries, want its own, the list, the folder and %d files", private, len(s.names))
-			}
-			if err := syscall.Kill(-cmd.Process.Pid, sig); err != nil {
-				t.Fatal(err)
-			}
-			if err := cmd.Wait(); err == nil {
-				t.Error("the ended seed exited 0")
-			}
-			// The shell of the chain ends after its parent.
-			for range 200 {
-				if len(dlakSnapshot(t, s.run)) == 1 {
-					break
+				cmd := s.command(t, dlakStepByID(s.steps, "memory-seed").cmds[0], dlakSeedTools...)
+				var out, errOut strings.Builder
+				cmd.Stdout, cmd.Stderr = &out, &errOut
+				if err := cmd.Start(); err != nil {
+					t.Fatal(err)
 				}
-				time.Sleep(50 * time.Millisecond)
-			}
-			s.runEmpty(t)
-		})
+				if _, err := os.ReadFile(reached); err != nil { // waits for the hook
+					t.Fatal(err)
+				}
+				if c.hook.tool == "cat" {
+					private := 0
+					for p, v := range dlakSnapshot(t, s.run) {
+						if p == "." {
+							continue
+						}
+						private++
+						if want := map[bool]string{true: "drwx------", false: "-rw-------"}[v[0] == 'd']; !strings.HasPrefix(v, want) {
+							t.Errorf("root's %s has the mode %s", p, v)
+						}
+					}
+					if private != 3+len(s.names) {
+						t.Errorf("root's private folder holds %d entries, want its own, the list, the folder and %d files", private, len(s.names))
+					}
+				}
+				if err := syscall.Kill(-cmd.Process.Pid, sig); err != nil {
+					t.Fatal(err)
+				}
+				// Wait ends with the last process that holds the output, so with the
+				// shell of the chain too, which may outlive its parent.
+				err := cmd.Wait()
+				s.runEmpty(t)
+				if c.end == "" {
+					if out.String() != dlakSeedShown+dlakSeedDone || strings.Contains(errOut.String(), "stop:") {
+						t.Errorf("the seed did not go on: %q, %q", out.String(), errOut.String())
+					}
+					return
+				}
+				if err == nil || strings.Contains(out.String(), dlakSeedDone) || strings.Count(errOut.String(), "stop: ") != 1 || !strings.HasSuffix(errOut.String(), c.end) {
+					t.Errorf("the ended seed: %v, %q, %q, want a failure and at the end one %q", err, out.String(), errOut.String(), c.end)
+				}
+			})
+		}
 	}
 }
 
