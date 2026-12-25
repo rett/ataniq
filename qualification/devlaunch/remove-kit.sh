@@ -2139,11 +2139,16 @@ judge_keep() {
   judge_links || return 1
 }
 
-judge_hits() {
+# judge_removing: no other project's removal is under way, in the cleanup too.
+judge_removing() {
   if [ -n "$F_REMOVING" ]; then
     fail other-removal "another removal is under way (its lead.removing is there): $(printf '%s\n' "$F_REMOVING" | awk 'NF { printf "%s%s", s, $0; s = " " }')"
     return 1
   fi
+}
+
+judge_hits() {
+  judge_removing || return 1
   if [ -n "$F_PROCS" ]; then
     fail processes "processes of the two accounts run: stop them first (the order of --dry):$NL$(cap_list "$F_PROCS")"
     return 1
@@ -2444,10 +2449,12 @@ print_plan() {
 
 # plan_cleanup: the plan of cleanup_only. The accounts are read for one note
 # alone, and the workspace, the upstream and the recordings folder for what the
-# plan says of them. No other check runs: a folder, a file, a process, a unit, an
+# plan says of them. Another project's removal under way is refused as before. No
+# other check runs: a folder, a file, a process, a unit, an
 # entry or a line of the projects file that has one of the old paths, names or
 # numbers now was made since, and it neither stops the cleanup nor is touched.
 plan_cleanup() {
+  judge_removing || return 1
   gather_accounts || return 1
   read_accounts
   gather_upstream_repo || {
