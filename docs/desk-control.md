@@ -1098,8 +1098,18 @@ text:
 
 No result says what the lead did with the key. The holder knows only that it
 wrote it, so look at the lead's view. Where the lead shows a dialog, the key
-cancels it and never approves it. How the installed client reacts to the key
-has to be shown at a sitting (see the [S8 checklist](#s8-owner-checklist)).
+cancels it and never approves it. Cancelling some dialogs can end the client:
+its trust question at the start offers `No, exit`.
+
+The client can put the interrupted message back into its composer. A message is
+then not sent (`not sent: the lead is working or not at its prompt`), because
+the holder writes one only into an empty composer. No key of the desk clears a
+composer. The way out is to stop the lead and start it again.
+
+One recorded screen shows this, of a turn that was interrupted before any
+answer. What the composer holds in other cases, and how else the installed
+client reacts to the key, is still to be shown at a sitting (see the
+[S8 checklist](#s8-owner-checklist)).
 
 An unresolved interrupt withholds no stop, start or brake-stop, of this lead or
 another. To end a lead that goes on after an interrupt, use `x` or `b`.
@@ -1597,7 +1607,9 @@ the same row prints `unchanged`. Select that lead at the desk, then use
    phase 2 waiver, open a window that lists interrupt on a trial lead that is
    working, press `i` and confirm with `y`. Read the receipt, and record from
    the view how the installed client reacts: at work, at its prompt, and where
-   it shows a dialog. Check that the lead keeps its launch.
+   it shows a dialog. Record also what its composer holds after the interrupt
+   and, where the desk offers `m`, whether a message is sent afterwards. Check
+   that the lead keeps its launch.
 
 ## Checks
 
