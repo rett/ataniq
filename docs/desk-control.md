@@ -555,7 +555,7 @@ the disk takes. The limits of the recording status stay as they are.
 
 An agent never opens, copies or plays a recording of a lead's screen, except a
 capture the owner exported from a disposable project. Only the owner names a
-project disposable.
+project disposable, singly or as a class.
 
 ### Asking for control
 

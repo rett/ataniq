@@ -204,7 +204,7 @@ func TestPlaybackGuideWords(t *testing.T) {
 	}
 	// The rule for agents, whole.
 	const rule = "An agent never opens, copies or plays a recording of a lead's screen, except a capture the owner exported " +
-		"from a disposable project. Only the owner names a project disposable."
+		"from a disposable project. Only the owner names a project disposable, singly or as a class."
 	if !strings.Contains(guide, rule) {
 		t.Error("the desk guide does not have the rule for agents")
 	}
