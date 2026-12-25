@@ -468,8 +468,8 @@ func testSBSend(t *testing.T, mode sbMode) {
 	}
 }
 
-// testSBOtherCalls holds that the one try is the question's alone: a dial
-// without the mark waits for a missing socket on its clock, for the dial
+// testSBOtherCalls holds that only a dial with the mark tries once: a dial
+// without it waits for a missing socket on its clock, for the dial
 // timeout, as before.
 func testSBOtherCalls(t *testing.T) {
 	x := newSBRig(t)

@@ -130,7 +130,13 @@ type controlFixture struct {
 	// the daemon's refusal before admission: clientapi.SendRefusal of the
 	// word, or the raw word when it is not one of the list.
 	sendRefusals []string
-	terminal     *deskTerminal // the session's, with startTerminal
+	// The same for an interrupt: interruptOffered in the status,
+	// interruptGranted for lead.interrupt on the row, whose answer is the
+	// next of interruptReceipts, or done, and of interruptRefusals first.
+	interruptOffered, interruptGranted bool
+	interruptReceipts                  []clientapi.LeadReceipt
+	interruptRefusals                  []string
+	terminal                           *deskTerminal // the session's, with startTerminal
 }
 
 func newControlPeer(t *testing.T) *controlFixture {
@@ -332,6 +338,9 @@ func (f *controlFixture) resultLocked(r clientapi.Request) any {
 	if f.epoch != 0 && f.sendGranted {
 		ops = append(ops, clientapi.OpLeadSend)
 	}
+	if f.epoch != 0 && f.interruptGranted {
+		ops = append(ops, clientapi.OpLeadInterrupt)
+	}
 	switch r.Op {
 	case clientapi.OpReceiptLookup:
 		return f.lookupReply
@@ -413,8 +422,15 @@ func (f *controlFixture) resultLocked(r clientapi.Request) any {
 			}
 		}
 		status := map[string]any{"v": 1, "target": row.Target, "launch": launch, "window_epoch": epoch, "window_request_id": opened, "pending_id": pending, "dialog_waiting": f.dialog, "coordinator_count": f.count, "locked": f.locked}
-		if f.sendOffered && row.Target == f.row.Target {
-			status["offered_ops"] = []string{"stop", "start", clientapi.WindowOpSend}
+		if (f.sendOffered || f.interruptOffered) && row.Target == f.row.Target {
+			offered := []string{"stop", "start"}
+			if f.sendOffered {
+				offered = append(offered, clientapi.WindowOpSend)
+			}
+			if f.interruptOffered {
+				offered = append(offered, clientapi.WindowOpInterrupt)
+			}
+			status["offered_ops"] = offered
 		}
 		if epoch != 0 {
 			if !f.omitHeldLaunch {
@@ -480,6 +496,24 @@ func (f *controlFixture) resultLocked(r clientapi.Request) any {
 			result = "done"
 		}
 		return clientapi.Admitted{CommandID: cmd.CommandID, Admission: "admission", Receipt: clientapi.LeadReceipt{Result: result, Launch: cmd.Launch}}
+	case clientapi.OpLeadInterrupt:
+		cmd, err := clientapi.DecodeLeadCommand(r.Op, r.Params)
+		if err != nil {
+			return clientapi.ErrorBody{Code: clientapi.CodeForbidden, Message: "the desk operation is not authorized"}
+		}
+		if len(f.interruptRefusals) > 0 {
+			reason := f.interruptRefusals[0]
+			f.interruptRefusals = f.interruptRefusals[1:]
+			body := *clientapi.InterruptRefusal(reason)
+			body.Message = reason
+			return body
+		}
+		receipt := clientapi.LeadReceipt{Result: "done"}
+		if len(f.interruptReceipts) > 0 {
+			receipt, f.interruptReceipts = f.interruptReceipts[0], f.interruptReceipts[1:]
+		}
+		receipt.Launch = cmd.Launch
+		return clientapi.Admitted{CommandID: cmd.CommandID, Admission: "admission", Receipt: receipt}
 	case clientapi.OpLeadSend:
 		s, err := clientapi.DecodeLeadSend(r.Params)
 		if err != nil {
@@ -2084,6 +2118,7 @@ func TestDeskRefreshComparesEveryField(t *testing.T) {
 		"draft":          func(s *deskScreen) { s.draft, _ = s.draft.Apply(desk.Type("x")) },
 		"draftRow":       func(s *deskScreen) { s.draftRow.Launch = "x" },
 		"send":           func(s *deskScreen) { s.send.text = "x" },
+		"interrupted":    func(s *deskScreen) { s.interrupted.target = "x" },
 		"recording":      func(s *deskScreen) { s.recording.text = "x" },
 		"playback":       func(s *deskScreen) { s.playback = true },
 		"view":           func(s *deskScreen) { s.view = newView(nil, nil) },

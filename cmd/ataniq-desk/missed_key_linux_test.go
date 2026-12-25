@@ -883,7 +883,7 @@ func TestDeskMissedNoteKeepsCancel(t *testing.T) {
 		{Role: "a", Launch: launch, Epoch: 1, Count: 1, CardID: "card"},
 		{Role: "a", Epoch: 1, Count: -1, CardID: "card"},
 	} {
-		for _, op := range []string{clientapi.OpLeadStop, clientapi.OpBrakeStop, clientapi.OpLeadStart} {
+		for _, op := range []string{clientapi.OpLeadStop, clientapi.OpBrakeStop, clientapi.OpLeadStart, clientapi.OpLeadInterrupt} {
 			line := desk.Confirmation{Selection: sel, Op: op}.Line()
 			if line != "" && len(line) < len(missedPromptNote) {
 				t.Errorf("%q is shorter than the footer %q", line, missedPromptNote)

@@ -561,10 +561,11 @@ it was written. A refusal names the check and never a value. The daemon's
 proof alone opens `start.sock` only while the waiver lists `pk4-client`; the
 agreement opens it in every build. The release build has none of this.
 
-The dev launch build adds three optional parts to the managed session, in a
+The dev launch build adds four optional parts to the managed session, in a
 fixed order: first the capture (`managed_capture_linux.go`), then the inject
-part (`managed_inject_linux.go`), which needs the capture's tracker, and last
-the record part (`managed_record_linux.go`), which needs neither. The
+part (`managed_inject_linux.go`), which needs the capture's tracker, then the
+interrupt part (`managed_interrupt_linux.go`), and last the record part
+(`managed_record_linux.go`). The last two need none of the others. The
 capture always attaches the OSC 7501
 status-report hook and its tracker to the session. So the holder answers the
 client's query and knows from its reports whether the client is idle, working
@@ -742,10 +743,63 @@ card's permission mode with the mode the lead's screen shows, in the screen's
 own short names, so a mode that the screen recognizer does not know writes
 nothing.
 
+### Interrupt in a dev launch build
+
+The interrupt part (`managed_interrupt_linux.go`) gives the holder's
+`interrupt` handler an interrupter, so that a request of the daemon can stop
+what the lead does now while the lead keeps running. One request writes one key
+once, or nothing, and the holder never tries again by itself.
+
+The key is Escape, the one byte 0x1B. Both recognised clients name it on their
+screens as the key that interrupts a running turn, and a dialog names it as the
+key that cancels, so it approves nothing. Ctrl+C is not used: the holder holds
+it back while the terminal would turn it into a signal, and in a client in raw
+mode it is a key whose repetition can end the client.
+
+A client can put the interrupted message back into its composer. A message is
+then not sent, because the fence refuses a composer that is not empty (see
+[why nothing can be sent](lead-injection.md#why-nothing-can-be-sent-until-a-person-acts)).
+No key of the desk clears a composer. The way out is to stop the lead and start
+it again. One recorded screen shows this, of a turn that was interrupted before
+any answer. How else an installed client build reacts to the key, later in a
+turn, in a dialog and in what its composer then holds, is still to be shown at a
+sitting.
+
+The holder checks only that the injection library has recorded screens of the
+start's runtime (`internal/inject/versions`), at any version. It does not check
+the version, the permission mode, the settings or the send table, so a lead
+that takes no messages can be interrupted too. It reads no screen and does not
+wait for an idle client, since a busy or unrecognised screen is the reason to
+interrupt. Once the start is released, the part writes one journal line,
+`interruptible` or `no-interrupt-runtime`.
+
+The status says `takes_interrupt` while the part is on: from the released
+start until the start is judged unsuccessful or the session ends. The holder
+looks at this again right before it writes. The status also stops saying it
+when the lead's input is broken, which never mends. The key takes the input lock, as a
+send does, so it never lands inside a paste. The holder waits at most one
+second for the lock, and the write must be done within half a second from then.
+The lock then stays held for 150 ms more. A terminal reply and a paste start
+with the same byte as the key, and the gap keeps the client from reading the
+two as one sequence. The key is not input of the owner's, so it does not hold
+back a later send.
+
+The holder answers `ok` when the key was written. That says nothing about what
+the client did with it. The other answers are:
+
+- `disabled`: this holder writes no interrupt key now. The part is off, or the
+  build has none.
+- `busy`: nothing was written. The holder is closing, a delivery or another
+  interrupt is running, the lock was not free in time, or the lead's input is
+  closed or broken.
+- `interrupt-unproven`: it is not known whether the key was written.
+
 ## Input rules
 
-All bytes to the agent pass through one input lock, from three sources: the
-writer, the holder's own terminal replies, and (later) an injection.
+All bytes to the agent pass through one input lock, from four sources: the
+writer, the holder's own terminal replies, and, in the tagged builds that have
+them, an injection and the interrupt key. The interrupt key is written beside
+the filter that holds back signal keys, not through it.
 
 - One writer and one read-only viewer, nothing else. A writer ticket is issued
   only while there is no writer and no other writer ticket is waiting to be used

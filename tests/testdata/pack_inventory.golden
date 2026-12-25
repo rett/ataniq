@@ -39,6 +39,8 @@ holder	drain	decoder	internal/leadholder/wire.Operation.check	attach	untagged at
 holder	drain	internal/leadholder/wire.OpDrain	-	attach	untagged ataniq_canary ataniq_ownerchannel ataniq_ownerchannel,ataniq_canary
 holder	inject	decoder	internal/leadholder/wire.Operation.check	deliver	untagged ataniq_canary ataniq_ownerchannel ataniq_ownerchannel,ataniq_canary
 holder	inject	internal/leadholder/wire.OpInject	-	deliver	untagged ataniq_canary ataniq_ownerchannel ataniq_ownerchannel,ataniq_canary
+holder	interrupt	decoder	internal/leadholder/wire.Operation.check	deliver	untagged ataniq_canary ataniq_ownerchannel ataniq_ownerchannel,ataniq_canary
+holder	interrupt	internal/leadholder/wire.OpInterrupt	-	deliver	untagged ataniq_canary ataniq_ownerchannel ataniq_ownerchannel,ataniq_canary
 holder	release-writer	decoder	internal/leadholder/wire.Operation.check	attach	untagged ataniq_canary ataniq_ownerchannel ataniq_ownerchannel,ataniq_canary
 holder	release-writer	internal/leadholder/wire.OpReleaseWriter	-	attach	untagged ataniq_canary ataniq_ownerchannel ataniq_ownerchannel,ataniq_canary
 holder	status	decoder	internal/leadholder/wire.Operation.check	read	untagged ataniq_canary ataniq_ownerchannel ataniq_ownerchannel,ataniq_canary

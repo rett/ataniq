@@ -394,8 +394,8 @@ This part is about the managed desk, not the console's leads view.
 
 - You see: a managed lead runs and its control window is open, but the desk's
   footer has no `m message`, and `m` does nothing.
-- It proves: one of three things. Unresolved commands withhold `m`: six messages,
-  or one stop, start or brake-stop. Or the window is from before the lead started,
+- It proves: one of three things. Unresolved commands withhold `m`: six messages
+  and interrupts together, or one stop, start or brake-stop. Or the window is from before the lead started,
   so it holds only stop and start. Or the daemon offers no sending for this lead.
 - Do: first look at the footer. If it shows `n pending` or `r receipt`, the desk
   has unresolved commands. Press `n` to show each ID and `r` to read its receipt.

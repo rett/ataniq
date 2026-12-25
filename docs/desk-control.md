@@ -588,6 +588,7 @@ is used or forgotten.
 | `b` | Review a brake-stop from the view tier, with the same launch and count checks. |
 | `s` | Request a start card. After seat approval, press `s` again to review the start. |
 | `m` | Write a message to the lead where the window holds send, and review it before sending; see [writing a message at the desk](#writing-a-message-at-the-desk-m). |
+| `i` | Review an interrupt of what the lead is doing now, where the window holds interrupt. The lead keeps running; see [interrupt](#interrupt-dev-launch-build). |
 | `r` | Read the receipt for the displayed unresolved command ID. |
 | `n` | Cycle through unresolved IDs or show one after a settled result. |
 | `c` | Close the seat-approved window or withdraw its pending request after confirmation. |
@@ -595,7 +596,7 @@ is used or forgotten.
 | `y` | Submit the displayed confirmation. Another key cancels it. |
 | `q` | Leave the desk. |
 
-The desk offers start, stop and brake-stop confirmations only for roles it can
+The desk offers start, stop, brake-stop, message and interrupt confirmations only for roles it can
 print in those prompts (up to 128 ASCII letters, digits, dots, slashes,
 underscores or hyphens). A confirmation must fit completely and its operation must still be available.
 Wait at least 600 ms after the prompt appears before typing. The broker starts
@@ -697,12 +698,14 @@ either. One case differs: a `y` that the desk had already read when the terminal
 was resized shows the note if the prompt still fits, and the first 600 ms of the
 prompt begin again.
 
-A provider waiting on a dialog stays waiting. The daemon has no managed
-interrupt, held-send queue or release, permission card, or raw keyboard
-input to a lead. A [managed send](#managed-sends-dev-launch-build) exists only
-in the dev launch build under a phase 2 waiver, and a send to a lead that
-waits on a dialog ends `not-done` with `blocked`. The owner can leave the
-lead waiting or stop it.
+A provider waiting on a dialog stays waiting. The daemon has no held-send
+queue or release, permission card, or raw keyboard input to a lead. A
+[managed send](#managed-sends-dev-launch-build) and an
+[interrupt](#interrupt-dev-launch-build) exist only in the dev launch build
+under a phase 2 waiver. A send to a lead that waits on a dialog ends `not-done`
+with `blocked`. An interrupt can cancel the dialog and never approves it. The
+owner can leave the lead waiting, interrupt it where that is offered, or stop
+it.
 
 ### Recovering a lost reply
 
@@ -727,12 +730,14 @@ operator check the control journal and launch evidence before deciding
 what to do.
 
 While a start, stop or brake-stop ID remains unresolved, the broker
-withholds both uses of `s`, ordinary stop (`x`) and `m`. An unresolved send
-withholds no key by itself. `m` is withheld once six sends are unresolved, so
-sends alone never take the last two places. Those two places go to other
+withholds both uses of `s`, ordinary stop (`x`), `m` and `i`. An unresolved send
+or interrupt withholds no key by itself. `m` and `i` are withheld once six sends
+and interrupts together are unresolved, so these two alone never take the last
+two places. Those two places go to other
 commands. After one unresolved stop or start no further stop or start is
 offered, so the other place can go only to a brake-stop of another lead, and
-two brake-stops can take both. An unresolved send stays in the list, and
+two brake-stops can take both. An unresolved interrupt stays in the list until
+`r` reads a final receipt or you leave the desk. An unresolved send stays in the list, and
 counts toward the six, until a receipt or a later send to its launch settles it,
 until you leave the desk, or until the directory shows a newer launch of its lead.
 In that last case the launch of the send has ended. The desk drops the send and
@@ -749,7 +754,7 @@ not replace it, and the sends stay in the list until a key clears that note. Pre
 does nothing. Then `j` or `k` clears the note if the desk shows several leads, and
 so does `m` once a window for the new launch offers it. The drop follows at the
 next read.
-At eight unresolved commands the broker offers no `s`, `x`, `m` or `b` until one
+At eight unresolved commands the broker offers no `s`, `x`, `m`, `i` or `b` until one
 settles. You can still view,
 close or lock when offered.
 For example, to brake a different lead, select it with `j` or `k`, press
@@ -782,13 +787,14 @@ can receive `forbidden` or `internal` after admission. The desk reports its
 outcome as unknown and names the local command ID. So does a send, except for
 the one refusal that says it was never admitted, `send-refused` (see
 [refused before admission](#refused-before-admission)). The desk reads
-`send-refused` on any other command as an outcome unknown.
+`send-refused` on any other command as an outcome unknown. The same holds for an
+interrupt and its own refusal, `interrupt-refused`.
 
 ### Window requests and status
 
 On the authenticated parent stream, `window.request` takes `targets`
 (each with the directory's `target` and full `launch_id`), `ops` (stop,
-start or both, and `send` where the row's status offers it; see
+start or both, and `send` and `interrupt` where the row's status offers them; see
 [when send is offered](#when-send-is-offered)) and a hexadecimal `nonce`. The selected target must appear in
 the list. For a lead awaiting its first launch, send an empty `launch_id`. Only
 a row confirmed by a fresh home snapshot qualifies. If that first-launch row
@@ -1042,6 +1048,72 @@ payload digest. A missing admission and a mismatch get the same refusal.
 Reusing an ID with different parameters on an authorized submission returns
 `command-conflict`.
 
+## Interrupt (dev launch build)
+
+An interrupt asks a running managed lead to stop what it is doing now, without
+ending the lead. The lead's holder writes one key, Escape, to the lead's
+terminal, once. Nothing else is sent, and the desk never sends an interrupt
+again by itself. Like a [send](#managed-sends-dev-launch-build), it is served
+only in the dev launch build under a verified waiver of phase 2 (see
+[managed interrupt checks](lead-daemon.md#managed-interrupt-checks)).
+
+`w` asks for interrupt where the row's status offers it. The desk offers `i`
+only while its open window holds interrupt, the status offers it for the
+selected lead at its current launch, and no start, stop or brake-stop is
+unresolved. `i` shows the lead and its launch, and `y` sends, with the same
+guard as a stop. Any other key cancels:
+
+```text
+Interrupt tools/lead (launch 12·aaaaaa)? It keeps running.
+```
+
+The daemon admits one interrupt to a lead in five seconds. A refusal for the
+rate counts toward closing the window, so the desk withholds `i` for that lead
+for five seconds after each interrupt, whatever its result.
+
+The result shows as a receipt of `lead.interrupt` with its command ID:
+
+- `key sent; look at the view`: the holder wrote the key.
+- `not sent: the lead's terminal is busy; try again`: nothing was written.
+- `not sent: this lead takes no interrupt`: its holder writes none.
+- `not sent: the lead's launch changed`: the lead has another launch now.
+- `not sent`: nothing was written, for another reason.
+- `uncertain: look at the view`: the key may have reached the lead. When the
+  daemon says that this will never be known, the command is settled. So it is
+  when the daemon restarted before the interrupt had an outcome
+  (`daemon-restart`). Otherwise its ID stays, and `r` reads its receipt again.
+
+An interrupt that the daemon refused before its admission shows one line without
+a command ID. Nothing was admitted or written, nothing stays unresolved, and the
+session and the window stay. The words are the desk's own, never the daemon's
+text:
+
+- `waiver`: `not sent: the waiver does not permit interrupts now`
+- `rate`: `not sent: one interrupt in five seconds for a lead`
+- `not-offered`: `not sent: this lead takes no interrupt now`
+- `no-session`: `not sent: the home has no session`
+- `window`: `not sent: no open window allows interrupts for this lead`
+- `admission`, or a word the desk does not know:
+  `not sent: refused before it was admitted`
+
+No result says what the lead did with the key. The holder knows only that it
+wrote it, so look at the lead's view. Where the lead shows a dialog, the key
+cancels it and never approves it. Cancelling some dialogs can end the client:
+its trust question at the start offers `No, exit`.
+
+The client can put the interrupted message back into its composer. A message is
+then not sent (`not sent: the lead is working or not at its prompt`), because
+the holder writes one only into an empty composer. No key of the desk clears a
+composer. The way out is to stop the lead and start it again.
+
+One recorded screen shows this, of a turn that was interrupted before any
+answer. What the composer holds in other cases, and how else the installed
+client reacts to the key, is still to be shown at a sitting (see the
+[S8 checklist](#s8-owner-checklist)).
+
+An unresolved interrupt withholds no stop, start or brake-stop, of this lead or
+another. To end a lead that goes on after an interrupt, use `x` or `b`.
+
 ## Managed sends (dev launch build)
 
 A send puts one message from the desk into a running managed lead's composer.
@@ -1055,12 +1127,16 @@ the lead. It approves nothing and is never a decision.
 ### When send is offered
 
 `window.status` carries `offered_ops` only when the row offers more than stop
-and start. It is `["stop", "start", "send"]` while the waiver permits send, the
+and start. It lists `send` after them while the waiver permits send, the
 row has a launch, the desk is not locked and the lead's holder says in its
 status that it takes messages (`takes_messages`; absent means no, and an older
-holder never sets it). Without the member the row offers stop and start only.
-A window request may name `send` only for targets that offer it, and the seat
-card then says that the desk may send messages to the leads it names. A send
+holder never sets it). It lists `interrupt` last while the waiver permits an
+interrupt, the row has a launch, the desk is not locked and the holder says that
+it takes an interrupt (`takes_interrupt`), whether or not it takes messages. Without the member the row offers stop and start only.
+A window request may name `send` or `interrupt` only for targets that offer it.
+With `send` the seat card says that the desk may send messages to the leads it
+names. With `interrupt` it says that the desk may stop what such a lead is doing
+now, that the lead keeps running, and that an interrupt approves nothing. A send
 to a lead whose holder does not take messages is refused before admission and
 spends nothing.
 
@@ -1082,9 +1158,16 @@ holders once, under one bound of 300 ms for all of them, and is refused as
 say yes in time. The desk refreshes its status every 2 seconds with 5 seconds
 for all the reads of a refresh, so a stuck or vanished holder no longer ends
 the desk's session: the desk keeps the row, its stop, brake-stop and window
-request, and shows no `m`. Every other holder call keeps its own bounds: 20
-seconds to connect and 30 seconds for the control exchange, for a stop, the
-inject request of an admitted send and a view.
+request, and shows no `m`. The request of an admitted interrupt connects once
+too and has five seconds in all; when they end, the desk shows
+`uncertain: look at the view`, and nothing is sent again. Every other holder
+call keeps its own bounds: 20 seconds to connect and 30 seconds for the control
+exchange, for a stop, the inject request of an admitted send and a view.
+
+The question whether the holder takes an interrupt follows the same rules and
+shares the one bound of 300 ms. So with a holder that does not answer in time the
+desk also shows no `i`, and a window request that names `interrupt` is refused in
+the same way.
 
 ### The request
 
@@ -1309,12 +1392,12 @@ The result
 means that the daemon holds a send of the launch uncertain that this one did
 not name: look at the lead's view and the receipts first. An unresolved send
 withholds no key by itself: `m` stays offered, and the next send names the
-uncertain one once you confirm. `m` is withheld once six sends are
-unresolved. Those of an ended launch leave the list by themselves, with a note.
+uncertain one once you confirm. `m` is withheld once six sends and interrupts
+together are unresolved. The sends of an ended launch leave the list by themselves, with a note.
 Sending also waits while a start, stop or brake-stop is
 unresolved. At eight
-unresolved commands, sends among them, the desk offers no stop, start, send
-or brake-stop until one settles (see
+unresolved commands, sends among them, the desk offers no stop, start, send,
+interrupt or brake-stop until one settles (see
 [recovering a lost reply](#recovering-a-lost-reply)).
 
 After `not sent: an earlier message's outcome is uncertain; look at it first`
@@ -1385,7 +1468,9 @@ whole design:
 5. The freshness of the authority host's view is not checked for a send, as
    it is not for a stop.
 6. The limit of six sends a minute is per principal, in the daemon's handler.
-7. There is no interrupt operation.
+7. An interrupt is an operation of its own, `lead.interrupt` (see
+   [interrupt](#interrupt-dev-launch-build)), and not a part of a send. A send
+   never interrupts the lead.
 8. The operation is named `lead.send`.
 
 The rest of the design's send rules hold: the header first, one paste of
@@ -1520,6 +1605,13 @@ the same row prints `unchanged`. Select that lead at the desk, then use
    account and that sshd refuses a plain SSH key even with a key line
    for it. Recheck the effective settings and authorized keys with the
    desk account kit. See [The managed desk login](outward-keys.md#the-managed-desk-login).
+8. Pending: this step has not been done yet. On the scratch dev build with a
+   phase 2 waiver, open a window that lists interrupt on a trial lead that is
+   working, press `i` and confirm with `y`. Read the receipt, and record from
+   the view how the installed client reacts: at work, at its prompt, and where
+   it shows a dialog. Record also what its composer holds after the interrupt
+   and, where the desk offers `m`, whether a message is sent afterwards. Check
+   that the lead keeps its launch.
 
 ## Checks
 

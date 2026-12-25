@@ -269,24 +269,41 @@ var recordLinePattern = regexp.MustCompile(`^ataniq-holder: part-record: ([a-z0-
 // started launch.
 var injectWords = []string{injectSendable, injectNoCard, injectBadArgv, injectNoTracker, injectBadHooks, injectNotInTable}
 
+// interruptWords are the code words of the interrupt part's one journal line of
+// a started launch.
+var interruptWords = []string{interruptOnWord, interruptNoRuntime}
+
 // otherPartLine says s is a journal line that another part of the dev launch
-// build writes in a normal run: the inject part's, with exactly one of its
-// words and nothing after it. The capture part writes no journal line.
+// build writes in a normal run: the inject part's or the interrupt part's, with
+// exactly one of that part's words and nothing after it. The capture part
+// writes no journal line.
 func otherPartLine(s string) bool {
+	if word, ok := strings.CutPrefix(s, "ataniq-holder: part-interrupt: "); ok {
+		return slices.Contains(interruptWords, word)
+	}
 	word, ok := strings.CutPrefix(s, "ataniq-holder: part-inject: ")
 	return ok && slices.Contains(injectWords, word)
 }
 
 // TestManagedRecordJournalReader: the reader of the record tests skips each
-// line of the inject part, and no line of an unknown part, with an unknown
-// word or with anything beside the word.
+// line of the inject and the interrupt part, and no line of an unknown part,
+// with an unknown word or with anything beside the word.
 func TestManagedRecordJournalReader(t *testing.T) {
 	for _, w := range injectWords {
 		if s := "ataniq-holder: part-inject: " + w; !otherPartLine(s) {
 			t.Errorf("the reader refuses %q", s)
 		}
 	}
+	for _, w := range interruptWords {
+		if s := "ataniq-holder: part-interrupt: " + w; !otherPartLine(s) {
+			t.Errorf("the reader refuses %q", s)
+		}
+	}
 	for _, s := range []string{
+		"ataniq-holder: part-interrupt: ",
+		"ataniq-holder: part-interrupt: " + injectSendable,
+		"ataniq-holder: part-interrupt: " + interruptOnWord + " count=1",
+		"ataniq-holder: part-inject: " + interruptOnWord,
 		"",
 		"ataniq-holder: part-other: " + injectSendable,
 		"ataniq-holder: part-capture: " + injectSendable,
@@ -310,8 +327,8 @@ func TestManagedRecordJournalReader(t *testing.T) {
 var recordKeys = []string{"attaches", "bytes", "bytes-per-hour", "early", "failures", "records", "refused", "removed", "segments"}
 
 // recordJournal parses the holder's output, which must be the record part's
-// lines and nothing else, each of the form, but for the inject part's line,
-// which it skips (otherPartLine).
+// lines and nothing else, each of the form, but for the inject and the
+// interrupt part's line, which it skips (otherPartLine).
 func recordJournal(t *testing.T, out string) []recordLine {
 	t.Helper()
 	var lines []recordLine
