@@ -167,8 +167,11 @@ holder wrote the key, which says nothing about what the lead did with it,
 tries again, and an uncertain interrupt locks nothing. The question whether the
 holder takes an interrupt has the bound and the single connect of the send's
 question, and a status read or a window request that asks both shares one bound
-of 300 ms. The log line `interrupt: on` says that the desk was composed with
-interrupt, which does not depend on the control journal's sends.
+of 300 ms. The request of an admitted interrupt connects once too and has five
+seconds in all: a holder that is gone, or that does not answer in that time,
+leaves the interrupt `uncertain`. The log line `interrupt: on` says that the
+desk was composed with interrupt, which does not depend on the control journal's
+sends.
 Every other build, and a phase 1 waiver, composes none and answers
 `lead.interrupt` as an unknown operation.
 

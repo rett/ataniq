@@ -65,7 +65,8 @@ const maxSendsPerMinute = 6
 // one that takes no messages. The desk's refresh of the status has 5 s for all
 // its reads; the dial timeout (20 s) and the control timeout (30 s) of every
 // other holder call (stop, the inject request after admission, a view) are
-// untouched. The question whether a lead takes an interrupt
+// untouched; the request of an admitted interrupt has a bound of its own
+// (interruptCallBound). The question whether a lead takes an interrupt
 // ([managedInterrupts.offers]) has the same bound and the same one try, and
 // shares one bound with this question where one read or request asks both.
 const sendQuestionBound = 300 * time.Millisecond

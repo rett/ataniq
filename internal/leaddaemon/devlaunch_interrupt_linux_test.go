@@ -6,11 +6,22 @@ import (
 	"slices"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"ataniq/internal/clientapi"
 	"ataniq/internal/deskcontrol"
+	"ataniq/internal/leadholder/serve"
 	"ataniq/internal/leadunit"
 )
+
+// TestDevLaunchInterruptCallBound: the daemon still waits when the holder gives
+// up on an interrupt and answers, with at least a second for the dial, the
+// greeting and the answer's way back.
+func TestDevLaunchInterruptCallBound(t *testing.T) {
+	if interruptCallBound < serve.InterruptTimeout+time.Second {
+		t.Fatalf("the daemon waits %v for an interrupt, the holder takes up to %v", interruptCallBound, serve.InterruptTimeout)
+	}
+}
 
 // TestDevLaunchInterruptPermit: the dev launch build's check of an interrupt
 // reads the installed, verified waiver at each call, passes only at phase 2

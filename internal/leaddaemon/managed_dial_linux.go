@@ -75,7 +75,8 @@ type singleTry struct{}
 // control socket fails when the dial opens, and a refused or busy one when it
 // connects, without waiting for a retry. The questions whether a lead takes
 // messages and whether it takes an interrupt dial this way (see
-// sendQuestionBound); every other holder call keeps the dial timeout and its
+// sendQuestionBound), and so does the request of an admitted interrupt (see
+// interruptCallBound); every other holder call keeps the dial timeout and its
 // retries. The mark is the dial's only
 // argument beyond the composition's: the daemon passes it through the
 // context because the dial function of the view's holders takes no other.
