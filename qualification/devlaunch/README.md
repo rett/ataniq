@@ -595,6 +595,308 @@ In addition to the dev launch mode's own teardown, the owner removes:
 - the helper, which goes with `/usr/lib/ataniq-devlaunch`;
 - the lead's stage folder `~/.cache/ataniq-devlaunch` and the lead's account.
 
+To remove one managed project and leave the rest of the machine as it is, use
+`remove-kit.sh`: see [Removing a project](#removing-a-project).
+
+## Removing a project
+
+`remove-kit.sh` removes one managed project from the scratch machine. It prints
+a plan with the plan's SHA-256, and it applies the plan only when root confirms
+that digest.
+
+It removes, for the one project that `--project` names:
+
+- root's sandbox inputs of the project: the stamp, `lead.json`, the lock and the
+  sources folder `lead.d`;
+- the project's line in `/etc/ataniq-devlaunch/launcher/projects`;
+- the workspace, whole;
+- the upstream repository, only when the owner's word names it;
+- the project's two recording switches and, as the word says, its recordings
+  folder;
+- the files of the project's two accounts in `/tmp`, `/var/tmp` and `/dev/shm`;
+- the two accounts, the holder's and the workload's, and their groups.
+
+It never touches another project's inputs, line, workspace, recordings or
+accounts, the installed agents, the exported captures, the exchange's files or
+the dev executable folder. It never deletes below the daemon's runtime folder,
+`/run/ataniq-devlaunch-instance`: it only looks there. It stops, starts and
+restarts nothing, asks no daemon and runs no git and no file of the workspace. It
+prints no name from below the workspace it removes, and it opens no recording and prints no
+name, size or time of one.
+
+Know this before you start:
+
+- Work never committed in the workspace is destroyed unseen. Nobody looks at the
+  workspace first.
+- "recordings delete" also deletes every capture of the project: a capture not
+  yet exported is lost. The owner exports it before, with the agent kit's step
+  `capture-export` (see [Recordings and the capture](#recordings-and-the-capture)).
+- "recordings keep" keeps the captures too, as root's files. A kept folder stays
+  until the age rule or root removes it: the age rule removes each recording 30 days
+  after its last write, and the folders that are left are root's to remove.
+
+### Modes of the remove kit and who runs each
+
+```
+remove-kit.sh --dry --project NAME
+remove-kit.sh --self-test
+remove-kit.sh --self-test tree ROOT
+remove-kit.sh --self-test run ROOT --project NAME [--confirm DIGEST] [--stop-after STEP]
+remove-kit.sh --self-test apply ROOT
+remove-kit.sh --run --project NAME [--confirm DIGEST]
+```
+
+- `--run` is the lead's to run, as root, on the scratch machine only, never on the
+  authority host or the AI host, each run logged, and only when the owner's word
+  file for that project exists. It refuses a host that shows a production marker
+  or lacks the dev configuration folder. The script must be root's: from the
+  deployed commit, root copies it with `install -o root -g root -m 0755` into a
+  folder that only root may write.
+- No agent types the word file, the lead included.
+- Any other agent runs only `--dry` and `--self-test`, never as root.
+- `--dry` prints the order below, the commands of `exchange-off`, the form of the
+  word and the form of the plan. It reads no host file and runs nothing it prints.
+- `--self-test` alone judges the cases of `remove-kit-self-test/` in place and
+  writes nothing. The other three forms write only below `ROOT`, a folder that the
+  caller made: `tree` builds a sample host in an empty `ROOT`, `run` plans and
+  applies there, with stand-ins for the accounts and the unit manager, and `apply`
+  does both and checks what is left. `--stop-after` ends an apply after a step.
+
+### The order of a removal
+
+`--dry` prints these steps, with their commands. The `root, lead` steps are typed
+as root: on the scratch machine they are the lead's, each logged.
+
+| Step | Who | What |
+|---|---|---|
+| `commit` | owner | Before the last stop the owner sends the project's lead a message from the desk: commit your work. Only the owner sends it, no agent does, and only once the desk takes messages. What is not committed after that is given up. |
+| `stop` | desk | Stop the lead and every coordinator of the project. |
+| `end-login` | owner | The agent kit's `end-login` and `remove-login`, for a lead that holds a login: see [The owner's sign-in](#the-owners-sign-in). |
+| `collect` | collector | With the lead stopped, one last `ataniq-intake fetch --remote`: see [A remote source](../../docs/lead-intake.md#a-remote-source). |
+| `compare` | collector | `ataniq-intake branches`: compare the lead's ref in the exchange mirror with the hash the lead last showed, and show the owner. A difference that the owner gives up is named in the word file. |
+| `exchange-off` | root, lead | The agent kit's step of that name, all six commands: see [The exchange units](#the-exchange-units). |
+| `retire` | root, lead | `ataniqd-devlaunch admin retire --project NAME`, which removes the runtime folders of the project's launches: see [Runtime files and the admin retire](#runtime-files-and-the-admin-retire). |
+| `word` | root, owner | The owner types the word file. |
+| `plan` | root, lead | `remove-kit.sh --run --project NAME`: read the plan. |
+| `apply` | root, lead | The same command with `--confirm DIGEST`. |
+| `tell-daemon` | root, lead | `admin retire` once more: the daemon reads the mark of the removal. The last line must be `NAME: removed yes`. |
+
+`exchange-off` comes after the last fetch, because nothing can be collected
+without the socket, and before every other root step. While the socket is on,
+systemd starts a process as the workload account at each connection, also in the
+middle of a removal. The kit refuses such a process (`processes`), and it refuses
+while the service's unit file names the account (`units`).
+
+### The owner's word
+
+The owner types `/etc/ataniq-devlaunch/sandbox-inputs/NAME/lead.remove` as root:
+a regular file of root's, mode 0600 or 0644, with one link, at most 4096 bytes of
+printable ASCII, each line ended by a newline. It is at most 24 hours old at each
+plan and at each apply, and not dated in the future. After that the owner types it
+again. These are its lines, in any order, each once:
+
+```
+project NAME
+login ended
+commits collected
+recordings delete
+```
+
+- `login ended`: no login of the owner's account is left with the lead, because
+  `end-login` was done or because the lead never held one.
+- `commits collected`, or `commits given-up` with one line `given-up REFNAME` for
+  each ref whose commits the owner gives up.
+- `recordings delete`, or `recordings keep`.
+- `upstream /ABSOLUTE/PATH`, a line of its own, only to remove the upstream too.
+  The path has at least three components, its last one is `NAME` or `NAME.git`,
+  and the folder has the form of a repository. Any other upstream is removed by
+  hand, and the word does not name it. An upstream that holds files of the two
+  accounts makes the search refuse (`foreign-files`) when the word does not name
+  it.
+
+`recordings keep` gives the folder to root and the desk group, so the desk can
+still read the recordings. A recorder that crashed between two of its steps can
+leave `period-start.tmp` and `period-start` as one file with two names.
+"recordings keep" then refuses (`recordings-links`) until root removes
+`period-start.tmp` in the project's recordings folder, or the word says
+"recordings delete".
+
+### The plan, the digest and the confirmation
+
+`--run --project NAME` first makes every check of the table below. It changes
+nothing, prints the plan with its exact commands and files, and ends with
+`plan sha256 DIGEST` and exit status 3. The lead reads the plan and types the same
+command with `--confirm DIGEST`. The kit then makes the plan again. If its digest is
+another one, it refuses (`plan-changed`) and changes nothing.
+
+Each step of the plan is `do`, or `already` when the host shows that it is done:
+
+| Step | Name | What |
+|---|---|---|
+| 1 | `record` | Writes the kit's own record, `lead.removing`: the line, the names, the numbers and the word's choices. A project provisioned again after an earlier removal still has its old mark: step 1 removes it first. |
+| 2 | `stamp` | Removes the stamp, so that no start is possible. |
+| 3 | `inputs` | Removes `lead.json`, the lock and `lead.d`. |
+| 4 | `recheck` | No process and no unit of the two accounts, the line still in place. |
+| 5 | `line` | Takes the project's line out of the launcher's projects file. |
+| 6 | `recheck` | The same check again. On a hit the run ends and prints the line: put it back before you stop anything. |
+| 7 | `workspace` | Removes the workspace. |
+| 8 | `upstream` | Removes the upstream, when the word names it. |
+| 9 | `recordings` | Removes the capture switch and the recording switch, then the recordings folder, or gives it to root. |
+| 10 | `temp` | Removes the files of the two accounts in the temporary folders, only if they are still exactly the listed ones. |
+| 11 | `search` | The first search. |
+| 12 | `accounts` | Deletes the two accounts, and each of their groups that is left without a member. |
+| 13 | `numbers` | The second search. |
+| 14 | `mark` | Writes the mark, `lead.removed`, then removes the word and the record. |
+
+A run that stopped is planned again with the same command, and the new plan has
+its own digest. The word must still be valid then. After the mark is written only
+the cleanup is left, the removal of the word and the record, and that needs no
+word. A workspace, an upstream or a recordings folder that exists at the old path
+by then is left alone, since it may be a new project's.
+
+**The two searches.** Both go over every mounted local file system and look for a
+file that belongs to one of the two accounts or groups. They enter no network or
+user-space mount, which the plan lists as `skipped`, no other project's
+workspace, and not the project's inputs folder. Step 11 runs while the accounts
+exist and must find nothing. After it no account's name is needed any more. Step
+13 repeats the search by the four numbers alone, once the accounts are gone,
+because a file that is left would belong to the next account with that number. It
+also prints `note: N files without an owner or a group` and at most 50 of their
+paths. These
+are files of accounts deleted at some earlier time, not of this project, whose
+numbers were just searched for. The note stops nothing. Root decides by hand what
+becomes of them.
+
+### Refusals and exit codes of the remove kit
+
+A refusal prints `refused: CODE DETAIL` before anything was changed:
+
+| Code | Reason |
+|---|---|
+| `usage` | wrong arguments, or a missing or repeated one |
+| `root` | `--dry` or `--self-test` was run as root, or the user id cannot be told |
+| `not-root` | `--run` was not run as root |
+| `project-name` | the name is not 1 to 63 bytes of `a-z`, `0-9` and inner hyphens, or it is `capture`, the name of the capture switch folder |
+| `sample` | a self-test form: `ROOT` is not a sample folder, a stand-in is missing or a link leads out of it. Under `--run` a state that cannot be read has this code too |
+| `production-host` | the host shows a production marker of `internal/hostlayout` |
+| `no-dev-config` | the dev configuration folder is missing |
+| `tools` | a program is missing, or the account database, the time or the digest cannot be read |
+| `script-owner` | the script is not root's, or its group or others may write it |
+| `inputs-parent` | a folder on the way to the project's inputs or to the launcher's projects file is not root's, is a link or is writable by group or others |
+| `projects` | the projects file breaks a rule of its form, owner or mode |
+| `unknown-project` | the project has no line in the projects file and no record of a removal |
+| `record` | the record is not this kit's, or it holds another line than the projects file |
+| `other-removal` | another project's record is there: finish that removal first |
+| `mark` | the mark is not a regular file of root's |
+| `no-word` | the word file is missing |
+| `word-rule` | the word file's type, owner, mode, links or size |
+| `word-form` | a line of the word is unknown, repeated, missing or out of form |
+| `word-project` | the word names another project |
+| `word-old` | the word is more than 24 hours old, or dated in the future |
+| `path-form` | the workspace's path has a component outside letters, digits and `.`, `_`, `-` |
+| `shared-account` | another project shares an account, a number or the workspace, or the workspace is, holds or lies in a folder of the dev layout, the script's folder or a temporary folder |
+| `account-mismatch` | the account database does not hold the numbers of the line |
+| `workspace-parent` | a folder on the way to the workspace is not root's, is writable by group or others or is a link, or the workspace is not a folder |
+| `upstream-parent` | the same for the upstream, or the upstream is, holds or lies in a workspace, a folder of the dev layout, the script's folder or a temporary folder |
+| `upstream-form` | the upstream is not bound to the project by its name, or has not the form of a repository |
+| `recordings-parent` | the recordings folder or the project's folder is a link, or a folder on the way is not root's or is writable by group or others |
+| `recordings-switch` | a recording switch is not a regular file, or its folder is not root's or is writable by group or others |
+| `recordings-links` | "recordings keep" and a recording that has a second name |
+| `desk-group` | "recordings keep" and no desk group |
+| `processes` | a process of the two accounts runs |
+| `units` | a managed unit of the two accounts is loaded, or a unit file names one of them |
+| `runtime-files` | files of the two accounts are left below the runtime folder: see the next part |
+| `references` | a file of root's still names one of the accounts: sudoers, cron, at, tmpfiles, subuid, subgid, linger or the render gate peers file |
+| `foreign-files` | a file, a terminal or a System V object of the two accounts lies outside the temporary folders, a mount lies in the workspace, the upstream or the recordings folder, or a search did not finish |
+| `plan-changed` | `--confirm` is not the digest of the plan as it is now |
+
+Exit codes:
+
+- 0: done;
+- 1: a self-test failed, or a step of the apply failed or stopped it. The kit
+  names the steps applied before it;
+- 2: refused or usage, and nothing changed;
+- 3: a plan was printed without `--confirm`, and nothing changed.
+
+`references` for the render gate peers file: root removes the entry by hand. The
+broker reads the file once at its start, so restart the dev render broker after
+removing the entry. The kit restarts nothing. A Claude lead's project has no
+entry. See [the gate peers entry of a lead](#the-gate-peers-entry-of-a-lead).
+
+`foreign-files` names a folder of the accounts once and never a name below it. A
+host with container image stores or exported trees can hold files with small
+system numbers by chance, among them the two accounts' numbers. The kit then
+refuses `foreign-files`, and every later plan refuses the same way: the only ways
+out are by hand.
+
+### Runtime files and the admin retire
+
+The launcher keeps a launch's runtime folders after its end. The role's next start
+retires them, and a removed project gets no next start. So the kit refuses
+`runtime-files` while a file of the two accounts is left there, and names the
+command that asks for the retire. The lead types it as root:
+
+```
+/usr/lib/ataniq-devlaunch/ataniqd-devlaunch admin retire --project NAME
+```
+
+A reboot is the only other way. Never delete below the runtime folder by hand. The
+command prints up to three lines:
+
+- `NAME: retired N` counts the launcher's answers, not folders removed: after a
+  daemon restart it can count launches that were already retired.
+- `NAME: left M (CODES)` appears only when launches are left, and the exit status
+  is then not 0. With `unavailable` the launcher did not answer or could not remove
+  the folders in one call: run the admin retire again. If the code stays, the
+  launcher is not answering.
+- `NAME: removed no` before the removal and `NAME: removed yes` after it.
+
+On `retire-refused` the daemon's journal has the reason in its line
+`managed retire: refused CODE`. `role-open` means that the lead or a coordinator
+of the project is not at rest.
+
+The admin retire holds each role's lock while it asks the launcher, up to its
+20-second bound. The launcher finishes a removal it was sent even after the daemon
+stops waiting, so a start of a lead can wait behind it. Run it only with the
+project at rest, as the verb itself requires.
+
+### What stays behind
+
+- The project's registration at the home.
+- The project's history in the daemon's registry and in the journals. The desk
+  still lists its row, marked as removed.
+- The launcher's consumed record.
+- The mark `lead.removed` and with it the inputs folder, which is otherwise empty.
+- The collected commits in the exchange's repository.
+- The policy and the template that `exchange-policy` installed,
+  `/etc/ataniq-devlaunch/exchange/NAME.policy.json` and `NAME.intake.json`. No step
+  removes them.
+- An enable link of the exchange socket in
+  `/etc/systemd/system/sockets.target.wants`, when the unit files were gone before
+  `exchange-off` disabled the socket. The kit reads unit files and looks at no such
+  link, so look there by hand, and root removes a link that is left. Otherwise the
+  socket of a new project with the same name would start at boot without its
+  `exchange-on`.
+- Kept recordings until their age.
+- The age rule of the recordings, which is for every project. When no project's
+  folder is left, the agent kit's `recordings-age-off` removes it.
+- Exported captures, in `/var/lib/ataniq-devlaunch-recordings-exports`, one folder
+  for each export of a project. They are the owner's, and the plan names that
+  folder alone.
+- Backups of the account files made by the account tools, such as `/etc/passwd-`
+  and `/etc/group-`, until the next change of an account replaces them.
+- The project's entry in the scope of the dev waiver. It is dropped at the
+  waiver's next renewal and has no step of its own.
+- The installed agent's files below `/usr/lib/ataniq-devlaunch-agents`: they are
+  root's, shared by every project of that version, and never removed by this kit.
+- The upstream, when the word does not name it.
+- Anything in a nested btrfs subvolume or snapshot that has no mount of its own.
+  The plan prints a note for each searched btrfs mount.
+- Copies outside the host, backups of it included.
+
+The targeted check of the kit is `sh scripts/go-tool.sh test ./tests/ -run
+DevLaunchRemoveKit` after doctor.
+
 ## The seat kit
 
 `seat-kit.sh` renders the scratch machine's seat service and its HTTP front.

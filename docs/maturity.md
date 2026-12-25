@@ -53,6 +53,7 @@ This table describes [release 0.0.21](../CHANGELOG.md#0021---2026-12-15), includ
 | Version 3 managed inputs pin the skill manifest and instruction file. Older inputs report unpinned skills. | Library | [Release 0.0.20](../CHANGELOG.md#0020---2026-12-15) |
 | Root lists an enrolled, provisioned lead at the desk with `admin define`, `ataniq_devlaunch` | Scratch only | [Dev launch guide](../qualification/devlaunch/README.md) |
 | Dev agent, seat and configuration kits | Scratch only | [Dev launch guide](../qualification/devlaunch/README.md) |
+| Dev remove kit: root removes one managed project by a confirmed plan and the owner's word file | Scratch only | [Dev launch guide](../qualification/devlaunch/README.md#removing-a-project) |
 | Deploy dev binaries to the scratch machine and update their pins | Scratch only | [Dev launch guide](../qualification/devlaunch/README.md) |
 | Dev unit-proof harness; host proof is separate | Scratch only | [Release 0.0.19](../CHANGELOG.md#0019---2026-12-04) |
 | Waiver-use audit, `ataniq_devlaunch`, root only | Scratch only | [Release 0.0.19](../CHANGELOG.md#0019---2026-12-04) |

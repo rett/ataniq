@@ -2086,3 +2086,135 @@ func TestDevLaunchRemoveKitOldMark(t *testing.T) {
 		})
 	}
 }
+
+// drkSection is the README's section on the removal of a project, up to the
+// next second-level heading.
+func drkSection(t *testing.T) string {
+	t.Helper()
+	readme := string(dlakRead(t, dlakReadme))
+	_, s, ok := strings.Cut(readme, "\n## Removing a project\n")
+	if !ok {
+		t.Fatal("the README has no section ## Removing a project")
+	}
+	s, next, _ := strings.Cut(s, "\n## ")
+	if !strings.HasPrefix(next, "The seat kit\n") {
+		t.Errorf("the section does not come right before ## The seat kit")
+	}
+	return s
+}
+
+// drkCodes are the refusal codes of the kit's text, sorted: the first word
+// given to refuse and fail, the code given to judge_chain, and the codes that
+// judge_word's awk program prints.
+func drkCodes(t *testing.T) []string {
+	t.Helper()
+	var codes []string
+	for _, re := range []string{`(?m)\b(?:refuse|fail) ([a-z][a-z-]*) ["']`, `(?m)^  judge_chain [a-z]+ ([a-z-]+)`, `"ERR (word-[a-z]+) `} {
+		found := regexp.MustCompile(re).FindAllStringSubmatch(drkText(t), -1)
+		if len(found) == 0 {
+			t.Fatalf("the kit's text has no %s", re)
+		}
+		for _, g := range found {
+			codes = append(codes, g[1])
+		}
+	}
+	slices.Sort(codes)
+	return slices.Compact(codes)
+}
+
+// TestDevLaunchRemoveKitGuide holds the README's section to the kit: its
+// refusal codes, the steps of --dry with who types each, the steps of the plan,
+// and the lines of the owner's word.
+func TestDevLaunchRemoveKitGuide(t *testing.T) {
+	dlakUnprivileged(t)
+	section := drkSection(t)
+	out, code := drkRun(t, drkPath(t, drkOpts{}), "--dry", "--project", "alpha")
+	if code != 0 {
+		t.Fatalf("--dry exited %d:\n%s", code, out)
+	}
+
+	codes := drkCodes(t)
+	if len(codes) < 36 || !slices.Contains(codes, "recordings-links") || !slices.Contains(codes, "word-project") || !slices.Contains(codes, "workspace-parent") {
+		t.Errorf("the kit's text gives the codes %q", codes)
+	}
+	_, table, _ := strings.Cut(section, "\n### Refusals and exit codes of the remove kit\n")
+	table, _, _ = strings.Cut(table, "\nExit codes:\n")
+	var told []string
+	for _, g := range regexp.MustCompile("(?m)^\\| `([a-z-]+)` \\| ").FindAllStringSubmatch(table, -1) {
+		told = append(told, g[1])
+	}
+	slices.Sort(told)
+	if !slices.Equal(told, codes) {
+		t.Errorf("the section's table has the codes\n%q\nthe kit has\n%q", told, codes)
+	}
+
+	order := drkOrder(out)
+	if len(order) != 11 {
+		t.Errorf("--dry prints %d steps, want 11", len(order))
+	}
+	at := 0
+	for _, s := range order {
+		i := strings.Index(section, "\n| `"+s[0]+"` | "+s[1]+" | ")
+		if i < at {
+			t.Errorf("the section has no row of the step %s (%s) after the step before it", s[0], s[1])
+			continue
+		}
+		at = i
+	}
+	plan := regexp.MustCompile(`(?m)^  ([0-9]+) ([a-z]+): `).FindAllStringSubmatch(out, -1)
+	if len(plan) != 14 {
+		t.Errorf("--dry prints %d steps of the plan, want 14", len(plan))
+	}
+	for _, g := range plan {
+		if !strings.Contains(section, "\n| "+g[1]+" | `"+g[2]+"` | ") {
+			t.Errorf("the section has no row of step %s %s of the plan", g[1], g[2])
+		}
+	}
+
+	_, word, _ := strings.Cut(out, "in exactly this form:\n")
+	word, rest, ok := strings.Cut(word, "\n  or ")
+	if !ok || strings.Count(word, "\n") != 3 {
+		t.Fatalf("--dry prints the form of the word\n%s", word)
+	}
+	word = strings.ReplaceAll(strings.ReplaceAll("\n"+word, "\n    ", "\n"), "project alpha", "project NAME")
+	if !strings.Contains(section, "\n```"+word+"\n```\n") {
+		t.Errorf("the section does not show the word as the kit does:%s", word)
+	}
+	rest, _, _ = strings.Cut(rest, "\n")
+	flat := strings.Join(strings.Fields(section), " ")
+	for _, l := range []string{"commits given-up", "given-up REFNAME", "recordings keep", "upstream /ABSOLUTE/PATH"} {
+		if !strings.Contains(rest, l) || !strings.Contains(flat, "`"+l+"`") {
+			t.Errorf("the kit or the section does not name the line %q of the word", l)
+		}
+	}
+	hours := regexp.MustCompile(`(?m)^K_WORD_HOURS=([0-9]+) `).FindStringSubmatch(drkText(t))
+	if hours == nil || !strings.Contains(flat, "It is at most "+hours[1]+" hours old at each plan and at each apply") {
+		t.Errorf("the section does not say the word's age limit %q", hours)
+	}
+
+	for _, want := range []string{
+		"on the scratch machine only, never on the authority host or the AI host, each run logged, and only when the owner's word file for that project exists",
+		"No agent types the word file, the lead included.",
+		"Work never committed in the workspace is destroyed unseen.",
+		"a capture not yet exported is lost", "keeps the captures too, as root's files",
+		"names a folder of the accounts once and never a name below it", "the only ways out are by hand",
+		"counts the launcher's answers, not folders removed", "Never delete below the runtime folder by hand.", "A reboot is the only other way.",
+		"until root removes `period-start.tmp` in the project's recordings folder",
+		"still has its old mark: step 1 removes it first",
+		"restart the dev render broker after removing the entry",
+	} {
+		if !strings.Contains(flat, want) {
+			t.Errorf("the section does not say: %s", want)
+		}
+	}
+	for _, mode := range []string{"--dry --project NAME", "--self-test", "--self-test tree ROOT", "--self-test run ROOT --project NAME [--confirm DIGEST] [--stop-after STEP]",
+		"--self-test apply ROOT", "--run --project NAME [--confirm DIGEST]"} {
+		if !strings.Contains(section, "\nremove-kit.sh "+mode+"\n") {
+			t.Errorf("the section does not name the mode %s", mode)
+		}
+	}
+	_, teardown, _ := strings.Cut(string(dlakRead(t, dlakReadme)), "\n## Teardown\n")
+	if teardown, _, _ = strings.Cut(teardown, "\n## "); !strings.Contains(teardown, "(#removing-a-project)") {
+		t.Errorf("the section Teardown does not lead to the removal of a project")
+	}
+}
