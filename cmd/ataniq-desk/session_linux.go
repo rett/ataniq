@@ -559,12 +559,21 @@ func noteRows(note string, cols int) []string {
 	return []string{result, id}
 }
 
+// removedProject is the first line of launchRows for a row that the daemon
+// marks as a removed project's.
+const removedProject = "Removed project"
+
 // launchRows describes the directory record, independent of the live pane.
 // Only fixed text and validated ASCII fields enter these bars. Never show a
 // partial epoch or intent, even when a receipt leaves only one free row.
+// A removed project's row says so first, and the rest gets the room left.
 func launchRows(row clientapi.DirectoryRow, room, cols int) []string {
 	if row.Target == "" || room <= 0 {
 		return nil
+	}
+	if row.Removed {
+		row.Removed = false
+		return append([]string{removedProject}, launchRows(row, room-1, cols)...)
 	}
 	const provider = "Provider unverified"
 	launch := "No launch recorded"

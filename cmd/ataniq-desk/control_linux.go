@@ -292,6 +292,23 @@ func (s *deskState) moveSelection(key byte) bool {
 	return true
 }
 
+// removedLast returns a copy of rows with the rows of removed projects after
+// all others, each group in the listing's order. No row is left out: one that
+// j and k cannot reach could not be braked by selection.
+func removedLast(rows []clientapi.DirectoryRow) []clientapi.DirectoryRow {
+	rows = slices.Clone(rows)
+	slices.SortStableFunc(rows, func(a, b clientapi.DirectoryRow) int {
+		switch {
+		case a.Removed == b.Removed:
+			return 0
+		case b.Removed:
+			return -1
+		}
+		return 1
+	})
+	return rows
+}
+
 // Only a forbidden directory.list signals that hello may have named a
 // superseded list target. Other refusals keep their operation's meaning.
 var errStaleDirectory = errors.New("directory target superseded")
@@ -323,8 +340,8 @@ func (s *deskState) refresh(ctx context.Context, c deskRPC) error {
 		}
 		return err
 	}
-	s.rows, s.caps = list.Rows, hello.Capabilities
-	s.index = slices.IndexFunc(list.Rows, func(r clientapi.DirectoryRow) bool { return r.Target == old.Target })
+	s.rows, s.caps = removedLast(list.Rows), hello.Capabilities
+	s.index = slices.IndexFunc(s.rows, func(r clientapi.DirectoryRow) bool { return r.Target == old.Target })
 	// Pick the first row only when the desk holds no request or window of its
 	// own. Otherwise keep the vanished selection for the next read of its lead.
 	if s.index < 0 && old.Target == "" && len(s.rows) > 0 && s.requestID == "" && s.card.ID == "" {

@@ -201,6 +201,9 @@ restores the directory. Press `v` to open a fresh stream after checking the
 selection again.
 `No launch recorded` means a fresh row has no launch. A stale row shows the
 last recorded launch or `Stale launch unknown`.
+A project that root removed with the remove kit shows `Removed project`. Such
+rows come last in the selection. Every key works on them as on any row, and the
+row stays because the project's registration at the home is kept.
 
 The selection row shows `waiting for screen`, `live output` or a view error
 before the lead role. See [the screen of a view](#the-screen-of-a-view).
