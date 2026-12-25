@@ -462,7 +462,7 @@ func (s *deskState) submitSend(ctx context.Context, c deskRPC, shown desk.Confir
 		// Sent, or uncertain: never offered again by itself.
 		s.draft = desk.Draft{}
 	}
-	// Nothing was written after not-done, so the draft stays, and the next
+	// Nothing of it was written after not-done, so the draft stays, and the next
 	// try gets a new command ID. A send that reached the lead's holder settles
 	// the uncertain one; an uncertain send takes its place.
 	if receipt.Result != "not-done" || slices.Contains(holderReasons, receipt.Reason) {
@@ -486,13 +486,17 @@ type namedSend struct{ target, launch, id string }
 // holderReasons are the reasons of a send that the lead's holder refused:
 // the send went to the holder, so the daemon settled the launch's uncertain
 // send. After any other not-done, such as unsettled, it stays.
-var holderReasons = []string{clientapi.SendNotReady, clientapi.SendBlocked, clientapi.SendUntested, clientapi.SendTextRefused, clientapi.SendDisabled}
+var holderReasons = []string{clientapi.SendNotReady, clientapi.SendBlocked, clientapi.SendUntested, clientapi.SendTextRefused, clientapi.SendDisabled,
+	clientapi.SendComposer, clientapi.SendEarlierRemoved}
 
 // sendResultWords are the words of a send's receipt. Only reasons the desk
 // knows are shown.
 func sendResultWords(r clientapi.LeadReceipt) string {
 	switch r.Result {
 	case "done":
+		if r.Reason == clientapi.SendEarlierRemoved {
+			return "sent; an earlier message was still in the composer and was removed"
+		}
 		return "sent"
 	case "uncertain":
 		return "uncertain: look at the view; it is not sent again"
@@ -508,6 +512,10 @@ func sendResultWords(r clientapi.LeadReceipt) string {
 			return "not sent: the lead's holder refused this text"
 		case clientapi.SendDisabled:
 			return "not sent: this lead takes no messages"
+		case clientapi.SendComposer:
+			return "not sent: the composer holds other text; stop and start the lead"
+		case clientapi.SendEarlierRemoved:
+			return "not sent: removing an earlier message from the composer; send again"
 		case clientapi.SendUnsettled:
 			return "not sent: an earlier message's outcome is uncertain; look at it first"
 		}
