@@ -631,11 +631,16 @@ answer's words:
 | submitted, none, whole | the message was submitted: the whole of it was written and sent |
 | not-now, not-ready, nothing | NOT delivered: nothing was written, the lead's screen is not idle |
 | not-now, blocked, nothing | NOT delivered: nothing was written, the lead's screen is blocked |
+| not-now, composer, nothing | NOT delivered: nothing was written, the lead's composer holds other text |
 | refused, untested, nothing | NOT delivered: nothing was written, the lead's program version is not one the holder is tested with |
 | refused, text, nothing | NOT delivered: nothing was written, the holder refused the text |
 | uncertain, not-submitted, partial | written but not submitted: the text reached the lead's input and Enter was not sent. Look at the lead's screen |
 | uncertain, died, nothing / partial / whole | result unknown: the lead ended during the send, with what the holder says was written (nothing, part, or the whole). Look at the lead's screen |
 | uncertain, died, unknown | result unknown: the lead ended or no answer came back; how much was written is not known. Look at the lead's screen |
+
+The console has words for `composer` because the holder's wire has it. The holder
+of a scratch lead never gives it: it answers `not-ready` for a composer that holds
+text, and it never removes any.
 
 The last sentence of a line is what the daemon does: it marks the epoch's message spent
 as soon as it has recorded the message in its evidence, before it dials the

@@ -737,11 +737,41 @@ order:
    The desk refuses those too.
 
 Each refusal is `refused`, `text`, written `nothing`, with a fixed detail that
-repeats none of the text. Only then does the fence run: the header line first,
-one bracketed paste, a second check and one Enter. The fence compares the
+repeats none of the text, and none writes a byte. Only then does the fence run.
+It first takes the holder's own earlier text out of the composer, when that is
+what the composer holds and the version has a removal key; no version has one yet.
+Then it writes the header line first, in one bracketed paste, checks a second time
+and presses one Enter. The fence compares the
 card's permission mode with the mode the lead's screen shows, in the screen's
 own short names, so a mode that the screen recognizer does not know writes
 nothing.
+
+For the removal the managed holder remembers one text: what its fence pasted last
+in this launch, header included. With it go whether the composer showed it as a
+marker, with how many lines, and whether a removal of it stopped half way. Each
+new paste takes its place, whatever the outcome was. A submitted message is
+remembered too, because the client can put it back into the composer after an
+interrupt. A refusal of the four checks above changes nothing of it. When a removal
+has begun and the composer is then empty, the holder forgets the text. It is held
+in memory only and goes with the holder, so a new launch starts with none. It is
+never logged, and no answer, detail or error holds it. The conditions of a removal
+are in
+[the injection guide](lead-injection.md#removing-the-callers-own-text).
+
+A composer that holds text which is not removed is answered `not-now`,
+`composer`, written `nothing`, and no byte was written. The text is not the
+holder's own, or the version has no removal key. Today every text gets this answer,
+the holder's own too. The answer needs a lead that is idle in all else: one that
+works, or whose screen cannot be read, is still answered `not-ready`, and one with
+a dialog `blocked`.
+
+An answer can carry `keys`, the number of removal keys that were written before it.
+Then `nothing` means that nothing of this message was written. When a check refuses
+after the keys, the answer is `not-ready` or `blocked` with their number, and the
+next send goes on from there. A refusal and the answer `composer` never have keys.
+
+The holder of canary mode does none of this. It remembers no text, removes none,
+and answers `not-ready` for a composer that holds text.
 
 ### Interrupt in a dev launch build
 
@@ -757,13 +787,15 @@ it back while the terminal would turn it into a signal, and in a client in raw
 mode it is a key whose repetition can end the client.
 
 A client can put the interrupted message back into its composer. A message is
-then not sent, because the fence refuses a composer that is not empty (see
-[why nothing can be sent](lead-injection.md#why-nothing-can-be-sent-until-a-person-acts)).
-No key of the desk clears a composer. The way out is to stop the lead and start
-it again. One recorded screen shows this, of a turn that was interrupted before
-any answer. How else an installed client build reacts to the key, later in a
-turn, in a dialog and in what its composer then holds, is still to be shown at a
-sitting.
+then not sent, because the fence pastes only into an empty composer, and the
+holder answers `composer` (see [why nothing can be
+sent](lead-injection.md#why-nothing-can-be-sent-until-a-person-acts)). No key of
+the desk clears a composer. The way out is to stop the lead and start it again.
+On a version with a removal key the next send could take the message out, if it
+was the holder's last paste; no version has one yet. One recorded screen shows
+this, of a turn that was interrupted before any answer. How else an installed
+client build reacts to the key, later in a turn, in a dialog and in what its
+composer then holds, is still to be shown at a sitting.
 
 The holder checks only that the injection library has recorded screens of the
 start's runtime (`internal/inject/versions`), at any version. It does not check
@@ -941,20 +973,22 @@ that could take them. Its sequence number starts at 1 in each holder process, so
 a restart shows as the number going back to 1. An event is one write and
 survives a crash of the holder, but is not synced to disk each time.
 
-In a build with the `ataniq_canary` or the `ataniq_devlaunch` tag, whose
-holder was given a deliverer (canary mode with `--inject` gives one, and so
-does a dev launch managed holder whose start the send table takes; a build
-without a tag has none), an accepted `inject` request logs up to three
-`inject` events, each with the message ID, the command ID and the SHA-256 of
-the text in hex, never the text: one with the outcome `started`; one with the
-answer, its outcome and reason and the state `written-` and the amount written;
-and a third, only when the deliverer returned after the holder had already
-answered `uncertain`, whose outcome is `late-` and the outcome the deliverer
-reported (`late-invalid` for a result the wire cannot carry). Before the
-deliverer is called the holder checks that the first line of the text starts
-`[ataniq-msg id=<message id> ` for the same ID, and answers `bad-request`,
-with nothing written, when it does not. See
-[the canary slice guide](canary-slice.md#the-result-and-its-evidence).
+In a build with the `ataniq_canary` or the `ataniq_devlaunch` tag, whose holder
+was given a deliverer (canary mode with `--inject` gives one, and so does a dev
+launch managed holder whose start the send table takes; a build without a tag
+has none), an accepted `inject` request logs up to three `inject` events, each
+with the message ID, the command ID and the SHA-256 of the text in hex, never
+the text: one with the outcome `started`; one with the answer, its outcome and
+reason and the state `written-` and how much of the message was written,
+followed by `_keys-` and their number when removal keys were written before it
+(`written-nothing_keys-3`); and a third, only when the deliverer returned after
+the holder had already answered `uncertain`, whose outcome is `late-` and the
+outcome the deliverer reported, with the same state (`late-invalid`, without a
+state, for a result the wire cannot carry). Only a dev launch managed holder can
+write keys. Before the deliverer is called the holder checks that the first line
+of the text starts `[ataniq-msg id=<message id> ` for the same ID, and answers
+`bad-request`, with nothing written, when it does not. See [the canary slice
+guide](canary-slice.md#the-result-and-its-evidence).
 
 **The final record**, `final.json`, is written once at the end of the session,
 after the waits are over. The holder syncs a temporary file, renames it to
