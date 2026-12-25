@@ -1,6 +1,7 @@
 package noaicheck
 
 import (
+	"regexp"
 	"strings"
 )
 
@@ -300,7 +301,13 @@ func parseEnvFuncs(s envSyntax, data string, fish bool, funcs map[string]bool, b
 	switch s {
 	case syntaxShell:
 		m := &parseMeter{b: b}
-		parseShell(&r, data, fish, funcs, m)
+		if parseShell(&r, data, fish, funcs, m, likeBash) {
+			// Which shell reads the file is not known: what it sets in
+			// any reading counts, and none is the whole answer.
+			r.bad = true
+			parseShell(&r, data, fish, funcs, m, likeDash)
+			parseShell(&r, data, fish, funcs, m, likeZsh)
+		}
 		m.done()
 	case syntaxEnvFile:
 		parseEnvFile(&r, data)
@@ -684,6 +691,13 @@ func (w shWord) name() (string, bool) {
 	return n, (!w.exp || w.expAt >= len(n)) && !strings.ContainsAny(n, "{[*?~") && len(n) <= maxNameLen
 }
 
+// element reports whether the word, raw as it is written, assigns an element of
+// the array n: n[...]=value, with no quote before the [ or at the =.
+func element(raw, n string) bool {
+	raw = strings.ReplaceAll(raw, "\\\n", "")
+	return strings.HasPrefix(raw, n+"[") && (strings.Contains(raw, "]=") || strings.Contains(raw, "]+="))
+}
+
 // mayBeOption reports whether the word, where a command takes its options,
 // may be any of them: it starts with an expansion, or with a - or a + and
 // holds one.
@@ -700,6 +714,9 @@ type shLexer struct {
 	depth    int          // the expansions open (see group)
 	fish     bool         // the file is fish's: \' and \\ are escapes in '...'
 	dq       bool         // in a double-quoted text, but not in a $(...) of it: see group
+	cond     bool         // in a [[ ... ]] conditional (see parseShell)
+	delim    bool         // the next word is a here-document's delimiter: no descriptor
+	dropped  bool         // next passed over a descriptor that is a word in dash
 	assigned func(string) // called with the name each assigning expansion sets (see assigningName)
 }
 
@@ -717,8 +734,11 @@ var shOps = []string{"<<<", "<<-", ";;&", "&&", "||", ";;", ";&", "<<", ">>", "<
 // empty and eof is true. A newline is the operator "\n"; the bodies of the
 // here-documents started on its line are skipped after it. The descriptor of
 // a redirection (see descriptor) is dropped, since it is no word of the
-// command. A "<(" or ">(" starts a word (see word).
+// command; dropped then says that it is one in dash, which knows descriptors of
+// one digit only. A "<(" or ">(" starts a word (see word).
 func (l *shLexer) next() (op string, w shWord, eof bool) {
+	delim := l.delim
+	l.delim, l.dropped = false, false
 	for l.i < len(l.s) {
 		c := l.s[l.i]
 		switch {
@@ -738,6 +758,7 @@ func (l *shLexer) next() (op string, w shWord, eof bool) {
 			for _, op := range shOps {
 				if strings.HasPrefix(l.s[l.i:], op) {
 					l.i += len(op)
+					l.delim = op == "<<" || op == "<<-"
 					return op, shWord{}, false
 				}
 			}
@@ -745,7 +766,8 @@ func (l *shLexer) next() (op string, w shWord, eof bool) {
 			start := l.i
 			w := l.word()
 			w.at = start
-			if l.i < len(l.s) && (l.s[l.i] == '<' || l.s[l.i] == '>') && descriptor(l.s[start:l.i]) {
+			if !delim && l.i < len(l.s) && (l.s[l.i] == '<' || l.s[l.i] == '>') && descriptor(l.s[start:l.i]) {
+				l.dropped = l.dropped || len(w.lit) > 1
 				continue
 			}
 			return "", w, false
@@ -757,12 +779,20 @@ func (l *shLexer) next() (op string, w shWord, eof bool) {
 	return "", shWord{}, true
 }
 
+// lineEnds reports whether nothing but blanks is left on the line.
+func (l *shLexer) lineEnds() bool {
+	rest := strings.TrimLeft(l.s[l.i:], " \t\r")
+	return rest == "" || rest[0] == '\n'
+}
+
 // descriptor reports whether raw, the text of a word as it is written with a
 // '<' or '>' right after it, is the descriptor of that redirection: digits
 // only (2>x), or {NAME} ({fd}>x). The text is judged with its quotes, since
-// "2">x and a2>x are a word and then a redirection. A number that is the
-// target of the redirection before it (the 1 of >&1>x) is dropped too, which
-// is harmless: the next word is then the target of both.
+// "2">x and a2>x are a word and then a redirection. A word of this form behind
+// another redirection is the target of that one where a shell takes the text at
+// all (bash the 1 of >&1>x, dash the 10 of >10>x). It is dropped too: the next
+// word is then the target of both. The delimiter of a here-document is not (the
+// 10 of <<10>x, for dash), since the lines up to it are no commands.
 func descriptor(raw string) bool {
 	raw = strings.ReplaceAll(raw, "\\\n", "")
 	if strings.HasPrefix(raw, "{") && strings.HasSuffix(raw, "}") {
@@ -773,9 +803,38 @@ func descriptor(raw string) bool {
 
 // procSubst reports whether a process substitution, "<(" or ">(", starts at
 // the lexer's position. fish has none: there the target of the redirection is
-// what a command prints.
+// what a command prints. Nor is one taken in a conditional once the file is bad:
+// there the < and the ( are passed over, so that a conditional with many a "<("
+// that is not closed (see word) is not searched to its end for each.
 func (l *shLexer) procSubst() bool {
-	return !l.fish && (strings.HasPrefix(l.s[l.i:], "<(") || strings.HasPrefix(l.s[l.i:], ">("))
+	return !l.fish && !(l.cond && l.bad) && (strings.HasPrefix(l.s[l.i:], "<(") || strings.HasPrefix(l.s[l.i:], ">("))
+}
+
+// condEnd matches a ]] that may be the word that ends a conditional, also one
+// with a continued line in it.
+var condEnd = regexp.MustCompile(`[\s;&|()<>]\](\\\n)*\]([\s;&|()<>\\]|$)`)
+
+// clobber returns the position after a |, &| or &! at the lexer's position, over
+// continued lines, or -1. Behind a redirection's operator it is a part of it for
+// zsh (>>|, >&|, &>|, >>&|, >>&!), which then writes over a file, or makes it, in
+// spite of its noclobber option.
+func (l *shLexer) clobber() int {
+	skip := func(i int) int {
+		for strings.HasPrefix(l.s[i:], "\\\n") {
+			i += 2
+		}
+		return i
+	}
+	i := skip(l.i)
+	if strings.HasPrefix(l.s[i:], "|") {
+		return i + 1
+	}
+	if strings.HasPrefix(l.s[i:], "&") {
+		if i = skip(i + 1); strings.HasPrefix(l.s[i:], "|") || strings.HasPrefix(l.s[i:], "!") {
+			return i + 1
+		}
+	}
+	return -1
 }
 
 // bodies skips the here-documents whose operator was on the line just
@@ -844,7 +903,9 @@ var inFishQuotes = strings.NewReplacer(`\\`, `\`, `\'`, `'`)
 
 // word reads the word that starts at the lexer's position. A process
 // substitution is an expansion in it, skipped as $(...) is: what it stands
-// for is no file the check can read.
+// for is no file the check can read. In a conditional, one that is not closed
+// before a ]] (or not at all) would hide the lines up to its ")": the file is
+// bad, and the reading goes on right after the "<(".
 func (l *shLexer) word() shWord {
 	var lit strings.Builder
 	w := shWord{expAt: -1, eq: -1}
@@ -880,6 +941,10 @@ func (l *shLexer) word() shWord {
 				plain = false
 				start := l.i
 				l.i = l.group(l.i+1, '(', ')')
+				if l.cond && (l.bad || condEnd.MatchString(l.s[start:l.i])) {
+					l.bad, l.i = true, start+2
+					break
+				}
 				mark(l.i - start)
 				lit.WriteString(l.s[start:l.i])
 				continue
@@ -888,10 +953,9 @@ func (l *shLexer) word() shWord {
 		}
 		switch c {
 		case '\\':
-			plain = false
 			if l.i+1 < len(l.s) {
-				if l.s[l.i+1] != '\n' {
-					w.quoted = true
+				if l.s[l.i+1] != '\n' { // else the word goes on, as if on one line
+					plain, w.quoted = false, true
 					lit.WriteByte(l.s[l.i+1])
 				}
 				l.i += 2
@@ -1258,6 +1322,16 @@ type forList struct {
 	ok    bool
 }
 
+// shReading is the shell a file that is not fish's is read as, where shells
+// differ on a redirection (see parseShell).
+type shReading int
+
+const (
+	likeBash shReading = iota
+	likeDash
+	likeZsh // and csh
+)
+
 // parseShell reads a shell profile as a token stream (quotes may span
 // lines; comments start at a word; a here-document is looked through for
 // assigning expansions only, see bodies). It keeps the names of the
@@ -1326,11 +1400,29 @@ type forList struct {
 // command. One may follow it at once (zsh's "if [[ ... ]] cmd"), and so may
 // the } of a function's body.
 //
+// Shells differ on some redirections, and as says which one's reading is asked
+// for:
+//   - a word behind the ! of a >!, >>!, >&!, &>!, &>>! or <>! with no space in
+//     it is the target for zsh and csh (but for <>!). For bash and dash the
+//     target is a file named !, and the word is one of the command (dash refuses
+//     >&!);
+//   - >>|, >&|, &>|, >>&| and >>&! are operators of zsh's, the last of csh's too
+//     (see clobber). dash reads &>| as a & and a >|, and bash and dash refuse
+//     the others;
+//   - &> and &>> send both outputs to a file for bash and zsh, and the command
+//     goes on behind the target. For dash the & ends the command, and a > or >>
+//     starts another one.
+//
+// The result says that the file, read as bash does, has one of these, of the last
+// kind only with a word of the command behind the target: with none, as in
+// "cmd &>/dev/null", the shells set the same. parseEnvFuncs then makes the file
+// bad and has it read in each way.
+//
 // The parse is charged to the run's budget as it goes (see parseMeter):
 // a profile whose source references or loop words do not fit, or whose
 // expansions or brace groups nest deeper than maxNesting, stops the parse
 // at once and ends the run with "incomplete budget".
-func parseShell(r *envParse, data string, fish bool, funcs map[string]bool, m *parseMeter) {
+func parseShell(r *envParse, data string, fish bool, funcs map[string]bool, m *parseMeter, as shReading) (differs bool) {
 	if m == nil {
 		m = &parseMeter{}
 	}
@@ -1363,6 +1455,7 @@ func parseShell(r *envParse, data string, fish bool, funcs map[string]bool, m *p
 		setRest          // it is a positional parameter, and so are the ones after it
 	)
 	cmdPos, args, redirect, here, strip := true, argNone, false, false, false
+	begun := false    // a word of the command is read, or a redirection, though cmdPos holds: no {, [[ or function behind it is a reserved word
 	decl := ""        // the command of an argExport, argDeclare or argFuncDecl
 	declFlag := false // a function's declaration is global or exported (argFuncDecl)
 	declX := false    // a declaration has -x (argDeclare, argFuncDecl)
@@ -1377,10 +1470,11 @@ func parseShell(r *envParse, data string, fish bool, funcs map[string]bool, m *p
 		value  bool // it is a part of a value, which may go on after it
 	}
 	var parens []outer
-	force := -1        // where a ! after a redirection's operator is a part of it
+	force := -1        // where a ! after a redirection's operator may be a part of it
+	banged := false    // the word before is that !
+	both := false      // a &> is behind the command, or the part of it read
 	envValue := false  // the next word is the value of an option of env (argEnv)
 	setAt := setOption // what the next word of a set is (argSetOpt)
-	cond := false      // in a [[ ... ]] conditional
 	prefix := ""       // the word of shPrefixes read before the command word
 	// set records the name n a word assigns or exports, and the value it
 	// gives PATH or XDG_CONFIG_HOME. In a fish file a "(" right after the word
@@ -1437,6 +1531,9 @@ loop:
 			break loop
 		}
 		op, w, eof := l.next()
+		if l.dropped && args == argSource && !redirect {
+			r.bad = true // for dash it is the file: . 10>x
+		}
 		if fish && args == argSource && (eof || (op != "" && !strings.ContainsAny(op, "<>"))) {
 			// A source that names no file reads its input (cmd | source).
 			// Only in fish: elsewhere "source)" is a pattern of a case.
@@ -1446,25 +1543,32 @@ loop:
 			r.bad = r.bad || len(parens) > 0 // a command substitution never ended
 			break loop
 		}
-		if cond {
+		if l.cond {
 			// Inside [[ ... ]]: its operators, parentheses and words are
 			// one conditional expression, up to the closing ]]. A
 			// newline, ';' or '&' (which cannot be in one) ends it too,
 			// and is read as usual.
 			if op == "" && !w.exp && w.lit == "]]" {
-				cond, cmdPos, args = false, true, argNone
+				l.cond, cmdPos, args = false, true, argNone
 				continue
 			}
 			if op != "\n" && op != ";" && op != "&" {
 				continue
 			}
-			cond = false
+			l.cond = false
+		}
+		if op == "&>" && as == likeDash && !fish {
+			op = "&"
+			l.i-- // the > is read next
 		}
 		if op != "" {
+			banged = false // the ! of >! was the file's name
 			if !strings.ContainsAny(op, "<>") {
-				prefix = ""    // any operator but a redirection ends the command
-				if op != "&" { // csh's >>& is a > and a &
-					redirect = false // the ! of >! was the file's name
+				prefix, both, begun = "", false, false // any operator but a redirection ends the command
+				// csh's >>& is a > and a &, and so is the | of zsh's >>|
+				// where it is not read as zsh does.
+				if op != "&" && (op != "|" || fish) {
+					redirect = false
 				}
 			}
 			switch op {
@@ -1472,8 +1576,15 @@ loop:
 				here, strip = true, op == "<<-"
 			case "<", ">", ">>", "<&", ">&", "<>", ">|", "&>", "<<<":
 				redirect, force = true, -1
+				both = both || op == "&>" && !fish
 				if !fish && (op[len(op)-1] == '>' || op == ">&") {
 					force = l.i
+					if end := l.clobber(); end >= 0 {
+						differs = true
+						if as == likeZsh {
+							l.i, force = end, -1
+						}
+					}
 				}
 			case "(":
 				if hdr == 1 && !fish { // fish has no NAME ( )
@@ -1529,17 +1640,28 @@ loop:
 			continue
 		}
 		hdr = 0
+		target := banged && as == likeZsh
+		differs, banged = differs || banged, false
+		if both && !target && !here && !redirect && (w.lit != "}" || w.quoted) {
+			differs = true
+		}
 		switch {
+		case target:
+			continue // the file of zsh's and csh's >!
 		case here:
 			l.heredocs = append(l.heredocs, heredoc{delim: w.lit, strip: strip, quoted: w.quoted})
-			here = false
+			here, begun = false, true
 			continue
 		case redirect:
-			// zsh's and csh's >! writes over a file: the ! is no target.
-			redirect = !w.exp && w.lit == "!" && !w.quoted && l.i-1 == force
+			redirect, begun = false, true
+			banged = force >= 0 && strings.ReplaceAll(l.s[force:l.i], "\\\n", "") == "!"
 			continue
-		case !w.exp && w.lit == "{":
-			if cmdPos || pending {
+		case !w.exp && !w.quoted && w.lit == "{" && (cmdPos || pending || args != argExport && args != argDeclare && args != argFuncDecl && args != argEnv && (args != argEval || l.lineEnds())):
+			// Where it opens no group, zsh may still take it for one (function a
+			// b {): what is behind it is read as a command all the same. An eval
+			// of a { alone runs nothing, of a { and more what that says.
+			begun = !pending && (!cmdPos || begun)
+			if !begun {
 				f := ""
 				if pending {
 					f = name
@@ -1556,6 +1678,7 @@ loop:
 			if cmdPos && len(braces) > 0 {
 				braces = braces[:len(braces)-1]
 			}
+			begun = begun || !cmdPos
 			pending = false
 			cmdPos, args = true, argNone
 			continue
@@ -1568,19 +1691,29 @@ loop:
 		if cmdPos {
 			if w.assign != "" {
 				set(w.assign, w, fn())
-				valueEnd = l.i
+				valueEnd, begun = l.i, true
+				continue
+			}
+			if w.exp && w.expAt == 0 && (strings.HasPrefix(w.lit, "<(") || strings.HasPrefix(w.lit, ">(")) {
+				// An empty one is no word for bash, and the next is the command.
+				r.bad, begun = true, true
 				continue
 			}
 			if !w.exp && (shReserved[w.lit] || (fish && fishReserved[w.lit])) {
+				begun = begun || w.quoted
 				continue
 			}
-			if !w.exp && w.lit == "[[" {
-				cond = true
+			if !w.exp && !w.quoted && !begun && w.lit == "[[" {
+				l.cond = true
 				continue
 			}
 			if n, known := w.name(); known && w.eq >= 0 && validName(n) {
-				set(n, w, fn()) // NAME[0]=value, before a command too
-				continue
+				if element(data[w.at:l.i], n) {
+					set(n, w, fn()) // NAME[0]=value, before a command too
+					begun = true
+					continue
+				}
+				r.add(n) // 'NAME=value' is the command's name
 			}
 			cmdPos, args = false, argWord
 			decl, declFlag, declX, declShow, optEnd = w.lit, false, false, false, false
@@ -1590,7 +1723,12 @@ loop:
 			}
 			if prefix != "" && strings.HasPrefix(w.lit, "-") {
 				// The command word is still to come, but for command -v and
-				// -V, which only look one up.
+				// -V, which only look one up. Behind one -p of time it may be
+				// a reserved word.
+				begun = begun || w.quoted || prefix != "time" || w.lit != "-p"
+				if prefix == "time" {
+					prefix = "time -p"
+				}
 				cmdPos = prefix != "command" || !strings.ContainsAny(w.lit, "vV")
 				if !cmdPos {
 					args = argNone
@@ -1600,9 +1738,12 @@ loop:
 			hdr, name = 1, w.lit // NAME of NAME ( ) { ... }, when "(" follows
 			if shPrefixes[w.lit] {
 				prefix, cmdPos = w.lit, true
+				begun = begun || w.quoted || w.lit != "time"
 				continue
 			}
 			prefix = ""
+			reserved := !begun && !w.quoted
+			begun = false
 			if funcs[w.lit] {
 				args = argPathCall
 			}
@@ -1640,7 +1781,9 @@ loop:
 			case ".", "source":
 				args = argSource
 			case "function":
-				args = argFunc
+				if reserved {
+					args = argFunc
+				}
 			case "for":
 				args = argForName
 			case "alias":
@@ -1650,6 +1793,11 @@ loop:
 		}
 		switch args {
 		case argWord:
+			if !w.exp && !w.quoted && w.lit == "]]" {
+				// zsh knows a [[ behind a redirection: if >x [[ a ]] cmd.
+				cmdPos, begun = true, true
+				continue
+			}
 			if n, known := w.name(); known && w.eq >= 0 {
 				r.add(n)
 			}
@@ -1808,6 +1956,7 @@ loop:
 	if l.bad || (m.over && m.b == nil) {
 		r.bad = true
 	}
+	return differs
 }
 
 // changesGlob reports whether the shell option named by s (a word of shopt,

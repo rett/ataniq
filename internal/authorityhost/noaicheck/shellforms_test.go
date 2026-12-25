@@ -93,7 +93,10 @@ func TestShellCommentBetweenParentheses(t *testing.T) {
 
 // The descriptor and the target of a redirection are no words of a command,
 // so the command behind them is read as if they were not there, and a process
-// substitution is one word.
+// substitution is one word. Whether a word behind a >! is the target (zsh, csh)
+// or a word of the command (bash, dash, sh, for which the ! is the target)
+// depends on the shell: the file is incomplete, and what it sets in either
+// reading is found.
 func TestShellCommandBehindARedirection(t *testing.T) {
 	checkShellForms(t, bashFile, []shellForm{
 		{"a numbered redirection first", "2>/dev/null export SEAT_API_KEY=v\n", "SEAT_API_KEY"},
@@ -109,21 +112,197 @@ func TestShellCommandBehindARedirection(t *testing.T) {
 		{"after a loop that reads a command", "while read -r x; do :; done < <(cmd)\nexport SEAT_API_KEY=v\n", "SEAT_API_KEY"},
 		{"after a loop that reads a command, on its line", "while read -r x; do :; done < <(cmd); export SEAT_API_KEY=v\n", "SEAT_API_KEY"},
 
-		{"zsh's and csh's >!", ">! ~/f eval x\n", "bad"},
-		{"zsh's and csh's >>!", ">>! ~/f export SEAT_API_KEY=v\n", "SEAT_API_KEY"},
-		{"zsh's >&!", ">&! ~/f export SEAT_API_KEY=v\n", "SEAT_API_KEY"},
-		{"a file named !", "> ! eval x\n", "bad"},
-		{"a file with a ! first", ">!f eval x\n", "bad"},
-		{"a quoted !", ">'!' eval x\n", "bad"},
+		{"a source behind bash's file named ! of >!", ". >! ~/d/k.sh\n", "bad d/k.sh"},
+		{"the same of >>!", ". >>! ~/d/k.sh\n", "bad d/k.sh"},
+		{"the same of >&!", ". >&! ~/d/k.sh\n", "bad d/k.sh"},
+		{"the same with a continued line after the !", ". >!\\\n ~/d/k.sh\n", "bad d/k.sh"},
+		{"the same with a continued line before the !", ". >\\\n! ~/d/k.sh\n", "bad d/k.sh"},
+		{"an eval that is bash's command behind >!", ">! eval x\n", "bad"},
+		{"a source that is bash's command behind >!", ">! . ~/d/k.sh\n", "bad d/k.sh"},
+		{"a built name for bash's export behind >!", "export >! \"$n=v\"\n", "bad"},
+		{"a name for bash's export behind >!", "export >! SEAT_API_KEY=v\n", "SEAT_API_KEY bad"},
+		{"a group that is bash's command behind >!", ">! { export SEAT_API_KEY; }\n", "SEAT_API_KEY bad"},
+		{"zsh's and csh's >!, whose file is bash's command", ">! ~/f export SEAT_API_KEY\n", "SEAT_API_KEY bad"},
+		{"zsh's and csh's >>!, whose file is bash's command", ">>! ~/f export SEAT_API_KEY\n", "SEAT_API_KEY bad"},
+		{"zsh's >&!, whose file is bash's command", ">&! ~/f export SEAT_API_KEY\n", "SEAT_API_KEY bad"},
+		{"zsh's source behind >! and a file, which bash sources", ". >! ~/f ~/d/k.sh\n", "bad d/k.sh"},
+		{"a word behind <>!", ". <>! ~/d/k.sh\n", "bad d/k.sh"},
+		{"an argument after >!, which is zsh's file", "echo x >! eval\n", "bad"},
+		{"an argument after >! and a file, which is bash's argument", "echo x >! ~/f eval\n", "bad"},
+		{"a file named !", "> ! export SEAT_API_KEY\n", "SEAT_API_KEY"},
+		{"a file with a ! first", ">!f export SEAT_API_KEY\n", "SEAT_API_KEY"},
+		{"a quoted !", ">'!' export SEAT_API_KEY\n", "SEAT_API_KEY"},
 
 		{"a file named !, then a newline", "echo x >!\nexport SEAT_API_KEY=v\n", "SEAT_API_KEY"},
 		{"a file named !, then a ;", "echo x >!; eval x\n", "bad"},
+		{"a file named !, then a &", "echo x >!& export SEAT_API_KEY\n", "SEAT_API_KEY"},
+		{"a file named !, then a redirection", ">! 2>/x export SEAT_API_KEY\n", "SEAT_API_KEY"},
 		{"csh's >>&", "x >>& f; eval x\n", "bad"},
-		{"an argument after >!", "echo x >! eval\necho x >! ~/f eval\n", ""},
+		{"an argument after a file named !", "echo x > ! eval\necho x >!f eval\necho x >'!' eval\n", ""},
 		{"a word that ends in a digit", "echo a2>x eval y\n", ""},
 		{"a quoted digit", "\"2\">x eval x\n", ""},
 		{"process substitutions", "diff <(a) <(b)\n", ""},
 		{"a process substitution as a target", "exec > >(tee x)\n", ""},
+	})
+}
+
+// zsh has operators that end in |, or in ! behind >>&, and no other shell reads
+// them so: dash reads &>| as a & and a >|, and bash and dash refuse the rest. A
+// file with one is incomplete. The command behind its file is read, but not
+// behind >>&!, where every shell that knows it reads words of the first command.
+func TestShellZshRedirectionOperators(t *testing.T) {
+	var forms []shellForm
+	for _, op := range []string{"&>|", ">>|", ">&|", ">>&|", ">>&!", "&>\\\n|", ">>&\\\n|"} {
+		source, export := "bad d/k.sh", "SEAT_API_KEY bad"
+		if op == ">>&!" {
+			source, export = "bad", "bad"
+		}
+		forms = append(forms,
+			shellForm{"a source behind " + op, "true " + op + " ~/f . ~/d/k.sh\n", source},
+			shellForm{"an eval behind " + op, "true " + op + " ~/f eval x\n", "bad"},
+			shellForm{"an export behind " + op, "true " + op + " ~/f export SEAT_API_KEY\n", export},
+			shellForm{"a source around " + op, ". " + op + " ~/f ~/d/k.sh\n", "bad d/k.sh"})
+	}
+	checkShellForms(t, bashFile, append(forms, []shellForm{
+		{"a pipe behind a redirection's file", "echo x >/x | cat\necho x &>/x | cat\necho x >&2 | cat\n", ""},
+		{"a pipe behind a file named !", "echo x >! | export SEAT_API_KEY\n", "SEAT_API_KEY"},
+		{"a >| of every shell", "echo x >| ~/f eval\n", ""},
+	}...))
+}
+
+// dash ends the command at the & of a &> or &>>, and the words behind the file
+// are another command; bash and zsh read them as words of the first one. Such a
+// file is incomplete, and what it sets in either reading is found. With no word
+// behind the file the shells set the same.
+func TestShellBothOutputsToAFile(t *testing.T) {
+	var forms []shellForm
+	for _, op := range []string{"&>", "&>>"} {
+		forms = append(forms,
+			shellForm{"a source that is dash's command behind " + op, "true " + op + "/x . ~/d/k.sh\n", "bad d/k.sh"},
+			shellForm{"an eval that is dash's command behind " + op, "true " + op + "/x eval x\n", "bad"},
+			shellForm{"an export that is dash's command behind " + op, "true " + op + "/x export SEAT_API_KEY\n", "SEAT_API_KEY bad"},
+			shellForm{"a source of bash's around " + op, ". " + op + "/x ~/d/k.sh\n", "bad d/k.sh"},
+			shellForm{"an export of bash's around " + op, "export " + op + "/x SEAT_API_KEY\n", "SEAT_API_KEY bad"},
+			shellForm{"a command of bash's that starts with " + op, op + "/x export SEAT_API_KEY\n", "SEAT_API_KEY bad"},
+			shellForm{"a word behind " + op + " and another redirection", "true " + op + "/x 2>/y . ~/d/k.sh\n", "bad d/k.sh"},
+			shellForm{"a word behind " + op + "!", "true " + op + "! ~/f eval x\n", "bad"},
+			shellForm{"zsh's source around " + op + "!", ". " + op + "! ~/f ~/d/k.sh\n", "bad d/k.sh"},
+
+			shellForm{"the end of the line behind " + op, "cmd a " + op + "/dev/null\n{ cmd; } " + op + " /x\nexec " + op + " >(tee x)\n", ""},
+			shellForm{"the end of the file behind " + op, "cmd a " + op + "/dev/null", ""},
+			shellForm{"an operator behind " + op, "cmd " + op + "/x; cmd " + op + "/x && cmd " + op + "/x || cmd " + op + "/x | cmd " + op + "/x &\n", ""},
+			shellForm{"the end of a group behind " + op, "(cmd " + op + "/x)\nf() { cmd " + op + "/x }\n", ""},
+			shellForm{"a condition with " + op, "if cmd a " + op + "/dev/null; then x; fi\n", ""},
+			shellForm{"another redirection behind " + op, "cmd " + op + "/x </y 2>&1\ncat " + op + "/x <<E\na b\nE\n", ""},
+			shellForm{"a command on the next line of " + op, "cmd " + op + "/x\nexport SEAT_API_KEY\n", "SEAT_API_KEY"})
+	}
+	checkShellForms(t, bashFile, forms)
+	checkShellForms(t, fishFile, []shellForm{{"fish's &>", "cmd &>/x eval\n", ""}})
+}
+
+// Digits or a {NAME} with a redirection right behind them are a descriptor for
+// bash, but not where they are the delimiter of a here-document. dash knows
+// descriptors of one digit only: for it 10 and {k} are words, and so the file of
+// a source.
+func TestShellDescriptorThatIsAWord(t *testing.T) {
+	forms := []shellForm{
+		{"a delimiter like a named descriptor", "cat <<{E}>f\nb\n{E}\n. ~/d/k.sh\nf\n", "d/k.sh"},
+		{"a delimiter of digits", "cat <<10>f\nb\n10\nexport SEAT_API_KEY=v\nf\n", "SEAT_API_KEY"},
+		{"a delimiter of digits behind <<-", "cat <<-10>f\nb\n\t10\nexport SEAT_API_KEY=v\nf\n", "SEAT_API_KEY"},
+		{"a delimiter of digits before an input", "cat <<10<f\nb\n10\nexport SEAT_API_KEY=v\nf\n", "SEAT_API_KEY"},
+		{"dash's source of a file 10", ". 10>f\n", "bad"},
+		{"dash's source of a file {k}", ". {k}>f\n", "bad"},
+		{"dash's source of a file 10 and bash's of another", ". 10>f ~/d/k.sh\n", "bad d/k.sh"},
+
+		{"a source with a descriptor of one digit", ". 1>f ~/d/k.sh\n", "d/k.sh"},
+		{"a source behind dash's target 10", ". >10>f ~/d/k.sh\n", "d/k.sh"},
+		{"a named descriptor of another command", "exec {fd}>/x\ncmd {fd}>/x 10>/y\n", ""},
+	}
+	for _, op := range []string{">", ">>", "<", "<>", ">|", ">&", "<&", "<<<"} {
+		for _, w := range []string{"1", "10", "{k}"} {
+			forms = append(forms, shellForm{"an export behind " + op + w + " and another redirection", op + w + ">/x export SEAT_API_KEY\n", "SEAT_API_KEY"})
+		}
+	}
+	checkShellForms(t, bashFile, forms)
+}
+
+// A { opens a group only as the first word of a command. Behind an assignment,
+// a word that looks like one or a word that runs a command it is a word, and a
+// function it seems to belong to ends at the next }.
+func TestShellBraceThatOpensNoGroup(t *testing.T) {
+	var forms []shellForm
+	for _, w := range []string{"'A=1'", `\A=1`, `"A=1"`, "'A[0]=1'", "A[0]'=1'", "A=1", "A[0]=1", "A[0]+=1", "command", "exec", "builtin", "noglob", "A=1 {", "x {", "x }", "x", "exec time", "'time'", "'!'"} {
+		forms = append(forms, shellForm{"behind " + w, "f() { " + w + " {\n}\ndeclare SEAT_API_KEY=v\n", "SEAT_API_KEY"})
+	}
+	checkShellForms(t, bashFile, append(forms, []shellForm{
+		{"a quoted {", "f() { '{'\n}\ndeclare SEAT_API_KEY=v\n", "SEAT_API_KEY"},
+		{"an escaped {", "f() { \\{\n}\ndeclare SEAT_API_KEY=v\n", "SEAT_API_KEY"},
+		{"a { that is an argument of export", "export { SEAT_API_KEY\n", "SEAT_API_KEY bad"},
+		{"a function that is an argument", "'A=1' function g {\ndeclare SEAT_API_KEY=v\n", "SEAT_API_KEY"},
+		{"a function behind an assignment", "A=1 function g {\ndeclare SEAT_API_KEY=v\n", "SEAT_API_KEY"},
+		{"a function behind a word that runs a command", "command function g {\ndeclare SEAT_API_KEY=v\n", "SEAT_API_KEY"},
+		{"a quoted function", "'function' g {\ndeclare SEAT_API_KEY=v\n", "SEAT_API_KEY"},
+		{"a quoted assignment is a command's name", "'A=1' eval x\n", ""},
+		{"an eval of a brace alone", "eval {\n", ""},
+		{"an eval of a brace and more", "eval { \"export SEAT_API_KEY=v; }\"\n", "bad"},
+		{"a quoted assignment of a key", "'SEAT_API_KEY=v' x\n", "SEAT_API_KEY"},
+
+		{"a group behind time and !", "f() { time { declare SEAT_API_KEY=v; }; ! { declare SEAT_API_KEY=v; }; declare SEAT_API_KEY=v; }\n", ""},
+		{"a function's own variable", "function g { declare SEAT_API_KEY=v; }\ntime function h { declare SEAT_API_KEY=v; }\n", ""},
+		{"zsh's function of two names", "function g h { export SEAT_API_KEY=v }\n", "SEAT_API_KEY"},
+		{"a group behind an assignment's end", "f() { A=1; { declare SEAT_API_KEY=v; }; declare SEAT_API_KEY=v; }\n", ""},
+	}...))
+}
+
+// Nor does a [[ start a conditional there, and behind a redirection no word is a
+// reserved one: what follows a || is a command.
+func TestShellReservedWordThatIsNone(t *testing.T) {
+	var forms []shellForm
+	for _, w := range []string{"A[0]=1 [[", "A=1 [[", "2>f [[", ">f [[", ">f 2>&1 [[", "command [[", "'[['", `\[[`, "A=1 2>f [["} {
+		forms = append(forms,
+			shellForm{"a source behind " + w, w + " x || . ~/d/k.sh\n", "d/k.sh"},
+			shellForm{"an eval behind " + w, w + " x || eval EV=1\n", "bad"},
+			shellForm{"an export behind " + w, w + " x || export SEAT_API_KEY=v\n", "SEAT_API_KEY"})
+	}
+	for _, w := range []string{"2>f {", ">f {", "2>f function g {", "<<E {\nE", "2>f ! {", "time -p# {", "time -p -p {", "time '-p' {", "time -p 2>f {"} {
+		forms = append(forms, shellForm{"a function's end behind " + w, "f() {\n" + w + "\n}\ndeclare SEAT_API_KEY=v\n", "SEAT_API_KEY"})
+	}
+	checkShellForms(t, bashFile, append(forms, []shellForm{
+		{"a source behind a here-document and [[", "<<E [[ x || . ~/d/k.sh\nE\n", "d/k.sh"},
+		{"a function behind a redirection", "2>f function g {\ndeclare SEAT_API_KEY=v\n", "SEAT_API_KEY"},
+		{"zsh's conditional behind a redirection", "if >f [[ a ]] export SEAT_API_KEY=v\n", "SEAT_API_KEY"},
+
+		{"a conditional and a redirection", "[[ a && b ]] >f\n[[ a || eval ]] 2>f\n", ""},
+		{"a conditional behind if", "if [[ a || eval ]]; then x; fi\n", ""},
+		{"a conditional behind !", "! [[ a || eval ]]\n", ""},
+		{"a conditional behind time", "time [[ a || eval ]]\ntime -p [[ a || eval ]]\n", ""},
+		{"a conditional on the line behind a redirection", "x 2>f\n[[ a || eval ]]; >f\n[[ a || eval ]]\n", ""},
+		{"a function with a redirection", "f() { declare SEAT_API_KEY=v; } 2>f\ng() { { x; } 2>f; declare SEAT_API_KEY=v; }\n", ""},
+		{"a group behind time -p", "f() { time -p { x; }; declare SEAT_API_KEY=v; }\n", ""},
+	}...))
+}
+
+// A backslash at the end of a line quotes nothing: the word goes on.
+func TestShellAssignmentOverTwoLines(t *testing.T) {
+	checkShellForms(t, bashFile, []shellForm{
+		{"before a source", "A\\\n=1 . ~/d/k.sh\n", "d/k.sh"},
+		{"before an eval", "A\\\nB=1 eval EV=1\n", "bad"},
+		{"an addition", "A\\\n+=1 . ~/d/k.sh\n", "d/k.sh"},
+		{"split behind the =", "A=\\\n1 . ~/d/k.sh\n", "d/k.sh"},
+		{"of a key", "SEAT_API\\\n_KEY=v\n", "SEAT_API_KEY"},
+		{"a quoted name", "\\A\\\n=1 eval x\n", ""},
+	})
+}
+
+// An empty process substitution is no word for bash, so the word behind it is
+// the command.
+func TestShellProcessSubstitutionAsACommand(t *testing.T) {
+	checkShellForms(t, bashFile, []shellForm{
+		{"before a source", "<( ) . ~/d/k.sh\n", "bad d/k.sh"},
+		{"before a command that runs a source", "<( ) command . ~/d/k.sh\n", "bad d/k.sh"},
+		{"a >( ) before a source", ">( ) . ~/d/k.sh\n", "bad d/k.sh"},
+		{"behind an assignment", "A=1 <( ) . ~/d/k.sh\n", "bad d/k.sh"},
+		{"behind a word that runs a command", "command <( ) . ~/d/k.sh\n", "bad d/k.sh"},
 	})
 }
 
@@ -393,6 +572,28 @@ func TestShellCommandAfterAConditional(t *testing.T) {
 		{"the end of a function", "f() { [[ -n $1 ]] }\ndeclare SEAT_API_KEY=v\n", "SEAT_API_KEY"},
 		{"a list", "[[ -r x ]] && [[ -n $1 ]] || echo x\nif [[ a == b ]]; then echo; fi\n", ""},
 		{"a function's own variable after one", "f() { [[ -n $1 ]] && local SEAT_API_KEY=v; }\n", ""},
+	})
+}
+
+// A "<(" in a conditional that is not closed before the ]] hides nothing: the
+// file is incomplete and the lines after it are read.
+func TestShellProcessSubstitutionInAConditional(t *testing.T) {
+	const after = "\nexport SEAT_API_KEY=v\ncase x in x) ;; esac\n" // its ) would close the "<("
+	checkShellForms(t, bashFile, []shellForm{
+		{"not closed before the ]]", "[[ a == [<(] ]]" + after, "SEAT_API_KEY bad"},
+		{"a >( not closed before the ]]", "[[ a == [>(] ]]" + after, "SEAT_API_KEY bad"},
+		{"not closed, right before the ]]", "[[ a == <( ]]" + after, "SEAT_API_KEY bad"},
+		{"not closed, before a ]] and an operator", "[[ a == <( b ]]&& x" + after, "SEAT_API_KEY bad"},
+		{"not closed before a ]] on two lines", "[[ a == [<(] ]\\\n]" + after, "SEAT_API_KEY bad"},
+		{"with a ]] in it", "[[ -r <([[ a ]] && b) ]]\nexport SEAT_API_KEY=v\n", "SEAT_API_KEY bad"},
+		{"not closed at all", "[[ a == <( b ]]\nexport SEAT_API_KEY=v\n", "SEAT_API_KEY bad"},
+		{"not closed, in a second conditional", "[[ a == <( b ]]\n[[ a == <( b ]]" + after, "SEAT_API_KEY bad"},
+		{"many that are not closed", strings.Repeat("[[ a == <( <( b ]]\n", 1<<15) + "export SEAT_API_KEY=v\n", "SEAT_API_KEY bad"},
+
+		{"a command", "[[ -r <(cmd) ]] && x\n", ""},
+		{"a list of commands", "[[ -r <(a; eval b\neval c) && -n $(<(d)) ]] && x\n", ""},
+		{"a command with a class in a pattern", "[[ -s <(grep '[[:digit:]]' f) ]] && x\n", ""},
+		{"a name after a command", "[[ -r <(a; b) ]]\nexport SEAT_API_KEY=v\n", "SEAT_API_KEY"},
 	})
 }
 

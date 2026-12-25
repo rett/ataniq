@@ -226,7 +226,7 @@ with `#` are ignored):
 | `crondeny`, `cronallow`, `atdeny`, `atallow ACCOUNT yes`, `no`, `nofile` or `unreadable` | whether the desk account is a whole line of that file (`nofile`: an allow file that is not there); no other name of those files is printed |
 | `yama N` or `yama missing` | `/proc/sys/kernel/yama/ptrace_scope` |
 | `sysctl ORDER PATH VALUE` | each assignment of `kernel.yama.ptrace_scope` in `/etc/sysctl.d`, `/run/sysctl.d`, `/usr/local/lib/sysctl.d` and `/usr/lib/sysctl.d` (by file name across them, an earlier folder hiding a file of the same name) and then in `/etc/sysctl.conf` |
-| `sockunit KEY VALUE` | the `[Socket]` lines of the socket unit, read as systemd reads them (leading blanks stripped; blank and comment lines skipped; an empty value as `-`); a line of that section the check cannot read as `KEY=VALUE`, or that ends in a backslash, is a `badline sockunit N`, a stop. The unit is not read, and has no `sockunit` record, when it is a link or when `/etc/systemd` or `/etc/systemd/system` is |
+| `sockunit KEY VALUE` | the `[Socket]` lines of the socket unit, read as systemd reads them (leading blanks stripped; blank and comment lines skipped; an empty value as `-`); a line of that section the check cannot read as `KEY=VALUE`, or that ends in a backslash, is a `badline sockunit N`, a stop. The unit is not read, and has no `sockunit` record, when it is a link or when `/etc/systemd` or `/etc/systemd/system` is, nor when it or one of the two folders is not root's or can be written by its group or by others |
 | `unit KIND PATH` or `unit l PATH -> TARGET` | each entry named like the socket unit, like its drop-in folder or like the prefix folder `ataniqd-.socket.d`, in the system unit search paths, two levels down; and, of a folder `socket.d` that lies directly in a search path, each `*.conf` file or link, or `socket.d` itself when it is a link (never followed) or on another filesystem than its search path (kind `d`, not entered); and each link directly in a search path whose name ends in `.socket` (not the unit's own) and whose target contains `ataniqd-desk.socket` (it is a finding only when that is one of the target's parts; the target is not resolved or opened). Any other `socket.d` with no `*.conf` gives no record |
 | `badname PATH`, `badline WHAT N` | something the collector could not list safely or parse: a stop |
 
@@ -457,8 +457,9 @@ manager as the layout says: the socket is not owned by root with the desk group
 and mode 0660; or the socket unit is missing, is not a regular file of root that
 others cannot write, stands below a folder that is a link, is not root's or can
 be written by others (`/etc/systemd` and `/etc/systemd/system`, and any other
-folder above it; the kit reads no unit through a link there, and a unit that
-someone else can replace after the check is never clean), or does not set `ListenStream` to the desk socket's path,
+folder above it; the kit does not read the unit through a link there, nor when
+it or one of those two folders is not root's or can be written by others, and a
+unit that someone else can replace after the check is never clean), or does not set `ListenStream` to the desk socket's path,
 `SocketUser` to root, `SocketGroup` to the desk group, `SocketMode` to 0660 and
 `FileDescriptorName` to the descriptor name, once each (and no other way to
 listen); or it gives a `Service` other than the daemon's unit, or an `Accept`
