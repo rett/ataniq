@@ -21,8 +21,9 @@
 #
 #   --dry        not as root. It reads no host file and checks only its
 #                arguments. It prints the order of a removal, each step with
-#                who types it, the form of the owner's word and the form of
-#                the plan.
+#                who types it, the commands of the agent kit's step
+#                exchange-off, the form of the owner's word and the form of
+#                the plan. It runs none of what it prints.
 #   --self-test  not as root. It judges the cases of remove-kit-self-test/ in
 #                place: the plan goldens, every refusal, and the search's
 #                pruning, filtering and cap. Each case's files stand in for
@@ -46,13 +47,14 @@
 # Who runs what. --run is root's on the scratch machine only, never on the
 # authority host or the AI host: it refuses a host that shows a production
 # marker of internal/hostlayout or that lacks the dev configuration folder.
-# The owner types the word file; only root confirms a plan. Every folder from /
+# The lead types it there as root, each run logged, and only with the owner's
+# word file for that project; so it types the daemon's admin retire. The owner
+# types the word file, and no agent does. Every folder from /
 # down to the project's inputs folder and to the launcher's folder is root's
 # and closed to group and others, or the kit reads no file in them
 # (inputs-parent), as the agent kit and the dev bring-up make them (root:root
-# 0755). An agent runs only
-# --dry and --self-test, and only once the repository's rule file lists this
-# kit.
+# 0755). Any other agent runs only --dry and --self-test, never as root, as the
+# repository's rule file says.
 #
 # The kit never runs git, ssh, sudo, su, runuser, an editor, an interpreter, or
 # any file of the workspace, the upstream or the managed executable folder;
@@ -63,7 +65,8 @@
 # never opens, lists or prints a name below the workspace: rm -rf
 # --one-file-system removes it whole, its error output discarded. It opens no
 # recording and prints no name, size or time of one: a hit of a search below the
-# recordings folder is shown as that project's folder. It asks no daemon and
+# recordings folder is shown as that project's folder. It looks at no exported
+# capture: the plan names the exports folder alone. It asks no daemon and
 # restarts nothing.
 #
 # SAMPLE STAND-INS. A sample has no real account numbers, account database,
@@ -105,6 +108,7 @@ ME=remove-kit.sh
 
 # The layout, each value from its source.
 L_CONFIG=/etc/ataniq-devlaunch # hostlayout dev ConfigDir
+L_LIB=/usr/lib/ataniq-devlaunch # hostlayout dev LibDir
 L_LAUNCHER_PROJECTS=/etc/ataniq-devlaunch/launcher/projects # hostlayout dev LauncherProjects
 L_SANDBOX_INPUTS=/etc/ataniq-devlaunch/sandbox-inputs # hostlayout dev SandboxInputs
 L_INSTANCE_RUN=/run/ataniq-devlaunch-instance # hostlayout dev InstanceRun
@@ -139,21 +143,23 @@ TOOLS='id awk sed tr cat wc find stat date mv rm rmdir ls sha256sum getent userd
 TOOLS_HOST='getent userdel groupdel systemctl chown'
 TOOLS_SAMPLE='mkdir cp chmod'
 
-# The order of a removal, each step with who types it: desk (at the desk),
-# owner (the owner, with no command on the host), collector (the collector's
-# own commands), root (as root; on the scratch machine the lead types them,
-# each logged) and root, owner (a root step that only the owner types).
+# The order of a removal, each step with who types it: owner (the owner, with
+# no root command on the host), desk (at the desk), collector (the coordinating
+# lead, as the collecting account), root, lead (a root step that the lead types
+# on the scratch machine, each logged) and root, owner (a root step that only
+# the owner types).
 K_WHO='
+commit owner
 stop desk
 end-login owner
 collect collector
 compare collector
-exchange-off root
-retire root
+exchange-off root, lead
+retire root, lead
 word root, owner
-plan root
-apply root
-tell-daemon root
+plan root, lead
+apply root, lead
+tell-daemon root, lead
 '
 
 K_WORD_HOURS=24 # the word is at most this old, and not in the future
@@ -169,6 +175,10 @@ K_CAPTURE_SWITCH=capture # the holder's captureSwitchFolder below the switch fol
 K_CAPTURE_FOLDER=capture # the holder's captureFolderName below the project's recordings folder
 K_KEPT='Kept recordings stay readable by the desk until the age rule deletes them.'
 K_AGE_RULE="The age rule of the recordings is for every project and stays: when no project's folder is left below $L_RECORDINGS, the agent kit's step recordings-age-off removes it."
+K_EXPORTS=$L_RECORDINGS-exports # agent-kit.sh K_EXPORTS: the owner's exported captures, which this kit does not touch
+K_EXPORTS_NOTE="exported captures lie in $K_EXPORTS and are the owner's: exports of the project, if any, stay"
+K_EXCHANGE_UNIT=ataniq-dev-exchange- # agent-kit.sh K_EXCHANGE_UNIT
+K_EXCHANGE_UNITS=/etc/systemd/system # agent-kit.sh K_EXCHANGE_UNITS
 K_GATE_NOTE='the render broker reads this file once at its start: after removing the entry, restart the dev render broker by hand'
 
 # The folders the kit reads for references and units, and the temporary
@@ -2285,6 +2295,7 @@ plan_states() {
 plan_recordings() {
   p "step 9 recordings: $ST_9"
   prun 9 "$ST_9" "rm -f -- $D_CAPTURE_SWITCH $D_SWITCH"
+  p "  note: $K_EXPORTS_NOTE"
   if ! state recordings; then
     p "  note: the project has no recordings folder"
     return 0
@@ -2781,16 +2792,28 @@ dry_step() {
   say "step $1 ($WHO): $2"
 }
 
+# dry_cmd COMMAND: prints one command of a step. Nothing here runs it.
+dry_cmd() { say "    $1"; }
+
 do_dry() {
   _n=$A_PROJECT
   _d=$L_SANDBOX_INPUTS/$_n
-  say "$ME --dry: the removal of the project $_n, in this order. Each step names who types it."
+  _u=$K_EXCHANGE_UNIT$_n
+  say "$ME --dry: the removal of the project $_n, in this order. Each step names who types it. A root, lead step is a root step that the lead types on the scratch machine only, each logged. No agent types a step of the owner's."
+  dry_step commit "before the last stop, the owner sends the lead of the project a message from the desk: commit your work. Only the owner sends it, and only once the desk takes messages. What is not committed after that is given up, and nobody looks at the workspace."
   dry_step stop 'stop the lead and every coordinator of the project.'
   dry_step end-login "the agent kit's end-login and remove-login, for a lead that holds a login of the owner's account."
-  dry_step collect 'one last fetch --remote through the exchange.'
-  dry_step compare "the branches: compare the lead's ref in the exchange mirror with the hash the lead last showed, and show the owner."
-  dry_step exchange-off "the agent kit's step exchange-off."
-  dry_step retire "$L_DAEMON_EXE admin retire --project $_n"
+  dry_step collect 'with the lead stopped, one last ataniq-intake fetch --remote through the exchange.'
+  dry_step compare "ataniq-intake branches: compare the lead's ref in the exchange mirror with the hash the lead last showed, and show the owner."
+  dry_step exchange-off "the agent kit's step exchange-off, after the last fetch and before every other root step: a socket that is still on starts a process as the workload account at each connection. Type every command, also when an earlier one says that the unit is not loaded or that its file does not exist. The last must not print active. The commands:"
+  dry_cmd "systemctl stop $_u.socket"
+  dry_cmd "systemctl disable $_u.socket"
+  dry_cmd "systemctl stop '$_u@*.service'"
+  dry_cmd "rm -f -- $K_EXCHANGE_UNITS/$_u.socket $K_EXCHANGE_UNITS/$_u@.service"
+  dry_cmd "systemctl daemon-reload"
+  dry_cmd "systemctl is-active $_u.socket"
+  dry_step retire "$L_LIB/$L_DAEMON_EXE admin retire --project $_n"
+  say "  It must print $_n: retired N, then $_n: removed no, and exit 0. On a line $_n: left M (CODES) between them, type it again."
   dry_step word "type the word file $_d/lead.remove, root's, mode 0600, one link, at most $K_WORD_HOURS hours before the apply, in exactly this form:"
   say "    project $_n"
   say '    login ended'
@@ -2799,7 +2822,8 @@ do_dry() {
   say "  or commits given-up with one line given-up REFNAME for each ref given up, recordings keep to keep the recordings, and a line upstream /ABSOLUTE/PATH to remove the upstream too."
   dry_step plan "$ME --run --project $_n"
   dry_step apply 'the same with --confirm DIGEST'
-  dry_step tell-daemon "$L_DAEMON_EXE admin retire --project $_n once more"
+  dry_step tell-daemon "$L_LIB/$L_DAEMON_EXE admin retire --project $_n"
+  say "  The same command once more: the daemon reads the mark of the removal, and the last line must be $_n: removed yes."
   say "The plan of --run, in this order; each step is do or already from what the host holds:"
   say "  1 record: write $_d/lead.removing (root, 0600): the line, the four numbers, the two names, the word's choices; an old $_d/lead.removed of an earlier removal is removed first"
   say "  2 stamp: remove $_d/lead.provisioned"
@@ -2809,7 +2833,7 @@ do_dry() {
   say "  6 recheck: again; on a hit put the line back"
   say "  7 workspace: rm -rf --one-file-system -- WORKSPACE"
   say "  8 upstream: the same, when the word names it"
-  say "  9 recordings: remove the switches $L_RECORDING_SWITCH/$K_CAPTURE_SWITCH/$_n and $L_RECORDING_SWITCH/$_n, then $L_RECORDINGS/$_n whole; on the word recordings keep, that folder is given to root and the group $L_DESK_GROUP instead. $K_KEPT"
+  say "  9 recordings: remove the switches $L_RECORDING_SWITCH/$K_CAPTURE_SWITCH/$_n and $L_RECORDING_SWITCH/$_n, then $L_RECORDINGS/$_n whole; on the word recordings keep, that folder is given to root and the group $L_DESK_GROUP instead. $K_KEPT Exports of the project's captures in $K_EXPORTS stay"
   say "  10 temp: the files of the two accounts in /tmp, /var/tmp and /dev/shm"
   say "  11 search: the whole search again"
   say "  12 accounts: userdel of each account, groupdel of a group left with no member"
@@ -2978,8 +3002,8 @@ st_tables() {
   _stm=$(printf '%s\n' "$L_MARKERS" | awk 'NF == 2 { n++ } END { print n + 0 }')
   if [ "$_stm" = 9 ]; then st_ok 'markers: nine rows'; else st_bad "markers: $_stm rows, want 9"; fi
   _stw=$(printf '%s\n' "$K_WHO" | awk 'NF { printf "%s ", $1 }')
-  if [ "$_stw" = 'stop end-login collect compare exchange-off retire word plan apply tell-daemon ' ]; then
-    st_ok 'the order of a removal: ten steps'
+  if [ "$_stw" = 'commit stop end-login collect compare exchange-off retire word plan apply tell-daemon ' ]; then
+    st_ok 'the order of a removal: eleven steps'
   else
     st_bad "the order of a removal is $_stw"
   fi

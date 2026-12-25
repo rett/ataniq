@@ -50,6 +50,7 @@ step 8 upstream: do
   run: rm -rf --one-file-system -- /srv/devlaunch-sample/upstream/alpha.git
 step 9 recordings: do
   run: rm -f -- /etc/ataniq-devlaunch/recording/capture/alpha /etc/ataniq-devlaunch/recording/alpha
+  note: exported captures lie in /var/lib/ataniq-devlaunch-recordings-exports and are the owner's: exports of the project, if any, stay
   note: the project's recordings folder holds a folder capture
   run: chown -R -h -P root:ataniq-desk-dev /var/lib/ataniq-devlaunch-recordings/alpha
   note: Kept recordings stay readable by the desk until the age rule deletes them.
@@ -81,4 +82,4 @@ step 14 mark: do
   file: /etc/ataniq-devlaunch/sandbox-inputs/alpha/lead.removed root root 0644
   run: rm -f -- /etc/ataniq-devlaunch/sandbox-inputs/alpha/lead.remove
   run: rm -f -- /etc/ataniq-devlaunch/sandbox-inputs/alpha/lead.removing
-plan sha256 6fb66593bab20ab5f16fbbd150a8e96dd7ace3bf97c6bd989f4b5a5df971cf44
+plan sha256 e90643494ce78cbc8366bab425bb0adfb5aca596349cb6981eb085539ee50cb9

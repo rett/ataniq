@@ -41,6 +41,7 @@ step 8 upstream: already
   run: rm -rf --one-file-system -- /srv/devlaunch-sample/upstream/alpha.git
 step 9 recordings: already
   run: rm -f -- /etc/ataniq-devlaunch/recording/capture/alpha /etc/ataniq-devlaunch/recording/alpha
+  note: exported captures lie in /var/lib/ataniq-devlaunch-recordings-exports and are the owner's: exports of the project, if any, stay
   note: the project has no recordings folder
 step 10 temp: already
   check: the search lists in the temporary folders exactly the hits above
@@ -60,4 +61,4 @@ step 13 numbers: already
   note: the number search never enters the other projects' workspaces (/srv/devlaunch-sample/beta) or the inputs folder /etc/ataniq-devlaunch/sandbox-inputs/alpha: a file of the freed numbers there is not found
 step 14 mark: do
   run: rm -f -- /etc/ataniq-devlaunch/sandbox-inputs/alpha/lead.removing
-plan sha256 3c550797d7f1bd1ff08adc20602273b16e8e74b2eb6687340001b446eeb4de93
+plan sha256 750265541568ede5755ec39de71d8c0b609b322c68f74f2afd3cd25d7b3808f5

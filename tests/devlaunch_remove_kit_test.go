@@ -35,6 +35,7 @@ const (
 	drkAgeOff  = "The age rule of the recordings is for every project and stays: when no project's folder is left below " + drkRec + ", the agent kit's step recordings-age-off removes it."
 	drkUnseen  = "Work that was never committed in the workspace is destroyed unseen."
 	drkStays   = "The project's registration in the home ledger and its history in the journals stay; see what stays behind."
+	drkExports = "exported captures lie in " + drkRec + "-exports and are the owner's: exports of the project, if any, stay"
 	drkGate    = "the render broker reads this file once at its start: after removing the entry, restart the dev render broker by hand"
 )
 
@@ -354,6 +355,16 @@ func drkStates(out string) map[int]string {
 	return m
 }
 
+// drkOrder is the order of a removal that --dry prints: each step's name and
+// who types it.
+func drkOrder(out string) [][2]string {
+	var got [][2]string
+	for _, g := range regexp.MustCompile(`(?m)^step ([a-z-]+) \(([a-z, ]+)\): `).FindAllStringSubmatch(out, -1) {
+		got = append(got, [2]string{g[1], g[2]})
+	}
+	return got
+}
+
 func TestDevLaunchRemoveKit(t *testing.T) {
 	dlakUnprivileged(t)
 	t.Run("Dry", func(t *testing.T) {
@@ -363,20 +374,19 @@ func TestDevLaunchRemoveKit(t *testing.T) {
 			t.Fatalf("--dry exited %d:\n%s", code, out)
 		}
 		p.check(t, "--dry", false)
-		want := [][2]string{{"stop", "desk"}, {"end-login", "owner"}, {"collect", "collector"}, {"compare", "collector"},
-			{"exchange-off", "root"}, {"retire", "root"}, {"word", "root, owner"}, {"plan", "root"}, {"apply", "root"}, {"tell-daemon", "root"}}
-		re := regexp.MustCompile(`(?m)^step ([a-z-]+) \(([a-z, ]+)\): `)
-		var got [][2]string
-		for _, g := range re.FindAllStringSubmatch(out, -1) {
-			got = append(got, [2]string{g[1], g[2]})
-		}
+		want := [][2]string{{"commit", "owner"}, {"stop", "desk"}, {"end-login", "owner"}, {"collect", "collector"}, {"compare", "collector"},
+			{"exchange-off", "root, lead"}, {"retire", "root, lead"}, {"word", "root, owner"}, {"plan", "root, lead"}, {"apply", "root, lead"}, {"tell-daemon", "root, lead"}}
+		got := drkOrder(out)
 		if !slices.Equal(got, want) {
 			t.Errorf("the order of a removal is\n%q\nwant\n%q", got, want)
 		}
 		for _, s := range []string{drkUnseen, drkStays,
-			"step retire (root): ataniqd-devlaunch admin retire --project alpha\n",
-			"step plan (root): remove-kit.sh --run --project alpha\n",
-			"step apply (root): the same with --confirm DIGEST\n",
+			"step commit (owner): before the last stop, the owner sends the lead of the project a message from the desk: commit your work. Only the owner sends it, and only once the desk takes messages. ",
+			"step retire (root, lead): /usr/lib/ataniq-devlaunch/ataniqd-devlaunch admin retire --project alpha\n",
+			"step plan (root, lead): remove-kit.sh --run --project alpha\n",
+			"step apply (root, lead): the same with --confirm DIGEST\n",
+			"step tell-daemon (root, lead): /usr/lib/ataniq-devlaunch/ataniqd-devlaunch admin retire --project alpha\n",
+			"/lead.remove, root's, mode 0600, one link, at most 24 hours before the apply, ",
 			"    project alpha\n    login ended\n    commits collected\n    recordings delete\n",
 			"\n  9 recordings: remove the switches " + drkSwitch + "/capture/alpha and " + drkSwitch + "/alpha, then " + drkRec + "/alpha whole; ",
 			"\n" + drkAgeOff + "\n"} {
@@ -388,6 +398,28 @@ func TestDevLaunchRemoveKit(t *testing.T) {
 			if !strings.Contains(out, "\n"+s+"\n") {
 				t.Errorf("--dry does not print the sentence %q as a line of its own", s)
 			}
+		}
+	})
+	t.Run("ExchangeOff", func(t *testing.T) {
+		// The commands of the agent kit's own golden, for this project.
+		_, steps, ok := strings.Cut(drkRead(t, filepath.Join(root(t), "qualification/devlaunch/agent-kit-self-test/golden-exchange/STEPS")), "\nstep exchange-off (root, lead): ")
+		if !ok {
+			t.Fatal("the agent kit's golden has no step exchange-off")
+		}
+		var want string
+		for _, l := range strings.Split(steps, "\n")[1:] {
+			c, ok := strings.CutPrefix(l, "    $ ")
+			if !ok {
+				break
+			}
+			want += "    " + strings.ReplaceAll(c, "ataniq-dev-exchange-sample", "ataniq-dev-exchange-alpha") + "\n"
+		}
+		if strings.Count(want, "\n") != 6 {
+			t.Fatalf("the agent kit's exchange-off is\n%s", want)
+		}
+		out, _ := drkRun(t, drkPath(t, drkOpts{}), "--dry", "--project", "alpha")
+		if !strings.Contains(out, " The commands:\n"+want+"step retire ") {
+			t.Errorf("--dry does not print the agent kit's commands of exchange-off\n%s\nright before the step retire:\n%s", want, out)
 		}
 	})
 	t.Run("SelfTest", func(t *testing.T) {
@@ -451,7 +483,7 @@ func TestDevLaunchRemoveKitLayout(t *testing.T) {
 	s := drkText(t)
 	fields := deskKitLayoutFields(t, "internal/hostlayout/layout_devlaunch.go", "dev")
 	got := dlakLLines(t, s)
-	for _, n := range []string{"L_CONFIG", "L_LAUNCHER_PROJECTS", "L_SANDBOX_INPUTS", "L_INSTANCE_RUN", "L_RENDER_GATE_PEERS",
+	for _, n := range []string{"L_CONFIG", "L_LIB", "L_LAUNCHER_PROJECTS", "L_SANDBOX_INPUTS", "L_INSTANCE_RUN", "L_RENDER_GATE_PEERS",
 		"L_HOLDER_PREFIX", "L_WORKLOAD_PREFIX", "L_UNIT_PREFIX", "L_DAEMON_EXE",
 		"L_RECORDINGS", "L_RECORDING_SWITCH", "L_DESK_GROUP"} {
 		if _, ok := got[n]; !ok {
@@ -491,8 +523,15 @@ func TestDevLaunchRemoveKitLayout(t *testing.T) {
 			t.Errorf("%s is %q, the holder's %s is %q", mine, k, theirs, h)
 		}
 	}
-	if agent := drkRead(t, filepath.Join(root(t), "qualification/devlaunch/agent-kit.sh")); !strings.Contains(agent, "\n  step recordings-age-off ") {
+	agent := drkRead(t, filepath.Join(root(t), "qualification/devlaunch/agent-kit.sh"))
+	if !strings.Contains(agent, "\n  step recordings-age-off ") {
 		t.Errorf("the agent kit has no step recordings-age-off")
+	}
+	for _, n := range []string{"K_EXPORTS", "K_EXCHANGE_UNIT", "K_EXCHANGE_UNITS"} {
+		re := regexp.MustCompile(`(?m)^` + n + `=(\S+) # `)
+		if k, a := re.FindStringSubmatch(s), re.FindStringSubmatch(agent); k == nil || a == nil || k[1] != a[1] {
+			t.Errorf("%s is %q, the agent kit's is %q", n, k, a)
+		}
 	}
 }
 
@@ -1442,7 +1481,15 @@ func TestDevLaunchRemoveKitNeverRuns(t *testing.T) {
 		}
 	})
 	t.Run("TheText", func(t *testing.T) {
+		// The commands of exchange-off are printed by dry_cmd, which only
+		// prints; every other line is held to the list.
+		const dry = "\ndry_cmd() { say \"    $1\"; }\n"
+		printed := regexp.MustCompile(`(?m)^  dry_cmd "[^"]*"$`)
 		s := drkText(t)
+		if n := len(printed.FindAllString(s, -1)); n != 6 || strings.Count(s, "dry_cmd") != 8 || !strings.Contains(s, dry) {
+			t.Errorf("the kit has %d lines of dry_cmd, want the six of exchange-off and a dry_cmd that prints", n)
+		}
+		s = printed.ReplaceAllString(s, "")
 		for _, re := range []string{`(?m)^\s*(git|ssh|sudo|su|runuser|chown|python3?|perl)\s`, `(?m)systemctl (start|stop|restart|enable|disable|reload|daemon-reload|kill)\b`,
 			`(?m)(userdel|groupdel) -`} {
 			if m := regexp.MustCompile(re).FindString(s); m != "" {
@@ -1824,6 +1871,9 @@ func TestDevLaunchRemoveKitRecordingsPlanWords(t *testing.T) {
 		}
 		if err := os.RemoveAll(r + drkRec + "/alpha/capture"); err != nil {
 			t.Fatal(err)
+		}
+		if strings.Count(plan, "\n  note: "+drkExports+"\n") != 1 || strings.Count(plan, "-exports") != 1 {
+			t.Errorf("the plan does not say once that the exports stay:\n%s", plan)
 		}
 		none, _ := drkPlan(t, p, r)
 		if !strings.Contains(none, "\n  note: the project's recordings folder holds no folder capture\n") {
