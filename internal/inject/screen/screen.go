@@ -2,9 +2,12 @@ package screen
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/charmbracelet/x/ansi"
 
 	"ataniq/internal/inject/versions"
 )
@@ -95,6 +98,24 @@ type Reading struct {
 	// CursorInComposer is true when the cursor is visible and on a row of
 	// the composer.
 	CursorInComposer bool
+	// ComposerRows is how many rows the composer box has, blank rows included
+	// (claude only; zero for codex and without a composer).
+	ComposerRows int
+	// CursorAtEnd is true when the cursor is visible, on the last row of the
+	// composer box and right behind the last character of that row, or, when
+	// that row is blank, at its first input column (claude only). False says
+	// nothing about where the cursor is. It is false too, with the cursor
+	// where typing left it, when
+	//   - the text ends in blanks: the snapshot may drop them, so the last
+	//     character is the last one that is not a blank;
+	//   - the last row is filled to the right edge of the screen: no column is
+	//     left behind it;
+	//   - the row holds characters whose width in cells is not sure (see cells);
+	//   - the composer shows only a hint: the cursor is before it.
+	//
+	// True does not rule out blanks behind the cursor: the screen does not show
+	// them.
+	CursorAtEnd bool
 	// Dialog is true when the bottom rows carry a mark of an open dialog;
 	// DialogMarks names the marks found. An open dialog replaces the
 	// composer, so Composer is false then.
@@ -189,6 +210,17 @@ func (r Reading) HoldsOnly(text string) bool {
 	return want != "" && r.Composer && squash(r.ComposerText) == want
 }
 
+// HoldsStartOf reports whether the composer holds a beginning of text and
+// nothing else, with blanks and line breaks removed from both, as in HoldsOnly.
+// The whole text counts as a beginning. Nothing does not: a composer that is
+// empty, or holds only blanks or blank rows, holds no beginning, and a text of
+// only blanks has none. It says what the composer holds and not who put it
+// there: one character that a person typed can be the beginning of a text.
+func (r Reading) HoldsStartOf(text string) bool {
+	have := squash(r.ComposerText)
+	return have != "" && r.Composer && strings.HasPrefix(squash(text), have)
+}
+
 // markerAlone is one marker for pasted text, as claude and codex draw it.
 var markerAlone = regexp.MustCompile(`^\[Pasted (text #[0-9]+( \+[0-9]+ lines?)?|Content [0-9]+ chars)\]$`)
 
@@ -196,6 +228,38 @@ var markerAlone = regexp.MustCompile(`^\[Pasted (text #[0-9]+( \+[0-9]+ lines?)?
 // text and nothing else but blanks.
 func (r Reading) HoldsOnlyMarker() bool {
 	return r.Composer && r.PastedMarker && markerAlone.MatchString(strings.TrimSpace(r.ComposerText))
+}
+
+// claudeMarker is one marker for pasted text as claude draws it, with its
+// number of lines.
+var claudeMarker = regexp.MustCompile(`^\[Pasted text #[0-9]+(?: \+([0-9]+) lines?)?\]$`)
+
+// PastedLines returns the number of lines that claude's marker for pasted text
+// shows, when the composer holds that one marker and nothing else but blanks
+// (HoldsOnlyMarker). A marker without a number of lines gives 0. ok is false, and
+// lines 0, for everything else: codex's marker, which counts characters, and a
+// number too large for an int. The number is the one the marker shows: a paste of
+// six lines was recorded as "+5 lines".
+//
+// The marker's own number (the 1 of "#1") is not returned, because it does not
+// say which paste the marker stands for: after an interrupted send claude 2.1.351
+// puts the same pasted text back under another number.
+func (r Reading) PastedLines() (lines int, ok bool) {
+	if !r.HoldsOnlyMarker() {
+		return 0, false
+	}
+	m := claudeMarker.FindStringSubmatch(strings.TrimSpace(r.ComposerText))
+	if m == nil {
+		return 0, false
+	}
+	if m[1] == "" {
+		return 0, true
+	}
+	n, err := strconv.Atoi(m[1])
+	if err != nil {
+		return 0, false
+	}
+	return n, true
 }
 
 // squash removes every blank and line break.
@@ -329,6 +393,32 @@ func choiceLine(rs []rune, glyph rune) bool {
 func cursorIn(s Snapshot, top, bottom int) bool {
 	return !s.CursorHidden && s.CursorY >= top && s.CursorY <= bottom &&
 		s.CursorX >= 0 && s.CursorX < s.Cols
+}
+
+// cells returns how many cells a row's characters take, and whether that is
+// sure. A terminal measures whole characters as they are drawn (the holder's
+// emulator does) or adds up the code points. Only a row for which both ways give
+// the same number is sure: a wide character and a letter with a combining mark
+// are, an emoji joined from several or widened by a selector is not.
+func cells(rs []rune) (n int, sure bool) {
+	row := string(rs)
+	n = ansi.StringWidth(row)
+	return n, n == ansi.StringWidthWc(row)
+}
+
+// cursorAtEnd reports whether the cursor is visible and at the end of row, the
+// last row of a claude composer: right behind its last character that is not a
+// blank, or, when the row holds only blanks, at the first input column. textFrom
+// is the offset behind the prompt glyph on the prompt row and 0 on any other.
+func cursorAtEnd(s Snapshot, row int, rs []rune, textFrom int) bool {
+	if !cursorIn(s, row, row) {
+		return false
+	}
+	if blank(rs[min(textFrom, len(rs)):]) {
+		return s.CursorX == 2
+	}
+	n, sure := cells(trimRight(rs))
+	return sure && s.CursorX == n
 }
 
 // emptyCursor reports whether the cursor is where it sits in an empty

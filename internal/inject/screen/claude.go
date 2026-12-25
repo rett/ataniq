@@ -290,12 +290,19 @@ func (c claude) Read(s Snapshot) Reading {
 		return unknown("footer is not one of the recorded footers")
 	}
 
+	// The prompt glyph is no text, and only the first row has it.
+	glyph := 0
+	if len(box) == 1 {
+		glyph = 1
+	}
 	r := Reading{
 		Known:            true,
 		Composer:         true,
 		Mode:             foot.mode,
 		Working:          foot.working,
 		CursorInComposer: cursorIn(s, upper+1, lower-1),
+		ComposerRows:     len(box),
+		CursorAtEnd:      cursorAtEnd(s, lower-1, box[len(box)-1], glyph),
 		BackgroundTask:   foot.shell,
 	}
 	for i := g.windowStart(); i <= g.last; i++ {

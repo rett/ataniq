@@ -41,6 +41,23 @@ type Entry struct {
 	// idle while its session has sent no report. Left out, idle needs an idle
 	// or done report. The rules of codex ask for the report in any case.
 	IdleWithoutReport bool
+	// ClearKey is the bytes that remove the row left of the cursor in the
+	// composer of this version. Empty means that the fence never removes text
+	// there, and it is empty for every version today. It may be set only
+	// together with recorded screens of the removal on this version, and a
+	// review. The one value it can have is one Ctrl+U, for claude: Lookup does
+	// not find an entry with any other (see clearKeyOK).
+	ClearKey string
+}
+
+// ctrlU is the one key that ClearKey may hold.
+const ctrlU = "\x15"
+
+// clearKeyOK is the table's check of ClearKey: empty, or one Ctrl+U for claude.
+// Another key, a second one behind it, or a key for another runtime is refused,
+// so that a new one is a deliberate change of this check.
+func (e Entry) clearKeyOK() bool {
+	return e.ClearKey == "" || e.Runtime == "claude" && e.ClearKey == ctrlU
 }
 
 // recordings are the files that hold the recorded window titles and OSC 7501
@@ -69,13 +86,14 @@ func Tested() []Entry {
 
 // Lookup returns the entry for a runtime and version, matching the version
 // exactly against the entry's version and its aliases. Anything that is not
-// in the table, and any empty value, is not found.
+// in the table, and any empty value, is not found, and neither is an entry
+// whose ClearKey the table's check refuses.
 func Lookup(runtime, version string) (Entry, bool) {
 	if runtime == "" || version == "" {
 		return Entry{}, false
 	}
 	for _, e := range table {
-		if e.Runtime == runtime && e.has(version) {
+		if e.Runtime == runtime && e.has(version) && e.clearKeyOK() {
 			return e.clone(), true
 		}
 	}

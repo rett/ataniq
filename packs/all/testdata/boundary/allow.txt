@@ -55,6 +55,7 @@ internal/inject/reading.go claude # Migration: Move the runtime-specific termina
 internal/inject/reading_test.go claude # Migration: Move the runtime-specific terminal readings and their examples into the packs at cutover.
 internal/inject/screen/built_test.go claude codex gpt # Migration: Move the runtime-specific terminal readings and their examples into the packs at cutover.
 internal/inject/screen/claude.go claude # Migration: Move the runtime-specific terminal readings and their examples into the packs at cutover.
+internal/inject/screen/clear_test.go claude codex # Migration: Move the runtime-specific terminal readings and their examples into the packs at cutover.
 internal/inject/screen/codex.go codex # Migration: Move the runtime-specific terminal readings and their examples into the packs at cutover.
 internal/inject/screen/doc.go claude codex # Migration: Move the runtime-specific terminal readings and their examples into the packs at cutover.
 internal/inject/screen/replay_test.go claude codex # Migration: Move the runtime-specific terminal readings and their examples into the packs at cutover.
