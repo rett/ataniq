@@ -1743,7 +1743,7 @@ judge_word() {
     return 0
   fi
   if [ "$F_word_ST" = absent ]; then
-    fail no-word "$D_WORD is missing: the owner types it (--dry prints its form)"
+    fail no-word "$D_WORD is missing: a word file is needed (--dry prints its form)"
     return 1
   fi
   set -- $F_word_ST
@@ -1805,17 +1805,17 @@ judge_word() {
       ;;
   esac
   if [ "$_jw_time" -gt "$F_NOW" ]; then
-    fail word-old "$D_WORD has a time in the future: the owner types it again"
+    fail word-old "$D_WORD has a time in the future: type it again"
     return 1
   fi
   if [ $((F_NOW - _jw_time)) -gt $((K_WORD_HOURS * 3600)) ]; then
-    fail word-old "$D_WORD is more than $K_WORD_HOURS hours old: the owner types it again"
+    fail word-old "$D_WORD is more than $K_WORD_HOURS hours old: type it again"
     return 1
   fi
   if [ "$F_mark_ST" != absent ]; then
     set -- $F_mark_ST
     if ! [ "$_jw_time" -gt "$6" ]; then
-      fail word-spent "$D_WORD was given for the earlier removal of $A_PROJECT: it is not younger than that removal's mark $D_MARK: the owner types a new one"
+      fail word-spent "$D_WORD was given for the earlier removal of $A_PROJECT: it is not younger than that removal's mark $D_MARK: a new word file is needed"
       return 1
     fi
   fi

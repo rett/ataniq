@@ -2275,7 +2275,7 @@ func TestDevLaunchRemoveKitSpentWord(t *testing.T) {
 		word   = drkInputs + "/alpha/lead.remove"
 		record = drkInputs + "/alpha/lead.removing"
 		mark   = drkInputs + "/alpha/lead.removed"
-		spent  = "refused: word-spent " + word + " was given for the earlier removal of alpha: it is not younger than that removal's mark " + mark + ": the owner types a new one\n"
+		spent  = "refused: word-spent " + word + " was given for the earlier removal of alpha: it is not younger than that removal's mark " + mark + ": a new word file is needed\n"
 	)
 	kit := func(t *testing.T, p drkPlain, r string, extra ...string) (string, int) {
 		t.Helper()
@@ -2585,6 +2585,13 @@ func TestDevLaunchRemoveKitGuide(t *testing.T) {
 	for _, l := range []string{"commits given-up", "given-up REFNAME", "recordings keep", "upstream /ABSOLUTE/PATH"} {
 		if !strings.Contains(rest, l) || !strings.Contains(flat, "`"+l+"`") {
 			t.Errorf("the kit or the section does not name the line %q of the word", l)
+		}
+	}
+	// Where the lead may type the word, a refusal that names the owner is wrong:
+	// it says what must happen, not who does it.
+	for _, l := range regexp.MustCompile(`(?m)^ *(?:refuse|fail) [a-z-]+ .*$`).FindAllString(drkText(t), -1) {
+		if strings.Contains(l, "the owner types") {
+			t.Errorf("a refusal says who types: %s", l)
 		}
 	}
 	hours := regexp.MustCompile(`(?m)^K_WORD_HOURS=([0-9]+) `).FindStringSubmatch(drkText(t))
