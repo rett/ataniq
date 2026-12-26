@@ -137,8 +137,8 @@
 // from 1 ([ControlVersion]): a request or a response carries its version in
 // the member "version", and one without it is version 1. A version 1 frame is
 // written without the member, so it is the bytes every earlier build wrote
-// and reads. The running daemon and holder are expected to come from one
-// build, which the daemon and ataniq-scratch check
+// and reads. A holder and the daemon that launches it are expected to come from
+// one build, which the daemon and ataniq-scratch check
 // against the holder's build identity before they launch or attach
 // (internal/leadholder/buildid, the refusal holder-version-skew); a frame of a
 // later version is refused by the v1 codec. A holder that cannot
@@ -148,6 +148,26 @@
 // read only the version from a payload that may have unknown fields, so that a
 // holder can answer a newer client with a refused-version notice and a client
 // can report a newer holder.
+//
+// A holder can be older than its daemon all the same. A managed lead can run on
+// over a planned restart, and the daemon that starts next, which may be of a
+// newer build, goes on with the holder that it finds. That holder refuses a
+// member or an operation that it does not know, and it never writes one that
+// came later. So a change of the control frames keeps to these rules:
+//
+//   - A new optional member of a request needs a sign in the [Status] first, as
+//     "takes_messages" is the sign for a message: the holder says there that it
+//     reads the member, and the daemon sends it only to a holder that says so.
+//     A new operation needs such a sign too.
+//   - A new member of a response or a status is optional, and what its absence
+//     means is written down with it.
+//   - A new version of the launch authentication does not replace the one
+//     before while the daemon still takes back holders that speak that one.
+//
+// The other way round there is no such promise: a daemon that is older than the
+// holder may fail to read its answers, and then closes the lead. The exchange
+// of a holder of version 3 is stored in testdata/holder-auth3, and a test plays
+// the daemon against it.
 //
 // The pre-start exchange has separate payload codecs on the same control
 // frame types. [ControlOffer] and [ControlHello] exchange protocol ranges
@@ -187,7 +207,7 @@
 // ([StartStatus.Released]): the judgement passed and nothing was released yet.
 // [StartStepAllowed] is the order of the phases. A scratch holder has no start
 // and its answer is as it was. The member adds no operation and no version: a
-// holder and a daemon come from one build.
+// holder and the daemon that launches it come from one build.
 //
 // # Peer file
 //

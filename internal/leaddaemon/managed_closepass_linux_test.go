@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"ataniq/internal/assignment"
+	"ataniq/internal/hostlayout"
 	"ataniq/internal/launcher/brokerwire"
 	"ataniq/internal/leadlifecycle"
 	"ataniq/internal/leadregistry"
@@ -436,5 +437,114 @@ func restartCases(t *testing.T) {
 		if _, err := z.closer.try(context.Background(), alpha); err != nil || !z.closer.holds(alpha) || len(z.life.closed()) != 0 {
 			t.Fatalf("a closer with no current: %v, held %t", err, z.closer.holds(alpha))
 		}
+	})
+}
+
+// The restart pass says what becomes of the launches that it found open. Only in
+// the dev launch build can one of them be taken back.
+func TestRestartPassLine(t *testing.T) {
+	x := newRPRig(t)
+	x.launch("alpha", []leadregistry.DispatchStage{rpReq, rpObs}, []leadregistry.DispatchStage{rpReq, rpObs}, leadregistry.OutcomeLaunched)
+	x.pass()
+	want := "restart: 1 managed launch(es) may still hold a unit or an open name; each is closed (daemon-restart), and its role refuses a start until then"
+	if hostlayout.Mode == "devlaunch" {
+		want = "restart: 1 managed launch(es) may still hold a unit or an open name; each is closed (daemon-restart) unless it is taken back before the daemon is ready, and its role refuses a start until then"
+	}
+	if got, _, _ := strings.Cut(x.log(), "\n"); got != want {
+		t.Errorf("the pass logged\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestCloserTakeOut(t *testing.T) {
+	alpha, beta := mrRole(t, "alpha"), mrRole(t, "beta")
+	launch := assignment.LaunchID{Epoch: 3, Intent: "third"}
+	// closer has alpha's launch in its set, as the restart pass leaves it.
+	closer := func(t *testing.T) (*launchCloser, *rpLife) {
+		life := &rpLife{}
+		c := newLaunchCloser(life, leadunit.NewFakeClock(dtT0), t.Logf)
+		c.pend(alpha, launch, leadlifecycle.RetireIfNeverSent, codeDaemonRestart)
+		return c, life
+	}
+	kept := func(t *testing.T, c *launchCloser, role leadrole.Role, l assignment.LaunchID) {
+		t.Helper()
+		held := c.holds(alpha)
+		if c.takeOut(role, l) || c.holds(alpha) != held {
+			t.Fatalf("%s, launch %v was taken out of the set", role, l)
+		}
+	}
+
+	t.Run("OnlyTheExactLaunch", func(t *testing.T) {
+		c, life := closer(t)
+		c.pend(beta, launch, leadlifecycle.RetireIfNeverSent, codeDaemonRestart)
+		kept(t, c, alpha, assignment.LaunchID{})
+		kept(t, c, alpha, assignment.LaunchID{Epoch: 2, Intent: launch.Intent})
+		kept(t, c, alpha, assignment.LaunchID{Epoch: launch.Epoch, Intent: "other"})
+		kept(t, c, mrRole(t, "gamma"), launch)
+		if !c.takeOut(alpha, launch) || c.holds(alpha) || !c.holds(beta) || c.left() != 1 {
+			t.Fatalf("alpha held %t, beta held %t, want only alpha taken out", c.holds(alpha), c.holds(beta))
+		}
+		kept(t, c, alpha, launch)
+		if n := len(life.closed()); n != 0 {
+			t.Fatalf("%d closes, want none", n)
+		}
+	})
+
+	t.Run("NotAnUnnamedClose", func(t *testing.T) {
+		c, _ := closer(t)
+		c.pendUnnamed(alpha, nil, "failed-start")
+		kept(t, c, alpha, assignment.LaunchID{})
+		kept(t, c, alpha, launch)
+	})
+
+	t.Run("NotWhileACloseIsTried", func(t *testing.T) {
+		c, _ := closer(t)
+		p := c.pending[alpha]
+		p.attempt.Lock()
+		kept(t, c, alpha, launch)
+		p.attempt.Unlock()
+		if !c.takeOut(alpha, launch) {
+			t.Fatal("not taken out once the try had ended")
+		}
+	})
+
+	t.Run("OnlyBeforeTheLoopRuns", func(t *testing.T) {
+		c, life := closer(t)
+		// The launcher is away, so the loop keeps the role and waits.
+		life.errs = []error{leadunit.ErrUnavailable}
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() { defer close(done); c.run(ctx) }()
+		wait, stop := context.WithTimeout(context.Background(), 30*time.Second)
+		defer stop()
+		if err := c.clock.(*leadunit.FakeClock).BlockUntil(wait, 1); err != nil {
+			t.Fatal(err)
+		}
+		kept(t, c, alpha, launch)
+		cancel()
+		<-done
+		kept(t, c, alpha, launch)
+	})
+
+	t.Run("TheLoopLeavesItAlone", func(t *testing.T) {
+		x := newRPRig(t)
+		a := x.launch("alpha", []leadregistry.DispatchStage{rpReq, rpObs}, []leadregistry.DispatchStage{rpReq, rpObs}, leadregistry.OutcomeLaunched)
+		b := x.launch("beta", []leadregistry.DispatchStage{rpReq, rpObs}, nil, leadregistry.OutcomeLaunched)
+		if err := restartPass(x.r.reg, x.closer, func(string, ...any) {}); err != nil {
+			t.Fatal(err)
+		}
+		if !x.closer.takeOut(alpha, a) {
+			t.Fatal("the restart pass's close was not taken out")
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() { defer close(done); x.closer.run(ctx) }()
+		for end := time.Now().Add(30 * time.Second); x.closer.left() > 0; time.Sleep(time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatal("the loop did not close beta")
+			}
+		}
+		cancel()
+		<-done
+		x.wantCloses(b)
 	})
 }

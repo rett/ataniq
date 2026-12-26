@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
+	"go/ast"
 	"go/parser"
 	"go/token"
 	"os"
@@ -31,6 +32,60 @@ func markerForms() []string {
 	return []string{string(secretMarker), h, strings.ToUpper(h), base64.StdEncoding.EncodeToString(secretMarker),
 		base64.URLEncoding.EncodeToString(secretMarker), base64.RawStdEncoding.EncodeToString(secretMarker),
 		base64.RawURLEncoding.EncodeToString(secretMarker)}
+}
+
+// The table's own file, and the one file that may take its secrets out to
+// write them.
+const (
+	secretTableFile  = "managed_secret_linux.go"
+	secretWriterFile = "devlaunch_handover_linux.go"
+)
+
+// secretMoves reports whether a Go file declares or uses the table's method
+// released, or reaches the table's entries past its methods (out), and whether
+// it declares or uses the method restore (in). It reads the text alone,
+// whatever the file's build constraint is. In the table's own file, which has
+// the entries and a mark of the same name, only the two methods count.
+func secretMoves(t *testing.T, name string, src []byte) (out, in bool) {
+	t.Helper()
+	f, err := parser.ParseFile(token.NewFileSet(), name, src, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatal(err)
+	}
+	table := name == secretTableFile
+	method := func(name string) {
+		out = out || name == "released"
+		in = in || name == "restore"
+	}
+	ast.Inspect(f, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.FuncDecl:
+			if n.Recv != nil {
+				method(n.Name.Name)
+			}
+		case *ast.CallExpr:
+			if sel, ok := n.Fun.(*ast.SelectorExpr); ok {
+				method(sel.Sel.Name)
+			}
+		case *ast.SelectorExpr:
+			if table {
+				break
+			}
+			method(n.Sel.Name)
+			if n.Sel.Name == "entries" {
+				switch x := n.X.(type) {
+				case *ast.Ident:
+					out = out || x.Name == "s" || x.Name == "secrets"
+				case *ast.SelectorExpr:
+					out = out || x.Sel.Name == "secrets"
+				}
+			}
+		case *ast.Ident:
+			out = out || !table && n.Name == "heldSecret"
+		}
+		return true
+	})
+	return out, in
 }
 
 func TestManagedSecret(t *testing.T) {
@@ -159,6 +214,62 @@ func TestManagedSecret(t *testing.T) {
 			p, _ := strconv.Unquote(imp.Path.Value)
 			if forbidden[p] {
 				t.Errorf("the table's file imports %s", p)
+			}
+		}
+	})
+
+	t.Run("OneFileMayWrite", func(t *testing.T) {
+		const tagged = "//go:build linux && ataniq_devlaunch"
+		entries, err := os.ReadDir(".")
+		if err != nil {
+			t.Fatal(err)
+		}
+		takers := map[string]bool{}
+		for _, e := range entries {
+			name := e.Name()
+			if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+				continue
+			}
+			src, err := os.ReadFile(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, in := secretMoves(t, name, src)
+			if out {
+				takers[name] = true
+			}
+			if (out || in) && ownerFirstLine(t, name) != tagged {
+				t.Errorf("%s, which is built without the dev launch tag, takes secrets out of the table or puts them in", name)
+			}
+		}
+		if len(takers) != 1 || !takers[secretWriterFile] {
+			t.Errorf("the files that take secrets out to write them are %v, want %s alone", takers, secretWriterFile)
+		}
+		// The check itself finds each way, and only those.
+		for _, c := range []struct {
+			name, body string
+			out, in    bool
+		}{
+			{"x.go", "func f(s *launchSecrets) { s.released() }", true, false},
+			{"x.go", "func f(s *launchSecrets) { g := s.released; g() }", true, false},
+			{"x.go", "func f(s *launchSecrets) { (*launchSecrets).released(s) }", true, false},
+			{"x.go", "func (s *launchSecrets) released() {}", true, false},
+			{"x.go", "func f(h *heldSecret) {}", true, false},
+			{"x.go", "func f(s *launchSecrets) { for range s.entries {} }", true, false},
+			{"x.go", "func f(d *managedDrive) { for range d.secrets.entries {} }", true, false},
+			{"x.go", "func f(s *launchSecrets) { s.restore(\"\", nil) }", false, true},
+			{"x.go", "func f(s *launchSecrets) { g := s.restore; g(\"\", nil) }", false, true},
+			{"x.go", "func (s *launchSecrets) restore() {}", false, true},
+			{"x.go", "func f(s *launchSecrets) { s.releasedSecret(\"\"); s.markReleased(\"\") }", false, false},
+			{"x.go", "func f(restore func()) { restore() }", false, false},
+			// The table's own file has the entries and their mark.
+			{secretTableFile, "func f(s *launchSecrets, h *heldSecret) { h.released = s.entries != nil }", false, false},
+			{secretTableFile, "func f(s *launchSecrets) { s.released() }", true, false},
+			{secretTableFile, "func (s *launchSecrets) released() {}", true, false},
+			{secretTableFile, "func (s *launchSecrets) restore() {}", false, true},
+		} {
+			if out, in := secretMoves(t, c.name, []byte("package x\n"+c.body)); out != c.out || in != c.in {
+				t.Errorf("%s: %s: out %v in %v, want %v %v", c.name, c.body, out, in, c.out, c.in)
 			}
 		}
 	})

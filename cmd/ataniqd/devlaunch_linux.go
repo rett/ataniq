@@ -41,7 +41,9 @@ const (
 // devLaunchBegin is the setter. It builds the banner from the verified dev
 // waiver st holds, sets cfg.DevLaunch to it, writes the start line and the
 // banner line to cfg.Log and starts a goroutine that writes the banner line
-// again every 10 minutes. The returned stop ends the goroutine and returns only
+// again every 10 minutes, and after it the line that says which leads the
+// daemon can take back. The daemon writes that one first itself, once it is
+// ready. The returned stop ends the goroutine and returns only
 // after it has ended; it is safe to call more than once, and no line is
 // written after it returns.
 //
@@ -53,8 +55,9 @@ const (
 // caller reads the waiver once, at the daemon's start, so that a renewal shows
 // after a restart; it opens no file or socket and starts no process.
 //
-// It has no caller yet: the dev build's run --managed calls it before
-// leaddaemon.Run, refuses the run on its error and defers stop.
+// Its caller is devLaunchManaged, the dev build's part of run --managed. That
+// refuses the run on its error and returns stop, which run --managed defers
+// before it runs the daemon.
 func devLaunchBegin(cfg *leaddaemon.Config, st activation.State) (stop func(), err error) {
 	if cfg == nil {
 		return nil, errors.New("devlaunch-banner: no daemon configuration")
@@ -108,6 +111,7 @@ func devLaunchBegin(cfg *leaddaemon.Config, st activation.State) (stop func(), e
 				return
 			}
 			log.Write([]byte(devLaunchLine(*own, reason, clock.Now())))
+			log.Write([]byte("ataniqd: " + leaddaemon.ManagedHandoverLine() + "\n"))
 		}
 	}()
 	var once sync.Once
@@ -115,6 +119,22 @@ func devLaunchBegin(cfg *leaddaemon.Config, st activation.State) (stop func(), e
 		once.Do(cancel)
 		<-done
 	}, nil
+}
+
+// devCommand handles the commands that only the dev launch build has. The one
+// there is, lead-handover, prints which leads a daemon of this build can take
+// back over a planned restart. It reads no file and no configuration, so that a
+// build can be asked before it is installed.
+func (a *app) devCommand(args []string) (int, bool) {
+	if args[0] != "lead-handover" {
+		return 0, false
+	}
+	if len(args) != 1 {
+		fmt.Fprint(a.stderr, usageText())
+		return leaddaemon.ExitUsage, true
+	}
+	fmt.Fprintln(a.stdout, leaddaemon.LeadHandoverLine())
+	return leaddaemon.ExitOK, true
 }
 
 // devAdmin handles the scratch machine's root-only commands, define and retire.
@@ -243,12 +263,17 @@ const managedComposes = true
 const devManagedUsage = `
        ataniqd-devlaunch admin define --project NAME [--config CONFIG]
        ataniqd-devlaunch admin retire --project NAME [--config CONFIG]
+       ataniqd-devlaunch lead-handover
 
 This dev launch build composes run --managed CONFIG, on the scratch machine
 only and never in a release: after the host, sunset and waiver checks it
 serves the daemon socket (hello and status), the inherited desk and root
 admin sockets and the seat gate, checks the home and settles the launches a
 previous run left unsent. It starts no lead.
+
+  lead-handover   print, as one line, the format of the lead handover file and
+                  the range of holder versions that a daemon of this build can
+                  take back over a planned restart; it reads no file
 `
 
 // The host and sunset checks of the dev run, the daemon's own executable and
@@ -319,9 +344,18 @@ func (a *app) devLaunchManaged(mc *leaddaemon.ManagedConfig, st activation.State
 	mc.Expiry = leaddaemon.NewDevExpiry(banner.NotAfter, now, func(event string) {
 		fmt.Fprint(log, devLaunchPrefix+event+"\n"+devLaunchLine(*banner, reason, now()))
 	})
-	// Re-read host and waiver at both sides of the bind. A changed waiver
-	// requires a new daemon run and seat decision.
-	read, clock, digest := a.activationReader(), a.wallClock(), st.Verified.Digest
+	// The daemon reads the record again when it stops, to tell a planned
+	// restart from any other stop.
+	read := a.activationReader()
+	mc.Handover = leaddaemon.NewDevHandover(*st.Verified, read)
+	// Re-read host and waiver at both sides of the bind. A start rests on the
+	// waiver that this daemon started with: after any change of it a start needs
+	// a new daemon run and a new seat decision. A lead that runs already needs
+	// no new decision if the change is a deploy's or a renewal's, which leave
+	// everything but the epoch, the builds and the two times as it is. The next
+	// daemon then takes the lead back if it proves to run on unchanged, and
+	// still ends it at the end of the waiver that it was started under.
+	clock, digest := a.wallClock(), st.Verified.Digest
 	mc.DeskRecheck = func(ctx context.Context, g leaddaemon.StartGrant) error {
 		now := clock()
 		if ctx.Err() != nil || g.Root || devManagedSunset(now) != nil || devManagedHost() != nil {
@@ -340,4 +374,17 @@ func (a *app) devLaunchManaged(mc *leaddaemon.ManagedConfig, st activation.State
 	}
 	mc.KeyCheck = func(ids []string) error { return hostlayout.CheckPins(os.DirFS(devManagedRoot), ids) }
 	return stop, -1
+}
+
+// refusedStart removes the lead handover file that an earlier daemon may have
+// left for this one, which refused to start and will not take it. It changes no
+// exit code. A start by another user than the daemon's, root among them, is not
+// the start that the file waits for: it opens, locks and removes nothing.
+func (a *app) refusedStart(c managedConfig) {
+	if checkManagedUser(c, a.effectiveUID()()) != nil {
+		return
+	}
+	if err := leaddaemon.RemoveHandover(c.StateDir, c.RuntimeDir, c.DaemonUID); err != nil {
+		fmt.Fprintf(a.stderr, "ataniqd run: a lead handover left behind is not removed: %s\n", leaddaemon.SafeText(err.Error()))
+	}
 }

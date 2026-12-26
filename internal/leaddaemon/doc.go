@@ -365,7 +365,20 @@
 // one workload start and the authenticated status until judged and released. It
 // writes no journal record and no holder text; a failure closes the launch and
 // zeroes its secret; a restarted daemon stops every managed launch it finds
-// open, refusing its role a start till then.
+// open, refusing its role a start till then. The dev launch build makes one
+// exception, described next.
+//
+// In the dev launch build, a daemon that stops for a planned restart, one for
+// which root has already installed the next activation record, writes the secrets
+// of its running leads to a file in its runtime folder
+// (devlaunch_handover_linux.go). A start takes that file as soon as it holds both
+// locks, and one that is refused or ended before then removes it, so that no file
+// is left for a later one. After the composition and
+// before Ready it takes back each lead that every check shows to run on as it did
+// (devlaunch_reattach_linux.go), and logs what became of each lead. The closer
+// stops the others once the daemon serves. A lead that was taken back needs no
+// new start grant, and is stopped at the end of the waiver that it was started
+// under, however many daemons it outlives (devlaunch_expiry_linux.go).
 //
 // In the dev launch build, root's admin define records a single provisioned
 // lead from a fresh, admitted home snapshot. A repeat writes only on change.

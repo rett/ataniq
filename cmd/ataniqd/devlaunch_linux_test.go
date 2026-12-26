@@ -6,17 +6,23 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"ataniq/internal/activation"
 	"ataniq/internal/clientapi"
+	"ataniq/internal/homegate"
 	"ataniq/internal/hostlayout"
 	"ataniq/internal/leaddaemon"
+	"ataniq/internal/leadlock"
 	"ataniq/internal/leadunit"
 )
 
@@ -208,7 +214,8 @@ func TestDevLaunchStatus(t *testing.T) {
 		}
 		clock.Advance(time.Second)
 		// 27 h 4 min 5 s have become 26 h 54 min 5 s: the hour boundary is crossed.
-		lines = log.waitLines(t, 3)
+		// Each banner line is followed by the handover line.
+		lines = log.waitLines(t, 4)
 		if lines[2] != bannerFor("(26 h left)") {
 			t.Errorf("the third line: %q", lines[2])
 		}
@@ -216,21 +223,25 @@ func TestDevLaunchStatus(t *testing.T) {
 			t.Fatal(err)
 		}
 		clock.Advance(10 * time.Minute)
-		lines = log.waitLines(t, 4)
-		if lines[3] != bannerFor("(26 h left)") {
-			t.Errorf("the fourth line: %q", lines[3])
+		lines = log.waitLines(t, 6)
+		if lines[4] != bannerFor("(26 h left)") {
+			t.Errorf("the fifth line: %q", lines[4])
 		}
 		if err := clock.BlockUntil(ctx, 1); err != nil {
 			t.Fatal(err)
 		}
 		clock.Advance(30 * time.Hour)
-		lines = log.waitLines(t, 5)
-		if lines[4] != bannerFor("(expired)") {
-			t.Errorf("the fifth line: %q", lines[4])
+		lines = log.waitLines(t, 8)
+		if lines[6] != bannerFor("(expired)") {
+			t.Errorf("the seventh line: %q", lines[6])
 		}
 		for i, l := range lines {
-			if !strings.HasPrefix(l, "<4>ataniqd: ") || !strings.HasSuffix(l, "\n") || strings.Count(l, "\n") != 1 {
-				t.Errorf("line %d is not one line with the warning prefix: %q", i, l)
+			prefix := "<4>ataniqd: "
+			if i > 2 && i%2 == 1 {
+				prefix = "ataniqd: managed-handover "
+			}
+			if !strings.HasPrefix(l, prefix) || !strings.HasSuffix(l, "\n") || strings.Count(l, "\n") != 1 {
+				t.Errorf("line %d is not one line with its prefix: %q", i, l)
 			}
 		}
 	})
@@ -382,6 +393,67 @@ func TestDevLaunchStatus(t *testing.T) {
 	})
 }
 
+// TestDevLaunchLeadHandoverCommand holds the exact bytes of the command, which
+// scripts compare, and that it asks nothing of its surroundings.
+func TestDevLaunchLeadHandoverCommand(t *testing.T) {
+	// The app has no seam that answers: reading a configuration, a waiver, the
+	// clock, the user or the environment ends the test.
+	var out, stderr strings.Builder
+	a := &app{stdout: &out, stderr: &stderr,
+		getenv:            func(string) string { panic("read the environment") },
+		readManagedConfig: func(string) (managedConfig, error) { panic("read the configuration") },
+		loadActivation:    func() activation.State { panic("read the waiver") },
+		hashExe:           func(string) (string, error) { panic("read an executable") },
+		now:               func() time.Time { panic("read the clock") },
+		geteuid:           func() int { panic("asked for the user") },
+	}
+	if code := a.run([]string{"lead-handover"}); code != leaddaemon.ExitOK || stderr.Len() != 0 {
+		t.Fatalf("exit %d, standard error %q", code, stderr.String())
+	}
+	if want := "lead-handover format=1 auth=3-3\n"; out.String() != want {
+		t.Fatalf("printed %q, want %q", out.String(), want)
+	}
+	for _, args := range [][]string{{"extra"}, {""}, {"--help"}, {"--managed", "/etc/managed.json"}} {
+		out.Reset()
+		stderr.Reset()
+		if code := a.run(append([]string{"lead-handover"}, args...)); code != leaddaemon.ExitUsage || out.Len() != 0 || stderr.String() != usageText() {
+			t.Errorf("%q: exit %d, printed %q, standard error %q", args, code, out.String(), stderr.String())
+		}
+	}
+	if !strings.Contains(usageText(), "\n       ataniqd-devlaunch lead-handover\n") {
+		t.Error("the usage does not name the command")
+	}
+}
+
+// TestDevLaunchHandoverLineRepeats holds that the daemon says again and again
+// which leads it can take back, beside each repeated banner line, so that a
+// journal that was cut still has it.
+func TestDevLaunchHandoverLineRepeats(t *testing.T) {
+	const line = "ataniqd: managed-handover format=1 auth=3-3\n"
+	cfg, clock, log := startRig(t)
+	stop, err := devLaunchBegin(cfg, fixtureState(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	// The daemon itself writes the first one, once it is ready.
+	if lines := log.waitLines(t, 2); slices.Contains(lines, line) {
+		t.Fatalf("the line is there before the daemon is ready: %q", lines)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	for n := 1; n <= 3; n++ {
+		if err := clock.BlockUntil(ctx, 1); err != nil {
+			t.Fatal(err)
+		}
+		clock.Advance(10 * time.Minute)
+		lines := log.waitLines(t, 2+2*n)
+		if got := lines[2*n:]; got[0] != bannerFor("(26 h left)") || got[1] != line {
+			t.Fatalf("after %d times ten minutes: %q", n, got)
+		}
+	}
+}
+
 // TestDevDeskRecheckPhase holds the desk start's recheck of the waiver's phase:
 // the record's own phase check for a start, so that a waiver of phase 1 or 2,
 // read again with the digest of the boot, passes and one of any other phase is
@@ -408,5 +480,177 @@ func TestDevDeskRecheckPhase(t *testing.T) {
 		if err := mc.DeskRecheck(context.Background(), g); (err == nil) != c.ok {
 			t.Errorf("phase %d: recheck %v, want passing %v", c.phase, err, c.ok)
 		}
+	}
+}
+
+// TestDevLaunchRefusedStartOtherUser holds that a start by another user than the
+// daemon's, root among them, does not even open what an earlier daemon left: the
+// handover file, the lock file and their folders. The kernel tells of each open.
+func TestDevLaunchRefusedStartOtherUser(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		euid  int
+		other bool
+	}{
+		{"root", 0, true},
+		{"another account", os.Geteuid() + 1, true},
+		// The same start by the daemon's user shows that the test sees an open.
+		{"the daemon's user", os.Geteuid(), false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d := newDevRun(t)
+			d.geteuid = func() int { return c.euid }
+			d.cfg.Home.LogID = "" // refused in any case
+			l, err := leadlock.Acquire(leadlock.DaemonPath(d.cfg.StateDir))
+			if err != nil {
+				t.Fatal(err)
+			}
+			l.Release()
+			if err := os.MkdirAll(d.cfg.RuntimeDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(d.cfg.RuntimeDir, "lead-handover.v1"), []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			folders := []string{filepath.Dir(leadlock.DaemonPath(d.cfg.StateDir)), d.cfg.RuntimeDir}
+			state := func() (out []string) {
+				for _, folder := range folders {
+					err := filepath.WalkDir(folder, func(path string, _ os.DirEntry, err error) error {
+						var st unix.Stat_t
+						if err == nil {
+							err = unix.Lstat(path, &st)
+						}
+						out = append(out, fmt.Sprint(path, st.Ino, st.Mode, st.Uid, st.Size, st.Mtim, st.Ctim))
+						return err
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				return out
+			}
+			before := state()
+			watch, err := unix.InotifyInit1(unix.IN_CLOEXEC | unix.IN_NONBLOCK)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer unix.Close(watch)
+			for _, folder := range folders {
+				if _, err := unix.InotifyAddWatch(watch, folder, unix.IN_ALL_EVENTS); err != nil {
+					t.Fatal(err)
+				}
+			}
+			code := d.run([]string{"run", "--managed", "/etc/managed.json"})
+			n, err := unix.Read(watch, make([]byte, 64<<10))
+			if err != nil && err != unix.EAGAIN {
+				t.Fatal(err)
+			}
+			if code != leaddaemon.ExitConfig || strings.Contains(d.err.String(), "handover") {
+				t.Errorf("exit %d, standard error %q", code, d.err.String())
+			}
+			if touched := n > 0; touched == c.other {
+				t.Errorf("a file or folder was opened or changed: %t", touched)
+			}
+			if kept := slices.Equal(state(), before); kept != c.other {
+				t.Errorf("everything is as it was: %t", kept)
+			}
+		})
+	}
+}
+
+// TestDevLaunchRefusedStartRemovesHandover holds that every refusal after the
+// config was read, and a run that ended in an error, removes the lead handover
+// file that an earlier daemon left, and that nothing else does. The one refusal
+// that does not is that of another user (TestDevLaunchRefusedStartOtherUser).
+func TestDevLaunchRefusedStartRemovesHandover(t *testing.T) {
+	const marker = "handover-secret-marker"
+	names := []string{"lead-handover.v1", "lead-handover.v1.tmp"}
+	failed := func(context.Context, leaddaemon.ManagedConfig) error { return errors.New("the run failed") }
+	for _, c := range []struct {
+		name   string
+		before func(*testing.T, *devRun)
+		// ok says that the start is not refused, says is in the output.
+		ok   bool
+		says string
+		kept bool
+	}{
+		{name: "no launch log", says: "home-log-pending", before: func(_ *testing.T, d *devRun) { d.cfg.Home.LogID = "" }},
+		{name: "another instance", says: "instance", before: func(_ *testing.T, d *devRun) {
+			d.cfg.Instance.Incarnation = strings.Repeat("0", len(d.cfg.Instance.Incarnation))
+		}},
+		{name: "sunset", says: "devlaunch-sunset", before: func(_ *testing.T, d *devRun) {
+			devManagedSunset = hostlayout.CheckSunset
+			d.now = func() time.Time { return hostlayout.Sunset }
+		}},
+		{name: "host refused", says: "production-host", before: func(*testing.T, *devRun) {
+			devManagedHost = func() error { return errors.New("a production marker is present") }
+		}},
+		{name: "no waiver", says: "devlaunch-waiver: off", before: func(_ *testing.T, d *devRun) {
+			d.loadActivation = func() activation.State { return activation.State{Status: activation.Off} }
+		}},
+		{name: "waiver ended", says: "ataniqd run: ", before: func(t *testing.T, d *devRun) {
+			st := fixtureState(t)
+			d.loadActivation = func() activation.State { return st }
+		}},
+		{name: "production key", says: "a key of the run", before: func(_ *testing.T, d *devRun) {
+			d.pins(homegate.KeyID(d.cfg.Home.PublicKey))
+		}},
+		{name: "run failed", says: "the run failed", before: func(_ *testing.T, d *devRun) { d.runManaged = failed }},
+		// Another daemon that runs owns the file.
+		{name: "lock held", says: "the run failed", kept: true, before: func(t *testing.T, d *devRun) {
+			d.runManaged = failed
+			l, err := leadlock.Acquire(leadlock.DaemonPath(d.cfg.StateDir))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { l.Release() })
+		}},
+		// The file of a daemon that ran and stopped is for the next one.
+		{name: "stopped", ok: true, kept: true, before: func(_ *testing.T, d *devRun) {
+			d.runManaged = func(context.Context, leaddaemon.ManagedConfig) error { return nil }
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			run := func(left bool) (int, string, []string) {
+				d := newDevRun(t)
+				l, err := leadlock.Acquire(leadlock.DaemonPath(d.cfg.StateDir))
+				if err != nil {
+					t.Fatal(err)
+				}
+				l.Release()
+				if err := os.MkdirAll(d.cfg.RuntimeDir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				for _, name := range names {
+					if left {
+						if err := os.WriteFile(filepath.Join(d.cfg.RuntimeDir, name), []byte(marker), 0o600); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				c.before(t, d)
+				code := d.run([]string{"run", "--managed", "/etc/managed.json"})
+				var there []string
+				for _, name := range names {
+					if _, err := os.Lstat(filepath.Join(d.cfg.RuntimeDir, name)); err == nil {
+						there = append(there, name)
+					}
+				}
+				return code, d.out.String() + d.err.String(), there
+			}
+			code, out, there := run(true)
+			if (code == leaddaemon.ExitOK) != c.ok || !strings.Contains(out, c.says) {
+				t.Errorf("exit %d, output %q", code, out)
+			}
+			if want := map[bool][]string{true: names}[c.kept]; !slices.Equal(there, want) {
+				t.Errorf("left in the folder: %q, want %q", there, want)
+			}
+			if strings.Contains(out, marker) || strings.Contains(out, "handover") {
+				t.Errorf("the output shows the file: %q", out)
+			}
+			if without, _, _ := run(false); without != code {
+				t.Errorf("exit %d with a file, %d without one", code, without)
+			}
+		})
 	}
 }

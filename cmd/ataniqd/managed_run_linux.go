@@ -63,6 +63,15 @@ func (a *app) managedRun(path string) int {
 	if err != nil {
 		return refuse(leaddaemon.ExitConfig, "%s", leaddaemon.SafeText(err.Error()))
 	}
+	// Every return from here on but the last is a refused start, or a run that
+	// ended in an error, which leaves nothing for the next daemon. Only a start
+	// by another user leaves everything as it is.
+	ended := false
+	defer func() {
+		if !ended {
+			a.refusedStart(c)
+		}
+	}()
 	if err := checkManagedUser(c, a.effectiveUID()()); err != nil {
 		return refuse(leaddaemon.ExitConfig, "%s", leaddaemon.SafeText(err.Error()))
 	}
@@ -108,6 +117,7 @@ func (a *app) managedRun(path string) int {
 		fmt.Fprintf(a.stderr, "ataniqd: %s\n", leaddaemon.SafeText(err.Error()))
 		return leaddaemon.ExitCode(err)
 	}
+	ended = true
 	return leaddaemon.ExitOK
 }
 
