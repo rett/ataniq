@@ -906,9 +906,11 @@ than one of these:
   that stopped after its step 2 has no stamp and goes on.
 - The last change of the project's recordings folder, until step 2 of this removal has
   removed the stamp: a lead started after the word, because a start makes a new
-  recording there. A project without recordings shows no such trace: the kit cannot
-  tell then, and the word is typed again after any start. The age rule can also move
-  that time: then the word is typed again. A removal that stopped after its step 2 is
+  recording there. A start that records nothing new directly in that folder shows no
+  such trace: the recording was switched off, its period was over, only the capture was
+  on, or the start stopped before its first snapshot. The kit cannot tell then, so type
+  the word again after any start. The age rule can also move that time: then the word is
+  typed again. A removal that stopped after its step 2 is
   not judged by this. One that stopped between step 1 and step 2 still is, because a
   lead can start until the stamp is gone.
 
@@ -990,8 +992,11 @@ word. Whatever has an old path, name or number by then was made since, perhaps f
 a new project, and is left alone: a workspace, an upstream or a recordings folder,
 an account or a group, its processes, its units and its files, the temporary
 folders included. None of it stops the cleanup, because the checks and the searches
-of a removal are not made again. Only another project's removal under way and a mount
-in the project's inputs folder still refuse. Steps 1 to 13 are then `already`, except
+of a removal are not made again. Of the checks of a removal, only another project's
+removal under way and a mount in the project's inputs folder still refuse. What every
+run checks first refuses there too: the host, the script, the tools, the folders of the
+inputs and of the projects file, the lock, the projects file, the record and the mark.
+Steps 1 to 13 are then `already`, except
 that step 2 or 3 still removes a stamp or inputs that are in the project's inputs
 folder. The plan says in one note which accounts and groups have an old name and stay. A group
 in that note can also be one that step 12 kept because it had a member.

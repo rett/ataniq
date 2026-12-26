@@ -1911,8 +1911,8 @@ judge_word() {
 
 # judge_started: a lead that started after the word spends it. A start with
 # recording makes a new file in the project's recordings folder, so a folder that
-# changed at the time of the word or later refuses. A project without recordings
-# shows no such trace. A record of this removal ends this check only when the
+# changed at the time of the word or later refuses. A start that records nothing new
+# directly in the folder shows no such trace. A record of this removal ends this check only when the
 # stamp is gone too: no lead starts after step 2, and later steps change the folder
 # themselves. Between step 1 and step 2 a lead can still start. A record beside an
 # old mark is of the earlier removal (old_mark).
@@ -2605,8 +2605,10 @@ print_plan() {
 
 # plan_cleanup: the plan of cleanup_only. The accounts are read for one note
 # alone, and the workspace, the upstream and the recordings folder for what the
-# plan says of them. Another project's removal under way and a mount in the
-# project's inputs folder are refused as before. No other check runs: a folder, a
+# plan says of them. The checks before this one have refused as in any run: the
+# host, the script, the tools, the folders, the lock, the projects file, the record
+# and the mark. Of the checks of a removal, another project's removal under way and a
+# mount in the project's inputs folder still refuse. No other check runs: a folder, a
 # file, a process, a unit, an entry or a line of the projects file that has one of
 # the old paths, names or numbers now was made since, and it neither stops the
 # cleanup nor is touched.
