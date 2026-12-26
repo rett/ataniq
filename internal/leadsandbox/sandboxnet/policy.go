@@ -20,17 +20,25 @@ const (
 	// the arguments of [PastaArgs], a resolv.conf derived from the host's, and
 	// no narrowing of outbound traffic.
 	PolicyOpen PolicyName = "open"
-	// PolicyDropLocal is the previous policy of managed starts: IPv4 only, DNS
+	// PolicyDropLocal is an earlier policy of managed starts: IPv4 only, DNS
 	// through one forwarded address, and lists of the private, metadata and other
 	// special-use addresses that the workload unit has to deny. A changed
 	// value is another policy with another name.
 	PolicyDropLocal PolicyName = "drop-local/1"
+	// PolicyProviderOnly1 is the first form of [PolicyProviderOnly]. pasta
+	// refuses its -T word, which has a listening address before the first
+	// port ("Listening address not allowed for -T"), and ends at once. So no
+	// start under it ever got past pasta, and nothing may select it for a new
+	// start. It stays known, and its values stay frozen.
+	PolicyProviderOnly1 PolicyName = "provider-only/1"
 	// PolicyProviderOnly limits a lead to the provider's servers: no address
 	// but loopback is reachable, there is no DNS, and the one way out is
 	// HTTPS through the host's egress proxy to the hosts of its list. It is
-	// the policy of every managed start ([ManagedPolicy]). It is ready and its
-	// values are frozen: a changed value is another policy with another name.
-	PolicyProviderOnly PolicyName = "provider-only/1"
+	// the policy of every managed start ([ManagedPolicy]). It differs from
+	// [PolicyProviderOnly1] only in its name, its -T word, its card revision
+	// and the signature that begins with the name. It is ready and its values
+	// are frozen: a changed value is another policy with another name.
+	PolicyProviderOnly PolicyName = "provider-only/2"
 )
 
 // ManagedPolicy is the network policy of every managed start. Nothing else
@@ -40,10 +48,10 @@ const ManagedPolicy = PolicyProviderOnly
 
 // knownPolicies are the names [LookupPolicy] knows, in no meaningful order.
 // The tests read it; LookupPolicy itself stays a switch.
-var knownPolicies = []PolicyName{PolicyOpen, PolicyDropLocal, PolicyProviderOnly}
+var knownPolicies = []PolicyName{PolicyOpen, PolicyDropLocal, PolicyProviderOnly1, PolicyProviderOnly}
 
 // ErrUnknownPolicy is the error of [LookupPolicy] for a name outside the set.
-var ErrUnknownPolicy = errors.New("sandboxnet: the network policy is not one of open, drop-local/1 and provider-only/1")
+var ErrUnknownPolicy = errors.New("sandboxnet: the network policy is not one of open, drop-local/1, provider-only/1 and provider-only/2")
 
 // The ports of the egress proxy of [PolicyProviderOnly].
 const (
@@ -52,8 +60,8 @@ const (
 	// while the proxy's socket unit is down: the launcher checks that the
 	// host's ip_unprivileged_port_start is above it ([CheckPortFloor]).
 	EgressHostPort uint16 = 841
-	// EgressNSPort is the namespace's port that pasta binds on the
-	// namespace's loopback and forwards to [EgressHostPort]. It is at or above
+	// EgressNSPort is the namespace's port that pasta binds and forwards to
+	// [EgressHostPort]; the sandbox reaches it at 127.0.0.1. It is at or above
 	// 1024 so that pasta can bind it without privilege, and below the
 	// ephemeral range of a new network namespace (the kernel's default starts
 	// at 32768) so that a canary port never equals it.
@@ -119,8 +127,10 @@ func LookupPolicy(name PolicyName) (Policy, error) {
 		return Policy{name: PolicyOpen, pastaArgs: PastaArgs()}, nil
 	case PolicyDropLocal:
 		return dropLocal(), nil
+	case PolicyProviderOnly1:
+		return providerOnly(providerOnly1), nil
 	case PolicyProviderOnly:
-		return providerOnly(), nil
+		return providerOnly(providerOnly2), nil
 	}
 	return Policy{}, ErrUnknownPolicy
 }
@@ -158,23 +168,39 @@ func dropLocal() Policy {
 	}
 }
 
-// providerOnly is [PolicyProviderOnly] with the hosts of providerHosts and
+// providerOnlyForm is what the two provider-only policies do not share. Every
+// other value of both comes from [providerOnlyWith].
+type providerOnlyForm struct {
+	name PolicyName
+	// listen is what the -T word has before its first port.
+	listen       string
+	cardRevision string
+}
+
+var (
+	// providerOnly1 names a listening address, which pasta refuses with -T.
+	providerOnly1 = providerOnlyForm{name: PolicyProviderOnly1, listen: "127.0.0.1/", cardRevision: "3"}
+	// providerOnly2 names none.
+	providerOnly2 = providerOnlyForm{name: PolicyProviderOnly, listen: "", cardRevision: "4"}
+)
+
+// providerOnly is the policy of a form with the hosts of providerHosts and
 // the two port constants. An error means that a constant is wrong.
-func providerOnly() Policy {
-	p, err := providerOnlyWith(providerHosts, EgressHostPort, EgressNSPort)
+func providerOnly(form providerOnlyForm) Policy {
+	p, err := providerOnlyWith(form, providerHosts, EgressHostPort, EgressNSPort)
 	if err != nil {
 		panic(err)
 	}
 	return p
 }
 
-// providerOnlyWith builds [PolicyProviderOnly] from a list of tunnel hosts
+// providerOnlyWith builds the policy of a form from a list of tunnel hosts
 // and the two ports. It refuses an empty list, a host that is not an exact
 // lower-case name ([checkTunnelHost]), a duplicate, a host port outside
 // 1-1023 and a namespace port outside 1024-32767.
-func providerOnlyWith(hosts []string, hostPort, nsPort uint16) (Policy, error) {
+func providerOnlyWith(form providerOnlyForm, hosts []string, hostPort, nsPort uint16) (Policy, error) {
 	if len(hosts) == 0 {
-		return Policy{}, errors.New("sandboxnet: provider-only/1 has no tunnel host")
+		return Policy{}, fmt.Errorf("sandboxnet: %s has no tunnel host", form.name)
 	}
 	for i, h := range hosts {
 		if err := checkTunnelHost(h); err != nil {
@@ -198,15 +224,16 @@ func providerOnlyWith(hosts []string, hostPort, nsPort uint16) (Policy, error) {
 	if t < 0 || t+1 >= len(args) || args[t+1] != "none" {
 		return Policy{}, errors.New("sandboxnet: the words of open have no -T none")
 	}
-	// -T: pasta binds 127.0.0.1:nsPort in the namespace and connects each
-	// connection to 127.0.0.1:hostPort on the host, the proxy.
-	args[t+1] = fmt.Sprintf("127.0.0.1/%d:127.0.0.1/%d", nsPort, hostPort)
+	// -T: pasta binds nsPort in the namespace and connects each connection to
+	// 127.0.0.1:hostPort on the host, the proxy. The target after the colon
+	// may have an address; the port before it may not.
+	args[t+1] = fmt.Sprintf("%s%d:127.0.0.1/%d", form.listen, nsPort, hostPort)
 	args = append(args,
 		// -4: no IPv6 in the namespace.
 		"-4",
 		"--")
 	p := Policy{
-		name:      PolicyProviderOnly,
+		name:      form.name,
 		pastaArgs: args,
 		// A documentation address that nothing forwards or answers: a lookup
 		// fails after one short try. The workload has no DNS; the proxy
@@ -223,7 +250,7 @@ func providerOnlyWith(hosts []string, hostPort, nsPort uint16) (Policy, error) {
 			addresses("192.0.2.1", "198.51.100.9", "203.0.113.9", "192.0.2.53")...),
 		ipv6Sentinel:    netip.MustParseAddr("2001:db8::9"),
 		sentinelPort:    9,
-		cardRevision:    "3",
+		cardRevision:    form.cardRevision,
 		proxyHostPort:   hostPort,
 		proxyNSPort:     nsPort,
 		tunnelHosts:     slices.Clone(hosts),
@@ -389,8 +416,8 @@ func (p Policy) ProxyHostAddr() netip.AddrPort {
 	return netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), p.proxyHostPort)
 }
 
-// ProxyNSAddr is where pasta listens inside the namespace: 127.0.0.1 and
-// [Policy.ProxyNSPort]. Zero without a proxy.
+// ProxyNSAddr is where the sandbox reaches the forwarded port inside the
+// namespace: 127.0.0.1 and [Policy.ProxyNSPort]. Zero without a proxy.
 func (p Policy) ProxyNSAddr() netip.AddrPort {
 	if !p.HasProxy() {
 		return netip.AddrPort{}

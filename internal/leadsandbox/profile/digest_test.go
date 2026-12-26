@@ -591,7 +591,7 @@ func TestDigestCoversTheManagedSettingsAndTheNetwork(t *testing.T) {
 
 // The refusal of an unknown name names every policy the package knows, and
 // what the empty name means.
-func TestNetworkPolicyRefusalNamesThree(t *testing.T) {
+func TestNetworkPolicyRefusalNamesEveryPolicy(t *testing.T) {
 	in := fixture(Claude)
 	in.Network = "drop-local/2"
 	_, err := in.NetworkPolicy()
@@ -599,7 +599,7 @@ func TestNetworkPolicyRefusalNamesThree(t *testing.T) {
 	if r.Field != "network policy" {
 		t.Errorf("field = %q, want the network policy", r.Field)
 	}
-	for _, n := range []sandboxnet.PolicyName{sandboxnet.PolicyOpen, sandboxnet.PolicyDropLocal, sandboxnet.PolicyProviderOnly} {
+	for _, n := range []sandboxnet.PolicyName{sandboxnet.PolicyOpen, sandboxnet.PolicyDropLocal, sandboxnet.PolicyProviderOnly1, sandboxnet.PolicyProviderOnly} {
 		if !strings.Contains(r.Reason, `"`+string(n)+`"`) {
 			t.Errorf("%q does not name %q", r.Reason, n)
 		}

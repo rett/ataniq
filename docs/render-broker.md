@@ -631,7 +631,7 @@ is always logged.
 
 **The managed policy.** The command serves only the host list, the signature
 and the listen address of the managed network policy, the one policy of every
-managed start. Today that policy is `provider-only/1`, which has one. In a build
+managed start. Today that policy is `provider-only/2`, which has one. In a build
 whose managed policy has no egress proxy, the command checks its running image
 and its account and then refuses to serve with
 `refused: the managed network policy NAME has no egress proxy`, before it

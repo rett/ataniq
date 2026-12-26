@@ -1,14 +1,14 @@
 package sandboxnet
 
-// providerHosts are the tunnel hosts of [PolicyProviderOnly], in the order of
-// its digest. The proxy opens each at port 443 only. The first is also the
+// providerHosts are the tunnel hosts of [PolicyProviderOnly] and of
+// [PolicyProviderOnly1], in the order of their digest. The proxy opens each at port 443 only. The first is also the
 // host of the refused port-80 check ([Policy.RefusedTunnels]).
 //
 // The rule of the list: a host that the provider itself operates and documents
 // as an API or login endpoint. Never a third party's host, and never a host
 // whose purpose is telemetry, error reports, updates or downloads. The
 // security review signed this list. Any change of it, of its order too, is a
-// new policy name (provider-only/2, with egress revision 4) and a new review.
+// new policy name (provider-only/3, with egress revision 5) and a new review.
 //
 // What each host is for:
 //

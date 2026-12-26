@@ -103,9 +103,9 @@ The three rules must be `true`: a file cannot state a start the card refuses. A
 refusal names the member and never its value.
 
 Two words of `sandbox` are held to the network policy of a managed start,
-`provider-only/1` (`internal/leadsandbox/sandboxnet`): `egress` is
+`provider-only/2` (`internal/leadsandbox/sandboxnet`): `egress` is
 `HTTPS only to 2 provider hosts (list 1550e2ea) via host proxy; no DNS; checked at start`
-and `egress_revision` is `3`. The code that judges the inputs file, in the prepare
+and `egress_revision` is `4`. The code that judges the inputs file, in the prepare
 mode, the holder and the starter, refuses a file that says anything else there.
 The daemon's planner refuses other words too, before any card is raised
 (`egress-words`), so the owner is not asked about a start that the holder would

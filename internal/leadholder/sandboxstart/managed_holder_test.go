@@ -173,16 +173,22 @@ func TestCheckReadyRefusesAnOpenPin(t *testing.T) {
 	}
 }
 
-// A pin with drop-local/1, the previous policy of managed starts, is refused by
-// the check of the name, although that policy could be checked and the
-// starter's spec agrees with it.
-func TestCheckReadyRefusesADropLocalPin(t *testing.T) {
+// A pin with an earlier policy of managed starts is refused by the check of the
+// name, although that policy could be checked and the starter's spec agrees
+// with it.
+func TestCheckReadyRefusesAnEarlierPolicysPin(t *testing.T) {
+	for _, name := range []sandboxnet.PolicyName{sandboxnet.PolicyDropLocal, sandboxnet.PolicyProviderOnly1} {
+		t.Run(string(name), func(t *testing.T) { checkReadyRefusesThePin(t, name) })
+	}
+}
+
+func checkReadyRefusesThePin(t *testing.T, name sandboxnet.PolicyName) {
 	r := newHRig(t)
 	pin, err := r.pin()
 	if err != nil {
 		t.Fatal(err)
 	}
-	policy, err := sandboxnet.LookupPolicy(sandboxnet.PolicyDropLocal)
+	policy, err := sandboxnet.LookupPolicy(name)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,6 +229,27 @@ func TestCheckNetworkComparesTheAllowedAddress(t *testing.T) {
 	if err := h.checkNetwork(spec); !errors.As(err, &re) || re.reason != wire.StartSpecRefused ||
 		!strings.Contains(err.Error(), "does not hold the network policy's sentinels") {
 		t.Errorf("another allowed address: %v", err)
+	}
+}
+
+// The sentinels of provider-only/1 are those of the managed policy, so only the
+// name shows that a starter's spec is made for that policy. It is refused.
+func TestCheckNetworkComparesThePolicysName(t *testing.T) {
+	policy := managedPolicyOf(t)
+	first, err := sandboxnet.LookupPolicy(sandboxnet.PolicyProviderOnly1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := assert.Spec{NetworkPolicy: first.Name()}
+	spec.NetworkDenied, spec.NetworkAllowed = assert.NetworkSentinels(first)
+	if denied, allowed := assert.NetworkSentinels(policy); !slices.Equal(spec.NetworkDenied, denied) || spec.NetworkAllowed != allowed {
+		t.Fatalf("the sentinels of %s are not those of %s, so this test proves nothing of the name", first.Name(), policy.Name())
+	}
+	h := &holder{pin: profile.Inputs{Network: policy.Name()}}
+	var re *refusal
+	if err := h.checkNetwork(spec); !errors.As(err, &re) || re.reason != wire.StartSpecRefused ||
+		!strings.Contains(err.Error(), "does not hold the network policy's sentinels") {
+		t.Errorf("a spec for %s: %v", first.Name(), err)
 	}
 }
 

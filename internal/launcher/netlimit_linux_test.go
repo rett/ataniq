@@ -72,7 +72,7 @@ var hostAddrCases = []struct {
 // The limit is the policy's lists and those of the host's own public IPv4
 // addresses that the policy does not deny already, each once, as /32 and
 // sorted, 64 at most. drop-local/1 leaves public addresses open, so it shows
-// each rule; provider-only/1 denies all of IPv4, so it gets none of them, and
+// each rule; provider-only/2 denies all of IPv4, so it gets none of them, and
 // no host has too many.
 func TestWorkloadNetworkOfAPolicy(t *testing.T) {
 	addrs := func(list []string) []netip.Addr {

@@ -9281,7 +9281,7 @@ func dlakXGuide(t *testing.T) {
 		"It must print nothing: its exit status is 0 even for a key that systemd ignores, so the output counts.",
 		"Nobody loosens a line of the second layer by hand on the host.", "correct it by a reviewed change of the kit", "`RuntimeMaxSec=660` is needed",
 		"`exchange-units` and `exchange-policy` install their copies with mode 0600, compare the SHA-256 and only then give them mode 0644",
-		"it gets no part of the managed leads' network limit, `provider-only/1`", "`exchange-check` shows the view only for a stand-in workspace.",
+		"it gets no part of the managed leads' network limit, `provider-only/2`", "`exchange-check` shows the view only for a stand-in workspace.",
 		"Then the same line runs as the collecting account. It must print one line with a whole number, the size in bytes of the lead's object store, and end with status 0.",
 		"This is the only command of the step that shows that the service itself works: it runs all checks of the serving side and returns only that size, so it shows nothing of the workspace, and it is printed for a stand-in and for a Claude lead alike.",
 		"The line `ataniq-intake connect: refused: CODE` with any code, or anything else, means `exchange-off`, stop and report.",
