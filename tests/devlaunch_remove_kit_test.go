@@ -2958,6 +2958,7 @@ func TestDevLaunchRemoveKitGuide(t *testing.T) {
 		"A project without recordings shows no such trace", "The age rule can also move that time: then the word is typed again",
 		"A removal that stopped and has its record is not judged by this",
 		"restart the dev render broker after removing the entry",
+		"Root removes that subvolume by hand with `btrfs subvolume delete PATH`, and types the same command again",
 		"It also removes a file that belongs to only one of the two groups, whoever owns it", "the SHA-256 of the whole list",
 		"systemctl reset-failed ataniq-dev-exchange-NAME.socket 'ataniq-dev-exchange-NAME@*'",
 	} {

@@ -852,6 +852,16 @@ in the project's inputs folder still refuse. Steps 1 to 13 are then `already`, e
 plan says in one note which accounts and groups have an old name and stay. A group
 in that note can also be one that step 12 kept because it had a member.
 
+**A nested btrfs subvolume.** `rm` does not enter a btrfs subvolume below the
+workspace, because it is another file system to it, and the mount table does not show
+one. Step 7 then stops: `the workspace could not be removed whole (rm exit 1)` and
+`failed step 7`. The kit prints no name below the workspace. Root looks at the
+workspace's path, the one that the plan names: only the subvolume and the folders above
+it are left there. Root removes that subvolume by hand with
+`btrfs subvolume delete PATH`, and types the same command again. The new plan goes on
+with step 7. The upstream (step 8) and the recordings folder (step 9) can stop the same
+way, with the same way out. The kit itself never removes a subvolume.
+
 **The two searches.** Both go over every mounted local file system and look for a
 file that belongs to one of the two accounts or groups. They enter no network or
 user-space mount, which the plan lists as `skipped`, no other project's
