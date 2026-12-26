@@ -510,7 +510,12 @@ What else to know:
   one is installed by then.
 - The helper's look is one look. A lead that starts after it is not in the plan.
   A start that is still under way during the look can end with the restart; the
-  count after the restart then fails. So ask for no start during a deploy.
+  count after the restart then fails. With the plan `none` nothing was to be kept,
+  so the deploy is a success. If the daemon closed a lead all the same,
+  `deploy.sh` ends its summary with one line: `notice: a lead started during the
+  deploy and ended with the daemon's restart, or the daemon closed one that had
+  ended before`. The daemon's numbers do not tell the two apart. So ask for no
+  start during a deploy.
 - The plan says what the two builds can do. The new daemon still checks each
   lead, and can close one, for example when its stop was ordered, or when the
   host's `kernel.yama.ptrace_scope` is below 2. The count after the restart shows

@@ -67,8 +67,9 @@
 # --end-leads takes this refusal and the helper's leads-would-end away, and
 # nothing else: it travels to the helper as the stage file K_END_LEADS, with one
 # fixed content. The helper's own leads-unknown stays. deploy.sh itself stops no
-# lead. A lead that starts after the helper's look is not in its plan, and a
-# daemon restart outside a deploy is not guarded.
+# lead. A lead that starts after the helper's look is not in its plan. If the look
+# found none and the new daemon still closed one, the deploy is good and one
+# notice line says so. A daemon restart outside a deploy is not guarded.
 #
 # The kit configures nothing of the seat (no unit file, account, origin, gate
 # entry, pin, decision-guard folder or TLS front) and refuses a legacy daemon while
@@ -363,7 +364,8 @@ judge_leads() {
 
 # judge_install RC HELPER-HASH HASHES REPLY END-LEADS: the install reply against
 # the helper's grammar; prints "ok written", "ok absent", the helper's refusal
-# line (exit 2 of the helper) or "smoke: DETAIL". The action of a unit line
+# line (exit 2 of the helper) or "smoke: DETAIL". An ok ends with " ended" when
+# the plan was none and the daemon closed a lead all the same. The action of a unit line
 # must follow from its state before: a unit that was active was restarted, and
 # one that was inactive or failed was left as it was (not-active or
 # not-installed); any other state before, and any other action, is a smoke
@@ -448,10 +450,13 @@ judge_install() {
       }
       if (last != "install: ok") err = err "; the last line is not install: ok"
       if (err != "") { print "smoke: " substr(err, 3); exit }
-      print (pw ? "ok written" : "ok absent")
+      print (pw ? "ok written" : "ok absent") (plan == "none" && closed > 0 ? " ended" : "")
     }'
 }
 
+# ENDED_NOTICE: the summary's line about a lead that no plan could name. The
+# daemon does not say when the lead that it closed had started.
+ENDED_NOTICE="notice: a lead started during the deploy and ended with the daemon's restart, or the daemon closed one that had ended before"
 # notice written|absent: the summary's notice of what is now pinned.
 notice() {
   if [ "$1" = written ]; then
@@ -656,6 +661,10 @@ self_test() {
   st_case "$_r" 'ok written' 'the leads in an install reply: a lead that was closing before'
   _r=$(judge_install 0 "$_s" "$_hs" "$(printf '%s' "$_good" | sed 's/plan keep/plan end/; s/reattached 2 closed 0/reattached 0 closed 2/')" 1)
   st_case "$_r" 'ok written' 'the leads in an install reply: leads that end with --end-leads'
+  for _v in '0 ok written' '1 ok written ended'; do
+    _r=$(judge_install 0 "$_s" "$_hs" "$(printf '%s' "$_good" | sed "s/before 2/before 0/; s/plan keep/plan none/; s/reattached 2 closed 0/reattached 0 closed ${_v%% *}/")")
+    st_case "$_r" "${_v#* }" "the leads in an install reply: the plan none, and the daemon closed ${_v%% *}"
+  done
   _r='refused: leads-would-end DETAIL'
   st_case "$(judge_install 2 "$_s" "$_hs" "helper-sha256 $_s${NL}check: ok${NL}$_leads${NL}$_r" 0)" "$_r" 'the leads in an install reply: a refusal after the plan is still a refusal'
   _r='refused: waiver-stale not_after reached'
@@ -763,14 +772,16 @@ run() {
   ssh -T -o BatchMode=yes "$HOST" "$CLEAN_CMD" < /dev/null || say "  the stage on $HOST was not emptied"
 
   case $_j in
-    'ok written' | 'ok absent') ;;
+    'ok written' | 'ok absent' | 'ok written ended' | 'ok absent ended') ;;
     'refused: '*) say "$_j"; exit 2 ;;
     *) say "$_j"; exit 1 ;;
   esac
   say "step 9: the summary"
   say "commit $COMMIT" "host $HOST"
   printf '%s' "$MAN" | sed 's/^/  /'
-  notice "${_j#ok }"
+  _ok=${_j#ok }
+  notice "${_ok% ended}"
+  case $_ok in *' ended') say "$ENDED_NOTICE" ;; esac
   exit 0
 }
 

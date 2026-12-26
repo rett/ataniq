@@ -4874,6 +4874,8 @@ func TestDevLaunchDeployLeadsAfter(t *testing.T) {
 	old := devLeadsOld(devLeadsHandover)
 	const pre = "failed: leads ended, or are not shown to run on: "
 	const post = "; the programs stay installed"
+	const started = "a lead that starts after the look"
+	const notice = "notice: a lead started during the deploy and ended with the daemon's restart, or the daemon closed one that had ended before"
 	for _, c := range []struct {
 		devLeadsCase
 		after, failed string // the leads after line, and why the install fails
@@ -4902,6 +4904,8 @@ exit`)
 		{devLeadsCase{name: "more back than handed", journal: old + devLeadsNew("managed-leads handed=0 reattached=1 closed=0")}, "", "the daemon's managed-leads line is not understood"},
 		{devLeadsCase{name: "digits beyond the bound", journal: old + devLeadsNew("managed-leads handed=1000 reattached=1000 closed=0")}, "", "the daemon's managed-leads line is not understood"},
 		{devLeadsCase{name: "leads that end by leave", journal: devLeadsNew("managed-leads handed=0 reattached=0 closed=0"), units: holder + " loaded active gone\n", stage: devLeadsEndFile}, "reattached 0 closed 0", ""},
+		{devLeadsCase{name: started, noUnit: true, handover: "-", journal: devLeadsNew("managed-leads handed=0 reattached=0 closed=1")}, "reattached 0 closed 1", ""},
+		{devLeadsCase{name: "no lead", noUnit: true, handover: "-", journal: devLeadsNew("managed-leads handed=0 reattached=0 closed=0")}, "reattached 0 closed 0", ""},
 		{devLeadsCase{name: "a daemon before the line", journal: devLeadsOld("sample"), stage: devLeadsEndFile}, "no-line", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -4934,6 +4938,9 @@ exit`)
 			said, code := devLaunchDeployRunKit(f, args...)
 			if code != want || strings.Contains(said, "\nstep 9") != (want == 0) || (c.failed != "" && !strings.Contains(said, "\nsmoke: "+pre+c.failed+post)) {
 				t.Errorf("the caller: exit %d, want %d\n%s", code, want, said)
+			}
+			if got := devLaunchDeployHas(said, notice); got != (c.name == started) || strings.Contains(said, "notice:") != got {
+				t.Errorf("the caller's notice of a lead that started and ended: %v, want %v\n%s", got, c.name == started, said)
 			}
 		})
 	}
