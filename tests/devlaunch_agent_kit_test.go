@@ -46,8 +46,8 @@ import (
 // memory-seed run its whole commands in the same way, with the workspace of the
 // prefix and root's private folder below temporary folders and without its
 // runuser and env. The tests of exchange-go (devlaunch_agent_kit_go_test.go) run
-// its commands but the bootstrap, with stubs of runuser and setsid and a script
-// as the copied Go.
+// its commands, with stubs of runuser and setsid and with scripts as the bootstrap
+// and as the copied Go.
 
 const (
 	dlakScript  = "qualification/devlaunch/agent-kit.sh"
