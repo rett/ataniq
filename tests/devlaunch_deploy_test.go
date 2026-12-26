@@ -4367,6 +4367,7 @@ type devLeadsCase struct {
 	noWaiver bool
 	inactive bool // the daemon does not run
 	stage    func(t *testing.T, f *devLaunchDeployFix)
+	tools    func(t *testing.T, f *devLaunchDeployFix) // changes the scripts' PATH
 }
 
 // devLeadsTree makes the sample tree of a case.
@@ -4404,6 +4405,9 @@ func devLeadsTree(t *testing.T, c devLeadsCase) *devLaunchDeployFix {
 	}
 	if c.stage != nil {
 		c.stage(t, f)
+	}
+	if c.tools != nil {
+		c.tools(t, f)
 	}
 	return f
 }
@@ -4866,6 +4870,15 @@ func TestDevLaunchDeployLeadsAfter(t *testing.T) {
 		{devLeadsCase{name: "a unit gone although the line says all back", units: holder + " loaded active gone\n" + workload + " loaded active\n"}, "reattached 1 closed 0", "1 holder unit(s) are gone or closing"},
 		{devLeadsCase{name: "a unit that closes", units: holder + " loaded active deactivating\n"}, "reattached 1 closed 0", "1 holder unit(s) are gone or closing"},
 		{devLeadsCase{name: "a second listing that fails", units: holder + " loaded active\nleads query-failed-after\n"}, "reattached 1 closed 0", "the managed units cannot be listed after the restart"},
+		{devLeadsCase{name: "a daemon that changes during the count", tools: func(t *testing.T, f *devLaunchDeployFix) {
+			// The second listing succeeds, and then the daemon runs no more.
+			devLeadsWrap(t, f, "awk", "*'ph=after -v endl='*", `"$real" "$@" || exit 1
+printf '%s\n' '`+f.n.daemonUnit+` loaded inactive' > '`+f.unitsFile+`'
+exit`)
+		}}, "reattached 1 closed 0", "the daemon changed while the leads were counted"},
+		{devLeadsCase{name: "a log that cannot be read", tools: func(t *testing.T, f *devLaunchDeployFix) {
+			devLeadsWrap(t, f, "awk", "*'word=ataniqd: managed-leads'*", "exit 2")
+		}}, "", "the daemon's log cannot be read"},
 		{devLeadsCase{name: "no line", journal: old}, "", "the daemon wrote no managed-leads line"},
 		{devLeadsCase{name: "a line of the old daemon only", journal: old + devLeadsOld(devLeadsAllBack)}, "", "the daemon wrote no managed-leads line"},
 		{devLeadsCase{name: "two lines", journal: old + devLeadsNew(devLeadsAllBack) + devLeadsNew(devLeadsAllBack)}, "", "the daemon's managed-leads line is not understood"},
