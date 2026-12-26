@@ -910,9 +910,9 @@ than one of these:
   such trace: the recording was switched off, its period was over, only the capture was
   on, or the start stopped before its first snapshot. The kit cannot tell then, so type
   the word again after any start. The age rule can also move that time: then the word is
-  typed again. A removal that stopped after its step 2 is
-  not judged by this. One that stopped between step 1 and step 2 still is, because a
-  lead can start until the stamp is gone.
+  typed again. A removal that stopped after its step 2 is not judged by this. One that
+  stopped between step 1 and step 2 still is, because a lead can start until the stamp
+  is gone.
 
 `exchange-off` and `admin retire` change neither the stamp nor the recordings folder,
 so they do not spend the word. If the stamp or the folder is dated in the future,
@@ -988,18 +988,18 @@ It also holds the SHA-256 of the whole list (`search sha256`), so its digest and
 A run that stopped is planned again with the same command, and the new plan has
 its own digest. The word must still be valid then. After the mark is written only
 the cleanup is left, the removal of the word and the record, and that needs no
-word. Whatever has an old path, name or number by then was made since, perhaps for
-a new project, and is left alone: a workspace, an upstream or a recordings folder,
-an account or a group, its processes, its units and its files, the temporary
-folders included. None of it stops the cleanup, because the checks and the searches
-of a removal are not made again. Of the checks of a removal, only another project's
-removal under way and a mount in the project's inputs folder still refuse. What every
-run checks first refuses there too: the host, the script, the tools, the folders of the
-inputs and of the projects file, the lock, the projects file, the record and the mark.
-Steps 1 to 13 are then `already`, except
-that step 2 or 3 still removes a stamp or inputs that are in the project's inputs
-folder. The plan says in one note which accounts and groups have an old name and stay. A group
-in that note can also be one that step 12 kept because it had a member.
+word. Whatever has an old path, name or number by then was made since, perhaps for a new
+project, and is left alone: a workspace, an upstream or a recordings folder, an account
+or a group, its processes, its units and its files, the temporary folders included. None
+of it stops the cleanup, because the checks and the searches of a removal are not made
+again. Of the checks of a removal, only another project's removal under way and a mount
+in the project's inputs folder still refuse. What every run checks first refuses there
+too: the host, the script, the tools, the folders of the inputs and of the projects
+file, the lock, the projects file, the record and the mark. Steps 1 to 13 are then
+`already`, except that step 2 or 3 still removes a stamp or inputs that are in the
+project's inputs folder. The plan says in one note which accounts and groups have an old
+name and stay. A group in that note can also be one that step 12 kept because it had a
+member.
 
 **A nested btrfs subvolume.** `rm` does not enter a btrfs subvolume below the
 workspace, because it is another file system to it, and the mount table does not show
@@ -1096,11 +1096,11 @@ broker reads the file once at its start, so restart the dev render broker after
 removing the entry. The kit restarts nothing. A Claude lead's project has no
 entry. See [the gate peers entry of a lead](#the-gate-peers-entry-of-a-lead).
 
-`references` for a link in a cron folder: the kit reads the file that the link leads
-to and looks for the accounts' names in it, as in a file of the folder itself. It
-refuses a link that leads to nothing, to a folder or to another account's file, and
-a cron folder that is itself a link. Root removes or repairs the link by hand. A cron
-file or folder that does not exist is no reason to refuse.
+`references` for a link in a cron folder: the kit reads the file that the link leads to
+and looks for the accounts' names in it, as in a file of the folder itself. It refuses a
+link that leads to nothing, to a folder or to another account's file, and a cron folder
+that is a link to another folder. Root removes or repairs the link by hand. A cron file
+or folder that does not exist is no reason to refuse.
 
 `foreign-files` names a folder of the accounts once and never a name below it. A
 host with container image stores or exported trees can hold files with small

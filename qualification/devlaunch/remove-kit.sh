@@ -72,14 +72,13 @@
 # capture: the plan names the exports folder alone. It asks no daemon and
 # restarts nothing.
 #
-# SAMPLE STAND-INS. A sample has no real account numbers, account database,
-# unit manager, process table or mount table, no root and no clock of its own.
-# Each of these facts is read through one function with two bodies, the
-# host's and the sample's: fact_numbers (the owner of a file and the find
-# predicate of the two accounts), fact_target (what a link leads to),
-# fact_accounts, fact_units, fact_procs, fact_mounts, fact_clock, fact_chown and
-# fact_root (root's removal of a read-only tree). The sample bodies read sample
-# files below ROOT and take
+# SAMPLE STAND-INS. A sample has no real account numbers, account database, unit
+# manager, process table or mount table, no root and no clock of its own. Each
+# of these facts is read through one function with two bodies, the host's and
+# the sample's: fact_numbers (the owner of a file and the find predicate of the
+# two accounts), fact_target (what a link leads to), fact_accounts, fact_units,
+# fact_procs, fact_mounts, fact_clock, fact_chown and fact_root (root's removal
+# of a read-only tree). The sample bodies read sample files below ROOT and take
 # getent, userdel, groupdel, systemctl and chown from ROOT/tools by their full
 # path, never from PATH.
 # In a sample a file belongs to UID:GID when its name starts with oUID_GID_,
@@ -1911,11 +1910,11 @@ judge_word() {
 
 # judge_started: a lead that started after the word spends it. A start with
 # recording makes a new file in the project's recordings folder, so a folder that
-# changed at the time of the word or later refuses. A start that records nothing new
-# directly in the folder shows no such trace. A record of this removal ends this check only when the
-# stamp is gone too: no lead starts after step 2, and later steps change the folder
-# themselves. Between step 1 and step 2 a lead can still start. A record beside an
-# old mark is of the earlier removal (old_mark).
+# changed at the time of the word or later refuses. A start that records nothing
+# new directly in the folder shows no such trace. A record of this removal ends
+# this check only when the stamp is gone too: no lead starts after step 2, and
+# later steps change the folder themselves. Between step 1 and step 2 a lead can
+# still start. A record beside an old mark is of the earlier removal (old_mark).
 judge_started() {
   if [ "$F_record_ST" != absent ] && [ "$F_stamp_ST" = absent ] && ! old_mark; then return 0; fi
   _jst=$(printf '%s\n' "$F_CHAIN_recordings" | awk '$1 == "self" && $3 != "absent" { print $8 }')
