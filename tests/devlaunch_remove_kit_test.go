@@ -509,6 +509,61 @@ func TestDevLaunchRemoveKit(t *testing.T) {
 	})
 }
 
+// TestDevLaunchRemoveKitScriptFolders pins the lines that judge the script and its
+// folders under --run. No test can run --run, and a sample run does not judge them,
+// so only the text shows that --run does.
+func TestDevLaunchRemoveKitScriptFolders(t *testing.T) {
+	s := drkText(t)
+	for what, want := range map[string]string{
+		"gather_env reads the script and the typed path under --run": `
+  if [ "$RUN_MODE" = run ]; then
+    F_SCRIPT=$(stat -c '%u %g %a %h %s %Y %F' -- "$0") || F_SCRIPT=absent
+    if [ "$TYPED" != "$HERE" ]; then F_TYPED=$TYPED; fi
+  fi
+}
+`,
+		"plan_front judges the folders under --run, right after the host": `
+plan_front() {
+  gather_env || return 1
+  judge_env || return 1
+  # The folders of this script, under --run and in a case of the self-test: who
+  # may write in one of them may put another script in its place.
+  if [ "$RUN_MODE" = run ] || [ -n "$CASE" ]; then
+    gather_chain script "$HERE" || {
+      fail script-owner 'the folders of this script cannot be read'
+      return 1
+    }
+    judge_chain script script-owner strict || return 1
+  fi
+`,
+		"the branch of --run sets the mode and the two paths": `
+    RUN_MODE=run
+    my_uid
+    judge_user run "$UID_NOW" || refuse_err
+    shift
+    parse_opts 'project confirm' "$@" || refuse_err
+    HERE=$(cd -P -- "$_dir" && pwd -P) || refuse usage 'cannot find the folder of this script'
+    # TYPED is the folder as it was typed: another text than HERE has a link in it.
+    TYPED=$(cd -L -- "$_dir" && pwd -L) || refuse usage 'cannot find the folder of this script'
+    run_body
+    ;;
+`,
+		"run_body makes the front checks before the lock": `
+run_body() {
+  plan_front || refuse_err
+  take_lock || refuse_err
+`,
+	} {
+		if n := strings.Count(s, want); n != 1 {
+			t.Errorf("%s: the kit has these lines %d times, want once:%s", what, n, want)
+		}
+	}
+	// The mode is set in two places alone: empty at the start and in that branch.
+	if got := regexp.MustCompile(`\bRUN_MODE=\S*`).FindAllString(s, -1); !slices.Equal(got, []string{"RUN_MODE=''", "RUN_MODE=run"}) {
+		t.Errorf("the kit sets the mode with %q", got)
+	}
+}
+
 func TestDevLaunchRemoveKitLayout(t *testing.T) {
 	s := drkText(t)
 	fields := deskKitLayoutFields(t, "internal/hostlayout/layout_devlaunch.go", "dev")
@@ -1290,7 +1345,14 @@ func TestDevLaunchRemoveKitApply(t *testing.T) {
 		status := "Name:\tlead\nUid:\t9210\t9210\t9210\t9210\nGid:\t9210\t9210\t9210\t9210\nGroups:\t9210\n"
 		drkWrite(t, r+"/proc/5100/status", status, 0o644)
 		drkWrite(t, r+"/facts/units", drkRead(t, r+"/facts/units")+"ataniq-dev-exchange-alpha-2.socket root\nataniq-dev-exchange-alpha-2@1-2-3.service ataniq-dev-w03\n", 0o644)
+		// A mount in alpha-2's inputs folder is not one in alpha's.
+		drkWrite(t, r+drkInputs+"/alpha-2/lead.d/managed-settings.json", "{}\n", 0o644)
+		drkWrite(t, r+"/proc/self/mountinfo", drkRead(t, r+"/proc/self/mountinfo")+"40 21 0:40 / "+drkInputs+"/alpha-2/lead.d ro - tmpfs tmpfs ro\n", 0o644)
+		inputs := drkBelow(drkSnap(t, r), drkInputs+"/alpha-2")
 		drkApply(t, p, r)
+		if got := drkBelow(drkSnap(t, r), drkInputs+"/alpha-2"); len(inputs) == 0 || !mapsEqual(inputs, got) {
+			t.Errorf("alpha-2's inputs are\n%v\nwere\n%v", got, inputs)
+		}
 		if want := "systemctl list-units --all --full --plain --no-legend --no-pager ataniq-dev-exchange-alpha.socket ataniq-dev-exchange-alpha@*"; !slices.Contains(drkLines(r+"/tools/calls"), want) {
 			t.Errorf("the kit did not call %q", want)
 		}
