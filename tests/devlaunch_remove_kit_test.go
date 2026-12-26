@@ -941,7 +941,7 @@ func TestDevLaunchRemoveKitRefusals(t *testing.T) {
 // refuses, each place on its own; one that names another account does not.
 func TestDevLaunchRemoveKitCron(t *testing.T) {
 	dlakUnprivileged(t)
-	files := []string{"/etc/crontab", "/etc/cron.d/job", "/etc/cron.hourly/job", "/etc/cron.daily/job", "/etc/cron.weekly/job", "/etc/cron.monthly/job"}
+	files := []string{"/etc/crontab", "/etc/cron.d/job", "/etc/cron.hourly/job", "/etc/cron.daily/job", "/etc/cron.weekly/job", "/etc/cron.monthly/job", "/etc/cron.yearly/job", "/etc/anacrontab"}
 	p, r := drkSample(t, drkOpts{})
 	for _, f := range files {
 		drkWrite(t, r+f, "0 4 * * * ataniq-dev-w02 /usr/bin/true\n1 4 * * * xataniq-dev-w01 /usr/bin/true\n", 0o644)
@@ -958,6 +958,106 @@ func TestDevLaunchRemoveKitCron(t *testing.T) {
 	}
 	drkApply(t, p, r)
 	p.check(t, "the runs", true)
+}
+
+// TestDevLaunchRemoveKitCronLinks: a link in a cron folder is read through the
+// link. One that leads to no regular file of root's refuses, in every folder.
+func TestDevLaunchRemoveKitCronLinks(t *testing.T) {
+	dlakUnprivileged(t)
+	folders := []string{"/etc/cron.d", "/etc/cron.hourly", "/etc/cron.daily", "/etc/cron.weekly", "/etc/cron.monthly", "/etc/cron.yearly"}
+	const target = "/usr/share/job"
+	link := func(t *testing.T, r, to, from string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(r+from), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(to, r+from); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refused := func(t *testing.T, p drkPlain, r, want string) {
+		t.Helper()
+		before := drkSnap(t, r)
+		if out, code := drkRun(t, p, "--self-test", "run", r, "--project", "alpha"); code != 2 || out != want {
+			t.Errorf("exit %d, want 2 and %q:\n%s", code, want, out)
+		}
+		if !mapsEqual(before, drkSnap(t, r)) {
+			t.Errorf("the refusal changed the sample")
+		}
+		p.check(t, "the refusal", true)
+	}
+	const (
+		names = "refused: references these files name an account of alpha; remove the entries by hand:\n"
+		bad   = "refused: references these links of the cron folders lead to no regular file of root's; remove them or repair them by hand:\n"
+	)
+	t.Run("a good target", func(t *testing.T) {
+		p, r := drkSample(t, drkOpts{})
+		var all string
+		for _, f := range folders {
+			link(t, r, r+target, f+"/job")
+			all += "  " + f + "/job\n"
+		}
+		drkWrite(t, r+target, "0 4 * * * ataniq-dev-w01\n", 0o644)
+		refused(t, p, r, names+all)
+		drkWrite(t, r+target, "0 4 * * * ataniq-dev-w02 xataniq-dev-w01\n", 0o644)
+		drkApply(t, p, r)
+		p.check(t, "the removal", true)
+	})
+	for _, c := range []struct {
+		name string
+		make func(t *testing.T, r string)
+	}{
+		{"nothing", func(t *testing.T, r string) {}},
+		{"a folder", func(t *testing.T, r string) { drkWrite(t, r+target+"/job", "", 0o644) }},
+		{"another account's file", func(t *testing.T, r string) {
+			drkWrite(t, r+target, "", 0o644)
+			drkFact(t, r, target+" 1000 - - - -")
+		}},
+	} {
+		t.Run("to "+c.name, func(t *testing.T) {
+			p, r := drkSample(t, drkOpts{})
+			c.make(t, r)
+			for _, f := range folders {
+				link(t, r, r+target, f+"/job")
+				refused(t, p, r, bad+"  "+f+"/job\n")
+				if err := os.Remove(r + f + "/job"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			drkPlan(t, p, r)
+		})
+	}
+	t.Run("a file that cannot be read", func(t *testing.T) {
+		p, r := drkSample(t, drkOpts{})
+		drkWrite(t, r+target, "", 0o644)
+		if err := os.Chmod(r+target, 0); err != nil {
+			t.Fatal(err)
+		}
+		link(t, r, r+target, "/etc/cron.daily/job")
+		out, code := drkRun(t, p, "--self-test", "run", r, "--project", "alpha")
+		if code != 2 || !strings.HasPrefix(out, "refused: references ") {
+			t.Errorf("exit %d:\n%s", code, out)
+		}
+	})
+	t.Run("out of the sample", func(t *testing.T) {
+		p, r := drkSample(t, drkOpts{})
+		for _, to := range []string{"/nowhere", "../job", r + "/../job"} {
+			link(t, r, to, "/etc/cron.daily/job")
+			if out, code := drkRun(t, p, "--self-test", "run", r, "--project", "alpha"); code != 2 || !strings.HasPrefix(out, "refused: sample a link of the sample leads ") {
+				t.Errorf("a link to %q: exit %d:\n%s", to, code, out)
+			}
+			if err := os.Remove(r + "/etc/cron.daily/job"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	t.Run("the host's line", func(t *testing.T) {
+		// Only the sample's body runs here: the host's follows the link.
+		host := `    FACT=$(stat -L -c '%u %g %a %h %s %Y %F' -- "$1" 2> /dev/null) || FACT=absent`
+		if n := strings.Count(drkText(t), "\n"+host+"\n"); n != 1 {
+			t.Errorf("the kit has the line %q %d times, want once", host, n)
+		}
+	})
 }
 
 func TestDevLaunchRemoveKitPlanDigest(t *testing.T) {

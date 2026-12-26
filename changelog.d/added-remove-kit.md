@@ -8,6 +8,6 @@
   word is spent once the project is provisioned again or its lead is started.
   Only one run is at work at a time. The kit refuses a loaded exchange socket of
   the project, a workspace path of fewer than three components, a mount in the
-  project's inputs folder, a cron table that names an account, and a script
-  whose folders are not root's alone. Any other agent runs only its dry mode and
-  its self-test.
+  project's inputs folder, a cron table that names an account, a link in a cron
+  folder that leads to no regular file of root's, and a script whose folders are
+  not root's alone. Any other agent runs only its dry mode and its self-test.

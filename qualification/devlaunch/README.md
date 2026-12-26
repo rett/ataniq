@@ -1060,7 +1060,7 @@ A refusal prints `refused: CODE DETAIL` before anything was changed:
 | `processes` | a process of the two accounts runs |
 | `units` | a managed unit of the two accounts is loaded, a unit file names one of them, or the project's exchange socket or a collection of it is loaded, also when its unit file is gone |
 | `runtime-files` | files of the two accounts are left below the runtime folder: see the next part |
-| `references` | a file of root's still names one of the accounts: sudoers, cron (`/etc/crontab`, `/etc/cron.d`, the hourly, daily, weekly and monthly folders, the two lists of accounts and the accounts' own tables), at, tmpfiles, subuid, subgid, linger or the render gate peers file |
+| `references` | a file of root's still names one of the accounts: sudoers, cron (`/etc/crontab`, `/etc/anacrontab`, `/etc/cron.d`, the hourly, daily, weekly, monthly and yearly folders, the two lists of accounts and the accounts' own tables), at, tmpfiles, subuid, subgid, linger or the render gate peers file. Or a link in a cron folder leads to no regular file of root's |
 | `foreign-files` | a file, a terminal or a System V object of the two accounts lies outside the temporary folders, a mount lies at or below the project's inputs folder, the workspace, the upstream or the recordings folder, or a search did not finish |
 | `plan-changed` | `--confirm` is not the digest of the plan as it is now |
 
@@ -1090,6 +1090,12 @@ that path, and plans again.
 broker reads the file once at its start, so restart the dev render broker after
 removing the entry. The kit restarts nothing. A Claude lead's project has no
 entry. See [the gate peers entry of a lead](#the-gate-peers-entry-of-a-lead).
+
+`references` for a link in a cron folder: the kit reads the file that the link leads
+to and looks for the accounts' names in it, as in a file of the folder itself. It
+refuses a link that leads to nothing, to a folder or to another account's file, and
+a cron folder that is itself a link. Root removes or repairs the link by hand. A cron
+file or folder that does not exist is no reason to refuse.
 
 `foreign-files` names a folder of the accounts once and never a name below it. A
 host with container image stores or exported trees can hold files with small

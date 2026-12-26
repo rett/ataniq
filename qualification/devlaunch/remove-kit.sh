@@ -76,9 +76,10 @@
 # unit manager, process table or mount table, no root and no clock of its own.
 # Each of these facts is read through one function with two bodies, the
 # host's and the sample's: fact_numbers (the owner of a file and the find
-# predicate of the two accounts), fact_accounts, fact_units, fact_procs,
-# fact_mounts, fact_clock, fact_chown and fact_root (root's removal of a
-# read-only tree). The sample bodies read sample files below ROOT and take
+# predicate of the two accounts), fact_target (what a link leads to),
+# fact_accounts, fact_units, fact_procs, fact_mounts, fact_clock, fact_chown and
+# fact_root (root's removal of a read-only tree). The sample bodies read sample
+# files below ROOT and take
 # getent, userdel, groupdel, systemctl and chown from ROOT/tools by their full
 # path, never from PATH.
 # In a sample a file belongs to UID:GID when its name starts with oUID_GID_,
@@ -195,8 +196,8 @@ K_GATE_NOTE='the render broker reads this file once at its start: after removing
 # folders, as host paths.
 K_UNIT_DIRS='/etc/systemd/system /run/systemd/system /run/systemd/transient /usr/lib/systemd/system /etc/systemd/user /run/systemd/user /usr/lib/systemd/user'
 K_TMPFILES_DIRS='/etc/tmpfiles.d /run/tmpfiles.d /usr/lib/tmpfiles.d'
-K_CRON_DIRS='/etc/cron.d /etc/cron.hourly /etc/cron.daily /etc/cron.weekly /etc/cron.monthly'
-K_NAMED_FILES='/etc/sudoers /etc/crontab /etc/cron.allow /etc/cron.deny /etc/at.allow /etc/at.deny'
+K_CRON_DIRS='/etc/cron.d /etc/cron.hourly /etc/cron.daily /etc/cron.weekly /etc/cron.monthly /etc/cron.yearly'
+K_NAMED_FILES='/etc/sudoers /etc/crontab /etc/anacrontab /etc/cron.allow /etc/cron.deny /etc/at.allow /etc/at.deny'
 K_TEMP_DIRS='/tmp /var/tmp /dev/shm'
 
 NL='
@@ -564,6 +565,22 @@ fact_numbers() {
         FMT='%U:%G %y %p\0'
         ;;
     esac
+  fi
+}
+
+# fact_target LINK: FACT, the stat line of what the link LINK (a path that find
+# printed) leads to, followed to its end, or "absent". In a sample the link holds
+# a clean path below ROOT, and what lies there is not followed again.
+fact_target() {
+  if [ "$SAMPLE" = 1 ]; then
+    _fl=$(find -P "$1" -maxdepth 0 -printf %l) || return 1
+    case $_fl in
+      "$ROOT"/*) path_form "$_fl" || refuse sample 'a link of the sample leads to no clean path' ;;
+      *) refuse sample 'a link of the sample leads out of ROOT' ;;
+    esac
+    fact_numbers stat "${_fl#"$ROOT"}" || return 1
+  else
+    FACT=$(stat -L -c '%u %g %a %h %s %Y %F' -- "$1" 2> /dev/null) || FACT=absent
   fi
 }
 
@@ -1389,7 +1406,9 @@ strip_root() {
   STRIPPED=$(printf '%s\n' "$1" | awk -v r="$ROOTP" '{ if (index($0, r "/") == 1) print substr($0, length(r) + 1); else if (index($0, "unreadable " r "/") == 1) print "unreadable " substr($0, length(r) + 12); else print }') || return 1
 }
 
-# gather_refs: F_REFS, the files that name either account (never their text).
+# gather_refs: F_REFS, the files that name either account (never their text). A
+# link in a cron folder is read as cron does, through the link: one that leads to
+# no regular file of root's is refused.
 gather_refs() {
   if [ -n "$CASE" ]; then
     cfv refs ''
@@ -1410,6 +1429,33 @@ gather_refs() {
     }
     if [ -n "$_gr_f" ]; then _gr_files="$_gr_files$_gr_f$NL"; fi
   done
+  _gr_bad=''
+  for _gr in $K_CRON_DIRS; do
+    place_dir "$_gr"
+    [ -d "$P" ] || continue
+    _gr_f=$(find -P "$P" -type l -print) || {
+      fail references "the folder $_gr cannot be listed"
+      return 1
+    }
+    while IFS= read -r _gr_l; do
+      [ -n "$_gr_l" ] || continue
+      fact_target "$_gr_l" || {
+        fail references "a link in the folder $_gr cannot be read"
+        return 1
+      }
+      case $FACT in
+        '0 '*' regular file' | '0 '*' regular empty file') _gr_files="$_gr_files$_gr_l$NL" ;;
+        *) _gr_bad="$_gr_bad$_gr_l$NL" ;;
+      esac
+    done <<EOF
+$_gr_f
+EOF
+  done
+  if [ -n "$_gr_bad" ]; then
+    strip_root "${_gr_bad%"$NL"}" || return 1
+    fail references "these links of the cron folders lead to no regular file of root's; remove them or repair them by hand:$NL$(cap_list "$(printf '%s\n' "$STRIPPED" | tr -c '\012 -~' '?')")"
+    return 1
+  fi
   _gr_hits=''
   if [ -n "$_gr_files" ]; then
     _gr_hits=$(printf '%s' "$_gr_files" | awk -v words=" $S_HU $S_WU " "$AWK_TOKENS") || return 1
