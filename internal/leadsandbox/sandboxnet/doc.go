@@ -15,23 +15,25 @@
 // [PolicyOpen] does not narrow outbound traffic: its arguments ([PastaArgs])
 // give outbound NAT with no port forwarding, and the host's non-loopback
 // addresses and the LAN stay reachable. Its resolv.conf is derived from the
-// host's. [PolicyDropLocal], the previous policy of managed starts, adds the
+// host's. [PolicyDropLocal], an earlier policy of managed starts, adds the
 // words that turn IPv6 off and forward DNS to the host's stub resolver, and has
 // one fixed resolver line in place of the derived file. Its deny lists are data
 // for the workload unit's address filter: this package enforces nothing.
 //
-// [PolicyProviderOnly] (provider-only/1) limits a lead to the provider's
-// servers. It is the policy of every managed start ([ManagedPolicy]). Its
-// network has this shape. The workload unit's filter
-// denies every IPv4 and IPv6 address but loopback (127.0.0.1 and ::1), so no
-// direct route out is let through, and IPv6 is off (-4). There is no DNS:
+// [PolicyProviderOnly] (provider-only/2) limits a lead to the provider's
+// servers. It is the policy of every managed start ([ManagedPolicy]). Its first
+// form, [PolicyProviderOnly1] (provider-only/1), stays known, but no start uses
+// it: pasta refuses its -T word (below). Its network has this shape.
+// The workload unit's filter denies every IPv4 and IPv6 address but loopback
+// (127.0.0.1 and ::1), so no direct route out is let through, and IPv6 is off
+// (-4). There is no DNS:
 // resolv.conf names a documentation address that nothing forwards or
 // answers, with one short try. The one way out is a single TCP forward:
-// pasta binds 127.0.0.1:NSPORT ([EgressNSPort]) on the namespace's loopback
-// and, for each connection, connects to 127.0.0.1:HOSTPORT
-// ([EgressHostPort]) on the host's loopback, where the egress proxy listens.
-// pasta binds only NSPORT and connects to HOSTPORT; it binds nothing on the
-// host. The workload's HTTPS clients name the proxy ([Policy.ProxyURL]) and
+// pasta binds NSPORT ([EgressNSPort]) in the namespace, where the workload
+// reaches it at 127.0.0.1, and, for each connection, connects to
+// 127.0.0.1:HOSTPORT ([EgressHostPort]) on the host's loopback, where the
+// egress proxy listens. pasta binds only NSPORT and connects to HOSTPORT; it
+// binds nothing on the host. The workload's HTTPS clients name the proxy ([Policy.ProxyURL]) and
 // ask it for a CONNECT tunnel ([ProxyRequest]); the proxy resolves and opens
 // only the hosts of the policy's list ([Policy.TunnelHosts]) at port 443, and
 // signs every answer with an Ataniq-Egress line ([Policy.EgressSignature]).
@@ -79,9 +81,17 @@
 // CAP_NET_BIND_SERVICE Linux capability is granted". NSPORT is not below 1024,
 // so the forward needs neither. Of --no-map-gw: "Don't remap TCP connections
 // and untracked UDP traffic, with the gateway address as destination, to the
-// host." The manual does not say that toaddr is honoured for -T; the word
-// names 127.0.0.1 on both sides, and the check at start is what shows the
-// splice reaches the proxy.
+// host."
+//
+// The manual describes one spec for -t and -T, but that version of pasta takes
+// no listening address with -T. It ends at once with "Listening address not
+// allowed for -T" and the word. An address after the colon, toaddr, is
+// allowed. So the word of [PolicyProviderOnly] is
+// "NSPORT:127.0.0.1/HOSTPORT", with no address before NSPORT. The word of
+// [PolicyProviderOnly1] has one, so no start under it ever got past pasta. The
+// manual does not say on which address of the namespace pasta binds NSPORT
+// then, nor that toaddr is honoured for -T. The check at start is what shows
+// that a connection to 127.0.0.1:NSPORT inside reaches the proxy.
 //
 // Two limits of the resolv.conf derivation are stated here and not detected:
 //

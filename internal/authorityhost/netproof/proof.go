@@ -9,7 +9,7 @@
 //     address the fetch may reach. The fetch client starts only after a proof.
 //   - the root launcher of managed leads (internal/launcher) runs [ProveLists]
 //     on a lead's workload unit after its start: the lists are those of the
-//     launcher's network policy, today provider-only/1, which denies
+//     launcher's network policy, today provider-only/2, which denies
 //     everything but loopback; the host's own addresses are added only where
 //     the policy leaves an address range open. The daemon gets no OK for the
 //     workload without a proof.

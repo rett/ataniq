@@ -75,10 +75,20 @@ func TestManagedPlanEgressWords(t *testing.T) {
 	if policy.CardEgressRevision() == otherRevision {
 		otherRevision = "2"
 	}
+	// The first form of the policy has the same text and another revision.
+	first, err := sandboxnet.LookupPolicy(sandboxnet.PolicyProviderOnly1)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, c := range []struct {
 		name string
 		set  func(*mpWorld)
 	}{
+		{"the words of provider-only/1", func(w *mpWorld) {
+			card := mpCard()
+			card.Sandbox.Egress, card.Sandbox.EgressRevision = first.CardText(), first.CardEgressRevision()
+			w.put("tools", mpFile(t, "tools", mpWorkspace, card), 0o644)
+		}},
 		{"another egress text", func(w *mpWorld) {
 			card := mpCard()
 			card.Sandbox.Egress = "IPv4 open; nothing denied; sample words"

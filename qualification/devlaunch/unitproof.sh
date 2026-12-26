@@ -8,7 +8,7 @@
 # at both ends. Every case is a fact the design marks "to verify" (N2 and N7
 # of the design notes) and that the first dev start would otherwise find out.
 # A second group of cases, network, proves the network limit of managed leads
-# (policy provider-only/1 of internal/leadsandbox/sandboxnet; a test compares).
+# (policy provider-only/2 of internal/leadsandbox/sandboxnet; a test compares).
 #
 #   unitproof.sh --run --holder-user NAME --workload-user NAME [--results DIR]
 #       [--group launch|network|all] [--dns-name NAME] [--tcp-target ADDRESS:PORT]
@@ -143,22 +143,22 @@
 # and bubblewrap, through the probe's pass-through step). Besides pass and fail
 # a case can print "case NAME design point false: DETAIL": the script worked and
 # the design does not hold.
-#   net-control (provider-only/1): without the filter none of the datagrams to the denied IPv4 addresses fails with EPERM, in any place; without this the next cases prove nothing
-#   net-filter-proof (provider-only/1): systemd holds exactly the two lists, no parent slice adds any, and the kernel has address filter programs on the unit's control group in both directions
-#   net-filter-outside (provider-only/1): with the filter each datagram to a denied address fails with EPERM, outside pasta
-#   net-filter-pasta (provider-only/1): the same inside pasta
-#   net-filter-bwrap (provider-only/1): the same inside pasta and bubblewrap
-#   net-loopback (provider-only/1): UDP and TCP work on both loopback addresses inside pasta and inside bubblewrap
-#   net-ipv6 (provider-only/1): an IPv6 datagram fails with EPERM or ENETUNREACH, in all three places, and the control gets no EPERM where this unit gets one; an EPERM counts as the filter's only where the control's datagram was sent, and the line says so when no place has such an EPERM
-#   net-dns-refused (provider-only/1): inside, resolv.conf is the policy's two lines and nothing else, and the one query fails with EPERM
-#   net-raw (provider-only/1): inside pasta and bubblewrap, opening a packet socket and a raw IPv4 socket each fails with EPERM; one that opens is closed at once
-#   net-loopback-other-port (provider-only/1): the unit listens on another port of the host's 127.0.0.1 than the egress proxy's, a TCP connect to that port of 127.0.0.1 inside fails with ECONNREFUSED, and the listener saw nothing: pasta forwards no such port; "connected" and "seen" are failures of their own, and without the listener the case fails as not-checked
-#   net-unpriv-port (provider-only/1): the host's ip_unprivileged_port_start is above the egress proxy's port, so no unprivileged account can take that port; the value is not written
-#   net-egress-unit (provider-only/1): the egress proxy's socket and service are loaded and have the listener, name, account and address lists of the install kit's units; these are the loaded settings, and whether the socket listens is not judged; the units are only read
-#   net-tcp-public (provider-only/1): inside, a TCP connect to --tcp-target does not succeed: a time out or EPERM, and the line says which; without the option a "skip" line with the reason stands for the case
-#   net-proxy-tunnel (provider-only/1), only with --provider-host: the egress proxy answers the request for a tunnel with status 200 and exactly one signature line, the policy's
-#   net-proxy-refusal (provider-only/1), only with --provider-host: the egress proxy answers the request for a tunnel to a name that is not listed with status 403 and exactly one signature line, the policy's; status 200 is the failure "opened"
-#   net-vsock (provider-only/1), only with --try-vsock: the sandbox's vsock mode is local, and the kernel refuses a connection to the hypervisor and to the host, or says that there is no transport to a hypervisor (ENODEV), and then the host is not asked
+#   net-control (provider-only/2): without the filter none of the datagrams to the denied IPv4 addresses fails with EPERM, in any place; without this the next cases prove nothing
+#   net-filter-proof (provider-only/2): systemd holds exactly the two lists, no parent slice adds any, and the kernel has address filter programs on the unit's control group in both directions
+#   net-filter-outside (provider-only/2): with the filter each datagram to a denied address fails with EPERM, outside pasta
+#   net-filter-pasta (provider-only/2): the same inside pasta
+#   net-filter-bwrap (provider-only/2): the same inside pasta and bubblewrap
+#   net-loopback (provider-only/2): UDP and TCP work on both loopback addresses inside pasta and inside bubblewrap
+#   net-ipv6 (provider-only/2): an IPv6 datagram fails with EPERM or ENETUNREACH, in all three places, and the control gets no EPERM where this unit gets one; an EPERM counts as the filter's only where the control's datagram was sent, and the line says so when no place has such an EPERM
+#   net-dns-refused (provider-only/2): inside, resolv.conf is the policy's two lines and nothing else, and the one query fails with EPERM
+#   net-raw (provider-only/2): inside pasta and bubblewrap, opening a packet socket and a raw IPv4 socket each fails with EPERM; one that opens is closed at once
+#   net-loopback-other-port (provider-only/2): the unit listens on another port of the host's 127.0.0.1 than the egress proxy's, a TCP connect to that port of 127.0.0.1 inside fails with ECONNREFUSED, and the listener saw nothing: pasta forwards no such port; "connected" and "seen" are failures of their own, and without the listener the case fails as not-checked
+#   net-unpriv-port (provider-only/2): the host's ip_unprivileged_port_start is above the egress proxy's port, so no unprivileged account can take that port; the value is not written
+#   net-egress-unit (provider-only/2): the egress proxy's socket and service are loaded and have the listener, name, account and address lists of the install kit's units; these are the loaded settings, and whether the socket listens is not judged; the units are only read
+#   net-tcp-public (provider-only/2): inside, a TCP connect to --tcp-target does not succeed: a time out or EPERM, and the line says which; without the option a "skip" line with the reason stands for the case
+#   net-proxy-tunnel (provider-only/2), only with --provider-host: the egress proxy answers the request for a tunnel with status 200 and exactly one signature line, the policy's
+#   net-proxy-refusal (provider-only/2), only with --provider-host: the egress proxy answers the request for a tunnel to a name that is not listed with status 403 and exactly one signature line, the policy's; status 200 is the failure "opened"
+#   net-vsock (provider-only/2), only with --try-vsock: the sandbox's vsock mode is local, and the kernel refuses a connection to the hypervisor and to the host, or says that there is no transport to a hypervisor (ENODEV), and then the host is not asked
 # Its observations: every errno (net-errno), what the kernel refused on the way
 # out of the host meanwhile (net-discards), the kernel's programs
 # (net-filter-programs) and port 853 of the resolver line's address
@@ -217,7 +217,7 @@ dir usr/lib/ataniq
 file etc/ataniq/roster-anchor
 '
 
-# The network limit, policy provider-only/1: the script's one copy of its lists and
+# The network limit, policy provider-only/2: the script's one copy of its lists and
 # of what the network group sends to. One row or one value each, in the form
 # systemctl show prints, so a test can read them.
 NET_DENY4=0.0.0.0/0
@@ -261,9 +261,11 @@ NET_LOOP=127.0.0.1,::1
 NET_DNS=192.0.2.53 # the one nameserver inside: nothing answers there
 NET_RESOLV_OPTIONS='options timeout:1 attempts:1' # the second line of resolv.conf
 NET_OTHER_PORT=10053 # the unit listens on it at the host's 127.0.0.1; below the ports the kernel picks, so no other listener or dial here gets it
-NET_FORWARD=127.0.0.1/21443:127.0.0.1/841 # pasta -T: a port inside, and the egress proxy's port on the host
+# pasta -T: a port inside, and the egress proxy's port on the host. Before the
+# first port stands no address: pasta refuses a listening address with -T.
+NET_FORWARD=21443:127.0.0.1/841
 NET_HOST_PORT=${NET_FORWARD##*/}
-NET_SIGNATURE='provider-only/1 tunnels=1550e2eae9352319' # the proxy's Ataniq-Egress line
+NET_SIGNATURE='provider-only/2 tunnels=1550e2eae9352319' # the proxy's Ataniq-Egress line
 NET_REFUSED_NAME=egress-refusal-check.invalid # the policy's refusal probe: on no list, and it resolves nowhere
 NET_VSOCK=0,2,9 # the CIDs of the hypervisor and of the host, and the port asked for
 # The egress proxy's units: what the install kit renders for the dev layout, in
@@ -2721,8 +2723,8 @@ net_probe_words() {
   [ "$2" = bwrap ] || return 0
   printf '%s\037' "own=$NET_DNS,$(commas $NET_DENY4)" "dns=$NET_DNS,$DNS_NAME" raw=packet,ipv4 "dial=dns-853,$NET_DNS,853" "dial=loopback-other,${NET_LOOP%,*},$NET_OTHER_PORT"
   [ -z "$TCP_TARGET" ] || printf '%s\037' "dial=public,${TCP_TARGET%:*},${TCP_TARGET#*:}"
-  _pi=${NET_FORWARD%%:*} # what pasta binds inside: ADDRESS/PORT
-  [ -z "$PROVIDER_HOST" ] || printf '%s\037' "tunnel=tunnel,${_pi%/*},${_pi#*/},$PROVIDER_HOST" "tunnel=refusal,${_pi%/*},${_pi#*/},$NET_REFUSED_NAME"
+  _pi=${NET_LOOP%,*},${NET_FORWARD%%:*} # ADDRESS,PORT of the forward inside: the IPv4 loopback address and the port of -T
+  [ -z "$PROVIDER_HOST" ] || printf '%s\037' "tunnel=tunnel,$_pi,$PROVIDER_HOST" "tunnel=refusal,$_pi,$NET_REFUSED_NAME"
   [ -z "$TRY_VSOCK" ] || printf '%s\037' "vsock=$NET_VSOCK"
 }
 # net_unit_words KIND: the command of a unit: the drive act with one chain for
@@ -2830,7 +2832,7 @@ network_cases() {
   finish net-control "no datagram to a denied IPv4 address failed with EPERM in any of the three places" judge_net_control "$CO" "$CP" "$CB"
   stop_unit "$_c"
 
-  step net-filter "the same unit with the address lists of provider-only/1, and what else the limit must allow and refuse"
+  step net-filter "the same unit with the address lists of provider-only/2, and what else the limit must allow and refuse"
   if [ "$DRY" = 1 ]; then
     say "    sends: the same datagrams to the denied IPv4 addresses and to $NET_V6, from each place, which the filter should refuse" \
       "    sends: from inside pasta and from inside bubblewrap: UDP and TCP on $NET_LOOP, which stay inside the sandbox" \

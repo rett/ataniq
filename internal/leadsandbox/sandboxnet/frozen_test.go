@@ -23,7 +23,7 @@ import (
 	"testing"
 )
 
-var frozenPolicies = []PolicyName{PolicyOpen, PolicyDropLocal, PolicyProviderOnly}
+var frozenPolicies = []PolicyName{PolicyOpen, PolicyDropLocal, PolicyProviderOnly1, PolicyProviderOnly}
 
 // frozenFile is the golden of a policy: its name with "/" replaced by "_".
 func frozenFile(name PolicyName) string {
@@ -266,7 +266,7 @@ func TestFrozenRenderingCoversEveryAccessor(t *testing.T) {
 	}
 	for _, k := range []string{"ProxyHostPort", "ProxyNSPort", "RefusalProbe", "NoProxy", "OutsideLoopback"} {
 		if v := keys[k]; v == "" || v == "0" || v == `""` || v == "none" {
-			t.Errorf("%s is empty in the form of provider-only/1", k)
+			t.Errorf("%s is empty in the form of %s", k, p.Name())
 		}
 	}
 }

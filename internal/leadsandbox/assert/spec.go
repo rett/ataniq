@@ -473,7 +473,7 @@ func (s Spec) checkNet() error {
 func (s Spec) checkNetwork() error {
 	p, err := sandboxnet.LookupPolicy(s.NetworkPolicy)
 	if err != nil {
-		return refuse("network_policy", "must be %q, %q or %q", sandboxnet.PolicyOpen, sandboxnet.PolicyDropLocal, sandboxnet.PolicyProviderOnly)
+		return refuse("network_policy", "must be %q, %q, %q or %q", sandboxnet.PolicyOpen, sandboxnet.PolicyDropLocal, sandboxnet.PolicyProviderOnly1, sandboxnet.PolicyProviderOnly)
 	}
 	if p.Name() == sandboxnet.PolicyOpen {
 		if len(s.NetworkDenied) != 0 {
