@@ -936,6 +936,29 @@ func TestDevLaunchRemoveKitRefusals(t *testing.T) {
 	})
 }
 
+// TestDevLaunchRemoveKitCron: a cron table or a cron script that names an account
+// refuses, each place on its own; one that names another account does not.
+func TestDevLaunchRemoveKitCron(t *testing.T) {
+	dlakUnprivileged(t)
+	files := []string{"/etc/crontab", "/etc/cron.d/job", "/etc/cron.hourly/job", "/etc/cron.daily/job", "/etc/cron.weekly/job", "/etc/cron.monthly/job"}
+	p, r := drkSample(t, drkOpts{})
+	for _, f := range files {
+		drkWrite(t, r+f, "0 4 * * * ataniq-dev-w02 /usr/bin/true\n1 4 * * * xataniq-dev-w01 /usr/bin/true\n", 0o644)
+	}
+	drkPlan(t, p, r)
+	for i, f := range files {
+		old := drkRead(t, r+f)
+		drkWrite(t, r+f, "0 4 * * * ataniq-dev-"+[]string{"h01", "w01"}[i%2]+" /usr/bin/true\n", 0o644)
+		out, code := drkRun(t, p, "--self-test", "run", r, "--project", "alpha")
+		if code != 2 || !strings.HasPrefix(out, "refused: references ") || !strings.HasSuffix(out, ":\n  "+f+"\n") {
+			t.Errorf("%s: exit %d:\n%s", f, code, out)
+		}
+		drkWrite(t, r+f, old, 0o644)
+	}
+	drkApply(t, p, r)
+	p.check(t, "the runs", true)
+}
+
 func TestDevLaunchRemoveKitPlanDigest(t *testing.T) {
 	dlakUnprivileged(t)
 	p, r := drkSample(t, drkOpts{})

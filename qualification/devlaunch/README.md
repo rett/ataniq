@@ -906,7 +906,7 @@ A refusal prints `refused: CODE DETAIL` before anything was changed:
 | `processes` | a process of the two accounts runs |
 | `units` | a managed unit of the two accounts is loaded, a unit file names one of them, or the project's exchange socket or a collection of it is loaded, also when its unit file is gone |
 | `runtime-files` | files of the two accounts are left below the runtime folder: see the next part |
-| `references` | a file of root's still names one of the accounts: sudoers, cron, at, tmpfiles, subuid, subgid, linger or the render gate peers file |
+| `references` | a file of root's still names one of the accounts: sudoers, cron (`/etc/crontab`, `/etc/cron.d`, the hourly, daily, weekly and monthly folders, the two lists of accounts and the accounts' own tables), at, tmpfiles, subuid, subgid, linger or the render gate peers file |
 | `foreign-files` | a file, a terminal or a System V object of the two accounts lies outside the temporary folders, a mount lies at or below the project's inputs folder, the workspace, the upstream or the recordings folder, or a search did not finish |
 | `plan-changed` | `--confirm` is not the digest of the plan as it is now |
 

@@ -194,7 +194,8 @@ K_GATE_NOTE='the render broker reads this file once at its start: after removing
 # folders, as host paths.
 K_UNIT_DIRS='/etc/systemd/system /run/systemd/system /run/systemd/transient /usr/lib/systemd/system /etc/systemd/user /run/systemd/user /usr/lib/systemd/user'
 K_TMPFILES_DIRS='/etc/tmpfiles.d /run/tmpfiles.d /usr/lib/tmpfiles.d'
-K_NAMED_FILES='/etc/sudoers /etc/cron.allow /etc/cron.deny /etc/at.allow /etc/at.deny'
+K_CRON_DIRS='/etc/cron.d /etc/cron.hourly /etc/cron.daily /etc/cron.weekly /etc/cron.monthly'
+K_NAMED_FILES='/etc/sudoers /etc/crontab /etc/cron.allow /etc/cron.deny /etc/at.allow /etc/at.deny'
 K_TEMP_DIRS='/tmp /var/tmp /dev/shm'
 
 NL='
@@ -1399,7 +1400,7 @@ gather_refs() {
     place "$_gr"
     if [ -f "$P" ]; then _gr_files="$_gr_files$P$NL"; fi
   done
-  for _gr in /etc/sudoers.d $K_TMPFILES_DIRS; do
+  for _gr in /etc/sudoers.d $K_CRON_DIRS $K_TMPFILES_DIRS; do
     place_dir "$_gr"
     [ -d "$P" ] || continue
     _gr_f=$(find -P "$P" -type f -print) || {
