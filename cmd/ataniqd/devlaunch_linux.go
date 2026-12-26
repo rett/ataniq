@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -135,12 +136,13 @@ func (a *app) devCommand(args []string) (int, bool) {
 	return leaddaemon.ExitOK, true
 }
 
-// devAdmin handles the scratch machine's root-only definition command.
+// devAdmin handles the scratch machine's root-only commands, define and retire.
 func (a *app) devAdmin(args []string) (int, bool) {
-	if len(args) == 0 || args[0] != "define" {
+	if len(args) == 0 || (args[0] != "define" && args[0] != "retire") {
 		return 0, false
 	}
-	fs := flag.NewFlagSet("admin define", flag.ContinueOnError)
+	verb := args[0]
+	fs := flag.NewFlagSet("admin "+verb, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	var project, config string
 	fs.Func("project", "one project name", func(name string) error {
@@ -154,12 +156,15 @@ func (a *app) devAdmin(args []string) (int, bool) {
 	err := fs.Parse(args[1:])
 	_, reserved := leadrole.ReservedOf(project)
 	if err != nil || fs.NArg() != 0 || !leadrole.ValidProject(project) || reserved || (config != "" && !managedConfigPath(config)) {
-		_, code := a.adminUsageExit("expected define --project NAME [--config CONFIG]")
+		_, code := a.adminUsageExit("expected %s --project NAME [--config CONFIG]", verb)
 		return code, true
 	}
-	c, code := a.adminClientFor("ataniqd-devlaunch admin define", config, nil)
+	c, code := a.adminClientFor("ataniqd-devlaunch admin "+verb, config, nil)
 	if code >= 0 {
 		return code, true
+	}
+	if verb == "retire" {
+		return c.retire(project), true
 	}
 	var result leaddaemon.AdminDefined
 	if code := c.call(leaddaemon.AdminDefine, leaddaemon.AdminDefineParams{Project: project}, &result); code >= 0 {
@@ -173,6 +178,26 @@ func (a *app) devAdmin(args []string) (int, bool) {
 		fmt.Fprintln(a.stderr, "ataniqd-devlaunch admin define: unknown outcome")
 		return leaddaemon.ExitProtocol, true
 	}
+}
+
+// retire is admin retire. ExitFailure says that launches are left: the daemon
+// refused nothing, and the same command looks at them again. It asks the
+// launcher for each that is of the running boot and has a line that can be read.
+func (c adminClient) retire(project string) int {
+	var res leaddaemon.AdminRetired
+	if code := c.call(leaddaemon.AdminRetire, leaddaemon.AdminRetireParams{Project: project}, &res); code >= 0 {
+		return code
+	}
+	w := c.a.stdout
+	fmt.Fprintf(w, "%s: retired %d\n", project, res.Retired)
+	if res.Left > 0 {
+		fmt.Fprintf(w, "%s: left %d (%s)\n", project, res.Left, leaddaemon.SafeText(strings.Join(res.Codes, " ")))
+	}
+	fmt.Fprintf(w, "%s: removed %s\n", project, yesNo(res.Removed))
+	if res.Left != 0 {
+		return leaddaemon.ExitFailure
+	}
+	return leaddaemon.ExitOK
 }
 
 // devLaunchReason is the reason of a state that is not Valid, the word and
@@ -236,6 +261,7 @@ const managedComposes = true
 // devManagedUsage is the dev launch build's paragraph of the usage.
 const devManagedUsage = `
        ataniqd-devlaunch admin define --project NAME [--config CONFIG]
+       ataniqd-devlaunch admin retire --project NAME [--config CONFIG]
        ataniqd-devlaunch lead-handover
 
 This dev launch build composes run --managed CONFIG, on the scratch machine

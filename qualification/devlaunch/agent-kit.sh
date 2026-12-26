@@ -71,7 +71,10 @@
 # scratch machine the lead types each root, lead step, logged; on every other
 # host those steps are the owner's hand, as root. A step marked owner or root,
 # owner is the owner's alone on every host: no agent types one, the lead
-# included. Every start still needs the seat decision.
+# included. The one exception is exchange-policy, which the lead may type on
+# the scratch machine while the owner's standing permission holds (README.md,
+# What the lead may type on the scratch machine). Every start still needs the
+# seat decision.
 #
 # A Claude lead's workspace holds a login of the owner's account. From the
 # sign-in until the workspace is gone no agent, the lead included, opens,
@@ -93,8 +96,10 @@
 # collecting account it starts, as the workload user, a view that holds only
 # the lead's tree, read-only, and the system's programs; it has no network, no
 # process list and no other folder of the workspace, so it cannot see the
-# login. It checks the view, then serves the commits of the tree's repository
-# and nothing else. The coordinating lead reads only what passed the checks and
+# login. It checks the view, then serves only the tree's repository and only to
+# the collecting account: its commits, and also refs/stash and any object of that
+# repository whose id the asker knows, for example a file that was staged and
+# never committed. The coordinating lead reads only what passed the checks and
 # lies in the exchange mirror, outside every workspace. No agent opens the tree
 # or its repository, and none reads what a fetch refused: a refusal shows kinds
 # and counts. The socket is closed before the workspace is removed.
@@ -286,7 +291,7 @@ K_CLAUDE_WORK_INSIDE=/work # internal/leadsandbox/profile WorkRootInside; the le
 # --memory-list print, the four of the renewal and the four of the capture
 # (K_CAPTURE_IDS), which only --capture-disposable prints. Two more words say
 # who types a step: root, owner (a root step that only the owner types, on
-# every host) and owner (the owner, with no command on the host).
+# every host, but for exchange-policy) and owner (the owner, with no command on the host).
 K_CLAUDE_WHO='
 after rule
 workspace root, lead
@@ -584,7 +589,7 @@ set_agent() {
       V_AFTER="the --agent-file of --$KIT_MODE is the executable of Claude Code $K_CLAUDE_VERSION, SHA-256 $K_CLAUDE_SHA256."
       V_STAMP=' The step sign-in-check must have passed too.'
       V_WHO=$K_CLAUDE_WHO
-      V_LEGEND=" owner is the owner, with no command here, and root, owner is a root step. Both are the owner's alone, on every host. No agent types them, the lead included."
+      V_LEGEND=" owner is the owner, with no command here, and root, owner is a root step. Both are the owner's alone, on every host. No agent types them, the lead included, unless the text of a step says otherwise."
       # The recording steps print right before the stamp, so that the first start
       # is recorded, but a stop in one of them must come while no login is on
       # the host: the lead types them right after prepare.
@@ -2052,7 +2057,7 @@ exchange_steps() {
   cmd "chmod 0644 -- $D_XSOCKET $D_XSERVICE"
   cmd "systemd-analyze verify $D_XSOCKET $D_XSERVICE"
   cmd 'systemctl daemon-reload'
-  step exchange-policy "the owner installs the project's intake policy and its sandbox template from the checkout this kit was run from, as root's, into $D_XDIR. The policy says what the coordinating lead may integrate by itself, and the template what it may run. The kit read the policy $S_XPOLICY with the SHA-256 $X_POLICY_SHA and the template $S_XTEMPLATE with the SHA-256 $X_TEMPLATE_SHA: compare with the files at develop. Do this before the first command, and on a difference install nothing. $K_EXCHANGE_CLOSED The fourth command is the sha256sum of the two installed copies. It must print $X_POLICY_SHA for $D_XPOLICY and $X_TEMPLATE_SHA for $D_XTEMPLATE: if a value differs, remove both installed copies and stop. Type the fifth command, the chmod, only when both values are the same. The checkout is the lead's, and a file that changed there after the kit read it must not stay as root's. No agent types this step."
+  step exchange-policy "the owner installs the project's intake policy and its sandbox template from the checkout this kit was run from, as root's, into $D_XDIR. The policy says what the coordinating lead may integrate by itself, and the template what it may run. The kit read the policy $S_XPOLICY with the SHA-256 $X_POLICY_SHA and the template $S_XTEMPLATE with the SHA-256 $X_TEMPLATE_SHA: compare with the files at develop. Do this before the first command, and on a difference install nothing. $K_EXCHANGE_CLOSED The fourth command is the sha256sum of the two installed copies. It must print $X_POLICY_SHA for $D_XPOLICY and $X_TEMPLATE_SHA for $D_XTEMPLATE: if a value differs, remove both installed copies and stop. Type the fifth command, the chmod, only when both values are the same. The checkout is the lead's, and a file that changed there after the kit read it must not stay as root's. No agent types this step but the lead, on the scratch machine while the owner's standing permission holds (qualification/devlaunch/README.md, What the lead may type on the scratch machine)."
   cmd "install -d -o root -g root -m 0755 $D_XDIR"
   cmd "install -T -o root -g root -m 0600 $S_XPOLICY $D_XPOLICY"
   cmd "install -T -o root -g root -m 0600 $S_XTEMPLATE $D_XTEMPLATE"
@@ -2063,7 +2068,7 @@ exchange_steps() {
   if [ "$AGENT" = claude ]; then
     _xv='The kit prints no listing of what the service sees here, because this workspace holds a login, or will hold one, and a workspace that holds a login is looked at by no one. The same view is listed for a stand-in workspace.'
   else
-    _xv="The seventh runs the bubblewrap words of the service unit, as the workload user, with a listing of /, /ataniq and $K_EXCHANGE_INSIDE. It must print these lines and no other name: under /: the names ataniq, bin, dev, lib, lib64 and usr, under /ataniq: the name clone, and under $K_EXCHANGE_INSIDE: the name $S_PROJECT. The eighth tries to list /proc in the same view. It must print /usr/bin/ls: cannot access '/proc': No such file or directory, and then status 2."
+    _xv="The seventh runs the bubblewrap words of the service unit, as the workload user, with a listing of /, /ataniq and $K_EXCHANGE_INSIDE. It must print these lines and no other name: under /: the names ataniq, bin, dev, lib, lib64 and usr, under /ataniq: the name clone, and under $K_EXCHANGE_INSIDE: the name $S_PROJECT. The eighth tries to list /proc in the same view. It must print one line in one of two forms, both right, and then status 2. The first form is ls: cannot access '/proc': No such file or directory. The second is /usr/bin/ls: cannot access '/proc': No such file or directory."
   fi
   step exchange-check "check the socket and who may open it, after exchange-on. The first command must print enabled and the second active. The third must print $S_COLLECTOR:root 600 socket. The fourth tries one connection as the project's holder account $S_HU and the fifth one as the workload account $S_WU. The expected result of both is refused: each must print exactly the line ataniq-intake connect: refused: connect, and then status 1. A socket that is off gives the same line, so the two tries count only after the first three commands passed. The sixth runs the same line as the collecting account $S_COLLECTOR. It must print one line with a whole number, the size in bytes of the lead's object store, and then status 0. This is the only command of the step that shows that the service itself works: it runs all checks of the serving side and returns only that size, so it shows nothing of the workspace. The line ataniq-intake connect: refused: CODE with any code, or anything else, means exchange-off, stop and report. $_xv On anything else do exchange-off, stop and report."
   cmd "systemctl is-enabled $X_SOCKET"

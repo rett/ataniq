@@ -148,6 +148,26 @@ with send. If the control journal's sends cannot be read, the line is
 `send: off` with the reason, and no window can allow send. Every other build,
 and a phase 1 waiver, composes no send.
 
+The daemon reads the holder's answer into the receipt. `done` is only a submitted
+message, and `not-done` only an answer that says that nothing of this message was
+written, or that the holder takes no messages. Two reasons speak of text in the
+lead's composer:
+
+- `composer`, with `not-done`: the composer holds text that a send does not remove.
+  No byte was written.
+- `earlier-removed`: the holder wrote keys to take its own earlier text out of the
+  composer (`keys` in its answer). With `done` that text was removed and then this
+  message was submitted, so a `done` can have a reason. With `not-done` a check
+  refused after the keys. The reason then stands in place of the holder's own word,
+  `not-ready` or `blocked`.
+
+Keys change nothing of an `uncertain` answer. No version of an agent has a removal
+key yet, so no receipt says `earlier-removed` today (see
+[Removing the caller's own text](lead-injection.md#removing-the-callers-own-text)).
+A receipt speaks of its own send only. The journal keeps the outcome of the send
+that left the text. See
+[the results of a send](desk-control.md#results).
+
 ### Managed interrupt checks
 
 In the same build and under the same waiver of phase 2 at startup, the managed
@@ -804,8 +824,13 @@ The first line is the status and the second the daemon's log; the values are
 synthetic. The registry's journal also holds the proof, `managed stop: ` and one part for each
 unit, such as `invocation ID gone, its control group proven empty`; `status`
 does not print it. A unit whose first sight was never recorded is closed
-`fenced` instead (nothing loaded, its go-file gone). The launch's folders stay:
-the retire is not due for a launch whose workload was sent. On the desk, the
+`fenced` instead (nothing loaded, its go-file gone). The launch's folders stay
+(`retire-not-due`: its workload was sent) until the role's next start, which
+retires its earlier launches of the same boot before its bind. On the scratch
+machine root can ask for it when the project is at rest, with
+`ataniqd-devlaunch admin retire --project NAME` (see
+[the admin retire](../qualification/devlaunch/README.md#runtime-files-and-the-admin-retire)).
+On the desk, the
 lead's view ends with `no-launch` and the broker shows `View unavailable` (see
 [the managed view](desk-control.md#using-the-managed-view)). While the registry
 shows anything but `stopped`, `desired` or `ended`, the daemon answers a start
@@ -903,7 +928,9 @@ shows.
 kill`: the unit is what the launcher and the daemon check, and the proof asks for
 the unit's whole control group to be empty. Do not delete or move runtime
 folders: the launcher reads them under its trust rules and removes them itself
-when it retires a launch. Do not edit a record, the registry's journal, the
+when it retires a launch. The scratch machine's
+[remove kit](../qualification/devlaunch/README.md#removing-a-project) refuses
+while any of a project's are left, and names the admin retire. Do not edit a record, the registry's journal, the
 control journal and its pin, the launcher's consumed record or the waiver-uses
 record: each is chained or pinned, and a changed one stops the daemon or makes
 the launcher refuse every start (see [managed control journal recovery](#managed-control-journal-recovery)).

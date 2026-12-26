@@ -1,0 +1,2 @@
+project=alpha holder=ataniq-dev-h01:911:911 workload=ataniq-dev-w01:921:921 workspace=/srv/devlaunch-sample/alpha memory=4294967296 swap=0 tasks=512
+project=beta holder=ataniq-dev-h02:912:912 workload=ataniq-dev-w02:922:922 workspace=/srv/devlaunch-sample/beta memory=8589934592 swap=1073741824 tasks=1024

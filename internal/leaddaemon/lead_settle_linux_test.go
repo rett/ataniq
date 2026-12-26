@@ -64,18 +64,21 @@ func (c *stepClock) Sleep(ctx context.Context, d time.Duration) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	// The start is read in the same step that shows the sleep to the test, and
+	// the channel in the same step as the time: an Advance that falls between
+	// them would be lost, and the sleep would last its whole real duration.
 	c.mu.Lock()
 	c.sleeps = append(c.sleeps, d)
+	start := time.Now().Add(c.skew)
 	c.mu.Unlock()
-	start := c.Now()
 	for {
-		remaining := d - c.Now().Sub(start)
+		c.mu.Lock()
+		now, moved := time.Now().Add(c.skew), c.moved
+		c.mu.Unlock()
+		remaining := d - now.Sub(start)
 		if remaining <= 0 {
 			return nil
 		}
-		c.mu.Lock()
-		moved := c.moved
-		c.mu.Unlock()
 		t := time.NewTimer(remaining)
 		select {
 		case <-ctx.Done():

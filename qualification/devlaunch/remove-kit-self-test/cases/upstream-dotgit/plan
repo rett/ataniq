@@ -1,0 +1,84 @@
+plan: remove the project alpha from the dev layout
+line: project=alpha holder=ataniq-dev-h01:911:911 workload=ataniq-dev-w01:921:921 workspace=/srv/devlaunch-sample/alpha memory=4294967296 swap=0 tasks=512
+line source: the projects file
+holder: ataniq-dev-h01 911 911
+workload: ataniq-dev-w01 921 921
+workspace: /srv/devlaunch-sample/alpha
+word: project alpha
+word: login ended
+word: commits collected
+word: recordings delete
+word: upstream /srv/devlaunch-sample/upstream/alpha
+word time: 1699999940
+upstream: /srv/devlaunch-sample/upstream/alpha, a repository with a .git folder
+search pruned: /srv/devlaunch-sample/alpha
+search pruned: /srv/devlaunch-sample/upstream/alpha
+search pruned: /var/lib/ataniq-devlaunch-recordings/alpha
+search pruned: /srv/devlaunch-sample/beta
+search pruned: /etc/ataniq-devlaunch/sandbox-inputs/alpha
+skipped nfs4 /mnt/share
+note: btrfs /srv/data: nested subvolumes and snapshots are not searched
+skipped below-workspace
+skipped fuse.sshfs /media/stick
+search: 6 hits of the two accounts, all in /tmp, /var/tmp and /dev/shm
+step 1 record: do
+  file: /etc/ataniq-devlaunch/sandbox-inputs/alpha/lead.removing root root 0600
+  | remove-kit record 1
+  | project alpha
+  | line project=alpha holder=ataniq-dev-h01:911:911 workload=ataniq-dev-w01:921:921 workspace=/srv/devlaunch-sample/alpha memory=4294967296 swap=0 tasks=512
+  | holder ataniq-dev-h01 911 911
+  | workload ataniq-dev-w01 921 921
+  | commits collected
+  | recordings delete
+  | upstream /srv/devlaunch-sample/upstream/alpha
+step 2 stamp: do
+  run: rm -f -- /etc/ataniq-devlaunch/sandbox-inputs/alpha/lead.provisioned
+step 3 inputs: do
+  run: rm -f -- /etc/ataniq-devlaunch/sandbox-inputs/alpha/lead.json /etc/ataniq-devlaunch/sandbox-inputs/alpha/lead.lock
+  run: rm -rf --one-file-system -- /etc/ataniq-devlaunch/sandbox-inputs/alpha/lead.d
+step 4 recheck: do
+  check: no process and no unit of the two accounts, the line still in place
+step 5 line: do
+  file: /etc/ataniq-devlaunch/launcher/projects root root 0644
+  | project=beta holder=ataniq-dev-h02:912:912 workload=ataniq-dev-w02:922:922 workspace=/srv/devlaunch-sample/beta memory=8589934592 swap=1073741824 tasks=1024
+step 6 recheck: do
+  check: no process and no unit of the two accounts; on a hit put the line back
+step 7 workspace: do
+  run: rm -rf --one-file-system -- /srv/devlaunch-sample/alpha
+  note: Work that was never committed in the workspace is destroyed unseen.
+step 8 upstream: do
+  run: rm -rf --one-file-system -- /srv/devlaunch-sample/upstream/alpha
+step 9 recordings: do
+  run: rm -f -- /etc/ataniq-devlaunch/recording/capture/alpha /etc/ataniq-devlaunch/recording/alpha
+  note: exported captures lie in /var/lib/ataniq-devlaunch-recordings-exports and are the owner's: exports of the project, if any, stay
+  note: the project's recordings folder holds a folder capture
+  run: rm -rf --one-file-system -- /var/lib/ataniq-devlaunch-recordings/alpha
+step 10 temp: do
+  921:921 f /var/tmp/o921_921_cache
+  911:911 f /dev/shm/o911_911_shm
+  911:911 d /tmp/o911_911_dir
+  911:911 f /tmp/o911_911_dir/o911_911_inner
+  921:921 f /tmp/o921_921_note
+  921:921 f /tmp/o921_921_split?root-file
+  check: the search lists in the temporary folders exactly the hits above
+  run: find /tmp -xdev -depth ( -uid 911 -o -uid 921 -o -gid 911 -o -gid 921 ) ! -type d -execdir rm -f -- {} ;
+  run: find /tmp -xdev -depth ( -uid 911 -o -uid 921 -o -gid 911 -o -gid 921 ) -type d -execdir rmdir -- {} ;
+  run: find /var/tmp -xdev -depth ( -uid 911 -o -uid 921 -o -gid 911 -o -gid 921 ) ! -type d -execdir rm -f -- {} ;
+  run: find /var/tmp -xdev -depth ( -uid 911 -o -uid 921 -o -gid 911 -o -gid 921 ) -type d -execdir rmdir -- {} ;
+  run: find /dev/shm -xdev -depth ( -uid 911 -o -uid 921 -o -gid 911 -o -gid 921 ) ! -type d -execdir rm -f -- {} ;
+  run: find /dev/shm -xdev -depth ( -uid 911 -o -uid 921 -o -gid 911 -o -gid 921 ) -type d -execdir rmdir -- {} ;
+step 11 search: do
+  check: the whole search finds nothing of the two accounts
+step 12 accounts: do
+  run: userdel ataniq-dev-h01
+  run: userdel ataniq-dev-w01
+  check: groupdel of ataniq-dev-h01 and ataniq-dev-w01 where the group is left with no member and is no account's primary group
+  check: getent finds neither name nor number as an account
+step 13 numbers: do
+  check: the search by 911 911 921 921 finds nothing; files without an owner or a group are noted
+  note: the number search never enters the other projects' workspaces (/srv/devlaunch-sample/beta) or the inputs folder /etc/ataniq-devlaunch/sandbox-inputs/alpha: a file of the freed numbers there is not found
+step 14 mark: do
+  file: /etc/ataniq-devlaunch/sandbox-inputs/alpha/lead.removed root root 0644
+  run: rm -f -- /etc/ataniq-devlaunch/sandbox-inputs/alpha/lead.remove
+  run: rm -f -- /etc/ataniq-devlaunch/sandbox-inputs/alpha/lead.removing
+plan sha256 5448be7f8e1bb3407f5fa3df13c75e3c364345030465c67b2a58eabcfe255027

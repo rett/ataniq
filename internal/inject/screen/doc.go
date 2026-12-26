@@ -57,6 +57,15 @@
 // cursor moved back to the first input column, are an empty composer at rest to
 // the letter. Only the report tells that one apart.
 //
+// For claude a Reading also says how many rows the composer box has
+// (Reading.ComposerRows), in which column its text ends (Reading.TextEnd), and whether
+// the cursor is at the end of what it holds (Reading.CursorAtEnd) or how many columns
+// behind that end (Reading.CursorPast), where blanks keep it that the screen does not
+// show. The cursor is a cell column and a row counts characters, so the row is measured
+// in cells, with the package that the holder's emulator measures with. Where the width
+// is not sure, the reading gives no end and no place behind it. Whose blanks they are
+// is not for this package to say.
+//
 // Dialog marks are looked for only in the bottom rows of the screen, and only
 // at the start of a line, so prose higher up in an answer does not count. Prose
 // that wraps into the bottom rows can at worst make a screen look like a

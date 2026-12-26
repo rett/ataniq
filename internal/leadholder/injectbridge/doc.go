@@ -28,11 +28,16 @@
 //   - [Deliverer] delivers one message for the control server: it checks the
 //     header, runs the library's fence once and maps the result. Its method
 //     set is the control server's deliverer; this package does not import the
-//     server.
+//     server. One made by [NewRemovingDeliverer] also remembers what it pasted
+//     last and gives it to the fence with the next message, so that the fence
+//     may take that text out of the composer first; the managed holder makes
+//     this one, and the canary's holder the one of [NewDeliverer], which asks
+//     for no removal.
 //   - [Counts] reads the tracker's totals for the holder's counters.
 //   - [SnapshotOf] is the View's conversion of the pane's text snapshot, for
 //     the holder's screen recorder, which reads the screen outside a fence.
 //
-// The package starts nothing and keeps no state beyond the tracker it is
-// given.
+// The package starts nothing. It keeps no state beyond the tracker it is given
+// and the last paste of a removing deliverer, which is in memory only, is never
+// printed, and goes with the deliverer.
 package injectbridge

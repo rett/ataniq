@@ -2,10 +2,43 @@ package clientapi
 
 import (
 	"encoding/json"
+	"errors"
 	"math"
+	"reflect"
 	"strings"
 	"testing"
 )
+
+func TestDirectoryRowRemovedJSON(t *testing.T) {
+	id := DirectoryTarget{Authority: "ab", ProjectID: "demo", LeadRole: "demo/lead", Generation: 4, BindingID: "bind-demo-1"}
+	count, waiting := 0, false
+	row := DirectoryRow{DirectoryTarget: id, Target: id.ID(), DisplayName: "Demo", Coordinators: &count, DialogWaiting: &waiting,
+		Launch: &DirectoryLaunch{Epoch: 7, Intent: "0123456789abcdef0123456789abcdef"}}
+	encode := func(r DirectoryRow) (members map[string]json.RawMessage, back DirectoryRow) {
+		t.Helper()
+		b, err := json.Marshal(r)
+		if err = errors.Join(err, json.Unmarshal(b, &members), json.Unmarshal(b, &back)); err != nil {
+			t.Fatal(err)
+		}
+		return members, back
+	}
+	plain, back := encode(row)
+	if v, there := plain["removed"]; there || back.Removed {
+		t.Errorf("a row without the member encodes removed = %s and decodes to %v", v, back.Removed)
+	}
+	row.Removed = true
+	marked, back := encode(row)
+	if string(marked["removed"]) != "true" || !reflect.DeepEqual(back, row) {
+		t.Errorf("removed = %s, decoded %+v, want %+v", marked["removed"], back, row)
+	}
+	delete(marked, "removed")
+	if !reflect.DeepEqual(marked, plain) {
+		t.Errorf("the member changes others:\n with    %s\n without %s", marked, plain)
+	}
+	if back.Target != id.ID() || back.DirectoryTarget.ID() != id.ID() {
+		t.Errorf("the target is %q, want %q", back.Target, id.ID())
+	}
+}
 
 func TestDirectoryTargetV2Golden(t *testing.T) {
 	small := DirectoryTarget{Authority: "ab", ProjectID: "é", LeadRole: ":lead", Generation: 1, BindingID: "b:1"}

@@ -300,7 +300,10 @@ type deliveryText struct {
 // outcome, reason and written that its wire carries (the table in
 // internal/leadholder/wire/inject.go; a test reads it from the source). The
 // text says what happened to the message: submitted, NOT delivered, written
-// but not submitted, or a result that is not known.
+// but not submitted, or a result that is not known. The holder's result also
+// counts the keys that removed its own earlier text (InjectResult.Keys), which
+// the view's receipt does not carry, and no holder this console sends to
+// removes any, so a text that says nothing was written is true here.
 var deliveryWords = map[deliveryKey]deliveryText{
 	{OutcomeSubmitted, "", WrittenWhole}: {fateDelivered,
 		"the message was submitted: the whole of it was written and sent"},
@@ -308,6 +311,8 @@ var deliveryWords = map[deliveryKey]deliveryText{
 		"NOT delivered: nothing was written, the lead's screen is not idle"},
 	{OutcomeNotNow, ReasonBlocked, WrittenNothing}: {fateNotDelivered,
 		"NOT delivered: nothing was written, the lead's screen is blocked"},
+	{OutcomeNotNow, ReasonComposer, WrittenNothing}: {fateNotDelivered,
+		"NOT delivered: nothing was written, the lead's composer holds other text"},
 	{OutcomeRefused, ReasonUntested, WrittenNothing}: {fateNotDelivered,
 		"NOT delivered: nothing was written, the lead's program version is not one the holder is tested with"},
 	{OutcomeRefused, ReasonText, WrittenNothing}: {fateNotDelivered,

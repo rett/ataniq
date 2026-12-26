@@ -1,0 +1,23 @@
+{
+ "source": "offline/clear-mixed",
+ "description": "a wrapped line with two blanks after each full stop, before any key, the cursor right behind the last character; recorded offline",
+ "cols": 80,
+ "rows": 24,
+ "cursor_x": 15,
+ "cursor_y": 21,
+ "cursor_hidden": false,
+ "alt_screen": true,
+ "title": "Claude Code",
+ "faint": [],
+ "want": {
+  "known": true,
+  "composer": true,
+  "composer_text": "Read the notes.  Then write a short answer for the reader.  Keep it plain.\nDo not change any file.  When all is done, say so in one line.  Wait for the\nnext message.",
+  "cursor_in_composer": true,
+  "mode": "acceptEdits",
+  "notes": [
+   "filled composer: this version's footer then shows neither the working hint nor the shell count, so Working and BackgroundTask are not observed; take the working state from the OSC 7501 report"
+  ],
+  "state_hidden": true
+ }
+}

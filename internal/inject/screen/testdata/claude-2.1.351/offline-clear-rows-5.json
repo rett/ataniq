@@ -1,0 +1,19 @@
+{
+ "source": "offline/clear-rows-5",
+ "description": "empty composer after the fifth Ctrl+U, the footer with the agents hint again; recorded offline",
+ "cols": 80,
+ "rows": 24,
+ "cursor_x": 2,
+ "cursor_y": 21,
+ "cursor_hidden": false,
+ "alt_screen": true,
+ "title": "Claude Code",
+ "faint": [],
+ "want": {
+  "known": true,
+  "composer": true,
+  "composer_empty": true,
+  "cursor_in_composer": true,
+  "mode": "acceptEdits"
+ }
+}

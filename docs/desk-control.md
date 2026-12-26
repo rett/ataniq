@@ -201,6 +201,9 @@ restores the directory. Press `v` to open a fresh stream after checking the
 selection again.
 `No launch recorded` means a fresh row has no launch. A stale row shows the
 last recorded launch or `Stale launch unknown`.
+A project that root removed with the remove kit shows `Removed project`. Such
+rows come last in the selection. Every key works on them as on any row, and the
+row stays because the project's registration at the home is kept.
 
 The selection row shows `waiting for screen`, `live output` or a view error
 before the lead role. See [the screen of a view](#the-screen-of-a-view).
@@ -554,7 +557,7 @@ the disk takes. The limits of the recording status stay as they are.
 
 An agent never opens, copies or plays a recording of a lead's screen, except a
 capture the owner exported from a disposable project. Only the owner names a
-project disposable.
+project disposable, singly or as a class.
 
 ### Asking for control
 
@@ -895,6 +898,8 @@ The count excludes never-launched coordinators and proven stops with no
 open dispatch. When the daemon offers seat status, both stop confirmations
 need its count and agreement with any count in the directory row.
 The daemon omits `dialog_waiting` while it has no provider dialog evidence.
+The directory row's `removed` is true for a role whose project was removed and
+is at rest; such a row keeps its brake and window targets.
 
 ### Root emergency Stop
 
@@ -1116,9 +1121,11 @@ cancels it and never approves it. Cancelling some dialogs can end the client:
 its trust question at the start offers `No, exit`.
 
 The client can put the interrupted message back into its composer. A message is
-then not sent (`not sent: the lead is working or not at its prompt`), because
-the holder writes one only into an empty composer. No key of the desk clears a
-composer. The way out is to stop the lead and start it again.
+then not sent
+(`not sent: the composer holds other text; stop and start the lead`), because the
+holder writes one only into an empty composer. No key of the desk clears a
+composer. The way out is to stop the lead and start it again (see
+[the runbook](runbooks.md#28-the-leads-composer-holds-text)).
 
 One recorded screen shows this, of a turn that was interrupted before any
 answer. What the composer holds in other cases, and how else the installed
@@ -1277,11 +1284,19 @@ as its files are kept (see
 ### Results
 
 The receipt's `result` is `done` only when the holder says the message was
-submitted. `not-done` means that nothing was written, with one of these
-reasons:
+submitted. A `done` can have one reason, `earlier-removed`: the holder first took
+its own earlier text out of the lead's composer, and then this message was
+submitted.
+
+`not-done` means that nothing of this message was written, with one of these
+reasons. Only with `earlier-removed` did the holder write anything at all:
 
 - `not-ready`: the lead is working, or its screen does not take a message. The
   desk keeps the text, and the same text may be sent again later.
+- `composer`: the lead's composer holds text that the holder does not remove: it is
+  not the holder's own, or the agent's version has no removal key.
+- `earlier-removed`: the holder wrote keys to take its own earlier text out of the
+  composer, and then a check refused. The next send goes on from there.
 - `blocked`: the lead waits for an answer to a dialog.
 - `untested`: the lead's runtime and version are not in the table of tested
   ones that the check before the write uses. The holder's send table is another
@@ -1292,9 +1307,14 @@ reasons:
 - `unsettled`: an earlier send to this launch is uncertain, and this send does
   not name it.
 
+The removal is switched off: no version of an agent has a removal key yet. So
+`earlier-removed` does not occur today, and any text in the composer of a lead that
+is otherwise idle gives `composer` (see
+[Removing the caller's own text](lead-injection.md#removing-the-callers-own-text)).
+
 Every other answer is `uncertain`: `not-submitted` or `died` from the holder,
 `send-unproven` when the holder's answer is missing, unreadable or does not say
-that nothing was written, and the usual `journal-unavailable` or
+that nothing of the message was written, and the usual `journal-unavailable` or
 `daemon-restart`. An uncertain send locks its launch. Every later send to that
 launch ends `not-done` with `unsettled`, and writes nothing, until a send names
 the uncertain command ID in `uncertain_id`, after the operator has checked
@@ -1304,6 +1324,12 @@ the holder: a send that the lock refused, and whose `not-done` was not
 recorded, is uncertain and moves the lock to itself. A new launch has no
 lock. The daemon rebuilds the same locks from the control journal at a
 restart.
+
+A send that names the uncertain one and reaches the holder opens the launch again,
+whatever the holder answers, `composer` and `earlier-removed` included. Only when
+the new send is uncertain itself does it take the lock. The named send is not
+decided by this: its outcome stays `uncertain` in the journal, also when its text
+was removed from the composer.
 
 A `not-done` receipt with `unsettled` names, in its own `uncertain_id`, the
 message that the daemon waits for. No other receipt has this member, and
@@ -1375,8 +1401,10 @@ request carries the draft as its text. Its command ID is the message ID.
 The result shows as a receipt of `lead.send`:
 
 - `sent`: the draft is cleared.
-- `not sent`, with a plain reason: nothing was written. The draft is kept,
-  and the next try gets a new command ID.
+- `sent; an earlier message was still in the composer and was removed`: this
+  message was sent too, and the draft is cleared.
+- `not sent`, with a plain reason: nothing of this message was written. The draft
+  is kept, and the next try gets a new command ID.
 - One line `not sent: REASON WORDS`, without a command ID, for a send that the
   daemon [refused before admission](#refused-before-admission). Nothing was
   admitted, so there is nothing to look up. The draft, the session and the
@@ -1394,13 +1422,35 @@ The result shows as a receipt of `lead.send`:
   command. `r` reads its receipt. The desk never sends a message again by
   itself.
 
+What you do on each line of a receipt:
+
+| Line | What you do |
+| --- | --- |
+| `sent` | Nothing. The answer is in the lead's view. |
+| `sent; an earlier message was still in the composer and was removed` | Check in the view whether the lead had the earlier message. If it had not and you still want it, write it again. |
+| `not sent: the lead is working or not at its prompt` | Look at the view, and send the draft again when the lead rests. |
+| `not sent: the lead waits on a dialog` | Leave the lead waiting, interrupt it where that is offered, or stop it. |
+| `not sent: the composer holds other text; stop and start the lead` | Do that: see [the runbook](runbooks.md#28-the-leads-composer-holds-text). Sending again does not help while the text is there. |
+| `not sent: removing an earlier message from the composer; send again` | Look at the view for a dialog or a turn, then send the draft again. The holder goes on with the removal. |
+| `not sent: the lead's holder refused this text` | Change the draft. No line may look like the header. |
+| `not sent: this lead's version takes no messages yet`, `not sent: this lead takes no messages` | Nothing helps for this launch. |
+| `not sent: an earlier message's outcome is uncertain; look at it first` | Look for that message in the view, then confirm the draft again (see below). |
+| `not sent` | Nothing of the message was written, for another reason. Look at the row and the view first. |
+| `uncertain: look at the view; it is not sent again` | Check in the view whether the message arrived. The next send names it. |
+
+The two lines on a removed message do not occur yet, since no version has a removal
+key.
+
 While a send to that launch is unresolved (its reply was lost, or it is
 uncertain), the next confirmation for the launch names the command ID of the
 latest such send, unless the daemon has named another message, and says that
 sending this one says you have looked at it. Only when you press `y` does the
 request name it in `uncertain_id`. After a send that reaches the holder the
-desk drops only the message that its confirmation named. Other unresolved
-sends stay, and later confirmations name them, the latest first.
+desk drops only the message that its confirmation named, also when the new
+message was not sent, as with text in the composer. That message is then settled
+for the desk and the daemon, and nothing names it again. Whether it arrived is
+still not known. Other unresolved sends stay, and later confirmations name them,
+the latest first.
 The result
 `not sent: an earlier message's outcome is uncertain; look at it first`
 means that the daemon holds a send of the launch uncertain that this one did
@@ -1452,8 +1502,10 @@ each:
 
 - It refuses a text with a forged header line before it writes anything.
 - Its fence writes the header first, pastes the text once into an idle and
-  empty composer, checks the screen again and presses Enter once.
-- A refused request, `not-now` and `refused` mean that nothing was written.
+  empty composer, checks the screen again and presses Enter once. Before that it
+  may take text out of the composer, but only the holder's own earlier text.
+- A refused request, `not-now` and `refused` mean that nothing of the message was
+  written. When keys were written to remove earlier text, the answer counts them.
 - `submitted` means that the whole message was sent.
 - It delivers at most one message for one message ID.
 - Its status says it takes messages only when the lead's runtime, version,

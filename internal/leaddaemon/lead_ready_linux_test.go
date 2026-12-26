@@ -145,6 +145,23 @@ func (l *leadEnv) waitState(key, state string) {
 	}
 }
 
+// stopReady stops a lead that a test just saw become ready. The observer writes
+// the state ready under the role's operation lock and frees the lock a moment
+// later; a stop in that moment is refused role-busy and changes nothing, so it
+// is sent again, as a new command, until the lock is free. Any other answer is
+// returned as it is.
+func (l *leadEnv) stopReady(key string, epoch uint64) leadwire.Receipt {
+	l.t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		r := l.stopLead(key, epoch)
+		if r.Status != leadwire.StatusRefused || r.Code != "role-busy" || time.Now().After(deadline) {
+			return r
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 // stays checks, over a short time, that the lead is shown in state throughout.
 func (l *leadEnv) stays(key, state string, d time.Duration) {
 	l.t.Helper()
@@ -183,7 +200,7 @@ func TestLeadReadyPromotedAfterStart(t *testing.T) {
 	}
 	// A healthy lead stays ready until stopped.
 	l.stays("alpha", "ready", 150*time.Millisecond)
-	want(t, l.stopLead("alpha", 1), leadwire.StatusDone, "")
+	want(t, l.stopReady("alpha", 1), leadwire.StatusDone, "")
 	if state, _, _, _ := l.shown("alpha"); state != "stopped" {
 		t.Fatalf("after the stop: %q", state)
 	}
@@ -239,7 +256,7 @@ func TestLeadHealthPollAfterAdoption(t *testing.T) {
 	l.holder("beta", hb.answer)
 	want(t, l.startLead("beta"), leadwire.StatusDone, "")
 	l.waitState("beta", "ready")
-	want(t, l.stopLead("beta", 1), leadwire.StatusDone, "")
+	want(t, l.stopReady("beta", 1), leadwire.StatusDone, "")
 	bBefore := len(l.holders["beta"].requests(wire.OpStatus))
 	l.holders["alpha"].close()
 	l.scratch.HealthEvery = 10 * time.Millisecond

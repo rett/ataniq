@@ -559,6 +559,7 @@ maps the fence's result to the words of the wire:
 | Fence outcome | Wire outcome | Reason | Written |
 | --- | --- | --- | --- |
 | not idle | `not-now` | `not-ready` | `nothing` |
+| not idle, with text in the composer that a removal leaves | `not-now` | `composer` | `nothing` |
 | blocked | `not-now` | `blocked` | `nothing` |
 | untested version | `refused` | `untested` | `nothing` |
 | refused text | `refused` | `text` | `nothing` |
@@ -567,7 +568,9 @@ maps the fence's result to the words of the wire:
 | died | `uncertain` | `died` | `nothing`, `partial`, `whole` or `unknown` |
 
 `detail` is the fence's own words and readings, printable ASCII, at most 512
-bytes, and nothing branches on it. The slice never answers `delivered`.
+bytes, and nothing branches on it. The slice never answers `delivered`. It never
+answers `composer` either: its deliverer does not ask the fence to remove text, so
+a composer that holds text is `not-ready` and stays as it is.
 
 **Once the `inject-sent` line is in the evidence the message is spent for the
 epoch, and only an ok answer whose result decodes is a result.** The daemon

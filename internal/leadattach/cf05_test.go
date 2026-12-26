@@ -420,10 +420,11 @@ func TestCF05Client(t *testing.T) {
 		})
 
 		t.Run("TicketAfterDial", func(t *testing.T) {
-			e := newEnv(t, setup{pipe: true, mode: leadattach.ModeWriter, mutate: func(cfg *leadattach.Config) {
+			e := newEnv(t, setup{pipe: true, mode: leadattach.ModeWriter, noStart: true, mutate: func(cfg *leadattach.Config) {
 				cfg.ExpectLead = "lead-one"
 			}})
-			e.tickets.err = stale
+			e.tickets.err = stale // before the client can ask
+			e.start()
 			requireReselect(t, e)
 			quiet(e)
 			if e.tickets.callCount() != 1 || e.h.accepts.Load() != 1 {
@@ -435,10 +436,11 @@ func TestCF05Client(t *testing.T) {
 		})
 
 		t.Run("AfterAnAttach", func(t *testing.T) {
-			e := newEnv(t, setup{pipe: true, mode: leadattach.ModeWriter, tickets: 1, mutate: func(cfg *leadattach.Config) {
+			e := newEnv(t, setup{pipe: true, mode: leadattach.ModeWriter, tickets: 1, noStart: true, mutate: func(cfg *leadattach.Config) {
 				cfg.ExpectLead = "lead-one"
 			}})
 			e.tickets.err = stale // asked once the one ticket is gone
+			e.start()
 			first := e.h.accept()
 			first.welcome(wire.RoleWriter)
 			first.snapshot()

@@ -289,7 +289,7 @@ func (d *DeskClient) Directory(ctx context.Context, caps TargetCapabilities) (Di
 // launch is an incomplete row, and must never turn into a first-start request.
 func deskDirectoryRow(raw json.RawMessage) (DirectoryRow, bool) {
 	var row DirectoryRow
-	if !envelopeMembersOnce(raw) || !exactKeys(raw, "target", "launch", "authority", "project_id", "lead_role", "generation", "binding_id", "stale", "stale_reason", "display_name", "conversation_id", "conversation_available", "coordinator_count", "dialog_waiting") ||
+	if !envelopeMembersOnce(raw) || !exactKeys(raw, "target", "launch", "authority", "project_id", "lead_role", "generation", "binding_id", "stale", "stale_reason", "display_name", "conversation_id", "conversation_available", "coordinator_count", "dialog_waiting", "removed") ||
 		json.Unmarshal(raw, &row) != nil || row.Authority == "" || row.ProjectID == "" || row.LeadRole == "" || row.Generation == 0 || row.BindingID == "" || row.Target != row.DirectoryTarget.ID() {
 		return DirectoryRow{}, false
 	}
@@ -297,6 +297,12 @@ func deskDirectoryRow(raw json.RawMessage) (DirectoryRow, bool) {
 		return DirectoryRow{}, false
 	}
 	if rawField(raw, "dialog_waiting") != nil && row.DialogWaiting == nil {
+		return DirectoryRow{}, false
+	}
+	// The decode above takes null for false. Only a missing member means false.
+	switch string(rawField(raw, "removed")) {
+	case "", "true", "false":
+	default:
 		return DirectoryRow{}, false
 	}
 	launch := rawField(raw, "launch")

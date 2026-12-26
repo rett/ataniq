@@ -360,7 +360,8 @@ func registryLaunch(reg *leadregistry.Registry) func(leadrole.Role) (assignment.
 // An older launch of a role is never closed here: the launcher closed its
 // unsent names when it consumed the newer one. Each close retires only a
 // launch whose workload was never sent: a launch that ran keeps its folders
-// until the role's next start or an owner's stop.
+// until the role's next start, which retires them before its bind
+// (retireOlder, through the lifecycle's RetireClosed).
 func restartPass(reg *leadregistry.Registry, c *launchCloser, logf func(string, ...any)) error {
 	ls, err := reg.BoundLaunches()
 	if err != nil {

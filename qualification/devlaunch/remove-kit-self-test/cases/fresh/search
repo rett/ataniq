@@ -1,0 +1,6 @@
+921:921 f /var/tmp/o921_921_cache
+911:911 f /dev/shm/o911_911_shm
+911:911 d /tmp/o911_911_dir
+911:911 f /tmp/o911_911_dir/o911_911_inner
+921:921 f /tmp/o921_921_note
+921:921 f /tmp/o921_921_split?root-file
