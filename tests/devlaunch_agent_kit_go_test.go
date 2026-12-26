@@ -21,7 +21,8 @@ import (
 // tests read the printed step and run its commands on temporary folders, with a
 // shell script in the place of the copied Go, a runuser and a setsid that only
 // start their words, and the test's own user in the place of root. Nothing is
-// downloaded: command 3, the bootstrap, is never run.
+// downloaded: command 3, the bootstrap, runs only over a script that stands in for
+// scripts/go-tool.sh.
 
 const (
 	dlakXGoGolden = dlakSamples + "/golden-exchange-go"
@@ -30,6 +31,7 @@ const (
 	dlakXGoAbove  = "/var/lib/ataniq-devlaunch-exchange"
 	dlakXGoCache  = dlakXGoAbove + "/modcache"
 	dlakXGoAs     = "runuser -u " + dlakXCollector + " -- setsid --wait env -i PATH=/usr/bin:/bin"
+	dlakXGoOwn    = `test "$(id -un)" = ` + dlakXCollector + " && "
 	dlakXGoPin    = "1.99.1" // the kit's sample version
 	dlakXGoVer    = "go version go" + dlakXGoPin + " linux/amd64"
 	dlakXGoPlain  = "the two folders hold only files and folders of root"
@@ -56,6 +58,7 @@ func TestDevLaunchAgentKitExchangeGo(t *testing.T) {
 		{"RootRunsNothingOfTheLead", dlakXGoRootCommands},
 		{"EveryCommandHasItsAnswer", dlakXGoAnswers},
 		{"SpaceAndDownloadFolder", dlakXGoPrepare},
+		{"OnlyTheCollectingAccount", dlakXGoOwnAccount},
 		{"GoRootOfTheDownload", dlakXGoTake},
 		{"Copy", dlakXGoCopy},
 		{"HostileStream", dlakXGoHostile},
@@ -248,6 +251,9 @@ func dlakXGoVersion(t *testing.T) {
 	}
 }
 
+// dlakXGoQuoted is a word in single quotes, such as the script of an sh -c.
+var dlakXGoQuoted = regexp.MustCompile(`'[^']*'`)
+
 // dlakXGoFaults reads the commands of the step: what root does with a path of the
 // collecting account's, or with the copied Go, other than in the closed forms.
 func dlakXGoFaults(cmds []string) (faults []string) {
@@ -257,7 +263,14 @@ func dlakXGoFaults(cmds []string) (faults []string) {
 	for i, cmd := range cmds {
 		bad := func(what string) { faults = append(faults, dlakXGoID+": command "+strconv.Itoa(i+1)+" "+what+": "+cmd) }
 		if i < 4 || i == 11 {
-			// The collecting account's own: nothing in it is for root.
+			// The collecting account's own: it refuses any other account before it does
+			// anything, with nothing after it that the refusal does not stop, and
+			// nothing in it is for root.
+			rest, ok := strings.CutPrefix(cmd, dlakXGoOwn)
+			bare := strings.ReplaceAll(dlakXGoQuoted.ReplaceAllString(rest, ""), " && ", " ")
+			if !ok || strings.ContainsAny(bare, ";&'\n") || strings.Contains(bare, "||") {
+				bad("does something for another account")
+			}
 			if strings.Contains(cmd, "runuser") || strings.Contains(cmd, "-o root") || strings.Contains(cmd, dlakXGoRoot) || strings.Contains(cmd, dlakXGoCache) {
 				bad("names root's part")
 			}
@@ -320,6 +333,13 @@ func dlakXGoRootCommands(t *testing.T) {
 		{"root's terminal", 8, "setsid --wait ", ""},
 		{"the network", 8, "GOPROXY=off", "GOPROXY=direct"},
 		{"the account's part for root", 3, "env ", "runuser -u root -- env "},
+		{"the free space for any account", 1, dlakXGoOwn, ""},
+		{"the download folder of any account", 2, dlakXGoOwn, ""},
+		{"the bootstrap of any account", 3, dlakXGoOwn, ""},
+		{"the Go root of any account", 4, dlakXGoOwn, ""},
+		{"the removal by any account", 12, dlakXGoOwn, ""},
+		{"a check of the account that stops nothing", 3, " && env ", "; env "},
+		{"a second part that the check does not stop", 12, " && rm ", "; rm "},
 	} {
 		changed := slices.Clone(cmds)
 		changed[b.n-1] = strings.Replace(changed[b.n-1], b.old, b.new, 1)
@@ -346,8 +366,11 @@ func dlakXGoAnswers(t *testing.T) {
 	at := 0
 	for _, want := range []string{
 		"first type the tenth command alone: when it prints its four lines they are right, and nothing else of this step is typed.",
+		"A stop of the tenth command typed alone, as this first look, has removed and renamed nothing: there is no way back to take, and the whole step comes next.",
 		"The step asks for 2 GiB of free space. It uses about 1.2 GiB while it runs and leaves about 600 MiB.",
 		"Commands one to four and the twelfth are typed by the collecting account " + dlakXCollector + " in its own shell, never by root.",
+		"They refuse any other account: each then prints nothing, changes nothing and ends with a status that is not 0.",
+		dlakXCollector + " must be the account that ran this kit, because OUT has mode 0700, and it must be able to read the checkout CHECKOUT.",
 		"The first must print space: enough,",
 		"The second makes", "It must print the download folder is ready.",
 		"The third is the checkout's own bootstrap", "Its last line must be " + dlakXGoVer + ".",
@@ -362,7 +385,7 @@ func dlakXGoAnswers(t *testing.T) {
 		"Type the eleventh, which removes the .old folders, only after these four lines. It must print nothing.",
 		"The twelfth removes the download folder and must print nothing.",
 		"When a command prints anything else, such as a line that starts with stop:, stop: type no further command, start no verify and report.",
-		"but not when its line says that nothing was renamed, root goes back before any verify",
+		"The way back holds only when the ninth was typed in the same try: after a stop of the ninth or the tenth, but not when the line of the ninth says that nothing was renamed, root goes back before any verify",
 		"rm -r -f -- FOLDER && mv -T -- FOLDER.old FOLDER when its .old is there, and rm -r -f -- FOLDER when there was none before the step.",
 		"This step runs no gate of the policy.",
 	} {
@@ -404,6 +427,7 @@ func dlakXGoNew(t *testing.T) dlakXGoHost {
 		// Root's environment names itself. env -i takes that away.
 		"runuser": `[ "$1 $2 $3" = "-u ` + dlakXCollector + ` --" ] || exit 97; shift 3; exec "$@"`,
 		"setsid":  `[ "$1" = --wait ] || exit 97; shift; exec "$@"`,
+		"id":      `[ "$*" = -un ] && echo ` + dlakXCollector,
 	}}
 	for _, d := range []string{"out", "lib", "var", "var/ataniq-devlaunch-exchange", "checkout"} {
 		dlakMkdir(t, h.path(d))
@@ -538,15 +562,6 @@ func dlakXGoPrepare(t *testing.T) {
 		}
 		dlakWrite(t, p, f+"\n")
 	}
-	// Any other account than the collecting one makes nothing.
-	h.stubs["id"] = "echo root"
-	if out, _, code := h.run(t, 2); out != "" || code == 0 {
-		t.Errorf("another account: exit %d, %q", code, out)
-	}
-	if _, err := os.Lstat(h.path("out/exchange-go")); err == nil {
-		t.Error("another account made the download folder")
-	}
-	h.stubs["id"] = `[ "$*" = -un ] && echo ` + dlakXCollector
 	h.good(t, "the collecting account", 2, "the download folder is ready\n")
 	for _, f := range files {
 		if b, err := os.ReadFile(h.path("out/exchange-go/repo/" + f)); err != nil || string(b) != f+"\n" {
@@ -558,6 +573,50 @@ func dlakXGoPrepare(t *testing.T) {
 	}
 	if out, _, code := h.run(t, 2); out != "" || code == 0 {
 		t.Errorf("a download folder that exists: exit %d, %q", code, out)
+	}
+}
+
+// dlakXGoOwnAccount: typed by another account, each command of the collecting
+// account's prints nothing, changes nothing and fails. Typed by its own, the five
+// work one after the other.
+func dlakXGoOwnAccount(t *testing.T) {
+	h := dlakXGoNew(t)
+	h.stubs["df"] = `printf 'Avail\n2147483648\n2147483648\n2147483648\n'`
+	for _, d := range []string{"scripts", "third_party"} {
+		dlakMkdir(t, h.path("checkout/"+d))
+	}
+	for _, f := range []string{".go-version", "go.mod", "go.sum"} {
+		dlakWrite(t, h.path("checkout/"+f), f+"\n")
+	}
+	// The stand-in for the bootstrap leaves a toolchain and its record, as the real
+	// one does after a download.
+	from := h.path("out/exchange-go")
+	dlakWrite(t, h.path("checkout/scripts/go-tool.sh"), `[ "$* $GOPATH $GOMODCACHE" = "bootstrap `+from+`/gopath `+from+`/modcache" ] || exit 1
+mkdir "$GOMODCACHE" "$GOMODCACHE/t" "$GOMODCACHE/t/bin" "$GOMODCACHE/cache" "$GOMODCACHE/cache/download" "$GOMODCACHE/cache/download/golang.org" "$GOMODCACHE/cache/download/golang.org/toolchain" '`+from+`/repo/build' || exit 1
+echo go > "$GOMODCACHE/t/bin/go"
+printf '%s\n' `+dlakXGoPin+` "$GOMODCACHE/t/bin/go" > '`+from+`/repo/build/go-toolchain'
+echo '`+dlakXGoVer+`'
+`)
+	own := h.stubs["id"]
+	for _, c := range []struct {
+		n    int
+		want string
+	}{{1, "space: enough\n"}, {2, "the download folder is ready\n"}, {3, dlakXGoVer + "\n"}, {4, "the Go root is ready\n"}, {12, ""}} {
+		before := dlakSnapshot(t, h.dir)
+		for _, id := range []string{"echo root", "echo " + dlakXCollector + "2", "exit 1"} {
+			h.stubs["id"] = id
+			if out, errOut, code := h.run(t, c.n); out != "" || errOut != "" || code == 0 {
+				t.Errorf("command %d with the id %q: exit %d, %q, %q", c.n, id, code, out, errOut)
+			}
+			if !maps.Equal(dlakSnapshot(t, h.dir), before) {
+				t.Fatalf("command %d with the id %q changed a file", c.n, id)
+			}
+		}
+		h.stubs["id"] = own
+		h.good(t, "the collecting account", c.n, c.want)
+	}
+	if _, err := os.Lstat(from); err == nil {
+		t.Error("the download folder is there after the twelfth command")
 	}
 }
 
@@ -922,6 +981,11 @@ func dlakXGoGuide(t *testing.T) {
 	for _, w := range []string{"`" + dlakXGoRoot + "`", "`" + dlakXGoCache + "`", "For any other template the output is what it was.",
 		"So root opens no path in that folder", "never as root", "What the check does not show:", "type command 10 alone",
 		"The two folders belong to the machine and not to one project", "`rm -r -- " + dlakXGoRoot + " " + dlakXGoCache + "`",
+		"Commands 1 to 4 and 12 refuse any other account, root too:",
+		"The collecting account must be the account that ran the kit, because `OUT` has mode 0700, and it must be able to read the checkout.",
+		"That way back holds only when command 9 was typed in the same try.",
+		"Typed alone, as this first look, it has then removed and renamed nothing, and there is no way back to take: do the whole step",
+		"The folders serve every project of this machine. So every account that verifies with them must be one that the owner trusts as much as the account that brought the Go.",
 		"the kit prints no step that does", "stop: type no further command, start no verify and report"} {
 		if !strings.Contains(flat(section), w) {
 			t.Errorf("the README's part does not say: %s", w)

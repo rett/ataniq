@@ -3203,6 +3203,11 @@ commands, `VERSION` being the pinned version:
 | 11 | root | removes the `.old` folders | nothing |
 | 12 | the collecting account | removes the download folder | nothing |
 
+Commands 1 to 4 and 12 refuse any other account, root too: each then prints nothing,
+changes nothing and ends with a status that is not 0. The collecting account must be the
+account that ran the kit, because `OUT` has mode 0700, and it must be able to read the
+checkout.
+
 The four lines of a good check are these, in this order:
 
 ```
@@ -3214,6 +3219,7 @@ all modules verified
 
 When a command prints anything else, stop: type no further command, start no verify and
 report. The text of the step says how root goes back when command 9 or 10 stops.
+That way back holds only when command 9 was typed in the same try.
 
 - **The download** runs without root, in a folder of its own, so the checkout keeps its
   own `build/go-toolchain` record. Go holds a toolchain that it downloads to its checksum
@@ -3233,15 +3239,17 @@ report. The text of the step says how root goes back when command 9 or 10 stops.
   compare with `go.sum`.
 - **What the check does not show:** that the collecting account handed over an unchanged
   Go. Only its own bootstrap held the toolchain to the checksum database. A changed Go
-  would run only as that account, in these checks and in its own verify view, and so gets
-  no right that the account lacks. It could make a gate pass, but the records of the checks
-  belong to that account too. No other account may verify with these two folders.
+  would run as that account in these checks, and in the verify view of every account that
+  verifies with the two folders. There it could make a gate pass. The folders serve every
+  project of this machine. So every account that verifies with them must be one that the
+  owner trusts as much as the account that brought the Go.
 - **Folders that are there already:** type command 10 alone. When it prints its four
   lines, they are the right version and nothing else is needed. After a change of
-  `.go-version` or `go.sum` it stops: then do the whole step, from a new `OUT`, while no
-  `ataniq-intake verify` runs. Command 9 stops when a `.old` folder of an earlier run is
-  still there. Then type command 10, and command 11 only after its four lines, and begin
-  again with command 9.
+  `.go-version` or `go.sum` it stops. Typed alone, as this first look, it has then removed
+  and renamed nothing, and there is no way back to take: do the whole step, from a new
+  `OUT`, while no `ataniq-intake verify` runs. Command 9 stops when a `.old` folder of an
+  earlier run is still there. Then type command 10, and command 11 only after its four
+  lines, and begin again with command 9.
 - **No gate runs here.** The step does not try the two gates of the policy, and the kit
   prints no step that does: see
   [the first verify on a machine](../exchange/README.md#the-first-verify-on-a-machine).
