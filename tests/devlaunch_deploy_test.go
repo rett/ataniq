@@ -453,7 +453,7 @@ func devLaunchDeployPreflightOK(f *devLaunchDeployFix) {
 // installReply is a good install reply with this waiver line.
 func devLaunchDeployInstallReply(f *devLaunchDeployFix, waiverLine string) string {
 	var b strings.Builder
-	b.WriteString("helper-sha256 " + devLaunchDeployHelperSha(f) + "\ncheck: ok\nleads before 0\nleads plan none\nleads holder-build same\n")
+	b.WriteString("helper-sha256 " + devLaunchDeployHelperSha(f) + "\ncheck: ok\nleads before 0\nleads plan none\nleads holder-build same\nleads closing 0\n")
 	for i, h := range devLaunchDeployHashes(f) {
 		b.WriteString("installed " + f.n.exes[i] + " " + h + "\n")
 	}
@@ -1514,7 +1514,7 @@ func devLaunchDeployHelperMismatchRefused(t *testing.T) {
 	devLaunchDeployCtlFile(f, "preflight.out", "helper-sha256 "+strings.Repeat("0", 64)+"\ncheck: ok\n")
 	devLaunchDeployCtlFile(f, "preflight.rc", "0")
 	out, rc := devLaunchDeployRunKit(f, "--run", "scratch")
-	if rc != 2 || !strings.Contains(out, "refused: helper-mismatch") || !strings.Contains(out, "it must be reinstalled from the commit that is deployed (qualification/devlaunch/README.md, the one-time steps, step 2)") {
+	if rc != 2 || !devLaunchDeployHas(out, "refused: helper-mismatch the deploy helper on scratch is not this checkout's qualification/devlaunch/deploy-root.sh: it must be reinstalled from this checkout's file, also with --rev (qualification/devlaunch/README.md, the one-time steps, step 2)") {
 		t.Errorf("exit %d\n%s", rc, out)
 	}
 	for _, s := range []string{"git", "make", "scp"} {
@@ -4148,7 +4148,7 @@ func TestDevLaunchDeployLeadGuard(t *testing.T) {
 		devLaunchDeployPreflightOK(f)
 		devLaunchDeployLeadsReply(f, loaded, "0")
 		const refusal = "refused: leads-would-end the daemon's restart would end the running leads: sample"
-		devLaunchDeployCtlFile(f, "install.out", "helper-sha256 "+devLaunchDeployHelperSha(f)+"\ncheck: ok\nleads before 1\nleads plan end\nleads holder-build same\n"+refusal+"\n")
+		devLaunchDeployCtlFile(f, "install.out", "helper-sha256 "+devLaunchDeployHelperSha(f)+"\ncheck: ok\nleads before 1\nleads plan end\nleads holder-build same\nleads closing 0\n"+refusal+"\n")
 		devLaunchDeployCtlFile(f, "install.rc", "2")
 		out, rc := devLaunchDeployRunKit(f, "--run", "scratch")
 		if rc != 2 || !devLaunchDeployHas(out, refusal) || strings.Contains(out, "smoke: ") || strings.Contains(out, "\nstep 9") {
@@ -4367,6 +4367,7 @@ type devLeadsCase struct {
 	noWaiver bool
 	inactive bool // the daemon does not run
 	stage    func(t *testing.T, f *devLaunchDeployFix)
+	tools    func(t *testing.T, f *devLaunchDeployFix) // changes the scripts' PATH
 }
 
 // devLeadsTree makes the sample tree of a case.
@@ -4405,6 +4406,9 @@ func devLeadsTree(t *testing.T, c devLeadsCase) *devLaunchDeployFix {
 	if c.stage != nil {
 		c.stage(t, f)
 	}
+	if c.tools != nil {
+		c.tools(t, f)
+	}
 	return f
 }
 
@@ -4412,6 +4416,29 @@ func devLeadsTree(t *testing.T, c devLeadsCase) *devLaunchDeployFix {
 func devLeadsEndFile(t *testing.T, f *devLaunchDeployFix) {
 	t.Helper()
 	devLaunchDeployWrite(t, filepath.Join(f.stageDir, devLaunchDeployEndLeads), []byte(devLaunchDeployEndLeadsText+"\n"), 0o644)
+}
+
+// devLeadsStat puts a stat into the helper's PATH that runs body for the helper's
+// check of one staged file. body finds the real stat in $real, which every other
+// call runs.
+func devLeadsStat(t *testing.T, f *devLaunchDeployFix, file, body string) {
+	t.Helper()
+	devLeadsWrap(t, f, "stat", "*'%u %h %s -- ./"+file+"'", body)
+}
+
+// devLeadsWrap puts a program into the scripts' PATH in place of the tool name.
+// It runs body for the calls whose arguments fit the shell pattern, and the real
+// tool, which body finds in $real, for every other.
+func devLeadsWrap(t *testing.T, f *devLaunchDeployFix, name, pattern, body string) {
+	t.Helper()
+	real, err := shLookPath(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(f.tools, name)); err != nil {
+		t.Fatal(err)
+	}
+	devLaunchDeployStub(f, name, "real='"+real+"'\ncase \"$*\" in\n"+pattern+")\n"+body+"\n;;\nesac\nexec \"$real\" \"$@\"\n")
 }
 
 // devLeadsWouldEnd is the helper's refusal for a reason.
@@ -4486,7 +4513,8 @@ func TestDevLaunchDeployLeadPlan(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			f := devLeadsTree(t, c.devLeadsCase)
-			head := "check: ok\nleads before " + c.before + "\nleads plan " + c.plan + "\nleads holder-build differs\n"
+			closing := strings.Count(c.units, "-holder.service loaded deactivating\n")
+			head := "check: ok\nleads before " + c.before + "\nleads plan " + c.plan + "\nleads holder-build differs\nleads closing " + strconv.Itoa(closing) + "\n"
 			if c.why != "" {
 				devLaunchDeployExpectRefusal(f, "install", devLeadsWouldEnd(c.why))
 				out, _ := devLaunchDeployHelperRun(f, "install")
@@ -4639,8 +4667,14 @@ exec "$@"
 	const list = `_l=$(leads_query) || exit 1; printf '%s\n' "$_l" | leads_parse`
 	devLaunchDeployCtlFile(f, "systemctl.out", holder+" loaded active running The holder of a lead\n"+workload+" loaded active running The workload\n")
 	devLaunchDeployCtlFile(f, "systemctl.rc", "0")
-	if out, rc := run(list); rc != 0 || out != "2 1 "+holder+"\n" {
+	if out, rc := run(list); rc != 0 || out != "2 1 0 "+holder+"\n" {
 		t.Errorf("the listing: exit %d and %q", rc, out)
+	}
+	for _, state := range []string{"deactivating stop-sigterm", "inactive dead", "failed failed"} {
+		devLaunchDeployCtlFile(f, "systemctl.out", holder+" loaded "+state+" The holder of a lead\n"+workload+" loaded "+state+" The workload\n")
+		if out, rc := run(list); rc != 0 || out != "2 0 1\n" {
+			t.Errorf("the listing of a lead that is %s: exit %d and %q", state, rc, out)
+		}
 	}
 	if got, want := argv("systemctl"), []string{"list-units", "--all", "--full", "--plain", "--no-legend", "--no-pager", f.n.fields["UnitPrefix"] + "*"}; !slices.Equal(got, want) {
 		t.Errorf("systemctl got %q, want %q", got, want)
@@ -4651,7 +4685,7 @@ exec "$@"
 	}
 	devLaunchDeployCtlFile(f, "systemctl.rc", "0")
 	devLaunchDeployCtlFile(f, "systemctl.out", "")
-	if out, rc := run(list); rc != 0 || out != "0 0\n" {
+	if out, rc := run(list); rc != 0 || out != "0 0 0\n" {
 		t.Errorf("an empty listing: exit %d and %q", rc, out)
 	}
 
@@ -4664,7 +4698,7 @@ exec "$@"
 		"_SYSTEMD_INVOCATION_ID=" + strings.Repeat("a", 32), "_PID=123", "_TRANSPORT=stdout", "--grep=^ataniqd: managed-handover"}; !slices.Equal(got, want) {
 		t.Errorf("journalctl got %q, want %q", got, want)
 	}
-	if got, want := argv("timeout"), []string{"--kill-after=1 5 systemctl", "--kill-after=1 5 systemctl", "--kill-after=1 5 systemctl", "--kill-after=1 3 journalctl"}; !slices.Equal(got, want) {
+	if got, want := argv("timeout"), append(slices.Repeat([]string{"--kill-after=1 5 systemctl"}, 6), "--kill-after=1 3 journalctl"); !slices.Equal(got, want) {
 		t.Errorf("the time limits are %q, want %q", got, want)
 	}
 }
@@ -4708,6 +4742,7 @@ func TestDevLaunchDeployLeadsWouldEnd(t *testing.T) {
 		t.Parallel()
 		content := "refused: stage END-LEADS does not hold its one fixed content"
 		irregular := "refused: stage END-LEADS is not a regular file"
+		foreign := "refused: stage END-LEADS is not the lead's, has another link or is too large"
 		for _, c := range []struct {
 			name, want string
 			put        func(t *testing.T, p string)
@@ -4740,6 +4775,20 @@ func TestDevLaunchDeployLeadsWouldEnd(t *testing.T) {
 					t.Fatal(err)
 				}
 			}},
+			{"a FIFO", irregular, func(t *testing.T, p string) {
+				if err := syscall.Mkfifo(p, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}},
+			{"a second hard link", foreign, func(t *testing.T, p string) {
+				devLaunchDeployWrite(t, p, []byte(devLaunchDeployEndLeadsText+"\n"), 0o644)
+				if err := os.Link(p, filepath.Join(filepath.Dir(filepath.Dir(p)), "second-link")); err != nil {
+					t.Fatal(err)
+				}
+			}},
+			{"over the size cap", foreign, func(t *testing.T, p string) {
+				devLaunchDeployWrite(t, p, []byte(devLaunchDeployEndLeadsText+"\n"+strings.Repeat("x", 4096)), 0o644)
+			}},
 		} {
 			tree := end
 			tree.stage = func(t *testing.T, f *devLaunchDeployFix) {
@@ -4747,6 +4796,57 @@ func TestDevLaunchDeployLeadsWouldEnd(t *testing.T) {
 			}
 			t.Log(c.name)
 			devLaunchDeployExpectRefusal(devLeadsTree(t, tree), "install", c.want)
+		}
+	})
+	// An unprivileged test cannot make a file of another account. So stat answers
+	// here with another owner for END-LEADS alone.
+	t.Run("END-LEADS of another owner", func(t *testing.T) {
+		t.Parallel()
+		tree := end
+		tree.stage = func(t *testing.T, f *devLaunchDeployFix) {
+			devLeadsEndFile(t, f)
+			devLeadsStat(t, f, devLaunchDeployEndLeads, fmt.Sprintf("echo '%d 1 %d'; exit 0", os.Getuid()+1, len(devLaunchDeployEndLeadsText)+1))
+		}
+		devLaunchDeployExpectRefusal(devLeadsTree(t, tree), "install", "refused: stage END-LEADS is not the lead's, has another link or is too large")
+	})
+	// The lead can put another file in place between the check and the read. The
+	// read must end, and what it gives must refuse.
+	t.Run("a file exchanged after its check", func(t *testing.T) {
+		t.Parallel()
+		const words = "refused: stage END-LEADS does not hold its one fixed content"
+		for _, c := range []struct{ name, file, put, want string }{
+			{"END-LEADS, a FIFO", devLaunchDeployEndLeads, "mkfifo", words},
+			{"END-LEADS, without an end", devLaunchDeployEndLeads, "ln -s /dev/zero", words},
+			{"MANIFEST, a FIFO", "MANIFEST", "mkfifo", "refused: manifest cannot read it"},
+			{"MANIFEST, without an end", "MANIFEST", "ln -s /dev/zero", "refused: manifest not the twelve lines HEX  NAME of the executables, in order"},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				t.Parallel()
+				tree := end
+				tree.stage = func(t *testing.T, f *devLaunchDeployFix) {
+					devLeadsEndFile(t, f)
+					mkfifo, err := shLookPath("mkfifo")
+					if err != nil {
+						t.Fatal(err)
+					}
+					devLeadsStat(t, f, c.file, `"$real" "$@" || exit 1
+rm -f -- './`+c.file+`' && `+strings.Replace(c.put, "mkfifo", mkfifo, 1)+` './`+c.file+`'
+exit
+`)
+				}
+				f := devLeadsTree(t, tree)
+				before := devLaunchDeploySnapshot(t, f.rootDir)
+				out, rc := devLaunchDeployHelperRun(f, "install")
+				if rc != 2 || !devLaunchDeployHas(out, c.want) {
+					t.Errorf("exit %d, want 2 and the line %q\n%s", rc, c.want, out)
+				}
+				if d := devLaunchDeployDiff(before, devLaunchDeploySnapshot(t, f.rootDir)); len(d) != 0 {
+					t.Errorf("the tree changed: %v", d)
+				}
+				if info, err := os.Lstat(filepath.Join(f.stageDir, c.file)); err != nil || info.Mode().IsRegular() {
+					t.Errorf("the file was not exchanged: %v %v", info, err)
+				}
+			})
 		}
 	})
 	t.Run("another optional name", func(t *testing.T) {
@@ -4763,26 +4863,49 @@ func TestDevLaunchDeployLeadsWouldEnd(t *testing.T) {
 // a second listing, and a deploy that was to keep them fails if either disagrees.
 func TestDevLaunchDeployLeadsAfter(t *testing.T) {
 	devLaunchDeployUnprivileged(t)
-	holder, workload := devLaunchDeployLeadUnits(devLaunchDeployLayout(t))
+	n := devLaunchDeployLayout(t)
+	holder, workload := devLaunchDeployLeadUnits(n)
+	// One lead that runs, and one whose stop was admitted and not proven before the
+	// deploy. The new daemon takes the first back and closes the second, which no
+	// handover names: the line of TestDevLaunchReattachStopWins in
+	// internal/leaddaemon. The restarted daemon's close ends its holder.
+	other := n.fields["UnitPrefix"] + strings.Repeat("e", 32) + "-holder.service"
+	closing := holder + " loaded active\n" + workload + " loaded active\n" + other + " loaded deactivating gone\n"
 	old := devLeadsOld(devLeadsHandover)
 	const pre = "failed: leads ended, or are not shown to run on: "
 	const post = "; the programs stay installed"
+	const started = "a lead that starts after the look"
+	const notice = "notice: a lead started during the deploy and ended with the daemon's restart, or the daemon closed one that had ended before"
 	for _, c := range []struct {
 		devLeadsCase
 		after, failed string // the leads after line, and why the install fails
 	}{
 		{devLeadsCase{name: "all back"}, "reattached 1 closed 0", ""},
 		{devLeadsCase{name: "one closed", journal: old + devLeadsNew("managed-leads handed=2 reattached=1 closed=1")}, "reattached 1 closed 1", "the daemon closed 1"},
+		{devLeadsCase{name: "one that was closing before", units: closing, journal: old + devLeadsNew("managed-leads handed=1 reattached=1 closed=1")}, "reattached 1 closed 1", ""},
+		{devLeadsCase{name: "one more closed than was closing before", units: closing, journal: old + devLeadsNew("managed-leads handed=1 reattached=1 closed=2")}, "reattached 1 closed 2", "the daemon closed 2"},
+		{devLeadsCase{name: "one closed in place of the one that was closing", units: closing, journal: old + devLeadsNew("managed-leads handed=1 reattached=0 closed=1")}, "reattached 0 closed 1", "the daemon took back 0 of 1"},
 		{devLeadsCase{name: "fewer back", journal: old + devLeadsNew("managed-leads handed=0 reattached=0 closed=0")}, "reattached 0 closed 0", "the daemon took back 0 of 1"},
 		{devLeadsCase{name: "a unit gone although the line says all back", units: holder + " loaded active gone\n" + workload + " loaded active\n"}, "reattached 1 closed 0", "1 holder unit(s) are gone or closing"},
 		{devLeadsCase{name: "a unit that closes", units: holder + " loaded active deactivating\n"}, "reattached 1 closed 0", "1 holder unit(s) are gone or closing"},
 		{devLeadsCase{name: "a second listing that fails", units: holder + " loaded active\nleads query-failed-after\n"}, "reattached 1 closed 0", "the managed units cannot be listed after the restart"},
+		{devLeadsCase{name: "a daemon that changes during the count", tools: func(t *testing.T, f *devLaunchDeployFix) {
+			// The second listing succeeds, and then the daemon runs no more.
+			devLeadsWrap(t, f, "awk", "*'ph=after -v endl='*", `"$real" "$@" || exit 1
+printf '%s\n' '`+f.n.daemonUnit+` loaded inactive' > '`+f.unitsFile+`'
+exit`)
+		}}, "reattached 1 closed 0", "the daemon changed while the leads were counted"},
+		{devLeadsCase{name: "a log that cannot be read", tools: func(t *testing.T, f *devLaunchDeployFix) {
+			devLeadsWrap(t, f, "awk", "*'word=ataniqd: managed-leads'*", "exit 2")
+		}}, "", "the daemon's log cannot be read"},
 		{devLeadsCase{name: "no line", journal: old}, "", "the daemon wrote no managed-leads line"},
 		{devLeadsCase{name: "a line of the old daemon only", journal: old + devLeadsOld(devLeadsAllBack)}, "", "the daemon wrote no managed-leads line"},
 		{devLeadsCase{name: "two lines", journal: old + devLeadsNew(devLeadsAllBack) + devLeadsNew(devLeadsAllBack)}, "", "the daemon's managed-leads line is not understood"},
 		{devLeadsCase{name: "more back than handed", journal: old + devLeadsNew("managed-leads handed=0 reattached=1 closed=0")}, "", "the daemon's managed-leads line is not understood"},
 		{devLeadsCase{name: "digits beyond the bound", journal: old + devLeadsNew("managed-leads handed=1000 reattached=1000 closed=0")}, "", "the daemon's managed-leads line is not understood"},
 		{devLeadsCase{name: "leads that end by leave", journal: devLeadsNew("managed-leads handed=0 reattached=0 closed=0"), units: holder + " loaded active gone\n", stage: devLeadsEndFile}, "reattached 0 closed 0", ""},
+		{devLeadsCase{name: started, noUnit: true, handover: "-", journal: devLeadsNew("managed-leads handed=0 reattached=0 closed=1")}, "reattached 0 closed 1", ""},
+		{devLeadsCase{name: "no lead", noUnit: true, handover: "-", journal: devLeadsNew("managed-leads handed=0 reattached=0 closed=0")}, "reattached 0 closed 0", ""},
 		{devLeadsCase{name: "a daemon before the line", journal: devLeadsOld("sample"), stage: devLeadsEndFile}, "no-line", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -4800,6 +4923,9 @@ func TestDevLaunchDeployLeadsAfter(t *testing.T) {
 			if rc != want || !strings.HasSuffix(out, controls+end) || strings.Count(out, "\ninstalled ") != 12 {
 				t.Errorf("exit %d, want %d and the end\n%s\n%s", rc, want, controls+end, out)
 			}
+			if line := "leads closing " + strconv.Itoa(strings.Count(c.units, " loaded deactivating")); !devLaunchDeployHas(out, line) {
+				t.Errorf("no line %q\n%s", line, out)
+			}
 			// The caller judges the helper's real reply the same way.
 			devLaunchDeployPreflightOK(f)
 			reply := strings.ReplaceAll(out, "would-restart", "restarted")
@@ -4812,6 +4938,9 @@ func TestDevLaunchDeployLeadsAfter(t *testing.T) {
 			said, code := devLaunchDeployRunKit(f, args...)
 			if code != want || strings.Contains(said, "\nstep 9") != (want == 0) || (c.failed != "" && !strings.Contains(said, "\nsmoke: "+pre+c.failed+post)) {
 				t.Errorf("the caller: exit %d, want %d\n%s", code, want, said)
+			}
+			if got := devLaunchDeployHas(said, notice); got != (c.name == started) || strings.Contains(said, "notice:") != got {
+				t.Errorf("the caller's notice of a lead that started and ended: %v, want %v\n%s", got, c.name == started, said)
 			}
 		})
 	}
@@ -4911,11 +5040,13 @@ func TestDevLaunchDeployJudgesLeads(t *testing.T) {
 		{"no before", change("leads before 2\n", ""), once},
 		{"no plan", change("leads plan keep\n", ""), once},
 		{"no holder-build", change("leads holder-build same\n", ""), once},
+		{"no closing", change("leads closing 0\n", ""), once},
 		{"no after", change("leads after reattached 2 closed 0\n", ""), once},
 		{"before twice", change("leads before 2\n", "leads before 2\nleads before 2\n"), once},
 		{"after twice", change("install: ok\n", "leads after reattached 2 closed 0\ninstall: ok\n"), once},
 		{"plan before before", swap("leads before 2\n", "leads plan keep\n"), places},
 		{"holder-build before plan", swap("leads plan keep\n", "leads holder-build same\n"), places},
+		{"closing before holder-build", swap("leads holder-build same\n", "leads closing 0\n"), places},
 		{"before the check", swap("check: ok\n", "leads before 2\n"), places},
 		{"after before the controls", func(s string) string {
 			const after = "leads after reattached 2 closed 0\n"
@@ -4923,6 +5054,12 @@ func TestDevLaunchDeployJudgesLeads(t *testing.T) {
 		}, places},
 		{"fewer back", change("reattached 2", "reattached 1"), "the daemon took back 1 of 2 lead(s)"},
 		{"closed 1", change("closed 0", "closed 1"), "leads were to be kept and 1 ended"},
+		{"closed 1 that was closing", func(s string) string {
+			return strings.NewReplacer("leads closing 0\n", "leads closing 1\n", "closed 0", "closed 1").Replace(s)
+		}, ""},
+		{"closed 2 and 1 was closing", func(s string) string {
+			return strings.NewReplacer("leads closing 0\n", "leads closing 1\n", "closed 0", "closed 2").Replace(s)
+		}, "leads were to be kept and 2 ended"},
 		{"kept and no-line", change("reattached 2 closed 0", "no-line"), "leads were to be kept and are not counted"},
 		{"kept and not-restarted", change("reattached 2 closed 0", "not-restarted"), "the leads after the install do not fit the daemon"},
 		{"none with leads", change("plan keep", "plan none"), "the plan none does not fit 2 lead(s)"},

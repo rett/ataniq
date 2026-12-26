@@ -172,8 +172,9 @@ As root, on the scratch machine only:
 5. Never add this rule on the authority host or the AI host: AP14 refuses a
    `NOPASSWD` rule there.
 6. When `deploy.sh --run` says `refused: helper-mismatch`, reinstall the
-   helper (step 2) from the commit the lead deploys: `deploy.sh` checks the
-   helper's hash against its own checkout's on every run. It compares it with
+   helper (step 2) from the checkout that the lead runs `deploy.sh` in, also with
+   `--rev`: `deploy.sh` checks the helper's hash against that checkout's file on
+   every run. It compares it with
    the working tree's `deploy-root.sh`, not with the copy in `REV`: a
    `--rev` whose helper differs from the checkout's still deploys when the
    installed helper matches the working tree's. A change to the helper, such
@@ -478,9 +479,16 @@ other content (`stage`). Neither program stops a lead itself.
 **After the restart** two witnesses must agree when the plan was `keep`. The
 helper lists the units again: each lead's holder must still run. The new daemon
 says in its log how many leads it took back and how many it closed. If a holder
-is gone, if the daemon closed one or took back too few, or if one of the answers
-is missing, the helper says `failed: leads ended, or are not shown to run on`
-with the reason, and exits 1. The new programs stay installed.
+is gone, if the daemon closed too many or took back too few, or if one of the
+answers is missing, the helper says
+`failed: leads ended, or are not shown to run on` with the reason, and exits 1.
+The new programs stay installed.
+
+The daemon's number of closed leads is that of the launches that are open in its
+registry and that it did not take back. A lead that was already closing before
+the deploy is one of them, until its stop is proven. So the helper counts at its
+look the holders that are closing or ended (`leads closing N`), and the daemon may
+close up to `N`. More than that is a failure.
 
 What else to know:
 
@@ -503,11 +511,21 @@ What else to know:
   one is installed by then.
 - The helper's look is one look. A lead that starts after it is not in the plan.
   A start that is still under way during the look can end with the restart; the
-  count after the restart then fails. So ask for no start during a deploy.
+  count after the restart then fails. With the plan `none` nothing was to be kept,
+  so the deploy is a success. If the daemon closed a lead all the same,
+  `deploy.sh` ends its summary with one line: `notice: a lead started during the
+  deploy and ended with the daemon's restart, or the daemon closed one that had
+  ended before`. The daemon's numbers do not tell the two apart. So ask for no
+  start during a deploy.
 - The plan says what the two builds can do. The new daemon still checks each
   lead, and can close one, for example when its stop was ordered, or when the
   host's `kernel.yama.ptrace_scope` is below 2. The count after the restart shows
   that.
+- **A lead that ended by itself and was not stopped at the desk** is still open in
+  the registry, and the new daemon closes it. `leads closing` counts it only while
+  systemd still lists its ended holder. So with the plan `keep` the deploy can say
+  `failed: leads`, although no running lead ended. Stop such a lead at the desk
+  before a deploy.
 
 ### Ending a lead without the daemon
 
@@ -549,8 +567,8 @@ on, and the helper with 2 before its first rename and with 1 from it on.
 
 `deploy.sh`'s own refusal codes are `root`, `host`, `rev`, `not-prepared`
 (`HOST` did not run the helper: no helper, no sudo rule, or ssh failing),
-`helper-mismatch` (the helper on `HOST` is not this checkout's: reinstall it from
-the commit that is deployed, step 2 of
+`helper-mismatch` (the helper on `HOST` is not this checkout's `deploy-root.sh`:
+reinstall it from this checkout's file, also with `--rev`, step 2 of
 [the one-time steps](#the-owners-one-time-steps-on-the-scratch-machine)),
 `leads-unknown`, `build`, `build-info` and `stage`; a refusal of the helper
 is printed as the helper wrote it.
@@ -571,6 +589,8 @@ One item per line, exactly:
   [The leads over a deploy](#the-leads-over-a-deploy);
 - `leads holder-build same|differs`: whether the new holder, probe and hook equal
   the installed ones;
+- `leads closing N`: the number of loaded holder units that were closing or ended
+  already at the helper's look;
 - `installed NAME HEX`: twelve lines, in order;
 - `pin digests written`;
 - `pin waiver written` or `pin waiver absent`;
