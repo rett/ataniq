@@ -389,7 +389,7 @@ func TestDevLaunchRemoveKit(t *testing.T) {
 		}
 		p.check(t, "--dry", false)
 		want := [][2]string{{"commit", "owner"}, {"stop", "desk"}, {"end-login", "owner"}, {"collect", "collector"}, {"compare", "collector"},
-			{"exchange-off", "root, lead"}, {"retire", "root, lead"}, {"word", "root, owner"}, {"plan", "root, lead"}, {"apply", "root, lead"}, {"tell-daemon", "root, lead"}}
+			{"word", "root, owner"}, {"exchange-off", "root, lead"}, {"retire", "root, lead"}, {"plan", "root, lead"}, {"apply", "root, lead"}, {"tell-daemon", "root, lead"}}
 		got := drkOrder(out)
 		if !slices.Equal(got, want) {
 			t.Errorf("the order of a removal is\n%q\nwant\n%q", got, want)
@@ -401,7 +401,7 @@ func TestDevLaunchRemoveKit(t *testing.T) {
 			"step plan (root, lead): remove-kit.sh --run --project alpha\n",
 			"step apply (root, lead): the same with --confirm DIGEST\n",
 			"step tell-daemon (root, lead): /usr/lib/ataniq-devlaunch/ataniqd-devlaunch admin retire --project alpha\n",
-			"/lead.remove, root's, mode 0600, one link, at most 24 hours before the apply, ",
+			"/lead.remove, root's, mode 0600, one link, at most 24 hours before the apply, and before any root step below, ",
 			"    project alpha\n    login ended\n    commits collected\n    recordings delete\n",
 			"\n  9 recordings: remove the switches " + drkSwitch + "/capture/alpha and " + drkSwitch + "/alpha, then " + drkRec + "/alpha whole; ",
 			"\n" + drkAgeOff + "\n"} {
@@ -2455,6 +2455,52 @@ func drkSection(t *testing.T) string {
 		t.Errorf("the section does not come right before ## The seat kit")
 	}
 	return s
+}
+
+// TestDevLaunchRemoveKitWordFirst: the word file comes right after compare, and
+// no root step is typed before it. The kit's own order, the one that --dry prints
+// and the guide's table are the same.
+func TestDevLaunchRemoveKitWordFirst(t *testing.T) {
+	dlakUnprivileged(t)
+	var kit [][2]string
+	for _, l := range strings.Split(strings.TrimSpace(dlakQuoted(t, drkText(t), "K_WHO")), "\n") {
+		name, who, _ := strings.Cut(l, " ")
+		kit = append(kit, [2]string{name, who})
+	}
+	out, code := drkRun(t, drkPath(t, drkOpts{}), "--dry", "--project", "alpha")
+	if code != 0 {
+		t.Fatalf("--dry exited %d:\n%s", code, out)
+	}
+	_, table, _ := strings.Cut(drkSection(t), "\n### The order of a removal\n")
+	table, _, _ = strings.Cut(table, "\n### ")
+	var guide [][2]string
+	for _, g := range regexp.MustCompile("(?m)^\\| `([a-z-]+)` \\| ([a-z, ]+) \\| ").FindAllStringSubmatch(table, -1) {
+		guide = append(guide, [2]string{g[1], g[2]})
+	}
+	for what, order := range map[string][][2]string{"K_WHO": kit, "--dry": drkOrder(out), "the guide": guide} {
+		if !slices.Equal(order, kit) {
+			t.Errorf("the order of %s is\n%q\nK_WHO is\n%q", what, order, kit)
+		}
+		place := func(name string) int {
+			return slices.IndexFunc(order, func(s [2]string) bool { return s[0] == name })
+		}
+		word := place("word")
+		if word < 1 || order[word-1][0] != "compare" || order[word+1][0] != "exchange-off" {
+			t.Fatalf("the word of %s is not between compare and exchange-off: %q", what, order)
+		}
+		if first := slices.IndexFunc(order, func(s [2]string) bool { return strings.HasPrefix(s[1], "root") }); first != word {
+			t.Errorf("a root step of %s comes before the word: %q", what, order)
+		}
+		if last := place("tell-daemon"); last != place("apply")+1 || last != len(order)-1 {
+			t.Errorf("the last admin retire of %s does not follow the apply: %q", what, order)
+		}
+	}
+	flat := strings.Join(strings.Fields(table), " ")
+	for _, want := range []string{"no step marked `root` is typed before the word file exists", "The last `admin retire`, `tell-daemon`, follows the apply"} {
+		if !strings.Contains(flat, want) {
+			t.Errorf("the guide does not say: %s", want)
+		}
+	}
 }
 
 // drkCodes are the refusal codes of the kit's text, sorted: the first word

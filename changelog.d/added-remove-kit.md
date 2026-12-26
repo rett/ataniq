@@ -3,5 +3,6 @@
   the owner's word names, its recordings as that word says and its two
   accounts, with searches that prove no file of the accounts is left. The lead
   applies the plan as root, on that machine only, with the owner's word file
-  and on confirmation of the plan's digest. Any other agent runs only its dry
-  mode and its self-test.
+  and on confirmation of the plan's digest. The word comes
+  before every root step of a removal. Any other agent runs only its dry mode
+  and its self-test.

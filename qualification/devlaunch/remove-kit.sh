@@ -149,16 +149,17 @@ TOOLS_SAMPLE='mkdir cp chmod'
 # no root command on the host), desk (at the desk), collector (the coordinating
 # lead, as the collecting account), root, lead (a root step that the lead types
 # on the scratch machine, each logged) and root, owner (a root step of the
-# owner's: the word file, with the lead's exception above).
+# owner's: the word file, with the lead's exception above). The word comes before
+# every other root step of the removal.
 K_WHO='
 commit owner
 stop desk
 end-login owner
 collect collector
 compare collector
+word root, owner
 exchange-off root, lead
 retire root, lead
-word root, owner
 plan root, lead
 apply root, lead
 tell-daemon root, lead
@@ -2871,7 +2872,13 @@ do_dry() {
   dry_step end-login "the agent kit's end-login and remove-login, for a lead that holds a login of the owner's account."
   dry_step collect 'with the lead stopped, one last ataniq-intake fetch --remote through the exchange.'
   dry_step compare "ataniq-intake branches: compare the lead's ref in the exchange mirror with the hash the lead last showed, and show the owner."
-  dry_step exchange-off "the agent kit's step exchange-off, after the last fetch and before every other root step: a socket that is still on starts a process as the workload account at each connection. Type every command, also when an earlier one says that the unit is not loaded or that its file does not exist. The last must not print active. The commands:"
+  dry_step word "type the word file $_d/lead.remove, root's, mode 0600, one link, at most $K_WORD_HOURS hours before the apply, and before any root step below, in exactly this form:"
+  say "    project $_n"
+  say '    login ended'
+  say '    commits collected'
+  say '    recordings delete'
+  say "  or commits given-up with one line given-up REFNAME for each ref given up, recordings keep to keep the recordings, and a line upstream /ABSOLUTE/PATH to remove the upstream too."
+  dry_step exchange-off "the agent kit's step exchange-off, after the last fetch and the word, and before every other root step: a socket that is still on starts a process as the workload account at each connection. Type every command, also when an earlier one says that the unit is not loaded or that its file does not exist. The last must not print active. The commands:"
   dry_cmd "systemctl stop $_u.socket"
   dry_cmd "systemctl disable $_u.socket"
   dry_cmd "systemctl stop '$_u@*.service'"
@@ -2880,16 +2887,10 @@ do_dry() {
   dry_cmd "systemctl is-active $_u.socket"
   dry_step retire "$L_LIB/$L_DAEMON_EXE admin retire --project $_n"
   say "  It must print $_n: retired N, then $_n: removed no, and exit 0. On a line $_n: left M (CODES) between them, type it again."
-  dry_step word "type the word file $_d/lead.remove, root's, mode 0600, one link, at most $K_WORD_HOURS hours before the apply, in exactly this form:"
-  say "    project $_n"
-  say '    login ended'
-  say '    commits collected'
-  say '    recordings delete'
-  say "  or commits given-up with one line given-up REFNAME for each ref given up, recordings keep to keep the recordings, and a line upstream /ABSOLUTE/PATH to remove the upstream too."
   dry_step plan "$ME --run --project $_n"
   dry_step apply 'the same with --confirm DIGEST'
   dry_step tell-daemon "$L_LIB/$L_DAEMON_EXE admin retire --project $_n"
-  say "  The same command once more: the daemon reads the mark of the removal, and the last line must be $_n: removed yes."
+  say "  The same command once more, after the apply: the daemon reads the mark of the removal, and the last line must be $_n: removed yes."
   say "The plan of --run, in this order; each step is do or already from what the host holds:"
   say "  1 record: write $_d/lead.removing (root, 0600): the line, the four numbers, the two names, the word's choices; an old $_d/lead.removed of an earlier removal is removed first"
   say "  2 stamp: remove $_d/lead.provisioned"
@@ -3068,7 +3069,7 @@ st_tables() {
   _stm=$(printf '%s\n' "$L_MARKERS" | awk 'NF == 2 { n++ } END { print n + 0 }')
   if [ "$_stm" = 9 ]; then st_ok 'markers: nine rows'; else st_bad "markers: $_stm rows, want 9"; fi
   _stw=$(printf '%s\n' "$K_WHO" | awk 'NF { printf "%s ", $1 }')
-  if [ "$_stw" = 'commit stop end-login collect compare exchange-off retire word plan apply tell-daemon ' ]; then
+  if [ "$_stw" = 'commit stop end-login collect compare word exchange-off retire plan apply tell-daemon ' ]; then
     st_ok 'the order of a removal: eleven steps'
   else
     st_bad "the order of a removal is $_stw"

@@ -721,18 +721,23 @@ as root: on the scratch machine they are the lead's, each logged.
 | `end-login` | owner | The agent kit's `end-login` and `remove-login`, for a lead that holds a login: see [The owner's sign-in](#the-owners-sign-in). |
 | `collect` | collector | With the lead stopped, one last `ataniq-intake fetch --remote`: see [A remote source](../../docs/lead-intake.md#a-remote-source). |
 | `compare` | collector | `ataniq-intake branches`: compare the lead's ref in the exchange mirror with the hash the lead last showed, and show the owner. A difference that the owner gives up is named in the word file. |
+| `word` | root, owner | The owner types the word file, or the lead for [some throwaway projects](#what-the-lead-may-type-on-the-scratch-machine). No step marked `root` is typed before it. |
 | `exchange-off` | root, lead | The agent kit's step of that name, all six commands: see [The exchange units](#the-exchange-units). |
 | `retire` | root, lead | `ataniqd-devlaunch admin retire --project NAME`, which removes the runtime folders of the project's launches: see [Runtime files and the admin retire](#runtime-files-and-the-admin-retire). |
-| `word` | root, owner | The owner types the word file, or the lead for [some throwaway projects](#what-the-lead-may-type-on-the-scratch-machine). |
 | `plan` | root, lead | `remove-kit.sh --run` with `--project NAME`: read the plan. |
 | `apply` | root, lead | The same command with `--confirm DIGEST`. |
-| `tell-daemon` | root, lead | `admin retire` once more: the daemon reads the mark of the removal. The last line must be `NAME: removed yes`. |
+| `tell-daemon` | root, lead | `admin retire` once more, after the apply: the daemon reads the mark of the removal. The last line must be `NAME: removed yes`. |
+
+The word comes right after `compare`: no step marked `root` is typed before the word
+file exists. `exchange-off`, `retire`, the plan and the apply follow it within its 24
+hours. Nothing has to be waited for between them, so the time is enough. The last
+`admin retire`, `tell-daemon`, follows the apply and needs no word.
 
 `exchange-off` comes after the last fetch, because nothing can be collected
-without the socket, and before every other root step. While the socket is on,
-systemd starts a process as the workload account at each connection, also in the
-middle of a removal. The kit refuses such a process (`processes`), and it refuses
-while the service's unit file names the account (`units`).
+without the socket, and before every other root step that follows the word. While the
+socket is on, systemd starts a process as the workload account at each connection,
+also in the middle of a removal. The kit refuses such a process (`processes`), and it
+refuses while the service's unit file names the account (`units`).
 
 ### The owner's word
 
