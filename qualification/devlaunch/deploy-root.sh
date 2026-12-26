@@ -1112,16 +1112,18 @@ do_install() {
     _s=$(stat -c '%u %h %s' -- "./$_n") || refuse stage "cannot read $_n"
     staged_ok "$_s" "$_cap" || refuse stage "$_n is not the lead's, has another link or is too large"
   done
+  # The stage is the lead's, who can change a file after its check. So the reads
+  # below end after a time and a number of bytes.
   # The last file's size counts the bytes that a shell variable cannot hold.
   if [ -n "$_end" ]; then
     _len=${#K_END_LEADS_TEXT}
-    _c=$(cat -- "./$_end" 2>/dev/null && echo .) && [ "$_c" = "$K_END_LEADS_TEXT$NL." ] &&
+    _c=$(timeout 5 head -c 64 -- "./$_end" 2>/dev/null && echo .) && [ "$_c" = "$K_END_LEADS_TEXT$NL." ] &&
       [ "${_s##* }" = $((_len + 1)) ] || refuse stage "$_end does not hold its one fixed content"
     END_LEADS=1
   fi
 
   # The manifest: read once, then held.
-  MAN=$(cat -- ./MANIFEST && echo .) || refuse manifest "cannot read it"
+  MAN=$(timeout 5 head -c "$MANIFEST_MAX" -- ./MANIFEST && echo .) || refuse manifest "cannot read it"
   MAN=${MAN%.}
   HASHES=$(printf '%s' "$MAN" | awk -v names="$EXES" '
     BEGIN { n = split(names, want, " ") }

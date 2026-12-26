@@ -4414,6 +4414,29 @@ func devLeadsEndFile(t *testing.T, f *devLaunchDeployFix) {
 	devLaunchDeployWrite(t, filepath.Join(f.stageDir, devLaunchDeployEndLeads), []byte(devLaunchDeployEndLeadsText+"\n"), 0o644)
 }
 
+// devLeadsStat puts a stat into the helper's PATH that runs body for the helper's
+// check of one staged file. body finds the real stat in $real, which every other
+// call runs.
+func devLeadsStat(t *testing.T, f *devLaunchDeployFix, file, body string) {
+	t.Helper()
+	devLeadsWrap(t, f, "stat", "*'%u %h %s -- ./"+file+"'", body)
+}
+
+// devLeadsWrap puts a program into the scripts' PATH in place of the tool name.
+// It runs body for the calls whose arguments fit the shell pattern, and the real
+// tool, which body finds in $real, for every other.
+func devLeadsWrap(t *testing.T, f *devLaunchDeployFix, name, pattern, body string) {
+	t.Helper()
+	real, err := shLookPath(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(f.tools, name)); err != nil {
+		t.Fatal(err)
+	}
+	devLaunchDeployStub(f, name, "real='"+real+"'\ncase \"$*\" in\n"+pattern+")\n"+body+"\n;;\nesac\nexec \"$real\" \"$@\"\n")
+}
+
 // devLeadsWouldEnd is the helper's refusal for a reason.
 func devLeadsWouldEnd(why string) string {
 	return "refused: leads-would-end the daemon's restart would end the running leads: " + why + "; stop the leads at the desk first, or give deploy.sh --end-leads"
@@ -4708,6 +4731,7 @@ func TestDevLaunchDeployLeadsWouldEnd(t *testing.T) {
 		t.Parallel()
 		content := "refused: stage END-LEADS does not hold its one fixed content"
 		irregular := "refused: stage END-LEADS is not a regular file"
+		foreign := "refused: stage END-LEADS is not the lead's, has another link or is too large"
 		for _, c := range []struct {
 			name, want string
 			put        func(t *testing.T, p string)
@@ -4740,6 +4764,20 @@ func TestDevLaunchDeployLeadsWouldEnd(t *testing.T) {
 					t.Fatal(err)
 				}
 			}},
+			{"a FIFO", irregular, func(t *testing.T, p string) {
+				if err := syscall.Mkfifo(p, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}},
+			{"a second hard link", foreign, func(t *testing.T, p string) {
+				devLaunchDeployWrite(t, p, []byte(devLaunchDeployEndLeadsText+"\n"), 0o644)
+				if err := os.Link(p, filepath.Join(filepath.Dir(filepath.Dir(p)), "second-link")); err != nil {
+					t.Fatal(err)
+				}
+			}},
+			{"over the size cap", foreign, func(t *testing.T, p string) {
+				devLaunchDeployWrite(t, p, []byte(devLaunchDeployEndLeadsText+"\n"+strings.Repeat("x", 4096)), 0o644)
+			}},
 		} {
 			tree := end
 			tree.stage = func(t *testing.T, f *devLaunchDeployFix) {
@@ -4747,6 +4785,57 @@ func TestDevLaunchDeployLeadsWouldEnd(t *testing.T) {
 			}
 			t.Log(c.name)
 			devLaunchDeployExpectRefusal(devLeadsTree(t, tree), "install", c.want)
+		}
+	})
+	// An unprivileged test cannot make a file of another account. So stat answers
+	// here with another owner for END-LEADS alone.
+	t.Run("END-LEADS of another owner", func(t *testing.T) {
+		t.Parallel()
+		tree := end
+		tree.stage = func(t *testing.T, f *devLaunchDeployFix) {
+			devLeadsEndFile(t, f)
+			devLeadsStat(t, f, devLaunchDeployEndLeads, fmt.Sprintf("echo '%d 1 %d'; exit 0", os.Getuid()+1, len(devLaunchDeployEndLeadsText)+1))
+		}
+		devLaunchDeployExpectRefusal(devLeadsTree(t, tree), "install", "refused: stage END-LEADS is not the lead's, has another link or is too large")
+	})
+	// The lead can put another file in place between the check and the read. The
+	// read must end, and what it gives must refuse.
+	t.Run("a file exchanged after its check", func(t *testing.T) {
+		t.Parallel()
+		const words = "refused: stage END-LEADS does not hold its one fixed content"
+		for _, c := range []struct{ name, file, put, want string }{
+			{"END-LEADS, a FIFO", devLaunchDeployEndLeads, "mkfifo", words},
+			{"END-LEADS, without an end", devLaunchDeployEndLeads, "ln -s /dev/zero", words},
+			{"MANIFEST, a FIFO", "MANIFEST", "mkfifo", "refused: manifest cannot read it"},
+			{"MANIFEST, without an end", "MANIFEST", "ln -s /dev/zero", "refused: manifest not the twelve lines HEX  NAME of the executables, in order"},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				t.Parallel()
+				tree := end
+				tree.stage = func(t *testing.T, f *devLaunchDeployFix) {
+					devLeadsEndFile(t, f)
+					mkfifo, err := shLookPath("mkfifo")
+					if err != nil {
+						t.Fatal(err)
+					}
+					devLeadsStat(t, f, c.file, `"$real" "$@" || exit 1
+rm -f -- './`+c.file+`' && `+strings.Replace(c.put, "mkfifo", mkfifo, 1)+` './`+c.file+`'
+exit
+`)
+				}
+				f := devLeadsTree(t, tree)
+				before := devLaunchDeploySnapshot(t, f.rootDir)
+				out, rc := devLaunchDeployHelperRun(f, "install")
+				if rc != 2 || !devLaunchDeployHas(out, c.want) {
+					t.Errorf("exit %d, want 2 and the line %q\n%s", rc, c.want, out)
+				}
+				if d := devLaunchDeployDiff(before, devLaunchDeploySnapshot(t, f.rootDir)); len(d) != 0 {
+					t.Errorf("the tree changed: %v", d)
+				}
+				if info, err := os.Lstat(filepath.Join(f.stageDir, c.file)); err != nil || info.Mode().IsRegular() {
+					t.Errorf("the file was not exchanged: %v %v", info, err)
+				}
+			})
 		}
 	})
 	t.Run("another optional name", func(t *testing.T) {
