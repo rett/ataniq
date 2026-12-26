@@ -87,7 +87,10 @@
 # With end it refuses (leads-would-end) unless the stage holds K_END_LEADS, a
 # file with one fixed content. A listing that is not understood always refuses
 # (leads-unknown). After the restart the daemon's own line says how many leads it
-# took back and closed. With keep the helper also lists the units again: every
+# took back and closed. closed counts the launches that were open in the daemon's
+# registry and were not taken back, so also a lead that was closing before the
+# deploy. With keep the daemon may have closed as many as the look found closing
+# (leads closing), and no more. The helper also lists the units again: every
 # holder must still run, and both must agree, or the install fails. The helper
 # stops no lead. It is one look: a lead that starts after it is not in the plan.
 #
@@ -109,6 +112,8 @@
 #   leads plan keep|end|none    install only, like the leads lines below
 #   leads holder-build same|differs   whether the candidate's holder, probe and
 #                               hook equal the installed ones
+#   leads closing N             the leads that were closing already: the holder
+#                               units that are loaded and closing or ended
 #   installed NAME HEX          twelve lines, in order
 #   pin digests written
 #   pin waiver written | pin waiver absent
@@ -917,7 +922,8 @@ leads_query() {
 }
 
 # leads_parse: the judgment of a listing on standard input. It prints the number
-# of loaded units, the number of leads and the name of each lead's holder unit.
+# of loaded units, the number of leads, the number of the other loaded holder
+# units, whose leads are closing, and the name of each lead's holder unit.
 # A lead is a holder unit that is not closing or ended (deactivating, inactive,
 # failed). It fails for any line that is not NAME LOAD ACTIVE SUB with the name
 # of a managed unit and states that systemd defines, for a name that is there
@@ -938,21 +944,23 @@ leads_parse() {
           (kind != "-holder.service" && kind != "-workload.service") || !(loaded in okl) || !(active in oka) || seen[unit]++) { bad = 1; next }
       if (loaded == "not-found" && active == "inactive") next
       units++
-      if (kind == "-holder.service" && active != "deactivating" && active != "inactive" && active != "failed") { n++; names = names " " unit }
+      if (kind != "-holder.service") next
+      if (active == "deactivating" || active == "inactive" || active == "failed") closing++
+      else { n++; names = names " " unit }
     }
-    END { if (bad || !ended) exit 1; print (units + 0) " " (n + 0) names }'
+    END { if (bad || !ended) exit 1; print (units + 0) " " (n + 0) " " (closing + 0) names }'
 }
 
-# leads_look: one look at the managed units. It sets LEADS_UNITS, LEADS_N and
-# LEADS_NAMES, or fails when the answer is not understood.
-LEADS_UNITS=0 LEADS_N=0 LEADS_NAMES=''
+# leads_look: one look at the managed units. It sets LEADS_UNITS, LEADS_N,
+# LEADS_CLOSING and LEADS_NAMES, or fails when the answer is not understood.
+LEADS_UNITS=0 LEADS_N=0 LEADS_CLOSING=0 LEADS_NAMES=''
 leads_look() {
   _ll=$(leads_query) || return 1
   _ll=$(printf '%s\n' "$_ll" | leads_parse) || return 1
   # shellcheck disable=SC2086
   set -- $_ll
-  LEADS_UNITS=$1 LEADS_N=$2
-  shift 2
+  LEADS_UNITS=$1 LEADS_N=$2 LEADS_CLOSING=$3
+  shift 3
   LEADS_NAMES="$*"
 }
 
@@ -1061,7 +1069,7 @@ leads_after() {
   set -- $counts
   say "leads after reattached $2 closed $3"
   [ "$LEADS_PLAN" = keep ] || return 0
-  [ "$3" = 0 ] || leads_failed "the daemon closed $3"
+  [ "$3" -le "$LEADS_CLOSING" ] || leads_failed "the daemon closed $3"
   held=$LEADS_NAMES
   [ "$2" -ge "$LEADS_N" ] || leads_failed "the daemon took back $2 of $LEADS_N"
   leads_look || leads_failed 'the managed units cannot be listed after the restart'
@@ -1257,7 +1265,7 @@ do_install() {
   # The leads: the look, the plan, and the refusal of a restart that ends them.
   leads_look || refuse leads-unknown "$LEADS_UNREAD"
   leads_plan
-  say "leads before $LEADS_N" "leads plan $LEADS_PLAN" "leads holder-build $(leads_build)"
+  say "leads before $LEADS_N" "leads plan $LEADS_PLAN" "leads holder-build $(leads_build)" "leads closing $LEADS_CLOSING"
   if [ "$LEADS_PLAN" = end ] && [ "$END_LEADS" = 0 ]; then
     refuse leads-would-end "the daemon's restart would end the running leads: $LEADS_WHY; stop the leads at the desk first, or give deploy.sh --end-leads"
   fi
@@ -1606,6 +1614,12 @@ st_leads() {
   { [ "$RC" = 1 ] && st_has 'leads after reattached 0 closed 1' && ! st_has 'install: ok' &&
     st_has 'failed: leads ended, or are not shown to run on: the daemon closed 1; the programs stay installed'; } || st_fail "a lead that was closed: $OUT"
   st_ok 'the leads: a lead that the new daemon closed is a failure'
+
+  _lo="${L_UNIT_PREFIX}$(printf '%032d' 7)-holder.service loaded active${NL}${L_UNIT_PREFIX}$(printf '%032d' 8)-holder.service loaded deactivating gone"
+  st_leadcase leadclosing "$_run" "$_can" "$_lo" 'managed-leads handed=1 reattached=1 closed=1'
+  { [ "$RC" = 0 ] && st_has 'leads before 1' && st_has 'leads closing 1' && st_has 'leads after reattached 1 closed 1' && st_has 'install: ok'; } ||
+    st_fail "a lead that was closing before: $OUT"
+  st_ok 'the leads: a lead that was closing before is no lead that ended'
 
   st_leadcase leadgone "$_run" "$_can" "${L_UNIT_PREFIX}$(printf '%032d' 7)-holder.service loaded active gone"
   { [ "$RC" = 1 ] && st_has 'failed: leads ended, or are not shown to run on: 1 holder unit(s) are gone or closing; the programs stay installed'; } || st_fail "a holder that is gone: $OUT"

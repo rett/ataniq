@@ -370,11 +370,12 @@ judge_leads() {
 # failure. A unit that was not running before the install must not be running,
 # starting, reloading or stopping after it: it may have been started on the
 # old executable between the helper's read and its renames.
-# The four leads lines must each be there once, in their places: before, plan and
-# holder-build between check: ok and the first installed line, and after between
-# the controls line and install: ok. The plan none goes with no lead. The plan end
-# needs END-LEADS, 1 when --end-leads is given. With the plan keep the daemon took
-# back at least the leads of before and closed none. after is not-restarted
+# The five leads lines must each be there once, in their places: before, plan,
+# holder-build and closing between check: ok and the first installed line, and
+# after between the controls line and install: ok. The plan none goes with no
+# lead. The plan end needs END-LEADS, 1 when --end-leads is given. With the plan
+# keep the daemon took back at least the leads of before and closed at most those
+# that the line closing counts, which were closing already. after is not-restarted
 # exactly when the daemon was not.
 judge_install() {
   printf '%s\n' "$4" | awk -v rc="$1" -v hsha="$2" -v hashes="$3" -v given="${5-0}" -v names="$EXES" -v units="$UNITS_ORDER" -v lunit="$L_LAUNCHER_UNIT" -v daemon="$L_DAEMON_UNIT" -v seat="$K_SEAT_UNIT" '
@@ -392,6 +393,7 @@ judge_install() {
       else if ($0 ~ ("^leads before " num "$")) { lc["before"]++; at["before"] = NR; before = $3 + 0 }
       else if ($0 ~ /^leads plan (keep|end|none)$/) { lc["plan"]++; at["plan"] = NR; plan = $3 }
       else if ($0 ~ /^leads holder-build (same|differs)$/) { lc["build"]++; at["build"] = NR }
+      else if ($0 ~ ("^leads closing " num "$")) { lc["closing"]++; at["closing"] = NR; closing = $3 + 0 }
       else if ($0 ~ ("^leads after reattached " num " closed " num "$")) { lc["after"]++; at["after"] = NR; after = "counted"; back = $4 + 0; closed = $6 + 0 }
       else if ($0 ~ /^leads after (not-restarted|no-line)$/) { lc["after"]++; at["after"] = NR; after = $3 }
       else if ($1 == "installed" && NF == 3 && ($2 in want)) { if (!first) first = NR; got[$2]++; if ($3 != want[$2]) err = err "; " $2 " was installed with another hash" }
@@ -417,8 +419,8 @@ judge_install() {
     }
     END {
       # Before a refusal the helper may have come as far as the plan.
-      said = lc["before"] + lc["plan"] + lc["build"]
-      if (said == 0 || (said == 3 && at["before"] == 3 && at["plan"] == 4 && at["build"] == 5)) ordered = 1
+      said = lc["before"] + lc["plan"] + lc["build"] + lc["closing"]
+      if (said == 0 || (said == 4 && at["before"] == 3 && at["plan"] == 4 && at["build"] == 5 && at["closing"] == 6)) ordered = 1
       if (rc == 2 && ref != "" && last == ref && helper == 1 && checks <= 1 && ordered && n == 2 + checks + said) { print ref; exit }
       if (rc != 0) err = err "; the helper exited " rc
       if (helper != 1 || checks != 1 || installs != 1) err = err "; incomplete or repeated helper response"
@@ -430,16 +432,16 @@ judge_install() {
       if (sc != 1) err = err "; not exactly one startline line"
       else if (sl == "missing") err = err "; the launcher wrote no start line after its restart"
       else if (sl != "ok" && sl != "not-restarted") err = err "; an unknown startline state " sl
-      if (lc["before"] != 1 || lc["plan"] != 1 || lc["build"] != 1 || lc["after"] != 1) err = err "; not exactly one of each leads line"
+      if (lc["before"] != 1 || lc["plan"] != 1 || lc["build"] != 1 || lc["closing"] != 1 || lc["after"] != 1) err = err "; not exactly one of each leads line"
       else {
-        if (!(at["check"] < at["before"] && at["before"] < at["plan"] && at["plan"] < at["build"] && at["build"] < first && at["controls"] < at["after"] && at["after"] == n - 1)) err = err "; the leads lines are not in their places"
+        if (!(at["check"] < at["before"] && at["before"] < at["plan"] && at["plan"] < at["build"] && at["build"] < at["closing"] && at["closing"] < first && at["controls"] < at["after"] && at["after"] == n - 1)) err = err "; the leads lines are not in their places"
         if (plan == "none" && before != 0) err = err "; the plan none does not fit " before " lead(s)"
         if (plan == "end" && given != 1) err = err "; the helper let leads end without --end-leads"
         if ((controls == "not-restarted") != (after == "not-restarted")) err = err "; the leads after the install do not fit the daemon"
         if (plan == "keep") {
           if (after != "counted") err = err "; leads were to be kept and are not counted"
           else {
-            if (closed > 0) err = err "; leads were to be kept and " closed " ended"
+            if (closed > closing) err = err "; leads were to be kept and " closed " ended"
             if (back < before) err = err "; the daemon took back " back " of " before " lead(s)"
           }
         }
@@ -598,7 +600,7 @@ self_test() {
     _x=$(st_hex "$_i")
     _hs="$_hs $_x" _inst="$_inst${NL}installed $_n $_x"
   done
-  _leads="leads before 2${NL}leads plan keep${NL}leads holder-build same"
+  _leads="leads before 2${NL}leads plan keep${NL}leads holder-build same${NL}leads closing 0"
   _head="helper-sha256 $_s${NL}check: ok${NL}$_leads$_inst${NL}pin digests written"
   _units="unit $L_HOME_UNIT inactive inactive not-active${NL}unit $L_LAUNCHER_UNIT active active restarted${NL}unit $L_DAEMON_UNIT active active restarted${NL}unit $K_SEAT_UNIT active active restarted"
   _units="$_units${NL}unit $L_RENDER_WITNESS_UNIT active active restarted${NL}unit $L_RENDER_UNIT inactive inactive not-active${NL}unit $L_RENDER_EGRESS_UNIT active active restarted"
@@ -644,12 +646,14 @@ self_test() {
   # The leads in the install's reply: an edit of the good reply, and whether
   # --end-leads was given.
   _good="$_head${NL}pin waiver written${NL}$_units${NL}$_tail"
-  for _v in '0|/^leads before/d' '0|/^leads plan/d' '0|/^leads holder-build/d' '0|/^leads after/d' '0|s/reattached 2 closed 0/reattached 2 closed 1/' \
-    '0|s/reattached 2/reattached 1/' '0|s/plan keep/plan none/' '0|s/plan keep/plan end/' '0|s/^leads after.*/leads after no-line/' '0|s/^leads after.*/leads after not-restarted/' \
+  for _v in '0|/^leads before/d' '0|/^leads plan/d' '0|/^leads holder-build/d' '0|/^leads closing/d' '0|/^leads after/d' '0|s/reattached 2 closed 0/reattached 2 closed 1/' \
+    '0|s/leads closing 0/leads closing 1/; s/reattached 2 closed 0/reattached 2 closed 2/' '0|s/reattached 2/reattached 1/' '0|s/plan keep/plan none/' '0|s/plan keep/plan end/' '0|s/^leads after.*/leads after no-line/' '0|s/^leads after.*/leads after not-restarted/' \
     '0|s/before 2/before 02/' '0|s/before 2/before 1000/'; do
     _r=$(judge_install 0 "$_s" "$_hs" "$(printf '%s' "$_good" | sed "${_v#*|}")" "${_v%%|*}")
     st_case "${_r%%:*}" smoke "the leads in an install reply: ${_v#*|}"
   done
+  _r=$(judge_install 0 "$_s" "$_hs" "$(printf '%s' "$_good" | sed 's/leads closing 0/leads closing 1/; s/reattached 2 closed 0/reattached 2 closed 1/')")
+  st_case "$_r" 'ok written' 'the leads in an install reply: a lead that was closing before'
   _r=$(judge_install 0 "$_s" "$_hs" "$(printf '%s' "$_good" | sed 's/plan keep/plan end/; s/reattached 2 closed 0/reattached 0 closed 2/')" 1)
   st_case "$_r" 'ok written' 'the leads in an install reply: leads that end with --end-leads'
   _r='refused: leads-would-end DETAIL'
