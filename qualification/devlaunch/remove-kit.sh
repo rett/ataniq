@@ -56,8 +56,8 @@
 # and closed to group and others, or the kit reads no file in them
 # (inputs-parent), as the agent kit and the dev bring-up make them (root:root
 # 0755). The folders from / down to this script's own are judged the same way
-# (script-owner). Any other agent runs only --dry and --self-test, never as root, as the
-# repository's rule file says.
+# (script-owner). Any other agent runs only --dry and --self-test, never as root,
+# as the repository's rule file says.
 #
 # The kit never runs git, ssh, sudo, su, runuser, an editor, an interpreter, or
 # any file of the workspace, the upstream or the managed executable folder;
@@ -1096,13 +1096,13 @@ nouser_words() { own_words nouser "$@"; }
 # AWK_MOUNTS reads three parts, the first two ended by a line "=": the workspace,
 # the upstream and the project's recordings folder, the other projects'
 # workspaces, then the mount table. Per mount point (the last mount of a point
-# counts) it prints
-# "search MP" with a line "nest MP2" for each mount point below it, "note btrfs
-# MP" for a searched btrfs mount, "skipped TYPE MP" for a network or user-space
-# mount and "skipped below-workspace" for a mount at or below another project's
-# workspace; nothing for a kernel view or a mount below one. "own" says a mount lies at or below the workspace,
-# the upstream or the recordings folder (chown would cross it, rm would stop at
-# it), "bad" a line or a point the search cannot take.
+# counts) it prints "search MP" with a line "nest MP2" for each mount point below
+# it, "note btrfs MP" for a searched btrfs mount, "skipped TYPE MP" for a network
+# or user-space mount and "skipped below-workspace" for a mount at or below another
+# project's workspace; nothing for a kernel view or a mount below one. "own" says a
+# mount lies at or below the workspace, the upstream or the recordings folder
+# (chown would cross it, rm would stop at it), "bad" a line or a point the search
+# cannot take.
 AWK_MOUNTS='
 function below(a, b) { return b == "/" ? a != "/" : index(a, b "/") == 1 }
 function under(a, b) { return a == b || below(a, b) }

@@ -2966,7 +2966,7 @@ func TestDevLaunchRemoveKitGuide(t *testing.T) {
 		"A removal that stopped and has its record is not judged by this",
 		"restart the dev render broker after removing the entry",
 		"Root removes that subvolume by hand with `btrfs subvolume delete PATH`, and types the same command again",
-		"It also removes a file that belongs to only one of the two groups, whoever owns it", "the SHA-256 of the whole list",
+		"It also removes a file that belongs to one of the two groups, whoever owns it", "the SHA-256 of the whole list",
 		"systemctl reset-failed ataniq-dev-exchange-NAME.socket 'ataniq-dev-exchange-NAME@*'",
 	} {
 		if !strings.Contains(flat, want) {

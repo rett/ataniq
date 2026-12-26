@@ -767,9 +767,9 @@ than one of these:
   that stopped after its step 2 has no stamp and goes on.
 - The last change of the project's recordings folder, while this removal has no record
   yet: a lead started after the word, because a start makes a new recording there. A
-  project without recordings shows no such trace, so type a new word yourself after
-  any start. The age rule can also move that time: then the word is typed again. A
-  removal that stopped and has its record is not judged by this.
+  project without recordings shows no such trace: the kit cannot tell then, and the
+  word is typed again after any start. The age rule can also move that time: then the
+  word is typed again. A removal that stopped and has its record is not judged by this.
 
 `exchange-off` and `admin retire` change neither the stamp nor the recordings folder,
 so they do not spend the word. If the stamp or the folder is dated in the future,
@@ -814,7 +814,7 @@ another one, it refuses (`plan-changed`) and changes nothing.
 Only one run is at work at a time, for whatever project. A plan or an apply holds an
 exclusive lock on the folder `/etc/ataniq-devlaunch/sandbox-inputs` until it ends, with
 `flock` of util-linux, and a second run refuses (`busy`). The lock writes nothing. It
-ends with the kit, also when the kit is killed.
+ends with the kit, however the kit ends.
 
 Each step of the plan is `do`, or `already` when the host shows that it is done:
 
@@ -829,7 +829,7 @@ Each step of the plan is `do`, or `already` when the host shows that it is done:
 | 7 | `workspace` | Removes the workspace. |
 | 8 | `upstream` | Removes the upstream, when the word names it. |
 | 9 | `recordings` | Removes the capture switch and the recording switch, then the recordings folder, or gives it to root. |
-| 10 | `temp` | Removes the files of the two accounts in the temporary folders, only if they are still exactly those of the whole list. It also removes a file that belongs to only one of the two groups, whoever owns it. The plan lists these too, with their owner and group. |
+| 10 | `temp` | Removes the files of the two accounts in the temporary folders, only if they are still exactly those of the whole list. It also removes a file that belongs to one of the two groups, whoever owns it. The plan lists these too, with their owner and group. |
 | 11 | `search` | The first search. |
 | 12 | `accounts` | Deletes the two accounts, and each of their groups that is left without a member. |
 | 13 | `numbers` | The second search. |
@@ -847,9 +847,9 @@ a new project, and is left alone: a workspace, an upstream or a recordings folde
 an account or a group, its processes, its units and its files, the temporary
 folders included. None of it stops the cleanup, because the checks and the searches
 of a removal are not made again. Only another project's removal under way and a mount
-in the project's inputs folder still refuse. Steps 1 to 13 are then `already`, except that step
-2 or 3 still removes a stamp or inputs that are in the project's inputs folder. The
-plan says in one note which accounts and groups have an old name and stay. A group
+in the project's inputs folder still refuse. Steps 1 to 13 are then `already`, except
+that step 2 or 3 still removes a stamp or inputs that are in the project's inputs
+folder. The plan says in one note which accounts and groups have an old name and stay. A group
 in that note can also be one that step 12 kept because it had a member.
 
 **A nested btrfs subvolume.** `rm` does not enter a btrfs subvolume below the
