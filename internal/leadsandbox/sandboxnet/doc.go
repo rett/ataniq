@@ -15,15 +15,15 @@
 // [PolicyOpen] does not narrow outbound traffic: its arguments ([PastaArgs])
 // give outbound NAT with no port forwarding, and the host's non-loopback
 // addresses and the LAN stay reachable. Its resolv.conf is derived from the
-// host's. [PolicyDropLocal], the previous policy of managed starts, adds the
+// host's. [PolicyDropLocal], an earlier policy of managed starts, adds the
 // words that turn IPv6 off and forward DNS to the host's stub resolver, and has
 // one fixed resolver line in place of the derived file. Its deny lists are data
 // for the workload unit's address filter: this package enforces nothing.
 //
 // [PolicyProviderOnly] (provider-only/2) limits a lead to the provider's
-// servers. Its first form, [PolicyProviderOnly1] (provider-only/1), is still
-// the policy of every managed start ([ManagedPolicy]), and pasta refuses that
-// form's -T word (below). Both come from one function and have this network.
+// servers. It is the policy of every managed start ([ManagedPolicy]). Its first
+// form, [PolicyProviderOnly1] (provider-only/1), stays known, but no start uses
+// it: pasta refuses its -T word (below). Its network has this shape.
 // The workload unit's filter denies every IPv4 and IPv6 address but loopback
 // (127.0.0.1 and ::1), so no direct route out is let through, and IPv6 is off
 // (-4). There is no DNS:

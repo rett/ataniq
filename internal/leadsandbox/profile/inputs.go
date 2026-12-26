@@ -127,9 +127,10 @@ type Inputs struct {
 	// sandboxnet.LookupPolicy knows, which are sandboxnet.PolicyOpen,
 	// PolicyDropLocal (drop-local/1), PolicyProviderOnly1
 	// (provider-only/1) and PolicyProviderOnly (provider-only/2). Any other
-	// name is refused. Empty means PolicyOpen, the policy of scratch, canary and qualification starts; a managed start
-	// names sandboxnet.ManagedPolicy. NetworkPolicy resolves it: read the
-	// policy there and not from this field.
+	// name is refused. Empty means PolicyOpen, the policy of scratch, canary
+	// and qualification starts; a managed start names
+	// sandboxnet.ManagedPolicy. NetworkPolicy resolves it: read the policy
+	// there and not from this field.
 	Network sandboxnet.PolicyName
 
 	// RenderGateDir is the host folder of the render broker's gate socket

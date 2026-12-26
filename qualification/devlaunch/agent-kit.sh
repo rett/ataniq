@@ -244,8 +244,8 @@ K_PASTA_NAME=pasta # the copy of the file --pasta leads to is named pasta so tha
 K_PASTA_SAMPLE_SHA256=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 # an empty file, which stands in for pasta in the self-test and in the sample trees
 K_SANDBOX_PROFILE='ataniq lead sandbox' # the card's sandbox.profile
 K_SANDBOX_REVISION=5 # internal/leadsandbox/profile Version, the card's sandbox.revision
-K_EGRESS='HTTPS only to 2 provider hosts (list 1550e2ea) via host proxy; no DNS; checked at start' # the card's sandbox.egress: the card text of provider-only/1, internal/leadsandbox/sandboxnet; the holder refuses another
-K_EGRESS_REVISION=3 # the card's sandbox.egress_revision: the card revision of the same policy
+K_EGRESS='HTTPS only to 2 provider hosts (list 1550e2ea) via host proxy; no DNS; checked at start' # the card's sandbox.egress: the card text of provider-only/2, internal/leadsandbox/sandboxnet; the holder refuses another
+K_EGRESS_REVISION=4 # the card's sandbox.egress_revision: the card revision of the same policy
 K_BUDGET='stand-in: no provider calls' # the card's budget
 K_CARD_NAME=standin # the card's provider.name
 K_CARD_MODE=none # the card's provider.permission_mode
@@ -253,10 +253,10 @@ K_CARD_CLASS=stand-in # the card's provider.class
 # The profile digest of the golden inputs: the digest the holder computes from
 # them. It holds no host path, role, project or provider host, so one constant
 # for each profile serves every project on the host. It covers the network
-# policy, provider-only/1, with the proxy variables that the profile itself sets
+# policy, provider-only/2, with the proxy variables that the profile itself sets
 # for the agent; the kit names none. No digest is computed here: a test of
 # internal/leadholder/sandboxstart holds both to ProfileDigest.
-K_PROFILE_DIGEST=531f77776b9474ccbc4108e436459e31f1cb1bdd0f1bbf79a253ad5d8a777d6a
+K_PROFILE_DIGEST=edfc2fe16d000cdef5c2d0067da362b850cb963dc766a8e693edfc808234635a
 # The paragraph that ends the instructions of every lead, after one empty line:
 # the stand-in's sentence or the Claude lead's task comes first. It is the same
 # for every lead, and no text of a command line or a file becomes part of it.
@@ -333,7 +333,7 @@ recordings-age-off root, lead
 # The digest of golden-claude/, as K_PROFILE_DIGEST is that of golden/. It
 # covers the settings' SHA-256, the version, the environment and the network
 # policy: a change of one needs a new value here and new goldens.
-K_CLAUDE_PROFILE_DIGEST=e55a9c8ef715e4da96f4fa69428514d5dc9a7461bc05f55464dd1ddcb0ec0e50
+K_CLAUDE_PROFILE_DIGEST=7fd3bc5c506ea4c76f0534217e2128229de6039f955d866de905e2226e5b7c6f
 
 # The values of the update mode (--update). The prompt of --start continue is
 # this constant alone: no text of a command line or a file becomes part of it.
@@ -1671,7 +1671,7 @@ KillMode=control-group
 # render_standin: the stand-in's own part of what render joins: its sources,
 # with one sample skill, and the parts of lead.json that differ. Neither agent
 # names a render gate (sources.render_gate_dir): the profile refuses one under
-# provider-only/1.
+# provider-only/2.
 render_standin() {
   R_SKILL='This sample skill belongs to the dev stand-in.'
   S_FILE_SHA=$(sha_text "$R_SKILL") || return 1

@@ -444,7 +444,7 @@ one supplementary group to that start's unit; the group keeps no member, and
 who the broker admits is the broker's decision (the gate peers file, the
 peer's control group, project and role), not the sandbox's. A network policy
 with an egress proxy refuses the opt-in, because the gate is a way out that
-neither the address filter nor the proxy holds, so under `provider-only/1` no
+neither the address filter nor the proxy holds, so under `provider-only/2` no
 managed lead has this row.
 
 Each managed start binds the exact bytes of `lead.json` to the owner's seat
@@ -923,13 +923,13 @@ flow verbs inside, records the variables each tool needs and settles the list.
 
 ## Network and DNS
 
-There are three network policies (`sandboxnet.LookupPolicy`). Scratch, canary
-and qualification starts use `open`. Managed starts use `provider-only/1`.
-`drop-local/1` is the previous managed policy, and no start uses it. No file and
-no option chooses the policy. The parts on pasta and on the `resolv.conf` below
-describe `open`.
+There are four network policies (`sandboxnet.LookupPolicy`). Scratch, canary
+and qualification starts use `open`. Managed starts use `provider-only/2`.
+`drop-local/1` and `provider-only/1` are earlier managed policies, and no start
+uses them. No file and no option chooses the policy. The parts on pasta and on
+the `resolv.conf` below describe `open`.
 [The network limit of a managed lead](#the-network-limit-of-a-managed-lead)
-describes `provider-only/1`.
+describes `provider-only/2`.
 
 **pasta.** `sandboxnet.PastaArgs` returns `-f -q --config-net -t none -u none -T
 none -U none --no-map-gw --`. That gives a private network namespace with
@@ -976,20 +976,23 @@ Two limits of the derivation are stated and not detected:
 
 ### The network limit of a managed lead
 
-Every managed start uses the policy `provider-only/1`. A managed lead has no
+Every managed start uses the policy `provider-only/2`. A managed lead has no
 direct route out of the host and no DNS. Its one way out is HTTPS, through the
 host's egress proxy, to the hosts of a fixed list at port 443. Four things set
 the limit: the arguments of pasta, an address filter on the workload's unit, the
 egress proxy on the host, and a vsock setting of the host. The managed
 provisioning guide lists [what the limit needs on the host](managed-provisioning.md#what-the-network-limit-needs-on-the-host).
-`drop-local/1` is the previous managed policy, described below.
+The earlier managed policies are described below.
 
 **pasta.** The arguments are those of `open`, with `-T none` replaced by `-T
-127.0.0.1/21443:127.0.0.1/841`, then `-4`. pasta binds `127.0.0.1` port 21443 on
-the sandbox's loopback and connects each connection made to it to `127.0.0.1`
-port 841 on the host's loopback, where the egress proxy listens. That forward is
-the one way from the sandbox to the host. pasta binds nothing on the host. With
-`-4` the sandbox has IPv4 only and the tap has no IPv6.
+21443:127.0.0.1/841`, then `-4`. pasta binds port 21443 inside the sandbox and
+connects each connection made to it to `127.0.0.1` port 841 on the host's
+loopback, where the egress proxy listens. Inside, the port is reached at
+`127.0.0.1`. With `-T` pasta takes no listening address: a word with an address
+before the first port ends pasta at once, and with it the start. The address
+after the colon is the target's, and it is allowed. That forward is the one way
+from the sandbox to the host. pasta binds nothing on the host. With `-4` the
+sandbox has IPv4 only and the tap has no IPv6.
 
 **No DNS, and the `resolv.conf`.** The starter writes one fixed file,
 `nameserver 192.0.2.53` and `options timeout:1 attempts:1`, and derives nothing
@@ -1135,10 +1138,16 @@ No stop depends on the filter, on the vsock value or on a check. But the daemon'
 own stop of a lead whose start is still being proven waits for the launcher's
 reply to that start, up to the ten seconds.
 
-**The previous policy.** `drop-local/1`, the policy of managed starts before
-`provider-only/1`, denied the sandbox the host's own addresses, private and
+**The earlier policies.** `provider-only/1` is the first form of
+`provider-only/2`. It has another name, which also begins the proxy's signature,
+another card revision (3, now 4) and the `-T` word
+`127.0.0.1/21443:127.0.0.1/841`, with a listening address. pasta refuses that
+word, so no start under it ever got past pasta. Everything else is equal: the
+address lists, the hosts, the ports and the card text. `drop-local/1`, the policy
+before both, denied the sandbox the host's own addresses, private and
 metadata addresses and IPv6, forwarded DNS to the host's stub resolver and left
-the rest of the internet open. No start uses it now.
+the rest of the internet open. No start uses either now, and a start card with
+the revision of either is refused.
 
 **What the limit does not do.**
 
@@ -1169,7 +1178,7 @@ the rest of the internet open. No start uses it now.
 - It holds only for managed leads. Scratch leads, canary leads and the
   qualification harness use `open`, and no filter is set for them. A scratch or
   canary start refuses another policy. The harness has no unit at all. A lead
-  that started before managed starts changed to `provider-only/1` keeps the
+  that started before managed starts changed to `provider-only/2` keeps the
   network it started with until it stops.
 - A managed lead has no IPv6.
 - The filter matches addresses. It does not match ports or names.
@@ -1439,10 +1448,10 @@ What the checks do and do not show, from the package:
   path that is a mount point inside (`/tmp`, say) fails the assertion, by the
   same rule assertion 1 has for the holder's paths.
 - **Assertion 12** asks nothing for the policy `open`: the result is ok with the
-  words `no limit asked for`, no datagram is sent and no socket is made. The
-  previous managed policy, `drop-local/1`, asked for two parts: the datagrams,
+  words `no limit asked for`, no datagram is sent and no socket is made. An
+  earlier managed policy, `drop-local/1`, asked for two parts: the datagrams,
   with one allowed address that had to take a datagram, and vsock. For
-  `provider-only/1`, the policy of every managed start, it has five parts. The
+  `provider-only/2`, the policy of every managed start, it has five parts. The
   probe makes all five, and all must hold.
 
   **Vsock.** The probe reads the vsock mode of the sandbox's own network
@@ -1487,7 +1496,7 @@ What the checks do and do not show, from the package:
   A not-checked result refuses the start as a failed one does. The managed holder
   compares the starter's spec with its own policy before it accepts it: the
   policy's name, the denied addresses in their order and the allowed address,
-  which is none under `provider-only/1`. Another spec is refused with
+  which is none under `provider-only/2`. Another spec is refused with
   `spec-refused`.
 
   What the datagrams do not show:

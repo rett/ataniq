@@ -19,10 +19,10 @@ const PastaProgram = "pasta"
 // host loopback service is not reachable.
 //
 // Scratch, canary and qualification starts use this list. The lists of the
-// other policies are built from it. [PolicyDropLocal], the previous policy of
+// other policies are built from it. [PolicyDropLocal], an earlier policy of
 // managed starts, adds the words that turn IPv6 off and forward DNS.
 // [PolicyProviderOnly], the policy of managed starts, turns IPv6 off and
-// forwards one port of the namespace's loopback to the host's egress proxy.
+// forwards one port of the namespace to the host's egress proxy.
 //
 // Stated limits of open, which this function does not change:
 //

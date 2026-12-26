@@ -34,7 +34,7 @@ const maxHostAddrs = 64
 // hostLoopback is the loopback network. The launcher never adds one of its
 // addresses from the host's: pasta, in the same unit, reaches the host's service
 // there that the policy's way out goes through. A policy may deny it by itself:
-// provider-only/1 denies all of it except the allowed 127.0.0.1/32.
+// provider-only/2 denies all of it except the allowed 127.0.0.1/32.
 var hostLoopback = netip.MustParsePrefix("127.0.0.0/8")
 
 // ReadHostAddrs reads the addresses of the host's interfaces. It is the

@@ -173,7 +173,7 @@ func TestCheckReadyRefusesAnOpenPin(t *testing.T) {
 	}
 }
 
-// A pin with drop-local/1, the previous policy of managed starts, is refused by
+// A pin with drop-local/1, an earlier policy of managed starts, is refused by
 // the check of the name, although that policy could be checked and the
 // starter's spec agrees with it.
 func TestCheckReadyRefusesADropLocalPin(t *testing.T) {

@@ -722,7 +722,7 @@ dev layout's render gate folder (`RENDER_RUN` of the dev names file). The
 holder then binds that folder read-only at `/ataniq/render` inside the sandbox,
 and the launcher adds the render gate group (`RENDER_GATE_GROUP`, which has no
 member) to that start's unit and to no other. While the managed policy has an
-egress proxy, as `provider-only/1` has, the profile refuses the opt-in, so the
+egress proxy, as `provider-only/2` has, the profile refuses the opt-in, so the
 agent kit adds it to no inputs file (the owner's default EG-1). The bind and the
 group admit no one: the gate peers file does
 ([the entry of a lead](#the-gate-peers-entry-of-a-lead)).
@@ -760,7 +760,7 @@ except where the owner is named:
    card's definition, changed.
 
 This matters only for a build whose managed policy has no egress proxy: under
-`provider-only/1` no inputs file names `sources.render_gate_dir`. Do not
+`provider-only/2` no inputs file names `sources.render_gate_dir`. Do not
 re-render before step 1 has made the render gate group and the run folder: an
 inputs file that names `sources.render_gate_dir` makes the launcher add a group,
 and the holder bind a folder, that do not exist yet, so every managed dev lead
@@ -1279,7 +1279,7 @@ them. The self-test computes on samples and starts nothing. See the
 
 ### The network cases
 
-A second group of cases proves `provider-only/1`, the network policy of managed
+A second group of cases proves `provider-only/2`, the network policy of managed
 starts. `internal/leadsandbox/sandboxnet` holds the policy's values. The script
 has a copy of them (`NET_DENY4` and the other `NET_` values at the top), and a
 test compares the two. The limit has four parts:
@@ -1287,8 +1287,10 @@ test compares the two. The limit has four parts:
 - a systemd address filter on the workload's unit. It denies every IPv4 and IPv6
   address and allows only the IPv4 loopback address and `::1`.
 - pasta's words. `-4` leaves out IPv6. The word after `-T` is the one way out: it
-  forwards one port of the sandbox's IPv4 loopback address to the egress proxy's
-  port on the host's loopback address.
+  forwards one port inside to the egress proxy's port on the host's loopback
+  address. It has no address before the first port, because pasta refuses a
+  listening address with `-T`. Inside, the port is reached at the IPv4 loopback
+  address.
 - no DNS. pasta gets no DNS option, and the two lines of `resolv.conf` inside
   name a documentation address, which nothing forwards or answers.
 - the host's vsock setting, `net.vsock.child_ns_mode = local`.
@@ -1934,7 +1936,7 @@ refuses one there, because the gate is a way out that neither the address filter
 nor the proxy holds. See
 [the render broker guide](../../docs/render-broker.md) and
 [the gate peers entry of a lead](#the-gate-peers-entry-of-a-lead). Every start
-under `provider-only/1`, the stand-in's too, makes the host's egress proxy open
+under `provider-only/2`, the stand-in's too, makes the host's egress proxy open
 one TCP connection to the lead's provider host for the start check, and nothing
 is sent on it. The version 3 inputs file pins the lead's skills and instructions
 and carries root's words for the start card
@@ -1942,9 +1944,9 @@ and carries root's words for the start card
 build, the permission mode `none`, the class `stand-in`, the three launch rules
 true, the sandbox profile `ataniq lead sandbox` at the profile's revision, the
 egress text `HTTPS only to 2 provider hosts (list 1550e2ea) via host proxy; no
-DNS; checked at start` at the egress revision 3, and the budget `stand-in: no
+DNS; checked at start` at the egress revision 4, and the budget `stand-in: no
 provider calls`. The egress text and its revision are those of the network
-policy `provider-only/1` (`internal/leadsandbox/sandboxnet`). The code that judges
+policy `provider-only/2` (`internal/leadsandbox/sandboxnet`). The code that judges
 the inputs file, in the prepare step, the holder and the starter, refuses a file
 that says anything else there. The filter that denies the addresses belongs to
 the workload unit; neither this kit nor the inputs file sets it. At define, at the
@@ -2106,7 +2108,7 @@ inputs is an absolute clean path of letters, digits and `. _ + - /`.
   least two labels (1 to 63 bytes of letters, digits and inner hyphens), at
   most 253 bytes, no trailing dot, the last label not all digits. The stand-in
   sends nothing to it; the start check makes one name lookup of it, which has to
-  fail under `provider-only/1`. For a Claude lead give the host of the
+  fail under `provider-only/2`. For a Claude lead give the host of the
   provider's API. In a live write it must be one of the hosts in
   `internal/leadsandbox/sandboxnet/provider_hosts.go`, because the prepare step
   refuses any other. The update mode prints no prepare step, so there only the
@@ -3100,7 +3102,7 @@ the line and starts the unit without it. The `systemd-analyze verify` of
 reviewed change of the kit.
 
 The instance needs no network at all (`PrivateNetwork=yes`), so it gets no part of
-the managed leads' network limit, `provider-only/1`.
+the managed leads' network limit, `provider-only/2`.
 
 `exchange-units` and `exchange-policy` install their copies with mode 0600, compare the
 SHA-256 and only then give them mode 0644: `install` follows a link that was swapped in after the kit's

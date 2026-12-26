@@ -159,7 +159,7 @@ internal/leadsandbox/profile/inside.go claude codex # Migration: Replace the san
 internal/leadsandbox/profile/layout.go claude codex # Migration: Replace the sandbox enum, paths and fixtures with declared pack inputs at cutover.
 internal/leadsandbox/profile/nevermounted_test.go claude codex # Migration: Replace the sandbox enum, paths and fixtures with declared pack inputs at cutover.
 internal/leadsandbox/profile/runtime.go claude codex # Migration: Replace the sandbox enum, paths and fixtures with declared pack inputs at cutover.
-internal/leadsandbox/sandboxnet/provider_hosts.go anthropic claude # Provider data: provider-only/1
+internal/leadsandbox/sandboxnet/provider_hosts.go anthropic claude # Provider data: provider-only/2
 internal/managedprovision/agentkit_golden_linux_test.go claude # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
 internal/terminalconsole/live_test.go claude # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
 qualification/codex/catalog_test.go codex # Migration: Move this runtime qualification case into the pack at cutover.
