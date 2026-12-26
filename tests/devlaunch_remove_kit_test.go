@@ -1202,7 +1202,10 @@ func TestDevLaunchRemoveKitApply(t *testing.T) {
 
 func TestDevLaunchRemoveKitResume(t *testing.T) {
 	dlakUnprivileged(t)
-	for _, stop := range []int{5, 12} {
+	// Until the line is gone step 4 is made again, until the accounts are gone
+	// steps 6 and 11 are, and step 13 always is.
+	again := map[int]int{4: 5, 6: 12, 11: 12, 13: 14}
+	for stop := 1; stop <= 13; stop++ {
 		t.Run("after "+strconv.Itoa(stop), func(t *testing.T) {
 			p, r := drkSample(t, drkOpts{})
 			_, d := drkPlan(t, p, r)
@@ -1213,8 +1216,12 @@ func TestDevLaunchRemoveKitResume(t *testing.T) {
 			plan, _ := drkPlan(t, p, r)
 			st := drkStates(plan)
 			for n := 1; n <= stop; n++ {
-				if st[n] != "already" {
-					t.Errorf("step %d is %q after a stop after step %d:\n%s", n, st[n], stop, plan)
+				want := "already"
+				if stop < again[n] {
+					want = "do"
+				}
+				if st[n] != want {
+					t.Errorf("step %d is %q after a stop after step %d, want %q:\n%s", n, st[n], stop, want, plan)
 				}
 			}
 			if st[14] != "do" || st[13] != "do" {
