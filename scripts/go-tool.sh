@@ -55,7 +55,9 @@ show_diag() {
 case "${1-}" in
   doctor)
     status=0
-    for tool in git make sh grep go; do
+    # flock (util-linux): the sample runs of the dev removal kit in ./tests/ take
+    # the kit's lock with it.
+    for tool in git make sh grep flock go; do
       if command -v "$tool" >/dev/null 2>&1; then
         printf 'ok: %s available\n' "$tool"
       else
@@ -92,6 +94,7 @@ case "${1-}" in
     ;;
   bootstrap)
     command -v go >/dev/null 2>&1 || { echo 'missing: Go bootstrap driver' >&2; exit 1; }
+    command -v flock >/dev/null 2>&1 || { echo 'missing: flock' >&2; exit 1; }
     export GOTOOLCHAIN="go${version}" GOPROXY=https://proxy.golang.org,direct GOSUMDB=sum.golang.org
     goroot=$(go env GOROOT)
     case "$goroot" in /*) ;; *) echo 'error: invalid selected GOROOT' >&2; exit 1 ;; esac
