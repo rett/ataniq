@@ -821,8 +821,7 @@ func TestPullQualifAgentRule(t *testing.T) {
 	row := instructionRow(t, "qualification/pull-deploy/qualify.sh")
 	requireAgentModeDeclaration(t, row, "`--dry` or `--self-test` only")
 	requirePhrases(t, row,
-		"Dry prints every step and runs nothing",
-		"Self-test computes and prints and runs nothing",
+		"Dry prints every step, self-test computes and prints. Neither runs anything.",
 		"Only the owner by hand as root on a throwaway scratch machine, never on the authority host",
 		"Its `--run` changes the machine (the guide lists how) and switches it to a test release.",
 		"`./tests/ -run PullQualif`", "(qualification/pull-deploy/README.md)")

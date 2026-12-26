@@ -491,7 +491,7 @@ func init() {
 		ops := AdminOps()
 		want := []AdminOp{"break-glass.list", "break-glass.open", "pair.code", "pair.status", "pair.confirm", "pair.reject", "desk.unlock", "desk.brake-off"}
 		if hostlayout.Mode == "devlaunch" {
-			want = append(want, "devlaunch.define")
+			want = append(want, "devlaunch.define", "devlaunch.retire")
 		}
 		if !slices.Equal(ops, want) {
 			t.Fatalf("ops %v", ops)
@@ -617,7 +617,7 @@ func init() {
 				"pair.confirm": 0x22, "pair.reject": 0x23, "desk.unlock": 0x30, "desk.brake-off": 0x31,
 			}
 			if hostlayout.Mode == "devlaunch" {
-				want["devlaunch.define"] = 0x41
+				want["devlaunch.define"], want["devlaunch.retire"] = 0x41, 0x42
 			}
 			if !reflect.DeepEqual(kinds, want) || AdminKindHello != 0x01 || AdminKindOK != 0x80 || AdminKindRefused != 0x81 {
 				t.Fatalf("kinds %v", kinds)
@@ -627,7 +627,7 @@ func init() {
 				"journal", "desk-unknown", "not-locked", "pairing-open", "no-pairing", "pairing-changed",
 				"pairing-expired", "credential-invalid", "owner-recovery-needed", "keys-unavailable", "keys-full", "seat-confirm-needed", "not-enrolled", "failed"}
 			if hostlayout.Mode == "devlaunch" {
-				words = append(words, "define-refused")
+				words = append(words, "define-refused", "retire-refused")
 			}
 			if !slices.Equal(AdminWords(), words) {
 				t.Fatalf("words %v", AdminWords())

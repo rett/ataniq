@@ -5,9 +5,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
+	"fmt"
 	"io/fs"
+	"maps"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"reflect"
@@ -18,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"ataniq/internal/exchange/gitenv"
 	"ataniq/internal/intake"
 	"ataniq/internal/intake/execconfig"
 	"ataniq/internal/intake/policy"
@@ -51,6 +56,21 @@ const (
 // of the repository may hold whole (packs/all, TestBoundaryWords). It is
 // built from two neutral parts.
 var runtimeInstructions = "CLAU" + "DE"
+
+// The lists of the arrival screen in ataniq.policy.json, as the owner approved
+// them, in the order of the file. proof.policy.json holds neither.
+var ataniqLoginNames = []string{".credentials.json", "active_config"}
+
+// Each marker is written as hex: the screen refuses a change of a file that
+// holds a marker's plain text, so no file of the tree may hold it.
+var ataniqMarkersHex = []string{
+	"736b2d616e742d617069",       // the beginning of an API key
+	"736b2d616e742d61646d696e",   // the beginning of an admin API key
+	"736b2d616e742d6f6174",       // the beginning of an OAuth access token
+	"736b2d616e742d6f7274",       // the beginning of an OAuth refresh token
+	"736b2d616e742d736964",       // the beginning of a session key
+	"636c6175646541694f61757468", // the field name that begins the OAuth login in a login file
+}
 
 // Git's file modes, as the review reads them.
 const (
@@ -195,14 +215,15 @@ func projectPatterns(p *policy.Policy) []string {
 // values this folder's README gives them.
 func TestRepoPolicyLoads(t *testing.T) {
 	cases := []struct {
-		file, project string
-		gates         [][2]string
+		file, project       string
+		gates               [][2]string
+		loginNames, markers []string
 	}{
-		{proofPolicyFile, "exchange-proof", [][2]string{{"tree", "test -f README.md"}}},
+		{proofPolicyFile, "exchange-proof", [][2]string{{"tree", "test -f README.md"}}, nil, nil},
 		{ataniqPolicyFile, "ataniq", [][2]string{
 			{"build", "sh scripts/go-tool.sh build ./..."},
 			{"test-binaries", "sh scripts/go-tool.sh test -run '^$' ./..."},
-		}},
+		}, ataniqLoginNames, ataniqMarkersHex},
 	}
 	for _, c := range cases {
 		p := readPolicy(t, c.file)
@@ -214,8 +235,18 @@ func TestRepoPolicyLoads(t *testing.T) {
 			t.Errorf("%s: fetch %+v, want %+v", c.file, got, wantFetch)
 		}
 		s := p.Screen()
-		if s.MaxCommits != 2000 || s.MaxBlobBytes != 4194304 || len(s.LoginNames) != 0 || len(p.Markers()) != 0 {
-			t.Errorf("%s: screen %+v with %d markers; no login name and no marker until the owner approves them", c.file, s, len(p.Markers()))
+		if s.MaxCommits != 2000 || s.MaxBlobBytes != 4194304 {
+			t.Errorf("%s: screen limits %d commits, %d bytes", c.file, s.MaxCommits, s.MaxBlobBytes)
+		}
+		if !slices.Equal(s.LoginNames, c.loginNames) {
+			t.Errorf("%s: login names %q, want %q", c.file, s.LoginNames, c.loginNames)
+		}
+		var markers []string
+		for _, m := range p.Markers() {
+			markers = append(markers, hex.EncodeToString(m))
+		}
+		if !slices.Equal(markers, c.markers) {
+			t.Errorf("%s: markers %q, want %q", c.file, markers, c.markers)
 		}
 		if got, want := p.Small(), (policy.Small{MaxCommits: 20, MaxPaths: 40, MaxPatchBytes: 262144, MaxFileBytes: 262144}); got != want {
 			t.Errorf("%s: small %+v, want %+v", c.file, got, want)
@@ -996,11 +1027,7 @@ func treeScreenHits(t *testing.T, files []treeFile, names []string, markers [][]
 // already holds. A copy of the screen with a neutral sample name and marker
 // shows that the walk reads paths and content.
 func TestRepoTreePassesItsOwnScreen(t *testing.T) {
-	p := readPolicy(t, ataniqPolicyFile)
-	s := p.Screen()
-	cfg := screen.Defaults()
-	cfg.MaxCommits, cfg.MaxBlobBytes = int(s.MaxCommits), s.MaxBlobBytes
-	cfg.LoginNames, cfg.Markers = s.LoginNames, p.Markers()
+	cfg := screenConfig(readPolicy(t, ataniqPolicyFile))
 	if _, err := screen.New(cfg); err != nil {
 		t.Fatalf("the policy's screen: %v", err)
 	}
@@ -1022,5 +1049,155 @@ func TestRepoTreePassesItsOwnScreen(t *testing.T) {
 	hits = treeScreenHits(t, files, nil, sample.Markers[len(cfg.Markers):])
 	if !slices.Contains(hits, "qualification/exchange/policy_test.go") {
 		t.Errorf("the sample marker finds %q but not this test's own file", hits)
+	}
+}
+
+// screenConfig is the configuration of the arrival screen under p: the
+// screen's defaults with the policy's limits and lists.
+func screenConfig(p *policy.Policy) screen.Config {
+	s := p.Screen()
+	cfg := screen.Defaults()
+	cfg.MaxCommits, cfg.MaxBlobBytes = int(s.MaxCommits), s.MaxBlobBytes
+	cfg.LoginNames, cfg.Markers = s.LoginNames, p.Markers()
+	return cfg
+}
+
+// stagingRepo is a bare repository that stands for the staging repository the
+// screen reads. Its base commit is the one already known.
+type stagingRepo struct {
+	t    *testing.T
+	git  gitenv.Git
+	dir  string
+	base string
+	refs int
+}
+
+func newStagingRepo(t *testing.T) *stagingRepo {
+	t.Helper()
+	g, err := gitenv.Find()
+	if err != nil {
+		t.Fatalf("this test needs an installed git: %v", err)
+	}
+	r := &stagingRepo{t: t, git: g, dir: t.TempDir()}
+	r.run("", "init", "--quiet", "--bare", r.dir)
+	r.base = r.commit("base\n", map[string]string{"base.txt": "base\n"})
+	return r
+}
+
+// run runs git on the repository with an environment of its own, so that the
+// developer's git configuration plays no part.
+func (r *stagingRepo) run(stdin string, args ...string) string {
+	r.t.Helper()
+	cmd := exec.Command(r.git.Path, append([]string{"--git-dir=" + r.dir}, args...)...)
+	cmd.Dir = "/"
+	cmd.Env = []string{
+		"PATH=/usr/bin:/bin", "HOME=/dev/null", "LC_ALL=C",
+		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0",
+	}
+	cmd.Stdin = strings.NewReader(stdin)
+	out, err := cmd.Output()
+	if err != nil {
+		r.t.Fatalf("fixture git %s: %v", args[0], err)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// commit makes a commit that adds files (path to content) to the base, or the
+// base itself when there is none yet, with the message msg, and returns its id.
+func (r *stagingRepo) commit(msg string, files map[string]string) string {
+	r.t.Helper()
+	r.refs++
+	ref := "refs/heads/sample-" + strconv.Itoa(r.refs)
+	var in strings.Builder
+	data := func(s string) { fmt.Fprintf(&in, "data %d\n%s\n", len(s), s) }
+	fmt.Fprintf(&in, "commit %s\ncommitter Sample <sample@example.invalid> 1700000000 +0000\n", ref)
+	data(msg)
+	if r.base != "" {
+		fmt.Fprintf(&in, "from %s\n", r.base)
+	}
+	for _, p := range slices.Sorted(maps.Keys(files)) {
+		fmt.Fprintf(&in, "M 100644 inline %s\n", p)
+		data(files[p])
+	}
+	r.run(in.String(), "fast-import", "--quiet")
+	return r.run("", "rev-parse", "--verify", ref)
+}
+
+// check screens the commit tip as new on top of the base.
+func (r *stagingRepo) check(s *screen.Screen, tip string) error {
+	r.t.Helper()
+	return s.Check(r.t.Context(), r.git, r.dir, nil, []string{tip}, []string{r.base})
+}
+
+// nearText is s with its byte at i changed.
+func nearText(s string, i int) string {
+	c := "_"
+	if s[i] == '_' {
+		c = "-"
+	}
+	return s[:i] + c + s[i+1:]
+}
+
+// TestAtaniqPolicyRefusesLogins: the screen made from ataniq.policy.json
+// refuses a sample of each approved marker in a file, in a path and in a commit
+// message, and a path that holds an approved login name. A refusal is its kind
+// and count alone, so it prints no path and no content. A text one byte away
+// from a marker or a name passes.
+func TestAtaniqPolicyRefusesLogins(t *testing.T) {
+	s, err := screen.New(screenConfig(readPolicy(t, ataniqPolicyFile)))
+	if err != nil {
+		t.Fatalf("the policy's screen: %v", err)
+	}
+	r := newStagingRepo(t)
+	refused := func(what, msg string, files map[string]string, kind screen.Kind) {
+		t.Helper()
+		err := r.check(s, r.commit(msg, files))
+		want := "refused by the screen: " + string(kind) + " 1"
+		var refusal *screen.Refusal
+		if !errors.As(err, &refusal) || err.Error() != want {
+			t.Errorf("%s: %v, want %q", what, err, want)
+		}
+	}
+
+	// The samples are built at run time, from the hex of the approved list.
+	var markers []string
+	for _, h := range ataniqMarkersHex {
+		m, err := hex.DecodeString(h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		markers = append(markers, string(m))
+	}
+	for i, m := range markers {
+		sample := m + "0123-sample"
+		what := "marker " + strconv.Itoa(i)
+		refused(what+" in a file", "add notes\n", map[string]string{"notes.txt": "a line\nkey=" + sample + "\n"}, screen.KindLoginMarker)
+		refused(what+" in a path", "add notes\n", map[string]string{"notes/" + sample + ".md": "plain\n"}, screen.KindLoginMarker)
+		refused(what+" in a message", "add notes\n\nthe body holds "+sample+"\n", map[string]string{"notes.txt": "plain\n"}, screen.KindLoginMarker)
+	}
+	for i, name := range ataniqLoginNames {
+		what := "login name " + strconv.Itoa(i)
+		refused(what+" as a file", "add a file\n", map[string]string{"sub/" + name: "plain\n"}, screen.KindLoginName)
+		refused(what+" as a folder", "add a file\n", map[string]string{name + "/notes.txt": "plain\n"}, screen.KindLoginName)
+	}
+
+	// Every near text in one commit: in a file, in the message and in paths.
+	var near strings.Builder
+	files := map[string]string{}
+	for _, m := range markers {
+		for i := range len(m) {
+			v := nearText(m, i)
+			near.WriteString(v + "\n")
+			files["near/"+v+".md"] = "plain\n"
+		}
+	}
+	for _, name := range ataniqLoginNames {
+		for i := range len(name) {
+			files["names/"+nearText(name, i)] = "plain\n"
+		}
+	}
+	files["near.txt"] = near.String()
+	if err := r.check(s, r.commit("add near texts\n\n"+near.String(), files)); err != nil {
+		t.Errorf("texts one byte from a marker or a name: %v", err)
 	}
 }

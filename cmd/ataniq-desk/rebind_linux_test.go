@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -272,7 +273,20 @@ func TestDeskWallStepDuringPendingReply(t *testing.T) {
 			f.mu.Unlock()
 			resume()
 			f.sees(testRows-2, "Waiting on a dialog")
-			if footer := f.line(testRows); !strings.Contains(footer, "c close window") || strings.Contains(footer, "w request window") {
+			// The information row can arrive before the footer of the same
+			// picture, so wait for the footer itself and judge that snapshot.
+			// In the status case the older footers offer close too, so only a
+			// footer that follows the new information row counts.
+			var footer string
+			waitFor(t, "footer keeping the request on launch B after the "+op+" reply (a lost request never shows \"c close window\")", func() bool {
+				text := f.screen.String()
+				if strings.LastIndex(text, fmt.Sprintf("\x1b[%d;1H", testRows)) < strings.LastIndex(text, "Waiting on a dialog") {
+					return false
+				}
+				footer = f.line(testRows)
+				return strings.Contains(footer, "c close window") && strings.Contains(footer, "L lock desk")
+			})
+			if strings.Contains(footer, "w request window") {
 				t.Fatalf("live request lost across %s reply on launch B: %q", op, footer)
 			}
 			if f.line(3) != "" {
@@ -336,6 +350,12 @@ func TestDeskShorterDeadlineAfterCodeHidden(t *testing.T) {
 	f.mu.Unlock()
 	f.key("w")
 	f.sees(1, "request pending or unknown")
+	// The code row can arrive after the header of the same picture. The
+	// footer comes after both, and only a held request offers close.
+	waitFor(t, "footer of the pending request", func() bool {
+		footer := f.line(testRows)
+		return strings.Contains(footer, "c close window") && strings.Contains(footer, "L lock desk")
+	})
 	if code := f.line(3); code != "" {
 		t.Fatalf("wall-expired comparison code still visible: %q", code)
 	}

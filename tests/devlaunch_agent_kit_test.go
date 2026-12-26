@@ -73,7 +73,7 @@ var (
 		"build the stand-in with make canary-build before --write.", "the stand-in", ""}
 	dlakClaude = dlakAgent{"claude", "-claude", "claude", "claude-2.1.351", "qargi-claude-2.1.351", "sample-claude/agent",
 		"the --agent-file of --write is the executable of Claude Code 2.1.351, SHA-256 " + dlakClaudeSHA256 + ".", "Claude Code 2.1.351",
-		" owner is the owner, with no command here, and root, owner is a root step. Both are the owner's alone, on every host. No agent types them, the lead included."}
+		" owner is the owner, with no command here, and root, owner is a root step. Both are the owner's alone, on every host. No agent types them, the lead included, unless the text of a step says otherwise."}
 	dlakAgents = []dlakAgent{dlakStandin, dlakClaude}
 )
 
@@ -2782,11 +2782,12 @@ func dlakDocSafeModes(t *testing.T) {
 }
 
 // dlakExchangeRule is the one exception to the rule that nothing below a
-// signed-in workspace's state folder is read, in the owner's full words.
+// signed-in workspace's state folder is read, in full: the owner's words, with
+// what is served named as git-upload-pack hands it out.
 const dlakExchangeRule = "One more thing reaches below the state folder, and it is no agent: the exchange unit that root installs for the project. " +
 	"For each connection of the collecting account it starts, as the workload user, a view that holds only the lead's tree, read-only, and the system's programs; " +
 	"it has no network, no process list and no other folder of the workspace, so it cannot see the login. " +
-	"It checks the view, then serves the commits of the tree's repository and nothing else. " +
+	"It checks the view, then serves only the tree's repository and only to the collecting account: its commits, and also refs/stash and any object of that repository whose id the asker knows, for example a file that was staged and never committed. " +
 	"The coordinating lead reads only what passed the checks and lies in the exchange mirror, outside every workspace. " +
 	"No agent opens the tree or its repository, and none reads what a fetch refused: a refusal shows kinds and counts. " +
 	"The socket is closed before the workspace is removed."
@@ -9204,9 +9205,10 @@ func dlakXWords(t *testing.T) {
 	for _, dir := range []string{dlakXGolden, dlakXUpdate} {
 		steps := dlakXSteps(t, string(dlakRead(t, dir+"/STEPS")))
 		for id, phrases := range map[string][]string{
-			"exchange-units":  {"This step starts nothing.", dlakXClosed, "check the installed copies, let systemd-analyze read them, and only then reload the unit manager"},
-			"exchange-policy": {dlakXClosed, "from the checkout this kit was run from", "on a difference install nothing", "The checkout is the lead's", "No agent types this step."},
-			"exchange-on":     {"only after exchange-units and exchange-policy passed", "It starts no lead and no service instance", dlakXKeep},
+			"exchange-units": {"This step starts nothing.", dlakXClosed, "check the installed copies, let systemd-analyze read them, and only then reload the unit manager"},
+			"exchange-policy": {dlakXClosed, "from the checkout this kit was run from", "on a difference install nothing", "The checkout is the lead's",
+				"No agent types this step but the lead, on the scratch machine while the owner's standing permission holds (qualification/devlaunch/README.md, What the lead may type on the scratch machine)."},
+			"exchange-on": {"only after exchange-units and exchange-policy passed", "It starts no lead and no service instance", dlakXKeep},
 			"exchange-check": {"The first command must print enabled and the second active.", "The third must print " + dlakXCollector + ":root 600 socket.",
 				"the project's holder account ataniq-dev-h01", "the workload account ataniq-dev-w01", "The expected result of both is refused",
 				"exactly the line ataniq-intake connect: refused: connect, and then status 1.", "A socket that is off gives the same line",
@@ -9229,7 +9231,9 @@ func dlakXWords(t *testing.T) {
 	}
 	check := dlakStepByID(dlakXSteps(t, string(dlakRead(t, dlakXGolden+"/STEPS"))), "exchange-check").text
 	for _, p := range []string{"The seventh runs the bubblewrap words of the service unit", "The eighth tries to list /proc in the same view.", "under /: the names ataniq, bin, dev, lib, lib64 and usr, under /ataniq: the name clone, and under /ataniq/clone: the name sample.",
-		"/usr/bin/ls: cannot access '/proc': No such file or directory, and then status 2."} {
+		"It must print one line in one of two forms, both right, and then status 2.",
+		"The first form is ls: cannot access '/proc': No such file or directory.", "The second is /usr/bin/ls: cannot access '/proc': No such file or directory.",
+		"On anything else do exchange-off, stop and report."} {
 		if !strings.Contains(check, p) {
 			t.Errorf("exchange-check does not say %q: %s", p, check)
 		}
@@ -9251,6 +9255,7 @@ func dlakXGuide(t *testing.T) {
 	}
 	flat := strings.Join(strings.Fields(section), " ")
 	for _, want := range []string{"`ataniq-dev-exchange-PROJECT.socket`", "`ataniq-dev-exchange-PROJECT@.service`", "What the view holds: ", "What it does not hold: ",
+		"The socket hands out more than the commits, but only of that one repository and only to the collecting account: also `refs/stash` and any object whose id the asker knows, for example a file that was staged and never committed.",
 		"it ignores the line and starts the unit without it. The `systemd-analyze verify` of `exchange-units` shows such a line.",
 		"It must print nothing: its exit status is 0 even for a key that systemd ignores, so the output counts.",
 		"Nobody loosens a line of the second layer by hand on the host.", "correct it by a reviewed change of the kit", "`RuntimeMaxSec=660` is needed",

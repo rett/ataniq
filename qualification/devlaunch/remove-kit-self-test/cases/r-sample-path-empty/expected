@@ -1,0 +1,1 @@
+refused: sample PATH holds an empty element, which find -execdir refuses

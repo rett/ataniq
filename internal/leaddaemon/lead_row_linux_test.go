@@ -44,7 +44,7 @@ func TestLeadListRowShowsTheStatesReason(t *testing.T) {
 	}
 	// The reason is the registry's, and it follows the state: a stop gives a
 	// reason of its own, and the old one is not kept.
-	want(t, l.stopLead("alpha", 1), leadwire.StatusDone, "")
+	want(t, l.stopReady("alpha", 1), leadwire.StatusDone, "")
 	if row := l.row("alpha"); row.State != "stopped" || row.StateReason == "holder-ready" {
 		t.Fatalf("after the stop: state %q reason %q", row.State, row.StateReason)
 	}

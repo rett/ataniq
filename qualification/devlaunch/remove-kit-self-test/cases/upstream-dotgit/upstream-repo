@@ -1,0 +1,7 @@
+HEAD absent
+objects absent
+refs absent
+.git directory
+.git/HEAD regular file
+.git/objects directory
+.git/refs directory

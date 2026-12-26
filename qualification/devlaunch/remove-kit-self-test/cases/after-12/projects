@@ -1,0 +1,1 @@
+project=beta holder=ataniq-dev-h02:912:912 workload=ataniq-dev-w02:922:922 workspace=/srv/devlaunch-sample/beta memory=8589934592 swap=1073741824 tasks=1024

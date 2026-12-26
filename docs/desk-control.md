@@ -201,6 +201,9 @@ restores the directory. Press `v` to open a fresh stream after checking the
 selection again.
 `No launch recorded` means a fresh row has no launch. A stale row shows the
 last recorded launch or `Stale launch unknown`.
+A project that root removed with the remove kit shows `Removed project`. Such
+rows come last in the selection. Every key works on them as on any row, and the
+row stays because the project's registration at the home is kept.
 
 The selection row shows `waiting for screen`, `live output` or a view error
 before the lead role. See [the screen of a view](#the-screen-of-a-view).
@@ -552,7 +555,7 @@ the disk takes. The limits of the recording status stay as they are.
 
 An agent never opens, copies or plays a recording of a lead's screen, except a
 capture the owner exported from a disposable project. Only the owner names a
-project disposable.
+project disposable, singly or as a class.
 
 ### Asking for control
 
@@ -893,6 +896,8 @@ The count excludes never-launched coordinators and proven stops with no
 open dispatch. When the daemon offers seat status, both stop confirmations
 need its count and agreement with any count in the directory row.
 The daemon omits `dialog_waiting` while it has no provider dialog evidence.
+The directory row's `removed` is true for a role whose project was removed and
+is at rest; such a row keeps its brake and window targets.
 
 ### Root emergency Stop
 

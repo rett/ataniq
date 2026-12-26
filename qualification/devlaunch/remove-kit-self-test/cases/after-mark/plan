@@ -1,0 +1,37 @@
+plan: remove the project alpha from the dev layout
+line: project=alpha holder=ataniq-dev-h01:911:911 workload=ataniq-dev-w01:921:921 workspace=/srv/devlaunch-sample/alpha memory=4294967296 swap=0 tasks=512
+line source: the record
+holder: ataniq-dev-h01 911 911
+workload: ataniq-dev-w01 921 921
+workspace: /srv/devlaunch-sample/alpha
+word: none needed: the mark is there, only the cleanup is left
+upstream: /srv/devlaunch-sample/upstream/alpha.git, gone
+search: none: the two accounts were deleted before the mark was written
+step 1 record: already
+  file: /etc/ataniq-devlaunch/sandbox-inputs/alpha/lead.removing root root 0600
+  | remove-kit record 1
+  | project alpha
+  | line project=alpha holder=ataniq-dev-h01:911:911 workload=ataniq-dev-w01:921:921 workspace=/srv/devlaunch-sample/alpha memory=4294967296 swap=0 tasks=512
+  | holder ataniq-dev-h01 911 911
+  | workload ataniq-dev-w01 921 921
+  | commits collected
+  | recordings delete
+  | upstream /srv/devlaunch-sample/upstream/alpha.git
+step 2 stamp: already
+step 3 inputs: already
+step 4 recheck: already
+step 5 line: already
+  note: /etc/ataniq-devlaunch/launcher/projects holds no line of alpha
+step 6 recheck: already
+step 7 workspace: already
+step 8 upstream: already
+step 9 recordings: already
+  note: exported captures lie in /var/lib/ataniq-devlaunch-recordings-exports and are the owner's: exports of the project, if any, stay
+  note: the project has no recordings folder
+step 10 temp: already
+step 11 search: already
+step 12 accounts: already
+step 13 numbers: already
+step 14 mark: do
+  run: rm -f -- /etc/ataniq-devlaunch/sandbox-inputs/alpha/lead.removing
+plan sha256 0daf977b0fc7d36bd1dd3b11a16d6f851a80ed999fa05c113020906f625d3b23

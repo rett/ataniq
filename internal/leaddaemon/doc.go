@@ -369,7 +369,11 @@
 //
 // In the dev launch build, root's admin define records a single provisioned
 // lead from a fresh, admitted home snapshot. A repeat writes only on change.
-// The registry entry carries no window, start grant or launch.
+// The registry entry carries no window, start grant or launch. Root's admin
+// retire asks the launcher to retire the closed launches of every role of a
+// project at rest, since a removed project gets no next start that would, and
+// reads the project's removal mark again. It starts and stops nothing and writes
+// no registry record.
 //
 // The root admin socket is off unless the admin service is made, and it is
 // made only with the control journal open, a desk (an entry of the desk map,

@@ -45,6 +45,11 @@ For a project `P` (a valid project name, one per host in stage 1), root writes:
 Every folder on the way to these files is owned by root and not writable by
 group or others.
 
+The dev remove kit leaves one more file there as its last write, the empty mark
+`SandboxInputs/P/lead.removed` (root, 0644): the daemon takes the project as
+removed while the mark is there and `lead.json` is not, so a project provisioned
+again under the same name is not removed although its old mark may still be there.
+
 **These files are public on the host**, except that only the project's workload
 group can open the lock. Every local account can read the others, another
 project's workload user included. So they hold nothing confidential: no token,

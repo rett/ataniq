@@ -155,8 +155,7 @@ func permissionTable(rules string) (string, error) {
 		"\nRun scripts with `sh`, only in the agent modes listed. " +
 			"A lead exception applies only to its mode, user and host. " +
 			"Dev exceptions are for the scratch machine only, never on the authority host or the AI host.",
-		". Ordinary tests never launch services or namespaces. " +
-			"Ordinary tests never launch the real pasta, bubblewrap or systemd executables. " +
+		". Ordinary tests never launch services, namespaces or the real pasta, bubblewrap or systemd executables. " +
 			"The Go test exceptions below apply to `./tests/` only, in the stated fixture, stub and refusal cases.\n",
 		"arguments to `sh scripts/go-tool.sh test` after doctor.",
 		"In a table command, type each `\\|` as a plain `|` for Go regexp alternation.",
@@ -218,7 +217,7 @@ func TestAgentInstructionRecordings(t *testing.T) {
 		t.Errorf("AGENTS.md has %d copies of %q, want 1", n, rule)
 	}
 	const line = "\n- " + rule + ", except a capture the owner exported from a disposable project. " +
-		"Only the owner names a project disposable.\n"
+		"Only the owner names a project disposable, singly or as a class.\n"
 	_, list, found := strings.Cut(rules, "\n## Builds and host permissions\n")
 	if !found {
 		t.Fatal("missing Builds and host permissions section in AGENTS.md")
@@ -232,4 +231,40 @@ func TestAgentInstructionRecordings(t *testing.T) {
 	}
 	requirePhrases(t, instructionRow(t, "qualification/devlaunch/agent-kit.sh"),
 		"None reads anything in `WORKSPACE/sign-in`.")
+}
+
+// Hold the owner's standing permission for the scratch machine to its limits:
+// the one bullet of the rule file, right after the bullet of the deploy's
+// waiver command, and the one section of the dev guide that the places which
+// keep these acts for the owner point to.
+func TestAgentInstructionScratchPermission(t *testing.T) {
+	const before = "- `deploy.sh` runs the installed `ataniqd activation set-builds` only as the lead's user, never as root.\n"
+	const bullet = "- On scratch, until 2027-01-15 or a lead of a project the owner keeps signs in there, the lead also types, each logged with hash: " +
+		"the kits' printed `root, owner` steps, but no sign-in or capture step and nothing below a signed-in workspace's state folder; " +
+		"the deploy helper's reinstall from a `develop` commit with green CI; the witness start; " +
+		"and a waiver changing only its dates (seven days at most), epoch, `builds` and throwaway projects (at most three, started empty). " +
+		"This wins over the rows below, except on the word file. Production pins stay the owner's.\n"
+	rules := agentInstructions(t)
+	if strings.Count(rules, "\n"+before+bullet) != 1 {
+		t.Errorf("AGENTS.md lacks the lead's permission on scratch right after the set-builds bullet: %s", bullet)
+	}
+	guide := readFile(t, filepath.Join(root(t), "qualification/devlaunch/README.md"))
+	_, section, found := strings.Cut(guide, "\n## What the lead may type on the scratch machine\n")
+	if !found {
+		t.Fatal("the dev guide has no section on what the lead may type")
+	}
+	section, _, _ = strings.Cut(section, "\n## ")
+	requirePhrases(t, strings.Join(strings.Fields(section), " "),
+		"never on the authority host or the AI host, and only until 2027-01-15 or until a lead of a project that the owner keeps is signed in there, whichever comes first",
+		"neither `capture-export` nor `capture-hand-over`, and nothing below a signed-in workspace's state folder",
+		"only for a throwaway project that never held a login",
+		"from a commit of `develop` whose CI passed", "start the dev witness", "for at most seven days",
+		"throwaway projects that start empty", "at most three at a time", "logs each of these steps with its hash",
+		"On that day or with that sign-in the permission ends.",
+		"These stay the owner's, before and after: the production pins, the first waiver and any other change of a waiver, a new gap in its `absent_checks` or another `phase` among them, "+
+			"the sign-ins, the captures, seat pairing, the teardown, the witness's keys, slot and certificate, every other word file, and the authority host and the AI host.",
+		"Every start of a lead still needs the seat decision.")
+	if n := strings.Count(guide, "(#what-the-lead-may-type-on-the-scratch-machine)"); n < 9 {
+		t.Errorf("%d places of the dev guide point to the section, want at least 9", n)
+	}
 }

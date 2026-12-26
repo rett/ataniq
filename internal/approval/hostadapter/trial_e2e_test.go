@@ -132,6 +132,9 @@ func TestTrialE2EAPhoneDecidesSampleCardsAndNothingIsApplied(t *testing.T) {
 	item := w.pair(s, phone)
 	sess := s.logIn(phone)
 
+	// The page names the version of the watcher's first answer, which may come
+	// after the log-in.
+	s.waitWatch("the empty list", listed())
 	// The open list is held; a sample card wakes it.
 	_, v0, live := s.pageWatch("/cards/", sess)
 	if !live || v0 == "" {

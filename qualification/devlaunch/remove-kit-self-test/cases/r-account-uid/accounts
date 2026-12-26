@@ -1,0 +1,10 @@
+passwd ataniq-dev-h01 ataniq-dev-h01:x:911:911::/:/usr/sbin/nologin
+passwd ataniq-dev-w01 ataniq-dev-w01:x:999:921::/:/usr/sbin/nologin
+group ataniq-dev-h01 ataniq-dev-h01:x:911:
+group ataniq-dev-w01 ataniq-dev-w01:x:921:
+uid 911 ataniq-dev-h01
+uid 921 -
+gid 911 ataniq-dev-h01
+gid 921 ataniq-dev-w01
+gcount 911 1
+gcount 921 1

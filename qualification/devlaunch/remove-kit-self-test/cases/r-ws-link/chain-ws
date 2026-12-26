@@ -1,0 +1,4 @@
+dir / 0 0 755 20 4096 1690000000 directory
+dir /srv 0 0 755 4 4096 1690000000 directory
+dir /srv/devlaunch-sample 0 0 755 5 4096 1690000000 directory
+self /srv/devlaunch-sample/alpha 0 0 777 1 9 1690000000 symbolic link
