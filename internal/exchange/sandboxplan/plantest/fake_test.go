@@ -233,7 +233,9 @@ func TestGitUploadPackServesATemporaryRepository(t *testing.T) {
 	repo := filepath.Join(t.TempDir(), "repo")
 	run := func(args ...string) {
 		t.Helper()
-		cmd := exec.Command("git", args...)
+		// No maintenance goes on in the background after a command, while the
+		// repository is served.
+		cmd := exec.Command("git", append([]string{"-c", "gc.auto=0", "-c", "maintenance.auto=false"}, args...)...)
 		cmd.Env = gitEnv()
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
