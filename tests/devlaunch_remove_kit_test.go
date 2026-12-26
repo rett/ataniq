@@ -467,6 +467,9 @@ func TestDevLaunchRemoveKit(t *testing.T) {
 			"case after-12: the plan is the golden", "case last-project: the plan is the golden",
 			"case recordings-keep: the plan is the golden", "case recordings-none: the plan is the golden",
 			"case old-mark: the plan is the golden",
+			"case r-script-folder-writable: refused: script-owner ", "case r-script-folder-owner: refused: script-owner ",
+			"case r-script-folder-link: refused: script-owner ", "case r-script-folder-parent: refused: script-owner ",
+			"case r-script-typed-link: refused: script-owner ",
 			"case after-mark-recordings: the plan is the golden",
 			"case after-mark-workspace: the plan is the golden", "case after-mark-upstream: the plan is the golden"} {
 			if !strings.Contains(out, "self-test: ok "+s) {

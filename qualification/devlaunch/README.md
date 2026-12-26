@@ -695,7 +695,10 @@ Each call is `remove-kit.sh`, a mode and the mode's arguments, in this order:
   that project exists. It refuses a host that shows a production marker
   or lacks the dev configuration folder. The script must be root's: from the
   deployed commit, root copies it with `install -o root -g root -m 0755` into a
-  folder that only root may write.
+  folder that only root may write. Every folder from `/` down to that one is root's,
+  no link and closed to group and others, or the kit refuses (`script-owner`). A
+  folder below `/tmp` is refused, and one below `/root` is right. Type the script's
+  path without a link.
 - The lead types the word file only for a throwaway project that never held a
   login: see
   [What the lead may type on the scratch machine](#what-the-lead-may-type-on-the-scratch-machine).
@@ -876,7 +879,7 @@ A refusal prints `refused: CODE DETAIL` before anything was changed:
 | `production-host` | the host shows a production marker of `internal/hostlayout` |
 | `no-dev-config` | the dev configuration folder is missing |
 | `tools` | a program is missing, or the account database, the time or the digest cannot be read |
-| `script-owner` | the script is not root's, or its group or others may write it |
+| `script-owner` | the script or a folder on the way to it is not root's, is writable by group or others, or is a link |
 | `inputs-parent` | a folder on the way to the project's inputs or to the launcher's projects file is not root's, is a link or is writable by group or others, or the folder of all projects' inputs is missing |
 | `busy` | another run of this kit is at work, for this project or another one: wait until it has ended |
 | `projects` | the projects file breaks a rule of its form, owner or mode |

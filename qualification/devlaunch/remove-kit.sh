@@ -55,7 +55,8 @@
 # down to the project's inputs folder and to the launcher's folder is root's
 # and closed to group and others, or the kit reads no file in them
 # (inputs-parent), as the agent kit and the dev bring-up make them (root:root
-# 0755). Any other agent runs only --dry and --self-test, never as root, as the
+# 0755). The folders from / down to this script's own are judged the same way
+# (script-owner). Any other agent runs only --dry and --self-test, never as root, as the
 # repository's rule file says.
 #
 # The kit never runs git, ssh, sudo, su, runuser, an editor, an interpreter, or
@@ -205,6 +206,7 @@ ROOTP=''
 CASE=''
 ST=''
 HERE=''
+TYPED=''
 RUN_MODE=''
 A_PROJECT='' A_CONFIRM='' A_STOP=''
 ERR=''
@@ -736,7 +738,7 @@ cfv() {
 
 # gather_env: the markers, the dev folder, the programs and the script.
 gather_env() {
-  F_MARKER='' F_DEVCONFIG=yes F_MISSING='' F_SCRIPT=''
+  F_MARKER='' F_DEVCONFIG=yes F_MISSING='' F_SCRIPT='' F_TYPED=''
   if [ -n "$CASE" ]; then
     cfv marker ''
     F_MARKER=$CFV
@@ -746,6 +748,8 @@ gather_env() {
     F_MISSING=$CFV
     cfv script.stat ''
     F_SCRIPT=$CFV
+    cfv script.typed ''
+    F_TYPED=$CFV
     return 0
   fi
   for _ge in $(printf '%s' "$L_MARKERS" | awk 'NF == 2 { print $1 ":" $2 }'); do
@@ -776,6 +780,7 @@ gather_env() {
   done
   if [ "$RUN_MODE" = run ]; then
     F_SCRIPT=$(stat -c '%u %g %a %h %s %Y %F' -- "$0") || F_SCRIPT=absent
+    if [ "$TYPED" != "$HERE" ]; then F_TYPED=$TYPED; fi
   fi
 }
 
@@ -1502,6 +1507,10 @@ judge_env() {
       fail script-owner "this script is not root's, or its group or others may write it"
       return 1
     fi
+  fi
+  if [ -n "$F_TYPED" ]; then
+    fail script-owner "a link lies on the way to this script: type its path without one"
+    return 1
   fi
 }
 
@@ -2570,6 +2579,15 @@ plan_all() {
 plan_front() {
   gather_env || return 1
   judge_env || return 1
+  # The folders of this script, under --run and in a case of the self-test: who
+  # may write in one of them may put another script in its place.
+  if [ "$RUN_MODE" = run ] || [ -n "$CASE" ]; then
+    gather_chain script "$HERE" || {
+      fail script-owner 'the folders of this script cannot be read'
+      return 1
+    }
+    judge_chain script script-owner strict || return 1
+  fi
   # The folders that hold the word, the record, the mark and the projects
   # file, before any file in them is read.
   gather_chain inputs "$L_SANDBOX_INPUTS/$A_PROJECT" || {
@@ -3435,6 +3453,8 @@ case ${1-} in
     shift
     parse_opts 'project confirm' "$@" || refuse_err
     HERE=$(cd -P -- "$_dir" && pwd -P) || refuse usage 'cannot find the folder of this script'
+    # TYPED is the folder as it was typed: another text than HERE has a link in it.
+    TYPED=$(cd -L -- "$_dir" && pwd -L) || refuse usage 'cannot find the folder of this script'
     run_body
     ;;
   --dry)
