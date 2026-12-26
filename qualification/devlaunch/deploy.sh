@@ -39,31 +39,36 @@
 #     -trimpath and no tag;
 #  6. asks HOST for its loaded managed units (the lead guard, below) and then
 #     copies the twelve executables and the manifest into the lead's stage
-#     folder on HOST;
+#     folder on HOST, and with --end-leads the file K_END_LEADS;
 #  7. runs the helper's install, which installs them into the dev executable
 #     folder, rewrites the launcher's digests and only the builds member of
 #     the dev waiver (raising its activation_epoch by one), restarts the dev
 #     service units that were already running (the dev seat's, the two render
 #     services' and the egress proxy's too; the dev witness has no unit and
-#     starts nothing), and checks launcher and daemon startup; deploy.sh judges
-#     its reply (the smoke check). The seat and the intake are pinned in
-#     the launcher's digests with the others and are not in the waiver's builds;
-#     the render pair is in both;
+#     starts nothing), and checks launcher and daemon startup and what became
+#     of the running leads; deploy.sh judges its reply (the smoke check). The
+#     seat and the intake are pinned in the launcher's digests with the others
+#     and are not in the waiver's builds; the render pair is in both;
 #  8. empties the stage, best effort;
 #  9. prints the commit, HOST, the twelve hashes and what is now pinned.
 #
-# The lead guard. Before anything is copied, deploy.sh asks HOST once, as the
-# lead's own user over the same ssh and without sudo, for a read-only listing
-# of the loaded managed units (systemctl list-units of L_UNIT_PREFIX*: the
-# holder and the workload unit of every managed launch), ended by a fixed line.
-# A listed unit refuses (refused: leads-loaded), and so does an answer that
-# cannot be read: a failed ssh or systemctl, or a reply without its end line
-# (refused: leads-unknown). Either way a lead may be running, and the install's
-# restart of the running dev daemon ends every running lead. --end-leads takes
-# the refusal away and nothing else: the deploy goes on and prints what the
-# listing found; deploy.sh itself stops no lead. The guard is one look: a lead
-# started after it and before the install still ends with the restart, and
-# a daemon restart outside a deploy is not guarded.
+# The lead guard. The install restarts the running dev daemon. A lead runs on
+# over that restart when the two daemons fit together: its program, its sandbox
+# and its conversation are kept. The helper judges this on HOST, right before it
+# renames anything, and refuses when leads would end (refused: leads-would-end)
+# or when it cannot tell which run (refused: leads-unknown). After the restart it
+# counts them, and a lead that ended fails the deploy.
+# Before anything is copied, deploy.sh also looks itself, once, as the lead's own
+# user over the same ssh and without sudo: a read-only listing of the loaded
+# managed units (systemctl list-units of L_UNIT_PREFIX*: the holder and the
+# workload unit of every managed launch), ended by a fixed line. It prints what
+# is loaded. It refuses (refused: leads-unknown) only an answer that cannot be
+# read: a failed ssh or systemctl, or a reply without its end line.
+# --end-leads takes this refusal and the helper's leads-would-end away, and
+# nothing else: it travels to the helper as the stage file K_END_LEADS, with one
+# fixed content. The helper's own leads-unknown stays. deploy.sh itself stops no
+# lead. A lead that starts after the helper's look is not in its plan, and a
+# daemon restart outside a deploy is not guarded.
 #
 # The kit configures nothing of the seat (no unit file, account, origin, gate
 # entry, pin, decision-guard folder or TLS front) and refuses a legacy daemon while
@@ -115,8 +120,9 @@ K_SEAT_UNIT=ataniq-dev-seat.service # kit
 K_SEAT_PATH=ataniq/cmd/ataniq-seat # kit
 K_SEAT_PLATFORM=linux/amd64 # kit
 K_INTAKE_EXE=ataniq-intake # kit
-# The lead guard's name, which the helper does not carry.
 L_UNIT_PREFIX=ataniq-m2- # hostlayout dev UnitPrefix
+K_END_LEADS=END-LEADS # kit
+K_END_LEADS_TEXT='end the running leads' # kit
 
 ME=deploy.sh
 # The twelve executables, in the order of every list and output line: the four
@@ -317,14 +323,16 @@ judge_seat() {
 }
 
 # judge_preflight RC HASH REPLY: prints ok, the helper's refusal line, or
-# refused: not-prepared or refused: helper-mismatch.
+# refused: not-prepared or refused: helper-mismatch. The hash is judged first: a
+# helper of another commit may answer with other lines.
 judge_preflight() {
   printf '%s\n' "$3" | awk -v rc="$1" -v want="$2" '
     { n++; line[n] = $0; if (ref == "" && index($0, "refused: ") == 1) ref = $0 }
     END {
       if (ref != "") { print ref; exit }
-      if (rc != 0 || n != 2 || line[2] != "check: ok" || line[1] !~ /^helper-sha256 [0-9a-f]+$/ || length(line[1]) != 78) { print "refused: not-prepared"; exit }
-      print (substr(line[1], 15) == want ? "ok" : "refused: helper-mismatch")
+      if (rc != 0 || n < 2 || line[2] != "check: ok" || line[1] !~ /^helper-sha256 [0-9a-f]+$/ || length(line[1]) != 78) { print "refused: not-prepared"; exit }
+      if (substr(line[1], 15) != want) { print "refused: helper-mismatch"; exit }
+      print (n == 3 && line[3] ~ /^leads before (0|[1-9][0-9]?[0-9]?)$/ ? "ok" : "refused: not-prepared")
     }'
 }
 
@@ -353,8 +361,8 @@ judge_leads() {
     }'
 }
 
-# judge_install RC HELPER-HASH HASHES REPLY: the install reply against the
-# helper's grammar; prints "ok written", "ok absent", the helper's refusal
+# judge_install RC HELPER-HASH HASHES REPLY END-LEADS: the install reply against
+# the helper's grammar; prints "ok written", "ok absent", the helper's refusal
 # line (exit 2 of the helper) or "smoke: DETAIL". The action of a unit line
 # must follow from its state before: a unit that was active was restarted, and
 # one that was inactive or failed was left as it was (not-active or
@@ -362,19 +370,31 @@ judge_leads() {
 # failure. A unit that was not running before the install must not be running,
 # starting, reloading or stopping after it: it may have been started on the
 # old executable between the helper's read and its renames.
+# The four leads lines must each be there once, in their places: before, plan and
+# holder-build between check: ok and the first installed line, and after between
+# the controls line and install: ok. The plan none goes with no lead. The plan end
+# needs END-LEADS, 1 when --end-leads is given. With the plan keep the daemon took
+# back at least the leads of before and closed none. after is not-restarted
+# exactly when the daemon was not.
 judge_install() {
-  printf '%s\n' "$4" | awk -v rc="$1" -v hsha="$2" -v hashes="$3" -v names="$EXES" -v units="$UNITS_ORDER" -v lunit="$L_LAUNCHER_UNIT" -v daemon="$L_DAEMON_UNIT" -v seat="$K_SEAT_UNIT" '
+  printf '%s\n' "$4" | awk -v rc="$1" -v hsha="$2" -v hashes="$3" -v given="${5-0}" -v names="$EXES" -v units="$UNITS_ORDER" -v lunit="$L_LAUNCHER_UNIT" -v daemon="$L_DAEMON_UNIT" -v seat="$K_SEAT_UNIT" '
     BEGIN {
       nn = split(names, nm, " "); split(hashes, hs, " ")
       for (i = 1; i <= nn; i++) want[nm[i]] = hs[i]
       nu = split(units, un, " "); for (i = 1; i <= nu; i++) isunit[un[i]] = 1
+      num = "(0|[1-9][0-9]?[0-9]?)"
     }
     { n++; last = $0
       if (ref == "" && index($0, "refused: ") == 1) ref = $0
       if ($1 == "helper-sha256") { if (NR != 1 || NF != 2 || $2 != hsha) err = err "; the helper is not the one of the preflight"; helper++ }
-      else if ($0 == "check: ok") checks++
+      else if ($0 == "check: ok") { checks++; at["check"] = NR }
       else if ($0 == "install: ok") installs++
-      else if ($1 == "installed" && NF == 3 && ($2 in want)) { got[$2]++; if ($3 != want[$2]) err = err "; " $2 " was installed with another hash" }
+      else if ($0 ~ ("^leads before " num "$")) { lc["before"]++; at["before"] = NR; before = $3 + 0 }
+      else if ($0 ~ /^leads plan (keep|end|none)$/) { lc["plan"]++; at["plan"] = NR; plan = $3 }
+      else if ($0 ~ /^leads holder-build (same|differs)$/) { lc["build"]++; at["build"] = NR }
+      else if ($0 ~ ("^leads after reattached " num " closed " num "$")) { lc["after"]++; at["after"] = NR; after = "counted"; back = $4 + 0; closed = $6 + 0 }
+      else if ($0 ~ /^leads after (not-restarted|no-line)$/) { lc["after"]++; at["after"] = NR; after = $3 }
+      else if ($1 == "installed" && NF == 3 && ($2 in want)) { if (!first) first = NR; got[$2]++; if ($3 != want[$2]) err = err "; " $2 " was installed with another hash" }
       else if ($0 == "pin digests written") pd++
       else if ($0 == "pin waiver written") pw++
       else if ($0 == "pin waiver absent") pa++
@@ -391,11 +411,15 @@ judge_install() {
         if (!(($3 == "active" && $5 == "restarted") || (($3 == "inactive" || $3 == "failed") && ($5 == "not-active" || $5 == "not-installed")))) err = err "; the action of " $2 " does not follow from its state"
       }
       else if ($1 == "startline" && NF == 3 && $2 == lunit) { sc++; sl = $3 }
-      else if ($1 == "controls" && NF == 3 && $2 == daemon && $0 == "controls " daemon " " $3) { cc++; controls = $3 }
+      else if ($1 == "controls" && NF == 3 && $2 == daemon && $0 == "controls " daemon " " $3) { cc++; controls = $3; at["controls"] = NR }
+      else if (index($0, "failed: ") == 1 || index($0, "leads may run without a daemon") == 1) err = err "; " $0
       else err = err "; an unexpected line: " $0
     }
     END {
-      if (rc == 2 && ref != "" && last == ref && helper == 1 && checks <= 1 && n == 2 + checks) { print ref; exit }
+      # Before a refusal the helper may have come as far as the plan.
+      said = lc["before"] + lc["plan"] + lc["build"]
+      if (said == 0 || (said == 3 && at["before"] == 3 && at["plan"] == 4 && at["build"] == 5)) ordered = 1
+      if (rc == 2 && ref != "" && last == ref && helper == 1 && checks <= 1 && ordered && n == 2 + checks + said) { print ref; exit }
       if (rc != 0) err = err "; the helper exited " rc
       if (helper != 1 || checks != 1 || installs != 1) err = err "; incomplete or repeated helper response"
       if (cc != 1 || controls != expected || (seatActive && controls != "ready")) err = err "; missing or inconsistent daemon controls"
@@ -406,6 +430,20 @@ judge_install() {
       if (sc != 1) err = err "; not exactly one startline line"
       else if (sl == "missing") err = err "; the launcher wrote no start line after its restart"
       else if (sl != "ok" && sl != "not-restarted") err = err "; an unknown startline state " sl
+      if (lc["before"] != 1 || lc["plan"] != 1 || lc["build"] != 1 || lc["after"] != 1) err = err "; not exactly one of each leads line"
+      else {
+        if (!(at["check"] < at["before"] && at["before"] < at["plan"] && at["plan"] < at["build"] && at["build"] < first && at["controls"] < at["after"] && at["after"] == n - 1)) err = err "; the leads lines are not in their places"
+        if (plan == "none" && before != 0) err = err "; the plan none does not fit " before " lead(s)"
+        if (plan == "end" && given != 1) err = err "; the helper let leads end without --end-leads"
+        if ((controls == "not-restarted") != (after == "not-restarted")) err = err "; the leads after the install do not fit the daemon"
+        if (plan == "keep") {
+          if (after != "counted") err = err "; leads were to be kept and are not counted"
+          else {
+            if (closed > 0) err = err "; leads were to be kept and " closed " ended"
+            if (back < before) err = err "; the daemon took back " back " of " before " lead(s)"
+          }
+        }
+      }
       if (last != "install: ok") err = err "; the last line is not install: ok"
       if (err != "") { print "smoke: " substr(err, 3); exit }
       print (pw ? "ok written" : "ok absent")
@@ -425,13 +463,13 @@ notice() {
 
 # steps H REV COMMIT TMP SHA: every step of --run with its exact command.
 steps() {
-  _H=$1 _R=$2 _C=$3 _T=$4 _S=$5
+  _H=$1 _R=$2 _C=$3 _T=$4 _S=$5 _end=''
   _files=''
   for _n in $EXES; do _files="$_files $_T/$(place "$_n")"; done
   say "step 1: the arguments, the user (not root) and HOST"
   say "step 2: the sha256 of this checkout's helper"
   say "  $(cmdline sha256sum "$HELPER_SRC")"
-  say "step 3: the preflight; the helper answers helper-sha256 $_S and check: ok"
+  say "step 3: the preflight; the helper answers helper-sha256 $_S, check: ok and leads before N"
   say "  $(cmdline ssh -T -o BatchMode=yes "$_H" sudo -n "$HELPER_ON_HOST" check)"
   say "step 4: the build of $_R, in a temporary tree from git archive"
   say "  $(cmdline git -C "$ROOT" rev-parse --verify --quiet "$_R^{commit}")"
@@ -445,15 +483,17 @@ steps() {
   say "  cd $(cmdline "$_T") && $(cmdline CGO_ENABLED=0 sh scripts/go-tool.sh build -trimpath -o "$(place "$K_SEAT_EXE")" "./cmd/$K_SEAT_EXE")"
   say "  cd $(cmdline "$_T") && $(cmdline CGO_ENABLED=0 GOOS=linux GOARCH=amd64 sh scripts/go-tool.sh build -trimpath -o "$(place "$K_INTAKE_EXE")" "./cmd/$K_INTAKE_EXE")"
   say "step 5: the build information of each executable, and the manifest $_T/MANIFEST (sha256sum of each, in order)"
-  say "step 6: the lead guard, then the stage; a loaded $L_UNIT_PREFIX* unit, or an answer without the end line '$LEADS_END', refuses (leads-loaded, leads-unknown) unless --end-leads: the install's restart of the running dev daemon ends every running lead, and deploy.sh stops no lead"
+  say "step 6: the lead guard, then the stage; loaded $L_UNIT_PREFIX* units are printed, and an answer without the end line '$LEADS_END' refuses (leads-unknown) unless --end-leads; $ME stops no lead"
   say "  $(cmdline ssh -T -o BatchMode=yes "$_H" "$LEADS_CMD")"
   if [ "$END_LEADS" = 1 ]; then
-    say "  --end-leads is given: a loaded unit or an answer that cannot be read is printed and does not refuse"
+    say "  --end-leads is given: an answer that cannot be read is printed and does not refuse, and the stage gets $K_END_LEADS, so that the helper does not refuse when leads would end"
+    say "  printf '%s\\n' $(cmdline "$K_END_LEADS_TEXT") > $(cmdline "$_T/$K_END_LEADS")"
+    _end=$_T/$K_END_LEADS
   fi
   say "  $(cmdline ssh -T -o BatchMode=yes "$_H" "$STAGE_CMD")"
   # shellcheck disable=SC2086
-  say "  $(cmdline scp -q -B -- $_files "$_T/MANIFEST" "$_H:$K_STAGE/")"
-  say "step 7: the install, and its smoke check"
+  say "  $(cmdline scp -q -B -- $_files $_end "$_T/MANIFEST" "$_H:$K_STAGE/")"
+  say "step 7: the install, and its smoke check; before it renames anything the helper refuses when the daemon's restart would end running leads (leads-would-end) unless --end-leads, and after the restart it counts the leads"
   say "  $(cmdline ssh -T -o BatchMode=yes "$_H" sudo -n "$HELPER_ON_HOST" install)"
   say "step 8: the stage's clean-up, best effort"
   say "  $(cmdline ssh -T -o BatchMode=yes "$_H" "$CLEAN_CMD")"
@@ -478,7 +518,7 @@ self_test() {
   say 'names:'
   for _v in L_LIB L_CONFIG L_WAIVER L_DIGESTS L_DAEMON_EXE L_HOLDER_EXE L_LAUNCHER_EXE L_HOME_EXE L_PROBE_EXE L_HOOK_EXE L_DESK_EXE L_WITNESS_EXE \
     L_RENDER_EXE L_RENDER_WITNESS_EXE L_DAEMON_UNIT L_HOME_UNIT L_LAUNCHER_UNIT L_RENDER_UNIT L_RENDER_WITNESS_UNIT L_RENDER_EGRESS_UNIT L_START_WORDS K_DEV_TAG K_HELPER K_STAGE \
-    K_SEAT_EXE K_SEAT_UNIT K_SEAT_PATH K_SEAT_PLATFORM K_INTAKE_EXE; do
+    K_SEAT_EXE K_SEAT_UNIT K_SEAT_PATH K_SEAT_PLATFORM K_INTAKE_EXE L_UNIT_PREFIX K_END_LEADS K_END_LEADS_TEXT; do
     eval "say \"  $_v=\$$_v\""
   done
   say 'executables, in order, and where the build puts them:'
@@ -531,7 +571,8 @@ self_test() {
 
   # The preflight.
   _s=$(st_hex 5)
-  st_case "$(judge_preflight 0 "$_s" "helper-sha256 $_s${NL}check: ok")" ok 'a preflight that passes'
+  st_case "$(judge_preflight 0 "$_s" "helper-sha256 $_s${NL}check: ok${NL}leads before 2")" ok 'a preflight that passes'
+  st_case "$(judge_preflight 0 "$_s" "helper-sha256 $_s${NL}check: ok")" 'refused: not-prepared' 'a preflight without the number of leads'
   st_case "$(judge_preflight 2 "$_s" "helper-sha256 $_s${NL}refused: production-host etc/authority-host")" 'refused: production-host etc/authority-host' 'a preflight the helper refuses'
   st_case "$(judge_preflight 0 "$_s" "helper-sha256 $(st_hex 6)${NL}check: ok")" 'refused: helper-mismatch' 'a preflight with another helper'
 
@@ -557,21 +598,22 @@ self_test() {
     _x=$(st_hex "$_i")
     _hs="$_hs $_x" _inst="$_inst${NL}installed $_n $_x"
   done
-  _head="helper-sha256 $_s${NL}check: ok$_inst${NL}pin digests written"
+  _leads="leads before 2${NL}leads plan keep${NL}leads holder-build same"
+  _head="helper-sha256 $_s${NL}check: ok${NL}$_leads$_inst${NL}pin digests written"
   _units="unit $L_HOME_UNIT inactive inactive not-active${NL}unit $L_LAUNCHER_UNIT active active restarted${NL}unit $L_DAEMON_UNIT active active restarted${NL}unit $K_SEAT_UNIT active active restarted"
   _units="$_units${NL}unit $L_RENDER_WITNESS_UNIT active active restarted${NL}unit $L_RENDER_UNIT inactive inactive not-active${NL}unit $L_RENDER_EGRESS_UNIT active active restarted"
-  _tail="startline $L_LAUNCHER_UNIT ok${NL}controls $L_DAEMON_UNIT ready${NL}install: ok"
+  _tail="startline $L_LAUNCHER_UNIT ok${NL}controls $L_DAEMON_UNIT ready${NL}leads after reattached 2 closed 0${NL}install: ok"
   st_case "$(judge_install 0 "$_s" "$_hs" "$_head${NL}pin waiver written${NL}$_units${NL}$_tail")" 'ok written' 'an install with pin waiver written'
   st_case "$(judge_install 0 "$_s" "$_hs" "$_head${NL}pin waiver absent${NL}$_units${NL}$_tail")" 'ok absent' 'an install with pin waiver absent'
   _r=$(judge_install 0 "$_s" "$_hs" "$(printf '%s' "$_head${NL}pin waiver written${NL}$_units${NL}$_tail" | sed "s/^installed $L_HOOK_EXE .*/installed $L_HOOK_EXE $(st_hex 9)/")")
   st_case "${_r%%:*}" smoke 'an install with another hash'
-  _r=$(judge_install 0 "$_s" "$_hs" "helper-sha256 $_s${NL}check: ok$_inst${NL}pin waiver written${NL}$_units${NL}$_tail")
+  _r=$(judge_install 0 "$_s" "$_hs" "helper-sha256 $_s${NL}check: ok${NL}$_leads$_inst${NL}pin waiver written${NL}$_units${NL}$_tail")
   st_case "${_r%%:*}" smoke 'an install without pin digests written'
   _r=$(judge_install 0 "$_s" "$_hs" "$_head${NL}pin waiver written${NL}$(printf '%s' "$_units" | sed "s/^unit $L_DAEMON_UNIT active active restarted/unit $L_DAEMON_UNIT active failed restarted/")${NL}$_tail")
   st_case "${_r%%:*}" smoke 'an active unit left inactive'
   _r=$(judge_install 0 "$_s" "$_hs" "$_head${NL}pin waiver written${NL}$(printf '%s' "$_units" | sed "s/^unit $L_DAEMON_UNIT active active restarted/unit $L_DAEMON_UNIT inactive active not-active/")${NL}$_tail")
   st_case "${_r%%:*}" smoke 'a unit that started during the install'
-  _r=$(judge_install 0 "$_s" "$_hs" "$_head${NL}pin waiver written${NL}$_units${NL}startline $L_LAUNCHER_UNIT missing${NL}controls $L_DAEMON_UNIT ready${NL}install: ok")
+  _r=$(judge_install 0 "$_s" "$_hs" "$_head${NL}pin waiver written${NL}$_units${NL}startline $L_LAUNCHER_UNIT missing${NL}controls $L_DAEMON_UNIT ready${NL}leads after reattached 2 closed 0${NL}install: ok")
   st_case "${_r%%:*}" smoke 'a missing start line'
   _r=$(judge_install 0 "$_s" "$_hs" "$(printf '%s' "$_head${NL}pin waiver written${NL}$_units${NL}$_tail" | grep -v "^installed $K_SEAT_EXE ")")
   st_case "${_r%%:*}" smoke 'an install reply without the seat installed line'
@@ -599,6 +641,19 @@ self_test() {
     _r=$(judge_install 0 "$_s" "$_hs" "$(printf '%s' "$_head${NL}pin waiver written${NL}$_units${NL}$_tail" | sed "s/^unit $K_SEAT_UNIT active active restarted/unit $K_SEAT_UNIT $_v/")")
     st_case "${_r%%:*}" smoke "a unit line whose action does not follow from its state: $_v"
   done
+  # The leads in the install's reply: an edit of the good reply, and whether
+  # --end-leads was given.
+  _good="$_head${NL}pin waiver written${NL}$_units${NL}$_tail"
+  for _v in '0|/^leads before/d' '0|/^leads plan/d' '0|/^leads holder-build/d' '0|/^leads after/d' '0|s/reattached 2 closed 0/reattached 2 closed 1/' \
+    '0|s/reattached 2/reattached 1/' '0|s/plan keep/plan none/' '0|s/plan keep/plan end/' '0|s/^leads after.*/leads after no-line/' '0|s/^leads after.*/leads after not-restarted/' \
+    '0|s/before 2/before 02/' '0|s/before 2/before 1000/'; do
+    _r=$(judge_install 0 "$_s" "$_hs" "$(printf '%s' "$_good" | sed "${_v#*|}")" "${_v%%|*}")
+    st_case "${_r%%:*}" smoke "the leads in an install reply: ${_v#*|}"
+  done
+  _r=$(judge_install 0 "$_s" "$_hs" "$(printf '%s' "$_good" | sed 's/plan keep/plan end/; s/reattached 2 closed 0/reattached 0 closed 2/')" 1)
+  st_case "$_r" 'ok written' 'the leads in an install reply: leads that end with --end-leads'
+  _r='refused: leads-would-end DETAIL'
+  st_case "$(judge_install 2 "$_s" "$_hs" "helper-sha256 $_s${NL}check: ok${NL}$_leads${NL}$_r" 0)" "$_r" 'the leads in an install reply: a refusal after the plan is still a refusal'
   _r='refused: waiver-stale not_after reached'
   st_case "$(judge_preflight 2 "$_s" "helper-sha256 $_s${NL}$_r")" "$_r" 'a stale waiver refuses before staging'
   st_case "$(judge_install 2 "$_s" "$_hs" "helper-sha256 $_s${NL}$_r")" "$_r" 'a stale waiver at install is still a refusal'
@@ -622,7 +677,7 @@ run() {
   case $_j in
     ok) ;;
     'refused: not-prepared') refuse not-prepared "$HOST did not run the dev deploy helper: it is not a prepared scratch machine" ;;
-    'refused: helper-mismatch') refuse helper-mismatch "the helper on $HOST is not this commit's qualification/devlaunch/deploy-root.sh: the owner reinstalls it from this commit (README, one-time step 2)" ;;
+    'refused: helper-mismatch') refuse helper-mismatch "the deploy helper on $HOST is not this checkout's qualification/devlaunch/deploy-root.sh: it must be reinstalled from the commit that is deployed (qualification/devlaunch/README.md, the one-time steps, step 2)" ;;
     *) say "$_j"; exit 2 ;;
   esac
 
@@ -665,20 +720,27 @@ run() {
   _reply=$(ssh -T -o BatchMode=yes "$HOST" "$LEADS_CMD" < /dev/null 2>/dev/null)
   _rc=$?
   _j=$(judge_leads "$_rc" "$_reply")
-  _ends="the install's restart of the running dev daemon ($L_DAEMON_UNIT) ends every running lead, and $ME stops no lead"
   case $_j in
     none) say "  no managed unit is loaded on $HOST" ;;
     'loaded '*)
       _n=${_j#loaded } _names=${_j#loaded * }
       _n=${_n%% *}
-      [ "$END_LEADS" = 1 ] || refuse leads-loaded "on $HOST, $_n loaded managed unit(s): $_names; so a lead may be running: $_ends; end the leads first, or give --end-leads to deploy anyway"
-      say "  --end-leads: on $HOST, $_n loaded managed unit(s): $_names; $_ends"
+      if [ "$END_LEADS" = 1 ]; then
+        say "  --end-leads: on $HOST, $_n loaded managed unit(s): $_names; the helper installs also when the daemon's restart ends the running leads; $ME stops no lead"
+      else
+        say "  on $HOST, $_n loaded managed unit(s): $_names; the helper refuses when the daemon's restart would end a running lead"
+      fi
       ;;
     *)
-      [ "$END_LEADS" = 1 ] || refuse leads-unknown "the managed units on $HOST could not be listed (ssh exited $_rc, or the reply has not the end line), so a lead may be running: $_ends; give --end-leads to deploy anyway"
-      say "  --end-leads: the managed units on $HOST could not be listed (ssh exited $_rc, or the reply has not the end line): $_ends"
+      _why="the managed units on $HOST could not be listed (ssh exited $_rc, or the reply has not the end line), so a lead may be running"
+      [ "$END_LEADS" = 1 ] || refuse leads-unknown "$_why; give --end-leads to deploy anyway"
+      say "  --end-leads: $_why; $ME stops no lead"
       ;;
   esac
+  if [ "$END_LEADS" = 1 ]; then
+    printf '%s\n' "$K_END_LEADS_TEXT" > "$TMPTREE/$K_END_LEADS" || refuse stage "cannot write $K_END_LEADS"
+    FILES="$FILES$NL$TMPTREE/$K_END_LEADS"
+  fi
   ssh -T -o BatchMode=yes "$HOST" "$STAGE_CMD" < /dev/null || refuse stage "cannot prepare the stage on $HOST"
   _ifs=$IFS
   IFS=$NL
@@ -691,7 +753,7 @@ run() {
   _reply=$(ssh -T -o BatchMode=yes "$HOST" sudo -n "$HELPER_ON_HOST" install < /dev/null)
   _rc=$?
   [ -z "$_reply" ] || printf '%s\n' "$_reply" | sed 's/^/  /'
-  _j=$(judge_install "$_rc" "$HSHA" "$HASHES" "$_reply")
+  _j=$(judge_install "$_rc" "$HSHA" "$HASHES" "$_reply" "$END_LEADS")
 
   say "step 8: the stage's clean-up"
   ssh -T -o BatchMode=yes "$HOST" "$CLEAN_CMD" < /dev/null || say "  the stage on $HOST was not emptied"
