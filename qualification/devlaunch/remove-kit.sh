@@ -822,6 +822,7 @@ gather_files() {
   gather_file record "$D_RECORD" || return 1
   gather_file word "$D_WORD" || return 1
   gather_file mark "$D_MARK" || return 1
+  gather_file stamp "$D_STAMP" || return 1
   if [ -n "$CASE" ]; then
     cfv now 0
     F_NOW=$CFV
@@ -1733,6 +1734,9 @@ cleanup_only() {
 # step 14 wrote the mark and stopped before it removed the word. The times are
 # whole seconds, so an equal one is spent. Step 1 removes the old mark only
 # after this judgement, so a spent word never outlives the mark by the kit.
+# A stamp that is not older than the word says that the project was provisioned
+# again after the word: the word was not given for that one. Step 2 removes the
+# stamp, so a removal that stopped after it goes on.
 judge_word() {
   W_COMMITS='' W_RECORDINGS='' W_UPSTREAM='' W_GIVEN='' W_TIME=''
   if cleanup_only; then
@@ -1819,11 +1823,34 @@ judge_word() {
       return 1
     fi
   fi
+  if [ "$F_stamp_ST" != absent ]; then
+    set -- $F_stamp_ST
+    if ! [ "$_jw_time" -gt "$6" ]; then
+      fail word-spent "$D_WORD is not younger than the stamp $D_STAMP: $A_PROJECT was provisioned again after the word: a new word file is needed"
+      return 1
+    fi
+  fi
   W_TIME=$_jw_time
   W_COMMITS=$(printf '%s\n' "$_jw" | awk '/^COMMITS / { print $2 }')
   W_RECORDINGS=$(printf '%s\n' "$_jw" | awk '/^RECORDINGS / { print $2 }')
   W_UPSTREAM=$(printf '%s\n' "$_jw" | awk '/^UPSTREAM / { print substr($0, 10) }')
   W_GIVEN=$(printf '%s\n' "$_jw" | awk '/^GIVEN / { print substr($0, 7) }')
+}
+
+# judge_started: a lead that started after the word spends it. A start with
+# recording makes a new file in the project's recordings folder, so a folder that
+# changed at the time of the word or later refuses. A project without recordings
+# shows no such trace. A record of this removal ends this check: no lead starts
+# after step 2, and the steps change the folder themselves. A record beside an old
+# mark is of the earlier removal (old_mark).
+judge_started() {
+  if [ "$F_record_ST" != absent ] && ! old_mark; then return 0; fi
+  _jst=$(printf '%s\n' "$F_CHAIN_recordings" | awk '$1 == "self" && $3 != "absent" { print $8 }')
+  [ -n "$_jst" ] || return 0
+  if ! [ "$W_TIME" -gt "$_jst" ]; then
+    fail word-spent "$D_WORD is not younger than the last change of the recordings folder $D_REC: a lead started after the word, or the age rule changed the folder: a new word file is needed"
+    return 1
+  fi
 }
 
 # AWK_SHARED reads the OTHER lines of the projects file and prints how another
@@ -2531,6 +2558,7 @@ plan_all() {
     return 1
   }
   judge_chain recordings recordings-parent || return 1
+  judge_started || return 1
   gather_chain switches "${D_CAPTURE_SWITCH%/*}" || {
     fail recordings-switch "the folders of $D_CAPTURE_SWITCH cannot be read"
     return 1
@@ -3209,7 +3237,7 @@ tree_main() {
   mkd 0755 /facts /tools
   put 0644 /facts/units "ataniq-m2-0123456789abcdef0123456789abcdef-workload.service ataniq-dev-w02$NL"
   put 0644 /facts/now "1700000000$NL"
-  put 0644 /facts/files "$L_SANDBOX_INPUTS/alpha/lead.remove 0 0 600 1 1699999940$NL"
+  put 0644 /facts/files "$L_SANDBOX_INPUTS/alpha/lead.remove 0 0 600 1 1699999940$NL$L_SANDBOX_INPUTS/alpha/lead.provisioned - - - - 1699980000$NL$L_RECORDINGS/alpha - - - - 1699990000$NL"
   for _tt in $TOOLS_HOST; do
     place "/tools/$_tt"
     cp -- "$ST/tools/$_tt" "$P" || refuse sample "cannot copy the stand-in $_tt"

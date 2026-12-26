@@ -747,10 +747,31 @@ printable ASCII, each line ended by a newline. It is at most 24 hours old at eac
 plan and at each apply, and not dated in the future. After that it is typed again.
 Where the lead types the word
 ([the lead's permission](#what-the-lead-may-type-on-the-scratch-machine)), these
-rules are the same. A word approves one removal only. When the project was provisioned again and
-the mark of its earlier removal is still there, a word that is not younger than that
-mark is spent (`word-spent`), and a new word file is needed. These are its lines, in
-any order, each once:
+rules are the same.
+
+A word approves one removal only, of the project as it was when the word was typed.
+The kit refuses a spent word (`word-spent`), and a new word file is needed. The times
+are whole seconds, and an equal time is spent. A word is spent when it is not younger
+than one of these:
+
+- The mark of an earlier removal, when the project was provisioned again and that mark
+  is still there.
+- The stamp, `lead.provisioned`: the project was provisioned again after the word. The
+  agent kit writes the stamp in one step only, `stamp` of its `--write`. To provision
+  again, root removes the old stamp first and types that step last, so the stamp has
+  the time of the last provision. Its `--update` leaves the stamp as it is. A removal
+  that stopped after its step 2 has no stamp and goes on.
+- The last change of the project's recordings folder, while this removal has no record
+  yet: a lead started after the word, because a start makes a new recording there. A
+  project without recordings shows no such trace, so type a new word yourself after
+  any start. The age rule can also move that time: then the word is typed again. A
+  removal that stopped and has its record is not judged by this.
+
+`exchange-off` and `admin retire` change neither the stamp nor the recordings folder,
+so they do not spend the word. If the stamp or the folder is dated in the future,
+because the host's clock was wrong, type the word after that time has passed.
+
+These are the word's lines, in any order, each once:
 
 ```
 project NAME
@@ -856,7 +877,7 @@ A refusal prints `refused: CODE DETAIL` before anything was changed:
 | `word-form` | a line of the word is unknown, repeated, missing or out of form |
 | `word-project` | the word names another project |
 | `word-old` | the word is more than 24 hours old, or dated in the future |
-| `word-spent` | the word is not younger than the mark of an earlier removal: it was given for that one, and a new word file is needed |
+| `word-spent` | the word is not younger than the mark of an earlier removal, than the stamp (the project was provisioned again) or, before the record is written, than the last change of the project's recordings folder (a lead started): a new word file is needed |
 | `path-form` | the workspace's path has a component outside letters, digits and `.`, `_`, `-` |
 | `shared-account` | another project shares an account, a number or the workspace, or the workspace is, holds or lies in a folder of the dev layout, the script's folder or a temporary folder |
 | `account-mismatch` | the account database does not hold the numbers of the line |

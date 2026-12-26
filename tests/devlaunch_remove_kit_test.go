@@ -345,6 +345,14 @@ func drkSetWord(t *testing.T, r, text string) {
 // drkWordTime is the time that the sample's facts/files gives the word.
 const drkWordTime = 1699999940
 
+// drkFact puts lines into the sample's table facts/files ("PATH UID GID MODE LINKS
+// TIME") before the others: the kit takes the first line of a path.
+func drkFact(t *testing.T, r string, lines ...string) {
+	t.Helper()
+	f := r + "/facts/files"
+	drkWrite(t, f, strings.Join(lines, "\n")+"\n"+drkRead(t, f), 0o644)
+}
+
 // drkSetMark puts the mark of an earlier removal into the sample, with a time.
 func drkSetMark(t *testing.T, r string, unix int64) {
 	t.Helper()
@@ -634,13 +642,13 @@ func TestDevLaunchRemoveKitWord(t *testing.T) {
 			}
 		}},
 		{"another owner", "refused: word-rule ", func(t *testing.T, r string) {
-			drkWrite(t, r+"/facts/files", word+" 1000 1000 600 1 1699999940\n", 0o644)
+			drkFact(t, r, word+" 1000 1000 600 1 1699999940")
 		}},
 		{"too old", "refused: word-old ", func(t *testing.T, r string) {
-			drkWrite(t, r+"/facts/files", word+" 0 0 600 1 1699900000\n", 0o644)
+			drkFact(t, r, word+" 0 0 600 1 1699900000")
 		}},
 		{"in the future", "refused: word-old ", func(t *testing.T, r string) {
-			drkWrite(t, r+"/facts/files", word+" 0 0 600 1 1700000100\n", 0o644)
+			drkFact(t, r, word+" 0 0 600 1 1700000100")
 		}},
 		{"another project", "refused: word-project ", func(t *testing.T, r string) {
 			drkSetWord(t, r, strings.Replace(drkWordText, "project alpha", "project beta", 1))
@@ -716,7 +724,7 @@ func TestDevLaunchRemoveKitRefusals(t *testing.T) {
 		{name: "unknown-project", want: "refused: unknown-project ", args: []string{"--project", "gamma"}},
 		{name: "no-word", want: "refused: no-word ", change: func(t *testing.T, r string) { _ = os.Remove(r + drkInputs + "/alpha/lead.remove") }},
 		{name: "word-rule", want: "refused: word-rule ", change: func(t *testing.T, r string) {
-			drkWrite(t, r+"/facts/files", drkInputs+"/alpha/lead.remove 0 0 640 1 1699999940\n", 0o644)
+			drkFact(t, r, drkInputs+"/alpha/lead.remove 0 0 640 1 1699999940")
 		}},
 		{name: "word-form", want: "refused: word-form ", change: func(t *testing.T, r string) { drkSetWord(t, r, "project alpha\n") }},
 		{name: "word-project", want: "refused: word-project ", change: func(t *testing.T, r string) {
@@ -780,7 +788,7 @@ func TestDevLaunchRemoveKitRefusals(t *testing.T) {
 			drkReplace(t, r+"/etc/ataniq-devlaunch/render-gate-peers", "user=ataniq-dev-w02", "user=ataniq-dev-w01")
 		}},
 		{name: "workspace-parent", want: "refused: workspace-parent ", change: func(t *testing.T, r string) {
-			drkWrite(t, r+"/facts/files", drkInputs+"/alpha/lead.remove 0 0 600 1 1699999940\n/srv 1000 1000 - - -\n", 0o644)
+			drkFact(t, r, "/srv 1000 1000 - - -")
 		}},
 		{name: "workspace-parent - a link", want: "refused: workspace-parent ", change: func(t *testing.T, r string) {
 			if err := os.Rename(r+drkWS, r+"/srv/moved"); err != nil {
@@ -824,7 +832,7 @@ func TestDevLaunchRemoveKitRefusals(t *testing.T) {
 			}
 		}},
 		{name: "inputs-parent - writable by group", want: "refused: inputs-parent " + drkInputs + " is not root's", change: func(t *testing.T, r string) {
-			drkWrite(t, r+"/facts/files", drkInputs+"/alpha/lead.remove 0 0 600 1 1699999940\n"+drkInputs+" 0 0 775 - -\n", 0o644)
+			drkFact(t, r, drkInputs+" 0 0 775 - -")
 		}},
 		{name: "sample - a link on the way", want: "refused: sample a link lies on the way from ROOT to /var/lib", change: func(t *testing.T, r string) {
 			out := t.TempDir()
@@ -1801,7 +1809,6 @@ func TestDevLaunchRemoveKitRecordingsKeep(t *testing.T) {
 		t.Run(map[bool]string{false: "InOneRun", true: "StoppedAfterTheStep"}[stop], func(t *testing.T) {
 			p, r := drkSample(t, drkOpts{})
 			drkSetWord(t, r, word)
-			drkWrite(t, r+"/facts/files", drkInputs+"/alpha/lead.remove 0 0 600 1 1699999940\n", 0o644)
 			folder := r + drkRec + "/alpha"
 			links := map[string]string{"file-link": r + "/mnt/share/o921_921_remote", "folder-link": r + "/mnt/share"}
 			for name, target := range links {
@@ -1946,7 +1953,7 @@ func TestDevLaunchRemoveKitRecordingsRefusals(t *testing.T) {
 	dlakUnprivileged(t)
 	table := func(line string) func(t *testing.T, r string) {
 		return func(t *testing.T, r string) {
-			drkWrite(t, r+"/facts/files", drkInputs+"/alpha/lead.remove 0 0 600 1 1699999940\n"+line+"\n", 0o644)
+			drkFact(t, r, line)
 		}
 	}
 	// asLink moves a path of the sample away and puts a link to it there;
@@ -2247,7 +2254,7 @@ func TestDevLaunchRemoveKitOldMark(t *testing.T) {
 		"a folder": func(t *testing.T, r string) { drkWrite(t, r+mark+"/inside", "", 0o644) },
 		"another owner": func(t *testing.T, r string) {
 			old(t, r)
-			drkWrite(t, r+"/facts/files", drkInputs+"/alpha/lead.remove 0 0 600 1 1699999940\n"+mark+" 911 911 - - -\n", 0o644)
+			drkFact(t, r, mark+" 911 911 - - -")
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -2431,13 +2438,141 @@ func TestDevLaunchRemoveKitSpentWord(t *testing.T) {
 		refused(t, p, r, d)
 
 		drkSetWord(t, r, strings.Replace(drkWordText, "upstream "+drkUp+"\n", "", 1))
-		drkWrite(t, r+"/facts/files", word+" 0 0 600 1 "+strconv.Itoa(drkWordTime+2)+"\n", 0o644)
+		drkFact(t, r, word+" 0 0 600 1 "+strconv.Itoa(drkWordTime+2), drkInputs+"/alpha/lead.provisioned - - - - "+strconv.Itoa(drkWordTime+1))
 		plan, _ := drkPlan(t, p, r)
 		if st := drkStates(plan); st[1] != "do" || st[5] != "do" || st[7] != "do" || st[12] != "do" {
 			t.Errorf("the new word plans no whole removal:\n%s", plan)
 		}
 		drkApply(t, p, r)
 		whole(t, r)
+	})
+}
+
+// TestDevLaunchRemoveKitWordAfterStart: a word is spent when the project was
+// provisioned again or its lead was started at the time of the word or later. The
+// stamp shows the first, the time of the recordings folder the second. A removal
+// that has its record goes on.
+func TestDevLaunchRemoveKitWordAfterStart(t *testing.T) {
+	dlakUnprivileged(t)
+	const (
+		word    = drkInputs + "/alpha/lead.remove"
+		stamp   = drkInputs + "/alpha/lead.provisioned"
+		record  = drkInputs + "/alpha/lead.removing"
+		mark    = drkInputs + "/alpha/lead.removed"
+		folder  = drkRec + "/alpha"
+		byStamp = "refused: word-spent " + word + " is not younger than the stamp " + stamp + ": alpha was provisioned again after the word: a new word file is needed\n"
+		byStart = "refused: word-spent " + word + " is not younger than the last change of the recordings folder " + folder + ": a lead started after the word, or the age rule changed the folder: a new word file is needed\n"
+	)
+	changed := func(t *testing.T, r, path string, unix int) {
+		t.Helper()
+		drkFact(t, r, path+" - - - - "+strconv.Itoa(unix))
+	}
+	newWord := func(t *testing.T, r string, unix int) {
+		t.Helper()
+		drkFact(t, r, word+" 0 0 600 1 "+strconv.Itoa(unix))
+	}
+	refused := func(t *testing.T, p drkPlain, r, want string, digests ...string) {
+		t.Helper()
+		before := drkSnap(t, r)
+		for _, d := range append([]string{""}, digests...) {
+			args := []string{"--self-test", "run", r, "--project", "alpha"}
+			if d != "" {
+				args = append(args, "--confirm", d)
+			}
+			if out, code := drkRun(t, p, args...); code != 2 || out != want {
+				t.Errorf("the run with the digest %q exited %d, want 2 and %q:\n%s", d, code, want, out)
+			}
+		}
+		if !mapsEqual(before, drkSnap(t, r)) {
+			t.Errorf("the refusal changed the sample")
+		}
+	}
+	stopAfter := func(t *testing.T, p drkPlain, r string, step int) {
+		t.Helper()
+		_, d := drkPlan(t, p, r)
+		if out, code := drkRun(t, p, "--self-test", "run", r, "--project", "alpha", "--confirm", d, "--stop-after", strconv.Itoa(step)); code != 1 {
+			t.Fatalf("the stopped apply exited %d:\n%s", code, out)
+		}
+	}
+	whole := func(t *testing.T, r string) {
+		t.Helper()
+		drkGone(t, r, word, stamp, record, folder, drkWS, drkUp)
+		if _, err := os.Lstat(r + mark); err != nil {
+			t.Errorf("the removal left no mark: %v", err)
+		}
+	}
+	for _, path := range []struct{ name, path, want string }{{"the stamp", stamp, byStamp}, {"the recordings folder", folder, byStart}} {
+		for _, c := range []struct {
+			name  string
+			unix  int
+			spent bool
+		}{{"older than the word", drkWordTime - 1, false}, {"as old as the word", drkWordTime, true}, {"younger than the word", drkWordTime + 1, true}} {
+			t.Run(path.name+" "+c.name, func(t *testing.T) {
+				p, r := drkSample(t, drkOpts{})
+				_, d := drkPlan(t, p, r)
+				changed(t, r, path.path, c.unix)
+				if c.spent {
+					refused(t, p, r, path.want, d)
+					p.check(t, "the refusal", true)
+					newWord(t, r, c.unix+1)
+				}
+				drkApply(t, p, r)
+				whole(t, r)
+			})
+		}
+	}
+	t.Run("no recordings folder", func(t *testing.T) {
+		p, r := drkSample(t, drkOpts{})
+		if err := os.RemoveAll(r + folder); err != nil {
+			t.Fatal(err)
+		}
+		changed(t, r, folder, drkWordTime+1)
+		drkApply(t, p, r)
+		whole(t, r)
+	})
+	for _, step := range []int{1, 2, 5, 9} {
+		t.Run("the folder changed after a stop after step "+strconv.Itoa(step), func(t *testing.T) {
+			p, r := drkSample(t, drkOpts{})
+			stopAfter(t, p, r, step)
+			changed(t, r, folder, drkWordTime+1)
+			drkApply(t, p, r)
+			whole(t, r)
+		})
+	}
+	t.Run("provisioned again after a stop after step 2", func(t *testing.T) {
+		p, r := drkSample(t, drkOpts{})
+		stopAfter(t, p, r, 2)
+		drkGone(t, r, stamp)
+		drkWrite(t, r+stamp, "", 0o644)
+		changed(t, r, stamp, drkWordTime+1)
+		refused(t, p, r, byStamp)
+	})
+	t.Run("a record of an earlier removal", func(t *testing.T) {
+		// The record is beside the mark of its removal, and the line is back: it
+		// is not a record of the removal that this word approves.
+		p, r := drkSample(t, drkOpts{})
+		stopAfter(t, p, r, 1)
+		drkSetMark(t, r, drkWordTime-2)
+		changed(t, r, folder, drkWordTime+1)
+		refused(t, p, r, byStart)
+	})
+	t.Run("the cleanup", func(t *testing.T) {
+		// The removal is over but for the word and the record: no word is judged.
+		p, r := drkSample(t, drkOpts{})
+		_, d := drkPlan(t, p, r)
+		q := drkPath(t, drkOpts{calls: r + "/tools/calls", hook: map[string]string{"rm": "for a; do case $a in */lead.remove) exit 1 ;; esac; done\n"}})
+		if out, code := drkRun(t, q, "--self-test", "run", r, "--project", "alpha", "--confirm", d); code != 1 || !strings.Contains(out, "\nfailed step 14: ") {
+			t.Fatalf("the apply exited %d:\n%s", code, out)
+		}
+		drkWrite(t, r+stamp, "", 0o644)
+		drkWrite(t, r+folder+"/new", "a new project's\n", 0o644)
+		changed(t, r, stamp, drkWordTime+1)
+		changed(t, r, folder, drkWordTime+1)
+		drkApply(t, p, r)
+		drkGone(t, r, word, record)
+		if got := drkRead(t, r+folder+"/new"); got != "a new project's\n" {
+			t.Errorf("the cleanup changed the new folder: %q", got)
+		}
 	})
 }
 
@@ -2608,6 +2743,9 @@ func TestDevLaunchRemoveKitGuide(t *testing.T) {
 		"counts the launcher's answers, not folders removed", "Never delete below the runtime folder by hand.", "A reboot is the only other way.",
 		"until root removes `period-start.tmp` in the project's recordings folder",
 		"still has its old mark: step 1 removes it first",
+		"The agent kit writes the stamp in one step only, `stamp` of its `--write`", "Its `--update` leaves the stamp as it is",
+		"A project without recordings shows no such trace", "The age rule can also move that time: then the word is typed again",
+		"A removal that stopped and has its record is not judged by this",
 		"restart the dev render broker after removing the entry",
 	} {
 		if !strings.Contains(flat, want) {
