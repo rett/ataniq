@@ -55,10 +55,16 @@ func gitEnv(extra ...string) []string {
 	}, extra...)
 }
 
-// fixtureGit runs git in dir with the fixture environment.
+// fixtureGit runs git in dir with the fixture environment. Git starts no
+// maintenance of its own after the command: that goes on in the background and
+// changes the object folder while a test walks it. The settings do not reach the
+// other side of a push, so that side gets the one it reads.
 func fixtureGit(t *testing.T, g gitenv.Git, dir string, env []string, args ...string) string {
 	t.Helper()
-	cmd := exec.Command(g.Path, args...)
+	if args[0] == "push" {
+		args = append([]string{"push", "--receive-pack='" + g.Path + "' -c receive.autogc=false receive-pack"}, args[1:]...)
+	}
+	cmd := exec.Command(g.Path, append([]string{"-c", "gc.auto=0", "-c", "maintenance.auto=false"}, args...)...)
 	cmd.Dir = dir
 	cmd.Env = env
 	var out, errb bytes.Buffer
