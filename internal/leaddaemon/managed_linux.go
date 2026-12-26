@@ -105,6 +105,7 @@ const managedKeysFile = "keys.log"
 type ManagedConfig struct {
 	Config
 	devExpiryConfig
+	devHandoverConfig
 
 	// Instance is the daemon's instance, the state root's.
 	Instance instanceid.Identity
@@ -314,6 +315,12 @@ type managedDaemon struct {
 	sendBuilt bool
 	// interruptBuilt says the same of interrupt.
 	interruptBuilt bool
+	// kept are the leads of an earlier daemon that this one took back. It is
+	// written before the daemon is ready and only read afterwards.
+	kept keptLeads
+	// handoverTaken says that the start got as far as takeHandover, whatever
+	// that found.
+	handoverTaken bool
 }
 
 func (m *managedDaemon) trace(s string) {
@@ -374,7 +381,13 @@ func RunManaged(ctx context.Context, cfg ManagedConfig) error {
 			}
 		}()
 	}
-	return m.run(ctx)
+	err := m.run(ctx)
+	if err == nil && !m.handoverTaken {
+		// The start was ended before it took the handover. After an error the
+		// caller removes the file, but this start counts as a run that ended.
+		m.dropHandover()
+	}
+	return err
 }
 
 func (m *managedDaemon) checkConfig() error {
@@ -473,6 +486,14 @@ func (m *managedDaemon) run(ctx context.Context) error {
 			m.stopped("socket-lock")
 		}
 	}()
+	// A handover that the daemon before may have left is taken now, as soon as
+	// both locks are held, so that nobody else takes it. A start that is refused
+	// or ended before this line removes the file unused (RemoveHandover). So the
+	// file stays for a later start only if this one is killed before, or cannot
+	// remove it. The leads are taken back after the composition (reattach).
+	m.handoverTaken = true
+	handed := m.takeHandover()
+	defer handed.wipe()
 	if ctx.Err() != nil {
 		return nil
 	}
@@ -545,6 +566,10 @@ func (m *managedDaemon) run(ctx context.Context) error {
 	if m.cfg.composed != nil {
 		m.cfg.composed(m)
 	}
+	// Every launch that the restart pass found open is in the closing set. The
+	// leads that are proven to run on leave it here, before the daemon answers
+	// a desk and before the closer begins.
+	m.reattach(serveCtx, handed)
 	m.trace("ready")
 	if m.Ready != nil {
 		m.Ready(socket)
@@ -557,6 +582,7 @@ func (m *managedDaemon) run(ctx context.Context) error {
 	}()
 	listeners := m.serveListeners(serveCtx)
 	m.logf("%s", controlLine(m.controls()))
+	m.logHandoverLine()
 	loopCtx, loopCancel := context.WithCancel(serveCtx)
 	loopDone := make(chan struct{})
 	go func() {
@@ -602,7 +628,11 @@ func (m *managedDaemon) run(ctx context.Context) error {
 			"a listener or the launch check did not stop within %s; the registry is left open and the daemon lock held, the socket lock too, and all end with this process", m.ShutdownGrace)}
 	}
 	if !abandoned {
-		m.closeStores()
+		// Nothing runs any more and both locks are still held. Only a stop
+		// that was asked for hands its leads over, not a server that failed.
+		if pin, sealed := m.closeStoresSealed(); serveErr == nil {
+			m.handOver(pin, sealed)
+		}
 	}
 	if s := m.cfg.Starts; s != nil {
 		s.bind(nil, managedPlanner{})
@@ -1528,17 +1558,21 @@ func (m *managedDaemon) shutdownListeners(ls *managedListeners, loopCancel conte
 	return ok
 }
 
-// closeStores closes the seat's key list and the control journal.
-func (m *managedDaemon) closeStores() {
+// closeStoresSealed closes the seat's key list and the control
+// journal. It passes on whether the journal was sealed and the digest of
+// the sealed pin (closeSealed); without a journal nothing was sealed.
+func (m *managedDaemon) closeStoresSealed() (digest string, sealed bool) {
 	m.startWorkers.Wait()
 	if m.keys != nil {
 		m.keys.Close()
 	}
 	if m.journal != nil {
-		if err := m.journal.Close(); err != nil {
+		var err error
+		if digest, sealed, err = m.journal.closeSealed(); err != nil {
 			m.logf("control journal shutdown: %s", SafeText(err.Error()))
 		}
 	}
+	return digest, sealed
 }
 
 // loop is the launch check loop (N6 4.3), from Ready until the daemon stops:

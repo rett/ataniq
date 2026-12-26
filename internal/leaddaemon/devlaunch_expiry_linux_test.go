@@ -3,6 +3,7 @@
 package leaddaemon
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"net"
@@ -98,6 +99,82 @@ func serveExpiryDaemon(t *testing.T, x *mrRun) *managedDaemon {
 	go func() { defer close(done); m.loop(ctx) }()
 	t.Cleanup(func() { cancel(); <-done })
 	return m
+}
+
+// A registry that cannot be read does not show that the role has a later launch:
+// the watcher of a kept lead's end goes on until the lead is stopped. Only a
+// registry that shows another launch, or none, ends it without a stop.
+func TestDevLaunchKeptLeadExpiryReadError(t *testing.T) {
+	h := newRSHost(t, time.Hour, 5*time.Hour)
+	l := h.restart(rsAlpha)[0]
+	x := h.start(1, nil)
+	h.back(x, l)
+	k, ok := x.m.kept.find(l.role, l.id)
+	if !ok {
+		t.Fatal("the lead's own end was not noted")
+	}
+
+	// m is the daemon with a clock of its own, which stands at the lead's end.
+	clock := leadunit.NewFakeClock(k.waiver.NotAfter)
+	k.end = NewDevExpiry(k.waiver.NotAfter, clock.Now, nil)
+	m := &managedDaemon{daemon: daemon{log: x.log}, drive: x.m.drive}
+	m.Clock = clock
+	// watch runs the watcher. The context that it returns ends with it, or after
+	// 30 s with another error.
+	watch := func(k keptLead) context.Context {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		t.Cleanup(cancel)
+		go func() { defer cancel(); m.watchKeptLead(ctx, k) }()
+		return ctx
+	}
+	wantEnded := func(watcher context.Context) {
+		t.Helper()
+		if <-watcher.Done(); watcher.Err() != context.Canceled {
+			t.Fatalf("the watcher goes on\nlog:\n%s", x.log)
+		}
+	}
+
+	// A closed registry answers every read with an error.
+	broken := newMRRig(t).reg
+	ctl, err := managedController(broken, launcherFuncs(x.m.launch), nil, refusePreflight{}, h.clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := broken.Close(); err != nil {
+		t.Fatal(err)
+	}
+	m.reg, m.ctl = broken, ctl
+	watcher := watch(k)
+	for range 2 {
+		if err := clock.BlockUntil(watcher, 1); err != nil {
+			t.Fatalf("the watcher gave the lead up after a read error: %v\nlog:\n%s", err, x.log)
+		}
+		if !x.has(l) || len(h.signals(l)) != 0 {
+			t.Fatal("a read error changed something")
+		}
+		clock.Advance(managedRetryMax)
+	}
+	if err := clock.BlockUntil(watcher, 1); err != nil {
+		t.Fatal(err)
+	}
+	m.reg, m.ctl = x.m.reg, x.m.ctl
+	clock.Advance(managedRetryMax)
+	wantEnded(watcher)
+	if s := h.signals(l); !bytes.Equal(s, []byte{brokerwire.DevExpirySignal, brokerwire.DevExpirySignal}) || !m.launchClosed(l.role, l.id) || x.has(l) {
+		t.Fatalf("the lead was not stopped after a good read: signals %x\nlog:\n%s", s, x.log)
+	}
+
+	later := h.lead(x, rsAlpha)
+	unlisted, never := k, k
+	unlisted.launch.Intent = strings.Repeat("e", unitid.IntentLen)
+	never.role = mrRole(t, rsBeta)
+	for name, k := range map[string]keptLead{"closed": k, "not listed any more": unlisted, "no launch": never} {
+		wantEnded(watch(k))
+		if len(h.signals(later)) != 0 || !x.has(later) || x.m.launchClosed(later.role, later.id) {
+			t.Fatalf("%s: a later launch of the role was touched", name)
+		}
+	}
+	h.stop(x)
 }
 
 func TestDevExpiry(t *testing.T) {

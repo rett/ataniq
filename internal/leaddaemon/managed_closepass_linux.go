@@ -61,6 +61,8 @@ type launchCloser struct {
 
 	mu      sync.Mutex
 	pending map[leadrole.Role]*pendingClose
+	// ran says that run was called: from then on takeOut removes nothing.
+	ran bool
 	// kick wakes the loop when a close is put in the set.
 	kick chan struct{}
 }
@@ -140,6 +142,27 @@ func (c *launchCloser) name(role leadrole.Role, p *pendingClose) *pendingClose {
 		return n
 	}
 	return nil
+}
+
+// takeOut takes the role out of the set without a close, and says whether it
+// did. It is for a launch that is shown to run on as it did before a restart.
+// It removes only a close that names exactly this launch, that nobody is
+// trying and that has not been tried with success, and only before run is
+// called: once the loop runs, a close may have begun, and a launch in the set
+// is closed. The caller holds the role's lifecycle lock.
+func (c *launchCloser) takeOut(role leadrole.Role, launch assignment.LaunchID) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	p := c.pending[role]
+	if c.ran || p == nil || p.unnamed || p.launch != launch || !p.attempt.TryLock() {
+		return false
+	}
+	defer p.attempt.Unlock()
+	if p.proof != nil {
+		return false
+	}
+	delete(c.pending, role)
+	return true
 }
 
 // left says how many roles are still closing.
@@ -242,6 +265,9 @@ func (c *launchCloser) closeLocked(ctx context.Context, role leadrole.Role, p *p
 // cancelled context ends it, its close under that context failing, and its
 // launch is the next restart pass's.
 func (c *launchCloser) run(ctx context.Context) {
+	c.mu.Lock()
+	c.ran = true
+	c.mu.Unlock()
 	if c.onStop != nil {
 		defer c.onStop()
 	}
@@ -315,10 +341,12 @@ func registryLaunch(reg *leadregistry.Registry) func(leadrole.Role) (assignment.
 // restartPass is the restart pass's start (N7 section 7): from the registry
 // alone, before the daemon is ready, it puts in the closing set every managed
 // role whose newest launch may still hold a unit or an open name, to be closed
-// by the loop with the reason daemon-restart. A restart resumes nothing and
-// adopts nothing, so a released lead is stopped like any other, and the pass
-// does not ask whether one was. Per role, for its newest launch (the role's
-// current one):
+// by the loop with the reason daemon-restart. A released lead is put in the set
+// like any other, and the pass does not ask whether one was. A lead leaves the
+// set without a close only in the dev launch build, after a planned restart and
+// before the loop begins, when every check of devlaunch_reattach_linux.go shows
+// that it runs on as it did (takeOut). Per role, for its newest launch (the
+// role's current one):
 //
 //   - the holder's entry is open, whatever the workload's shows: the close;
 //   - the holder's entry is closed and the workload's is open: the close;
@@ -377,7 +405,7 @@ func restartPass(reg *leadregistry.Registry, c *launchCloser, logf func(string, 
 		c.pend(role, launch, leadlifecycle.RetireIfNeverSent, codeDaemonRestart)
 	}
 	if n := c.left(); n > 0 {
-		logf("restart: %d managed launch(es) may still hold a unit or an open name; each is closed (%s), and its role refuses a start until then", n, codeDaemonRestart)
+		logf(restartPassLine, n, codeDaemonRestart)
 	}
 	return nil
 }

@@ -172,8 +172,9 @@ As root, on the scratch machine only:
 5. Never add this rule on the authority host or the AI host: AP14 refuses a
    `NOPASSWD` rule there.
 6. When `deploy.sh --run` says `refused: helper-mismatch`, reinstall the
-   helper (step 2) from the commit the lead deploys: `deploy.sh` checks the
-   helper's hash against its own checkout's on every run. It compares it with
+   helper (step 2) from the checkout that the lead runs `deploy.sh` in, also with
+   `--rev`: `deploy.sh` checks the helper's hash against that checkout's file on
+   every run. It compares it with
    the working tree's `deploy-root.sh`, not with the copy in `REV`: a
    `--rev` whose helper differs from the checkout's still deploys when the
    installed helper matches the working tree's. A change to the helper, such
@@ -183,7 +184,8 @@ As root, on the scratch machine only:
    `ataniq-intake` to the kit, every `deploy.sh --run` is refused until the
    owner has reinstalled the helper from that commit or a later one with the
    same helper, and from then on a deploy from a checkout without that change
-   is refused the same way. The lead may reinstall it too: see
+   is refused the same way. So does the change that keeps the running leads over
+   a deploy. The lead may reinstall it too: see
    [What the lead may type on the scratch machine](#what-the-lead-may-type-on-the-scratch-machine).
 
 **After the key-add change merges**, the owner, or the lead as step 6 says,
@@ -257,8 +259,11 @@ about control readiness.
 
 The helper checks the active main PID and systemd invocation ID. It
 requires a new invocation and reads up to two matching journal messages
-from that main process's output on this boot. It tries up to ten times,
-with a three-second timeout per journal query. It requires exactly
+from that main process's output on this boot. It tries up to fifteen times,
+with a three-second timeout per journal query. Five of the fifteen are for the
+time that the daemon may take to take its leads back
+([the leads over a deploy](#the-leads-over-a-deploy)), because it writes this
+line after that. The helper requires exactly
 
 ```text
 ataniqd: managed-controls journal=ready desk=ready admin=ready seat_gate=ready
@@ -378,21 +383,20 @@ scripts/go-tool.sh build -trimpath`, into `build/seat/`) and the release
 intake (the hook's line, into `build/intake/`). It does no git
 write. It refuses before any copy when the preflight fails: the helper
 on `HOST` must answer its own hash, equal to this checkout's
-`deploy-root.sh`, and `check: ok`. After the build and before anything is
-copied, the script asks `HOST` once, as the lead's own user over the same ssh
-and without sudo, for the loaded managed lead units (`systemctl list-units
---all` of the `ataniq-m2-` names, ended by the line `leads: listed`). It
-refuses with `leads-loaded` while one is loaded, and with `leads-unknown` when
-the answer cannot be read (ssh or systemctl failed, or the reply lacks the end
-line), because the install's restart of the running dev daemon ends every
-running lead. `--end-leads` takes that refusal away and nothing else: the
-script prints what the listing found and goes on, and it stops no lead itself.
-The check is one look: a lead started after it still ends with the restart,
-and a daemon restart outside a deploy is not guarded. The script judges each executable's build
+`deploy-root.sh`, `check: ok` and `leads before N`. After the build and before
+anything is copied, the script asks `HOST` once, as the lead's own user over the
+same ssh and without sudo, for the loaded managed lead units (`systemctl
+list-units --all` of the `ataniq-m2-` names, ended by the line `leads: listed`),
+and prints what is loaded. It refuses with `leads-unknown` when the answer cannot
+be read (ssh or systemctl failed, or the reply lacks the end line). A loaded unit
+does not stop the script. The helper looks again on `HOST` and refuses when
+running leads would end: see [The leads over a deploy](#the-leads-over-a-deploy),
+also for `--end-leads`. The script judges each executable's build
 information (the seven dev ones, the witness and the render pair among them,
 carry exactly the dev launch tag, the three shared ones and the intake no tag,
 and the seat is judged as below),
-copies the twelve executables and their manifest into the lead's stage folder
+copies the twelve executables and their manifest (and with `--end-leads` the
+file `END-LEADS`) into the lead's stage folder
 `~/.cache/ataniq-devlaunch/stage` on `HOST`, runs the helper's `install`,
 judges its reply (the smoke check), empties the stage and prints the commit,
 `HOST`, the twelve hashes and what is now pinned. The smoke check holds that
@@ -404,6 +408,8 @@ restart. A failed daemon on either side fails the smoke check.
 So does a unit that was not running before the install and is
 running (or starting, reloading or stopping) after it, since
 it may run the old executable: restart that unit by hand, or deploy again.
+So does a reply in which a line about the leads is missing or out of its place,
+or in which a lead that was to be kept has ended.
 
 A running dev anchor relay keeps the old executable because neither
 `deploy.sh` nor `deploy-root.sh` restarts its unit. After the deploy, the lead restarts
@@ -443,20 +449,128 @@ prints the names, the executables, the commands and the sudo rule above, and
 runs the script's judgments over samples; `deploy-root.sh --self-test` runs
 the helper's built-in cases over sample trees in a temporary folder.
 
+### The leads over a deploy
+
+A deploy restarts the running dev daemon. A managed lead runs on over that
+restart when the running daemon and the new one fit together. What is kept is
+the lead's program, its sandbox and its conversation. A view of the lead ends
+with the old daemon: open it again. A window to control the lead ends too: ask
+for a new one. The daemon guide says how the new daemon takes a lead back:
+[leads that run on over a planned restart](../../docs/lead-daemon.md#leads-that-run-on-over-a-planned-restart).
+
+**Before the first rename** the helper looks once at the loaded managed units and
+makes a plan:
+
+| Plan | When | What the helper does |
+| --- | --- | --- |
+| `none` | No managed unit is loaded. | It installs. |
+| `keep` | The running daemon has said `managed-handover format=F auth=A-B` in its log. The new daemon's file, run as the lead's own user, prints `lead-handover format=F auth=C-D`. The formats are equal, and the range of the new one holds the whole range of the running one. A dev waiver is installed. | It installs, and counts the leads after the restart. |
+| `end` | Everything else: a line that is missing, of another form or there in two versions, a range that is too narrow, a daemon that does not run. | It refuses with `leads-would-end`, and nothing is renamed. With `--end-leads` it installs. |
+
+If the units cannot be listed, or the answer is not understood, the helper
+refuses with `leads-unknown`.
+
+**`--end-leads`** says that running leads may end. It takes away the refusal
+`leads-would-end` of the helper and the refusal `leads-unknown` of the script,
+and nothing else. The helper's own `leads-unknown` stays. The flag travels as the
+file `END-LEADS` in the stage, with one fixed content. The helper refuses any
+other content (`stage`). Neither program stops a lead itself.
+
+**After the restart** two witnesses must agree when the plan was `keep`. The
+helper lists the units again: each lead's holder must still run. The new daemon
+says in its log how many leads it took back and how many it closed. If a holder
+is gone, if the daemon closed too many or took back too few, or if one of the
+answers is missing, the helper says
+`failed: leads ended, or are not shown to run on` with the reason, and exits 1.
+The new programs stay installed.
+
+The daemon's number of closed leads is that of the launches that are open in its
+registry and that it did not take back. A lead that was already closing before
+the deploy is one of them, until its stop is proven. So the helper counts at its
+look the holders that are closing or ended (`leads closing N`), and the daemon may
+close up to `N`. More than that is a failure.
+
+What else to know:
+
+- **The first deploy of this change still ends the leads.** The daemon that runs
+  then is from before it and has no such line, so the plan is `end`. The same is
+  true for a deploy back to a build from before it.
+- **A fix of the holder, the probe or the hook does not reach a running lead.**
+  The lead goes on with the files that it was started with. It gets the new ones
+  only when it is stopped at the desk and started again. That is what
+  `leads holder-build differs` tells: this deploy brings another holder, probe or
+  hook than the installed one. The line compares with the installed files and not
+  with what a lead runs. After such a deploy the next one can say `same` while a
+  lead still runs on the older files.
+- **"Planned" means that root installed a newer activation record**, which a
+  deploy does with the waiver's new epoch. A daemon that is restarted by hand
+  after a renewal of the waiver counts as planned too. Without a newer record a
+  restart by hand ends the leads. No kit guards a restart by hand:
+  a daemon restart outside a deploy is not guarded.
+- **A lead ends with the waiver that it was started under**, also when a later
+  one is installed by then.
+- The helper's look is one look. A lead that starts after it is not in the plan.
+  A start that is still under way during the look can end with the restart; the
+  count after the restart then fails. With the plan `none` nothing was to be kept,
+  so the deploy is a success. If the daemon closed a lead all the same,
+  `deploy.sh` ends its summary with one line: `notice: a lead started during the
+  deploy and ended with the daemon's restart, or the daemon closed one that had
+  ended before`. The daemon's numbers do not tell the two apart. So ask for no
+  start during a deploy.
+- The plan says what the two builds can do. The new daemon still checks each
+  lead, and can close one, for example when its stop was ordered, or when the
+  host's `kernel.yama.ptrace_scope` is below 2. The count after the restart shows
+  that.
+- **A lead that ended by itself and was not stopped at the desk** is still open in
+  the registry, and the new daemon closes it. `leads closing` counts it only while
+  systemd still lists its ended holder. So with the plan `keep` the deploy can say
+  `failed: leads`, although no running lead ended. Stop such a lead at the desk
+  before a deploy.
+
+### Ending a lead without the daemon
+
+When the daemon does not come up after a restart, the leads do not end with it.
+The helper then says `failed: controls` and
+`leads may run without a daemon, see "Ending a lead without the daemon" in the guide`.
+
+First try to get the daemon up again: with a running daemon the desk's stop is
+the way to end a lead. A new start of the daemon is no way to keep the leads. It
+closes every lead that it cannot take back, and a handover file is good for one
+start within 120 seconds.
+
+If the daemon cannot be started and a lead must end sooner than its waiver, the
+way is the owner's runbook
+[ending the managed leads of one instance while the daemon is down](../../docs/lead-daemon.md#ending-the-managed-leads-of-one-instance-while-the-daemon-is-down).
+Take the dev launch names from its table. It stops the slice of the instance and
+so ends every lead of it. There is no written way to end only one of them. It has
+not been run on a host. It is the owner's to type, as root by hand: it is not
+among the steps that
+[the lead may type](#what-the-lead-may-type-on-the-scratch-machine).
+
+Without any step, the launcher ends an open lead by itself when the end of the
+waiver that it was started under passes, while the launcher runs.
+
 ### Exit codes
 
-- 0: deployed, and the smoke check passed.
+Both programs use the same three:
+
+- 0: deployed, and the smoke check passed. For the helper: `check: ok` or
+  `install: ok`.
 - 1: something was installed, and a later step or the smoke check failed
-  (`smoke: DETAIL`, or the helper's `failed: DETAIL`).
-- 2: refused before any install (`refused: CODE DETAIL`), or usage.
+  (`smoke: DETAIL`, or the helper's `failed: DETAIL`). `failed: leads` is one of
+  them: leads ended although they were to be kept.
+- 2: refused before any install (`refused: CODE DETAIL`), or usage. The refusals
+  `leads-would-end` and `leads-unknown` are among them.
 
 A signal ends `deploy.sh` with 2 before its install step and with 1 from it
 on, and the helper with 2 before its first rename and with 1 from it on.
 
 `deploy.sh`'s own refusal codes are `root`, `host`, `rev`, `not-prepared`
 (`HOST` did not run the helper: no helper, no sudo rule, or ssh failing),
-`helper-mismatch`, `leads-loaded`, `leads-unknown`, `build`, `build-info` and
-`stage`; a refusal of the helper
+`helper-mismatch` (the helper on `HOST` is not this checkout's `deploy-root.sh`:
+reinstall it from this checkout's file, also with `--rev`, step 2 of
+[the one-time steps](#the-owners-one-time-steps-on-the-scratch-machine)),
+`leads-unknown`, `build`, `build-info` and `stage`; a refusal of the helper
 is printed as the helper wrote it.
 
 ## The helper's output
@@ -469,6 +583,14 @@ One item per line, exactly:
   proxy's service have settled. If a render unit or the egress proxy's service
   is active, the helper also read the UTC clock and checked the waiver's signing
   window, expiry and dev sunset.
+- `leads before N`, also in check mode: the number of running leads, which is the
+  number of loaded holder units that are not closing or ended;
+- `leads plan keep|end|none`: see
+  [The leads over a deploy](#the-leads-over-a-deploy);
+- `leads holder-build same|differs`: whether the new holder, probe and hook equal
+  the installed ones;
+- `leads closing N`: the number of loaded holder units that were closing or ended
+  already at the helper's look;
 - `installed NAME HEX`: twelve lines, in order;
 - `pin digests written`;
 - `pin waiver written` or `pin waiver absent`;
@@ -483,6 +605,11 @@ One item per line, exactly:
 - `startline ataniq-dev-launcher.service ok|missing|not-restarted`;
 - `controls ataniq-dev-daemon.service ready|not-restarted` must occur once
   and agree with the daemon's restart action for the smoke check to pass.
+- `leads after reattached R closed C`: the counts of the new daemon's line
+  `managed-leads handed=H reattached=R closed=C`. It is `leads after
+  not-restarted` when the daemon did not run and was not restarted, and `leads
+  after no-line` when the new daemon wrote no such line, as a build from before
+  it. With the plan `keep` a missing line is a failure instead;
 - `install: ok`;
 - `refused: CODE DETAIL`, exit 2: nothing was renamed into place;
 - `failed: DETAIL`, exit 1: after a rename. One of them is
@@ -493,7 +620,13 @@ One item per line, exactly:
   as read, and `deploy.sh` judges it.
 - `failed: controls` means the helper could not confirm daemon startup or
   the daemon changed state. It omits `install: ok` and the caller reports
-  a smoke failure without a deployment summary.
+  a smoke failure without a deployment summary. One more line follows, which
+  says that leads may run without a daemon: see
+  [Ending a lead without the daemon](#ending-a-lead-without-the-daemon).
+- `failed: leads ended, or are not shown to run on: REASON; the programs stay
+  installed`: leads that were to be kept have ended, or the helper cannot show
+  that they run. Also with another plan, when the daemon's line about the leads
+  cannot be understood.
 
 The helper's refusal codes:
 
@@ -505,7 +638,8 @@ The helper's refusal codes:
   writable by group or others;
 - `unsafe-file`: the digests file or the waiver breaks the reader's rule;
 - `not-sudo`: not run as root through sudo from a plain account;
-- `stage`: the stage or a staged file is not as it must be;
+- `stage`: the stage or a staged file is not as it must be, the optional file
+  `END-LEADS` among them;
 - `manifest`: the manifest is not the twelve lines `HEX  NAME` (a stage and
   manifest of an older kit's seven to eleven, without the witness, the render
   pair or the intake, are refused too, `stage` or `manifest`);
@@ -530,6 +664,11 @@ The helper's refusal codes:
   The detail names the gate, the control journal or the seat journal.
 - `control-store` means the managed store failed the pre-replacement
   metadata check or could not be inspected.
+- `leads-unknown`: the managed units could not be listed within five seconds, or
+  the answer was not understood, so a lead may be running. In check mode too;
+- `leads-would-end`: the daemon's restart would end the running leads, and the
+  stage holds no `END-LEADS`. The detail says why. Stop the leads at the desk
+  first, or give `--end-leads`;
 - `interrupted`: a signal arrived before installation;
 - `unit-state`: a unit state query failed or the unit has not settled.
   The helper checks the daemon, the seat, the two render units and the egress

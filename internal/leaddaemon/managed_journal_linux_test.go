@@ -3,7 +3,9 @@ package leaddaemon
 import (
 	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -420,5 +422,169 @@ func TestManagedJournalRestartSealFailure(t *testing.T) {
 	closeSweepStores(t, m)
 	if next := tryComposeDeskFixture(t, newMRRun(t, r)); next.desk != nil {
 		t.Fatal("served failed shutdown")
+	}
+}
+
+// closeStores is closeStoresSealed for a test that has no use for the seal,
+// in the form that t.Cleanup takes.
+func (m *managedDaemon) closeStores() { _, _ = m.closeStoresSealed() }
+
+func pinDigest(t *testing.T, r *mrRig) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(r.state, controlPin))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(b))
+}
+
+func TestManagedJournalSealFact(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		sealed bool
+		err    error // of the close; nil when it reports none
+		spoil  func(t *testing.T, r *mrRig, j *managedJournal)
+	}{
+		{"sealed", true, nil, func(*testing.T, *mrRig, *managedJournal) {}},
+		{"broken", false, nil, func(_ *testing.T, _ *mrRig, j *managedJournal) { j.Break() }},
+		{"inactive", false, nil, func(t *testing.T, _ *mrRig, j *managedJournal) {
+			if err := j.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"failed sync", false, os.ErrPermission, func(_ *testing.T, _ *mrRig, j *managedJournal) {
+			j.fault = func(stage string) error {
+				if stage == "sync" {
+					return os.ErrPermission
+				}
+				return nil
+			}
+		}},
+		{"failed rename", false, os.ErrNotExist, func(t *testing.T, r *mrRig, j *managedJournal) {
+			// The last read before the rename comes after the sync of the
+			// new seal. Remove the seal there and the rename itself fails.
+			synced := false
+			j.fault = func(stage string) error {
+				switch {
+				case stage == "sync":
+					synced = true
+				case stage == "read" && synced:
+					if err := os.Remove(filepath.Join(r.state, controlSeal)); err != nil {
+						t.Error(err)
+					}
+				}
+				return nil
+			}
+		}},
+		{"failed release", false, os.ErrClosed, func(t *testing.T, _ *mrRig, j *managedJournal) {
+			// The seal is published, but the close still reports an error.
+			if err := j.history.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newMRRig(t)
+			m := composeDeskFixture(t, newMRRun(t, r))
+			tc.spoil(t, r, m.journal)
+			digest, sealed, err := m.journal.closeSealed()
+			if !errors.Is(err, tc.err) {
+				t.Fatalf("close: %v, want %v", err, tc.err)
+			}
+			want := ""
+			if tc.sealed {
+				want = pinDigest(t, r)
+			}
+			if sealed != tc.sealed || digest != want {
+				t.Fatalf("sealed %v with digest %q, want %v with %q", sealed, digest, tc.sealed, want)
+			}
+		})
+	}
+
+	// closeStoresSealed passes the same fact on.
+	r := newMRRig(t)
+	m := composeDeskFixture(t, newMRRun(t, r))
+	if digest, sealed := m.closeStoresSealed(); !sealed || digest != pinDigest(t, r) {
+		t.Fatalf("closeStoresSealed: sealed %v with digest %q", sealed, digest)
+	}
+	if digest, sealed := m.closeStoresSealed(); sealed || digest != "" {
+		t.Fatalf("second closeStoresSealed: sealed %v with digest %q", sealed, digest)
+	}
+	if digest, sealed := new(managedDaemon).closeStoresSealed(); sealed || digest != "" {
+		t.Fatalf("no journal: sealed %v with digest %q", sealed, digest)
+	}
+}
+
+func TestManagedJournalAcceptedSeal(t *testing.T) {
+	r := newMRRig(t)
+	clock := &restartClock{newMRSleeper(), time.Now().Add(time.Hour)}
+	opts := controljournal.Options{Now: clock.Now, Rand: rand.Reader}
+	// open also gives the journal of a refused open, which the caller of
+	// openManagedJournal never sees.
+	open := func(fault func(string) error) (j, tried *managedJournal, err error) {
+		j, err = openManagedJournal(r.state, filepath.Join(r.state, "control"), filepath.Join(r.state, SeatGateDirName),
+			r.id.Binding, opts, false, mrBoot, func(j *managedJournal) error {
+				tried, j.fault = j, fault
+				return nil
+			})
+		return j, tried, err
+	}
+	refused := func(fault func(string) error) {
+		t.Helper()
+		j, tried, err := open(fault)
+		if err == nil || j != nil || tried == nil {
+			t.Fatal("open was not refused after the seal was read", err)
+		}
+		if tried.acceptedSeal != "" {
+			t.Fatalf("refused open kept %q", tried.acceptedSeal)
+		}
+	}
+
+	// The first open accepts the seal of the initializer.
+	given := pinDigest(t, r)
+	for range 2 {
+		j, _, err := open(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if j.acceptedSeal != given {
+			t.Fatalf("accepted %q, the close gave %q", j.acceptedSeal, given)
+		}
+		if pinDigest(t, r) == given {
+			t.Fatal("the open left the old seal in place")
+		}
+		digest, sealed, err := j.closeSealed()
+		if err != nil || !sealed || digest == given {
+			t.Fatal(digest, sealed, err)
+		}
+		given = digest
+	}
+
+	// Refused before the seal is accepted: a retry still accepts it.
+	clock.now = clock.now.Add(-time.Nanosecond)
+	refused(nil)
+	clock.now = clock.now.Add(time.Nanosecond)
+	j, _, err := open(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j.acceptedSeal != given {
+		t.Fatalf("retry accepted %q, the close gave %q", j.acceptedSeal, given)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Refused after it: the new run is added, but its pin is not written.
+	wrote := false
+	refused(func(stage string) error {
+		if stage == "write" {
+			wrote = true
+			return os.ErrPermission
+		}
+		return nil
+	})
+	if !wrote {
+		t.Fatal("refused before the new run")
 	}
 }
