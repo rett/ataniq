@@ -27,7 +27,7 @@ func fakePath(t *testing.T, goScript string) string {
 func fakePathWithout(t *testing.T, goScript string, omit ...string) string {
 	t.Helper()
 	dir := t.TempDir()
-	for _, name := range []string{"git", "make", "sh", "dirname", "cat", "grep", "wc"} {
+	for _, name := range []string{"git", "make", "sh", "dirname", "cat", "grep", "wc", "flock"} {
 		if slices.Contains(omit, name) {
 			continue
 		}
@@ -259,6 +259,26 @@ func TestDoctorMissingGrep(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "invoked")); err == nil {
 		t.Fatal("an action ran Go without grep")
+	}
+}
+
+// Doctor reports a missing flock on its own line, fails and still makes the Go
+// checks, which need none. Bootstrap refuses before it runs Go.
+func TestDoctorMissingFlock(t *testing.T) {
+	dir, pin := fixture(t)
+	path := fakePathWithout(t, "printf x > invoked\nprintf 'go version go"+pin+" linux/amd64\\n'\n", "flock")
+	if out, err := runHelper(t, dir, path, "bootstrap"); err == nil || out != "missing: flock\n" {
+		t.Fatalf("bootstrap without flock: %s %v", out, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "invoked")); err == nil {
+		t.Fatal("bootstrap ran Go without flock")
+	}
+	out, err := runHelper(t, dir, path, "doctor")
+	if err == nil || !strings.Contains(out, "\nmissing: flock\n") || !strings.Contains(out, "\nok: go version go"+pin+" ") || !strings.Contains(out, "\nok: module dependencies available") {
+		t.Fatalf("doctor without flock: %s %v", out, err)
+	}
+	if !strings.Contains(agentInstructions(t), " grep, flock and a Go bootstrap driver ") {
+		t.Error("the prerequisite list does not name flock")
 	}
 }
 

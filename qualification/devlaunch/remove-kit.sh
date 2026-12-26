@@ -55,8 +55,9 @@
 # down to the project's inputs folder and to the launcher's folder is root's
 # and closed to group and others, or the kit reads no file in them
 # (inputs-parent), as the agent kit and the dev bring-up make them (root:root
-# 0755). Any other agent runs only --dry and --self-test, never as root, as the
-# repository's rule file says.
+# 0755). The folders from / down to this script's own are judged the same way
+# (script-owner). Any other agent runs only --dry and --self-test, never as root,
+# as the repository's rule file says.
 #
 # The kit never runs git, ssh, sudo, su, runuser, an editor, an interpreter, or
 # any file of the workspace, the upstream or the managed executable folder;
@@ -71,13 +72,13 @@
 # capture: the plan names the exports folder alone. It asks no daemon and
 # restarts nothing.
 #
-# SAMPLE STAND-INS. A sample has no real account numbers, account database,
-# unit manager, process table or mount table, no root and no clock of its own.
-# Each of these facts is read through one function with two bodies, the
-# host's and the sample's: fact_numbers (the owner of a file and the find
-# predicate of the two accounts), fact_accounts, fact_units, fact_procs,
-# fact_mounts, fact_clock, fact_chown and fact_root (root's removal of a
-# read-only tree). The sample bodies read sample files below ROOT and take
+# SAMPLE STAND-INS. A sample has no real account numbers, account database, unit
+# manager, process table or mount table, no root and no clock of its own. Each
+# of these facts is read through one function with two bodies, the host's and
+# the sample's: fact_numbers (the owner of a file and the find predicate of the
+# two accounts), fact_target (what a link leads to), fact_accounts, fact_units,
+# fact_procs, fact_mounts, fact_clock, fact_chown and fact_root (root's removal
+# of a read-only tree). The sample bodies read sample files below ROOT and take
 # getent, userdel, groupdel, systemctl and chown from ROOT/tools by their full
 # path, never from PATH.
 # In a sample a file belongs to UID:GID when its name starts with oUID_GID_,
@@ -91,8 +92,13 @@
 # temporary folder must be no link itself: else "refused: sample".
 #
 # PATH is fixed to the system folders as the first command of --run only:
-# --dry and every --self-test form leave PATH alone. POSIX sh, awk and GNU
-# coreutils and findutils; Linux only.
+# --dry and every --self-test form leave PATH alone. POSIX sh, awk, GNU
+# coreutils and findutils and flock of util-linux; Linux only.
+#
+# One run at a time: --run and --self-test run hold an exclusive lock (flock) on
+# the sandbox inputs folder for the whole of a plan or an apply. The lock is on an
+# open descriptor of the folder: it writes nothing and ends with the kit. Any
+# account that can read the folder can hold it too, and then every run refuses.
 #
 # Exit status: 0 done; 1 a self-test that failed, or a step that failed or
 # stopped during the apply (the steps applied before it are named); 2 refused
@@ -111,6 +117,7 @@ ME=remove-kit.sh
 # The layout, each value from its source.
 L_CONFIG=/etc/ataniq-devlaunch # hostlayout dev ConfigDir
 L_LIB=/usr/lib/ataniq-devlaunch # hostlayout dev LibDir
+L_AGENTS=/usr/lib/ataniq-devlaunch-agents # hostlayout dev AgentsDir
 L_LAUNCHER_PROJECTS=/etc/ataniq-devlaunch/launcher/projects # hostlayout dev LauncherProjects
 L_SANDBOX_INPUTS=/etc/ataniq-devlaunch/sandbox-inputs # hostlayout dev SandboxInputs
 L_INSTANCE_RUN=/run/ataniq-devlaunch-instance # hostlayout dev InstanceRun
@@ -141,7 +148,7 @@ file etc/ataniq/roster-anchor
 # --self-test form takes them from ROOT/tools. TOOLS_SAMPLE are run by the
 # self-test forms alone: mkdir and cp build a sample (--self-test tree) and
 # chmod makes a sample tree writable (fact_root).
-TOOLS='id awk sed tr cat wc find stat date mv rm rmdir ls sha256sum getent userdel groupdel systemctl chown'
+TOOLS='id awk sed tr cat wc find stat date mv rm rmdir ls sha256sum flock getent userdel groupdel systemctl chown'
 TOOLS_HOST='getent userdel groupdel systemctl chown'
 TOOLS_SAMPLE='mkdir cp chmod'
 
@@ -149,16 +156,17 @@ TOOLS_SAMPLE='mkdir cp chmod'
 # no root command on the host), desk (at the desk), collector (the coordinating
 # lead, as the collecting account), root, lead (a root step that the lead types
 # on the scratch machine, each logged) and root, owner (a root step of the
-# owner's: the word file, with the lead's exception above).
+# owner's: the word file, with the lead's exception above). The word comes before
+# every other root step of the removal.
 K_WHO='
 commit owner
 stop desk
 end-login owner
 collect collector
 compare collector
+word root, owner
 exchange-off root, lead
 retire root, lead
-word root, owner
 plan root, lead
 apply root, lead
 tell-daemon root, lead
@@ -187,7 +195,8 @@ K_GATE_NOTE='the render broker reads this file once at its start: after removing
 # folders, as host paths.
 K_UNIT_DIRS='/etc/systemd/system /run/systemd/system /run/systemd/transient /usr/lib/systemd/system /etc/systemd/user /run/systemd/user /usr/lib/systemd/user'
 K_TMPFILES_DIRS='/etc/tmpfiles.d /run/tmpfiles.d /usr/lib/tmpfiles.d'
-K_NAMED_FILES='/etc/sudoers /etc/cron.allow /etc/cron.deny /etc/at.allow /etc/at.deny'
+K_CRON_DIRS='/etc/cron.d /etc/cron.hourly /etc/cron.daily /etc/cron.weekly /etc/cron.monthly /etc/cron.yearly'
+K_NAMED_FILES='/etc/sudoers /etc/crontab /etc/anacrontab /etc/cron.allow /etc/cron.deny /etc/at.allow /etc/at.deny'
 K_TEMP_DIRS='/tmp /var/tmp /dev/shm'
 
 NL='
@@ -199,6 +208,7 @@ ROOTP=''
 CASE=''
 ST=''
 HERE=''
+TYPED=''
 RUN_MODE=''
 A_PROJECT='' A_CONFIRM='' A_STOP=''
 ERR=''
@@ -557,6 +567,22 @@ fact_numbers() {
   fi
 }
 
+# fact_target LINK: FACT, the stat line of what the link LINK (a path that find
+# printed) leads to, followed to its end, or "absent". In a sample the link holds
+# a clean path below ROOT, and what lies there is not followed again.
+fact_target() {
+  if [ "$SAMPLE" = 1 ]; then
+    _fl=$(find -P "$1" -maxdepth 0 -printf %l) || return 1
+    case $_fl in
+      "$ROOT"/*) path_form "$_fl" || refuse sample 'a link of the sample leads to no clean path' ;;
+      *) refuse sample 'a link of the sample leads out of ROOT' ;;
+    esac
+    fact_numbers stat "${_fl#"$ROOT"}" || return 1
+  else
+    FACT=$(stat -L -c '%u %g %a %h %s %Y %F' -- "$1" 2> /dev/null) || FACT=absent
+  fi
+}
+
 # fact_accounts passwd|group KEY: FACT, the entry of KEY (a name or a number), or
 # empty when there is none. fact_accounts list|groups: FACT, every account's or
 # every group's entry. fact_accounts userdel|groupdel NAME: deletes the account
@@ -588,16 +614,20 @@ fact_accounts() {
 }
 
 # fact_units list: FACT, the loaded units whose names start with
-# L_UNIT_PREFIX. fact_units user UNIT: FACT, the unit's User property.
+# L_UNIT_PREFIX. fact_units exchange: FACT, the loaded units of the project's
+# exchange: its socket and the instances of its service. fact_units user UNIT:
+# FACT, the unit's User property.
 fact_units() {
   if [ "$SAMPLE" = 1 ]; then
     case $1 in
       list) FACT=$("$ROOT/tools/systemctl" list-units --all --full --plain --no-legend --no-pager "$L_UNIT_PREFIX*") || return 1 ;;
+      exchange) FACT=$("$ROOT/tools/systemctl" list-units --all --full --plain --no-legend --no-pager "$K_EXCHANGE_UNIT$A_PROJECT.socket" "$K_EXCHANGE_UNIT$A_PROJECT@*") || return 1 ;;
       user) FACT=$("$ROOT/tools/systemctl" show --property=User --value "$2") || return 1 ;;
     esac
   else
     case $1 in
       list) FACT=$(systemctl list-units --all --full --plain --no-legend --no-pager "$L_UNIT_PREFIX*") || return 1 ;;
+      exchange) FACT=$(systemctl list-units --all --full --plain --no-legend --no-pager "$K_EXCHANGE_UNIT$A_PROJECT.socket" "$K_EXCHANGE_UNIT$A_PROJECT@*") || return 1 ;;
       user) FACT=$(systemctl show --property=User --value "$2") || return 1 ;;
     esac
   fi
@@ -726,7 +756,7 @@ cfv() {
 
 # gather_env: the markers, the dev folder, the programs and the script.
 gather_env() {
-  F_MARKER='' F_DEVCONFIG=yes F_MISSING='' F_SCRIPT=''
+  F_MARKER='' F_DEVCONFIG=yes F_MISSING='' F_SCRIPT='' F_TYPED=''
   if [ -n "$CASE" ]; then
     cfv marker ''
     F_MARKER=$CFV
@@ -736,6 +766,8 @@ gather_env() {
     F_MISSING=$CFV
     cfv script.stat ''
     F_SCRIPT=$CFV
+    cfv script.typed ''
+    F_TYPED=$CFV
     return 0
   fi
   for _ge in $(printf '%s' "$L_MARKERS" | awk 'NF == 2 { print $1 ":" $2 }'); do
@@ -766,6 +798,7 @@ gather_env() {
   done
   if [ "$RUN_MODE" = run ]; then
     F_SCRIPT=$(stat -c '%u %g %a %h %s %Y %F' -- "$0") || F_SCRIPT=absent
+    if [ "$TYPED" != "$HERE" ]; then F_TYPED=$TYPED; fi
   fi
 }
 
@@ -821,6 +854,7 @@ gather_files() {
   gather_file record "$D_RECORD" || return 1
   gather_file word "$D_WORD" || return 1
   gather_file mark "$D_MARK" || return 1
+  gather_file stamp "$D_STAMP" || return 1
   if [ -n "$CASE" ]; then
     cfv now 0
     F_NOW=$CFV
@@ -1076,17 +1110,16 @@ search_words() { own_words search "$@"; }
 # nouser_words MOUNT NESTS: the count of files without an owner or a group.
 nouser_words() { own_words nouser "$@"; }
 
-# AWK_MOUNTS reads four parts, each ended by a line "=": the workspace, the
-# upstream and the project's recordings folder, the other projects' workspaces,
-# the rest of the prune list, then the
-# mount table. Per mount point (the last mount of a point counts) it prints
-# "search MP" with a line "nest MP2" for each mount point below it, "note btrfs
-# MP" for a searched btrfs mount, "skipped TYPE MP" for a network or user-space
-# mount and "skipped below-workspace" for a mount at or below another project's
-# workspace; nothing for a kernel view, a mount below one, or a mount at or below
-# the rest of the prune list. "own" says a mount lies at or below the workspace,
-# the upstream or the recordings folder (chown would cross it, rm would stop at
-# it), "bad" a line or a point the search cannot take.
+# AWK_MOUNTS reads three parts, the first two ended by a line "=": the workspace,
+# the upstream and the project's recordings folder, the other projects'
+# workspaces, then the mount table. Per mount point (the last mount of a point
+# counts) it prints "search MP" with a line "nest MP2" for each mount point below
+# it, "note btrfs MP" for a searched btrfs mount, "skipped TYPE MP" for a network
+# or user-space mount and "skipped below-workspace" for a mount at or below another
+# project's workspace; nothing for a kernel view or a mount below one. "own" says a
+# mount lies at or below the workspace, the upstream or the recordings folder
+# (chown would cross it, rm would stop at it), "bad" a line or a point the search
+# cannot take.
 AWK_MOUNTS='
 function below(a, b) { return b == "/" ? a != "/" : index(a, b "/") == 1 }
 function under(a, b) { return a == b || below(a, b) }
@@ -1094,7 +1127,7 @@ BEGIN {
   kernel = " proc sysfs cgroup cgroup2 securityfs debugfs tracefs configfs bpf pstore efivarfs autofs binfmt_misc devpts "
   net = " nfs nfs4 cifs fuse "
 }
-sec < 3 { if ($0 == "=") sec++; else if ($0 != "") { if (sec == 0) own[++no] = $0; else if (sec == 1) other[++nt] = $0; else prune[++np] = $0 }; next }
+sec < 2 { if ($0 == "=") sec++; else if ($0 != "") { if (sec == 0) own[++no] = $0; else other[++nt] = $0 }; next }
 $0 == "" { next }
 {
   sep = 0
@@ -1122,7 +1155,6 @@ END {
       }
     }
     if (c != "kernel") for (k = 1; k <= nt; k++) if (under(mp, other[k])) c = "other"
-    if (c == "search") for (k = 1; k <= np; k++) if (under(mp, prune[k])) c = "pruned"
     if (c == "net") print "skipped " type[mp] " " mp
     else if (c == "other") print "skipped below-workspace"
     else if (c == "search") {
@@ -1134,15 +1166,14 @@ END {
 }
 '
 
-# mount_plan: M_PLAN from F_MOUNTS and the prune list; M_SKIPPED, its skipped
+# mount_plan: M_PLAN from F_MOUNTS and the workspaces; M_SKIPPED, its skipped
 # and note lines, odd bytes replaced.
 mount_plan() {
   _mp_own=$S_WS
   if [ -n "$W_UPSTREAM" ]; then _mp_own="$_mp_own$NL$W_UPSTREAM"; fi
   if recordings_left; then _mp_own="$_mp_own$NL$D_REC"; fi
   _mp_other=$(printf '%s\n' "$S_OTHERS" | awk '$1 == "OTHER" { print $9 }')
-  _mp_rest="$L_SANDBOX_INPUTS/$A_PROJECT"
-  M_PLAN=$(printf '%s\n=\n%s\n=\n%s\n=\n%s\n' "$_mp_own" "$_mp_other" "$_mp_rest" "$F_MOUNTS" | awk "$AWK_MOUNTS") || {
+  M_PLAN=$(printf '%s\n=\n%s\n=\n%s\n' "$_mp_own" "$_mp_other" "$F_MOUNTS" | awk "$AWK_MOUNTS") || {
     fail foreign-files 'the mount table cannot be read'
     return 1
   }
@@ -1265,8 +1296,11 @@ AWK_UNITFILES='
 }
 '
 
-# gather_units: F_UNITS, the loaded units of the two accounts and the units
-# whose files name them.
+# gather_units: F_UNITS, the loaded units of the two accounts, the loaded units
+# of the project's exchange and the units whose files name an account. An
+# exchange unit counts by its name alone, whole up to .socket or @, so that the
+# units of a project alpha-2 are not alpha's: a socket whose unit file is gone
+# still listens, and no file names its account any more.
 gather_units() {
   if [ -n "$CASE" ]; then
     cfv units ''
@@ -1297,6 +1331,12 @@ gather_units() {
   done <<EOF
 $_gu_list
 EOF
+  fact_units exchange || {
+    fail units 'systemctl list-units failed'
+    return 1
+  }
+  _gu_list=$(printf '%s\n' "$FACT" | awk -v u="$K_EXCHANGE_UNIT$A_PROJECT" '{ for (i = 1; i <= NF; i++) if ($i == u ".socket" || index($i, u "@") == 1) { print $i; break } }') || return 1
+  if [ -n "$_gu_list" ]; then F_UNITS="$F_UNITS$_gu_list$NL"; fi
   _gu_files=''
   for _gu in $K_UNIT_DIRS; do
     place_dir "$_gu"
@@ -1365,7 +1405,9 @@ strip_root() {
   STRIPPED=$(printf '%s\n' "$1" | awk -v r="$ROOTP" '{ if (index($0, r "/") == 1) print substr($0, length(r) + 1); else if (index($0, "unreadable " r "/") == 1) print "unreadable " substr($0, length(r) + 12); else print }') || return 1
 }
 
-# gather_refs: F_REFS, the files that name either account (never their text).
+# gather_refs: F_REFS, the files that name either account (never their text). A
+# link in a cron folder is read as cron does, through the link: one that leads to
+# no regular file of root's is refused.
 gather_refs() {
   if [ -n "$CASE" ]; then
     cfv refs ''
@@ -1377,7 +1419,7 @@ gather_refs() {
     place "$_gr"
     if [ -f "$P" ]; then _gr_files="$_gr_files$P$NL"; fi
   done
-  for _gr in /etc/sudoers.d $K_TMPFILES_DIRS; do
+  for _gr in /etc/sudoers.d $K_CRON_DIRS $K_TMPFILES_DIRS; do
     place_dir "$_gr"
     [ -d "$P" ] || continue
     _gr_f=$(find -P "$P" -type f -print) || {
@@ -1386,6 +1428,33 @@ gather_refs() {
     }
     if [ -n "$_gr_f" ]; then _gr_files="$_gr_files$_gr_f$NL"; fi
   done
+  _gr_bad=''
+  for _gr in $K_CRON_DIRS; do
+    place_dir "$_gr"
+    [ -d "$P" ] || continue
+    _gr_f=$(find -P "$P" -type l -print) || {
+      fail references "the folder $_gr cannot be listed"
+      return 1
+    }
+    while IFS= read -r _gr_l; do
+      [ -n "$_gr_l" ] || continue
+      fact_target "$_gr_l" || {
+        fail references "a link in the folder $_gr cannot be read"
+        return 1
+      }
+      case $FACT in
+        '0 '*' regular file' | '0 '*' regular empty file') _gr_files="$_gr_files$_gr_l$NL" ;;
+        *) _gr_bad="$_gr_bad$_gr_l$NL" ;;
+      esac
+    done <<EOF
+$_gr_f
+EOF
+  done
+  if [ -n "$_gr_bad" ]; then
+    strip_root "${_gr_bad%"$NL"}" || return 1
+    fail references "these links of the cron folders lead to no regular file of root's; remove them or repair them by hand:$NL$(cap_list "$(printf '%s\n' "$STRIPPED" | tr -c '\012 -~' '?')")"
+    return 1
+  fi
   _gr_hits=''
   if [ -n "$_gr_files" ]; then
     _gr_hits=$(printf '%s' "$_gr_files" | awk -v words=" $S_HU $S_WU " "$AWK_TOKENS") || return 1
@@ -1485,6 +1554,10 @@ judge_env() {
       fail script-owner "this script is not root's, or its group or others may write it"
       return 1
     fi
+  fi
+  if [ -n "$F_TYPED" ]; then
+    fail script-owner "a link lies on the way to this script: type its path without one"
+    return 1
   fi
 }
 
@@ -1732,6 +1805,9 @@ cleanup_only() {
 # step 14 wrote the mark and stopped before it removed the word. The times are
 # whole seconds, so an equal one is spent. Step 1 removes the old mark only
 # after this judgement, so a spent word never outlives the mark by the kit.
+# A stamp that is not older than the word says that the project was provisioned
+# again after the word: the word was not given for that one. Step 2 removes the
+# stamp, so a removal that stopped after it goes on.
 judge_word() {
   W_COMMITS='' W_RECORDINGS='' W_UPSTREAM='' W_GIVEN='' W_TIME=''
   if cleanup_only; then
@@ -1742,7 +1818,7 @@ judge_word() {
     return 0
   fi
   if [ "$F_word_ST" = absent ]; then
-    fail no-word "$D_WORD is missing: the owner types it (--dry prints its form)"
+    fail no-word "$D_WORD is missing: a word file is needed (--dry prints its form)"
     return 1
   fi
   set -- $F_word_ST
@@ -1804,17 +1880,24 @@ judge_word() {
       ;;
   esac
   if [ "$_jw_time" -gt "$F_NOW" ]; then
-    fail word-old "$D_WORD has a time in the future: the owner types it again"
+    fail word-old "$D_WORD has a time in the future: type it again"
     return 1
   fi
   if [ $((F_NOW - _jw_time)) -gt $((K_WORD_HOURS * 3600)) ]; then
-    fail word-old "$D_WORD is more than $K_WORD_HOURS hours old: the owner types it again"
+    fail word-old "$D_WORD is more than $K_WORD_HOURS hours old: type it again"
     return 1
   fi
   if [ "$F_mark_ST" != absent ]; then
     set -- $F_mark_ST
     if ! [ "$_jw_time" -gt "$6" ]; then
-      fail word-spent "$D_WORD was given for the earlier removal of $A_PROJECT: it is not younger than that removal's mark $D_MARK: the owner types a new one"
+      fail word-spent "$D_WORD was given for the earlier removal of $A_PROJECT: it is not younger than that removal's mark $D_MARK: a new word file is needed"
+      return 1
+    fi
+  fi
+  if [ "$F_stamp_ST" != absent ]; then
+    set -- $F_stamp_ST
+    if ! [ "$_jw_time" -gt "$6" ]; then
+      fail word-spent "$D_WORD is not younger than the stamp $D_STAMP: $A_PROJECT was provisioned again after the word: a new word file is needed"
       return 1
     fi
   fi
@@ -1823,6 +1906,23 @@ judge_word() {
   W_RECORDINGS=$(printf '%s\n' "$_jw" | awk '/^RECORDINGS / { print $2 }')
   W_UPSTREAM=$(printf '%s\n' "$_jw" | awk '/^UPSTREAM / { print substr($0, 10) }')
   W_GIVEN=$(printf '%s\n' "$_jw" | awk '/^GIVEN / { print substr($0, 7) }')
+}
+
+# judge_started: a lead that started after the word spends it. A start with
+# recording makes a new file in the project's recordings folder, so a folder that
+# changed at the time of the word or later refuses. A start that records nothing
+# new directly in the folder shows no such trace. A record of this removal ends
+# this check only when the stamp is gone too: no lead starts after step 2, and
+# later steps change the folder themselves. Between step 1 and step 2 a lead can
+# still start. A record beside an old mark is of the earlier removal (old_mark).
+judge_started() {
+  if [ "$F_record_ST" != absent ] && [ "$F_stamp_ST" = absent ] && ! old_mark; then return 0; fi
+  _jst=$(printf '%s\n' "$F_CHAIN_recordings" | awk '$1 == "self" && $3 != "absent" { print $8 }')
+  [ -n "$_jst" ] || return 0
+  if ! [ "$W_TIME" -gt "$_jst" ]; then
+    fail word-spent "$D_WORD is not younger than the last change of the recordings folder $D_REC: a lead started after the word, or the age rule changed the folder: a new word file is needed"
+    return 1
+  fi
 }
 
 # AWK_SHARED reads the OTHER lines of the projects file and prints how another
@@ -1839,11 +1939,29 @@ $1 == "OTHER" {
 }
 '
 
+# components PATH: CN, the number of components of an absolute clean path.
+components() {
+  _cm=${1#/}
+  CN=1
+  while :; do
+    case $_cm in
+      */*)
+        _cm=${_cm#*/}
+        CN=$((CN + 1))
+        ;;
+      *) break ;;
+    esac
+  done
+}
+
 # judge_relations: the workspace and the upstream are neither, nor hold, nor lie
-# in the folders of the kit's layout, the script's folder and the temporary
-# folders; the upstream is not related to the workspace or another project's.
+# in the folders of the kit's layout, the managed executable folder and the
+# installed agents' among them, the script's folder and the temporary folders; the
+# workspace has at least three components, so that a wrong line never names a
+# folder like /srv or /var/lib; the upstream is not related to the workspace or
+# another project's.
 judge_relations() {
-  _jl_fixed="$L_SANDBOX_INPUTS $L_CONFIG $L_INSTANCE_RUN $L_RECORDINGS $L_RECORDING_SWITCH $HERE $K_TEMP_DIRS"
+  _jl_fixed="$L_SANDBOX_INPUTS $L_CONFIG $L_LIB $L_AGENTS $L_INSTANCE_RUN $L_RECORDINGS $L_RECORDING_SWITCH $HERE $K_TEMP_DIRS"
   _js=$(printf '%s\n' "$S_OTHERS" | awk -v hu="$S_HU" -v wu="$S_WU" -v nums=" $NUMS " -v ws="$S_WS" -v want="$A_PROJECT" "$AWK_SHARED")
   if [ -n "$_js" ]; then
     fail shared-account "another line of $L_LAUNCHER_PROJECTS shares with $A_PROJECT:$NL$(cap_list "$_js")"
@@ -1855,6 +1973,11 @@ judge_relations() {
       return 1
     fi
   done
+  components "$S_WS"
+  if [ "$CN" -lt 3 ]; then
+    fail path-form "the workspace $S_WS has fewer than three components"
+    return 1
+  fi
   [ -n "$W_UPSTREAM" ] || return 0
   if ! path_form "$W_UPSTREAM"; then
     fail word-form "the upstream $W_UPSTREAM is not an absolute path of components of A-Z a-z 0-9 . _ -"
@@ -1879,22 +2002,12 @@ K_UP_HAND='an upstream of another form is removed by hand, and the word names no
 # three components and its last one is NAME or NAME.git.
 judge_upstream_name() {
   [ -n "$W_UPSTREAM" ] || return 0
-  _jn=${W_UPSTREAM#/}
-  _jn_n=1
-  while :; do
-    case $_jn in
-      */*)
-        _jn=${_jn#*/}
-        _jn_n=$((_jn_n + 1))
-        ;;
-      *) break ;;
-    esac
-  done
-  if [ "$_jn_n" -lt 3 ]; then
+  components "$W_UPSTREAM"
+  if [ "$CN" -lt 3 ]; then
     fail upstream-form "the upstream $W_UPSTREAM has fewer than three components: $K_UP_HAND"
     return 1
   fi
-  case $_jn in
+  case ${W_UPSTREAM##*/} in
     "$A_PROJECT" | "$A_PROJECT.git") ;;
     *)
       fail upstream-form "the last component of the upstream $W_UPSTREAM is not $A_PROJECT or $A_PROJECT.git: $K_UP_HAND"
@@ -2167,7 +2280,7 @@ judge_hits() {
     return 1
   fi
   if [ -n "$F_UNITS" ]; then
-    fail units "units of the two accounts are loaded or named in a unit file:$NL$(cap_list "$F_UNITS")"
+    fail units "units of the two accounts or of the project's exchange are loaded, or a unit file names an account (for a unit $K_EXCHANGE_UNIT$A_PROJECT do the step exchange-off again):$NL$(cap_list "$F_UNITS")"
     return 1
   fi
 }
@@ -2203,6 +2316,26 @@ judge_foreign() {
     fail foreign-files "$(count_lines "$T_OTHER") files of the two accounts lie outside /tmp, /var/tmp and /dev/shm (a folder is listed once, nothing below it):$NL$(cap_list "$T_OTHER")"
     return 1
   fi
+}
+
+# judge_inputs_mount: no mount lies at or below the project's inputs folder. Step 3
+# would stop at one in lead.d after other files are gone, and no search enters the
+# folder. The cleanup removes there too, so it is held to this as well. A line with
+# fewer than five fields names no mount point that can be judged: it counts as a hit.
+judge_inputs_mount() {
+  _jm=$(printf '%s\n' "$F_MOUNTS" | awk -v d="$L_SANDBOX_INPUTS/$A_PROJECT" '
+    NF < 5 { short = 1 }
+    $5 == d || index($5, d "/") == 1 { hit = 1 }
+    END { print hit ? "hit" : short ? "short" : "none" }') || _jm=''
+  case $_jm in
+    none) return 0 ;;
+    short)
+      fail foreign-files "the mount table holds a line with fewer than five fields, so a mount at or below the project's inputs folder $L_SANDBOX_INPUTS/$A_PROJECT cannot be ruled out: look at /proc/self/mountinfo"
+      return 1
+      ;;
+  esac
+  fail foreign-files "a mount lies at or below the project's inputs folder $L_SANDBOX_INPUTS/$A_PROJECT: unmount it first"
+  return 1
 }
 
 # prune_list [after]: P_LIST, the paths the search never enters. The project's
@@ -2377,6 +2510,15 @@ EOF
     p 'search: none: the two accounts were deleted before the mark was written'
   else
     p "search: $(count_lines "$T_HITS") hits of the two accounts, all in /tmp, /var/tmp and /dev/shm"
+    # Step 10 prints at most K_HITS of them: the digest of the whole list binds
+    # the plan to every one.
+    if [ -n "$T_HITS" ]; then
+      _bp_sum=$(printf '%s\n' "$T_HITS" | sha256sum) || {
+        fail tools 'sha256sum failed'
+        return 1
+      }
+      p "search sha256: ${_bp_sum%% *}"
+    fi
   fi
   p "step 1 record: $ST_1"
   if old_mark; then
@@ -2412,7 +2554,7 @@ EOF
   plan_recordings
   p "step 10 temp: $ST_10"
   if [ -n "$T_HITS" ]; then p "$(cap_list "$T_HITS")"; fi
-  pcheck 10 "$ST_10" listing 'the search lists in the temporary folders exactly the hits above'
+  pcheck 10 "$ST_10" listing 'the search lists in the temporary folders exactly the hits of the whole list'
   fact_numbers pred search
   _bp_pred=$(printf '%s\n' "$PRED" | awk '{ printf "%s%s", s, $0; s = " " }')
   for _bp in $K_TEMP_DIRS; do
@@ -2462,12 +2604,17 @@ print_plan() {
 
 # plan_cleanup: the plan of cleanup_only. The accounts are read for one note
 # alone, and the workspace, the upstream and the recordings folder for what the
-# plan says of them. Another project's removal under way is refused as before. No
-# other check runs: a folder, a file, a process, a unit, an
-# entry or a line of the projects file that has one of the old paths, names or
-# numbers now was made since, and it neither stops the cleanup nor is touched.
+# plan says of them. The checks before this one have refused as in any run: the
+# host, the script, the tools, the folders, the lock, the projects file, the record
+# and the mark. Of the checks of a removal, another project's removal under way and a
+# mount in the project's inputs folder still refuse. No other check runs: a folder, a
+# file, a process, a unit, an entry or a line of the projects file that has one of
+# the old paths, names or numbers now was made since, and it neither stops the
+# cleanup nor is touched.
 plan_cleanup() {
   judge_removing || return 1
+  gather_mounts || return 1
+  judge_inputs_mount || return 1
   gather_accounts || return 1
   read_accounts
   gather_upstream_repo || {
@@ -2480,10 +2627,28 @@ plan_cleanup() {
   build_plan
 }
 
-# plan_all: every refusal, then the plan. Status 1 with ERR on a refusal.
+# plan_all: every refusal, then the plan. Status 1 with ERR on a refusal. Its
+# three parts are apart because run_body closes the lock's descriptor for the
+# programs of the third.
 plan_all() {
+  plan_front || return 1
+  take_lock || return 1
+  plan_rest
+}
+
+# plan_front: the checks of the host, and of the folders that are locked and read.
+plan_front() {
   gather_env || return 1
   judge_env || return 1
+  # The folders of this script, under --run and in a case of the self-test: who
+  # may write in one of them may put another script in its place.
+  if [ "$RUN_MODE" = run ] || [ -n "$CASE" ]; then
+    gather_chain script "$HERE" || {
+      fail script-owner 'the folders of this script cannot be read'
+      return 1
+    }
+    judge_chain script script-owner strict || return 1
+  fi
   # The folders that hold the word, the record, the mark and the projects
   # file, before any file in them is read.
   gather_chain inputs "$L_SANDBOX_INPUTS/$A_PROJECT" || {
@@ -2496,6 +2661,40 @@ plan_all() {
     return 1
   }
   judge_chain launcher inputs-parent strict || return 1
+}
+
+# take_lock: the exclusive lock on the sandbox inputs folder, on descriptor 9.
+# It is one lock for every project, because no two removals may run at once.
+take_lock() {
+  if [ -n "$CASE" ]; then
+    cfv lock free
+    F_LOCK=$CFV
+  else
+    place_dir "$L_SANDBOX_INPUTS"
+    if [ ! -d "$P" ] || [ ! -r "$P" ]; then
+      fail inputs-parent "$L_SANDBOX_INPUTS is no folder that can be opened: each run locks it"
+      return 1
+    fi
+    exec 9< "$P"
+    _tl_rc=0
+    flock -n 9 || _tl_rc=$?
+    case $_tl_rc in
+      0) F_LOCK=free ;;
+      1) F_LOCK=taken ;;
+      *)
+        fail tools "flock of $L_SANDBOX_INPUTS failed (exit $_tl_rc)"
+        return 1
+        ;;
+    esac
+  fi
+  if [ "$F_LOCK" != free ]; then
+    fail busy "another run of this kit or another program holds the lock on $L_SANDBOX_INPUTS: wait until it has ended; root finds the holder with lslocks"
+    return 1
+  fi
+}
+
+# plan_rest: every other check, then the plan.
+plan_rest() {
   gather_files || return 1
   judge_projects || return 1
   judge_mark || return 1
@@ -2530,6 +2729,7 @@ plan_all() {
     return 1
   }
   judge_chain recordings recordings-parent || return 1
+  judge_started || return 1
   gather_chain switches "${D_CAPTURE_SWITCH%/*}" || {
     fail recordings-switch "the folders of $D_CAPTURE_SWITCH cannot be read"
     return 1
@@ -2552,6 +2752,7 @@ plan_all() {
   gather_ipc || return 1
   prune_list
   gather_mounts || return 1
+  judge_inputs_mount || return 1
   mount_plan || return 1
   gather_search || return 1
   judge_foreign || return 1
@@ -2828,9 +3029,19 @@ apply_plan() {
   say "$K_AGE_RULE"
 }
 
-# run_body: the plan of the host (or of the sample) and its apply.
+# run_body: the plan of the host (or of the sample) and its apply, under the lock.
+# "9<&-" closes the lock's descriptor for every program that run_locked starts, so
+# that no program holds the lock longer than the kit. The shell itself keeps the
+# descriptor until the group ends: it saves it to restore it, under a number that
+# no program inherits.
 run_body() {
-  plan_all || refuse_err
+  plan_front || refuse_err
+  take_lock || refuse_err
+  { run_locked; } 9<&-
+}
+
+run_locked() {
+  plan_rest || refuse_err
   print_plan
   if [ -z "$A_CONFIRM" ]; then
     say "nothing changed: to apply this plan, run again with --confirm $DIGEST"
@@ -2871,7 +3082,13 @@ do_dry() {
   dry_step end-login "the agent kit's end-login and remove-login, for a lead that holds a login of the owner's account."
   dry_step collect 'with the lead stopped, one last ataniq-intake fetch --remote through the exchange.'
   dry_step compare "ataniq-intake branches: compare the lead's ref in the exchange mirror with the hash the lead last showed, and show the owner."
-  dry_step exchange-off "the agent kit's step exchange-off, after the last fetch and before every other root step: a socket that is still on starts a process as the workload account at each connection. Type every command, also when an earlier one says that the unit is not loaded or that its file does not exist. The last must not print active. The commands:"
+  dry_step word "type the word file $_d/lead.remove, root's, mode 0600, one link, at most $K_WORD_HOURS hours before the apply, and before any root step below, in exactly this form:"
+  say "    project $_n"
+  say '    login ended'
+  say '    commits collected'
+  say '    recordings delete'
+  say "  or commits given-up with one line given-up REFNAME for each ref given up, recordings keep to keep the recordings, and a line upstream /ABSOLUTE/PATH to remove the upstream too."
+  dry_step exchange-off "the agent kit's step exchange-off, after the last fetch and the word, and before every other root step: a socket that is still on starts a process as the workload account at each connection. Type every command, also when an earlier one says that the unit is not loaded or that its file does not exist. The last must not print active. The commands:"
   dry_cmd "systemctl stop $_u.socket"
   dry_cmd "systemctl disable $_u.socket"
   dry_cmd "systemctl stop '$_u@*.service'"
@@ -2880,16 +3097,10 @@ do_dry() {
   dry_cmd "systemctl is-active $_u.socket"
   dry_step retire "$L_LIB/$L_DAEMON_EXE admin retire --project $_n"
   say "  It must print $_n: retired N, then $_n: removed no, and exit 0. On a line $_n: left M (CODES) between them, type it again."
-  dry_step word "type the word file $_d/lead.remove, root's, mode 0600, one link, at most $K_WORD_HOURS hours before the apply, in exactly this form:"
-  say "    project $_n"
-  say '    login ended'
-  say '    commits collected'
-  say '    recordings delete'
-  say "  or commits given-up with one line given-up REFNAME for each ref given up, recordings keep to keep the recordings, and a line upstream /ABSOLUTE/PATH to remove the upstream too."
   dry_step plan "$ME --run --project $_n"
   dry_step apply 'the same with --confirm DIGEST'
   dry_step tell-daemon "$L_LIB/$L_DAEMON_EXE admin retire --project $_n"
-  say "  The same command once more: the daemon reads the mark of the removal, and the last line must be $_n: removed yes."
+  say "  The same command once more, after the apply: the daemon reads the mark of the removal, and the last line must be $_n: removed yes."
   say "The plan of --run, in this order; each step is do or already from what the host holds:"
   say "  1 record: write $_d/lead.removing (root, 0600): the line, the four numbers, the two names, the word's choices; an old $_d/lead.removed of an earlier removal is removed first"
   say "  2 stamp: remove $_d/lead.provisioned"
@@ -3068,7 +3279,7 @@ st_tables() {
   _stm=$(printf '%s\n' "$L_MARKERS" | awk 'NF == 2 { n++ } END { print n + 0 }')
   if [ "$_stm" = 9 ]; then st_ok 'markers: nine rows'; else st_bad "markers: $_stm rows, want 9"; fi
   _stw=$(printf '%s\n' "$K_WHO" | awk 'NF { printf "%s ", $1 }')
-  if [ "$_stw" = 'commit stop end-login collect compare exchange-off retire word plan apply tell-daemon ' ]; then
+  if [ "$_stw" = 'commit stop end-login collect compare word exchange-off retire plan apply tell-daemon ' ]; then
     st_ok 'the order of a removal: eleven steps'
   else
     st_bad "the order of a removal is $_stw"
@@ -3208,7 +3419,7 @@ tree_main() {
   mkd 0755 /facts /tools
   put 0644 /facts/units "ataniq-m2-0123456789abcdef0123456789abcdef-workload.service ataniq-dev-w02$NL"
   put 0644 /facts/now "1700000000$NL"
-  put 0644 /facts/files "$L_SANDBOX_INPUTS/alpha/lead.remove 0 0 600 1 1699999940$NL"
+  put 0644 /facts/files "$L_SANDBOX_INPUTS/alpha/lead.remove 0 0 600 1 1699999940$NL$L_SANDBOX_INPUTS/alpha/lead.provisioned - - - - 1699980000$NL$L_RECORDINGS/alpha - - - - 1699990000$NL"
   for _tt in $TOOLS_HOST; do
     place "/tools/$_tt"
     cp -- "$ST/tools/$_tt" "$P" || refuse sample "cannot copy the stand-in $_tt"
@@ -3303,6 +3514,8 @@ case ${1-} in
     shift
     parse_opts 'project confirm' "$@" || refuse_err
     HERE=$(cd -P -- "$_dir" && pwd -P) || refuse usage 'cannot find the folder of this script'
+    # TYPED is the folder as it was typed: another text than HERE has a link in it.
+    TYPED=$(cd -L -- "$_dir" && pwd -L) || refuse usage 'cannot find the folder of this script'
     run_body
     ;;
   --dry)

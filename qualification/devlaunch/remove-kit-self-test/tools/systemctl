@@ -1,8 +1,8 @@
 #!/bin/sh
 # The sample's stand-in of systemctl, which --self-test tree copies to
 # ROOT/tools. ROOT/facts/units holds one loaded unit a line, "UNIT USER".
-# "systemctl list-units ... PATTERN" prints them in the form of --plain
-# --no-legend; "systemctl show --property=User --value UNIT" prints the unit's
+# "systemctl list-units ... PATTERN..." prints them all, whatever the patterns, in
+# the form of --plain --no-legend; "systemctl show --property=User --value UNIT" prints the unit's
 # user. Any other verb fails. It appends its arguments to ROOT/tools/calls and
 # changes nothing.
 set -eu

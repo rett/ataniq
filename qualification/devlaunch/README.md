@@ -834,7 +834,10 @@ Each call is `remove-kit.sh`, a mode and the mode's arguments, in this order:
   that project exists. It refuses a host that shows a production marker
   or lacks the dev configuration folder. The script must be root's: from the
   deployed commit, root copies it with `install -o root -g root -m 0755` into a
-  folder that only root may write.
+  folder that only root may write. Every folder from `/` down to that one is root's,
+  no link and closed to group and others, or the kit refuses (`script-owner`). A
+  folder below `/tmp` is refused, and one below `/root` is right. Type the script's
+  path without a link.
 - The lead types the word file only for a throwaway project that never held a
   login: see
   [What the lead may type on the scratch machine](#what-the-lead-may-type-on-the-scratch-machine).
@@ -860,31 +863,62 @@ as root: on the scratch machine they are the lead's, each logged.
 | `end-login` | owner | The agent kit's `end-login` and `remove-login`, for a lead that holds a login: see [The owner's sign-in](#the-owners-sign-in). |
 | `collect` | collector | With the lead stopped, one last `ataniq-intake fetch --remote`: see [A remote source](../../docs/lead-intake.md#a-remote-source). |
 | `compare` | collector | `ataniq-intake branches`: compare the lead's ref in the exchange mirror with the hash the lead last showed, and show the owner. A difference that the owner gives up is named in the word file. |
+| `word` | root, owner | The owner types the word file, or the lead for [some throwaway projects](#what-the-lead-may-type-on-the-scratch-machine). No step marked `root` is typed before it. |
 | `exchange-off` | root, lead | The agent kit's step of that name, all six commands: see [The exchange units](#the-exchange-units). |
 | `retire` | root, lead | `ataniqd-devlaunch admin retire --project NAME`, which removes the runtime folders of the project's launches: see [Runtime files and the admin retire](#runtime-files-and-the-admin-retire). |
-| `word` | root, owner | The owner types the word file, or the lead for [some throwaway projects](#what-the-lead-may-type-on-the-scratch-machine). |
 | `plan` | root, lead | `remove-kit.sh --run` with `--project NAME`: read the plan. |
 | `apply` | root, lead | The same command with `--confirm DIGEST`. |
-| `tell-daemon` | root, lead | `admin retire` once more: the daemon reads the mark of the removal. The last line must be `NAME: removed yes`. |
+| `tell-daemon` | root, lead | `admin retire` once more, after the apply: the daemon reads the mark of the removal. The last line must be `NAME: removed yes`. |
+
+The word comes right after `compare`: no step marked `root` is typed before the word
+file exists. `exchange-off`, `retire`, the plan and the apply follow it within its 24
+hours. Nothing has to be waited for between them, so the time is enough. The last
+`admin retire`, `tell-daemon`, follows the apply and needs no word.
 
 `exchange-off` comes after the last fetch, because nothing can be collected
-without the socket, and before every other root step. While the socket is on,
-systemd starts a process as the workload account at each connection, also in the
-middle of a removal. The kit refuses such a process (`processes`), and it refuses
-while the service's unit file names the account (`units`).
+without the socket, and before every other root step that follows the word. While the
+socket is on, systemd starts a process as the workload account at each connection,
+also in the middle of a removal. The kit refuses such a process (`processes`), and it
+refuses while the service's unit file names the account or the socket is still loaded
+(`units`).
 
 ### The owner's word
 
 The owner types `/etc/ataniq-devlaunch/sandbox-inputs/NAME/lead.remove` as root:
 a regular file of root's, mode 0600 or 0644, with one link, at most 4096 bytes of
 printable ASCII, each line ended by a newline. It is at most 24 hours old at each
-plan and at each apply, and not dated in the future. After that the owner types it
-again. Where the lead types the word
+plan and at each apply, and not dated in the future. After that it is typed again.
+Where the lead types the word
 ([the lead's permission](#what-the-lead-may-type-on-the-scratch-machine)), these
-rules are the same. A word approves one removal only. When the project was provisioned again and
-the mark of its earlier removal is still there, a word that is not younger than that
-mark is spent (`word-spent`), and the owner types a new one. These are its lines, in
-any order, each once:
+rules are the same.
+
+A word approves one removal only, of the project as it was when the word was typed.
+The kit refuses a spent word (`word-spent`), and a new word file is needed. The times
+are whole seconds, and an equal time is spent. A word is spent when it is not younger
+than one of these:
+
+- The mark of an earlier removal, when the project was provisioned again and that mark
+  is still there.
+- The stamp, `lead.provisioned`: the project was provisioned again after the word. The
+  agent kit writes the stamp in one step only, `stamp` of its `--write`. To provision
+  again, root removes the old stamp first and types that step last, so the stamp has
+  the time of the last provision. Its `--update` leaves the stamp as it is. A removal
+  that stopped after its step 2 has no stamp and goes on.
+- The last change of the project's recordings folder, until step 2 of this removal has
+  removed the stamp: a lead started after the word, because a start makes a new
+  recording there. A start that records nothing new directly in that folder shows no
+  such trace: the recording was switched off, its period was over, only the capture was
+  on, or the start stopped before its first snapshot. The kit cannot tell then, so type
+  the word again after any start. The age rule can also move that time: then the word is
+  typed again. A removal that stopped after its step 2 is not judged by this. One that
+  stopped between step 1 and step 2 still is, because a lead can start until the stamp
+  is gone.
+
+`exchange-off` and `admin retire` change neither the stamp nor the recordings folder,
+so they do not spend the word. If the stamp or the folder is dated in the future,
+because the host's clock was wrong, type the word after that time has passed.
+
+These are the word's lines, in any order, each once:
 
 ```
 project NAME
@@ -920,6 +954,14 @@ nothing, prints the plan with its exact commands and files, and ends with
 command with `--confirm DIGEST`. The kit then makes the plan again. If its digest is
 another one, it refuses (`plan-changed`) and changes nothing.
 
+Only one run is at work at a time, for whatever project. A plan or an apply holds an
+exclusive lock on the folder `/etc/ataniq-devlaunch/sandbox-inputs` until it ends, with
+`flock` of util-linux, and a second run refuses (`busy`). The lock writes nothing. It
+ends with the kit, however the kit ends. Any account that can read that folder can
+hold the lock too. So `busy` means that another run of the kit or another program
+holds it, and nothing was changed. Root finds the holder with `lslocks`, which prints
+the process of each lock.
+
 Each step of the plan is `do`, or `already` when the host shows that it is done:
 
 | Step | Name | What |
@@ -933,23 +975,41 @@ Each step of the plan is `do`, or `already` when the host shows that it is done:
 | 7 | `workspace` | Removes the workspace. |
 | 8 | `upstream` | Removes the upstream, when the word names it. |
 | 9 | `recordings` | Removes the capture switch and the recording switch, then the recordings folder, or gives it to root. |
-| 10 | `temp` | Removes the files of the two accounts in the temporary folders, only if they are still exactly the listed ones. |
+| 10 | `temp` | Removes the files of the two accounts in the temporary folders, only if they are still exactly those of the whole list. It also removes a file that belongs to one of the two groups, whoever owns it. The plan lists these too, with their owner and group. |
 | 11 | `search` | The first search. |
 | 12 | `accounts` | Deletes the two accounts, and each of their groups that is left without a member. |
 | 13 | `numbers` | The second search. |
 | 14 | `mark` | Writes the mark, `lead.removed`, then removes the word and the record. |
 
+The plan prints at most 50 of the files in the temporary folders and counts the rest.
+It also holds the SHA-256 of the whole list (`search sha256`), so its digest and step
+10 bind every file, also one that is not printed.
+
 A run that stopped is planned again with the same command, and the new plan has
 its own digest. The word must still be valid then. After the mark is written only
 the cleanup is left, the removal of the word and the record, and that needs no
-word. Whatever has an old path, name or number by then was made since, perhaps for
-a new project, and is left alone: a workspace, an upstream or a recordings folder,
-an account or a group, its processes, its units and its files, the temporary
-folders included. None of it stops the cleanup, because the checks and the searches
-of a removal are not made again. Steps 1 to 13 are then `already`, except that step
-2 or 3 still removes a stamp or inputs that are in the project's inputs folder. The
-plan says in one note which accounts and groups have an old name and stay. A group
-in that note can also be one that step 12 kept because it had a member.
+word. Whatever has an old path, name or number by then was made since, perhaps for a new
+project, and is left alone: a workspace, an upstream or a recordings folder, an account
+or a group, its processes, its units and its files, the temporary folders included. None
+of it stops the cleanup, because the checks and the searches of a removal are not made
+again. Of the checks of a removal, only another project's removal under way and a mount
+in the project's inputs folder still refuse. What every run checks first refuses there
+too: the host, the script, the tools, the folders of the inputs and of the projects
+file, the lock, the projects file, the record and the mark. Steps 1 to 13 are then
+`already`, except that step 2 or 3 still removes a stamp or inputs that are in the
+project's inputs folder. The plan says in one note which accounts and groups have an old
+name and stay. A group in that note can also be one that step 12 kept because it had a
+member.
+
+**A nested btrfs subvolume.** `rm` does not enter a btrfs subvolume below the
+workspace, because it is another file system to it, and the mount table does not show
+one. Step 7 then stops: `the workspace could not be removed whole (rm exit 1)` and
+`failed step 7`. The kit prints no name below the workspace. Root looks at the
+workspace's path, the one that the plan names: only the subvolume and the folders above
+it are left there. Root removes that subvolume by hand with
+`btrfs subvolume delete PATH`, and types the same command again. The new plan goes on
+with step 7. The upstream (step 8) and the recordings folder (step 9) can stop the same
+way, with the same way out. The kit itself never removes a subvolume.
 
 **The two searches.** Both go over every mounted local file system and look for a
 file that belongs to one of the two accounts or groups. They enter no network or
@@ -978,8 +1038,9 @@ A refusal prints `refused: CODE DETAIL` before anything was changed:
 | `production-host` | the host shows a production marker of `internal/hostlayout` |
 | `no-dev-config` | the dev configuration folder is missing |
 | `tools` | a program is missing, or the account database, the time or the digest cannot be read |
-| `script-owner` | the script is not root's, or its group or others may write it |
-| `inputs-parent` | a folder on the way to the project's inputs or to the launcher's projects file is not root's, is a link or is writable by group or others |
+| `script-owner` | the script or a folder on the way to it is not root's, is writable by group or others, or is a link |
+| `inputs-parent` | a folder on the way to the project's inputs or to the launcher's projects file is not root's, is a link or is writable by group or others, or the folder of all projects' inputs is missing |
+| `busy` | another run of this kit, for this project or another one, or another program holds the lock: wait until it has ended. Root finds the holder with `lslocks` |
 | `projects` | the projects file breaks a rule of its form, owner or mode |
 | `unknown-project` | the project has no line in the projects file and no record of a removal |
 | `record` | the record is not this kit's, or it holds another line than the projects file |
@@ -990,22 +1051,22 @@ A refusal prints `refused: CODE DETAIL` before anything was changed:
 | `word-form` | a line of the word is unknown, repeated, missing or out of form |
 | `word-project` | the word names another project |
 | `word-old` | the word is more than 24 hours old, or dated in the future |
-| `word-spent` | the word is not younger than the mark of an earlier removal: it was given for that one, and the owner types a new one |
-| `path-form` | the workspace's path has a component outside letters, digits and `.`, `_`, `-` |
-| `shared-account` | another project shares an account, a number or the workspace, or the workspace is, holds or lies in a folder of the dev layout, the script's folder or a temporary folder |
+| `word-spent` | the word is not younger than the mark of an earlier removal, than the stamp (the project was provisioned again) or, until step 2 has removed the stamp, than the last change of the project's recordings folder (a lead started): a new word file is needed |
+| `path-form` | the workspace's path has a component outside letters, digits and `.`, `_`, `-`, or fewer than three components |
+| `shared-account` | another project shares an account, a number or the workspace, or the workspace is, holds or lies in a folder of the dev layout, the dev executable folder, the installed agents' folder, the script's folder or a temporary folder |
 | `account-mismatch` | the account database does not hold the numbers of the line |
 | `workspace-parent` | a folder on the way to the workspace is not root's, is writable by group or others or is a link, or the workspace is not a folder |
-| `upstream-parent` | the same for the upstream, or the upstream is, holds or lies in a workspace, a folder of the dev layout, the script's folder or a temporary folder |
+| `upstream-parent` | the same for the upstream, or the upstream is, holds or lies in a workspace, or one of the folders that `shared-account` names |
 | `upstream-form` | the upstream is not bound to the project by its name, or has not the form of a repository |
 | `recordings-parent` | the recordings folder or the project's folder is a link, or a folder on the way is not root's or is writable by group or others |
 | `recordings-switch` | a recording switch is not a regular file, or its folder is not root's or is writable by group or others |
 | `recordings-links` | "recordings keep" and a recording that has a second name |
 | `desk-group` | "recordings keep" and no desk group |
 | `processes` | a process of the two accounts runs |
-| `units` | a managed unit of the two accounts is loaded, or a unit file names one of them |
+| `units` | a managed unit of the two accounts is loaded, a unit file names one of them, or the project's exchange socket or a collection of it is loaded, also when its unit file is gone |
 | `runtime-files` | files of the two accounts are left below the runtime folder: see the next part |
-| `references` | a file of root's still names one of the accounts: sudoers, cron, at, tmpfiles, subuid, subgid, linger or the render gate peers file |
-| `foreign-files` | a file, a terminal or a System V object of the two accounts lies outside the temporary folders, a mount lies in the workspace, the upstream or the recordings folder, or a search did not finish |
+| `references` | a file of root's still names one of the accounts: sudoers, cron (`/etc/crontab`, `/etc/anacrontab`, `/etc/cron.d`, the hourly, daily, weekly, monthly and yearly folders, the two lists of accounts and the accounts' own tables), at, tmpfiles, subuid, subgid, linger or the render gate peers file. Or a link in a cron folder leads to no regular file of root's |
+| `foreign-files` | a file, a terminal or a System V object of the two accounts lies outside the temporary folders, a mount lies at or below the project's inputs folder, the workspace, the upstream or the recordings folder, a line of the mount table is out of form, or a search did not finish |
 | `plan-changed` | `--confirm` is not the digest of the plan as it is now |
 
 Exit codes:
@@ -1016,10 +1077,30 @@ Exit codes:
 - 2: refused or usage, and nothing changed;
 - 3: a plan was printed without `--confirm`, and nothing changed.
 
+`units` for a unit `ataniq-dev-exchange-NAME.socket` or `ataniq-dev-exchange-NAME@...`:
+type all six commands of `exchange-off` again. systemd keeps a unit that failed, also
+when its file is gone, until root types
+`systemctl reset-failed ataniq-dev-exchange-NAME.socket 'ataniq-dev-exchange-NAME@*'`.
+If the socket is still listed, look for the enable link that
+[What stays behind](#what-stays-behind) names: root removes it and types
+`systemctl daemon-reload`.
+
+`path-form` for a workspace with fewer than three components, such as `/srv/NAME`: every
+sample of the kits has three, but neither kit asks for them. With the project at rest,
+root moves the workspace on the same file system to a path of three or more, whose
+folders are root's, changes `workspace=` in the project's line of the projects file to
+that path, and plans again.
+
 `references` for the render gate peers file: root removes the entry by hand. The
 broker reads the file once at its start, so restart the dev render broker after
 removing the entry. The kit restarts nothing. A Claude lead's project has no
 entry. See [the gate peers entry of a lead](#the-gate-peers-entry-of-a-lead).
+
+`references` for a link in a cron folder: the kit reads the file that the link leads to
+and looks for the accounts' names in it, as in a file of the folder itself. It refuses a
+link that leads to nothing, to a folder or to another account's file, and a cron folder
+that is a link to another folder. Root removes or repairs the link by hand. A cron file
+or folder that does not exist is no reason to refuse.
 
 `foreign-files` names a folder of the accounts once and never a name below it. A
 host with container image stores or exported trees can hold files with small
