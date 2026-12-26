@@ -2,6 +2,7 @@ package sandboxnet
 
 import (
 	"fmt"
+	"maps"
 	"net/netip"
 	"reflect"
 	"slices"
@@ -16,29 +17,29 @@ var testHosts = []string{"api.one.test", "login.one.test"}
 
 func testPolicy(t *testing.T, hosts ...string) Policy {
 	t.Helper()
-	p, err := providerOnlyWith(hosts, EgressHostPort, EgressNSPort)
+	p, err := providerOnlyWith(providerOnly2, hosts, EgressHostPort, EgressNSPort)
 	if err != nil {
 		t.Fatalf("%q: %v", hosts, err)
 	}
 	return p
 }
 
-// The values of provider-only/1, written out once beside policy.go. A
+// The values of provider-only/2, written out once beside policy.go. A
 // changed value is another policy. The values that depend on the list are
 // spelled for testHosts; the looked-up policy is that same construction over
 // providerHosts.
 func TestProviderOnlyValues(t *testing.T) {
-	p := mustPolicy(t, "provider-only/1")
+	p := mustPolicy(t, "provider-only/2")
 	for _, v := range []struct{ name, got, want string }{
-		{"name", string(p.Name()), "provider-only/1"},
-		{"pasta arguments", strings.Join(p.PastaArgs(), " "), "-f -q --config-net -t none -u none -T 127.0.0.1/21443:127.0.0.1/841 -U none --no-map-gw -4 --"},
+		{"name", string(p.Name()), "provider-only/2"},
+		{"pasta arguments", strings.Join(p.PastaArgs(), " "), "-f -q --config-net -t none -u none -T 21443:127.0.0.1/841 -U none --no-map-gw -4 --"},
 		{"resolv.conf", p.ResolvConf(), "nameserver 192.0.2.53\noptions timeout:1 attempts:1\n"},
 		{"IPv4 deny list", texts(p.DenyIPv4()), "0.0.0.0/0"},
 		{"IPv6 deny list", texts(p.DenyIPv6()), "::/0"},
 		{"allow list", texts(p.Allow()), "127.0.0.1/32 ::1/128"},
 		{"denied sentinels", texts(p.DeniedSentinels()), "10.0.0.9 100.64.0.9 169.254.0.9 172.16.0.9 192.0.0.19 192.168.0.9 198.18.0.9 168.63.129.16 192.0.2.1 198.51.100.9 203.0.113.9 192.0.2.53"},
 		{"IPv6 sentinel", p.DeniedIPv6Sentinel().String(), "2001:db8::9"},
-		{"card egress revision", p.CardEgressRevision(), "3"},
+		{"card egress revision", p.CardEgressRevision(), "4"},
 		{"refusal probe", p.RefusalProbe(), "egress-refusal-check.invalid"},
 		{"outside loopback", p.OutsideLoopback().String(), "127.0.0.53:53"},
 		{"proxy host address", p.ProxyHostAddr().String(), "127.0.0.1:841"},
@@ -62,7 +63,7 @@ func TestProviderOnlyValues(t *testing.T) {
 	}
 	// The looked-up policy is the construction over the real list.
 	if want := testPolicy(t, providerHosts...); !reflect.DeepEqual(p, want) {
-		t.Errorf("the looked-up policy is not providerOnlyWith(providerHosts, EgressHostPort, EgressNSPort)")
+		t.Errorf("the looked-up policy is not providerOnlyWith(providerOnly2, providerHosts, EgressHostPort, EgressNSPort)")
 	}
 
 	q := testPolicy(t, testHosts...)
@@ -70,7 +71,7 @@ func TestProviderOnlyValues(t *testing.T) {
 		{"tunnel hosts", strings.Join(q.TunnelHosts(), " "), "api.one.test login.one.test"},
 		{"refused tunnels", strings.Join(q.RefusedTunnels(), " "), "192.0.2.1:443 egress-refusal-check.invalid:443 api.one.test:80"},
 		{"tunnel digest", q.TunnelDigest(), "ab6ada3e73ed5f37"},
-		{"signature", q.EgressSignature(), "provider-only/1 tunnels=ab6ada3e73ed5f37"},
+		{"signature", q.EgressSignature(), "provider-only/2 tunnels=ab6ada3e73ed5f37"},
 		{"card text", q.CardText(), "HTTPS only to 2 provider hosts (list ab6ada3e) via host proxy; no DNS; checked at start"},
 	} {
 		if v.got != v.want {
@@ -160,7 +161,7 @@ func TestProviderOnlyPastaWords(t *testing.T) {
 		}
 		return out
 	}
-	want := fmt.Sprintf("127.0.0.1/%d:127.0.0.1/%d", p.ProxyNSPort(), p.ProxyHostPort())
+	want := fmt.Sprintf("%d:127.0.0.1/%d", p.ProxyNSPort(), p.ProxyHostPort())
 	if got := after("-T"); !slices.Equal(got, []string{want}) {
 		t.Errorf("-T values %q, want exactly %q", got, want)
 	}
@@ -177,6 +178,69 @@ func TestProviderOnlyPastaWords(t *testing.T) {
 			if w == banned || strings.HasPrefix(w, banned+"=") {
 				t.Errorf("the words hold %s", w)
 			}
+		}
+	}
+}
+
+// The two provider-only policies differ in the name, the -T word, the card
+// revision and the signature line, which begins with the name, and in no other
+// value of any accessor.
+func TestProviderOnlyFormsDifferInFourValues(t *testing.T) {
+	first, second := mustPolicy(t, PolicyProviderOnly1), mustPolicy(t, PolicyProviderOnly)
+	old, err := frozenKeys(mustRender(t, PolicyProviderOnly1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now, err := frozenKeys(mustRender(t, PolicyProviderOnly))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var differ []string
+	for _, k := range slices.Sorted(maps.Keys(now)) {
+		if old[k] != now[k] {
+			differ = append(differ, k)
+		}
+	}
+	if want := []string{"CardEgressRevision", "EgressSignature", "Name", "PastaArgs"}; len(old) != len(now) || !slices.Equal(differ, want) {
+		t.Errorf("the accessors that differ are %q, want %q", differ, want)
+	}
+	if a, b := first.CardEgressRevision(), second.CardEgressRevision(); a != "3" || b != "4" {
+		t.Errorf("card revisions %q and %q, want 3 and 4", a, b)
+	}
+	_, a, _ := strings.Cut(first.EgressSignature(), " ")
+	if _, b, _ := strings.Cut(second.EgressSignature(), " "); a != b || a == "" {
+		t.Errorf("after the name the signatures are %q and %q", a, b)
+	}
+	// Of pasta's words only the one after -T differs.
+	was, is := first.PastaArgs(), second.PastaArgs()
+	i := slices.Index(was, "-T") + 1
+	if len(was) != len(is) || i < 1 || was[i] != "127.0.0.1/21443:127.0.0.1/841" || is[i] != "21443:127.0.0.1/841" {
+		t.Fatalf("pasta's words are %q and %q", was, is)
+	}
+	was[i] = is[i]
+	if !slices.Equal(was, is) {
+		t.Errorf("more than the -T word differs: %q and %q", was, is)
+	}
+}
+
+// For -T pasta takes no listening address before the first port: it ends at
+// once with "Listening address not allowed for -T". An address after the
+// colon, the target's, is allowed. So the word of every policy that a new
+// start can use is none, or has no "/" before its first ":". provider-only/1
+// is the one exception: it has the refused form, its values are frozen, and no
+// new start may use it.
+func TestTheForwardWordNamesNoListeningAddress(t *testing.T) {
+	for _, name := range knownPolicies {
+		words := mustPolicy(t, name).PastaArgs()
+		i := slices.Index(words, "-T") + 1
+		if i < 1 || i >= len(words) || slices.Contains(words[i:], "-T") {
+			t.Errorf("%s: not exactly one -T with a word: %q", name, words)
+			continue
+		}
+		listen, _, _ := strings.Cut(words[i], ":")
+		refused := words[i] != "none" && strings.Contains(listen, "/")
+		if refused != (name == PolicyProviderOnly1) {
+			t.Errorf("%s: the -T word %q has a listening address: %v", name, words[i], refused)
 		}
 	}
 }
@@ -228,7 +292,7 @@ func TestProviderOnlyTunnelDigest(t *testing.T) {
 		t.Fatalf("digest %q", got)
 	}
 	other := func(hosts []string, hostPort, nsPort uint16) string {
-		p, err := providerOnlyWith(hosts, hostPort, nsPort)
+		p, err := providerOnlyWith(providerOnly2, hosts, hostPort, nsPort)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -291,24 +355,24 @@ func TestProviderOnlyWithRefuses(t *testing.T) {
 		{""}, {"localhost"}, {"a..one.test"}, {".one.test"}, {"-a.one.test"}, {"a-.one.test"}, {"a_b.one.test"},
 		{"a b.one.test"}, {"api.one.test:443"}, {"caf\u00e9.one.test"}, {"a.one.123"}, {"1.2.3"}, {long}, {tooLong},
 	} {
-		if _, err := providerOnlyWith(hosts, EgressHostPort, EgressNSPort); err == nil {
+		if _, err := providerOnlyWith(providerOnly2, hosts, EgressHostPort, EgressNSPort); err == nil {
 			t.Errorf("%q is accepted", hosts)
 		}
 	}
 	for _, ports := range [][2]uint16{{0, EgressNSPort}, {1024, EgressNSPort}, {65535, EgressNSPort},
 		{EgressHostPort, 0}, {EgressHostPort, 1023}, {EgressHostPort, 32768}, {EgressHostPort, 65535}} {
-		if _, err := providerOnlyWith(testHosts, ports[0], ports[1]); err == nil {
+		if _, err := providerOnlyWith(providerOnly2, testHosts, ports[0], ports[1]); err == nil {
 			t.Errorf("ports %d and %d are accepted", ports[0], ports[1])
 		}
 	}
 	// The edges of the ranges, and names that are valid.
 	for _, ports := range [][2]uint16{{1, 1024}, {1023, 32767}} {
-		if _, err := providerOnlyWith(testHosts, ports[0], ports[1]); err != nil {
+		if _, err := providerOnlyWith(providerOnly2, testHosts, ports[0], ports[1]); err != nil {
 			t.Errorf("ports %d and %d: %v", ports[0], ports[1], err)
 		}
 	}
 	for _, h := range []string{"a.b", "x-1.one.test", "1a.one.test", strings.Repeat("a", 63) + ".one.test", "api.one.xn--p1ai"} {
-		if _, err := providerOnlyWith([]string{h}, EgressHostPort, EgressNSPort); err != nil {
+		if _, err := providerOnlyWith(providerOnly2, []string{h}, EgressHostPort, EgressNSPort); err != nil {
 			t.Errorf("%q: %v", h, err)
 		}
 	}

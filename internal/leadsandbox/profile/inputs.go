@@ -125,9 +125,9 @@ type Inputs struct {
 
 	// Network names the network policy of the sandbox: one that
 	// sandboxnet.LookupPolicy knows, which are sandboxnet.PolicyOpen,
-	// PolicyDropLocal (drop-local/1) and PolicyProviderOnly
-	// (provider-only/1). Any other name is refused. Empty means PolicyOpen,
-	// the policy of scratch, canary and qualification starts; a managed start
+	// PolicyDropLocal (drop-local/1), PolicyProviderOnly1
+	// (provider-only/1) and PolicyProviderOnly (provider-only/2). Any other
+	// name is refused. Empty means PolicyOpen, the policy of scratch, canary and qualification starts; a managed start
 	// names sandboxnet.ManagedPolicy. NetworkPolicy resolves it: read the
 	// policy there and not from this field.
 	Network sandboxnet.PolicyName
@@ -209,8 +209,8 @@ func (in Inputs) NetworkPolicy() (sandboxnet.Policy, error) {
 	}
 	p, err := sandboxnet.LookupPolicy(name)
 	if err != nil {
-		return sandboxnet.Policy{}, refuse("network policy", "must be %q, %q or %q (empty means %q)",
-			sandboxnet.PolicyOpen, sandboxnet.PolicyDropLocal, sandboxnet.PolicyProviderOnly, sandboxnet.PolicyOpen)
+		return sandboxnet.Policy{}, refuse("network policy", "must be %q, %q, %q or %q (empty means %q)",
+			sandboxnet.PolicyOpen, sandboxnet.PolicyDropLocal, sandboxnet.PolicyProviderOnly1, sandboxnet.PolicyProviderOnly, sandboxnet.PolicyOpen)
 	}
 	return p, nil
 }

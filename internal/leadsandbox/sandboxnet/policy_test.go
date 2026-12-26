@@ -74,7 +74,7 @@ func TestOpenIsTodaysNetwork(t *testing.T) {
 
 func TestLookupPolicyIsClosed(t *testing.T) {
 	for _, name := range []PolicyName{"", "OPEN", "Open", "open ", "open/1", "drop-local", "DROP-LOCAL/1", "drop-local/2", "drop-local/1 ",
-		"provider-only", "provider-only/2", "PROVIDER-ONLY/1", "provider-only/1 "} {
+		"provider-only", "provider-only/3", "PROVIDER-ONLY/2", "provider-only/1 ", "provider-only/2 "} {
 		p, err := LookupPolicy(name)
 		if !errors.Is(err, ErrUnknownPolicy) {
 			t.Errorf("%q: error %v", name, err)

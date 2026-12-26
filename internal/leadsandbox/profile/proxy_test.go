@@ -9,7 +9,7 @@ import (
 )
 
 // Every value below comes from the policy's accessors, so the tests hold
-// whether or not provider-only/1 is ready.
+// whether or not the policy is ready.
 
 // proxyPolicy is the policy with an egress proxy, read from its accessors.
 func proxyPolicy(t *testing.T) sandboxnet.Policy {

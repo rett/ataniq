@@ -121,12 +121,12 @@ func TestSpecValidateProxyPolicy(t *testing.T) {
 	}
 }
 
-// The unknown-policy refusal names the three policies.
-func TestSpecValidateUnknownPolicyNamesThree(t *testing.T) {
+// The unknown-policy refusal names every policy.
+func TestSpecValidateUnknownPolicyNamesEveryPolicy(t *testing.T) {
 	s := limitedSpec()
 	s.NetworkPolicy = "drop-local/2"
 	r := refusalOf(t, s.Validate())
-	for _, name := range []sandboxnet.PolicyName{sandboxnet.PolicyOpen, sandboxnet.PolicyDropLocal, sandboxnet.PolicyProviderOnly} {
+	for _, name := range []sandboxnet.PolicyName{sandboxnet.PolicyOpen, sandboxnet.PolicyDropLocal, sandboxnet.PolicyProviderOnly1, sandboxnet.PolicyProviderOnly} {
 		if r.Field != "network_policy" || !strings.Contains(r.Reason, strconv.Quote(string(name))) {
 			t.Errorf("the refusal %s %q does not name %s", r.Field, r.Reason, name)
 		}
