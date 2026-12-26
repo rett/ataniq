@@ -808,6 +808,11 @@ nothing, prints the plan with its exact commands and files, and ends with
 command with `--confirm DIGEST`. The kit then makes the plan again. If its digest is
 another one, it refuses (`plan-changed`) and changes nothing.
 
+Only one run is at work at a time, for whatever project. A plan or an apply holds an
+exclusive lock on the folder `/etc/ataniq-devlaunch/sandbox-inputs` until it ends, with
+`flock` of util-linux, and a second run refuses (`busy`). The lock writes nothing. It
+ends with the kit, also when the kit is killed.
+
 Each step of the plan is `do`, or `already` when the host shows that it is done:
 
 | Step | Name | What |
@@ -867,7 +872,8 @@ A refusal prints `refused: CODE DETAIL` before anything was changed:
 | `no-dev-config` | the dev configuration folder is missing |
 | `tools` | a program is missing, or the account database, the time or the digest cannot be read |
 | `script-owner` | the script is not root's, or its group or others may write it |
-| `inputs-parent` | a folder on the way to the project's inputs or to the launcher's projects file is not root's, is a link or is writable by group or others |
+| `inputs-parent` | a folder on the way to the project's inputs or to the launcher's projects file is not root's, is a link or is writable by group or others, or the folder of all projects' inputs is missing |
+| `busy` | another run of this kit is at work, for this project or another one: wait until it has ended |
 | `projects` | the projects file breaks a rule of its form, owner or mode |
 | `unknown-project` | the project has no line in the projects file and no record of a removal |
 | `record` | the record is not this kit's, or it holds another line than the projects file |

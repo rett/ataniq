@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -2582,6 +2583,97 @@ func TestDevLaunchRemoveKitWordAfterStart(t *testing.T) {
 		drkGone(t, r, word, record)
 		if got := drkRead(t, r+folder+"/new"); got != "a new project's\n" {
 			t.Errorf("the cleanup changed the new folder: %q", got)
+		}
+	})
+}
+
+// TestDevLaunchRemoveKitLock: one run at a time. A plan or an apply holds an
+// exclusive lock on the sandbox inputs folder from before the first file is read
+// until it ends, writes nothing for it, and leaves its descriptor to no program.
+func TestDevLaunchRemoveKitLock(t *testing.T) {
+	dlakUnprivileged(t)
+	const busy = "refused: busy another run of this kit is at work and holds the lock on " + drkInputs + ": wait until it has ended\n"
+	t.Run("Taken", func(t *testing.T) {
+		p, r := drkSample(t, drkOpts{})
+		_, d := drkPlan(t, p, r)
+		dir, err := os.Open(r + drkInputs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer dir.Close()
+		if err := syscall.Flock(int(dir.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+			t.Fatalf("a plan that ended left its lock: %v", err)
+		}
+		before := drkSnap(t, r)
+		p.reset(t)
+		// The lock is one for all projects.
+		for _, args := range [][]string{{"alpha"}, {"alpha", "--confirm", d}, {"beta"}} {
+			out, code := drkRun(t, p, append([]string{"--self-test", "run", r, "--project"}, args...)...)
+			if code != 2 || out != busy {
+				t.Errorf("%q: exit %d, want 2 and %q:\n%s", args, code, busy, out)
+			}
+		}
+		if !mapsEqual(before, drkSnap(t, r)) {
+			t.Errorf("a refusal changed the sample")
+		}
+		for _, l := range drkLines(p.argv) {
+			if strings.Contains(l, "/alpha/lead.") {
+				t.Errorf("a refused run read a file of the project: %q", l)
+			}
+		}
+		if err := syscall.Flock(int(dir.Fd()), syscall.LOCK_UN); err != nil {
+			t.Fatal(err)
+		}
+		if out, code := drkRun(t, p, "--self-test", "run", r, "--project", "alpha", "--confirm", d); code != 0 {
+			t.Errorf("the apply after the lock was given back exited %d:\n%s", code, out)
+		}
+		p.check(t, "the runs", true)
+	})
+	t.Run("HeldToTheEnd", func(t *testing.T) {
+		// Each program of the plan and the apply looks at the lock and at its own
+		// descriptors before it does its work.
+		_, r := drkSample(t, drkOpts{})
+		fixed := drkFixed(t)
+		seen := filepath.Join(t.TempDir(), "seen")
+		probe := func(name string) string {
+			return "if '" + drkReal(fixed, "flock") + "' -n '" + r + drkInputs + "' '" + drkReal(fixed, "true") + "'; then echo '" + name + " free' >> '" + seen + "'; else echo '" + name + " held' >> '" + seen + "'; fi\n" +
+				"for fd in /proc/$$/fd/*; do if [ \"$fd\" -ef '" + r + drkInputs + "' ]; then echo '" + name + " has the descriptor' >> '" + seen + "'; fi; done\n"
+		}
+		hook := map[string]string{}
+		// These run only after the lock is taken; the first three also start in
+		// a pipe or in a command substitution.
+		programs := []string{"find", "sha256sum", "tr", "rm", "mv"}
+		for _, n := range programs {
+			hook[n] = probe(n)
+		}
+		for _, n := range []string{"getent", "systemctl", "userdel", "groupdel"} {
+			programs = append(programs, n)
+			f := r + "/tools/" + n
+			first, rest, _ := strings.Cut(drkRead(t, f), "\n")
+			drkWrite(t, f, first+"\n"+probe(n)+rest, 0o755)
+		}
+		q := drkPath(t, drkOpts{calls: r + "/tools/calls", hook: hook})
+		drkApply(t, q, r)
+		lines := drkLines(seen)
+		for _, n := range programs {
+			if !slices.Contains(lines, n+" held") {
+				t.Errorf("%s did not run under the lock", n)
+			}
+		}
+		for _, l := range lines {
+			if !strings.HasSuffix(l, " held") {
+				t.Errorf("under the run: %s", l)
+			}
+		}
+	})
+	t.Run("NoFolder", func(t *testing.T) {
+		p, r := drkSample(t, drkOpts{})
+		if err := os.Rename(r+drkInputs, r+drkInputs+".off"); err != nil {
+			t.Fatal(err)
+		}
+		out, code := drkRun(t, p, "--self-test", "run", r, "--project", "alpha")
+		if want := "refused: inputs-parent " + drkInputs + " is no folder that can be opened: each run locks it\n"; code != 2 || out != want {
+			t.Errorf("exit %d, want 2 and %q:\n%s", code, want, out)
 		}
 	})
 }

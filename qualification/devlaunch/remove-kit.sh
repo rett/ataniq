@@ -91,8 +91,12 @@
 # temporary folder must be no link itself: else "refused: sample".
 #
 # PATH is fixed to the system folders as the first command of --run only:
-# --dry and every --self-test form leave PATH alone. POSIX sh, awk and GNU
-# coreutils and findutils; Linux only.
+# --dry and every --self-test form leave PATH alone. POSIX sh, awk, GNU
+# coreutils and findutils and flock of util-linux; Linux only.
+#
+# One run at a time: --run and --self-test run hold an exclusive lock (flock) on
+# the sandbox inputs folder for the whole of a plan or an apply. The lock is on an
+# open descriptor of the folder: it writes nothing and ends with the kit.
 #
 # Exit status: 0 done; 1 a self-test that failed, or a step that failed or
 # stopped during the apply (the steps applied before it are named); 2 refused
@@ -141,7 +145,7 @@ file etc/ataniq/roster-anchor
 # --self-test form takes them from ROOT/tools. TOOLS_SAMPLE are run by the
 # self-test forms alone: mkdir and cp build a sample (--self-test tree) and
 # chmod makes a sample tree writable (fact_root).
-TOOLS='id awk sed tr cat wc find stat date mv rm rmdir ls sha256sum getent userdel groupdel systemctl chown'
+TOOLS='id awk sed tr cat wc find stat date mv rm rmdir ls sha256sum flock getent userdel groupdel systemctl chown'
 TOOLS_HOST='getent userdel groupdel systemctl chown'
 TOOLS_SAMPLE='mkdir cp chmod'
 
@@ -2521,8 +2525,17 @@ plan_cleanup() {
   build_plan
 }
 
-# plan_all: every refusal, then the plan. Status 1 with ERR on a refusal.
+# plan_all: every refusal, then the plan. Status 1 with ERR on a refusal. Its
+# three parts are apart because run_body closes the lock's descriptor for the
+# programs of the third.
 plan_all() {
+  plan_front || return 1
+  take_lock || return 1
+  plan_rest
+}
+
+# plan_front: the checks of the host, and of the folders that are locked and read.
+plan_front() {
   gather_env || return 1
   judge_env || return 1
   # The folders that hold the word, the record, the mark and the projects
@@ -2537,6 +2550,40 @@ plan_all() {
     return 1
   }
   judge_chain launcher inputs-parent strict || return 1
+}
+
+# take_lock: the exclusive lock on the sandbox inputs folder, on descriptor 9.
+# It is one lock for every project, because no two removals may run at once.
+take_lock() {
+  if [ -n "$CASE" ]; then
+    cfv lock free
+    F_LOCK=$CFV
+  else
+    place_dir "$L_SANDBOX_INPUTS"
+    if [ ! -d "$P" ] || [ ! -r "$P" ]; then
+      fail inputs-parent "$L_SANDBOX_INPUTS is no folder that can be opened: each run locks it"
+      return 1
+    fi
+    exec 9< "$P"
+    _tl_rc=0
+    flock -n 9 || _tl_rc=$?
+    case $_tl_rc in
+      0) F_LOCK=free ;;
+      1) F_LOCK=taken ;;
+      *)
+        fail tools "flock of $L_SANDBOX_INPUTS failed (exit $_tl_rc)"
+        return 1
+        ;;
+    esac
+  fi
+  if [ "$F_LOCK" != free ]; then
+    fail busy "another run of this kit is at work and holds the lock on $L_SANDBOX_INPUTS: wait until it has ended"
+    return 1
+  fi
+}
+
+# plan_rest: every other check, then the plan.
+plan_rest() {
   gather_files || return 1
   judge_projects || return 1
   judge_mark || return 1
@@ -2870,9 +2917,19 @@ apply_plan() {
   say "$K_AGE_RULE"
 }
 
-# run_body: the plan of the host (or of the sample) and its apply.
+# run_body: the plan of the host (or of the sample) and its apply, under the lock.
+# "9<&-" closes the lock's descriptor for every program that run_locked starts, so
+# that no program holds the lock longer than the kit. The shell itself keeps the
+# descriptor until the group ends: it saves it to restore it, under a number that
+# no program inherits.
 run_body() {
-  plan_all || refuse_err
+  plan_front || refuse_err
+  take_lock || refuse_err
+  { run_locked; } 9<&-
+}
+
+run_locked() {
+  plan_rest || refuse_err
   print_plan
   if [ -z "$A_CONFIRM" ]; then
     say "nothing changed: to apply this plan, run again with --confirm $DIGEST"
