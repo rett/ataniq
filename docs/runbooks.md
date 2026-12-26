@@ -430,19 +430,31 @@ This part is about the managed desk, not the console's leads view.
 
 No text goes by itself today. The lead's holder can take its own earlier text out
 of the composer before a send, but only for a version of the agent that has a
-removal key, and no version has one yet. Once a version has one:
+removal key, and no version has one yet. Once a version has one, the two lists below
+say what to expect. They are no promise. The holder knows only what the screen shows,
+not who typed it. It compares a text without blanks and line breaks, and a marker by
+its number of lines alone. See the paragraph "What cannot be told apart" in
+[the injection guide](lead-injection.md#removing-the-callers-own-text).
 
-- These go by themselves at the next send: the message that this launch's holder
-  pasted last, whole or as the client's marker for it, also when the client put it
-  back after an interrupt. The desk then says
+- These normally go at the next send: the message that this launch's holder pasted
+  last, whole or as the client's marker for it, also when the client put it back after
+  an interrupt. What looks the same goes too: the same text typed by a person, and
+  the marker of another paste with the same number of lines. The desk then says
   `sent; an earlier message was still in the composer and was removed`. After
   `not sent: removing an earlier message from the composer; send again` part of it
-  may still be there: send the draft again, and the holder goes on.
-- These stay, and need the stop and start above: text that a person typed or added
-  to, also one blank; an older message than the last one; a text over more than 12
-  rows; and a marker that the holder did not see right after its own paste. For some
-  of them the desk says `not sent: the lead is working or not at its prompt`: look at
-  the view when a lead at rest gets that line.
+  may still be there: send the draft again, and the holder goes on. In that state
+  typed characters that begin the message can go with it.
+- These normally stay, and need the stop and start above: other text that a person
+  typed; the holder's message with characters added to it; an older message than the
+  last one; a text over more than 12 rows; and a marker when the holder did not see
+  one right after its own paste. A blank that a person added at the end normally keeps
+  the text there too, but the screen does not always show it. A blank between two
+  words is not compared. For some of them the desk says
+  `not sent: the lead is working or not at its prompt`: look at the view when a lead at
+  rest gets that line.
+
+So, with such a version, look at the view before you send, and note any text in the
+composer that you still need.
 
 ## 3. A revoked or expired agent login
 

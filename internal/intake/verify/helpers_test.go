@@ -51,10 +51,17 @@ func gitEnv() []string {
 	}
 }
 
+// git runs a fixture command in dir. Git starts no maintenance of its own after
+// the command: that goes on in the background and changes the object folder
+// while a test uses it. The settings do not reach the other side of a push, so
+// that side gets the one it reads.
 func git(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	requireTool(t, gitTool)
-	cmd := exec.Command(gitTool, args...)
+	if args[0] == "push" {
+		args = append([]string{"push", "--receive-pack='" + gitTool + "' -c receive.autogc=false receive-pack"}, args[1:]...)
+	}
+	cmd := exec.Command(gitTool, append([]string{"-c", "gc.auto=0", "-c", "maintenance.auto=false"}, args...)...)
 	cmd.Dir = dir
 	cmd.Env = gitEnv()
 	out, err := cmd.CombinedOutput()

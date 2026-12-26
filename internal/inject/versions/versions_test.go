@@ -137,6 +137,61 @@ func TestEveryFixtureFolderIsListed(t *testing.T) {
 	}
 }
 
+// noKeyClaims are the places where docs/lead-injection.md says that no version has a
+// removal key, with each line break as a blank.
+var noKeyClaims = []string{
+	"That is switched off for every version",
+	"the removal key of the version, which is empty for every version",
+	"(`ClearKey`, empty for every version;",
+	"a version with a removal key, and none has one yet",
+	"and that key is empty for every version",
+	"**How a version gets a key.** No version has one yet.",
+	"No version has a removal key, so none is written today.",
+}
+
+// clearKeyDrift returns the claims of noKeyClaims that do not fit the entries: each
+// that the guide still makes when an entry has a ClearKey, and each that it no longer
+// makes in these words when none has.
+func clearKeyDrift(entries []Entry, guide string) []string {
+	guide = strings.Join(strings.Fields(guide), " ")
+	set := false
+	for _, e := range entries {
+		set = set || e.ClearKey != ""
+	}
+	var drift []string
+	for _, claim := range noKeyClaims {
+		if strings.Contains(guide, claim) == set {
+			drift = append(drift, claim)
+		}
+	}
+	return drift
+}
+
+// TestClearKeyMatchesGuide: no entry has a ClearKey while the guide says that no
+// version has one. TestClearKeyEmpty is changed when a key is set. This one is not: it
+// then asks for the guide to be changed too.
+func TestClearKeyMatchesGuide(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "lead-injection.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	guide := string(raw)
+	for _, claim := range clearKeyDrift(Tested(), guide) {
+		t.Errorf("docs/lead-injection.md and the ClearKey of the table do not agree on %q: change the guide with the key, or noKeyClaims with the words of the guide", claim)
+	}
+	// It would see a key in any one entry, and a claim that was left.
+	keyed := append(Tested(), Entry{Runtime: "claude", Version: "1", ClearKey: ctrlU})
+	if got := clearKeyDrift(keyed, guide); !reflect.DeepEqual(got, noKeyClaims) {
+		t.Errorf("with a key in the table the test finds %q, want every claim", got)
+	}
+	if got := clearKeyDrift(keyed, "one\nNo version has a removal\n  key, so none is written today."); len(got) != 1 {
+		t.Errorf("with a key and one claim left the test finds %q", got)
+	}
+	if got := clearKeyDrift(keyed, "a guide without a claim"); got != nil {
+		t.Errorf("with a key and no claim left the test finds %q", got)
+	}
+}
+
 // TestClearKeyEmpty holds that no version has a key that removes text, and what
 // the table's check lets one be. To set a key is a deliberate change of this
 // test, made together with the recorded screens of the removal.

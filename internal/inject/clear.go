@@ -278,6 +278,15 @@ func (k *look) check(v View, write func([]byte) error) error {
 	if scr.BackgroundTask {
 		rd.fail("the screen shows a background task")
 	}
+	// notCurrent fails the look for a reason that says its reading may be out of date.
+	// Such a reading does not show that text is in the way. stale is the first reason.
+	stale := ""
+	notCurrent := func(why string) {
+		rd.fail(why)
+		if stale == "" {
+			stale = why
+		}
+	}
 	begun := m.Begun || r.res.Keys > 0
 	held := false
 	switch {
@@ -299,7 +308,7 @@ func (k *look) check(v View, write func([]byte) error) error {
 		rd.fail("the owner typed too recently")
 	}
 	if r.res.Keys == 0 && rd.ScreenQuiet < r.timing.ScreenQuiet {
-		rd.fail("the screen changed too recently")
+		notCurrent("the screen changed too recently")
 	}
 	at := composerAt{scr.ComposerText, scr.ComposerRows, rd.Screen.CursorX, rd.Screen.CursorY}
 	if r.res.Keys > 0 && at == m.at {
@@ -317,7 +326,7 @@ func (k *look) check(v View, write func([]byte) error) error {
 	// The clock and the PTY are read last, directly before the write.
 	now := r.now()
 	if why := r.stopped(); why != "" {
-		rd.fail(why)
+		notCurrent(why)
 	} else if r.deadline.Sub(now) < clearLeft {
 		rd.fail("the deadline is too near for a removal key")
 	}
@@ -325,14 +334,19 @@ func (k *look) check(v View, write func([]byte) error) error {
 		rd.fail("the removal took too long")
 	}
 	if v.Pending() {
-		rd.fail("output not yet read")
+		notCurrent("output not yet read")
 	}
 	if len(rd.Failed) > 0 {
+		why := rd.Failed[0]
+		if held && stale != "" {
+			// The answer is not about the text any more, and neither is its detail.
+			held, why = false, stale
+		}
 		r.res.HeldText = held
 		if cl.State == idle.StateBlocked {
-			r.end(OutcomeBlocked, rd.Failed[0])
+			r.end(OutcomeBlocked, why)
 		} else {
-			r.end(OutcomeNotIdle, rd.Failed[0])
+			r.end(OutcomeNotIdle, why)
 		}
 		return nil
 	}

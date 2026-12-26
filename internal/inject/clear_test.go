@@ -471,11 +471,23 @@ func TestRemovalRefusals(t *testing.T) {
 		{"an earlier text with a control character", Removal{Text: oldMsg.Text + "\x1b", Begun: true}, func(f *fake) { f.holding(oldMsg.Text, "") }, []string{held}},
 		{"an empty key", own, func(f *fake) { f.holding(oldMsg.Text, ""); f.clearKey = "" }, []string{held}},
 		{"an empty key, a marker", marked, func(f *fake) { f.holding("", oldMarker); f.clearKey = "" }, []string{held}},
-		// What follows the content can fail as well: the text still stays.
+		// What follows the content can fail as well: the text still stays. A check that
+		// says the reading is out of date is in TestRemovalHeldStale.
 		{"an empty key, the owner typed", own, func(f *fake) {
 			f.holding(oldMsg.Text, "")
 			f.clearKey, f.ownerLast = "", f.clock.Add(-time.Second)
 		}, []string{held, "the owner typed too recently"}},
+		{"another text of thirteen rows", own, func(f *fake) {
+			f.holding(strings.Repeat("a row\n", 12)+"end", "")
+		}, []string{held, "the composer has too many rows"}},
+		{"another text, the cursor not at the end", own, func(f *fake) {
+			f.holding("a draft of the owner", "")
+			f.emu.snap.CursorX--
+		}, []string{held, cursor}},
+		{"another text, the deadline near", own, func(f *fake) {
+			f.holding("a draft of the owner", "")
+			f.limit = 4*time.Second - time.Millisecond
+		}, []string{held, "the deadline is too near for a removal key"}},
 	}
 	// states are composers that hold the caller's text, and something else refuses.
 	states := []refusal{
@@ -547,6 +559,58 @@ func TestRemovalRefusals(t *testing.T) {
 				t.Errorf("failed %q, HeldText %t", res.Before.Failed, res.HeldText)
 			}
 		})
+	})
+}
+
+// TestRemovalHeldStale: a look that finds text which is not removed, and after it a
+// reason why its reading may be out of date, does not say that text is in the way. The
+// detail is that reason.
+func TestRemovalHeldStale(t *testing.T) {
+	const (
+		held    = "the composer holds text that is not removed"
+		typed   = "the owner typed too recently"
+		changed = "the screen changed too recently"
+		unread  = "output not yet read"
+	)
+	recent := func(f *fake) { f.emu.changed = f.clock.Add(-200 * time.Millisecond) }
+	eachClear(t, func(t *testing.T, make func() *fake) {
+		for _, c := range []struct {
+			name   string
+			set    func(*fake)
+			detail string
+			failed []string
+		}{
+			{"a turn by Pending", func(f *fake) { f.at(lookStep(1), evStartWorking) }, unread, []string{held, unread}},
+			{"a dialog by Pending", func(f *fake) { f.at(lookStep(1), evAnyDialog) }, unread, []string{held, unread}},
+			{"cancelled", func(f *fake) { f.at(lookStep(1), evCancel) }, "cancelled", []string{held, "cancelled"}},
+			{"the deadline passed", func(f *fake) { f.at(lookStep(1), evClockJump) }, "deadline passed", []string{held, "deadline passed"}},
+			{"the screen changed", recent, changed, []string{held, changed}},
+			{"the screen changed, then output", func(f *fake) {
+				recent(f)
+				f.at(lookStep(1), evStartWorking)
+			}, changed, []string{held, changed, unread}},
+			{"the owner typed, then output", func(f *fake) {
+				f.ownerLast = f.clock.Add(-time.Second)
+				f.at(lookStep(1), evStartWorking)
+			}, unread, []string{held, typed, unread}},
+		} {
+			for name, fill := range map[string]func(*fake){
+				"another text": func(f *fake) { f.holding("a draft of the owner", "") },
+				"no key":       func(f *fake) { f.holding(oldMsg.Text, ""); f.clearKey = "" },
+			} {
+				t.Run(c.name+", "+name, func(t *testing.T) {
+					f := make().removing(Removal{Text: oldMsg.Text})
+					fill(f)
+					c.set(f)
+					res := deliver(t, f, newMsg)
+					wantResult(t, res, WrittenNothing, OutcomeNotIdle)
+					wantKeys(t, f, res, 0, true)
+					if res.HeldText || res.Detail != c.detail || !slices.Equal(res.Before.Failed, c.failed) {
+						t.Errorf("HeldText %t, detail %q, failed %q, want %q and %q", res.HeldText, res.Detail, res.Before.Failed, c.detail, c.failed)
+					}
+				})
+			}
+		}
 	})
 }
 

@@ -82,10 +82,12 @@ func gitPath(t *testing.T) string {
 }
 
 // gitIn runs a fixture git command in dir with an environment of its own
-// and returns its trimmed output.
+// and returns its trimmed output. Git starts no maintenance of its own after
+// the command: that goes on in the background, and its lock file comes and goes
+// in the object folder while a test walks it.
 func gitIn(t *testing.T, dir string, args ...string) string {
 	t.Helper()
-	cmd := exec.Command(gitPath(t), args...)
+	cmd := exec.Command(gitPath(t), append([]string{"-c", "gc.auto=0", "-c", "maintenance.auto=false"}, args...)...)
 	cmd.Dir = dir
 	cmd.Env = []string{
 		"HOME=" + dir, "PATH=/usr/bin:/bin", "LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",

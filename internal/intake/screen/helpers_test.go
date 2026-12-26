@@ -80,13 +80,14 @@ func (l *lab) env() []string {
 }
 
 // run runs the installed git with the fixture environment, in the bare
-// repository unless the first argument is "init".
+// repository unless the first argument is "init". Git starts no maintenance of
+// its own after the command, which would go on in the background.
 func (l *lab) run(stdin []byte, args ...string) string {
 	l.t.Helper()
 	if args[0] != "init" {
 		args = append([]string{"--git-dir=" + l.dir}, args...)
 	}
-	cmd := exec.Command(l.git.Path, args...)
+	cmd := exec.Command(l.git.Path, append([]string{"-c", "gc.auto=0", "-c", "maintenance.auto=false"}, args...)...)
 	cmd.Dir = "/"
 	cmd.Env = l.env()
 	if stdin != nil {

@@ -84,10 +84,12 @@ func findGit(t *testing.T) gitenv.Git {
 	return g
 }
 
-// fixture runs a git command of the test's own in dir.
+// fixture runs a git command of the test's own in dir. Git starts no
+// maintenance of its own after the command: that goes on in the background and
+// changes the object folder while a test measures it.
 func fixture(t *testing.T, g gitenv.Git, dir string, args ...string) string {
 	t.Helper()
-	cmd := exec.Command(g.Path, args...)
+	cmd := exec.Command(g.Path, append([]string{"-c", "gc.auto=0", "-c", "maintenance.auto=false"}, args...)...)
 	cmd.Dir = dir
 	cmd.Env = []string{
 		"HOME=" + dir, "PATH=/usr/bin:/bin", "LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",

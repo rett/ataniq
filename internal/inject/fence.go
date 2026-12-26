@@ -204,8 +204,11 @@ type Result struct {
 	Keys int
 	// HeldText is true when no key was written because the composer holds text
 	// that a removal does not take away: it is not the caller's, or the version
-	// has no key. All that a look reads before the composer's content held. The
-	// outcome is then not idle. It is always false without Options.Removal.
+	// has no key. All that a look reads before the composer's content held, and no
+	// later check said that the reading may be out of date: the screen had not
+	// changed too recently, no output waited to be read, and neither the context nor
+	// the deadline had ended. The outcome is then not idle. It is always false
+	// without Options.Removal.
 	HeldText bool
 	// Pasted is what the caller must remember in place of what it remembered
 	// before, and give the next call as Options.Removal:

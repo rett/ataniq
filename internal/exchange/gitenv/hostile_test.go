@@ -73,7 +73,10 @@ func run(argv, env []string, dir string, stdin string) (string, error) {
 	return out.String(), err
 }
 
-// fixture runs plain git with the fixture environment and fails on error.
+// fixture runs plain git with the fixture environment and fails on error. Git
+// starts no maintenance of its own after the command: that goes on in the
+// background and changes the object folder while a test uses it. run adds no
+// setting, for the controls.
 func fixture(t *testing.T, g Git, env []string, dir string, args ...string) string {
 	t.Helper()
 	return fixtureIn(t, g, env, dir, "", args...)
@@ -81,7 +84,7 @@ func fixture(t *testing.T, g Git, env []string, dir string, args ...string) stri
 
 func fixtureIn(t *testing.T, g Git, env []string, dir, stdin string, args ...string) string {
 	t.Helper()
-	out, err := run(append([]string{g.Path}, args...), env, dir, stdin)
+	out, err := run(append([]string{g.Path, "-c", "gc.auto=0", "-c", "maintenance.auto=false"}, args...), env, dir, stdin)
 	if err != nil {
 		t.Fatalf("fixture git %v in %s: %v\n%s", args, dir, err, out)
 	}
