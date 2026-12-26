@@ -1,1 +1,1 @@
-refused: busy another run of this kit is at work and holds the lock on /etc/ataniq-devlaunch/sandbox-inputs: wait until it has ended
+refused: busy another run of this kit or another program holds the lock on /etc/ataniq-devlaunch/sandbox-inputs: wait until it has ended; root finds the holder with lslocks

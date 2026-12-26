@@ -97,7 +97,8 @@
 #
 # One run at a time: --run and --self-test run hold an exclusive lock (flock) on
 # the sandbox inputs folder for the whole of a plan or an apply. The lock is on an
-# open descriptor of the folder: it writes nothing and ends with the kit.
+# open descriptor of the folder: it writes nothing and ends with the kit. Any
+# account that can read the folder can hold it too, and then every run refuses.
 #
 # Exit status: 0 done; 1 a self-test that failed, or a step that failed or
 # stopped during the apply (the steps applied before it are named); 2 refused
@@ -2630,7 +2631,7 @@ take_lock() {
     esac
   fi
   if [ "$F_LOCK" != free ]; then
-    fail busy "another run of this kit is at work and holds the lock on $L_SANDBOX_INPUTS: wait until it has ended"
+    fail busy "another run of this kit or another program holds the lock on $L_SANDBOX_INPUTS: wait until it has ended; root finds the holder with lslocks"
     return 1
   fi
 }

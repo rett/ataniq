@@ -2667,7 +2667,7 @@ func TestDevLaunchRemoveKitWordAfterStart(t *testing.T) {
 // until it ends, writes nothing for it, and leaves its descriptor to no program.
 func TestDevLaunchRemoveKitLock(t *testing.T) {
 	dlakUnprivileged(t)
-	const busy = "refused: busy another run of this kit is at work and holds the lock on " + drkInputs + ": wait until it has ended\n"
+	const busy = "refused: busy another run of this kit or another program holds the lock on " + drkInputs + ": wait until it has ended; root finds the holder with lslocks\n"
 	t.Run("Taken", func(t *testing.T) {
 		p, r := drkSample(t, drkOpts{})
 		_, d := drkPlan(t, p, r)
@@ -2979,6 +2979,7 @@ func TestDevLaunchRemoveKitGuide(t *testing.T) {
 	}
 
 	for _, want := range []string{
+		"Any account that can read that folder can hold the lock too.", "Root finds the holder with `lslocks`, which prints the process of each lock.",
 		"on the scratch machine only, never on the authority host or the AI host, each run logged, and only when the word file for that project exists",
 		"The lead types the word file only for a throwaway project that never held a login", "Every other word file is the owner's, and no other agent types one.",
 		"Work never committed in the workspace is destroyed unseen.",
