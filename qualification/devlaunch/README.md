@@ -826,11 +826,15 @@ Each step of the plan is `do`, or `already` when the host shows that it is done:
 | 7 | `workspace` | Removes the workspace. |
 | 8 | `upstream` | Removes the upstream, when the word names it. |
 | 9 | `recordings` | Removes the capture switch and the recording switch, then the recordings folder, or gives it to root. |
-| 10 | `temp` | Removes the files of the two accounts in the temporary folders, only if they are still exactly the listed ones. |
+| 10 | `temp` | Removes the files of the two accounts in the temporary folders, only if they are still exactly those of the whole list. It also removes a file that belongs to only one of the two groups, whoever owns it. The plan lists these too, with their owner and group. |
 | 11 | `search` | The first search. |
 | 12 | `accounts` | Deletes the two accounts, and each of their groups that is left without a member. |
 | 13 | `numbers` | The second search. |
 | 14 | `mark` | Writes the mark, `lead.removed`, then removes the word and the record. |
+
+The plan prints at most 50 of the files in the temporary folders and counts the rest.
+It also holds the SHA-256 of the whole list (`search sha256`), so its digest and step
+10 bind every file, also one that is not printed.
 
 A run that stopped is planned again with the same command, and the new plan has
 its own digest. The word must still be valid then. After the mark is written only

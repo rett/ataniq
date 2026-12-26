@@ -2422,6 +2422,15 @@ EOF
     p 'search: none: the two accounts were deleted before the mark was written'
   else
     p "search: $(count_lines "$T_HITS") hits of the two accounts, all in /tmp, /var/tmp and /dev/shm"
+    # Step 10 prints at most K_HITS of them: the digest of the whole list binds
+    # the plan to every one.
+    if [ -n "$T_HITS" ]; then
+      _bp_sum=$(printf '%s\n' "$T_HITS" | sha256sum) || {
+        fail tools 'sha256sum failed'
+        return 1
+      }
+      p "search sha256: ${_bp_sum%% *}"
+    fi
   fi
   p "step 1 record: $ST_1"
   if old_mark; then
@@ -2457,7 +2466,7 @@ EOF
   plan_recordings
   p "step 10 temp: $ST_10"
   if [ -n "$T_HITS" ]; then p "$(cap_list "$T_HITS")"; fi
-  pcheck 10 "$ST_10" listing 'the search lists in the temporary folders exactly the hits above'
+  pcheck 10 "$ST_10" listing 'the search lists in the temporary folders exactly the hits of the whole list'
   fact_numbers pred search
   _bp_pred=$(printf '%s\n' "$PRED" | awk '{ printf "%s%s", s, $0; s = " " }')
   for _bp in $K_TEMP_DIRS; do

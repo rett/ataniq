@@ -2678,6 +2678,73 @@ func TestDevLaunchRemoveKitLock(t *testing.T) {
 	})
 }
 
+// TestDevLaunchRemoveKitFullHitList: step 10 prints 50 hits and removes all of
+// them, so the plan holds the digest of the whole list. A change of the 51st alone
+// changes the plan's digest, and a change after the plan was made stops step 10.
+func TestDevLaunchRemoveKitFullHitList(t *testing.T) {
+	dlakUnprivileged(t)
+	// Fifty folders, each in the one before, and a file in the last: the search
+	// meets them in this order, and /var/tmp before every other temporary folder.
+	sample := func(t *testing.T) (drkPlain, string, string) {
+		t.Helper()
+		p, r := drkSample(t, drkOpts{})
+		if err := os.Remove(r + "/var/tmp/o921_921_cache"); err != nil {
+			t.Fatal(err)
+		}
+		dir := "/var/tmp"
+		for i := 1; i <= 50; i++ {
+			dir += "/o921_921_" + strconv.Itoa(i)
+		}
+		drkWrite(t, r+dir+"/o921_921_first", "", 0o644)
+		return p, r, dir
+	}
+	sum := regexp.MustCompile(`(?m)^search sha256: [0-9a-f]{64}\n`)
+	t.Run("ThePlan", func(t *testing.T) {
+		p, r, dir := sample(t)
+		a, d := drkPlan(t, p, r)
+		if err := os.Rename(r+dir+"/o921_921_first", r+dir+"/o921_921_other"); err != nil {
+			t.Fatal(err)
+		}
+		b, d2 := drkPlan(t, p, r)
+		if strings.Contains(a, "o921_921_first") || strings.Contains(b, "o921_921_other") || !strings.Contains(a, "  921:921 d "+dir+"\n  and ") {
+			t.Fatalf("the plan does not print the 50 folders alone:\n%s", a)
+		}
+		same := func(plan string) string {
+			return drkDigestRe.ReplaceAllString(sum.ReplaceAllString(strings.ReplaceAll(plan, d2, d), ""), "")
+		}
+		if len(sum.FindAllString(a, -1)) != 1 || same(a) != same(b) {
+			t.Errorf("the two plans differ in more than the digest of the list:\n%s\nand\n%s", a, b)
+		}
+		if d == d2 {
+			t.Errorf("a changed 51st hit leaves the digest of the plan")
+		}
+		before := drkSnap(t, r)
+		if out, code := drkRun(t, p, "--self-test", "run", r, "--project", "alpha", "--confirm", d); code != 2 || !strings.Contains(out, "refused: plan-changed ") {
+			t.Errorf("the digest before the change: exit %d:\n%s", code, out)
+		}
+		if !mapsEqual(before, drkSnap(t, r)) {
+			t.Errorf("the refusal changed the sample")
+		}
+		drkApply(t, p, r)
+		drkGone(t, r, "/var/tmp/o921_921_1")
+	})
+	t.Run("Step10", func(t *testing.T) {
+		p, r, dir := sample(t)
+		_, d := drkPlan(t, p, r)
+		change := "for a; do case $a in */lead.provisioned) '" + drkReal(drkFixed(t), "mv") + "' '" + r + dir + "/o921_921_first' '" + r + dir + "/o921_921_other' ;; esac; done\n"
+		q := drkPath(t, drkOpts{calls: r + "/tools/calls", hook: map[string]string{"rm": change}})
+		out, code := drkRun(t, q, "--self-test", "run", r, "--project", "alpha", "--confirm", d)
+		if code != 1 || !strings.Contains(out, "\nstopped at step 10: the temporary folders no longer hold exactly the hits of the plan: nothing was removed there; plan again\n") {
+			t.Errorf("exit %d, want a stop at step 10:\n%s", code, out)
+		}
+		if _, err := os.Lstat(r + dir + "/o921_921_other"); err != nil {
+			t.Errorf("step 10 removed the changed file: %v", err)
+		}
+		drkApply(t, p, r)
+		drkGone(t, r, "/var/tmp/o921_921_1")
+	})
+}
+
 // drkSection is the README's section on the removal of a project, up to the
 // next second-level heading.
 func drkSection(t *testing.T) string {
@@ -2849,6 +2916,7 @@ func TestDevLaunchRemoveKitGuide(t *testing.T) {
 		"A project without recordings shows no such trace", "The age rule can also move that time: then the word is typed again",
 		"A removal that stopped and has its record is not judged by this",
 		"restart the dev render broker after removing the entry",
+		"It also removes a file that belongs to only one of the two groups, whoever owns it", "the SHA-256 of the whole list",
 		"systemctl reset-failed ataniq-dev-exchange-NAME.socket 'ataniq-dev-exchange-NAME@*'",
 	} {
 		if !strings.Contains(flat, want) {
