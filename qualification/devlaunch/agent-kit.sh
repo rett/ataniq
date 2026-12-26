@@ -27,7 +27,10 @@
 # exchange-on, exchange-check and exchange-off. NAME is the account that the
 # coordinating lead collects under. --exchange-policy and --exchange-template
 # name the project's two intake files in this checkout, which exchange-policy
-# installs. Without --collector no output of the kit changes.
+# installs. When that template binds the machine's Go folder into its view, the
+# kit prints a sixth step, exchange-go, right after exchange-units: root makes the
+# Go folder and the module folder that the view needs. Without --collector no
+# output of the kit changes.
 #
 # The agent is the stand-in (the default) or, with --agent claude, a real
 # Claude Code lead of one pinned build, with the settings and the guard hook of
@@ -44,8 +47,8 @@
 #   agent-kit.sh --dry [--agent standin|claude]
 #   agent-kit.sh --self-test
 #   agent-kit.sh --self-test case DIR
-#   agent-kit.sh --self-test write ROOT OUT [standin|claude|claude-memory|exchange|claude-exchange]
-#   agent-kit.sh --self-test update ROOT OUT fresh|continue [exchange]
+#   agent-kit.sh --self-test write ROOT OUT [standin|claude|claude-memory|exchange|exchange-go|claude-exchange]
+#   agent-kit.sh --self-test update ROOT OUT fresh|continue [exchange|exchange-go]
 #   agent-kit.sh --write OUT --projects FILE --project NAME --upstream PATH
 #                --provider-host NAME [--branch NAME] [--revision N]
 #                [--pasta PATH] [--bwrap PATH] [--standin PATH]
@@ -404,15 +407,62 @@ K_EXCHANGE_KEEP='The socket stays on between collections, as long as the workspa
 # K_EXCHANGE_CLOSED: why the exchange steps install with mode 0600 and open the
 # copies only after their SHA-256 were compared.
 K_EXCHANGE_CLOSED="The copies get mode 0600 first and 0644 only when their values match, because install follows a link that was swapped in after the kit's check, and a copy with mode 0644 would show a file of root's to every account."
-# The five steps, in the form of K_WHO and the same for both agents and both
-# modes: the one place that says who types each.
+# The steps, in the form of K_WHO and the same for both agents and both modes: the
+# one place that says who types each. exchange-go (K_GO_ID) is printed only when
+# the exchange template binds the machine's Go folder.
 K_EXCHANGE_WHO='
 exchange-units root, lead
+exchange-go root, lead
 exchange-policy root, owner
 exchange-on root, lead
 exchange-check root, lead
 exchange-off root, lead
 '
+
+# The two folders of the machine that a template's verify view may bind, as
+# qualification/exchange/ataniq-intake.json does, and the step that makes them.
+K_GO_ID=exchange-go
+K_GO_ROOT=/usr/lib/ataniq-devlaunch-go # the Go root in ataniq-intake.json: a template that binds it gets the step
+K_GO_MODCACHE=/var/lib/ataniq-devlaunch-exchange/modcache # GOMODCACHE in ataniq-intake.json
+K_GO_PLATFORM=linux/amd64 # the platform of the dev executables, the last word of go version
+K_GO_SAMPLE_VERSION=1.99.1 # stands in for .go-version in the self-test, so a new pin changes no golden
+K_GO_SPACE=2147483648 # free bytes the step asks for: the download and the two copies take about 1.2 GiB together
+K_GO_TREE_BYTES=1073741824 # what root takes for one of the two trees at most: each has about 300 MiB
+# plain DIR: DIR is a folder, and it and all below it are files and folders of
+# root that no one else can write, with no link, no special file and no set-id or
+# sticky bit. A find that fails is a no.
+K_GO_PLAIN='plain() { test ! -L "$1" && test -d "$1" && b=$(find "$1" \( ! -type f ! -type d -o ! -user 0 -o ! -group 0 -o -perm /7022 \) -printf x -quit) && test -z "$b"; };'
+# The copy, sh -c SCRIPT FROM GO MODCACHE W...: W, the words that run a command as
+# the collecting account, starts the tar that reads FROM/go and FROM/modcache, and
+# root's tar writes what comes into GO.new/tree and MODCACHE.new/tree. FROM is
+# that account's, which can put a link into the place of any folder on the way at
+# any time. So root opens no path there: what the reading tar cannot read as that
+# account never gets into a copy. GO.new and MODCACHE.new are new, root's and
+# mode 0700 until both copies are plain, so nobody but root can enter a tree with
+# a set-id file or a device in it. tar makes the stream, but that account could
+# change it on the way, so root's tar takes it as hostile: GNU tar drops a leading
+# / and refuses a name with .., puts a link that leads out in place only at the
+# end, and with these options takes no owner, no set-id bit and no mode of a
+# folder that exists from it. head bounds it, and a stream that was cut is an
+# error of root's tar. The reading tar's own status comes back on descriptor 3.
+K_GO_COPY_SCRIPT='cd /; umask 022; f=$0; g=$1; m=$2; shift 2; stop() { printf "stop: %s\n" "$1" >&2; exit 1; }; '$K_GO_PLAIN' for n in go modcache; do case $n in go) d=$g ;; *) d=$m ;; esac; mkdir -m 0700 -- "$d.new" "$d.new/tree" || stop "$d.new is not a new folder"; s=$({ { "$@" tar -c -f - -C "$f/$n" . < /dev/null 2> /dev/null 3>&-; echo "$?" >&3; } | head -c '$K_GO_TREE_BYTES' | tar -x -f - -C "$d.new/tree" --no-same-owner --no-same-permissions --no-overwrite-dir; } 3>&1) && test "$s" = 0 || stop "the copy of $n failed"; chmod -R u=rwX,go=rX,a-st -- "$d.new/tree" && plain "$d.new/tree" || stop "the copy of $n holds more than files and folders of root"; done; chmod 0755 -- "$g.new" "$m.new" || stop "the copies could not be opened"; echo the two copies are made'
+# The check, sh -c SCRIPT GO MODCACHE VERSION CHECKOUT W...: W ends with the
+# environment of an offline Go. Root looks at owners, types and modes only. The
+# collecting account runs the copied Go, in a session of its own, so that it has
+# no hold on root's terminal, and its words are only compared, or shown with every
+# byte outside printable ASCII as ?. go mod verify says nothing of a module that is
+# not there and does not read go.sum for the others: the offline go mod download
+# does both. go mod verify then holds the files to the same hashes.
+K_GO_CHECK_SCRIPT='cd /; g=$0; m=$1; v=$2; r=$3; shift 3; stop() { printf "stop: %s\n" "$1" >&2; exit 1; }; bad() { stop "$1: $(printf "%s" "$2" | tr -c " -~" "?")"; }; '$K_GO_PLAIN' for d in "$g" "$m"; do plain "$d" || stop "$d is missing or holds more than files and folders of root"; done; echo the two folders hold only files and folders of root; x=$("$@" "$g/bin/go" -C "$r" version < /dev/null 2>&1 | head -c 2000); test "$x" = "go version go$v '$K_GO_PLATFORM'" || bad "another Go" "$x"; printf "%s\n" "$x"; x=$({ "$@" "$g/bin/go" -C "$r" mod download && echo every module of go.sum is there; } < /dev/null 2>&1 | head -c 2000); test "$x" = "every module of go.sum is there" || bad "a module is missing or another" "$x"; printf "%s\n" "$x"; x=$("$@" "$g/bin/go" -C "$r" mod verify < /dev/null 2>&1 | head -c 2000); test "$x" = "all modules verified" || bad "a module was changed" "$x"; printf "%s\n" "$x"'
+# The renames, sh -c SCRIPT GO MODCACHE: a folder that has the name keeps its
+# content under the name with .old. A .old that is there already stops it before
+# the first rename.
+K_GO_PLACE_SCRIPT='stop() { printf "stop: %s\n" "$1" >&2; exit 1; }; for d in "$0" "$1"; do test ! -e "$d.old" && test ! -L "$d.old" || stop "$d.old is still there, nothing was renamed"; test ! -L "$d.new/tree" && test -d "$d.new/tree" || stop "$d.new/tree is not there, nothing was renamed"; done; for d in "$0" "$1"; do if test -e "$d" || test -L "$d"; then mv -T -- "$d" "$d.old" || stop "$d was not renamed"; fi; mv -T -- "$d.new/tree" "$d" && rmdir -- "$d.new" || stop "$d did not get its name"; done; echo the two folders are in place'
+# The Go root of the download, sh -c SCRIPT FROM, typed by the collecting account:
+# bootstrap records the Go it chose in FROM/repo. One that it downloaded lies in
+# the module cache and is taken out of it, with its archive. Otherwise the host's
+# own Go is the pinned one, and its root is copied, with files for its links.
+K_GO_TAKE_SCRIPT='stop() { printf "stop: %s\n" "$1" >&2; exit 1; }; cd -- "$0" && g=$(sed -n 2p repo/build/go-toolchain) && g=${g%/bin/go} && test -n "$g" && test ! -e go || stop "there is no new download here"; case $g in "$0"/modcache/*) chmod u+w -- "$g" && mv -T -- "$g" go && rm -r -- modcache/cache/download/golang.org/toolchain ;; *) cp -R -L -- "$g" go ;; esac || stop "the Go root was not taken"; echo the Go root is ready'
 
 ME=agent-kit.sh
 NL='
@@ -445,6 +495,12 @@ MEMORY_LIST=''
 A_CAPTURE=''
 # --collector's value: the exchange units and steps exist only when it is set.
 A_COLLECTOR=''
+# X_GO is 1 when the exchange template binds the machine's Go folder: only then
+# the step exchange-go is printed. S_GO is the version of the checkout's
+# .go-version, and S_REPO the checkout as that step names it.
+X_GO=0
+S_GO=''
+S_REPO=''
 # The account that ran --write, to which capture-hand-over gives the export.
 MY_GID=''
 # write (--write and --dry) or update (--update); U_NEWVERSION is 1 when the
@@ -469,7 +525,7 @@ refuse_err() {
 }
 
 usage() {
-  refuse usage "$ME --dry [--agent standin|claude] | --self-test | --self-test case DIR | --self-test write ROOT OUT [standin|claude|claude-memory|exchange|claude-exchange] | --self-test update ROOT OUT fresh|continue [exchange] | --write OUT --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH] [--standin PATH] | --write OUT --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS and the options above but --standin [--capture-disposable PROJECT] [--memory-dir DIR --memory-list FILE] | --update OUT --start fresh|continue --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --provider-host NAME [--revision N] [--pasta PATH] [--bwrap PATH] | and with --write or --update [--collector NAME --exchange-policy FILE --exchange-template FILE]"
+  refuse usage "$ME --dry [--agent standin|claude] | --self-test | --self-test case DIR | --self-test write ROOT OUT [standin|claude|claude-memory|exchange|exchange-go|claude-exchange] | --self-test update ROOT OUT fresh|continue [exchange|exchange-go] | --write OUT --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH] [--standin PATH] | --write OUT --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS and the options above but --standin [--capture-disposable PROJECT] [--memory-dir DIR --memory-list FILE] | --update OUT --start fresh|continue --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --provider-host NAME [--revision N] [--pasta PATH] [--bwrap PATH] | and with --write or --update [--collector NAME --exchange-policy FILE --exchange-template FILE]"
 }
 
 # --- the host's marker judge: byte for byte deploy-root.sh's -----------------------
@@ -641,7 +697,7 @@ reset_args() {
   A_PROJECT='' A_UPSTREAM='' A_BRANCH='' A_PROVIDER='' A_REVISION='' A_PASTA='' A_BWRAP=''
   A_PROJECTS_SET='' A_STANDIN_SET=''
   A_AGENT='' A_AGENT_FILE='' A_MODEL='' A_TASK='' A_BUDGET='' A_START='' A_CAPTURE=''
-  A_MEMORY_DIR='' A_MEMORY_LIST='' A_COLLECTOR='' A_XPOLICY='' A_XTEMPLATE=''
+  A_MEMORY_DIR='' A_MEMORY_LIST='' A_COLLECTOR='' A_XPOLICY='' A_XTEMPLATE='' X_GO=0
   S_PROJECT='' S_WS='' S_WU='' S_WUID='' S_WGID='' S_HUID='' S_HU=''
 }
 
@@ -1001,7 +1057,9 @@ judge_exchange() {
   S_COLLECTOR=$A_COLLECTOR S_BWRAP=$A_BWRAP
   if [ "$ST_MODE" = 1 ]; then
     S_XPOLICY=CHECKOUT/policy.json S_XTEMPLATE=CHECKOUT/template.json
-    X_POLICY_SHA=$(sha_stdin < "$ST/sample-exchange/policy.json") && X_TEMPLATE_SHA=$(sha_stdin < "$ST/sample-exchange/template.json") && return 0
+    S_REPO=CHECKOUT S_GO=$K_GO_SAMPLE_VERSION
+    if binds_go "$ST_XTEMPLATE"; then X_GO=1; fi
+    X_POLICY_SHA=$(sha_stdin < "$ST/sample-exchange/policy.json") && X_TEMPLATE_SHA=$(sha_stdin < "$ST_XTEMPLATE") && return 0
     ERR='refused: exchange the sample files could not be hashed'
     return 1
   fi
@@ -1013,7 +1071,31 @@ judge_exchange() {
   S_XPOLICY=$A_XPOLICY X_POLICY_SHA=$_xsha
   judge_exchange_file --exchange-template "$A_XTEMPLATE" || return 1
   S_XTEMPLATE=$A_XTEMPLATE X_TEMPLATE_SHA=$_xsha
-  return 0
+  binds_go "$A_XTEMPLATE" || return 0
+  X_GO=1 S_REPO=$REPO
+  judge_go_version
+}
+
+# binds_go FILE: the template binds the machine's Go folder read-only at its own
+# path. White space between the words does not count. It is the one thing that the
+# kit reads in a template.
+binds_go() {
+  awk -v p="\"--ro-bind\",\"$K_GO_ROOT\",\"$K_GO_ROOT\"" '{ gsub(/[ \t\r]/, ""); s = s $0 } END { exit !index(s, p) }' < "$1"
+}
+
+# judge_go_version: S_GO, the released Go 1.N.P that the checkout's .go-version
+# pins, one line: the commands of exchange-go compare with it.
+judge_go_version() {
+  _gv=$REPO/.go-version
+  if [ -L "$_gv" ] || [ ! -f "$_gv" ] || [ ! -r "$_gv" ]; then
+    ERR="refused: exchange the template binds the Go folder, and the checkout's .go-version is not a readable regular file"
+    return 1
+  fi
+  if ! awk 'NR > 1 || !/^1\.[1-9][0-9]*\.(0|[1-9][0-9]*)$/ { bad = 1 } END { exit bad || NR != 1 }' < "$_gv"; then
+    ERR="refused: exchange the template binds the Go folder, and the checkout's .go-version is not one released version 1.N.P"
+    return 1
+  fi
+  S_GO=$(cat < "$_gv")
 }
 
 # judge_exchange_file OPTION PATH: a regular file in this checkout, named by its
@@ -1694,7 +1776,7 @@ set_placeholders() {
   S_MEM_SHA=MEMORY_SHA256
   S_AGENT_SHA=AGENT_SHA256 S_HOOK_SHA=HOOK_SHA256 S_PASTA_SHA=PASTA_SHA256
   S_LEAD_SHA=LEAD_SHA256 S_MS_SHA=SETTINGS_SHA256 S_GI_SHA=IDENTITY_SHA256
-  S_HU=HOLDER S_COLLECTOR=COLLECTOR S_BWRAP=BWRAP S_XPOLICY=POLICY S_XTEMPLATE=TEMPLATE
+  S_HU=HOLDER S_COLLECTOR=COLLECTOR S_BWRAP=BWRAP S_XPOLICY=POLICY S_XTEMPLATE=TEMPLATE S_REPO=CHECKOUT S_GO=GO_VERSION
   X_POLICY_SHA=POLICY_SHA256 X_TEMPLATE_SHA=TEMPLATE_SHA256 X_SOCKET_SHA=SOCKET_SHA256 X_SERVICE_SHA=SERVICE_SHA256
 }
 
@@ -2043,7 +2125,35 @@ recording_end_steps() {
   cmd "rmdir -- $K_EXPORTS"
 }
 
-# exchange_steps: the five steps that only --collector prints, after all others.
+# go_check_cmd GO MODCACHE: the command that checks the two folders at these places.
+go_check_cmd() {
+  cmd "sh -c '$K_GO_CHECK_SCRIPT' $1 $2 $S_GO $S_REPO $_as GOENV=off GOWORK=off GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off GOMODCACHE=$2"
+}
+
+# exchange_go_step: the two folders of the machine that the template's view binds.
+# The first four commands and the last are the collecting account's own, in its
+# own shell. The rest are root's: none opens a path of that account, and root
+# never runs the copied Go. The version, the space and the two places are
+# literals of the step.
+exchange_go_step() {
+  _from=$S_OUT/$K_GO_ID
+  _as="runuser -u $S_COLLECTOR -- setsid --wait env -i PATH=/usr/bin:/bin"
+  step exchange-go "make the two folders of root that the template's sandbox view binds read-only: $K_GO_ROOT, the whole Go root of the Go $S_GO that .go-version pins, and $K_GO_MODCACHE, the modules of go.sum. They belong to this machine and not to one project. If the two folders may be there already, first type the tenth command alone: when it prints its four lines they are right, and nothing else of this step is typed. Otherwise do the whole step, which also replaces them. Type it only while no ataniq-intake verify runs on this machine, and start none before the step has ended. The step asks for $((K_GO_SPACE / 1073741824)) GiB of free space. It uses about 1.2 GiB while it runs and leaves about 600 MiB. Commands one to four and the twelfth are typed by the collecting account $S_COLLECTOR in its own shell, never by root. The first must print space: enough, for the file systems of /usr/lib, of /var/lib and of $S_OUT. The second makes the new folder $_from with a copy of the files that bootstrap needs, so that the checkout keeps its own record of its Go. It must print the download folder is ready. The third is the checkout's own bootstrap and needs the network. Go holds a toolchain that it downloads to its checksum database, and the modules to go.sum. Its last line must be go version go$S_GO $K_GO_PLATFORM. When the host's own Go is that version already, bootstrap downloads no toolchain, and the fourth command copies the host's. The fourth must print the Go root is ready. Commands five to eleven are root's. $S_COLLECTOR can change its folder at any time, so root opens no path in it and runs nothing from it: a tar that runs as $S_COLLECTOR reads it, and root's tar writes what comes into new folders that only root can enter. The fifth removes what an earlier try left, and the sixth makes the folder above the modules. Both must print nothing. The seventh makes the two copies beside their final places. It takes away every set-id bit and every write right of the group and others, and it opens the copies to other accounts only when they hold nothing but files and folders of root: no link and no special file. It must print the two copies are made. The eighth checks the copies. Root looks at owners, types and modes only, and $S_COLLECTOR, never root, runs the copied Go, offline, with go.mod and go.sum of this checkout. It must print these four lines: the two folders hold only files and folders of root; go version go$S_GO $K_GO_PLATFORM; every module of go.sum is there; all modules verified. The ninth gives the copies their names and keeps a folder that had the name, with .old after it. It must print the two folders are in place. The tenth is the check of the eighth at the final places and must print the same four lines. Type the eleventh, which removes the .old folders, only after these four lines. It must print nothing. The twelfth removes the download folder and must print nothing. When a command prints anything else, such as a line that starts with stop:, stop: type no further command, start no verify and report. Up to the eighth command nothing in the final places has changed. After a stop of the ninth or the tenth, but not when its line says that nothing was renamed, root goes back before any verify, for each of the two folders: rm -r -f -- FOLDER && mv -T -- FOLDER.old FOLDER when its .old is there, and rm -r -f -- FOLDER when there was none before the step. This step runs no gate of the policy. The intake checks only a branch that its own fetch brought from a lead, so the first verify of a lead's branch is also the first run of the gates on this machine: see qualification/exchange/README.md, The first verify on a machine."
+  cmd "df -B1 --output=avail -- /usr/lib /var/lib $S_OUT | awk 'NR > 1 && \$1 < $K_GO_SPACE { low = 1 } END { print (NR == 4 && !low ? \"space: enough\" : \"space: too little\") }'"
+  cmd "test \"\$(id -un)\" = $S_COLLECTOR && mkdir -m 0700 -- $_from $_from/repo $_from/repo/scripts && cp -R -- $S_REPO/.go-version $S_REPO/go.mod $S_REPO/go.sum $S_REPO/third_party $_from/repo && cp -- $S_REPO/scripts/go-tool.sh $_from/repo/scripts && echo the download folder is ready"
+  cmd "env GOPATH=$_from/gopath GOMODCACHE=$_from/modcache sh $_from/repo/scripts/go-tool.sh bootstrap"
+  cmd "sh -c '$K_GO_TAKE_SCRIPT' $_from"
+  cmd "rm -r -f -- $K_GO_ROOT.new $K_GO_MODCACHE.new"
+  cmd "install -d -o root -g root -m 0755 ${K_GO_MODCACHE%/*}"
+  cmd "sh -c '$K_GO_COPY_SCRIPT' $_from $K_GO_ROOT $K_GO_MODCACHE $_as"
+  go_check_cmd "$K_GO_ROOT.new/tree" "$K_GO_MODCACHE.new/tree"
+  cmd "sh -c '$K_GO_PLACE_SCRIPT' $K_GO_ROOT $K_GO_MODCACHE"
+  go_check_cmd "$K_GO_ROOT" "$K_GO_MODCACHE"
+  cmd "rm -r -f -- $K_GO_ROOT.old $K_GO_MODCACHE.old"
+  cmd "chmod -R u+w -- $_from && rm -r -- $_from"
+}
+
+# exchange_steps: the steps that only --collector prints, after all others.
 # Each SHA-256 that a step compares is written into its text, so that no step
 # reads an expected value from a file of the lead's. The view of the service is
 # listed only for a stand-in: a workspace that holds a login is looked at by no
@@ -2057,6 +2167,7 @@ exchange_steps() {
   cmd "chmod 0644 -- $D_XSOCKET $D_XSERVICE"
   cmd "systemd-analyze verify $D_XSOCKET $D_XSERVICE"
   cmd 'systemctl daemon-reload'
+  [ "$X_GO" = 0 ] || exchange_go_step
   step exchange-policy "the owner installs the project's intake policy and its sandbox template from the checkout this kit was run from, as root's, into $D_XDIR. The policy says what the coordinating lead may integrate by itself, and the template what it may run. The kit read the policy $S_XPOLICY with the SHA-256 $X_POLICY_SHA and the template $S_XTEMPLATE with the SHA-256 $X_TEMPLATE_SHA: compare with the files at develop. Do this before the first command, and on a difference install nothing. $K_EXCHANGE_CLOSED The fourth command is the sha256sum of the two installed copies. It must print $X_POLICY_SHA for $D_XPOLICY and $X_TEMPLATE_SHA for $D_XTEMPLATE: if a value differs, remove both installed copies and stop. Type the fifth command, the chmod, only when both values are the same. The checkout is the lead's, and a file that changed there after the kit read it must not stay as root's. No agent types this step but the lead, on the scratch machine while the owner's standing permission holds (qualification/devlaunch/README.md, What the lead may type on the scratch machine)."
   cmd "install -d -o root -g root -m 0755 $D_XDIR"
   cmd "install -T -o root -g root -m 0600 $S_XPOLICY $D_XPOLICY"
@@ -2443,15 +2554,18 @@ do_write() {
 # --- the sample write ----------------------------------------------------------
 
 # The --collector of every sample with the exchange. The files of
-# sample-exchange stand in for the two of the checkout.
+# sample-exchange stand in for the two of the checkout, and the template of
+# sample-exchange-go for one that binds the Go folder.
 ST_COLLECTOR=sample-collector
+ST_XTEMPLATE=''
 
 # sample_of SAMPLE: the suffix of a sample's sample and golden folders: an agent,
 # or claude-memory, the Claude lead with the two memory options. exchange and
-# claude-exchange are the two agents' samples with --collector.
+# claude-exchange are the two agents' samples with --collector, and exchange-go is
+# the stand-in's with the template that binds the Go folder.
 sample_of() {
   case $1 in
-    standin | exchange) SFX='' ;;
+    standin | exchange | exchange-go) SFX='' ;;
     claude | claude-exchange) SFX=-claude ;;
     claude-memory) SFX=-claude-memory ;;
     *) usage ;;
@@ -2463,6 +2577,7 @@ sample_of() {
 sample_files() {
   PROJECTS_FILE=$ST/sample/projects TASK_FILE=$ST/sample-claude/task
   MEMORY_DIR='' MEMORY_LIST='' S_PASTA_SHA=$K_PASTA_SAMPLE_SHA256
+  ST_XTEMPLATE=$ST/sample-exchange/template.json
 }
 
 # sample_memory DIR: DIR/memory.list and DIR/memory stand in for the two memory
@@ -2496,13 +2611,17 @@ sample_write() {
   OUT=$2
   case $3 in
     exchange | claude-exchange) set -- --collector "$ST_COLLECTOR" ;;
+    exchange-go)
+      ST_XTEMPLATE=$ST/sample-exchange-go/template.json
+      set -- --collector "$ST_COLLECTOR"
+      ;;
     *) set -- ;;
   esac
   judge_file "$ST/sample$SFX/args" "$@" || refuse_err
   do_write
 }
 
-# sample_update ROOT OUT START [exchange]: the update path over a sample tree,
+# sample_update ROOT OUT START [exchange|exchange-go]: the update path over a sample tree,
 # which must hold the stamp and an installed lead.json.
 sample_update() {
   case $3 in
@@ -2515,6 +2634,10 @@ sample_update() {
   case ${4-} in
     '') set -- --start "$3" ;;
     exchange) set -- --start "$3" --collector "$ST_COLLECTOR" ;;
+    exchange-go)
+      ST_XTEMPLATE=$ST/sample-exchange-go/template.json
+      set -- --start "$3" --collector "$ST_COLLECTOR"
+      ;;
     *) usage ;;
   esac
   judge_file "$ST/sample-update/args" "$@" || refuse_err
@@ -2719,6 +2842,37 @@ st_golden_exchange() {
   KIT_MODE=write A_COLLECTOR=''
 }
 
+# st_golden_exchange_go: the stand-in's sample with --collector and the template
+# that binds the Go folder. Its STEPS, with the step exchange-go, is the one file
+# of golden-exchange-go. The two units and SHA256SUMS are those of
+# golden-exchange, which st_golden_exchange compares with the rest.
+st_golden_exchange_go() {
+  ROOT=/ SAMPLE=1 LIVE=0 ST_MODE=1 KIT_MODE=write
+  sample_files
+  ST_XTEMPLATE=$ST/sample-exchange-go/template.json
+  if ! judge_file "$ST/sample/args" --collector "$ST_COLLECTOR"; then
+    st_bad "golden-exchange-go: the sample is refused: ${ERR#refused: }"
+  elif ! render "$AGENT_SRC"; then
+    st_bad 'could not hash the sample'
+  else
+    S_OUT=OUT S_LUID=LEAD_UID S_LGID=LEAD_GID
+    set_step_values
+    _steps=$(all_steps)
+    SFX=-exchange _names=' '
+    st_cmp "$X_SOCKET" "$R_XSOCKET"
+    st_cmp "$X_SERVICE" "$R_XSERVICE"
+    st_cmp SHA256SUMS "$R_SUMS"
+    SFX=-exchange-go
+    st_cmp STEPS "$_steps"
+    if [ "$(find "$ST/golden$SFX" ! -type d -print)" = "$ST/golden$SFX/STEPS" ]; then
+      st_ok 'golden-exchange-go holds STEPS only'
+    else
+      st_bad 'golden-exchange-go holds another file than STEPS'
+    fi
+  fi
+  A_COLLECTOR='' X_GO=0
+}
+
 # st_golden_update FORM START INSTALLED NEW: the update mode's sample with
 # --start START, over the installed lead.json INSTALLED, against the golden
 # golden-update-FORM; NEW is the U_NEWVERSION that INSTALLED must give.
@@ -2810,39 +2964,42 @@ st_bad_cases() {
   done
 }
 
-# st_steps AGENT TABLE COUNT [capture|memory|exchange]: the agent's table, named
-# TABLE, and steps() name the same COUNT steps in the same order: without the ids
+# st_steps AGENT TABLE COUNT [capture|memory|exchange|exchange-go]: the agent's
+# table, named TABLE, and steps() name the same COUNT steps in the same order: without the ids
 # that only an option prints, or with those of the option that the word names, as
 # --capture-disposable, the two memory options or --collector print them. With
-# exchange the ids of K_EXCHANGE_WHO follow the table's, and the listing of the
-# service's view is there for a stand-in only.
+# exchange the ids of K_EXCHANGE_WHO but exchange-go follow the table's, with
+# exchange-go all of them, and the listing of the service's view is there for a
+# stand-in only.
 st_steps() {
   sample_of "$1"
   set_agent "$1"
   set_placeholders
   _opt=${4-}
-  _skip="$K_CAPTURE_IDS $K_MEMORY_IDS"
-  A_CAPTURE='' MEMORY_LIST=''
+  _skip="$K_CAPTURE_IDS $K_MEMORY_IDS $K_GO_ID"
+  A_CAPTURE='' MEMORY_LIST='' X_GO=0
   case $_opt in
     capture) _skip=$K_MEMORY_IDS A_CAPTURE=$_opt ;;
     memory) _skip=$K_CAPTURE_IDS MEMORY_LIST=$_opt ;;
     exchange) A_COLLECTOR=$_opt ;;
+    exchange-go) _skip="$K_CAPTURE_IDS $K_MEMORY_IDS" A_COLLECTOR=$_opt X_GO=1 ;;
   esac
   _table=$V_WHO
   [ -z "$A_COLLECTOR" ] || _table=$_table$K_EXCHANGE_WHO
   _want=$(printf '%s\n' "$_table" | awk -v ids="$_skip" 'BEGIN { n = split(ids, a, " "); for (i = 1; i <= n; i++) skip[a[i]] = 1 } NF && !($1 in skip) { print $1 }')
   _steps=$(all_steps)
   _got=$(printf '%s\n' "$_steps" | sed -n 's/^step \([a-z-]*\) (.*/\1/p')
-  A_CAPTURE='' MEMORY_LIST='' A_COLLECTOR=''
-  if [ "$_opt" = exchange ]; then
+  A_CAPTURE='' MEMORY_LIST='' A_COLLECTOR='' X_GO=0
+  case $_opt in exchange*)
     _view=0
     case $_steps in *'/usr/bin/ls'*) _view=1 ;; esac
     if [ "$_view" = "$([ "$1" = standin ] && echo 1 || echo 0)" ]; then
-      st_ok "steps$SFX-exchange: the service's view is listed for a stand-in only"
+      st_ok "steps$SFX-$_opt: the service's view is listed for a stand-in only"
     else
-      st_bad "steps$SFX-exchange: the listing of the service's view is wrong for this agent"
+      st_bad "steps$SFX-$_opt: the listing of the service's view is wrong for this agent"
     fi
-  fi
+    ;;
+  esac
   if [ "$_want" = "$_got" ] && [ "$(printf '%s\n' "$_want" | wc -l | tr -d ' ')" = "$3" ]; then
     st_ok "steps$SFX${_opt:+-$_opt}: the $3 ids of $2, in order"
   else
@@ -2900,6 +3057,8 @@ self_test() {
   st_steps claude K_CLAUDE_WHO 29 memory
   st_steps standin K_WHO 21 exchange
   st_steps claude K_CLAUDE_WHO 32 exchange
+  st_steps standin K_WHO 22 exchange-go
+  st_steps claude K_CLAUDE_WHO 33 exchange-go
   st_steps_update
   st_digest K_PROFILE_DIGEST "$K_PROFILE_DIGEST"
   st_digest K_CLAUDE_PROFILE_DIGEST "$K_CLAUDE_PROFILE_DIGEST"
@@ -2915,6 +3074,7 @@ self_test() {
   st_golden_update version continue "$ST/sample-update/lead.json" 1
   st_golden_exchange -exchange ''
   st_golden_exchange -update-exchange -update-fresh
+  st_golden_exchange_go
   st_bad_cases
   if [ "$ST_FAIL" -ne 0 ]; then
     say "$ME self-test: $ST_FAIL of $ST_N checks failed"

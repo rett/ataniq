@@ -45,7 +45,9 @@ import (
 // rmdir, stat, mkdir, cp, chown, chmod and mv, or a stub of mv). The tests of
 // memory-seed run its whole commands in the same way, with the workspace of the
 // prefix and root's private folder below temporary folders and without its
-// runuser and env.
+// runuser and env. The tests of exchange-go (devlaunch_agent_kit_go_test.go) run
+// its commands but the bootstrap, with stubs of runuser and setsid and a script
+// as the copied Go.
 
 const (
 	dlakScript  = "qualification/devlaunch/agent-kit.sh"
@@ -3333,9 +3335,9 @@ func dlakReadmeSection(t *testing.T) {
 	}
 	for _, mode := range []string{"agent-kit.sh --dry", "agent-kit.sh --self-test", "--self-test case DIR", "--self-test write ROOT OUT",
 		"agent-kit.sh --write OUT --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH] [--standin PATH]",
-		"`--agent standin` or `--agent claude`", "--self-test write ROOT OUT [standin|claude|claude-memory|exchange|claude-exchange]",
+		"`--agent standin` or `--agent claude`", "--self-test write ROOT OUT [standin|claude|claude-memory|exchange|exchange-go|claude-exchange]",
 		"agent-kit.sh --write OUT --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH]",
-		"agent-kit.sh --self-test update ROOT OUT fresh|continue [exchange]",
+		"agent-kit.sh --self-test update ROOT OUT fresh|continue [exchange|exchange-go]",
 		"agent-kit.sh --update OUT --start fresh|continue --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --provider-host NAME [--revision N] [--pasta PATH] [--bwrap PATH]"} {
 		if !strings.Contains(section, mode) {
 			t.Errorf("the section does not name the mode %s", mode)
@@ -3960,7 +3962,7 @@ func dlakUpdateStampOwner(t *testing.T) {
 		t.Error("the live write and update do not run with SAMPLE=0")
 	}
 	var sets []string
-	for _, f := range []string{"sample_root", "st_golden", "st_golden_capture", "st_golden_memory", "st_golden_exchange", "st_golden_update", "st_bad_one"} {
+	for _, f := range []string{"sample_root", "st_golden", "st_golden_capture", "st_golden_memory", "st_golden_exchange", "st_golden_exchange_go", "st_golden_update", "st_bad_one"} {
 		sets = append(sets, regexp.MustCompile(`SAMPLE=1`).FindAllString(dlakFunc(script, f), -1)...)
 	}
 	if n := strings.Count(script, "SAMPLE=1"); n != len(sets) || n == 0 {
@@ -4124,11 +4126,12 @@ func dlakWrite(t *testing.T, p, content string) {
 }
 
 // dlakUpdateOneBuild: the kit pins one build of the client, the pack has one
-// folder of it, and the version sample's build appears in no constant.
+// folder of it, and the version sample's build appears in no constant. The third
+// version is the self-test's Go and no build of the client.
 func dlakUpdateOneBuild(t *testing.T) {
 	script := string(dlakRead(t, dlakScript))
 	versions := regexp.MustCompile(`(?m)^K_[A-Z_]*VERSION=`).FindAllString(script, -1)
-	if !slices.Equal(versions, []string{"K_RUNTIME_VERSION=", "K_CLAUDE_VERSION="}) {
+	if !slices.Equal(versions, []string{"K_RUNTIME_VERSION=", "K_CLAUDE_VERSION=", "K_GO_SAMPLE_VERSION="}) {
 		t.Errorf("the kit's version constants are %v", versions)
 	}
 	if n := len(regexp.MustCompile(`(?m)^K_CLAUDE_[A-Z_]*SHA256=`).FindAllString(script, -1)); n != 2 {
@@ -4256,6 +4259,11 @@ func dlakRootFaults(steps []dlakStep, sums map[string]string) (faults []string, 
 		if !strings.HasPrefix(s.who, "root") {
 			continue
 		}
+		// This one copies whole trees, in a form of its own.
+		if s.id == dlakXGoID {
+			faults = append(faults, dlakXGoFaults(s.cmds)...)
+			continue
+		}
 		bad := func(what, cmd string) { faults = append(faults, s.id+": "+what+": "+cmd) }
 		var copies []string           // the copies that no command compared yet, in order
 		source := map[string]string{} // the source of each
@@ -4380,6 +4388,7 @@ func dlakRootOutputs(t *testing.T) []dlakRootOutput {
 		{"golden-claude-capture", steps("golden-claude-capture"), dlakClaude, of(dlakClaude.golden), false, true},
 		{"golden-claude-memory", steps("golden-claude-memory"), dlakClaude, of(dlakClaude.golden), false, true},
 		{"golden-exchange", steps("golden-exchange"), dlakStandin, of(dlakStandin.golden), true, true},
+		{"golden-exchange-go", steps("golden-exchange-go"), dlakStandin, of(dlakStandin.golden), true, true},
 		{"golden-update-exchange", steps("golden-update-exchange"), dlakClaude, of(dlakUpdates[0].golden), true, false},
 	}
 	for _, u := range dlakUpdates {
@@ -4397,6 +4406,9 @@ func (o dlakRootOutput) sums(t *testing.T) map[string]string {
 	t.Helper()
 	sums := dlakSourceSums(t, o.agent, o.golden)
 	sums["OUT/memory.sha256"] = dlakSha(dlakRead(t, dlakMemGolden+"/memory.sha256"))
+	if o.what == "golden-exchange-go" {
+		sums["CHECKOUT/template.json"] = dlakSha(dlakRead(t, dlakSamples+"/sample-exchange-go/template.json"))
+	}
 	return sums
 }
 
@@ -8590,7 +8602,15 @@ const (
 	dlakXCompare   = ": compare with the files at develop."
 )
 
-// dlakXWho are the five steps and who types each, in the kit's one table.
+// dlakXClient are the options of a live write for the pinned client.
+func dlakXClient(t *testing.T) []string {
+	t.Helper()
+	return []string{"--agent", "claude", "--model", "sample-model-1", "--budget", "sample", "--agent-file", "/srv/sample/claude",
+		"--task", filepath.Join(root(t), dlakSamples, "sample-claude/task")}
+}
+
+// dlakXWho are the five steps that every --collector prints and who types each.
+// The kit's one table has a sixth, for some templates only (dlakXGoWho).
 var dlakXWho = [][2]string{
 	{"exchange-units", "root, lead"}, {"exchange-policy", "root, owner"}, {"exchange-on", "root, lead"},
 	{"exchange-check", "root, lead"}, {"exchange-off", "root, lead"},
@@ -8732,6 +8752,7 @@ func dlakXFiles(t *testing.T) {
 	for _, w := range []string{"golden-exchange " + dlakXSocket, "golden-exchange " + dlakXService, "golden-exchange STEPS", "golden-exchange SHA256SUMS",
 		"golden-update-exchange " + dlakXSocket, "golden-update-exchange " + dlakXService, "golden-update-exchange STEPS", "golden-update-exchange SHA256SUMS",
 		"steps-exchange: the 21 ids of K_WHO, in order", "steps-claude-exchange: the 32 ids of K_CLAUDE_WHO, in order",
+		"steps-exchange-go: the 22 ids of K_WHO, in order", "steps-claude-exchange-go: the 33 ids of K_CLAUDE_WHO, in order",
 		"steps-exchange: the service's view is listed for a stand-in only", "steps-claude-exchange: the service's view is listed for a stand-in only"} {
 		if code != 0 || !strings.Contains(out, "self-test: ok "+w+"\n") {
 			t.Errorf("the self-test exited %d and does not say %q", code, w)
@@ -8983,8 +9004,8 @@ func dlakXPlaces(t *testing.T) {
 		id, who, _ := strings.Cut(l, " ")
 		table = append(table, [2]string{id, who})
 	}
-	if !slices.Equal(table, dlakXWho) {
-		t.Errorf("K_EXCHANGE_WHO is %v, want %v", table, dlakXWho)
+	if !slices.Equal(table, dlakXGoWho) {
+		t.Errorf("K_EXCHANGE_WHO is %v, want %v", table, dlakXGoWho)
 	}
 	for _, other := range []string{"K_WHO", "K_CLAUDE_WHO", "K_UPDATE_WHO"} {
 		if strings.Contains(strings.Join(dlakBlock(script, other), "\n"), "exchange") {
@@ -9250,8 +9271,8 @@ func dlakXGuide(t *testing.T) {
 	for _, g := range regexp.MustCompile("(?m)^[0-9]\\. `([a-z-]+)` \\(([a-z, ]+)\\): ").FindAllStringSubmatch(section, -1) {
 		listed = append(listed, [2]string{g[1], g[2]})
 	}
-	if !slices.Equal(listed, dlakXWho) {
-		t.Errorf("the README lists the steps %v, want %v", listed, dlakXWho)
+	if !slices.Equal(listed, dlakXGoWho) {
+		t.Errorf("the README lists the steps %v, want %v", listed, dlakXGoWho)
 	}
 	flat := strings.Join(strings.Fields(section), " ")
 	for _, want := range []string{"`ataniq-dev-exchange-PROJECT.socket`", "`ataniq-dev-exchange-PROJECT@.service`", "What the view holds: ", "What it does not hold: ",
@@ -9259,7 +9280,7 @@ func dlakXGuide(t *testing.T) {
 		"it ignores the line and starts the unit without it. The `systemd-analyze verify` of `exchange-units` shows such a line.",
 		"It must print nothing: its exit status is 0 even for a key that systemd ignores, so the output counts.",
 		"Nobody loosens a line of the second layer by hand on the host.", "correct it by a reviewed change of the kit", "`RuntimeMaxSec=660` is needed",
-		"The first two steps install their copies with mode 0600, compare the SHA-256 and only then give them mode 0644",
+		"`exchange-units` and `exchange-policy` install their copies with mode 0600, compare the SHA-256 and only then give them mode 0644",
 		"it gets no part of the managed leads' network limit, `provider-only/1`", "`exchange-check` shows the view only for a stand-in workspace.",
 		"Then the same line runs as the collecting account. It must print one line with a whole number, the size in bytes of the lead's object store, and end with status 0.",
 		"This is the only command of the step that shows that the service itself works: it runs all checks of the serving side and returns only that size, so it shows nothing of the workspace, and it is printed for a stand-in and for a Claude lead alike.",
@@ -9404,8 +9425,7 @@ func TestDevLaunchAgentKitExchangeRefusals(t *testing.T) {
 	// Good options pass a live run's first step, with the memory options too: with
 	// a changed pack the refusal is the pack's, which comes last there.
 	dlakWrite(t, filepath.Join(tree, dlakPack+"guard-hook"), "#!/bin/sh\nexit 0\n")
-	claude := append(slices.Clone(good), "--agent", "claude", "--model", "sample-model-1", "--budget", "sample", "--agent-file", "/srv/sample/claude",
-		"--task", filepath.Join(root(t), dlakSamples, "sample-claude/task"))
+	claude := append(slices.Clone(good), dlakXClient(t)...)
 	memory := filepath.Join(root(t), dlakMemSample)
 	for _, extra := range [][]string{nil, {"--memory-dir", memory + "/memory", "--memory-list", memory + "/memory.list"}} {
 		dlakWriteRefusedBy(t, kit, false, "refused: pack guard-hook ", append(slices.Clone(claude), extra...)...)

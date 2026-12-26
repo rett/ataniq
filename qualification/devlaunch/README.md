@@ -1150,6 +1150,8 @@ project at rest, as the verb itself requires.
 - The policy and the template that `exchange-policy` installed,
   `/etc/ataniq-devlaunch/exchange/NAME.policy.json` and `NAME.intake.json`. No step
   removes them.
+- The two Go folders that `exchange-go` made. They are the machine's, for every
+  project: see [The Go folders of the machine](#the-go-folders-of-the-machine).
 - An enable link of the exchange socket in
   `/etc/systemd/system/sockets.target.wants`, when the unit files were gone before
   `exchange-off` disabled the socket. The kit reads unit files and looks at no such
@@ -2022,8 +2024,8 @@ What to know before a Claude lead's first start:
 agent-kit.sh --dry
 agent-kit.sh --self-test
 agent-kit.sh --self-test case DIR
-agent-kit.sh --self-test write ROOT OUT [standin|claude|claude-memory|exchange|claude-exchange]
-agent-kit.sh --self-test update ROOT OUT fresh|continue [exchange]
+agent-kit.sh --self-test write ROOT OUT [standin|claude|claude-memory|exchange|exchange-go|claude-exchange]
+agent-kit.sh --self-test update ROOT OUT fresh|continue [exchange|exchange-go]
 agent-kit.sh --write OUT --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH] [--standin PATH]
 agent-kit.sh --write OUT --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH] [--capture-disposable PROJECT] [--memory-dir DIR --memory-list FILE]
 agent-kit.sh --update OUT --start fresh|continue --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --provider-host NAME [--revision N] [--pasta PATH] [--bwrap PATH]
@@ -2051,12 +2053,14 @@ agent-kit.sh --update OUT --start fresh|continue --agent claude --agent-file PAT
   sample root, with the sample's arguments and the reserved provider host, for
   the stand-in or the agent named after `OUT`, or with `claude-memory` for the
   Claude lead with the sample's memory files, or with `exchange` or
-  `claude-exchange` for one of the two agents with a sample `--collector`:
+  `claude-exchange` for one of the two agents with a sample `--collector`, or with
+  `exchange-go` for the stand-in with a template that also binds the Go folder:
   `ROOT` must hold the regular file `.devlaunch-agent-kit-sample`, and `OUT`
   lies below it. `--self-test update ROOT OUT fresh|continue` is the code of
   `--update` in the same way, with the arguments of `sample-update/args`, over a
   `ROOT` that also holds the stamp and an installed `lead.json`; a last word
-  `exchange` adds the sample `--collector`. The Go tests
+  `exchange` adds the sample `--collector`, and `exchange-go` that template too.
+  The Go tests
   reach the write code only these ways. The self-test also renders the three
   update goldens: `golden-update-fresh` and `golden-update-continue` over the
   first mode's `golden-claude/lead.json`, and `golden-update-version` over
@@ -2186,8 +2190,9 @@ that folder's two files; every other file is `golden-claude`'s.
 `--collector NAME`, `--exchange-policy FILE` and `--exchange-template FILE` are
 for `--write` and `--update` and for both agents, all three or none. `--dry`
 takes none of them. With them the kit renders the two unit files and prints the
-five steps of [The exchange units](#the-exchange-units). Without them no output
-of the kit changes.
+five steps of [The exchange units](#the-exchange-units), and a sixth, `exchange-go`,
+when the template binds [the Go folders of the machine](#the-go-folders-of-the-machine).
+Without them no output of the kit changes.
 
 - `--collector NAME`: the account that the coordinating lead collects under:
   lower-case letters, digits and hyphens, starting with a letter, because systemd
@@ -2198,12 +2203,15 @@ of the kit changes.
   [`qualification/exchange`](../exchange/README.md). Each is the absolute clean
   physical path of a non-empty regular file, not a link, inside the checkout the
   kit runs from. The kit hashes both and does not judge what they say: the intake
-  does when it reads them.
+  does when it reads them. The kit looks for one thing in the template, the read-only
+  bind of `/usr/lib/ataniq-devlaunch-go`. With it the checkout's `.go-version` must be
+  one released version, such as `1.27.2`.
 
 The rules are the refusal code `exchange`. The self-test's two samples with the
 option render `golden-exchange` and `golden-update-exchange`. Each folder holds
 the two unit files, `SHA256SUMS` and `STEPS`; every other file is that of `golden`
-or `golden-update-fresh`.
+or `golden-update-fresh`. `golden-exchange-go` holds `STEPS` alone, the stand-in's
+with the template of `sample-exchange-go`.
 
 ### The files
 
@@ -2374,8 +2382,8 @@ prints four more: `capture-on` before the stamp, and `capture-export`,
 `capture-hand-over` and `capture-off` after the start. With `--memory-dir` and
 `--memory-list` it prints two more, `memory-list` and `memory-seed`, after
 `trust`: see [The memory seed](#the-memory-seed). With `--collector` either agent
-prints five more after all others: see
-[The exchange units](#the-exchange-units). The recording steps and
+prints five more after all others, and a sixth when the template binds the Go
+folder: see [The exchange units](#the-exchange-units). The recording steps and
 the capture steps are in
 [Recordings and the capture](#recordings-and-the-capture).
 
@@ -3020,7 +3028,7 @@ workspace:
   the stamp stay as they are. A new lock file could let a second start take a
   lock while an earlier one holds the old.
 - `check` (lead) and `start` (rule): the steps of `--write`.
-- With `--collector`, the five steps of
+- With `--collector`, the steps of
   [The exchange units](#the-exchange-units) after them, and nothing else. What the
   next paragraph says of the commands is about the steps above.
 
@@ -3053,7 +3061,8 @@ commits, but only of that one repository and only to the collecting account: als
 `refs/stash` and any object whose id the asker knows, for example a file that was
 staged and never committed. With `--collector NAME` the kit renders that socket's
 two unit files into `OUT` and prints the five steps that install them, switch the
-socket on, check it and take it away.
+socket on, check it and take it away. A sixth, `exchange-go`, prints only for a
+template that binds [the Go folders of the machine](#the-go-folders-of-the-machine).
 
 - `ataniq-dev-exchange-PROJECT.socket`: the socket
   `/run/ataniq-devlaunch-exchange/PROJECT/lead.sock`, of `NAME` with the group
@@ -3093,8 +3102,8 @@ reviewed change of the kit.
 The instance needs no network at all (`PrivateNetwork=yes`), so it gets no part of
 the managed leads' network limit, `provider-only/1`.
 
-The first two steps install their copies with mode 0600, compare the SHA-256 and only
-then give them mode 0644: `install` follows a link that was swapped in after the kit's
+`exchange-units` and `exchange-policy` install their copies with mode 0600, compare the
+SHA-256 and only then give them mode 0644: `install` follows a link that was swapped in after the kit's
 check, and a copy with mode 0644 would show a file of root's to every account.
 
 The steps, in the order they print, after all others:
@@ -3108,7 +3117,11 @@ The steps, in the order they print, after all others:
    nothing: its exit status is 0 even for a key that systemd ignores, so the output
    counts. On any line the step stops and `exchange-off` comes next. Only then comes the
    reload of the unit manager. The step starts nothing.
-2. `exchange-policy` (root, owner): the owner installs the project's policy and
+2. `exchange-go` (root, lead): only for a template that binds the Go folder. It makes the
+   Go root and the module folder that the verify view of such a template needs, or
+   replaces them: see
+   [The Go folders of the machine](#the-go-folders-of-the-machine).
+3. `exchange-policy` (root, owner): the owner installs the project's policy and
    template as `/etc/ataniq-devlaunch/exchange/PROJECT.policy.json` and
    `PROJECT.intake.json`, as root's. They come from the lead's checkout, so the
    owner first compares the two SHA-256 that the kit printed with the files at
@@ -3116,10 +3129,10 @@ The steps, in the order they print, after all others:
    values in the text. If a value differs, both installed copies are removed and the
    step stops. Otherwise they get mode 0644. No agent types it but the lead: see
    [What the lead may type on the scratch machine](#what-the-lead-may-type-on-the-scratch-machine).
-3. `exchange-on` (root, lead): enables and starts the socket unit. It starts no lead
+4. `exchange-on` (root, lead): enables and starts the socket unit. It starts no lead
    and no service instance. The socket stays on between collections, as long as the
    workspace exists.
-4. `exchange-check` (root, lead): the state of the socket unit, the owner, group, mode
+5. `exchange-check` (root, lead): the state of the socket unit, the owner, group, mode
    and type of the socket file, and one try to connect as the project's holder account
    and one as the workload account. Each try must print
    `ataniq-intake connect: refused: connect` and end with status 1. A socket that is
@@ -3132,7 +3145,7 @@ The steps, in the order they print, after all others:
    with any code, or anything else, means `exchange-off`, stop and report. For a
    stand-in the step then also lists the view: `/`, `/ataniq` and `/ataniq/clone`, and a
    try to list `/proc`, which must fail.
-5. `exchange-off` (root, lead): the removal: stops and disables the socket unit, stops
+6. `exchange-off` (root, lead): the removal: stops and disables the socket unit, stops
    every service instance of the project, removes the two files and reloads the unit
    manager. It comes before the workspace is removed, and whenever a SHA-256 of
    `exchange-units` differed, its `systemd-analyze` printed a line or `exchange-check`
@@ -3156,6 +3169,90 @@ with its end. The other steps of an update wait until the lead has ended.
 
 Nobody has tried the two units on a host yet.
 
+### The Go folders of the machine
+
+The gates of this repository build Go code inside the intake's verify view. So the
+template [`ataniq-intake.json`](../exchange/README.md#the-template-that-verifies-this-repository)
+binds two folders of root's into that view, read-only:
+
+- `/usr/lib/ataniq-devlaunch-go`: the whole Go root that `.go-version` pins;
+- `/var/lib/ataniq-devlaunch-exchange/modcache`: the modules of `go.sum`.
+
+The step `exchange-go` makes both, or replaces them. The kit prints it after
+`exchange-units` and before `exchange-policy`, and only when the file of
+`--exchange-template` binds the first folder read-only at its own path. For any other
+template the output is what it was. The version in its text is that of the checkout's
+`.go-version` when the kit ran.
+
+The step asks for 2 GiB of free space on the file systems of `/usr/lib`, of `/var/lib`
+and of `OUT`. It uses about 1.2 GiB while it runs and leaves about 600 MiB. Its twelve
+commands, `VERSION` being the pinned version:
+
+| Command | Who | What it does | What it must print |
+|---|---|---|---|
+| 1 | the collecting account | reads the free space | `space: enough` |
+| 2 | the collecting account | makes the new folder `OUT/exchange-go` with a copy of the files that bootstrap needs | `the download folder is ready` |
+| 3 | the collecting account | the checkout's bootstrap, over the network, into that folder | last line `go version goVERSION linux/amd64` |
+| 4 | the collecting account | takes the Go root out of the download | `the Go root is ready` |
+| 5 | root | removes the `.new` folders of an earlier try | nothing |
+| 6 | root | makes `/var/lib/ataniq-devlaunch-exchange` | nothing |
+| 7 | root | copies both trees into new folders beside the final places | `the two copies are made` |
+| 8 | root | checks the copies | the four lines below |
+| 9 | root | gives the copies their names and keeps older folders as `.old` | `the two folders are in place` |
+| 10 | root | the check of command 8 at the final places | the four lines below |
+| 11 | root | removes the `.old` folders | nothing |
+| 12 | the collecting account | removes the download folder | nothing |
+
+The four lines of a good check are these, in this order:
+
+```
+the two folders hold only files and folders of root
+go version goVERSION linux/amd64
+every module of go.sum is there
+all modules verified
+```
+
+When a command prints anything else, stop: type no further command, start no verify and
+report. The text of the step says how root goes back when command 9 or 10 stops.
+
+- **The download** runs without root, in a folder of its own, so the checkout keeps its
+  own `build/go-toolchain` record. Go holds a toolchain that it downloads to its checksum
+  database, and the modules to `go.sum`. When the host's own Go is the pinned version
+  already, bootstrap downloads none, and command 4 copies the root of the host's Go, with
+  files in the place of links.
+- **The copy.** The collecting account can change its folder while root copies, also into
+  a link to a file of root's. So root opens no path in that folder: a `tar` that runs as
+  the collecting account reads it, and root's `tar` writes what comes. What that account
+  cannot read never gets into a copy. Until both copies are found to hold nothing but
+  files and folders of root, without a link, a special file, a set-id bit or a write right
+  of anyone else, only root can enter them. Root takes at most 1 GiB for each.
+- **The check.** Root looks at owners, types and modes only. The copied Go runs as the
+  collecting account, never as root, offline and with `go.mod` and `go.sum` of the
+  checkout, first `go version`, then `go mod download` and `go mod verify`. The second is
+  needed because `go mod verify` says nothing of a module that is missing and does not
+  compare with `go.sum`.
+- **What the check does not show:** that the collecting account handed over an unchanged
+  Go. Only its own bootstrap held the toolchain to the checksum database. A changed Go
+  would run only as that account, in these checks and in its own verify view, and so gets
+  no right that the account lacks. It could make a gate pass, but the records of the checks
+  belong to that account too. No other account may verify with these two folders.
+- **Folders that are there already:** type command 10 alone. When it prints its four
+  lines, they are the right version and nothing else is needed. After a change of
+  `.go-version` or `go.sum` it stops: then do the whole step, from a new `OUT`, while no
+  `ataniq-intake verify` runs. Command 9 stops when a `.old` folder of an earlier run is
+  still there. Then type command 10, and command 11 only after its four lines, and begin
+  again with command 9.
+- **No gate runs here.** The step does not try the two gates of the policy, and the kit
+  prints no step that does: see
+  [the first verify on a machine](../exchange/README.md#the-first-verify-on-a-machine).
+- **The removal.** The two folders belong to the machine and not to one project, so
+  neither `exchange-off` nor the remove kit takes them away. When no project of the
+  machine uses such a template any more and no verify runs, root removes them with
+  `rm -r -- /usr/lib/ataniq-devlaunch-go /var/lib/ataniq-devlaunch-exchange/modcache`
+  and then `rmdir -- /var/lib/ataniq-devlaunch-exchange`.
+
+Nobody has tried this step on a host yet.
+
 ### Refusals and exit codes
 
 A refusal prints `refused: CODE DETAIL` before anything was made:
@@ -3174,7 +3271,8 @@ A refusal prints `refused: CODE DETAIL` before anything was made:
   hold the agent rule on recordings, or the kit runs as the project's holder
   or workload account;
 - `exchange`: a rule of `--collector`, of `--exchange-policy` or of
-  `--exchange-template`;
+  `--exchange-template`, or the template binds the Go folder and the checkout's
+  `.go-version` is not one released version;
 - `memory`: a rule of `--memory-dir`, of `--memory-list`, of the list or of a
   file it names, or the options are given with `--update` or for the stand-in;
 - `workspace`, `upstream`, `branch`, `provider-host`, `revision`, `tool`,
