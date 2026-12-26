@@ -507,7 +507,7 @@ func TestDevLaunchRemoveKitLayout(t *testing.T) {
 	s := drkText(t)
 	fields := deskKitLayoutFields(t, "internal/hostlayout/layout_devlaunch.go", "dev")
 	got := dlakLLines(t, s)
-	for _, n := range []string{"L_CONFIG", "L_LIB", "L_LAUNCHER_PROJECTS", "L_SANDBOX_INPUTS", "L_INSTANCE_RUN", "L_RENDER_GATE_PEERS",
+	for _, n := range []string{"L_CONFIG", "L_LIB", "L_AGENTS", "L_LAUNCHER_PROJECTS", "L_SANDBOX_INPUTS", "L_INSTANCE_RUN", "L_RENDER_GATE_PEERS",
 		"L_HOLDER_PREFIX", "L_WORKLOAD_PREFIX", "L_UNIT_PREFIX", "L_DAEMON_EXE",
 		"L_RECORDINGS", "L_RECORDING_SWITCH", "L_DESK_GROUP"} {
 		if _, ok := got[n]; !ok {
@@ -741,6 +741,15 @@ func TestDevLaunchRemoveKitRefusals(t *testing.T) {
 		{name: "path-form", want: "refused: path-form ", change: func(t *testing.T, r string) {
 			drkReplace(t, r+drkProj, "workspace="+drkWS+" ", "workspace="+drkWS+"+x ")
 		}},
+		{name: "path-form - two components", want: "refused: path-form the workspace /srv/alpha has fewer than three components\n", change: func(t *testing.T, r string) {
+			drkReplace(t, r+drkProj, "workspace="+drkWS+" ", "workspace=/srv/alpha ")
+		}},
+		{name: "shared-account - the executable folder", want: "refused: shared-account the workspace /usr/lib/ataniq-devlaunch/alpha is, holds or lies in ", change: func(t *testing.T, r string) {
+			drkReplace(t, r+drkProj, "workspace="+drkWS+" ", "workspace=/usr/lib/ataniq-devlaunch/alpha ")
+		}},
+		{name: "shared-account - the agents folder", want: "refused: shared-account the workspace /usr/lib/ataniq-devlaunch-agents/alpha is, holds or lies in ", change: func(t *testing.T, r string) {
+			drkReplace(t, r+drkProj, "workspace="+drkWS+" ", "workspace=/usr/lib/ataniq-devlaunch-agents/alpha ")
+		}},
 		{name: "projects", want: "refused: projects ", change: func(t *testing.T, r string) {
 			drkReplace(t, r+drkProj, " tasks=512\n", " tasks=512\r\n")
 		}},
@@ -811,7 +820,10 @@ func TestDevLaunchRemoveKitRefusals(t *testing.T) {
 		{name: "upstream-parent - the inputs folder", want: "refused: upstream-parent ", change: func(t *testing.T, r string) {
 			drkSetWord(t, r, strings.Replace(drkWordText, drkUp, drkInputs, 1))
 		}},
-		{name: "upstream-form - usr", want: "refused: upstream-form the upstream /usr has fewer than three components", change: func(t *testing.T, r string) {
+		{name: "upstream-form - one component", want: "refused: upstream-form the upstream /opt has fewer than three components", change: func(t *testing.T, r string) {
+			drkSetWord(t, r, strings.Replace(drkWordText, drkUp, "/opt", 1))
+		}},
+		{name: "upstream-parent - usr", want: "refused: upstream-parent the upstream /usr is, holds or lies in /usr/lib/ataniq-devlaunch\n", change: func(t *testing.T, r string) {
 			drkSetWord(t, r, strings.Replace(drkWordText, drkUp, "/usr", 1))
 		}},
 		{name: "upstream-form - a shared folder", want: "refused: upstream-form the last component of the upstream /srv/devlaunch-sample/upstream is not alpha", change: func(t *testing.T, r string) {

@@ -115,6 +115,7 @@ ME=remove-kit.sh
 # The layout, each value from its source.
 L_CONFIG=/etc/ataniq-devlaunch # hostlayout dev ConfigDir
 L_LIB=/usr/lib/ataniq-devlaunch # hostlayout dev LibDir
+L_AGENTS=/usr/lib/ataniq-devlaunch-agents # hostlayout dev AgentsDir
 L_LAUNCHER_PROJECTS=/etc/ataniq-devlaunch/launcher/projects # hostlayout dev LauncherProjects
 L_SANDBOX_INPUTS=/etc/ataniq-devlaunch/sandbox-inputs # hostlayout dev SandboxInputs
 L_INSTANCE_RUN=/run/ataniq-devlaunch-instance # hostlayout dev InstanceRun
@@ -1884,11 +1885,29 @@ $1 == "OTHER" {
 }
 '
 
+# components PATH: CN, the number of components of an absolute clean path.
+components() {
+  _cm=${1#/}
+  CN=1
+  while :; do
+    case $_cm in
+      */*)
+        _cm=${_cm#*/}
+        CN=$((CN + 1))
+        ;;
+      *) break ;;
+    esac
+  done
+}
+
 # judge_relations: the workspace and the upstream are neither, nor hold, nor lie
-# in the folders of the kit's layout, the script's folder and the temporary
-# folders; the upstream is not related to the workspace or another project's.
+# in the folders of the kit's layout, the managed executable folder and the
+# installed agents' among them, the script's folder and the temporary folders; the
+# workspace has at least three components, so that a wrong line never names a
+# folder like /srv or /var/lib; the upstream is not related to the workspace or
+# another project's.
 judge_relations() {
-  _jl_fixed="$L_SANDBOX_INPUTS $L_CONFIG $L_INSTANCE_RUN $L_RECORDINGS $L_RECORDING_SWITCH $HERE $K_TEMP_DIRS"
+  _jl_fixed="$L_SANDBOX_INPUTS $L_CONFIG $L_LIB $L_AGENTS $L_INSTANCE_RUN $L_RECORDINGS $L_RECORDING_SWITCH $HERE $K_TEMP_DIRS"
   _js=$(printf '%s\n' "$S_OTHERS" | awk -v hu="$S_HU" -v wu="$S_WU" -v nums=" $NUMS " -v ws="$S_WS" -v want="$A_PROJECT" "$AWK_SHARED")
   if [ -n "$_js" ]; then
     fail shared-account "another line of $L_LAUNCHER_PROJECTS shares with $A_PROJECT:$NL$(cap_list "$_js")"
@@ -1900,6 +1919,11 @@ judge_relations() {
       return 1
     fi
   done
+  components "$S_WS"
+  if [ "$CN" -lt 3 ]; then
+    fail path-form "the workspace $S_WS has fewer than three components"
+    return 1
+  fi
   [ -n "$W_UPSTREAM" ] || return 0
   if ! path_form "$W_UPSTREAM"; then
     fail word-form "the upstream $W_UPSTREAM is not an absolute path of components of A-Z a-z 0-9 . _ -"
@@ -1924,22 +1948,12 @@ K_UP_HAND='an upstream of another form is removed by hand, and the word names no
 # three components and its last one is NAME or NAME.git.
 judge_upstream_name() {
   [ -n "$W_UPSTREAM" ] || return 0
-  _jn=${W_UPSTREAM#/}
-  _jn_n=1
-  while :; do
-    case $_jn in
-      */*)
-        _jn=${_jn#*/}
-        _jn_n=$((_jn_n + 1))
-        ;;
-      *) break ;;
-    esac
-  done
-  if [ "$_jn_n" -lt 3 ]; then
+  components "$W_UPSTREAM"
+  if [ "$CN" -lt 3 ]; then
     fail upstream-form "the upstream $W_UPSTREAM has fewer than three components: $K_UP_HAND"
     return 1
   fi
-  case $_jn in
+  case ${W_UPSTREAM##*/} in
     "$A_PROJECT" | "$A_PROJECT.git") ;;
     *)
       fail upstream-form "the last component of the upstream $W_UPSTREAM is not $A_PROJECT or $A_PROJECT.git: $K_UP_HAND"

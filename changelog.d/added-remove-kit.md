@@ -7,5 +7,5 @@
   before every root step of a removal, and a word is spent once the project is
   provisioned again or its lead is started. A loaded exchange socket of the
   project refuses, also without its unit files. Only one run is at work at a
-  time. Any other agent runs only its dry mode
+  time. A workspace path of fewer than three components refuses. Any other agent runs only its dry mode
   and its self-test.

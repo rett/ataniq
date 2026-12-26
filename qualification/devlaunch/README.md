@@ -889,11 +889,11 @@ A refusal prints `refused: CODE DETAIL` before anything was changed:
 | `word-project` | the word names another project |
 | `word-old` | the word is more than 24 hours old, or dated in the future |
 | `word-spent` | the word is not younger than the mark of an earlier removal, than the stamp (the project was provisioned again) or, before the record is written, than the last change of the project's recordings folder (a lead started): a new word file is needed |
-| `path-form` | the workspace's path has a component outside letters, digits and `.`, `_`, `-` |
-| `shared-account` | another project shares an account, a number or the workspace, or the workspace is, holds or lies in a folder of the dev layout, the script's folder or a temporary folder |
+| `path-form` | the workspace's path has a component outside letters, digits and `.`, `_`, `-`, or fewer than three components |
+| `shared-account` | another project shares an account, a number or the workspace, or the workspace is, holds or lies in a folder of the dev layout, the dev executable folder, the installed agents' folder, the script's folder or a temporary folder |
 | `account-mismatch` | the account database does not hold the numbers of the line |
 | `workspace-parent` | a folder on the way to the workspace is not root's, is writable by group or others or is a link, or the workspace is not a folder |
-| `upstream-parent` | the same for the upstream, or the upstream is, holds or lies in a workspace, a folder of the dev layout, the script's folder or a temporary folder |
+| `upstream-parent` | the same for the upstream, or the upstream is, holds or lies in a workspace, or one of the folders that `shared-account` names |
 | `upstream-form` | the upstream is not bound to the project by its name, or has not the form of a repository |
 | `recordings-parent` | the recordings folder or the project's folder is a link, or a folder on the way is not root's or is writable by group or others |
 | `recordings-switch` | a recording switch is not a regular file, or its folder is not root's or is writable by group or others |
@@ -921,6 +921,12 @@ when its file is gone, until root types
 If the socket is still listed, look for the enable link that
 [What stays behind](#what-stays-behind) names: root removes it and types
 `systemctl daemon-reload`.
+
+`path-form` for a workspace with fewer than three components, such as `/srv/NAME`: every
+sample of the kits has three, but neither kit asks for them. With the project at rest,
+root moves the workspace on the same file system to a path of three or more, whose
+folders are root's, changes `workspace=` in the project's line of the projects file to
+that path, and plans again.
 
 `references` for the render gate peers file: root removes the entry by hand. The
 broker reads the file once at its start, so restart the dev render broker after
