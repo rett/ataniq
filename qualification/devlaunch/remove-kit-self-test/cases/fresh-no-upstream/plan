@@ -18,6 +18,7 @@ note: btrfs /srv/data: nested subvolumes and snapshots are not searched
 skipped below-workspace
 skipped fuse.sshfs /media/stick
 search: 6 hits of the two accounts, all in /tmp, /var/tmp and /dev/shm
+search sha256: e49b2f1b9cc1ca32957ef614b21963eb6e67af2d2ef777738f6a8055cf968182
 step 1 record: do
   file: /etc/ataniq-devlaunch/sandbox-inputs/alpha/lead.removing root root 0600
   | remove-kit record 1
@@ -56,7 +57,7 @@ step 10 temp: do
   911:911 f /tmp/o911_911_dir/o911_911_inner
   921:921 f /tmp/o921_921_note
   921:921 f /tmp/o921_921_split?root-file
-  check: the search lists in the temporary folders exactly the hits above
+  check: the search lists in the temporary folders exactly the hits of the whole list
   run: find /tmp -xdev -depth ( -uid 911 -o -uid 921 -o -gid 911 -o -gid 921 ) ! -type d -execdir rm -f -- {} ;
   run: find /tmp -xdev -depth ( -uid 911 -o -uid 921 -o -gid 911 -o -gid 921 ) -type d -execdir rmdir -- {} ;
   run: find /var/tmp -xdev -depth ( -uid 911 -o -uid 921 -o -gid 911 -o -gid 921 ) ! -type d -execdir rm -f -- {} ;
@@ -77,4 +78,4 @@ step 14 mark: do
   file: /etc/ataniq-devlaunch/sandbox-inputs/alpha/lead.removed root root 0644
   run: rm -f -- /etc/ataniq-devlaunch/sandbox-inputs/alpha/lead.remove
   run: rm -f -- /etc/ataniq-devlaunch/sandbox-inputs/alpha/lead.removing
-plan sha256 4839f7f96fb31587e9bd80f3a71f3a227680dee0c7cdc3edd661f3c13d063315
+plan sha256 cf98475dc34a554b06f3009dc59f97b70c1f8bd6144870e1789b441779943ba6
