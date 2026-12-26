@@ -804,7 +804,7 @@ What the caller gives, and what it gets back:
 | `Options.Removal` | The caller's last paste: its text, whether it was seen as one marker alone and with how many lines, and whether a removal of it stopped half way (`Begun`). Nil asks for no removal. The fence is then the one without it, call for call. |
 | `Result.Pasted` | What the caller must give the next call as its `Removal`. After an attempted paste it is this message, whatever the outcome was. Without one it is what the caller gave, with `Begun` set once a key was written. It is zero when a removal had begun and the composer was then read as empty. Without `Options.Removal`, and without a paste, it is zero too, and what the caller remembered before still holds. |
 | `Result.Keys` | How many removal keys were attempted, a failed one included. They are no part of the message, so `Written` does not count them: `nothing` can come with keys. |
-| `Result.HeldText` | True when no key was written because the composer holds text that is not removed: it is not the caller's, or the version has no key. The outcome is then `not idle`, with the detail "the composer holds text that is not removed". A lead that works, shows a dialog or cannot be read gives its usual result, with `HeldText` false. |
+| `Result.HeldText` | True when no key was written because the composer holds text that is not removed: it is not the caller's, or the version has no key. The outcome is then `not idle`, with the detail "the composer holds text that is not removed". A lead that works, shows a dialog or cannot be read gives its usual result, with `HeldText` false. So does a look whose reading may be out of date: the screen changed too recently, output is not yet read, or the call was cancelled or its deadline passed. The detail then names that reason. |
 
 `Result.Pasted` holds the text of the message, so it is not for a journal, a log
 or a notice. A `Result` or a `Removal` printed with package `fmt` shows only the
@@ -863,6 +863,25 @@ breaks, and the comparison does not say who put it there. These count as the
 caller's: the same text typed by a person, the marker of another paste with the
 same number of lines and, once a removal has begun, typed characters that begin
 the text.
+
+**Which text was removed.** The holder's event log does not name it. The answer's
+`inject` event says how many keys were written (its state ends in `_keys-` and the
+number), but its message ID and digest are those of the new message (see
+[Evidence](lead-holder.md#evidence)). An event has no field for a second digest. To
+find the removed text, start at the `started` event of that delivery and go back in
+the log of the same launch:
+
+- Take the last `inject` event before it whose state begins with `written-partial`,
+  `written-whole` or `written-unknown`. Its message ID and digest are those of the
+  text that the holder took for its own.
+- Pass over every event whose state begins with `written-nothing`, with keys or
+  without. That message was never pasted.
+- After `written-unknown` a paste is not certain. When a `late-` event of the same
+  message follows it, that one counts in its place.
+
+The log keeps one older file, `events.jsonl.1`, so the event may be there, or gone in
+a long launch. The digest says what the holder pasted, not who typed what the
+composer then held (see "What cannot be told apart" above).
 
 **How a version gets a key.** No version has one yet. Before one gets it, the
 removal must be shown in an attended trial with that version. The key is set only
