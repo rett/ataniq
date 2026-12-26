@@ -2321,10 +2321,20 @@ judge_foreign() {
 
 # judge_inputs_mount: no mount lies at or below the project's inputs folder. Step 3
 # would stop at one in lead.d after other files are gone, and no search enters the
-# folder. The cleanup removes there too, so it is held to this as well.
+# folder. The cleanup removes there too, so it is held to this as well. A line with
+# fewer than five fields names no mount point that can be judged: it counts as a hit.
 judge_inputs_mount() {
-  _jm=$(printf '%s\n' "$F_MOUNTS" | awk -v d="$L_SANDBOX_INPUTS/$A_PROJECT" '$5 == d || index($5, d "/") == 1 { n++ } END { print n + 0 }') || _jm=''
-  [ "$_jm" != 0 ] || return 0
+  _jm=$(printf '%s\n' "$F_MOUNTS" | awk -v d="$L_SANDBOX_INPUTS/$A_PROJECT" '
+    NF < 5 { short = 1 }
+    $5 == d || index($5, d "/") == 1 { hit = 1 }
+    END { print hit ? "hit" : short ? "short" : "none" }') || _jm=''
+  case $_jm in
+    none) return 0 ;;
+    short)
+      fail foreign-files "the mount table holds a line with fewer than five fields, so a mount at or below the project's inputs folder $L_SANDBOX_INPUTS/$A_PROJECT cannot be ruled out: look at /proc/self/mountinfo"
+      return 1
+      ;;
+  esac
   fail foreign-files "a mount lies at or below the project's inputs folder $L_SANDBOX_INPUTS/$A_PROJECT: unmount it first"
   return 1
 }
