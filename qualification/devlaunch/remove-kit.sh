@@ -72,13 +72,13 @@
 # capture: the plan names the exports folder alone. It asks no daemon and
 # restarts nothing.
 #
-# SAMPLE STAND-INS. A sample has no real account numbers, account database,
-# unit manager, process table or mount table, no root and no clock of its own.
-# Each of these facts is read through one function with two bodies, the
-# host's and the sample's: fact_numbers (the owner of a file and the find
-# predicate of the two accounts), fact_accounts, fact_units, fact_procs,
-# fact_mounts, fact_clock, fact_chown and fact_root (root's removal of a
-# read-only tree). The sample bodies read sample files below ROOT and take
+# SAMPLE STAND-INS. A sample has no real account numbers, account database, unit
+# manager, process table or mount table, no root and no clock of its own. Each
+# of these facts is read through one function with two bodies, the host's and
+# the sample's: fact_numbers (the owner of a file and the find predicate of the
+# two accounts), fact_target (what a link leads to), fact_accounts, fact_units,
+# fact_procs, fact_mounts, fact_clock, fact_chown and fact_root (root's removal
+# of a read-only tree). The sample bodies read sample files below ROOT and take
 # getent, userdel, groupdel, systemctl and chown from ROOT/tools by their full
 # path, never from PATH.
 # In a sample a file belongs to UID:GID when its name starts with oUID_GID_,
@@ -97,7 +97,8 @@
 #
 # One run at a time: --run and --self-test run hold an exclusive lock (flock) on
 # the sandbox inputs folder for the whole of a plan or an apply. The lock is on an
-# open descriptor of the folder: it writes nothing and ends with the kit.
+# open descriptor of the folder: it writes nothing and ends with the kit. Any
+# account that can read the folder can hold it too, and then every run refuses.
 #
 # Exit status: 0 done; 1 a self-test that failed, or a step that failed or
 # stopped during the apply (the steps applied before it are named); 2 refused
@@ -194,8 +195,8 @@ K_GATE_NOTE='the render broker reads this file once at its start: after removing
 # folders, as host paths.
 K_UNIT_DIRS='/etc/systemd/system /run/systemd/system /run/systemd/transient /usr/lib/systemd/system /etc/systemd/user /run/systemd/user /usr/lib/systemd/user'
 K_TMPFILES_DIRS='/etc/tmpfiles.d /run/tmpfiles.d /usr/lib/tmpfiles.d'
-K_CRON_DIRS='/etc/cron.d /etc/cron.hourly /etc/cron.daily /etc/cron.weekly /etc/cron.monthly'
-K_NAMED_FILES='/etc/sudoers /etc/crontab /etc/cron.allow /etc/cron.deny /etc/at.allow /etc/at.deny'
+K_CRON_DIRS='/etc/cron.d /etc/cron.hourly /etc/cron.daily /etc/cron.weekly /etc/cron.monthly /etc/cron.yearly'
+K_NAMED_FILES='/etc/sudoers /etc/crontab /etc/anacrontab /etc/cron.allow /etc/cron.deny /etc/at.allow /etc/at.deny'
 K_TEMP_DIRS='/tmp /var/tmp /dev/shm'
 
 NL='
@@ -563,6 +564,22 @@ fact_numbers() {
         FMT='%U:%G %y %p\0'
         ;;
     esac
+  fi
+}
+
+# fact_target LINK: FACT, the stat line of what the link LINK (a path that find
+# printed) leads to, followed to its end, or "absent". In a sample the link holds
+# a clean path below ROOT, and what lies there is not followed again.
+fact_target() {
+  if [ "$SAMPLE" = 1 ]; then
+    _fl=$(find -P "$1" -maxdepth 0 -printf %l) || return 1
+    case $_fl in
+      "$ROOT"/*) path_form "$_fl" || refuse sample 'a link of the sample leads to no clean path' ;;
+      *) refuse sample 'a link of the sample leads out of ROOT' ;;
+    esac
+    fact_numbers stat "${_fl#"$ROOT"}" || return 1
+  else
+    FACT=$(stat -L -c '%u %g %a %h %s %Y %F' -- "$1" 2> /dev/null) || FACT=absent
   fi
 }
 
@@ -1388,7 +1405,9 @@ strip_root() {
   STRIPPED=$(printf '%s\n' "$1" | awk -v r="$ROOTP" '{ if (index($0, r "/") == 1) print substr($0, length(r) + 1); else if (index($0, "unreadable " r "/") == 1) print "unreadable " substr($0, length(r) + 12); else print }') || return 1
 }
 
-# gather_refs: F_REFS, the files that name either account (never their text).
+# gather_refs: F_REFS, the files that name either account (never their text). A
+# link in a cron folder is read as cron does, through the link: one that leads to
+# no regular file of root's is refused.
 gather_refs() {
   if [ -n "$CASE" ]; then
     cfv refs ''
@@ -1409,6 +1428,33 @@ gather_refs() {
     }
     if [ -n "$_gr_f" ]; then _gr_files="$_gr_files$_gr_f$NL"; fi
   done
+  _gr_bad=''
+  for _gr in $K_CRON_DIRS; do
+    place_dir "$_gr"
+    [ -d "$P" ] || continue
+    _gr_f=$(find -P "$P" -type l -print) || {
+      fail references "the folder $_gr cannot be listed"
+      return 1
+    }
+    while IFS= read -r _gr_l; do
+      [ -n "$_gr_l" ] || continue
+      fact_target "$_gr_l" || {
+        fail references "a link in the folder $_gr cannot be read"
+        return 1
+      }
+      case $FACT in
+        '0 '*' regular file' | '0 '*' regular empty file') _gr_files="$_gr_files$_gr_l$NL" ;;
+        *) _gr_bad="$_gr_bad$_gr_l$NL" ;;
+      esac
+    done <<EOF
+$_gr_f
+EOF
+  done
+  if [ -n "$_gr_bad" ]; then
+    strip_root "${_gr_bad%"$NL"}" || return 1
+    fail references "these links of the cron folders lead to no regular file of root's; remove them or repair them by hand:$NL$(cap_list "$(printf '%s\n' "$STRIPPED" | tr -c '\012 -~' '?')")"
+    return 1
+  fi
   _gr_hits=''
   if [ -n "$_gr_files" ]; then
     _gr_hits=$(printf '%s' "$_gr_files" | awk -v words=" $S_HU $S_WU " "$AWK_TOKENS") || return 1
@@ -1864,12 +1910,13 @@ judge_word() {
 
 # judge_started: a lead that started after the word spends it. A start with
 # recording makes a new file in the project's recordings folder, so a folder that
-# changed at the time of the word or later refuses. A project without recordings
-# shows no such trace. A record of this removal ends this check: no lead starts
-# after step 2, and the steps change the folder themselves. A record beside an old
-# mark is of the earlier removal (old_mark).
+# changed at the time of the word or later refuses. A start that records nothing
+# new directly in the folder shows no such trace. A record of this removal ends
+# this check only when the stamp is gone too: no lead starts after step 2, and
+# later steps change the folder themselves. Between step 1 and step 2 a lead can
+# still start. A record beside an old mark is of the earlier removal (old_mark).
 judge_started() {
-  if [ "$F_record_ST" != absent ] && ! old_mark; then return 0; fi
+  if [ "$F_record_ST" != absent ] && [ "$F_stamp_ST" = absent ] && ! old_mark; then return 0; fi
   _jst=$(printf '%s\n' "$F_CHAIN_recordings" | awk '$1 == "self" && $3 != "absent" { print $8 }')
   [ -n "$_jst" ] || return 0
   if ! [ "$W_TIME" -gt "$_jst" ]; then
@@ -2273,10 +2320,20 @@ judge_foreign() {
 
 # judge_inputs_mount: no mount lies at or below the project's inputs folder. Step 3
 # would stop at one in lead.d after other files are gone, and no search enters the
-# folder. The cleanup removes there too, so it is held to this as well.
+# folder. The cleanup removes there too, so it is held to this as well. A line with
+# fewer than five fields names no mount point that can be judged: it counts as a hit.
 judge_inputs_mount() {
-  _jm=$(printf '%s\n' "$F_MOUNTS" | awk -v d="$L_SANDBOX_INPUTS/$A_PROJECT" '$5 == d || index($5, d "/") == 1 { n++ } END { print n + 0 }') || _jm=''
-  [ "$_jm" != 0 ] || return 0
+  _jm=$(printf '%s\n' "$F_MOUNTS" | awk -v d="$L_SANDBOX_INPUTS/$A_PROJECT" '
+    NF < 5 { short = 1 }
+    $5 == d || index($5, d "/") == 1 { hit = 1 }
+    END { print hit ? "hit" : short ? "short" : "none" }') || _jm=''
+  case $_jm in
+    none) return 0 ;;
+    short)
+      fail foreign-files "the mount table holds a line with fewer than five fields, so a mount at or below the project's inputs folder $L_SANDBOX_INPUTS/$A_PROJECT cannot be ruled out: look at /proc/self/mountinfo"
+      return 1
+      ;;
+  esac
   fail foreign-files "a mount lies at or below the project's inputs folder $L_SANDBOX_INPUTS/$A_PROJECT: unmount it first"
   return 1
 }
@@ -2547,8 +2604,10 @@ print_plan() {
 
 # plan_cleanup: the plan of cleanup_only. The accounts are read for one note
 # alone, and the workspace, the upstream and the recordings folder for what the
-# plan says of them. Another project's removal under way and a mount in the
-# project's inputs folder are refused as before. No other check runs: a folder, a
+# plan says of them. The checks before this one have refused as in any run: the
+# host, the script, the tools, the folders, the lock, the projects file, the record
+# and the mark. Of the checks of a removal, another project's removal under way and a
+# mount in the project's inputs folder still refuse. No other check runs: a folder, a
 # file, a process, a unit, an entry or a line of the projects file that has one of
 # the old paths, names or numbers now was made since, and it neither stops the
 # cleanup nor is touched.
@@ -2629,7 +2688,7 @@ take_lock() {
     esac
   fi
   if [ "$F_LOCK" != free ]; then
-    fail busy "another run of this kit is at work and holds the lock on $L_SANDBOX_INPUTS: wait until it has ended"
+    fail busy "another run of this kit or another program holds the lock on $L_SANDBOX_INPUTS: wait until it has ended; root finds the holder with lslocks"
     return 1
   fi
 }
