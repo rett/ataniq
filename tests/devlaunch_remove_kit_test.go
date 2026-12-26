@@ -797,6 +797,10 @@ func TestDevLaunchRemoveKitRefusals(t *testing.T) {
 			f := r + "/proc/self/mountinfo"
 			drkWrite(t, f, drkRead(t, f)+"40 21 0:40 / "+drkWS+"/state rw - tmpfs tmpfs rw\n", 0o644)
 		}},
+		{name: "foreign-files - a mount in lead.d", want: "refused: foreign-files a mount lies at or below the project's inputs folder", change: func(t *testing.T, r string) {
+			f := r + "/proc/self/mountinfo"
+			drkWrite(t, f, drkRead(t, f)+"40 21 0:40 / "+drkInputs+"/alpha/lead.d ro - tmpfs tmpfs ro\n", 0o644)
+		}},
 		{name: "references", want: "refused: references ", change: func(t *testing.T, r string) {
 			drkWrite(t, r+"/etc/sudoers.d/alpha", "ataniq-dev-w01 ALL=(ALL) ALL\n", 0o644)
 		}},

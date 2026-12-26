@@ -1087,15 +1087,14 @@ search_words() { own_words search "$@"; }
 # nouser_words MOUNT NESTS: the count of files without an owner or a group.
 nouser_words() { own_words nouser "$@"; }
 
-# AWK_MOUNTS reads four parts, each ended by a line "=": the workspace, the
-# upstream and the project's recordings folder, the other projects' workspaces,
-# the rest of the prune list, then the
-# mount table. Per mount point (the last mount of a point counts) it prints
+# AWK_MOUNTS reads three parts, the first two ended by a line "=": the workspace,
+# the upstream and the project's recordings folder, the other projects'
+# workspaces, then the mount table. Per mount point (the last mount of a point
+# counts) it prints
 # "search MP" with a line "nest MP2" for each mount point below it, "note btrfs
 # MP" for a searched btrfs mount, "skipped TYPE MP" for a network or user-space
 # mount and "skipped below-workspace" for a mount at or below another project's
-# workspace; nothing for a kernel view, a mount below one, or a mount at or below
-# the rest of the prune list. "own" says a mount lies at or below the workspace,
+# workspace; nothing for a kernel view or a mount below one. "own" says a mount lies at or below the workspace,
 # the upstream or the recordings folder (chown would cross it, rm would stop at
 # it), "bad" a line or a point the search cannot take.
 AWK_MOUNTS='
@@ -1105,7 +1104,7 @@ BEGIN {
   kernel = " proc sysfs cgroup cgroup2 securityfs debugfs tracefs configfs bpf pstore efivarfs autofs binfmt_misc devpts "
   net = " nfs nfs4 cifs fuse "
 }
-sec < 3 { if ($0 == "=") sec++; else if ($0 != "") { if (sec == 0) own[++no] = $0; else if (sec == 1) other[++nt] = $0; else prune[++np] = $0 }; next }
+sec < 2 { if ($0 == "=") sec++; else if ($0 != "") { if (sec == 0) own[++no] = $0; else other[++nt] = $0 }; next }
 $0 == "" { next }
 {
   sep = 0
@@ -1133,7 +1132,6 @@ END {
       }
     }
     if (c != "kernel") for (k = 1; k <= nt; k++) if (under(mp, other[k])) c = "other"
-    if (c == "search") for (k = 1; k <= np; k++) if (under(mp, prune[k])) c = "pruned"
     if (c == "net") print "skipped " type[mp] " " mp
     else if (c == "other") print "skipped below-workspace"
     else if (c == "search") {
@@ -1145,15 +1143,14 @@ END {
 }
 '
 
-# mount_plan: M_PLAN from F_MOUNTS and the prune list; M_SKIPPED, its skipped
+# mount_plan: M_PLAN from F_MOUNTS and the workspaces; M_SKIPPED, its skipped
 # and note lines, odd bytes replaced.
 mount_plan() {
   _mp_own=$S_WS
   if [ -n "$W_UPSTREAM" ]; then _mp_own="$_mp_own$NL$W_UPSTREAM"; fi
   if recordings_left; then _mp_own="$_mp_own$NL$D_REC"; fi
   _mp_other=$(printf '%s\n' "$S_OTHERS" | awk '$1 == "OTHER" { print $9 }')
-  _mp_rest="$L_SANDBOX_INPUTS/$A_PROJECT"
-  M_PLAN=$(printf '%s\n=\n%s\n=\n%s\n=\n%s\n' "$_mp_own" "$_mp_other" "$_mp_rest" "$F_MOUNTS" | awk "$AWK_MOUNTS") || {
+  M_PLAN=$(printf '%s\n=\n%s\n=\n%s\n' "$_mp_own" "$_mp_other" "$F_MOUNTS" | awk "$AWK_MOUNTS") || {
     fail foreign-files 'the mount table cannot be read'
     return 1
   }
@@ -2264,6 +2261,16 @@ judge_foreign() {
   fi
 }
 
+# judge_inputs_mount: no mount lies at or below the project's inputs folder. Step 3
+# would stop at one in lead.d after other files are gone, and no search enters the
+# folder. The cleanup removes there too, so it is held to this as well.
+judge_inputs_mount() {
+  _jm=$(printf '%s\n' "$F_MOUNTS" | awk -v d="$L_SANDBOX_INPUTS/$A_PROJECT" '$5 == d || index($5, d "/") == 1 { n++ } END { print n + 0 }') || _jm=''
+  [ "$_jm" != 0 ] || return 0
+  fail foreign-files "a mount lies at or below the project's inputs folder $L_SANDBOX_INPUTS/$A_PROJECT: unmount it first"
+  return 1
+}
+
 # prune_list [after]: P_LIST, the paths the search never enters. The project's
 # recordings folder is one until step 9 (after: the searches after that step).
 prune_list() {
@@ -2530,12 +2537,14 @@ print_plan() {
 
 # plan_cleanup: the plan of cleanup_only. The accounts are read for one note
 # alone, and the workspace, the upstream and the recordings folder for what the
-# plan says of them. Another project's removal under way is refused as before. No
-# other check runs: a folder, a file, a process, a unit, an
+# plan says of them. Another project's removal under way and a mount in the
+# project's inputs folder are refused as before. No other check runs: a folder, a file, a process, a unit, an
 # entry or a line of the projects file that has one of the old paths, names or
 # numbers now was made since, and it neither stops the cleanup nor is touched.
 plan_cleanup() {
   judge_removing || return 1
+  gather_mounts || return 1
+  judge_inputs_mount || return 1
   gather_accounts || return 1
   read_accounts
   gather_upstream_repo || {
@@ -2664,6 +2673,7 @@ plan_rest() {
   gather_ipc || return 1
   prune_list
   gather_mounts || return 1
+  judge_inputs_mount || return 1
   mount_plan || return 1
   gather_search || return 1
   judge_foreign || return 1

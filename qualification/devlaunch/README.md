@@ -843,7 +843,8 @@ word. Whatever has an old path, name or number by then was made since, perhaps f
 a new project, and is left alone: a workspace, an upstream or a recordings folder,
 an account or a group, its processes, its units and its files, the temporary
 folders included. None of it stops the cleanup, because the checks and the searches
-of a removal are not made again. Steps 1 to 13 are then `already`, except that step
+of a removal are not made again. Only another project's removal under way and a mount
+in the project's inputs folder still refuse. Steps 1 to 13 are then `already`, except that step
 2 or 3 still removes a stamp or inputs that are in the project's inputs folder. The
 plan says in one note which accounts and groups have an old name and stay. A group
 in that note can also be one that step 12 kept because it had a member.
@@ -903,7 +904,7 @@ A refusal prints `refused: CODE DETAIL` before anything was changed:
 | `units` | a managed unit of the two accounts is loaded, a unit file names one of them, or the project's exchange socket or a collection of it is loaded, also when its unit file is gone |
 | `runtime-files` | files of the two accounts are left below the runtime folder: see the next part |
 | `references` | a file of root's still names one of the accounts: sudoers, cron, at, tmpfiles, subuid, subgid, linger or the render gate peers file |
-| `foreign-files` | a file, a terminal or a System V object of the two accounts lies outside the temporary folders, a mount lies in the workspace, the upstream or the recordings folder, or a search did not finish |
+| `foreign-files` | a file, a terminal or a System V object of the two accounts lies outside the temporary folders, a mount lies at or below the project's inputs folder, the workspace, the upstream or the recordings folder, or a search did not finish |
 | `plan-changed` | `--confirm` is not the digest of the plan as it is now |
 
 Exit codes:
