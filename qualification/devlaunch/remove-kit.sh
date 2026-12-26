@@ -589,16 +589,20 @@ fact_accounts() {
 }
 
 # fact_units list: FACT, the loaded units whose names start with
-# L_UNIT_PREFIX. fact_units user UNIT: FACT, the unit's User property.
+# L_UNIT_PREFIX. fact_units exchange: FACT, the loaded units of the project's
+# exchange: its socket and the instances of its service. fact_units user UNIT:
+# FACT, the unit's User property.
 fact_units() {
   if [ "$SAMPLE" = 1 ]; then
     case $1 in
       list) FACT=$("$ROOT/tools/systemctl" list-units --all --full --plain --no-legend --no-pager "$L_UNIT_PREFIX*") || return 1 ;;
+      exchange) FACT=$("$ROOT/tools/systemctl" list-units --all --full --plain --no-legend --no-pager "$K_EXCHANGE_UNIT$A_PROJECT.socket" "$K_EXCHANGE_UNIT$A_PROJECT@*") || return 1 ;;
       user) FACT=$("$ROOT/tools/systemctl" show --property=User --value "$2") || return 1 ;;
     esac
   else
     case $1 in
       list) FACT=$(systemctl list-units --all --full --plain --no-legend --no-pager "$L_UNIT_PREFIX*") || return 1 ;;
+      exchange) FACT=$(systemctl list-units --all --full --plain --no-legend --no-pager "$K_EXCHANGE_UNIT$A_PROJECT.socket" "$K_EXCHANGE_UNIT$A_PROJECT@*") || return 1 ;;
       user) FACT=$(systemctl show --property=User --value "$2") || return 1 ;;
     esac
   fi
@@ -1267,8 +1271,11 @@ AWK_UNITFILES='
 }
 '
 
-# gather_units: F_UNITS, the loaded units of the two accounts and the units
-# whose files name them.
+# gather_units: F_UNITS, the loaded units of the two accounts, the loaded units
+# of the project's exchange and the units whose files name an account. An
+# exchange unit counts by its name alone, whole up to .socket or @, so that the
+# units of a project alpha-2 are not alpha's: a socket whose unit file is gone
+# still listens, and no file names its account any more.
 gather_units() {
   if [ -n "$CASE" ]; then
     cfv units ''
@@ -1299,6 +1306,12 @@ gather_units() {
   done <<EOF
 $_gu_list
 EOF
+  fact_units exchange || {
+    fail units 'systemctl list-units failed'
+    return 1
+  }
+  _gu_list=$(printf '%s\n' "$FACT" | awk -v u="$K_EXCHANGE_UNIT$A_PROJECT" '{ for (i = 1; i <= NF; i++) if ($i == u ".socket" || index($i, u "@") == 1) { print $i; break } }') || return 1
+  if [ -n "$_gu_list" ]; then F_UNITS="$F_UNITS$_gu_list$NL"; fi
   _gu_files=''
   for _gu in $K_UNIT_DIRS; do
     place_dir "$_gu"
@@ -2195,7 +2208,7 @@ judge_hits() {
     return 1
   fi
   if [ -n "$F_UNITS" ]; then
-    fail units "units of the two accounts are loaded or named in a unit file:$NL$(cap_list "$F_UNITS")"
+    fail units "units of the two accounts or of the project's exchange are loaded, or a unit file names an account (for a unit $K_EXCHANGE_UNIT$A_PROJECT do the step exchange-off again):$NL$(cap_list "$F_UNITS")"
     return 1
   fi
 }

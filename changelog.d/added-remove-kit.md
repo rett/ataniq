@@ -5,5 +5,6 @@
   applies the plan as root, on that machine only, with the owner's word file
   and on confirmation of the plan's digest. The word comes
   before every root step of a removal, and a word is spent once the project is
-  provisioned again or its lead is started. Any other agent runs only its dry mode
+  provisioned again or its lead is started. A loaded exchange socket of the
+  project refuses, also without its unit files. Any other agent runs only its dry mode
   and its self-test.

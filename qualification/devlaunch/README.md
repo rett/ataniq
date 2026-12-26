@@ -737,7 +737,8 @@ hours. Nothing has to be waited for between them, so the time is enough. The las
 without the socket, and before every other root step that follows the word. While the
 socket is on, systemd starts a process as the workload account at each connection,
 also in the middle of a removal. The kit refuses such a process (`processes`), and it
-refuses while the service's unit file names the account (`units`).
+refuses while the service's unit file names the account or the socket is still loaded
+(`units`).
 
 ### The owner's word
 
@@ -889,7 +890,7 @@ A refusal prints `refused: CODE DETAIL` before anything was changed:
 | `recordings-links` | "recordings keep" and a recording that has a second name |
 | `desk-group` | "recordings keep" and no desk group |
 | `processes` | a process of the two accounts runs |
-| `units` | a managed unit of the two accounts is loaded, or a unit file names one of them |
+| `units` | a managed unit of the two accounts is loaded, a unit file names one of them, or the project's exchange socket or a collection of it is loaded, also when its unit file is gone |
 | `runtime-files` | files of the two accounts are left below the runtime folder: see the next part |
 | `references` | a file of root's still names one of the accounts: sudoers, cron, at, tmpfiles, subuid, subgid, linger or the render gate peers file |
 | `foreign-files` | a file, a terminal or a System V object of the two accounts lies outside the temporary folders, a mount lies in the workspace, the upstream or the recordings folder, or a search did not finish |
@@ -902,6 +903,14 @@ Exit codes:
   names the steps applied before it;
 - 2: refused or usage, and nothing changed;
 - 3: a plan was printed without `--confirm`, and nothing changed.
+
+`units` for a unit `ataniq-dev-exchange-NAME.socket` or `ataniq-dev-exchange-NAME@...`:
+type all six commands of `exchange-off` again. systemd keeps a unit that failed, also
+when its file is gone, until root types
+`systemctl reset-failed ataniq-dev-exchange-NAME.socket 'ataniq-dev-exchange-NAME@*'`.
+If the socket is still listed, look for the enable link that
+[What stays behind](#what-stays-behind) names: root removes it and types
+`systemctl daemon-reload`.
 
 `references` for the render gate peers file: root removes the entry by hand. The
 broker reads the file once at its start, so restart the dev render broker after

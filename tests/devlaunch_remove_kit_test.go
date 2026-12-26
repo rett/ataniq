@@ -764,6 +764,12 @@ func TestDevLaunchRemoveKitRefusals(t *testing.T) {
 		{name: "units - a unit file", want: "refused: units ", change: func(t *testing.T, r string) {
 			drkWrite(t, r+"/etc/systemd/system/other.service.d/user.conf", "[Service]\nSupplementaryGroups=wheel 921\n", 0o644)
 		}},
+		{name: "units - the exchange socket without its file", want: "refused: units ", change: func(t *testing.T, r string) {
+			drkWrite(t, r+"/facts/units", "ataniq-dev-exchange-alpha.socket root\n", 0o644)
+		}},
+		{name: "units - a collection", want: "refused: units ", change: func(t *testing.T, r string) {
+			drkWrite(t, r+"/facts/units", "ataniq-dev-exchange-alpha@3-4242-1000.service root\n", 0o644)
+		}},
 		{name: "runtime-files", want: "refused: runtime-files ", change: func(t *testing.T, r string) {
 			drkWrite(t, r+drkRunDir+"/0123456789abcdef/o921_921_lease", "", 0o644)
 		}},
@@ -1137,7 +1143,11 @@ func TestDevLaunchRemoveKitApply(t *testing.T) {
 		drkWrite(t, r+"/etc/group", drkRead(t, r+"/etc/group")+"ataniq-dev-h03:x:9110:\nataniq-dev-w03:x:9210:\n", 0o644)
 		status := "Name:\tlead\nUid:\t9210\t9210\t9210\t9210\nGid:\t9210\t9210\t9210\t9210\nGroups:\t9210\n"
 		drkWrite(t, r+"/proc/5100/status", status, 0o644)
+		drkWrite(t, r+"/facts/units", drkRead(t, r+"/facts/units")+"ataniq-dev-exchange-alpha-2.socket root\nataniq-dev-exchange-alpha-2@1-2-3.service ataniq-dev-w03\n", 0o644)
 		drkApply(t, p, r)
+		if want := "systemctl list-units --all --full --plain --no-legend --no-pager ataniq-dev-exchange-alpha.socket ataniq-dev-exchange-alpha@*"; !slices.Contains(drkLines(r+"/tools/calls"), want) {
+			t.Errorf("the kit did not call %q", want)
+		}
 		if !strings.HasSuffix(drkRead(t, r+drkProj), line) || drkRead(t, r+drkWS+"-2/o9210_9210_work") != "alpha-2's\n" || drkRead(t, r+"/proc/5100/status") != status {
 			t.Errorf("the removal of alpha touched alpha-2")
 		}
@@ -2747,6 +2757,7 @@ func TestDevLaunchRemoveKitGuide(t *testing.T) {
 		"A project without recordings shows no such trace", "The age rule can also move that time: then the word is typed again",
 		"A removal that stopped and has its record is not judged by this",
 		"restart the dev render broker after removing the entry",
+		"systemctl reset-failed ataniq-dev-exchange-NAME.socket 'ataniq-dev-exchange-NAME@*'",
 	} {
 		if !strings.Contains(flat, want) {
 			t.Errorf("the section does not say: %s", want)
