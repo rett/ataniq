@@ -904,11 +904,13 @@ than one of these:
   again, root removes the old stamp first and types that step last, so the stamp has
   the time of the last provision. Its `--update` leaves the stamp as it is. A removal
   that stopped after its step 2 has no stamp and goes on.
-- The last change of the project's recordings folder, while this removal has no record
-  yet: a lead started after the word, because a start makes a new recording there. A
-  project without recordings shows no such trace: the kit cannot tell then, and the
-  word is typed again after any start. The age rule can also move that time: then the
-  word is typed again. A removal that stopped and has its record is not judged by this.
+- The last change of the project's recordings folder, until step 2 of this removal has
+  removed the stamp: a lead started after the word, because a start makes a new
+  recording there. A project without recordings shows no such trace: the kit cannot
+  tell then, and the word is typed again after any start. The age rule can also move
+  that time: then the word is typed again. A removal that stopped after its step 2 is
+  not judged by this. One that stopped between step 1 and step 2 still is, because a
+  lead can start until the stamp is gone.
 
 `exchange-off` and `admin retire` change neither the stamp nor the recordings folder,
 so they do not spend the word. If the stamp or the folder is dated in the future,
@@ -1041,7 +1043,7 @@ A refusal prints `refused: CODE DETAIL` before anything was changed:
 | `word-form` | a line of the word is unknown, repeated, missing or out of form |
 | `word-project` | the word names another project |
 | `word-old` | the word is more than 24 hours old, or dated in the future |
-| `word-spent` | the word is not younger than the mark of an earlier removal, than the stamp (the project was provisioned again) or, before the record is written, than the last change of the project's recordings folder (a lead started): a new word file is needed |
+| `word-spent` | the word is not younger than the mark of an earlier removal, than the stamp (the project was provisioned again) or, until step 2 has removed the stamp, than the last change of the project's recordings folder (a lead started): a new word file is needed |
 | `path-form` | the workspace's path has a component outside letters, digits and `.`, `_`, `-`, or fewer than three components |
 | `shared-account` | another project shares an account, a number or the workspace, or the workspace is, holds or lies in a folder of the dev layout, the dev executable folder, the installed agents' folder, the script's folder or a temporary folder |
 | `account-mismatch` | the account database does not hold the numbers of the line |

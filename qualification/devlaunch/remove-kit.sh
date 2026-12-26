@@ -1865,11 +1865,12 @@ judge_word() {
 # judge_started: a lead that started after the word spends it. A start with
 # recording makes a new file in the project's recordings folder, so a folder that
 # changed at the time of the word or later refuses. A project without recordings
-# shows no such trace. A record of this removal ends this check: no lead starts
-# after step 2, and the steps change the folder themselves. A record beside an old
-# mark is of the earlier removal (old_mark).
+# shows no such trace. A record of this removal ends this check only when the
+# stamp is gone too: no lead starts after step 2, and later steps change the folder
+# themselves. Between step 1 and step 2 a lead can still start. A record beside an
+# old mark is of the earlier removal (old_mark).
 judge_started() {
-  if [ "$F_record_ST" != absent ] && ! old_mark; then return 0; fi
+  if [ "$F_record_ST" != absent ] && [ "$F_stamp_ST" = absent ] && ! old_mark; then return 0; fi
   _jst=$(printf '%s\n' "$F_CHAIN_recordings" | awk '$1 == "self" && $3 != "absent" { print $8 }')
   [ -n "$_jst" ] || return 0
   if ! [ "$W_TIME" -gt "$_jst" ]; then

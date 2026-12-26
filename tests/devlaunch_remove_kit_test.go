@@ -470,6 +470,7 @@ func TestDevLaunchRemoveKit(t *testing.T) {
 			"case r-script-folder-writable: refused: script-owner ", "case r-script-folder-owner: refused: script-owner ",
 			"case r-script-folder-link: refused: script-owner ", "case r-script-folder-parent: refused: script-owner ",
 			"case r-script-typed-link: refused: script-owner ",
+			"case r-word-spent-started-record: refused: word-spent ",
 			"case after-mark-recordings: the plan is the golden",
 			"case after-mark-workspace: the plan is the golden", "case after-mark-upstream: the plan is the golden"} {
 			if !strings.Contains(out, "self-test: ok "+s) {
@@ -2511,7 +2512,7 @@ func TestDevLaunchRemoveKitSpentWord(t *testing.T) {
 // TestDevLaunchRemoveKitWordAfterStart: a word is spent when the project was
 // provisioned again or its lead was started at the time of the word or later. The
 // stamp shows the first, the time of the recordings folder the second. A removal
-// that has its record goes on.
+// that has its record and has removed the stamp goes on.
 func TestDevLaunchRemoveKitWordAfterStart(t *testing.T) {
 	dlakUnprivileged(t)
 	const (
@@ -2590,7 +2591,32 @@ func TestDevLaunchRemoveKitWordAfterStart(t *testing.T) {
 		drkApply(t, p, r)
 		whole(t, r)
 	})
-	for _, step := range []int{1, 2, 5, 9} {
+	t.Run("the folder changed after a stop after step 1", func(t *testing.T) {
+		// The stamp is still there, so a lead could start: only a new word goes on.
+		for _, unix := range []int{drkWordTime, drkWordTime + 1} {
+			p, r := drkSample(t, drkOpts{})
+			_, d := drkPlan(t, p, r)
+			stopAfter(t, p, r, 1)
+			for _, f := range []string{record, stamp} {
+				if _, err := os.Lstat(r + f); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, d1 := drkPlan(t, p, r)
+			changed(t, r, folder, unix)
+			refused(t, p, r, byStart, d, d1)
+			newWord(t, r, unix+1)
+			drkApply(t, p, r)
+			whole(t, r)
+		}
+	})
+	t.Run("no start after a stop after step 1", func(t *testing.T) {
+		p, r := drkSample(t, drkOpts{})
+		stopAfter(t, p, r, 1)
+		drkApply(t, p, r)
+		whole(t, r)
+	})
+	for _, step := range []int{2, 5, 9} {
 		t.Run("the folder changed after a stop after step "+strconv.Itoa(step), func(t *testing.T) {
 			p, r := drkSample(t, drkOpts{})
 			stopAfter(t, p, r, step)
@@ -2963,7 +2989,7 @@ func TestDevLaunchRemoveKitGuide(t *testing.T) {
 		"still has its old mark: step 1 removes it first",
 		"The agent kit writes the stamp in one step only, `stamp` of its `--write`", "Its `--update` leaves the stamp as it is",
 		"A project without recordings shows no such trace", "The age rule can also move that time: then the word is typed again",
-		"A removal that stopped and has its record is not judged by this",
+		"A removal that stopped after its step 2 is not judged by this. One that stopped between step 1 and step 2 still is",
 		"restart the dev render broker after removing the entry",
 		"Root removes that subvolume by hand with `btrfs subvolume delete PATH`, and types the same command again",
 		"It also removes a file that belongs to one of the two groups, whoever owns it", "the SHA-256 of the whole list",
