@@ -126,7 +126,7 @@ func TestManagedInputsJudge(t *testing.T) {
 			if err != nil || pin.Network != sandboxnet.ManagedPolicy {
 				t.Errorf("%s: managedPin gives %q, %v", name, pin.Network, err)
 			}
-			for _, other := range []sandboxnet.PolicyName{"", sandboxnet.PolicyOpen, "drop-local/2"} {
+			for _, other := range []sandboxnet.PolicyName{"", sandboxnet.PolicyOpen, sandboxnet.PolicyDropLocal, sandboxnet.PolicyProviderOnly1, "drop-local/2"} {
 				in := mi.Inputs
 				in.Network = other
 				if _, err := managedPin(in); err == nil {
@@ -137,6 +137,15 @@ func TestManagedInputsJudge(t *testing.T) {
 	})
 	t.Run("CardOfAnotherNetworkRefused", func(t *testing.T) {
 		const mark = "zqmark"
+		// The card text of provider-only/1 is the managed policy's, so only
+		// the revision tells a card of that policy.
+		first, err := sandboxnet.LookupPolicy(sandboxnet.PolicyProviderOnly1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if first.CardText() != policy.CardText() || first.CardEgressRevision() == policy.CardEgressRevision() {
+			t.Fatalf("%s and %s do not differ in the card's revision alone", first.Name(), policy.Name())
+		}
 		for _, c := range []struct {
 			name, member string
 			edit         func(s *managedprovision.CardSandbox)
@@ -144,6 +153,9 @@ func TestManagedInputsJudge(t *testing.T) {
 			{"text", "card.sandbox.egress", func(s *managedprovision.CardSandbox) { s.Egress = mark }},
 			{"text with one more word", "card.sandbox.egress", func(s *managedprovision.CardSandbox) { s.Egress += " " + mark }},
 			{"revision", "card.sandbox.egress_revision", func(s *managedprovision.CardSandbox) { s.EgressRevision = "918273" }},
+			{"the card of provider-only/1", "card.sandbox.egress_revision", func(s *managedprovision.CardSandbox) {
+				s.Egress, s.EgressRevision = first.CardText(), first.CardEgressRevision()
+			}},
 		} {
 			m := policyCard()
 			c.edit(&m.Card.Sandbox)

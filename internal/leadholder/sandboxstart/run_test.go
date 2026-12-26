@@ -318,7 +318,7 @@ func TestRunPinnedDigest(t *testing.T) {
 // A scratch or canary start keeps the open network: its unit has no address
 // filter, so any other policy is refused before the host is asked anything.
 func TestRunKeepsTheOpenNetwork(t *testing.T) {
-	for _, name := range []sandboxnet.PolicyName{sandboxnet.PolicyDropLocal, "drop-local/2", "OPEN"} {
+	for _, name := range []sandboxnet.PolicyName{sandboxnet.PolicyDropLocal, sandboxnet.PolicyProviderOnly1, sandboxnet.PolicyProviderOnly, "drop-local/2", "OPEN"} {
 		w := newWorld(t)
 		w.in.Network = name
 		_, err := w.run_()

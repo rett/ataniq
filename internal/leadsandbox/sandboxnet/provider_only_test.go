@@ -243,6 +243,9 @@ func TestTheForwardWordNamesNoListeningAddress(t *testing.T) {
 			t.Errorf("%s: the -T word %q has a listening address: %v", name, words[i], refused)
 		}
 	}
+	if ManagedPolicy == PolicyProviderOnly1 {
+		t.Errorf("managed starts use %s, whose -T word pasta refuses", ManagedPolicy)
+	}
 }
 
 func TestProviderOnlyCardText(t *testing.T) {
