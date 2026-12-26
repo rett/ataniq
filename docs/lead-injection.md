@@ -864,6 +864,25 @@ caller's: the same text typed by a person, the marker of another paste with the
 same number of lines and, once a removal has begun, typed characters that begin
 the text.
 
+**Which text was removed.** The holder's event log does not name it. The answer's
+`inject` event says how many keys were written (its state ends in `_keys-` and the
+number), but its message ID and digest are those of the new message (see
+[Evidence](lead-holder.md#evidence)). An event has no field for a second digest. To
+find the removed text, start at the `started` event of that delivery and go back in
+the log of the same launch:
+
+- Take the last `inject` event before it whose state begins with `written-partial`,
+  `written-whole` or `written-unknown`. Its message ID and digest are those of the
+  text that the holder took for its own.
+- Pass over every event whose state begins with `written-nothing`, with keys or
+  without. That message was never pasted.
+- After `written-unknown` a paste is not certain. When a `late-` event of the same
+  message follows it, that one counts in its place.
+
+The log keeps one older file, `events.jsonl.1`, so the event may be there, or gone in
+a long launch. The digest says what the holder pasted, not who typed what the
+composer then held (see "What cannot be told apart" above).
+
 **How a version gets a key.** No version has one yet. Before one gets it, the
 removal must be shown in an attended trial with that version. The key is set only
 together with recorded screens of the removal on that version, and a review (see
