@@ -11,3 +11,5 @@
   project's inputs folder, a cron table that names an account, a link in a cron
   folder that leads to no regular file of root's, and a script whose folders are
   not root's alone. Any other agent runs only its dry mode and its self-test.
+  Its tests need `flock` of util-linux: `make doctor` and `make bootstrap` report
+  it when it is missing.
