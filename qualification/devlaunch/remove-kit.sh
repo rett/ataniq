@@ -2548,9 +2548,10 @@ print_plan() {
 # plan_cleanup: the plan of cleanup_only. The accounts are read for one note
 # alone, and the workspace, the upstream and the recordings folder for what the
 # plan says of them. Another project's removal under way and a mount in the
-# project's inputs folder are refused as before. No other check runs: a folder, a file, a process, a unit, an
-# entry or a line of the projects file that has one of the old paths, names or
-# numbers now was made since, and it neither stops the cleanup nor is touched.
+# project's inputs folder are refused as before. No other check runs: a folder, a
+# file, a process, a unit, an entry or a line of the projects file that has one of
+# the old paths, names or numbers now was made since, and it neither stops the
+# cleanup nor is touched.
 plan_cleanup() {
   judge_removing || return 1
   gather_mounts || return 1
