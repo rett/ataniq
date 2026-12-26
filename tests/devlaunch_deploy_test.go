@@ -1514,7 +1514,7 @@ func devLaunchDeployHelperMismatchRefused(t *testing.T) {
 	devLaunchDeployCtlFile(f, "preflight.out", "helper-sha256 "+strings.Repeat("0", 64)+"\ncheck: ok\n")
 	devLaunchDeployCtlFile(f, "preflight.rc", "0")
 	out, rc := devLaunchDeployRunKit(f, "--run", "scratch")
-	if rc != 2 || !strings.Contains(out, "refused: helper-mismatch") || !strings.Contains(out, "it must be reinstalled from the commit that is deployed (qualification/devlaunch/README.md, the one-time steps, step 2)") {
+	if rc != 2 || !devLaunchDeployHas(out, "refused: helper-mismatch the deploy helper on scratch is not this checkout's qualification/devlaunch/deploy-root.sh: it must be reinstalled from this checkout's file, also with --rev (qualification/devlaunch/README.md, the one-time steps, step 2)") {
 		t.Errorf("exit %d\n%s", rc, out)
 	}
 	for _, s := range []string{"git", "make", "scp"} {

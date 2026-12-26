@@ -690,7 +690,7 @@ run() {
   case $_j in
     ok) ;;
     'refused: not-prepared') refuse not-prepared "$HOST did not run the dev deploy helper: it is not a prepared scratch machine" ;;
-    'refused: helper-mismatch') refuse helper-mismatch "the deploy helper on $HOST is not this checkout's qualification/devlaunch/deploy-root.sh: it must be reinstalled from the commit that is deployed (qualification/devlaunch/README.md, the one-time steps, step 2)" ;;
+    'refused: helper-mismatch') refuse helper-mismatch "the deploy helper on $HOST is not this checkout's qualification/devlaunch/deploy-root.sh: it must be reinstalled from this checkout's file, also with --rev (qualification/devlaunch/README.md, the one-time steps, step 2)" ;;
     *) say "$_j"; exit 2 ;;
   esac
 

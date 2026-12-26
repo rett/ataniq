@@ -13,4 +13,4 @@
   the helper install although leads end. The first deploy of this change still
   ends the leads, because the running daemon does not write its line yet, so it
   needs `--end-leads`. The deploy helper must be reinstalled first, from the
-  commit that is deployed.
+  checkout that runs `deploy.sh`.

@@ -172,8 +172,9 @@ As root, on the scratch machine only:
 5. Never add this rule on the authority host or the AI host: AP14 refuses a
    `NOPASSWD` rule there.
 6. When `deploy.sh --run` says `refused: helper-mismatch`, reinstall the
-   helper (step 2) from the commit the lead deploys: `deploy.sh` checks the
-   helper's hash against its own checkout's on every run. It compares it with
+   helper (step 2) from the checkout that the lead runs `deploy.sh` in, also with
+   `--rev`: `deploy.sh` checks the helper's hash against that checkout's file on
+   every run. It compares it with
    the working tree's `deploy-root.sh`, not with the copy in `REV`: a
    `--rev` whose helper differs from the checkout's still deploys when the
    installed helper matches the working tree's. A change to the helper, such
@@ -566,8 +567,8 @@ on, and the helper with 2 before its first rename and with 1 from it on.
 
 `deploy.sh`'s own refusal codes are `root`, `host`, `rev`, `not-prepared`
 (`HOST` did not run the helper: no helper, no sudo rule, or ssh failing),
-`helper-mismatch` (the helper on `HOST` is not this checkout's: reinstall it from
-the commit that is deployed, step 2 of
+`helper-mismatch` (the helper on `HOST` is not this checkout's `deploy-root.sh`:
+reinstall it from this checkout's file, also with `--rev`, step 2 of
 [the one-time steps](#the-owners-one-time-steps-on-the-scratch-machine)),
 `leads-unknown`, `build`, `build-info` and `stage`; a refusal of the helper
 is printed as the helper wrote it.
