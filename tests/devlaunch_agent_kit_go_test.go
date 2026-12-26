@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -754,16 +755,46 @@ func (h dlakXGoHost) closed(t *testing.T, what string) {
 	}
 }
 
+// dlakXGoMore is the stop for a copy of Go that holds a link or another thing that
+// is no file and no folder.
+const dlakXGoMore = "stop: the copy of go holds more than files and folders of root\n"
+
+// dlakXGoEnd says what is wrong with the end of the copy of a stream, or nothing.
+// The copy must stop or must not, as stop says. With either it may do both, and
+// then a stop must print dlakXGoMore and nothing else.
+func dlakXGoEnd(stop, either bool, out, errOut string, code int) string {
+	if either {
+		stop = code != 0
+	}
+	if (code != 0) != stop || (out == dlakXGoMade+"\n") == stop || either && stop && (out != "" || errOut != dlakXGoMore) {
+		return fmt.Sprintf("exit %d, %q, %q, want a stop: %v, either end: %v", code, out, errOut, stop, either)
+	}
+	return ""
+}
+
 // dlakXGoHostile: the collecting account could change the stream itself. Whatever
 // comes, root's tar writes nothing outside the new folder, and what is opened is
 // plain.
 func dlakXGoHostile(t *testing.T) {
 	body := strings.Repeat("from the stream\n", 32) // one block of the stream
 	file := func(name string) tar.Header { return tar.Header{Name: name, Mode: 0o644, Size: int64(len(body))} }
+	overLink := func(o string) []tar.Header {
+		return []tar.Header{{Name: "l", Typeflag: tar.TypeSymlink, Linkname: o + "/kept"}, file("l")}
+	}
+	tools := map[string]string{}
+	for _, tool := range []string{"cat", "tar", "rm", "ln"} {
+		p, err := exec.LookPath(tool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tools[tool] = p
+	}
 	for what, c := range map[string]struct {
 		members func(outside string) []tar.Header
 		cut     int // bytes taken off the end, so that it ends inside the text of a file
 		stop    bool
+		either  bool   // it may stop or not
+		tar     string // a stand-in for root's tar
 	}{
 		"a name with ..":      {members: func(string) []tar.Header { return []tar.Header{file("../../x"), file("a/../../../x")} }, stop: true},
 		"an absolute name":    {members: func(o string) []tar.Header { return []tar.Header{file(o + "/x")} }},
@@ -774,9 +805,19 @@ func dlakXGoHostile(t *testing.T) {
 		"a write through a link with ..": {members: func(string) []tar.Header {
 			return []tar.Header{{Name: "l", Typeflag: tar.TypeSymlink, Linkname: "../../../outside"}, file("l/x")}
 		}, stop: true},
-		"a write over a linked file": {members: func(o string) []tar.Header {
-			return []tar.Header{{Name: "l", Typeflag: tar.TypeSymlink, Linkname: o + "/kept"}, file("l")}
-		}},
+		// The end of this one depends on the file system. GNU tar first makes an
+		// empty file in the place of a link that leads outside, and makes the link
+		// after the last member if that file is still there. It knows the file by its
+		// number. ext4 can give the number of the removed file to the next one, the
+		// "l" of the stream: tar takes it for its own and puts the link there, and the
+		// kit stops. tmpfs and btrfs give a new number, and the file stays. Both ends
+		// are safe. One machine sees only one of them, so the two cases after this one
+		// bring about each end on every machine.
+		"a write over a linked file": {members: overLink, either: true},
+		// With -P tar makes the link at once, and the file then takes its place.
+		"a write over a linked file, and the file stays": {members: overLink, tar: dlakExecReal(tools["tar"]) + ` -P "$@"`},
+		"a write over a linked file, and the link comes back": {members: overLink, stop: true, tar: dlakReal(tools["tar"]) + ` "$@" || exit 1
+for d; do case $d in */tree) ` + dlakReal(tools["rm"]) + ` -- "$d/l" && ` + dlakReal(tools["ln"]) + ` -s ../../../outside/kept "$d/l" || exit 1 ;; esac; done`},
 		"a hard link to a file outside": {members: func(o string) []tar.Header {
 			return []tar.Header{{Name: "h", Typeflag: tar.TypeLink, Linkname: o + "/kept"}}
 		}, stop: true},
@@ -809,11 +850,10 @@ func dlakXGoHostile(t *testing.T) {
 		}
 		stream := h.path("stream")
 		dlakWrite(t, stream, b.String()[:b.Len()-c.cut])
-		cat, err := exec.LookPath("cat")
-		if err != nil {
-			t.Fatal(err)
+		h.stubs["runuser"] = dlakExecReal(tools["cat"]) + " '" + stream + "'"
+		if c.tar != "" {
+			h.stubs["tar"] = c.tar
 		}
-		h.stubs["runuser"] = dlakExecReal(cat) + " '" + stream + "'"
 		before := dlakSnapshot(t, outside)
 		out, errOut, code := h.run(t, 7)
 		if !maps.Equal(dlakSnapshot(t, outside), before) {
@@ -828,11 +868,37 @@ func dlakXGoHostile(t *testing.T) {
 				t.Errorf("%s: an open copy holds %s of mode %s", what, rel, v[:10])
 			}
 		}
-		if (code != 0) != c.stop || (out == dlakXGoMade+"\n") == c.stop {
-			t.Errorf("%s: exit %d, %q, %q, want a stop: %v", what, code, out, errOut, c.stop)
+		if fault := dlakXGoEnd(c.stop, c.either, out, errOut, code); fault != "" {
+			t.Errorf("%s: %s", what, fault)
+		}
+		if c.tar != "" { // the case that may have either end takes this one too
+			if fault := dlakXGoEnd(false, true, out, errOut, code); fault != "" {
+				t.Errorf("%s: %s", what, fault)
+			}
 		}
 		if code != 0 {
 			h.closed(t, what)
+		}
+	}
+	// Which ends the case with two ends takes, and that a case with one takes only
+	// that one.
+	for _, c := range []struct {
+		out, errOut        string
+		code               int
+		open, stop, either bool
+	}{
+		{out: dlakXGoMade + "\n", open: true, either: true},
+		{errOut: dlakXGoMore, code: 1, stop: true, either: true},
+		{errOut: "stop: the copy of go failed\n", code: 1, stop: true},
+		{errOut: "another word\n" + dlakXGoMore, code: 1, stop: true},
+		{out: "another word\n", errOut: dlakXGoMore, code: 1, stop: true},
+		{out: dlakXGoMade + "\n", errOut: dlakXGoMore, code: 1},
+		{errOut: dlakXGoMore},
+	} {
+		for _, j := range []struct{ stop, either, takes bool }{{false, false, c.open}, {true, false, c.stop}, {false, true, c.either}} {
+			if fault := dlakXGoEnd(j.stop, j.either, c.out, c.errOut, c.code); (fault == "") != j.takes {
+				t.Errorf("exit %d, %q, %q, judged for a stop: %v, either end: %v: %q, want it taken: %v", c.code, c.out, c.errOut, j.stop, j.either, fault, j.takes)
+			}
 		}
 	}
 }
