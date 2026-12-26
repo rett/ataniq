@@ -55,8 +55,9 @@ const (
 // caller reads the waiver once, at the daemon's start, so that a renewal shows
 // after a restart; it opens no file or socket and starts no process.
 //
-// It has no caller yet: the dev build's run --managed calls it before
-// leaddaemon.Run, refuses the run on its error and defers stop.
+// Its caller is devLaunchManaged, the dev build's part of run --managed. That
+// refuses the run on its error and returns stop, which run --managed defers
+// before it runs the daemon.
 func devLaunchBegin(cfg *leaddaemon.Config, st activation.State) (stop func(), err error) {
 	if cfg == nil {
 		return nil, errors.New("devlaunch-banner: no daemon configuration")
