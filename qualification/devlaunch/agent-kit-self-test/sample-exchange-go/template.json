@@ -1,0 +1,10 @@
+{
+  "sample": "template with the Go folder",
+  "verify": {
+    "prefix": [
+      "--ro-bind",
+      "/usr/lib/ataniq-devlaunch-go", "/usr/lib/ataniq-devlaunch-go",
+      "--ro-bind", "/var/lib/ataniq-devlaunch-exchange/modcache", "/var/lib/ataniq-devlaunch-exchange/modcache"
+    ]
+  }
+}

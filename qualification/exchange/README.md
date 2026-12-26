@@ -50,7 +50,10 @@ for that: its `serve` section is `exchange-intake.json`'s, unchanged, and its
     [`go.sum`](../../go.sum), as `make bootstrap` downloads them. It is the
     view's `GOMODCACHE`, and the build only reads it.
 
-  Root makes both and owns them. The step that makes them is not built yet.
+  Root makes both and owns them, with the step `exchange-go` of the agent kit,
+  which the kit prints for this template: see
+  [the Go folders of the machine](../devlaunch/README.md#the-go-folders-of-the-machine).
+  They belong to the machine and not to one project.
 - **The variables:** `GOMODCACHE` as above, `GOCACHE=/ataniq/scratch/go-cache`
   and `GOTMPDIR=/ataniq/scratch`, so the build cache and Go's work files lie in
   the scratch folder on disk, outside the checked-out tree, and not in the
@@ -73,6 +76,27 @@ for that: its `serve` section is `exchange-intake.json`'s, unchanged, and its
   `/run` or lead state, writes only the scratch and the home folder and keeps
   the network off. Whether the gates pass in the view is shown only on the dev
   server.
+
+## The first verify on a machine
+
+A gate that fails because of the machine is final for the files it ran on, like any
+other failure ([verify](../../docs/lead-intake.md#verify)). So it would be good to run
+both gates on a commit of `develop` that is known to pass before any lead's branch is
+verified. The intake has no form for that which the coordinating lead may run without a
+lead's exchange:
+
+- `verify` checks only a branch below `refs/leads/ROLE/heads/` of the mirror. Only the
+  intake's own `fetch` writes there, and the coordinating lead may run it only with a
+  policy. That form is `fetch --remote`, from a lead's exchange.
+- A commit of `develop` that the coordinating lead puts into the mirror is an upstream
+  branch, and `verify` takes none.
+
+This holds in a throwaway state root too, so the agent kit prints no such step. The step
+`exchange-go` checks the two folders and their modules, and neither the view nor the
+gates. The first verify of a lead's branch is also the first run of the gates on that
+machine. When a gate fails there because of the machine, the ways on are those of
+[policy mode](../../docs/lead-intake.md#policy-mode-and-the-merge-listing): a change to
+the files or a new policy file.
 
 ## Both templates
 
