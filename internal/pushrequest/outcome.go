@@ -46,7 +46,7 @@ const (
 	BranchDeleted Word = "branch-deleted"
 	BranchKept    Word = "branch-kept"
 
-	// The words about the program itself. Nothing was sent.
+	// The words about the program itself. They say nothing about the commit.
 	NoRequest Word = "no-request"
 	Busy      Word = "busy"
 	NotRead   Word = "not-read"

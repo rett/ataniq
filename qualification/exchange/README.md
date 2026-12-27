@@ -286,10 +286,8 @@ It binds `exchange-intake.json` by its SHA-256.
   an agent, so it is in neither group until someone has read it and the list
   names it. The repository has no changelog fragments. Its `CHANGELOG.md` is in
   neither group, since the release job publishes a section of it.
-- **What no pattern catches:** the scripts of `verify` put `lib` first on
-  Python's search path, so a new file there with the name of a standard module
-  (`lib/base64.py`) would run in that job. Such a file is in neither group. The
-  reviewer looks for a new name of that kind in `lib`.
+- **What no pattern catches:** a file whose path no pattern names can still change
+  what a release check loads. The reviewer looks at new files beside programs.
 - **The gate:** one, `tree`, which runs `test -f README.md`. It says nothing
   about the code. The repository's own suite starts sandboxes, and the intake's
   view allows none inside it. The full run on GitHub is the outside verdict: read

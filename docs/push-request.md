@@ -263,27 +263,27 @@ An outcome looks like this:
 | `pushed` | GitHub was read back and holds `new` |
 | `run-started` | The run for the pushed commit was found. Wait for its verdict |
 | `run-passed` | The run passed. A feature can now be merged and asked for |
-| `malformed` | Write a new request in the right form, with a new nonce |
-| `not-supported` | This kind cannot be asked for yet |
+| `malformed` | The request is not in form, see `detail`. Write a new one in the right form, with a new nonce |
+| `not-supported` | This kind cannot be asked for yet. Do not repeat it |
 | `tip-moved` | The branch moved after the request. Ask again for the commit that it holds |
 | `shape` | The commit is not built as asked: see `detail`, build it again |
 | `not-forward` | Bring in the commit that is missing (`old`, or GitHub's `develop` in `origin`) and ask again |
-| `scan` | `secret-found` or `name-found`: take it out of the history, a later commit does not help. `encoding`: write the commit again in UTF-8. Else the scanner needs the operator |
-| `origin-moved` | GitHub's branch holds `origin`. Bring that in and ask again |
+| `scan` | `secret-found` or `name-found`: take it out of the history, a later commit does not help. `encoding`: write the commit again in UTF-8. Any other `detail` is about the scanner or the size of what is new: wait for the operator |
+| `origin-moved` | GitHub's branch holds `origin`, or is gone when that is `none`. The commit may not be in the sandbox: wait for a letter unless you have it. Then bring it in and ask again |
 | `owner-first` | The files in `paths` differ from GitHub's `develop`. Bring in `develop`, or wait for the owner to accept the content |
-| `no-run` | The feature was not pushed by this program at `head`, or its test was not started |
+| `no-run` | The feature was not pushed by this program at `head`, or its test was not started. Ask for the feature's push first |
 | `run-failed` | A test failed. This is final for the commit: make a new one |
-| `run-broken` | The run ended without a verdict, for example with a lost runner, a time-out or a cancel. The operator can start it again |
-| `run-waits` | The run is at work or not listed yet. Nothing to do |
-| `review-open` | The review record is missing, not in its form, or has something high open |
+| `run-broken` | The run ended without a verdict, for example with a lost runner, a time-out or a cancel. It says nothing about the commit: wait. The operator can start it again |
+| `run-waits` | The run is at work or not listed yet. Wait |
+| `review-open` | The review record is missing, not in its form, or has something high open. Wait for the review |
 | `develop-open` | The feature holds a merge that is on its way to `develop`. Wait for that push |
 | `unclear` | A push was tried, and GitHub does not show it. Do not ask again. The operator looks |
 | `branch-deleted` | The merge was pushed to `develop`, and the feature branch is gone on GitHub. Nothing to do. A later push of that name is one of a new branch, with `old` as `none` |
 | `branch-kept` | The merge was pushed to `develop`, and the feature branch may still be on GitHub. Nothing to do. The operator looks after it |
 | `no-request` | There is no branch `ataniq/requests` |
 | `busy` | Another start of the program is at work |
-| `not-read` | GitHub could not be read. Nothing was sent |
-| `stopped` | The program had to stop. The operator looks |
+| `not-read` | GitHub could not be read. This says nothing about the commit, and a `pushed` before it stays true. Wait: the same request can be tried again |
+| `stopped` | The program had to stop. Wait: the operator looks |
 
 **The same commit asked for again.** A request with a new nonce for a commit that
 this program already pushed to that branch is answered like a repeat of the
@@ -441,8 +441,9 @@ changed file mode: such a change goes to `develop` by the owner's own hand first
   account keeps them, and because of the branch rules on GitHub itself.
 - The checks say where a commit comes from, that it was tested and that a record
   of a review exists. They do not say that the code is good.
-- The content rule knows the files that the settings list. A workflow that runs a
-  file outside `.github/` with a write token needs that file in `judged_paths`.
+- The content rule knows only `.github/` and the listed paths. A file whose path
+  is not listed can still change what a job with a write token loads, so the
+  reviewer looks at new files beside programs.
 - A scanner is as good as its command. It gets file contents as they are stored,
   so text in a packed file or in another encoding may pass it.
 - A run that breaks without a failed step counts as no verdict. A test that hangs

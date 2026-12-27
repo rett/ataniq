@@ -128,8 +128,8 @@ The word tells the lead what to do next:
 | `tip-moved` | Your branch moved after the request. Ask again for the commit that it holds. |
 | `shape` | The commit is not built as asked; `detail` says what is wrong. Build it again, then ask again. |
 | `not-forward` | Bring in the commit that is missing (your `old`, or develop at `origin`) and ask again. |
-| `scan` | With `secret-found` or `name-found`, take it out of the history; a later commit does not help. With `encoding`, write the commit again in UTF-8. Any other `detail` is about the scanner: wait. |
-| `origin-moved` | The branch on GitHub holds `origin`; an empty `origin` says that it is gone. The commit may not be in your sandbox: wait for a letter unless you have it. |
+| `scan` | With `secret-found` or `name-found`, take it out of the history; a later commit does not help. With `encoding`, write the commit again in UTF-8. Any other `detail` is about the scanner or the size of what is new: wait. |
+| `origin-moved` | The branch on GitHub holds `origin`; an empty `origin` says that it is gone. The commit may not be in your sandbox: wait for a letter unless you have it. Then bring it in and ask again. |
 | `owner-first` | Files that the owner decides on differ from GitHub's develop, which is at `origin`. Bring in develop, or wait for the owner. A result never names the files; that text comes as a letter. |
 | `no-run` | The feature was not pushed by the program at that commit, or its checks were not started. Ask for the feature's push first. |
 | `run-failed` | A test failed; `failed` names the jobs. This is final for the commit: correct the work in a new commit and ask for that one. |
@@ -144,8 +144,9 @@ The word tells the lead what to do next:
 | `branch-kept` | Your merge was pushed to develop, and `branch` may still be on GitHub; `detail` says why. Nothing to do; the operator looks after it. |
 
 To ask again is to write a new request with a new nonce. After `owner-first`,
-`no-run`, `run-broken`, `run-waits`, `review-open`, `develop-open` and `not-read`
-the operator can also try the same request again, so it need not be written anew.
+`no-run`, `run-broken`, `run-waits`, `review-open`, `develop-open`, `not-read` and
+a `scan` that is not about your commit the operator can also try the same request
+again, so it need not be written anew.
 [The push guide](push-request.md#the-words-for-the-lead-inside) says what each word
 means to the program that chose it.
 
