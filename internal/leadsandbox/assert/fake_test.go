@@ -313,6 +313,15 @@ func (f *fakeSys) setMount(point string, ro bool) {
 	f.mounts = append(f.mounts, Mount{ID: 100 + len(f.mounts), Root: "/", Point: point, Options: opts, FSType: "tmpfs", Source: "tmpfs", SuperOptions: "rw"})
 }
 
+// zeroCapStatus is the five capability lines of /proc/self/status, all zero,
+// and NoNewPrivs 1, as assertion 2 checks them in every identity mode.
+const zeroCapStatus = "CapInh:\t0000000000000000\n" +
+	"CapPrm:\t0000000000000000\n" +
+	"CapEff:\t0000000000000000\n" +
+	"CapBnd:\t0000000000000000\n" +
+	"CapAmb:\t0000000000000000\n" +
+	"NoNewPrivs:\t1\n"
+
 // goodSystem is a fake that passes every inside check of the spec.
 func goodSystem(s Spec) *fakeSys {
 	f := &fakeSys{
@@ -354,7 +363,7 @@ func goodSystem(s Spec) *fakeSys {
 		f.setProxy(s, p)
 	}
 	f.setFile(tiocstiSysctl, "0\n")
-	f.setFile(procStatus, "Name:\tprobe\nSeccomp:\t0\nSeccomp_filters:\t0\n")
+	f.setFile(procStatus, "Name:\tprobe\n"+zeroCapStatus+"Seccomp:\t0\nSeccomp_filters:\t0\n")
 	f.setDir(s.Tree)
 	f.setDir(s.Tree + "/.git")
 	f.setFile(s.GitReadOnly[0], "[core]\n")
@@ -362,7 +371,7 @@ func goodSystem(s Spec) *fakeSys {
 	f.setDir(s.GitReadOnly[2])
 	f.setFile(s.ManagedSettings, `{"hooks":{"PreToolUse":"`+s.ManagedMarker+`"}}`)
 	if passwd, group, own := s.Identity.UserFiles(); own {
-		f.setFile(procStatus, "Name:\tprobe\nUid:\t1000\t1000\t1000\t1000\nGid:\t1000\t1000\t1000\t1000\nSeccomp:\t0\nSeccomp_filters:\t0\n")
+		f.setFile(procStatus, "Name:\tprobe\nUid:\t1000\t1000\t1000\t1000\nGid:\t1000\t1000\t1000\t1000\n"+zeroCapStatus+"Seccomp:\t0\nSeccomp_filters:\t0\n")
 		for p, content := range map[string]string{"/etc/passwd": passwd, "/etc/group": group} {
 			f.setFile(p, content)
 			f.setMount(p, true)

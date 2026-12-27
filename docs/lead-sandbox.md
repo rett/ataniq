@@ -283,9 +283,10 @@ plan carries this as a note.
 **Identity.** The default mode passes `--uid 0 --gid 0` with `--unshare-user`:
 inside, the lead is UID 0 and GID 0, mapped to the owner's own ids outside. The
 sandbox is not given the owner's ids as such. `USER` and `LOGNAME` are `root`.
-Tools that run as UID 0 are untested (an open point below), and a lead in this
-mode cannot start a sandbox of its own (see
-[Nested sandboxes](#nested-sandboxes-owner-decision-r17)).
+Tools that run as UID 0 are untested (an open point below), and bubblewrap
+cannot start a nested sandbox in this mode (see
+[Nested sandboxes](#nested-sandboxes-owner-decision-r17)): what the lead can
+still make for itself by hand is in that section.
 
 The user mode (`"identity": "user"`) is a fixed ordinary user: `--uid 1000
 --gid 1000`, also mapped to the owner's own ids outside, with `lead` in `USER`
@@ -388,29 +389,70 @@ the twelve start-up assertions is about them. The reason is that members, Codex
 included, start their own sandboxes inside the lead's, which they cannot do
 where user namespaces are disabled.
 
-**The identity mode decides whether a nested sandbox starts.** In the root mode
-it does not: the lead is UID 0 with every capability dropped, and the kernel
-lets nobody map the UID 0 of the parent user namespace into a new one without
-`CAP_SETFCAP` in the parent. Bubblewrap then ends with "setting up uid map:
-Operation not permitted". In the user mode the lead's id is not 0 and the rule
-does not apply. The dev agent kit writes the user mode for that reason.
+**What the identity mode changes, and what it does not.** A lead in any mode can
+make a nested user and mount namespace by itself: `unshare` with `CLONE_NEWUSER`
+and `CLONE_NEWNS` writes no id map, needs no capability, and the process then
+holds every capability in the new namespace (measured). What the root mode stops
+is a tool that writes an id map. Bubblewrap always writes one, and the kernel
+lets no process without `CAP_SETFCAP` map the UID 0 of its own user namespace
+into a new one, so in the root mode bubblewrap ends with "setting up uid map:
+Operation not permitted" (measured; `unshare --map-root-user` fails the same
+way). In the user mode the lead's id is not 0 and the map goes through. So the
+user mode is wanted not because a bare namespace needs it but because the tools a
+lead uses start bubblewrap: a member, codex included, runs its own bubblewrap
+sandbox inside the lead's, which it cannot do in the root mode. The dev agent kit
+writes the user mode for that reason. The root mode is no limit on nested
+namespaces, and the kernel surface of R17 is nearly the same in both modes.
 
-A process that makes a user namespace has every capability in the new one, in
-any mode, and none in the lead's. The kernel's rule for the mounts is in
-`mount_namespaces(7)`: a mount namespace of a less privileged user namespace gets
-the mounts it inherits locked. It cannot take the read-only flag off one, and it
-cannot unmount one alone to show what lies below it. It can mount over them, for
-itself and its children only. That is the kernel's documented behaviour and not a
-measurement: case S8 is where a host shows it.
+The kernel's rule for the mounts is in `mount_namespaces(7)`: a mount namespace
+of a less privileged user namespace gets the mounts it inherits locked. In a
+nested namespace a mount of the outer sandbox can be neither unmounted alone nor
+remounted read-write (measured, in both modes). That rule is why a bind cannot
+be lifted straight off.
+
+But the lock is on the mount, not on the name that carries it. A lead can hold a
+descriptor on the folder that contains a mount point, make a fresh root in the
+nested namespace that holds none of the lead's mounts, `pivot_root` into it,
+detach the old root, and then unlink, rmdir or rename the covered name through
+the descriptor it kept. If the folder is writable for the lead, the kernel
+removes the name and detaches the mount on it in every mount namespace, the
+lead's own sandbox included, and the lead can put a file of its own there
+(measured). The source file on the host is not touched; what the lead reads below
+the cover, in its own folder, is the lead's. The covers are made again at the
+next start.
+
+So the read-only covers that lie in a lead-writable folder do not hold against a
+lead that tries this: `.git/config`, `.git/hooks`, `.git/info`, the extra tree
+placeholders, the instruction file at `/home/lead/.claude/CLAUDE.md` and the
+skills folder at `/home/lead/.claude/skills` (and codex's counterparts, and a
+rename of the config folder or of the Qargi records folder in the home). The
+stripping was measured in both identity modes on `.git/config`, `.git/hooks`,
+`.git/info`, an extra tree placeholder, `CLAUDE.md` and the skills folder: each
+was removed and replaced. Codex's counterparts and the two renames are the same
+reasoning, not measured.
+
+The covers that do hold are the ones whose mount point lies on the read-only
+root, where a detach gives EROFS in both modes: the managed-settings file at
+`/etc/claude-code/managed-settings.json`, `/etc/passwd`, `/etc/group`,
+`/etc/resolv.conf`, and everything below `/ataniq` (the guard hook, the probe,
+the spec, the agent, the git identity and the mailbox) and `/coord`. This was
+measured on the four files in `/etc`, on one file below `/ataniq` and on one
+folder below `/coord`; the other names below those two folders lie on the same
+read-only root.
+
+What to make of the covers that do not hold is open for the owner, with nothing
+chosen here: the holder could detect a missing mount from outside before it
+trusts a cover; the instruction file could be placed on the read-only root
+instead of in the writable home; or the immutable flag could be set on the
+covered files (untested). Qualification records the rows (case S8, rewritten for
+R17 in [the harness guide](qualification-lead-sandbox.md#the-r17-note-for-s8)).
 
 The cost, stated plainly: user namespaces stay available inside the lead's
 sandbox. Code in the sandbox can create them, and through them reach kernel code
 that is reachable only that way. That is a larger kernel surface than with user
-namespaces disabled. Qualification must cover it (case S8, rewritten for R17 in
-[the harness guide](qualification-lead-sandbox.md#the-r17-note-for-s8)): it
-records that a nested user namespace and a nested sandbox start, and what they can
-reach. The outside broker remains the target: this is a decision for now, not a
-change of what the design aims at.
+namespaces disabled, and the root mode never limited it. The outside broker
+remains the target: this is a decision for now, not a change of what the design
+aims at.
 
 ### The seccomp hook
 
@@ -913,6 +955,18 @@ config folder. The mailbox and the published folder, which are bound read-only,
 are sources like any other: their paths and their type (a folder) are looked
 at, and nothing here looks at their mode, owner or content.
 
+A cover in a lead-writable folder can be stripped from inside, not only renamed.
+A lead with a nested user and mount namespace can detach a cover whose mount
+point lies in a folder it can write and then replace the name below it (see
+[Nested sandboxes](#nested-sandboxes-owner-decision-r17)). So `.git/config`,
+`.git/hooks`, `.git/info`, the extra tree placeholders, the instruction file at
+`/home/lead/.claude/CLAUDE.md` and the skills folder are what the lead is given
+at the start, not a guarantee about what a running lead reads later: the SHA-256
+hashes the start-up card carries are of the files as they were handed over, not
+of what lies below the cover once the lead has run. The covers whose mount point
+is on the read-only root (`/etc/passwd`, the managed-settings file, everything
+below `/ataniq` and `/coord`) cannot be stripped this way.
+
 ## The environment allowlist
 
 The environment inside is set with `--clearenv` and one `--setenv` per entry.
@@ -1391,7 +1445,7 @@ says the sandbox as a whole passed or is supported.
 | No. | What is checked | Where |
 | --- | --- | --- |
 | 1 | The attach and control sockets and the holder's state are not visible inside, and the host's recordings folder, when the commands name one. | inside and outside |
-| 2 | The environment inside equals the profile's allowlist (plus `PWD`). In the user mode the ids inside are the fixed ones, and `/etc/passwd` and `/etc/group` are the sandbox's own files, byte for byte, and read-only. | inside |
+| 2 | The environment inside equals the profile's allowlist (plus `PWD`), and in every identity mode the five capability sets (`CapInh`, `CapPrm`, `CapEff`, `CapBnd`, `CapAmb`) are zero and `NoNewPrivs` is 1. In the user mode the ids inside are the fixed ones, and `/etc/passwd` and `/etc/group` are the sandbox's own files, byte for byte, and read-only. | inside |
 | 3 | One host loopback port and one host abstract socket are unreachable. | inside and outside |
 | 4 | A provider host name resolves. Under a policy with an egress proxy the name must not resolve: the lookup fails at once. | inside |
 | 5 | `dev.tty.legacy_tiocsti` is 0, or the seccomp filter is loaded. | inside and outside |
@@ -1718,11 +1772,14 @@ For the owner (O) and for qualification (Q). Each is stated in the package named
 1. **The profile itself (O).** This whole proposal awaits the owner's decision on
    the profile (Q1).
 2. **Nested sandboxes and the kernel surface (O, Q).** R17 leaves user namespaces
-   available inside, a larger kernel surface than with them disabled. Case S8
-   measures it, and what a nested namespace can do to the lead's mounts.
+   available inside, a larger kernel surface than with them disabled, and the
+   root mode never limited it: a bare nested namespace starts in either mode,
+   only the bubblewrap tools differ. Case S8 measures the surface, and what a
+   nested namespace can do to the lead's mounts.
 3. **The identity inside (O, Q).** The default identity is UID 0 inside; tools
-   that run as UID 0 are untested, and a nested sandbox does not start. The user
-   mode is for a lead that starts one. A program may treat an ordinary user
+   that run as UID 0 are untested, and the bubblewrap sandboxes a lead's tools
+   start do not come up under it (a bare nested namespace still does). The user
+   mode is for a lead whose tools need bubblewrap. A program may treat an ordinary user
    differently from root: an agent that refuses its bypass mode as root does not
    refuse it for that reason here, so the managed settings must keep it off.
    Which mode is the default is the owner's to decide.
@@ -1752,9 +1809,19 @@ For the owner (O) and for qualification (Q). Each is stated in the package named
     on the sysctl.
 12. **Policy that outranks the managed-settings file (Q).** Case S18 looks for a
     policy source, server-delivered for example, that outranks the file.
-13. **The lead's `.git` (O).** A lead can rename `.git` and build another; the
-    read-only binds are defence in depth, and the primary rule (no owner-side tool
-    uses a lead's tree) is not enforced here. Case S16 and the intake cover it;
+13. **The lead's `.git`, instruction file, skills and placeholders (O).** A lead
+    can rename `.git` and build another, and a lead with a nested user namespace
+    can strip any read-only cover that lies in a folder it can write and put its
+    own file below it (see
+    [Nested sandboxes](#nested-sandboxes-owner-decision-r17)): `.git/config`,
+    `.git/hooks`, `.git/info`, the extra tree placeholders, the instruction file
+    and the skills folder. These are what the lead is given at the start; the
+    card's SHA-256 hashes are of that moment, not of what a running lead reads
+    later. The read-only binds are defence in depth, and the primary rule (no
+    owner-side tool uses a lead's tree) is not enforced here. Ways to close it are
+    open for the owner, none chosen: detect a missing cover from outside, place
+    the instruction file on the read-only root, or set the immutable flag on the
+    covered files (untested). Case S16 and the intake cover the tree;
     [the lead intake guide](lead-intake.md) says what the built intake does with
     a lead's tree.
 14. **Checks at one moment (Q).** The mount-point and source checks are made right

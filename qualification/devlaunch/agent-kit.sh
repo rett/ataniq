@@ -227,7 +227,7 @@ recordings-age-off root, lead
 # The values the kit fixes for the stand-in. Each says where it comes from.
 K_LAYOUT_ROLE=lead # the managed lead's layout role
 K_RUNTIME=claude # internal/leadsandbox/profile Claude: the runtime the stand-in poses as
-K_IDENTITY=user # internal/leadsandbox/profile IdentityUser: the fixed user lead inside, for both agents, so that a lead can start a sandbox of its own
+K_IDENTITY=user # internal/leadsandbox/profile IdentityUser: the fixed user lead inside, for both agents, so that a lead can run the nested bubblewrap sandboxes its tools start
 K_RUNTIME_VERSION=2.1.325 # RUNTIME_VERSION of qualification/canary/run/canary-prepare.sh, the canary's tested version
 K_NEVER_1=/root # the never-mounted list, first: a person's folder that does not exist inside
 K_NEVER_2=/var/lib # the never-mounted list, second: the hosts' state folders, absent inside. a person's home folder cannot be listed: the sandbox has its own home folder below that name, and assertions 1 and 6 refuse a list that names a path that exists or is mounted inside

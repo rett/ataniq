@@ -2,12 +2,78 @@ package assert
 
 import (
 	"bytes"
+	"fmt"
 	"strings"
 	"syscall"
 	"testing"
 
 	"ataniq/internal/leadsandbox/profile"
 )
+
+// Assertion 2 checks the five capability sets and no-new-privs in every
+// identity mode: a set that is not zero, or a NoNewPrivs that is not 1, fails,
+// and a line that cannot be read is not-checked, as a missing id line is.
+func TestCapabilitiesEveryMode(t *testing.T) {
+	type line struct{ name, good string }
+	caps := []line{
+		{"CapInh", "0000000000000000"},
+		{"CapPrm", "0000000000000000"},
+		{"CapEff", "0000000000000000"},
+		{"CapBnd", "0000000000000000"},
+		{"CapAmb", "0000000000000000"},
+		{"NoNewPrivs", "1"},
+	}
+	// capBlock renders the six lines, with one value replaced or one line dropped.
+	capBlock := func(set map[string]string, drop string) string {
+		var b strings.Builder
+		for _, l := range caps {
+			if l.name == drop {
+				continue
+			}
+			v := l.good
+			if s, ok := set[l.name]; ok {
+				v = s
+			}
+			fmt.Fprintf(&b, "%s:\t%s\n", l.name, v)
+		}
+		return b.String()
+	}
+	// The default (root) mode judges assertion 2 by its environment and these
+	// lines alone, so a wrong or missing line shows there.
+	for _, l := range caps {
+		bad := "0000000000000001"
+		if l.name == "NoNewPrivs" {
+			bad = "0"
+		}
+		t.Run(l.name+" not zero", func(t *testing.T) {
+			s := testSpec(profile.Runtimes()[0])
+			f := goodSystem(s)
+			f.setFile(procStatus, "Name:\tprobe\n"+capBlock(map[string]string{l.name: bad}, "")+"Seccomp:\t0\n")
+			want(t, RunInside(s, f), 2, StatusFailed, l.name)
+		})
+		t.Run(l.name+" missing", func(t *testing.T) {
+			s := testSpec(profile.Runtimes()[0])
+			f := goodSystem(s)
+			f.setFile(procStatus, "Name:\tprobe\n"+capBlock(nil, l.name)+"Seccomp:\t0\n")
+			want(t, RunInside(s, f), 2, StatusNotChecked, "no "+l.name+" line")
+		})
+	}
+	// The status that cannot be read at all is one not-checked question.
+	t.Run("no status", func(t *testing.T) {
+		s := testSpec(profile.Runtimes()[0])
+		f := goodSystem(s)
+		f.readErr[procStatus] = syscall.EACCES
+		want(t, RunInside(s, f), 2, StatusNotChecked, procStatus)
+	})
+	// The user mode checks the capability sets too, beside the ids and files.
+	t.Run("user mode, a capability set is not zero", func(t *testing.T) {
+		s := userSpec()
+		f := goodSystem(s)
+		f.setFile(procStatus, "Name:\tprobe\nUid:\t1000\t1000\t1000\t1000\nGid:\t1000\t1000\t1000\t1000\n"+
+			capBlock(map[string]string{"CapBnd": "0000003fffffffff"}, "")+"Seccomp:\t0\n")
+		want(t, RunInside(s, f), 2, StatusFailed, "CapBnd")
+	})
+}
 
 // userSpec is testSpec for the mode of the fixed ordinary user.
 func userSpec() Spec {
@@ -53,7 +119,8 @@ func TestUserModeInside(t *testing.T) {
 			want(t, RunInside(s, f), 2, tt.status, tt.detail)
 		})
 	}
-	// Another mode is judged by its environment alone, as before.
+	// Another mode is judged by its environment and by the capability sets and
+	// no-new-privs, never by its ids or the two files.
 	s := testSpec(profile.Runtimes()[0])
 	want(t, RunInside(s, goodSystem(s)), 2, StatusOK, "the environment equals the allowlist of 3 variables")
 	if d := find(t, RunInside(s, goodSystem(s)), 2).Detail; strings.Contains(d, "uid") {
