@@ -57,6 +57,9 @@ qualified with it, and no daemon or holder calls it: the owner runs it by hand,
 and in the canary slice too (see [the canary slice guide](canary-slice.md)).
 The opt-in harness for a real sandbox template is in
 [the lead mirror qualification manual](qualification-lead-mirror.md).
+[The mailbox guide](lead-mailbox.md) describes the other direction: two
+subcommands that put a text into a managed lead's read-only mailbox folder. No
+unit starts them yet.
 
 [The runbooks](runbooks.md) are the owner's plain steps for the scratch leads
 that exist today: after a crash or a reboot, a lead that looks stuck, a revoked

@@ -1,0 +1,13 @@
+- `ataniq-push-request` checks a push that a managed lead asked for and sends the
+  collected commit to GitHub. The lead puts one request file on its branch
+  `ataniq/requests`. The program compares it with the mirror and with GitHub,
+  runs a secret scan and a private-name scan over everything new, holds
+  `.github/` and the listed scripts to GitHub's `develop` or to contents that the
+  owner accepted, and wants a passed test run and a review record before a merge
+  goes to `develop`. It pushes one commit id with git's lease, reads GitHub back,
+  starts the test workflow once and gives each outcome as one line of JSON with a
+  fixed word. The commands are `check`, `push`, `push again COMMIT`,
+  `verdict` and `status`. With `--results DIR`, for all but `check` and `status`,
+  it also writes each outcome of a request as a file that `ataniq-intake deliver
+  --kind result` takes, and delivers nothing itself. Nothing starts it yet and it
+  is in no release: the coordinating lead or the owner builds and runs it by hand.

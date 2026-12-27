@@ -1,0 +1,351 @@
+package pushrequest
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"time"
+
+	"ataniq/internal/intake/strictjson"
+)
+
+// The journal is a file of one JSON object for each line, only ever added to.
+// A line that announces an effect is written and synced before the effect, and
+// a line that says how it ended after it, so a start after a crash knows what
+// may have happened. The lock is held for the whole of a push or a verdict.
+
+// The events of the journal.
+const (
+	evRefused    = "refused"       // a check did not pass
+	evPushIntent = "push-intent"   // a push is about to be made
+	evPushed     = "pushed"        // GitHub was read back and holds the commit
+	evUnclear    = "push-unclear"  // the push was tried and not read back
+	evNotPushed  = "push-not-made" // GitHub was read again and still holds old
+	evStart      = "start-intent"  // the test workflow is about to be started
+	evStartNot   = "start-refused" // GitHub answered that it did not start it
+	evRun        = "run"           // the run of the commit was found
+	evStartMany  = "start-unknown" // more than one run can be the one started
+	evVerdict    = "verdict"       // GitHub gave a final state of a run
+)
+
+// entry is one line of the journal. Each event uses some of the fields.
+type entry struct {
+	Version int    `json:"v"`
+	Time    string `json:"time"`
+	Event   string `json:"event"`
+	Nonce   string `json:"nonce"`
+	// Blob is the id of the request file, so that a nonce stands for one text.
+	Blob    string   `json:"blob,omitempty"`
+	Kind    string   `json:"kind,omitempty"`
+	Branch  string   `json:"branch,omitempty"`
+	Old     string   `json:"old,omitempty"`
+	New     string   `json:"new,omitempty"`
+	Head    string   `json:"head,omitempty"`
+	Feature string   `json:"feature,omitempty"`
+	Members []string `json:"members,omitempty"`
+	Word    Word     `json:"word,omitempty"`
+	Detail  string   `json:"detail,omitempty"`
+	Origin  string   `json:"origin,omitempty"`
+	Paths   []string `json:"paths,omitempty"`
+	Closed  bool     `json:"closed,omitempty"`
+	// After is the highest run id that was there before a start.
+	After int64 `json:"after,omitempty"`
+	// Start is the number of the start that a run belongs to, from 0.
+	Start int     `json:"start,omitempty"`
+	Runs  []int64 `json:"runs,omitempty"`
+	// Failed, Develop and DevelopReadAt are noted only by a start that writes
+	// results, so that a later start can write the same result again. Failed
+	// are the fitted names of the jobs that did not pass, Develop is GitHub's
+	// develop as that start last read it.
+	Failed        []string `json:"failed,omitempty"`
+	Develop       string   `json:"develop,omitempty"`
+	DevelopReadAt string   `json:"develop_read_at,omitempty"`
+}
+
+const (
+	journalName = "journal.jsonl"
+	lockName    = "lock"
+	maxJournal  = 64 << 20
+	// spareJournal is left free at the start of a command, so that what follows
+	// an effect can always be noted.
+	spareJournal = 1 << 20
+	maxLine      = 64 << 10
+)
+
+var entryShape = strictjson.Shape{
+	Keys: map[string][]string{"": {"v", "time", "event", "nonce", "blob?", "kind?", "branch?", "old?", "new?", "head?",
+		"feature?", "members?", "word?", "detail?", "origin?", "paths?", "closed?", "after?", "start?", "runs?",
+		"failed?", "develop?", "develop_read_at?"}},
+	MaxDepth: 2,
+}
+
+// journal is the journal folder, with what its lines say.
+type journal struct {
+	dir      string
+	now      func() time.Time
+	writable bool
+	// seen is set when this start writes results.
+	seen  *reading
+	state state
+}
+
+// checkFolder refuses a journal folder that anybody but the running user can
+// open.
+func checkFolder(dir string) error {
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		return fmt.Errorf("the journal folder: %w", err)
+	}
+	if uid, ok := ownerUID(fi); !fi.IsDir() || !ok || uid != uint32(os.Geteuid()) || fi.Mode().Perm() != 0o700 {
+		return errors.New("the journal folder is not a real folder of the running user with mode 0700")
+	}
+	return nil
+}
+
+// openJournal reads the journal. With writable set the caller holds the lock,
+// and a line that a crash cut off is removed: its write was never synced, so
+// nothing was done on the strength of it. Without it such a line is left out.
+func openJournal(dir string, writable bool, now func() time.Time) (*journal, error) {
+	j := &journal{dir: dir, now: now, writable: writable, state: newState()}
+	if err := checkFolder(dir); err != nil {
+		return nil, err
+	}
+	data, err := readOwn(filepath.Join(dir, journalName), maxJournal)
+	if errors.Is(err, fs.ErrNotExist) {
+		return j, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("the journal: %w", err)
+	}
+	whole := bytes.LastIndexByte(data, '\n') + 1
+	if writable && whole > maxJournal-spareJournal {
+		return nil, errors.New("the journal is full; move it away by hand")
+	}
+	n := -1
+	for line := range bytes.Lines(data[:whole]) {
+		n++
+		var e entry
+		if err := entryShape.Decode(line, &e); err != nil {
+			return nil, fmt.Errorf("the journal, line %d: %w", n+1, err)
+		}
+		if e.Version != 1 {
+			return nil, fmt.Errorf("the journal, line %d: version is not 1", n+1)
+		}
+		if err := j.state.add(e); err != nil {
+			return nil, fmt.Errorf("the journal, line %d: %w", n+1, err)
+		}
+	}
+	if writable && whole != len(data) {
+		if err := os.Truncate(filepath.Join(dir, journalName), int64(whole)); err != nil {
+			return nil, fmt.Errorf("the journal: %w", err)
+		}
+	}
+	return j, nil
+}
+
+// note adds one line and returns when it is on the disk. After an error the
+// caller must stop: what follows the line must not happen.
+func (j *journal) note(e entry) error {
+	if !j.writable {
+		return errors.New("the journal is open for reading only")
+	}
+	if !nonceForm.MatchString(e.Nonce) {
+		return fmt.Errorf("the journal: %w", errBadNonce)
+	}
+	e.Version, e.Time = 1, stamp(j.now())
+	if j.seen != nil {
+		e.Develop, e.DevelopReadAt = j.seen.id, j.seen.at
+	} else {
+		e.Failed = nil
+	}
+	line, err := json.Marshal(e)
+	if err != nil {
+		return fmt.Errorf("the journal: %w", err)
+	}
+	line = append(line, '\n')
+	if len(line) > maxLine {
+		return errors.New("the journal: a line is too long")
+	}
+	// The line must be readable again, or every later start would stop.
+	if err := entryShape.Check(line); err != nil {
+		return fmt.Errorf("the journal: %w", err)
+	}
+	path := filepath.Join(j.dir, journalName)
+	created := false
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|oNoFollow, 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		created = true
+		f, err = os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE|os.O_EXCL|oNoFollow, 0o600)
+	}
+	if err != nil {
+		return fmt.Errorf("the journal: %w", err)
+	}
+	_, err = f.Write(line)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil && created {
+		err = syncDir(j.dir)
+	}
+	if err != nil {
+		// Half a line may be in the file now. The next start removes it.
+		j.writable = false
+		return fmt.Errorf("the journal: %w", err)
+	}
+	return j.state.add(e)
+}
+
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
+}
+
+func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+
+// request is what the journal knows of one nonce.
+type request struct {
+	Request
+	blob string
+	// last is the newest line that says how the request stands.
+	last entry
+	// open: a push was announced and its end is not known.
+	open bool
+	// pushed: GitHub was seen to hold the commit.
+	pushed bool
+	starts []*start
+}
+
+// lastLine returns a copy of the line last.
+func (r *request) lastLine() *entry { e := r.last; return &e }
+
+// start is one start of the test workflow for a feature, or the search for the
+// run that a push to develop starts.
+type start struct {
+	after int64
+	at    string // the time of the line
+	// refused: GitHub said that it did not start it.
+	refused bool
+	runs    []int64
+	many    bool
+	// word is the final word of the run, or empty.
+	word Word
+	// line is the newest line about what became of the start, or nil.
+	line *entry
+}
+
+// found reports whether the start is known to have one run.
+func (s *start) found() bool { return !s.many && len(s.runs) == 1 }
+
+// state is the journal read as a whole.
+type state struct {
+	byNonce map[string]*request
+	order   []*request
+}
+
+func newState() state { return state{byNonce: map[string]*request{}} }
+
+var errBadNonce = errors.New("a nonce that is not 32 lower-case hex digits")
+
+func (s *state) add(e entry) error {
+	if !nonceForm.MatchString(e.Nonce) {
+		return errBadNonce
+	}
+	r := s.byNonce[e.Nonce]
+	switch e.Event {
+	case evRefused, evPushIntent:
+		if r == nil {
+			r = &request{blob: e.Blob, Request: Request{Nonce: e.Nonce, Kind: e.Kind, Branch: e.Branch, Old: e.Old,
+				New: e.New, Head: e.Head, Feature: e.Feature, Members: e.Members}}
+			s.byNonce[e.Nonce] = r
+			s.order = append(s.order, r)
+		}
+		if r.blob != e.Blob {
+			return errors.New("a nonce with two requests")
+		}
+	default:
+		if r == nil {
+			return errors.New("an event of a request that is not known")
+		}
+	}
+	switch e.Event {
+	case evRefused:
+		r.last = e
+	case evPushIntent, evUnclear:
+		r.open, r.last = true, e
+	case evNotPushed:
+		r.open, r.last = false, e
+	case evPushed:
+		r.open, r.pushed, r.last = false, true, e
+	case evStart:
+		r.starts = append(r.starts, &start{after: e.After, at: e.Time})
+	case evStartNot:
+		if len(r.starts) == 0 {
+			return errors.New("the end of a start that is not known")
+		}
+		st := r.starts[len(r.starts)-1]
+		st.refused, st.line = true, &e
+	case evRun, evStartMany:
+		if len(r.starts) == 0 && r.Kind == KindDevelop {
+			// The run of a push to develop has no start of ours before it.
+			r.starts = append(r.starts, &start{at: e.Time})
+		}
+		if e.Start < 0 || e.Start >= len(r.starts) || len(e.Runs) == 0 {
+			return errors.New("a run of a start that is not known")
+		}
+		st := r.starts[e.Start]
+		st.many, st.runs, st.line = e.Event == evStartMany, e.Runs, &e
+	case evVerdict:
+		for _, st := range r.starts {
+			if len(e.Runs) == 1 && slices.Contains(st.runs, e.Runs[0]) {
+				st.word, st.line = e.Word, &e
+			}
+		}
+	default:
+		return errors.New("an unknown event")
+	}
+	return nil
+}
+
+// feature returns the newest request that pushed the commit id as the feature
+// branch, or as any when branch is empty, or nil.
+func (s *state) feature(branch, id string) *request {
+	for _, r := range slices.Backward(s.order) {
+		if r.Kind == KindFeature && r.pushed && r.New == id && (branch == "" || r.Branch == branch) {
+			return r
+		}
+	}
+	return nil
+}
+
+// openDevelop returns the commits of the develop pushes that are asked for and
+// neither made nor closed.
+func (s *state) openDevelop() []string {
+	var ids []string
+	for _, r := range s.order {
+		if r.Kind == KindDevelop && !r.pushed && !r.last.Closed {
+			ids = append(ids, r.New)
+		}
+	}
+	return ids
+}
+
+// runIDs returns the ids of all runs of the request, the oldest first.
+func (r *request) runIDs() []int64 {
+	var ids []int64
+	for _, st := range r.starts {
+		ids = append(ids, st.runs...)
+	}
+	return ids
+}

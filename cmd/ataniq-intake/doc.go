@@ -11,14 +11,18 @@
 // upstream branch to the reviewed tip, fast-forward only. The sign-off is made
 // of arguments. The command never asks a question.
 //
-// It has nine subcommands. Besides those six, connect and serve are the two
+// It has eleven subcommands. Besides those six, connect and serve are the two
 // halves of a remote fetch, which the owner does not type: git starts connect
 // as the launcher that a sandbox template names, and a unit starts serve on
 // the lead's side, inside its view, for each connection. classify lists the
 // changed paths of a merge that come to the owner under a policy, for a look
-// before the merge. Those three alone read standard input: for connect and
-// serve it carries git's stream, for classify the raw records of git diff-tree.
-// The other six never read it.
+// before the merge. deliver and mail-serve are the two halves of a mailbox
+// delivery, the one way into a lead's sandbox for a text: the coordinating
+// lead's account runs deliver with one file, and a unit is to start mail-serve
+// on the lead's side for each connection; no such unit exists yet. connect,
+// serve, mail-serve and classify alone read standard input: for the first two
+// it carries git's stream, for mail-serve the delivery, for classify the raw
+// records of git diff-tree. The others never read it.
 //
 // Everything a lead wrote is hostile. Every line of output that holds lead
 // text is escaped with the leadtext package, sits on an indented line, and is
@@ -30,9 +34,10 @@
 //
 // The command only parses its arguments and calls the packages of the
 // exchange, the mirror and the intake. It starts no process and opens no
-// socket itself, and an import test keeps it that way: connect and serve
-// only build the configuration of exchangeconnect and exchangeserve from
-// their flags and call them. As the owner, git runs only through those
+// socket itself, and an import test keeps it that way: connect, serve, deliver
+// and mail-serve only build the configuration of exchangeconnect,
+// exchangeserve, mailboxconnect and mailboxserve from their flags and call
+// them. As the owner, git runs only through those
 // packages, in the mirror, never in a lead's tree; serve runs as the lead's
 // account and hands the connection to git-upload-pack in the lead's clone,
 // through exchangeserve. Sandbox commands come
@@ -93,7 +98,7 @@
 // outcome is unknown: the owner looks at the upstream branch with branches
 // before trying again. classify has statuses of its own meaning: 0 nothing is
 // listed, 1 read the listing, 2 usage, and 3 everything else, with nothing on
-// standard output.
+// standard output. For deliver 3 means that the outcome is unclear.
 //
 // The command is provisional.
 package main

@@ -143,9 +143,6 @@ func Parse(data []byte) (*Policy, error) {
 	if !utf8.Valid(data) {
 		return nil, errors.New("policy: the file is not UTF-8")
 	}
-	if err := checkShape(data); err != nil {
-		return nil, err
-	}
 	var f fileJSON
 	if err := decodeStrict(data, &f); err != nil {
 		return nil, err

@@ -1,0 +1,220 @@
+package pushrequest
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"time"
+
+	"ataniq/internal/exchange/gitenv"
+	"ataniq/internal/mirror"
+)
+
+// Program is the program for one project. [New] makes it.
+type Program struct {
+	s    Settings
+	git  gitenv.Git
+	emit func(Outcome) error
+	// results is nil unless WriteResults was called.
+	results *results
+	// seen is what this start last read of GitHub's develop.
+	seen reading
+
+	// What follows is fixed in New. Only the tests of this package set it
+	// otherwise: they read from a local repository, start a script in place of
+	// ssh and stop the program at a step.
+	now   func() time.Time
+	sleep func(context.Context, time.Duration) error
+	from  string // the URL that refs and develop are read from
+	ssh   string
+	tmp   string
+	step  func(name string)
+	// apiFor, when set, changes the GitHub client after it is made.
+	apiFor func(*api)
+}
+
+// New returns the program for the settings. emit is called once for each
+// outcome, as soon as it is known.
+func New(s Settings, emit func(Outcome) error) (*Program, error) {
+	if err := s.check(); err != nil {
+		return nil, fmt.Errorf("the settings: %w", err)
+	}
+	git, err := gitenv.Find()
+	if err != nil {
+		return nil, err
+	}
+	return &Program{
+		s: s, git: git, emit: emit,
+		now: time.Now, sleep: pause, from: s.readURL(), ssh: "/usr/bin/ssh",
+		step: func(string) {},
+	}, nil
+}
+
+// pause waits for d or until the context ends.
+func pause(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+// say gives one outcome out, with the time, and then writes its result file. A
+// result that cannot be written changes nothing here: ResultsErr tells of it.
+func (p *Program) say(o Outcome) error {
+	o.Time = stamp(p.now())
+	err := p.emit(o)
+	if p.results != nil {
+		p.results.add(o, p.seen)
+	}
+	return err
+}
+
+// open starts a session: the journal, the mirror and the work repository.
+func (p *Program) open(ctx context.Context, writable bool) (*session, error) {
+	j, err := openJournal(p.s.Journal, writable, p.now)
+	if err != nil {
+		return nil, err
+	}
+	if p.results != nil {
+		j.seen = &p.seen
+	}
+	var opts []mirror.Option
+	if p.s.MirrorOwner != nil {
+		opts = append(opts, mirror.OwnedBy(*p.s.MirrorOwner))
+	}
+	m, err := mirror.Open(ctx, p.git, p.s.Mirror, opts...)
+	if err != nil {
+		return nil, err
+	}
+	w, err := newWork(ctx, p.git, p.tmp, p.s.Mirror)
+	if err != nil {
+		return nil, err
+	}
+	return &session{p: p, w: w, m: m, j: j}, nil
+}
+
+// lock takes the one lock of the program.
+func (p *Program) lock() (func(), error) {
+	if err := checkFolder(p.s.Journal); err != nil {
+		return nil, err
+	}
+	return lockFile(filepath.Join(p.s.Journal, lockName))
+}
+
+// finish turns the end of a command into its outcome. An error that is no
+// refusal is given out as the word stopped and returned, for the operator.
+func (p *Program) finish(o Outcome, err error) error {
+	var r *refusal
+	switch {
+	case err == nil:
+		return nil
+	case errors.As(err, &r):
+		r.into(&o)
+		return p.say(o)
+	case errors.Is(err, errBusy):
+		o.Word = Busy
+		return p.say(o)
+	case errors.Is(err, errNoRequest):
+		o.Word = NoRequest
+		return p.say(o)
+	}
+	o.Word = Stopped
+	return errors.Join(p.say(o), err)
+}
+
+// about returns an outcome with the fields of a request.
+func about(r Request) Outcome {
+	return Outcome{Kind: r.Kind, Nonce: r.Nonce, Branch: r.Branch, Old: r.Old, New: r.New, Head: r.Head}
+}
+
+// noted returns the outcome that the journal holds for a request, or false
+// when the request is still to be done.
+func (r *request) noted() (Outcome, bool) {
+	o := about(r.Request)
+	o.Noted, o.line = true, r.lastLine()
+	switch {
+	case r.open:
+		o.Word, o.Detail, o.Origin = Unclear, r.last.Detail, r.last.Origin
+	case r.pushed:
+		o.Word, o.Origin, o.Runs = Pushed, r.New, r.runIDs()
+	case r.last.Closed:
+		o.Word, o.Detail, o.Origin, o.Runs = r.last.Word, r.last.Detail, r.last.Origin, r.last.Runs
+		o.failed = r.last.Failed
+	default:
+		return Outcome{}, false
+	}
+	return o, true
+}
+
+// Check makes the checks that need this machine only: a to f, the noted run of
+// a develop push and its review record. It opens no key and no token, talks to
+// no other host, and writes nothing to the journal.
+func (p *Program) Check(ctx context.Context) error {
+	s, err := p.open(ctx, false)
+	if err != nil {
+		return p.finish(Outcome{}, err)
+	}
+	defer s.w.remove()
+	if err := s.readRequest(ctx); err != nil {
+		return p.finish(Outcome{}, err)
+	}
+	o := about(s.req)
+	if known := s.j.state.byNonce[s.req.Nonce]; known != nil {
+		if known.blob != s.blob {
+			return p.finish(o, refuse(Malformed, "nonce-used"))
+		}
+		if o, ok := known.noted(); ok {
+			return p.say(o)
+		}
+	}
+	err = s.local(ctx)
+	if err == nil && s.req.Kind == KindDevelop {
+		if _, err = s.localRun(); err == nil {
+			err = checkReview(p.s.Journal, s.req.Old, s.req.Head)
+		}
+	}
+	if err != nil {
+		return p.finish(o, err)
+	}
+	o.Word = Ready
+	return p.say(o)
+}
+
+// Status gives out how each noted request stands, from the journal alone. With
+// a commit it gives only the requests that name it as the commit to push.
+func (p *Program) Status(commit string) error {
+	j, err := openJournal(p.s.Journal, false, p.now)
+	if err != nil {
+		return p.finish(Outcome{}, err)
+	}
+	for _, r := range j.state.order {
+		if commit != "" && r.New != commit {
+			continue
+		}
+		o, ok := r.noted()
+		if !ok {
+			o = about(r.Request)
+			o.Noted, o.Word, o.Detail, o.Origin = true, r.last.Word, r.last.Detail, r.last.Origin
+			o.Paths = r.last.Paths
+			if r.last.Event == evNotPushed {
+				o.Word, o.Detail = Unclear, "not-there"
+			}
+		}
+		if n := len(r.starts); r.pushed && n > 0 {
+			if r.failed() {
+				o.Word = RunFailed
+			} else if w := r.starts[n-1].word; w != "" {
+				o.Word = w
+			}
+		}
+		if err := p.say(o); err != nil {
+			return err
+		}
+	}
+	return nil
+}

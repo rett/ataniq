@@ -1,0 +1,396 @@
+# Push requests: from the mirror to GitHub
+
+This guide is for the owner, for the coordinating lead and for contributors. It
+describes `ataniq-push-request`, the program that sends a collected commit of a
+managed lead to GitHub after checking it.
+
+## What it is
+
+A managed lead works in a sandbox and cannot reach GitHub. `ataniq-intake`
+collects its commits into a bare mirror outside (see
+[the intake guide](lead-intake.md)). The lead then asks for a push by putting a
+small file on a branch of its own. This program reads the request, checks it
+against the mirror and against GitHub, and makes the push. It trusts git and
+GitHub, never the lead's word.
+
+**Status: nothing uses it yet.** No service, no other command and no build
+target starts it. It is in no release and in no dev build. It was tested with
+local repositories and a stand-in for GitHub, and has not been run against
+GitHub itself.
+
+## Who may run it
+
+| Mode | Who |
+| --- | --- |
+| `check`, `push`, `push again`, `verdict`, `status` | Only the coordinating lead or the owner, by hand, outside every sandbox |
+| The tests | Anybody: `./internal/pushrequest/ ./cmd/ataniq-push-request/` |
+
+A member agent runs the tests only, never the program, not even `check`. No
+managed lead can run it: the mirror is read-only there, and the settings, the
+key and the token are not in its sandbox.
+
+Build it by hand with the repository's Go wrapper, into a folder that Git
+ignores, and start the result:
+
+```sh
+sh scripts/go-tool.sh build -o build/push-request/ataniq-push-request ./cmd/ataniq-push-request
+build/push-request/ataniq-push-request --settings /srv/push/settings.json check
+```
+
+## The commands
+
+```text
+ataniq-push-request --settings FILE check
+ataniq-push-request --settings FILE [--results DIR] push
+ataniq-push-request --settings FILE [--results DIR] push again COMMIT
+ataniq-push-request --settings FILE [--results DIR] verdict [COMMIT]
+ataniq-push-request --settings FILE status [COMMIT]
+```
+
+- `check` makes the checks that need this machine only. It opens no key and no
+  token, uses no network and writes nothing to the journal. The scanners run.
+- `push` makes all checks and then the push. For a request that is done it gives
+  the noted outcome and does nothing.
+- `push again` starts the test workflow once more for a pushed feature commit
+  whose run gave no verdict. It pushes nothing.
+- `verdict` asks GitHub how the noted runs stand, and how a push ended that is
+  not clear. It pushes and starts nothing.
+- `status` shows what the journal holds and asks nobody.
+
+A command takes these words and full commit ids, nothing else. There is no
+option for a remote, for a branch or for force. `--results DIR` also writes
+[a file for the lead's mailbox](#results-for-the-mailbox) for each outcome. It
+stands before the command, and `check` and `status` do not take it.
+
+Each outcome is one line of JSON on standard output. The exit status is 0 when
+every outcome is a success, 1 when one is not, 2 for a wrong call, settings file
+or results folder, and 3 when the program had to stop or could not write a
+result. For 2 and 3 standard error says why.
+
+## The settings
+
+The settings file lies outside the repository. It must belong to the user who
+runs the program, and nobody else may be able to write it. It is strict JSON:
+an unknown, repeated or missing key is refused.
+
+```json
+{
+  "version": 1,
+  "project": "demo",
+  "role": "lead",
+  "mirror": "/srv/ataniq-state/mirrors/demo.git",
+  "github": {"owner": "example", "name": "demo"},
+  "remote": "git@github.com:example/demo.git",
+  "deploy_key": "/srv/push/deploy_key",
+  "known_hosts": "/srv/push/known_hosts",
+  "token_file": "/srv/push/token",
+  "journal": "/srv/push/journal",
+  "acceptance": "/srv/push/acceptance.json",
+  "judged_paths": ["scripts/publish.sh"],
+  "workflow": "ci.yml",
+  "jobs": ["suite", "tags"],
+  "secret_scan": {"command": ["/usr/local/bin/scan-secrets"], "report": "list"},
+  "name_scan": {"command": ["/usr/local/bin/scan-names"], "report": "findings"}
+}
+```
+
+| Key | What it names |
+| --- | --- |
+| `project`, `role`, `mirror` | The mirror of the project, and the lead whose collected branches are read |
+| `mirror_owner` | Optional: the number of the account that collects, when it is another one. The mirror is then opened as one of its readers |
+| `github`, `remote` | The repository, and its ssh remote. The two must name the same one |
+| `deploy_key`, `token_file` | Plain files of the running user with mode 0600, not links. The token needs to read and start workflow runs, nothing more |
+| `known_hosts` | The host keys of GitHub. ssh accepts no other |
+| `journal` | A folder of the running user with mode 0700 |
+| `acceptance` | [The owner's acceptance file](#the-owners-acceptance-file). It may be missing |
+| `judged_paths` | Every file outside `.github/` that a job with a write token runs. A folder stands for all files in it |
+| `workflow`, `jobs` | The file name of the test workflow in `.github/workflows/`, and the names of the jobs that must have passed |
+| `secret_scan`, `name_scan` | The two scanners: a command with an absolute path, and the form of its report |
+
+The workflow must allow a start by hand (`workflow_dispatch`) and must run by
+itself on a push to `develop`.
+
+### The scanners
+
+A scanner reads on standard input everything that the push would publish: the
+branch name, each new commit as git stores it, each path that a new commit
+touches, and each new file, also one that a later commit removes. It must read
+all of it, end with status 0 and print its report and nothing else:
+
+- `findings`: one object `{"findings": N}`.
+- `list`: one JSON list with an element for each finding, `[]` for none.
+
+Anything else refuses the push. What a scanner prints is never shown, since a
+report can hold the secret that it found. The scanner gets no variable of the
+caller's environment.
+
+## The request
+
+The lead writes the request on its branch `ataniq/requests`. Only the newest
+commit of the branch counts, and its tree holds the folder `r` and nothing else:
+
+- `r/NONCE.json`, the request, at most 4 KiB;
+- if wanted `r/NONCE.review.md`, a text for the reviewer, at most 64 KiB. The
+  program does not read it.
+
+`NONCE` is exactly 32 lower-case hex digits (`0` to `9`, `a` to `f`), new for
+each request. The service that is to carry the answer back takes no other form.
+Both are plain files. The branch must not become part of the lead's work: a commit
+that holds a path `r` or `r/` is refused.
+
+To send a feature branch:
+
+```json
+{
+  "version": 1,
+  "nonce": "7d1f0c52a9e84b36a5c3e2f10b9d8e76",
+  "kind": "push-feature",
+  "branch": "feature/login-page",
+  "old": "none",
+  "new": "1111111111111111111111111111111111111111"
+}
+```
+
+`old` is the commit that the branch has on GitHub, or `none` when it is not there
+yet. `new` is the commit to send, and the collected branch must stand at it. A
+feature branch has one name after `feature/`, of lower-case letters, digits,
+dots, dashes and underscores. A new one must contain GitHub's `develop`.
+
+To send the merge of a feature to `develop`:
+
+```json
+{
+  "version": 1,
+  "nonce": "c40be1973f2d6a58b17e90d4425cfa83",
+  "kind": "push-develop",
+  "branch": "develop",
+  "old": "2222222222222222222222222222222222222222",
+  "new": "3333333333333333333333333333333333333333",
+  "head": "1111111111111111111111111111111111111111",
+  "feature": "feature/login-page",
+  "members": ["4444444444444444444444444444444444444444"]
+}
+```
+
+`new` is a merge commit with exactly two parents, `old` and then `head`. `head`
+is the tested commit of the feature. It must contain `old`, so that the merge has
+the same files as `head`. `members` may be left out. It holds at most two
+commits, and each must be contained in `head`.
+
+A kind `letter` is refused as `not-supported` for now.
+
+## The checks
+
+They run in this order, and the first that does not pass ends the push.
+
+| Check | Rule | Word |
+| --- | --- | --- |
+| a | The request has the form above and its nonce is new | `malformed` |
+| b | The collected branch stands exactly at `new` | `tip-moved` |
+| c | `new` holds nothing of the request branch | `shape` |
+| d | `new` contains `old` | `not-forward` |
+| e | Neither scanner finds anything in what is new | `scan` |
+| f | `develop` only: the merge has the shape above | `shape` |
+| g | GitHub's branch holds exactly `old`, or does not exist for `none` | `origin-moved` |
+| h | A new feature branch contains GitHub's `develop` | `not-forward` |
+| i | All of `.github/` and each judged path are as on GitHub's `develop`, or the owner accepted the content | `owner-first` |
+| j | `develop` only: this program pushed `head` as that feature, and its run passed with all named jobs | `no-run`, `run-failed`, `run-broken`, `run-waits` |
+| k | `develop` only: a review record for `old` and `head` exists, with nothing high open | `review-open` |
+| l | A feature holds no merge into `develop` that is still on its way | `develop-open` |
+
+Then one commit goes to one branch, with git's lease on `old`, and GitHub is read
+again. After a feature the test workflow is started once and its run looked for.
+After `develop` the run that starts by itself is looked for.
+
+For check l a merge is on its way when a request for it is open, or when the
+lead's collected `develop` holds it and GitHub's does not.
+
+## The words, for the lead inside
+
+An outcome looks like this:
+
+```json
+{"word":"origin-moved","detail":"branch","kind":"push-feature","nonce":"7d1f0c52a9e84b36a5c3e2f10b9d8e76","branch":"feature/login-page","old":"none","new":"1111111111111111111111111111111111111111","origin":"5555555555555555555555555555555555555555","time":"2026-01-02T03:04:05Z"}
+```
+
+`detail` is a second fixed word, `origin` is the commit that GitHub holds,
+`runs` are the ids of the runs. `noted` means that the outcome is an earlier one.
+
+| Word | What it means for the lead |
+| --- | --- |
+| `ready` | `check` found nothing. The checks g to l are still to come |
+| `pushed` | GitHub was read back and holds `new` |
+| `run-started` | The run for the pushed commit was found. Wait for its verdict |
+| `run-passed` | The run passed. A feature can now be merged and asked for |
+| `malformed` | Write a new request in the right form, with a new nonce |
+| `not-supported` | This kind cannot be asked for yet |
+| `tip-moved` | The branch moved after the request. Ask again for the commit that it holds |
+| `shape` | The commit is not built as asked: see `detail`, build it again |
+| `not-forward` | Bring in the commit that is missing (`old`, or GitHub's `develop` in `origin`) and ask again |
+| `scan` | `secret-found` or `name-found`: take it out of the history, a later commit does not help. `encoding`: write the commit again in UTF-8. Else the scanner needs the operator |
+| `origin-moved` | GitHub's branch holds `origin`. Bring that in and ask again |
+| `owner-first` | The files in `paths` differ from GitHub's `develop`. Bring in `develop`, or wait for the owner to accept the content |
+| `no-run` | The feature was not pushed by this program at `head`, or its test was not started |
+| `run-failed` | A test failed. This is final for the commit: make a new one |
+| `run-broken` | The run ended without a verdict, for example with a lost runner, a time-out or a cancel. The operator can start it again |
+| `run-waits` | The run is at work or not listed yet. Nothing to do |
+| `review-open` | The review record is missing, not in its form, or has something high open |
+| `develop-open` | The feature holds a merge that is on its way to `develop`. Wait for that push |
+| `unclear` | A push was tried, and GitHub does not show it. Do not ask again. The operator looks |
+| `no-request` | There is no branch `ataniq/requests` |
+| `busy` | Another start of the program is at work |
+| `not-read` | GitHub could not be read. Nothing was sent |
+| `stopped` | The program had to stop. The operator looks |
+
+A nonce is done once. After `pushed`, `tip-moved`, `shape`, `not-forward`,
+`origin-moved`, `run-failed`, and a `scan` that is the commit's fault, a repeat
+gives the noted outcome, and the lead needs a new request. After any other word
+the same request can be tried again, and every check is made anew.
+
+## Results for the mailbox
+
+The lead inside does not see what this program prints. With `--results DIR` the
+program also writes a file for each outcome, in the one form that
+[the lead's mailbox](lead-mailbox.md) takes for the kind `result`. `DIR` is the
+absolute path of a folder of the account that runs the program. Its mode is 0700
+and it is not a link. Any other folder is refused before anything is done.
+
+The program does not deliver the file and opens no socket for it. The operator
+does that next, for each new file, the oldest first (`ls -tr DIR`):
+
+```sh
+ataniq-intake deliver --socket PATH --project NAME --role NAME \
+    --kind result --nonce NONCE DIR/NONCE.json
+```
+
+`NONCE` is the name of the file without `.json`. It names the delivery and is not
+the nonce of the request. It is made of the request's nonce and the content: the
+first 32 hex digits of the SHA-256 over the request's nonce, a newline, and the
+file as it is with 32 zeros for its nonce. So the same outcome always gives the
+same file, and any other outcome gives another one. A second delivery of the same
+file does no harm. After its delivery you can remove a file.
+
+**No file** comes from `ready`, `no-request` and `busy`, and from an outcome that
+belongs to no request: a commit that no request names, a stop before the request
+was read, or a request branch that is not one file `r/NONCE.json` with at most its
+text for the reviewer. Any other request that is `malformed` or `not-supported`
+has a file: its nonce is the one in the name of the request's file.
+
+**The time.** `at` is the time of the journal line that the outcome comes from.
+Without a line it is the time of the start, so each start gives a new file:
+
+| Word | In the journal |
+| --- | --- |
+| `malformed`, `not-supported`, `not-read`, `stopped` | Never |
+| `run-waits`, `no-run` | Only when it refuses a merge into `develop` |
+| `run-broken` | As the two above for the details `start-lost` and `branch-moved`, else always |
+| All others | Always |
+
+You need not deliver a new `run-waits` that says nothing new.
+
+**What differs from the printed outcome:**
+
+- `paths` of `owner-first` are never in a result. Tell the lead in a letter.
+- `runs` has the newest 8. The result of `pushed` has none: they come with the
+  words about the run.
+- `failed` names at most 8 jobs that did not pass, first those with a failed step.
+  A job's name comes from the workflow file, which the lead may have written. It
+  is made to fit: lower case, a hyphen for each other byte, cut after 40 bytes,
+  none twice. The name as it was is in no result, outcome, error or journal line.
+  A job that was skipped is named only when `jobs` of the settings names it.
+- `develop` and `develop_read_at` are GitHub's `develop` as this start read it, or
+  both empty. For an outcome in the journal they are the ones of the line.
+- `branch` is empty when the name after `feature/` is longer than 63 characters.
+  The mailbox takes no longer one. `new` still says which commit it is about.
+
+A start with `--results` notes `failed` and `develop` in its journal lines, or a
+later start could not write the same file again. For a line that a start without
+the option wrote, `develop` stays empty, and so does `failed` of `run-failed`.
+
+**When a result cannot be written**, for example on a full disk, the push, the
+journal and the printed outcomes are the same as ever. Standard error says which
+word it was, and the exit status is 3. No part of a file is left, and a file of
+the same name with another content is not replaced. Make room and start the same
+command again. `run-started` is said only once: use `verdict` for the state of
+the run.
+
+## What people write
+
+Both files must belong to the user who runs the program, and nobody else may be
+able to write them. They are strict JSON.
+
+### The review record
+
+Whoever leads the review writes it by hand after the review, as
+`reviews/OLD-HEAD.json` in the journal folder, with the two full commit ids. A
+later tool may write it. The lead whose work it is never does.
+
+```json
+{
+  "version": 1,
+  "old": "2222222222222222222222222222222222222222",
+  "head": "1111111111111111111111111111111111111111",
+  "high_open": 0,
+  "date": "2026-01-02"
+}
+```
+
+`high_open` counts the findings of high weight that are open. The record counts
+for exactly these two commits.
+
+### The owner's acceptance file
+
+Only the owner writes it. It holds the path, the blob hash and the date of each
+accepted content, and nothing else:
+
+```json
+{
+  "accepted": [
+    {"path": ".github/workflows/ci.yml", "blob": "6666666666666666666666666666666666666666", "date": "2026-01-02"}
+  ]
+}
+```
+
+`git rev-parse COMMIT:PATH` prints the hash. An acceptance speaks of the content
+of a plain file. It does not cover a file that is gone, a link, a submodule or a
+changed file mode: such a change goes to `develop` by the owner's own hand first.
+
+## When something goes wrong
+
+- **A crash or a lost reply.** Start `push` again. It first reads GitHub. A push
+  that arrived is noted as made. One that did not is checked from the start and
+  made with the same lease. Nothing is pushed twice.
+- **`unclear`.** `not-read` and `not-there`: try `verdict` or `push` again. When
+  it stays `not-there`, GitHub refuses the push, for example by a branch rule or
+  because the key may not write. `other-commit`: somebody else moved the branch.
+  Look at it by hand.
+- **`run-broken`.** Look at the run, then `push again COMMIT`. All run ids stay
+  noted. If any of them failed a test, the commit stays failed.
+- **A start without a run.** GitHub gives a start no number that the program
+  could ask for, so the program never repeats one by itself. After ten minutes
+  the word is `run-broken` (`start-lost`), and `push again` is allowed. When two
+  runs can be the one that was started, neither counts (`more-than-one`).
+- **A run on `develop` that never comes.** A commit message can tell GitHub to
+  skip the runs of a push. The word becomes `run-broken` (`start-lost`).
+- **`stopped` with an error about the journal.** The journal is never repaired
+  by guessing. Only a last line that a crash cut off is removed. Do not delete the
+  journal: it is what makes a push happen once.
+
+## Limits
+
+- The key and the token bind this program, not the account that runs it. Whoever
+  can start it can read both and push without it. The rules hold because that
+  account keeps them, and because of the branch rules on GitHub itself.
+- The checks say where a commit comes from, that it was tested and that a record
+  of a review exists. They do not say that the code is good.
+- The content rule knows the files that the settings list. A workflow that runs a
+  file outside `.github/` with a write token needs that file in `judged_paths`.
+- A scanner is as good as its command. It gets file contents as they are stored,
+  so text in a packed file or in another encoding may pass it.
+- A run that breaks without a failed step counts as no verdict. A test that hangs
+  until GitHub ends the job therefore reads `run-broken` and not `run-failed`.
+- An attempt that somebody repeated on GitHub's pages is judged together with the
+  earlier ones, up to 20 of them. A failed one stays a failure.
+- The settings, the journal, the review record and the acceptance file are as
+  safe as the account that owns them.
+- Linux only.
