@@ -392,7 +392,16 @@ func TestControlDeskWithoutThePort(t *testing.T) {
 				t.Errorf("the desk page: %d", w.Code)
 			}
 			cards := r.body(t, "/cards/", s)
-			if strings.Contains(cards, "control") || strings.Contains(cards, "Desk") {
+			// The page says that this machine offers no desk requests, and has
+			// nothing else of the desk: no link, no strip, no row.
+			text := plain(cards)
+			for _, says := range []string{"Desk requests not offered\n", "Desk requests are not offered by this machine.\n"} {
+				if strings.Count(text, says) != 1 {
+					t.Errorf("the card list does not say once %q", says)
+				}
+				text = strings.Replace(text, says, "", 1)
+			}
+			if strings.Contains(cards, "control") || strings.Contains(text, "Desk") {
 				t.Error("the card list mentions the desk")
 			}
 			seeOtherTo(t, "an act", r.postAct(url.Values{"act": {"lock"}, "principal": {"desk:owner"}}, s), "/control/?note=unavailable")

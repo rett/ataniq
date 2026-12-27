@@ -305,14 +305,34 @@ func TestSeatReadErrors(t *testing.T) {
 		r := newRig(t)
 		r.daemon.readErr = tc.err
 		s := r.login(t)
-		for path := range map[string]bool{"/cards/": true, "/cards/" + testCardID: true, "/cards/" + testCardID + "/paths/0": true} {
+		for path, list := range map[string]bool{"/cards/": true, "/cards/" + testCardID: false, "/cards/" + testCardID + "/paths/0": false} {
 			w := r.getWith(path, s)
 			body := w.Body.String()
 			if w.Code != tc.status || !strings.Contains(body, tc.words) || strings.Contains(body, "of the daemon") {
 				t.Errorf("%v, %s: %d", tc.err, path, w.Code)
 			}
 			checkHeaders(t, path, w)
-			checkProblemLinks(t, body, tc.err == ErrBusy || tc.err == ErrDaemonUnavailable || tc.err == ErrCardChanged)
+			retry := tc.err == ErrBusy || tc.err == ErrDaemonUnavailable || tc.err == ErrCardChanged
+			if !list {
+				checkProblemLinks(t, body, retry)
+				continue
+			}
+			// The list is a source of the Now page, which stands with it
+			// unavailable or not offered: the same status and words, and the
+			// same offer to try again, on the page itself.
+			tally := "unavailable"
+			if tc.err == ErrNotOffered {
+				tally = "not offered"
+			}
+			if !strings.Contains(plain(body), "Project cards "+tally) || strings.Contains(body, "waiting</span>") {
+				t.Errorf("%v: the list is not %q", tc.err, tally)
+			}
+			if strings.Contains(body, `<a id="retry" href="">Try this page again</a>`) != retry {
+				t.Errorf("%v: the offer to try again is not %t", tc.err, retry)
+			}
+			for _, f := range inspectPage(body, withNav("a#retry", "button#logout"), false) {
+				t.Errorf("%v: %s", tc.err, f)
+			}
 		}
 	}
 }
@@ -431,7 +451,7 @@ func TestSeatCardPagesShow(t *testing.T) {
 			t.Errorf("%s: not one h1 and one main", name)
 		}
 	}
-	for _, want := range []string{`<a href="/cards/` + testCardID + `">`, "Held: decided past the limit.", "Ends in 3 h.", "2 more waiting cards", "denied at the desk",
+	for _, want := range []string{`<a class="panel ask hold" href="/cards/` + testCardID + `">`, "Held: decided past the limit.", "Ends 2026-11-22 15:00 UTC, in 3 h", "2 more waiting cards", "denied at the desk",
 		"Approve or deny on the card's own page, or at the desk."} {
 		if !strings.Contains(list, want) {
 			t.Errorf("the list lacks %q", want)
@@ -449,7 +469,7 @@ func TestSeatCardPagesShow(t *testing.T) {
 	}
 	r.daemon.listing = Listing{}
 	empty := r.getWith("/cards/", s).Body.String()
-	if !strings.Contains(empty, "No card is waiting.") || !strings.Contains(empty, "Nothing recent.") {
+	if !strings.Contains(plain(empty), "Project cards none waiting\n") || !strings.Contains(empty, "Nothing recent.") {
 		t.Error("the empty list says nothing")
 	}
 }

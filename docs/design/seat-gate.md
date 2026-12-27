@@ -1102,9 +1102,35 @@ the bytes' digest is checked and the record decodes as the card asked for, so
 the seat never shows a card rendered elsewhere. A lead's text is shown as the
 desk console shows it, through the lead-text escaping, and then through
 `seatapp.Text`. Each page says that the desk runs a STAND-IN door on scratch
-state and that nothing on it is a real approval. The list and the path pages
+state and that nothing on it is a real approval; the list says it in the part of
+the project cards. The list and the path pages
 say that approve and deny are on a card's own page or at the desk; the Card
 page holds the decide form, and no other page has a decide control.
+
+The card list is headed "Now" and has two sources, each with its own result:
+the control requests of the desk (from the state the open window's strip reads,
+kept 5 seconds in the app, with one read for both) and the project cards
+(`owner.list`).
+
+| Result of a source | When | What the page says |
+| --- | --- | --- |
+| Answered | The read came back | The count and the rows, or `none waiting` |
+| Unavailable | The read failed, gave no answer in 15 seconds, or the seat cannot know whether the list is offered (no hello yet, or the link is down) | `unavailable`, with the seat's fixed words for the error and that this does not mean that none waits |
+| Not offered | The gate's hello lists no `control` or no `read` | `not offered` by this machine |
+
+- The reads run side by side, each with the time of one read, so a source that
+  hangs holds the page for that time at most and takes nothing from the other.
+- "Nothing is waiting" needs two answers, both empty. When neither source
+  answered, the same page has the status of the failed read (503 and the like).
+- On ports without a hello (`GateOffers`), control that is not offered counts as
+  "not offered" only when the answer about the cards shows that the link is up.
+- A row of a control request has its kind, desk, times and id. The state names no
+  lead and pairs no start with a window, so the row does not either.
+- "Needs attention" holds the held cards, which stay in the count of the waiting
+  ones and are listed here alone, and the recent records of state `unknown`.
+  "Recent activity" holds the other records of the listing, with no total.
+- The page's stream and poll follow the version of the project cards alone. A new
+  control request does not reload the page.
 
 What the seat app does with a decision (G9, built):
 
@@ -1346,13 +1372,14 @@ offers until the next hello replaces them. Before the first hello, the seat
 shows the Desk link alone beside Cards. Login also follows the control offer.
 It checks again after 200 milliseconds if the offer is unknown and opens
 Desk if the first hello is still pending. Desk and its banner require a live
-offer. A gate offering control can omit `read`, so the card list may fail
-while Desk works: the problem page's navigation then leads there.
+offer. A gate offering control can omit `read`: the card list then shows the
+desk's control requests and says that this machine offers no cards.
 
 On other ports "Projects" follows the card list's "New projects" part.
-The card list shows it when its `list` call says the interview is offered; a
-project page is made only when it is, so it always shows it; a Card page and a
-path page ask the daemon nothing of the interview and show it by the card
+The card list shows it when its `list` call says the interview is offered, or,
+when neither that call nor the cards' read reached the desk, by what the seat
+learned before; a project page is made only when it is, so it always shows it;
+a Card page and a path page ask the daemon nothing of the interview and show it by the card
 list's last answer, which the seat keeps in memory (a restart forgets it, and
 ends every session with it). So no page makes a call of the gate for the
 navigation.

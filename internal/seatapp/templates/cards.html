@@ -2,35 +2,70 @@
 <link rel="apple-touch-icon" sizes="180x180" href="/static/apple-touch-icon.png">
 {{end}}{{end}}
 {{define "content"}}
-<h1>Cards</h1>
-{{template "standin"}}
-<section aria-labelledby="waiting">
-<h2 id="waiting">Waiting for you</h2>
-{{with .Listing.Pending}}<ul class="cards">
-{{range .}}<li><a href="{{mount}}{{cardHref .ID}}">
-<span class="what">{{if mount}}{{text instance maxName}} · {{end}}{{text .Project maxName}} · {{text .Verb maxName}}{{if .Feature}} {{text .Feature maxName}}{{end}}</span>
-<span class="meta">{{text .ID maxID}}. Asked {{when .Asked}}. Ends {{until $.Now .Expires}}.</span>
-{{if .BindingTag}}<span class="meta mono">{{bindingTag .BindingTag}}</span>{{else}}<span class="meta">Open for binding tag.</span>{{end}}
-{{if .Held}}<span class="held">Held: decided past the limit.</span>{{end}}
+<h1 class="title">Now</h1>
+<p class="sub">Page made {{when .Now}}</p>
+{{if .Nothing}}<p class="calm">Nothing is waiting{{if mount}} on {{text instance maxName}}{{end}}.</p>
+{{end}}{{/* Two sources, each with its own result: one that is not there never reads as empty. */}}<section class="fact-group" aria-labelledby="desk-requests">
+<h2 id="desk-requests" class="named">Desk requests {{template "tally" .Desk}}</h2>
+{{if .Desk.Answered}}{{with .Asks}}<ul class="stack">
+{{range .}}{{template "control-ask" .}}
+{{end}}</ul>
+{{end}}{{if .More}}<p>{{num .More}} more desk requests are not listed here. Read them at the desk.</p>
+{{end}}{{else if .Desk.NotOffered}}<p class="panel">Desk requests are not offered by this machine.</p>
+{{else}}<p class="panel">{{text .Desk.Why maxLine}} This does not mean that none waits.</p>
+{{end}}</section>
+<section class="fact-group" aria-labelledby="waiting">
+<h2 id="waiting" class="named">Project cards {{template "tally" .Project}}</h2>
+{{if .Project.Answered}}{{template "standin"}}
+{{with .Waiting}}<ul class="stack">
+{{range .}}<li><a class="panel ask" href="{{mount}}{{cardHref .ID}}">
+{{template "card-facts" .}}
 </a></li>
 {{end}}</ul>
-{{else}}<p>No card is waiting.</p>
-{{end}}{{if .Listing.NotListed}}<p>{{num .Listing.NotListed}} more waiting cards are not listed here. Read them at the desk.</p>
+{{end}}{{with .Held}}<p>{{num (len .)}} {{if eq (len .) 1}}waiting card is{{else}}waiting cards are{{end}} held: see Needs attention.</p>
+{{end}}{{if .NotListed}}<p>{{num .NotListed}} more waiting cards are not listed here. Read them at the desk.</p>
+{{end}}{{else if .Project.NotOffered}}<p class="panel">Cards are not offered by this machine. {{text .Project.Why maxLine}}</p>
+{{else}}<p class="panel">{{text .Project.Why maxLine}} This does not mean that none waits or is held.</p>
 {{end}}</section>
-<section aria-labelledby="recent">
-<h2 id="recent">Recent</h2>
-{{with .Listing.Recent}}<ul class="cards">
-{{range .}}<li><a href="{{mount}}{{cardHref .ID}}">
-<span class="what">{{if mount}}{{text instance maxName}} · {{end}}{{text .Project maxName}} · {{text .Verb maxName}}{{if .Feature}} {{text .Feature maxName}}{{end}}</span>
-<span class="meta">{{text .ID maxID}}. {{text .State maxID}}, {{when .At}}.</span>
-{{if .Line}}<span class="line">{{text .Line maxLine}}</span>{{end}}
+{{if .Retry}}<p class="ends"><a id="retry" href="">Try this page again</a></p>
+{{end}}{{if .Attention}}<section class="fact-group" aria-labelledby="attention">
+<h2 id="attention">Needs attention</h2>
+<ul class="stack">
+{{range .Held}}<li><a class="panel ask hold" href="{{mount}}{{cardHref .ID}}">
+<strong class="held">{{template "mark"}}Held: decided past the limit.</strong>
+{{template "card-facts" .}}
+</a></li>
+{{end}}{{range .Unknown}}<li><a class="panel ask hold" href="{{mount}}{{cardHref .ID}}">
+<strong class="held">{{template "mark"}}Outcome unknown</strong>
+{{template "recent-facts" .}}
 </a></li>
 {{end}}</ul>
-{{else}}<p>Nothing recent.</p>
-{{end}}</section>
+</section>
+{{end}}{{if not .Project.NotOffered}}<section class="fact-group" aria-labelledby="recent">
+<h2 id="recent" class="named">Recent activity{{if .Project.Unavailable}} {{template "tally" .Project}}{{end}}</h2>
+{{if .Project.Answered}}<p>The latest records this machine gave.{{if not .Desk.NotOffered}} Desk requests have no history here.{{end}}</p>
+{{with .Recent}}<ul class="cards panel">
+{{range .}}<li><a href="{{mount}}{{cardHref .ID}}">
+{{template "recent-facts" .}}
+</a></li>
+{{end}}</ul>
+{{else}}<p class="panel">Nothing recent.</p>
+{{end}}{{end}}</section>
+{{end}}<div class="rest">
 {{if .Genesis}}{{template "projects" .Projects}}
 {{end}}{{template "readonly"}}
 {{template "watch" .Watch}}
 {{if .Push}}{{template "push"}}
-{{end}}{{template "leave"}}
+{{end}}</div>
+{{template "leave"}}
 {{end}}
+{{define "tally"}}{{if .Answered}}<span class="tally">{{if .Count}}{{num .Count}} waiting{{else}}none waiting{{end}}</span>{{else if .NotOffered}}<span class="tally">not offered</span>{{else}}<span class="tally flag">unavailable</span>{{end}}{{end}}
+{{define "card-name"}}{{if mount}}{{text instance maxName}} · {{end}}{{text .Project maxName}} · {{text .Verb maxName}}{{if .Feature}} {{text .Feature maxName}}{{end}}{{end}}
+{{define "card-facts"}}<span class="what name">{{template "card-name" .}}</span>
+<span class="line">Asked {{when .Asked}}</span>
+<strong>Ends {{when .Expires}}{{if not .Expires.IsZero}}, {{until .Now .Expires}}{{end}}</strong>
+{{if .BindingTag}}<span class="line mono">{{bindingTag .BindingTag}}</span>{{else}}<span class="line">Open for binding tag.</span>{{end}}
+<span class="line mono">{{text .ID maxID}}</span>{{end}}
+{{define "recent-facts"}}<span class="what name">{{template "card-name" .}}</span>
+<span class="meta">{{text .ID maxID}}. {{text .State maxID}}, {{when .At}}.</span>
+{{if .Line}}<span class="line">{{text .Line maxLine}}</span>{{end}}{{end}}

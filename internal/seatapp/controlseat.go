@@ -51,12 +51,14 @@ const (
 	controlWindow   = time.Minute
 )
 
-// controlMemory is the banner's state, kept controlFresh.
+// controlMemory is the banner's state, or the error of its read, kept
+// controlFresh.
 type controlMemory struct {
 	mu    sync.Mutex
 	at    time.Time
 	have  bool
 	state ControlState
+	err   error
 }
 
 // controlBanner is what the banner shows: one row for each open window.
@@ -80,16 +82,17 @@ type bannerWindow struct {
 	BrakeOff bool
 }
 
-// controlStateNow returns the state for the banner: the one kept, while it
-// is fresh, else a read. A read that fails is kept as no state, so a gate
-// that does not answer is asked once in controlFresh and not for each page.
-func (a *app) controlStateNow(c Control) (ControlState, bool) {
+// controlStateNow returns the state for the banner and the Now page: the one
+// kept, while it is fresh, else a read. A read that fails is kept as its error,
+// so a gate that does not answer is asked once in controlFresh and not for each
+// page, and no failure is taken for an empty state.
+func (a *app) controlStateNow(c Control) (ControlState, error) {
 	now := a.cfg.Now()
 	a.ctl.mu.Lock()
 	if a.ctl.have && now.Sub(a.ctl.at) < controlFresh && !now.Before(a.ctl.at) {
-		st, ok := a.ctl.state, a.ctl.state.Desks != nil || len(a.ctl.state.Pending) != 0 || len(a.ctl.state.Credentials) != 0
+		st, err := a.ctl.state, a.ctl.err
 		a.ctl.mu.Unlock()
-		return st, ok
+		return st, err
 	}
 	a.ctl.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), daemonTimeout)
@@ -97,13 +100,11 @@ func (a *app) controlStateNow(c Control) (ControlState, bool) {
 	st, err := c.ControlState(ctx)
 	a.ctl.mu.Lock()
 	defer a.ctl.mu.Unlock()
-	a.ctl.at, a.ctl.have = now, true
 	if err != nil {
-		a.ctl.state = ControlState{}
-		return ControlState{}, false
+		st = ControlState{}
 	}
-	a.ctl.state = st
-	return st, true
+	a.ctl.at, a.ctl.have, a.ctl.state, a.ctl.err = now, true, st, err
+	return st, err
 }
 
 // controlForget drops the banner's state: the next page asks again.
@@ -121,10 +122,15 @@ func (a *app) banner() *controlBanner {
 	if !ok {
 		return nil
 	}
-	st, ok := a.controlStateNow(c)
-	if !ok {
+	st, err := a.controlStateNow(c)
+	if err != nil {
 		return nil
 	}
+	return bannerOf(st)
+}
+
+// bannerOf is the banner of a state, or nil when it has nothing to show.
+func bannerOf(st ControlState) *controlBanner {
 	var b controlBanner
 	for i, d := range st.Desks {
 		if i >= maxControlDesks {
@@ -162,16 +168,22 @@ func (o GateOffers) links(current string) *navView {
 // newNav is a page's navigation: its section, the offers learned so far,
 // and the banner of an open control window.
 func (a *app) newNav(current string, projects bool) *navView {
+	return a.navWith(current, projects, a.banner)
+}
+
+// navWith is newNav for a page that has read the desk's state itself: banner
+// gives the banner, and is asked only where the page may have one.
+func (a *app) navWith(current string, projects bool, banner func() *controlBanner) *navView {
 	if a.cfg.GateOffers != nil {
 		offers := a.cfg.GateOffers()
 		nav := offers.links(current)
 		if offers.Known && offers.Control {
-			nav.Banner = a.banner()
+			nav.Banner = banner()
 		}
 		return nav
 	}
 	return &navView{Current: current, Projects: projects, Leads: current == navLeads || a.chatOffered(),
-		Control: current == navControl || a.controlOffered(), Banner: a.banner()}
+		Control: current == navControl || a.controlOffered(), Banner: banner()}
 }
 
 // controlData is the data of the desk page.
@@ -181,6 +193,8 @@ type controlData struct {
 	// Note is one of the fixed words of controlNotes, or empty.
 	Note  string
 	State ControlState
+	// Asks are the rows of the control cards that wait.
+	Asks []askRow
 	// Attention says the state holds something the owner should look at: a
 	// desk that is locked or whose brake is off, or a new passkey.
 	Attention bool
@@ -229,7 +243,7 @@ func (a *app) controlPage(w http.ResponseWriter, r *http.Request, s Session) {
 		return
 	}
 	a.ctl.mu.Lock()
-	a.ctl.at, a.ctl.have, a.ctl.state = a.cfg.Now(), true, st
+	a.ctl.at, a.ctl.have, a.ctl.state, a.ctl.err = a.cfg.Now(), true, st, nil
 	a.ctl.mu.Unlock()
 	// A desk whose name the app cannot draw is a desk the page cannot act on.
 	desks := st.Desks[:0:0]
@@ -239,9 +253,9 @@ func (a *app) controlPage(w http.ResponseWriter, r *http.Request, s Session) {
 		}
 	}
 	st.Desks = capRows(desks, maxControlDesks)
-	st.Pending = capRows(st.Pending, maxControlPending)
 	st.Credentials = capRows(st.Credentials, maxControlKeys)
-	d := controlData{Title: pageTitles["control"], Now: a.cfg.Now(), State: st, Attention: needsAttention(st),
+	now := a.cfg.Now()
+	d := controlData{Title: pageTitles["control"], Now: now, State: st, Asks: askRows(st.Pending, now), Attention: needsAttention(st),
 		Nav: a.newNav(navControl, a.projectsOffered.Load())}
 	if !d.Nav.Control {
 		a.problem(w, r, problemNotOffered)
@@ -251,6 +265,22 @@ func (a *app) controlPage(w http.ResponseWriter, r *http.Request, s Session) {
 		d.Note = n
 	}
 	a.render(w, "control", http.StatusOK, d)
+}
+
+// askRow is one control request that waits, as a list draws it: with the time
+// of the page, from which "in 10 min" counts.
+type askRow struct {
+	ControlItem
+	Now time.Time
+}
+
+// askRows are the rows of the control requests a page lists.
+func askRows(items []ControlItem, now time.Time) []askRow {
+	var out []askRow
+	for _, c := range capRows(items, maxControlPending) {
+		out = append(out, askRow{c, now})
+	}
+	return out
 }
 
 func capRows[T any](rows []T, max int) []T {

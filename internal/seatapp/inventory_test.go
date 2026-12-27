@@ -43,7 +43,7 @@ var inventory = []struct {
 	{"POST /api/login-challenge", "api", nil, "", false},
 	{"POST /api/login", "api", nil, "", false},
 	{"POST /api/logout", "api", nil, "", false},
-	{pattern: "GET /cards/{$}", kind: "page", controls: withNav("a", "button#logout", "button#enable-notices", "button#stop-notices",
+	{pattern: "GET /cards/{$}", kind: "page", controls: withNav("a", "a#retry", "button#logout", "button#enable-notices", "button#stop-notices",
 		"form#start-project", "button#start-project-go"), authed: true},
 	{pattern: "GET /cards", kind: "redirect"},
 	{pattern: "GET /cards/{id}", kind: "page", controls: withNav("a#paths", "a#back", "button#logout",

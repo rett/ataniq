@@ -4,14 +4,8 @@
 {{end}}<p class="side-note">Every count and time on this page is reported by the AI host. The seat shows it and checks none of it.</p>
 <section class="fact-group" aria-labelledby="waiting">
 <h2 id="waiting">Waiting for you</h2>
-{{with .State.Pending}}<ul class="stack">
-{{range .}}<li><a class="panel ask" href="{{mount}}{{cardHref .ID}}">
-<span class="what">{{text .Kind maxName}} request</span>
-{{if .Principal}}<span class="line">Desk {{text .Principal maxName}}</span>
-{{end}}<span class="line">Asked {{when .Asked}}</span>
-<strong>Ends {{when .Expires}}{{if not .Expires.IsZero}}, {{until $.Now .Expires}}{{end}}</strong>
-<span class="line mono">{{text .ID maxID}}</span>
-</a></li>
+{{with .Asks}}<ul class="stack">
+{{range .}}{{template "control-ask" .}}
 {{end}}</ul>
 {{else}}<p class="panel">No control card is waiting.</p>
 {{end}}</section>
@@ -64,4 +58,3 @@
 <p class="ends"><a id="back" href="{{mount}}/cards/">Back to the cards</a></p>
 {{template "leave"}}
 {{end}}
-{{define "mark"}}<span class="mark" aria-hidden="true">!</span> {{end}}
