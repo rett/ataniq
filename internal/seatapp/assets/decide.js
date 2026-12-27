@@ -10,9 +10,10 @@
 //
 // Approve and Deny are two steps: a tap, and the confirmation. On a page whose
 // Approve has data-hold (a card that only allows a desk operation) Approve is
-// one press and hold instead. The press asks the challenge, the frames of the
-// hold only draw it, and letting go of a hold that says it is ready asks the
-// passkey. Any other end of a press sends nothing and drops its challenge.
+// one press and hold instead. A press that lasts longer than a tap asks the
+// challenge once, and letting go of a hold that says it is ready asks the
+// passkey. Any other end of a press sends nothing and drops its challenge. A
+// phone that refuses the passkey at once, before it asked, gets the two steps.
 "use strict";
 (function () {
   var mount = document.documentElement.dataset.mount || "";
@@ -67,7 +68,8 @@
     hold_second: "Another finger or key stopped the hold. Nothing was sent.",
     hold_away: "The hold was interrupted. Nothing was sent.",
     hold_stale: "The card changed. Nothing was sent.",
-    hold_late: "This took too long. Nothing was sent. Hold the button again."
+    hold_late: "This took too long. Nothing was sent. Hold the button again.",
+    unasked: "Your phone did not ask for your passkey. Nothing was sent. Check the card, then confirm with the button."
   };
   // What the page asks for, in its own fixed words: "start", or "card" on a
   // page that names nothing.
@@ -85,12 +87,17 @@
   // it, so one challenge is signed at most once.
   var pending = null;
 
-  // A hold is complete after HOLD_MS; one shorter than TAP_MS was a plain tap.
+  // A hold is complete after HOLD_MS; one shorter than TAP_MS was a plain tap,
+  // which asks the seat for nothing.
   var HOLD_MS = 800;
   var TAP_MS = 300;
+  // A passkey call refused sooner than UNASKED_MS was not answered by the owner:
+  // the phone never asked.
+  var UNASKED_MS = 700;
   // hold is the one press that goes on: its pointer and where that is, or its
-  // key; when it began; its own challenge, once it is there; and whether the
-  // button says that it may be released. Its challenge ends with it.
+  // key; when it began; whether its challenge was asked; that challenge, once it
+  // is there; and whether the button says that it may be released. Its challenge
+  // ends with it.
   var hold = null;
   var frame = 0;
   // touched says that the next click is the end of a finger's or a mouse's own
@@ -221,9 +228,12 @@
   }
 
   // ask asks for the challenge, and shows what it is for before the passkey is
-  // asked.
-  async function ask(action) {
+  // asked. words, when given, are those of a hold whose passkey the phone did not
+  // ask: they stand in place of the usual ones, and a card that changed since
+  // gets no confirmation.
+  async function ask(action, words) {
     pending = await inTurn(function () { return challenge(action); });
+    if (words && stale()) { throw { code: "stale", say: SAY.hold_stale }; }
     showForm(false);
     confirmAction.textContent = ACTIONS[action][0];
     goBtn.textContent = ACTIONS[action][1];
@@ -231,7 +241,7 @@
     // The last button keeps the look of the button tapped: Deny its outline.
     goBtn.classList.toggle("deny", action === "deny");
     confirmEl.hidden = false;
-    say(SAY.check);
+    say(words || SAY.check);
     // The heading takes the focus, so that it is read first and no key press
     // or second tap lands on a button that decides.
     confirmAction.focus();
@@ -250,21 +260,32 @@
     back(text);
   }
 
-  function start(action) {
+  function start(action, words) {
     if (busy || hold || stale()) { return; }
     busy = true;
     refresh();
     say(SAY.asking);
-    ask(action).then(function () { busy = false; }, function (e) { refused(e, false); });
+    ask(action, words).then(function () { busy = false; }, function (e) { refused(e, !!words); });
+  }
+
+  // unasked opens the confirmation after a hold whose passkey call was refused
+  // before the owner can have answered. A phone may not take the end of a long
+  // press for a gesture of the user; the confirmation's button is a plain tap.
+  // The card is first as it was, and the challenge of the hold is not used again.
+  function unasked() {
+    if (stale()) { back(SAY.hold_stale); return; }
+    back(SAY.unasked);
+    start("approve", SAY.unasked);
   }
 
   // confirm asks the phone for one assertion over the pending challenge,
   // with user verification required and the session's one credential
-  // allowed, and sends it once.
-  async function confirm(p) {
+  // allowed, and sends it once. held says that the release of a hold asks.
+  async function confirm(p, held) {
     if (Date.now() >= p.deadline) { back(SAY.expired); return; }
     say(SAY.waiting);
     var cred;
+    var began = performance.now();
     try {
       cred = await navigator.credentials.get({ publicKey: {
         challenge: p.challenge,
@@ -276,6 +297,7 @@
     } catch (e) {
       if (e && e.name === "NotSupportedError") { back(SAY.unsupported); return; }
       if (e && e.name === "SecurityError") { back(SAY.site_refused); return; }
+      if (held && e && e.name === "NotAllowedError" && performance.now() - began < UNASKED_MS) { unasked(); return; }
       back(SAY.cancelled); // NotAllowedError: cancelled, timed out, or no consent
       return;
     }
@@ -306,7 +328,7 @@
 
   // decide takes one challenge to the passkey, at once: it is called inside the
   // tap or the release, and nothing is awaited before the phone is asked.
-  function decide(p) {
+  function decide(p, held) {
     busy = true;
     // From here the card may be decided by this page: the live refresh
     // script, which finds it gone, does not say it was decided elsewhere.
@@ -314,7 +336,7 @@
     goBtn.disabled = true;
     cancelBtn.disabled = true;
     refresh();
-    confirm(p).catch(function () { onlyLook(SAY.unknown); });
+    confirm(p, held).catch(function () { onlyLook(SAY.unknown); });
   }
 
   // letGo ends the press: its challenge goes with it, and the button is as it
@@ -341,15 +363,9 @@
     return p.x >= r.left && p.x <= r.right && p.y >= r.top && p.y <= r.bottom;
   }
 
-  // press begins a hold and asks for its challenge.
-  function press(p) {
-    if (busy || hold || stale()) { return; }
-    p.since = performance.now();
-    p.got = null;
-    p.ready = false;
-    hold = p;
-    approveBtn.dataset.hold = "wait";
-    holdSay.textContent = SAY.hold_wait;
+  // question asks for the challenge of a press, once.
+  function question(p) {
+    p.asked = true;
     inTurn(function () {
       if (hold !== p) { throw { code: "dropped" }; }
       return challenge("approve");
@@ -360,11 +376,25 @@
       letGo();
       refused(e, true);
     });
+  }
+
+  // press begins a hold.
+  function press(p) {
+    if (busy || hold || stale()) { return; }
+    p.since = performance.now();
+    p.asked = false;
+    p.got = null;
+    p.ready = false;
+    hold = p;
+    approveBtn.dataset.hold = "wait";
+    holdSay.textContent = SAY.hold_wait;
     frame = requestAnimationFrame(show);
   }
 
-  // show draws one frame of the hold. It decides nothing: a complete hold with
-  // its challenge says that it may be released, and waits for that.
+  // show is one frame of the hold. It draws, and it asks for the press's
+  // challenge, once, when the press has lasted longer than a tap. It never asks
+  // the passkey and never sends: a complete hold with its challenge says that it
+  // may be released, and waits for that.
   function show() {
     var p = hold;
     if (!p) { return; }
@@ -373,6 +403,7 @@
     if (p.got && Date.now() >= p.got.deadline) { drop(SAY.hold_late); return; }
     var held = performance.now() - p.since;
     holdFill.value = Math.min(1, held / HOLD_MS);
+    if (!p.asked && held >= TAP_MS) { question(p); }
     if (!p.ready && p.got && held >= HOLD_MS) {
       p.ready = true;
       approveBtn.dataset.hold = "ready";
@@ -390,7 +421,7 @@
     if (!over(p)) { drop(SAY.hold_off); return; }
     if (Date.now() >= p.got.deadline) { drop(SAY.hold_late); return; }
     letGo();
-    decide(p.got);
+    decide(p.got, true);
   }
 
   // assisted says that a press looks like the one a screen reader makes up for
@@ -474,7 +505,7 @@
     if (busy || stale() || !pending) { return; }
     var p = pending;
     pending = null;
-    decide(p);
+    decide(p, false);
   });
 
   if (!supported()) {

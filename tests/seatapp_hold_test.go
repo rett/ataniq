@@ -47,7 +47,7 @@ const doc = new Node("document"), win = new Node("window");
 doc.documentElement = new Node("html");
 doc.getElementById = (id) => el[id] || null;
 doc.hidden = false;
-const seat = { delay: 20, answer: null, passkey: true };
+const seat = { delay: 20, answer: null, refuse: null, refusal: "NotAllowedError" };
 const after = (ms, f) => later.push({ at: now + ms, f });
 const answer = (ok, body) => ({ ok, json: async () => body });
 const box = {
@@ -58,8 +58,9 @@ const box = {
   navigator: { credentials: { get: (o) => {
     gets.push(inside + " " + o.publicKey.userVerification);
     const b = new Uint8Array([1]).buffer;
-    return seat.passkey ? Promise.resolve({ rawId: b, response: { clientDataJSON: b, authenticatorData: b, signature: b } })
-      : Promise.reject({ name: "NotAllowedError" });
+    const why = { name: seat.refusal };
+    return seat.refuse === null ? Promise.resolve({ rawId: b, response: { clientDataJSON: b, authenticatorData: b, signature: b } })
+      : new Promise((yes, no) => after(seat.refuse, () => no(why)));
   } } },
   fetch: (path, o) => new Promise((yes, no) => {
     const body = JSON.parse(o.body);
@@ -117,17 +118,19 @@ const box2 = { seat, el, doc, win, fire, wait, down, move, lift, click, key };
   console.log(JSON.stringify({
     Says: (el["hold-note"] ? el["hold-note"].textContent : "") + el["decide-status"].textContent,
     Button: el.approve.dataset.hold || "", Gets: gets, Asks: asks, Sent: sent, Confirms: !el.confirm.hidden,
+    Marked: doc.documentElement.dataset.sent === "yes",
   }));
 })().catch((e) => { console.error(e); process.exit(1); });
 `
 
 // holdPage is what the page came to: the words it says, the state of the
 // button, the events inside which the passkey was asked, the challenges asked,
-// the challenges a decision was sent with, and whether the confirmation is open.
+// the challenges a decision was sent with, whether the confirmation is open, and
+// whether the document has the mark of a decision that was sent.
 type holdPage struct {
 	Says, Button     string
 	Gets, Asks, Sent []string
-	Confirms         bool
+	Confirms, Marked bool
 }
 
 // TestSeatHoldScriptRuns runs the decide script under node (when node is
@@ -156,8 +159,10 @@ func TestSeatHoldScriptRuns(t *testing.T) {
 		uv        = "pointerup required"
 		notYet    = "Hold the button to approve. Nothing is sent before your passkey check."
 		cancelled = "Cancelled. Nothing was sent."
+		unasked   = "Your phone did not ask for your passkey. Nothing was sent. Check the card, then confirm with the button."
+		stale     = "The card changed. Nothing was sent."
 	)
-	one, none := []string{"approve"}, []string{}
+	one, two, none := []string{"approve"}, []string{"approve", "approve"}, []string{}
 	for _, tc := range []struct {
 		name, steps string
 		twoSteps    bool
@@ -165,7 +170,11 @@ func TestSeatHoldScriptRuns(t *testing.T) {
 	}{
 		// Nothing is sent.
 		{name: "released early", steps: `await down(); await wait(600); await lift(); await click(1); await wait(2000);`, want: holdPage{Says: early, Asks: one}},
-		{name: "a plain tap", steps: `await down(); await wait(80); await lift(); await click(1); await wait(2000);`, want: holdPage{Says: tap, Asks: one}},
+		{name: "a plain tap", steps: `await down(); await wait(80); await lift(); await click(1); await wait(2000);`, want: holdPage{Says: tap, Asks: none}},
+		{name: "released at 200 ms", steps: `await down(); await wait(200); await lift(); await click(1); await wait(2000);`, want: holdPage{Says: tap, Asks: none}},
+		{name: "scrolled at 200 ms", steps: `await down(); await wait(200); await fire(el.approve, "pointercancel", { pointerId: 1 }); await wait(2000);`, want: holdPage{Says: away, Asks: none}},
+		{name: "a hold of 250 ms has not asked", steps: `await down(); await wait(250);`, want: holdPage{Says: notYet, Button: "wait", Asks: none}},
+		{name: "a hold of 350 ms has asked once", steps: `await down(); await wait(350);`, want: holdPage{Says: notYet, Button: "wait", Asks: one}},
 		{name: "never released", steps: `await down(); await wait(20000);`, want: holdPage{Says: notYet, Button: "ready", Asks: one}},
 		{name: "moved off", steps: held + `await move({ clientY: 200 }); await move({}); await lift(); await click(1);`, want: holdPage{Says: off, Asks: one}},
 		{name: "released off the button", steps: held + `await lift({ clientX: 400 });`, want: holdPage{Says: off, Asks: one}},
@@ -188,7 +197,7 @@ func TestSeatHoldScriptRuns(t *testing.T) {
 			want: holdPage{Says: "The session ended. Log in again. Nothing was sent.", Asks: one}},
 		{name: "an earlier decision is open", steps: `seat.answer = { error: "sent_unknown", say: "Look first." }; ` + held + `await lift();`, want: holdPage{Says: "Look first.", Asks: one}},
 		{name: "no answer", steps: `seat.answer = "network"; ` + held + `await lift();`, want: holdPage{Says: "The seat cannot be reached. Nothing was sent.", Asks: one}},
-		{name: "a key pressed shortly", steps: `await key("keydown", " "); await wait(50); await key("keyup", " "); await wait(2000);`, want: holdPage{Says: tap, Asks: one}},
+		{name: "a key pressed shortly", steps: `await key("keydown", " "); await wait(50); await key("keyup", " "); await wait(2000);`, want: holdPage{Says: tap, Asks: none}},
 		{name: "another key", steps: `await key("keydown", " "); await wait(900); await key("keydown", "Escape"); await key("keyup", " ");`, want: holdPage{Says: second, Asks: one}},
 		{name: "a key held off the button", steps: `await key("keydown", "Enter"); await wait(900); await fire(el.approve, "blur"); await fire(doc, "keyup", { key: "Enter" });`,
 			want: holdPage{Says: away, Asks: one}},
@@ -201,29 +210,57 @@ func TestSeatHoldScriptRuns(t *testing.T) {
 		{name: "the challenge came late", steps: `seat.delay = 3000; await down(); await wait(3500); await lift();`, want: holdPage{Says: done, Gets: []string{uv}, Asks: one, Sent: []string{"challenge 1"}}},
 		{name: "a dropped challenge", steps: held + `await fire(win, "blur"); await lift(); ` + held + `await lift();`,
 			want: holdPage{Says: done, Gets: []string{uv}, Asks: []string{"approve", "approve"}, Sent: []string{"challenge 2"}}},
-		{name: "a dropped question", steps: `seat.delay = 500; await down(); await wait(100); await lift(); await click(1); await down(); await wait(450); await fire(win, "pagehide"); await lift(); await down(); await wait(1500); await lift();`,
+		{name: "a dropped question", steps: `seat.delay = 500; await down(); await wait(400); await lift(); await click(1); await down(); await wait(450); await fire(win, "pagehide"); await lift(); await down(); await wait(1500); await lift();`,
 			want: holdPage{Says: done, Gets: []string{uv}, Asks: []string{"approve", "approve", "approve"}, Sent: []string{"challenge 3"}}},
-		{name: "a late answer is not the next press's", steps: `seat.delay = 700; await down(); await wait(100); await lift(); await click(1); await down(); await wait(1000); await lift();`,
+		{name: "a late answer is not the next press's", steps: `seat.delay = 700; await down(); await wait(400); await lift(); await click(1); await down(); await wait(1000); await lift();`,
 			want: holdPage{Says: early, Asks: []string{"approve", "approve"}}},
-		{name: "one question at a time", steps: `seat.delay = 3000; await down(); await wait(100); await lift(); await click(1); seat.delay = 20; await down(); await wait(1000);`,
-			want: holdPage{Says: tap, Button: "wait", Asks: one}},
+		{name: "one question at a time", steps: `seat.delay = 3000; await down(); await wait(400); await lift(); await click(1); seat.delay = 20; await down(); await wait(1000);`,
+			want: holdPage{Says: early, Button: "wait", Asks: one}},
 		{name: "deny after a hold", steps: held + `await lift({ clientX: 400 }); await fire(el.deny, "click", { detail: 1 }); await wait(100);`,
 			want: holdPage{Says: check, Asks: []string{"approve", "deny"}, Confirms: true}},
 
 		// Approved.
 		{name: "held and released", steps: held + `await lift(); await click(1);`, want: holdPage{Says: done, Gets: []string{uv}, Asks: one, Sent: []string{"challenge 1"}}},
-		{name: "the passkey was cancelled", steps: `seat.passkey = false; ` + held + `await lift(); await click(1);`, want: holdPage{Says: cancelled, Gets: []string{uv}, Asks: one}},
-		{name: "again after a cancel", steps: `seat.passkey = false; ` + held + `await lift(); seat.passkey = true; ` + held + `await lift();`,
+		{name: "the passkey was cancelled at 5 s", steps: `seat.refuse = 5000; ` + held + `await lift(); await click(1); await wait(6000);`, want: holdPage{Says: cancelled, Gets: []string{uv}, Asks: one}},
+		{name: "the passkey was cancelled at 750 ms", steps: `seat.refuse = 750; ` + held + `await lift(); await click(1); await wait(2000);`, want: holdPage{Says: cancelled, Gets: []string{uv}, Asks: one}},
+		{name: "again after a cancel", steps: `seat.refuse = 5000; ` + held + `await lift(); await wait(6000); seat.refuse = null; ` + held + `await lift();`,
 			want: holdPage{Says: done, Gets: []string{uv, uv}, Asks: []string{"approve", "approve"}, Sent: []string{"challenge 2"}}},
 		{name: "space", steps: `await key("keydown", " "); for (let i = 0; i < 20; i++) { await wait(50); await key("keydown", " ", { repeat: true }); } await key("keyup", " ");`,
 			want: holdPage{Says: done, Gets: []string{"keyup required"}, Asks: one, Sent: []string{"challenge 1"}}},
 		{name: "enter", steps: `await key("keydown", "Enter"); await wait(900); await key("keyup", "Enter");`,
 			want: holdPage{Says: done, Gets: []string{"keyup required"}, Asks: one, Sent: []string{"challenge 1"}}},
 
+		// The phone refused before the owner can have answered: it may not take
+		// the end of a long press for a gesture. The confirmation opens, whose
+		// button is a plain tap, with a challenge of its own; and not on a card
+		// that changed.
+		{name: "the phone did not ask", steps: `seat.refuse = 100; ` + held + `await lift(); await click(1); await wait(1000);`,
+			want: holdPage{Says: unasked, Gets: []string{uv}, Asks: two, Confirms: true}},
+		{name: "the phone did not ask, 650 ms", steps: `seat.refuse = 650; ` + held + `await lift(); await click(1); await wait(1000);`,
+			want: holdPage{Says: unasked, Gets: []string{uv}, Asks: two, Confirms: true}},
+		{name: "the phone did not ask after a key", steps: `seat.refuse = 0; await key("keydown", " "); await wait(900); await key("keyup", " "); await wait(1000);`,
+			want: holdPage{Says: unasked, Gets: []string{"keyup required"}, Asks: two, Confirms: true}},
+		{name: "confirmed after the phone did not ask", steps: `seat.refuse = 100; ` + held + `await lift(); await click(1); await wait(1000); seat.refuse = null; await fire(el["confirm-go"], "click", { detail: 1 });`,
+			want: holdPage{Says: done, Gets: []string{uv, "click required"}, Asks: two, Sent: []string{"challenge 2"}}},
+		{name: "the confirmation's own button is refused", steps: `seat.refuse = 100; ` + held + `await lift(); await click(1); await wait(1000); await fire(el["confirm-go"], "click", { detail: 1 }); await wait(1000);`,
+			want: holdPage{Says: cancelled, Gets: []string{uv, "click required"}, Asks: two}},
+		{name: "a confirmation without a hold is refused", steps: `seat.refuse = 100; await click(0); await wait(100); await fire(el["confirm-go"], "click", { detail: 0 }); await wait(1000);`,
+			want: holdPage{Says: cancelled, Gets: []string{"click required"}, Asks: one}},
+		{name: "stale when the phone did not ask", steps: `seat.refuse = 100; ` + held + `await lift(); doc.documentElement.dataset.stale = "yes"; await wait(1000);`,
+			want: holdPage{Says: stale, Gets: []string{uv}, Asks: one}},
+		{name: "stale before the new challenge", steps: `seat.refuse = 100; ` + held + `await lift(); seat.delay = 500; await wait(300); doc.documentElement.dataset.stale = "yes"; await wait(1000);`,
+			want: holdPage{Says: stale, Gets: []string{uv}, Asks: two}},
+		{name: "no new challenge", steps: `seat.refuse = 100; ` + held + `await lift(); seat.answer = { error: "desk_busy", say: "The desk is busy." }; await wait(1000);`,
+			want: holdPage{Says: "The desk is busy. Nothing was sent.", Gets: []string{uv}, Asks: two}},
+		{name: "the browser refused the site", steps: `seat.refuse = 0; seat.refusal = "SecurityError"; ` + held + `await lift(); await wait(1000);`,
+			want: holdPage{Says: "The browser refused this site's name for a passkey. Nothing was sent.", Gets: []string{uv}, Asks: one}},
+		{name: "another refusal at once", steps: `seat.refuse = 0; seat.refusal = "AbortError"; ` + held + `await lift(); await wait(1000);`,
+			want: holdPage{Says: cancelled, Gets: []string{uv}, Asks: one}},
+
 		// A click without a press opens the confirmation, whose button decides.
 		{name: "an activation", steps: `await click(0); await wait(100);`, want: holdPage{Says: check, Asks: one, Confirms: true}},
 		{name: "an activation with a made-up press", steps: `await down({ width: 0, height: 0 }); await lift(); await click(1); await wait(100);`,
-			want: holdPage{Says: check, Asks: []string{"approve", "approve"}, Confirms: true}},
+			want: holdPage{Says: check, Asks: one, Confirms: true}},
 		{name: "an activation after a finger", steps: held + `await lift({ clientX: 400 }); await click(0); await wait(100);`,
 			want: holdPage{Says: check, Asks: []string{"approve", "approve"}, Confirms: true}},
 		{name: "an activation confirmed", steps: `await click(0); await wait(100); await fire(el["confirm-go"], "click", { detail: 0 });`,
@@ -251,7 +288,8 @@ func TestSeatHoldScriptRuns(t *testing.T) {
 			if want.Button == "" && !tc.twoSteps {
 				want.Button = "idle"
 			}
-			if got.Says != want.Says || got.Button != want.Button || got.Confirms != want.Confirms ||
+			want.Marked = len(want.Sent) > 0
+			if got.Marked != want.Marked || got.Says != want.Says || got.Button != want.Button || got.Confirms != want.Confirms ||
 				!slices.Equal(got.Gets, want.Gets) || !slices.Equal(got.Asks, want.Asks) || !slices.Equal(got.Sent, want.Sent) {
 				t.Errorf("the page came to\n%+v, want\n%+v", got, want)
 			}

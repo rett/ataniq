@@ -234,7 +234,7 @@ func TestSeatApproveHoldPages(t *testing.T) {
 // tests package runs the script through each of them, where node is installed.
 func TestSeatApproveHoldSendsNothing(t *testing.T) {
 	js := newRig(t).do("GET", "/static/decide.js", nil, nil).Body.String()
-	for _, name := range []string{"letGo", "drop", "show", "press"} {
+	for _, name := range []string{"letGo", "drop", "show", "question", "press"} {
 		for _, bad := range []string{"confirm(", "decide(", "release(", "credentials", "/api/decide"} {
 			if strings.Contains(strings.Replace(funcBody(t, js, name), "function "+name+"(", "", 1), bad) {
 				t.Errorf("%s() holds %q", name, bad)
@@ -262,8 +262,10 @@ func TestSeatApproveHoldSendsNothing(t *testing.T) {
 // TestSeatApproveHoldAsksInTheRelease: the passkey is asked within the event
 // that ends the hold. From release() to the one call for the assertion nothing
 // is awaited and nothing is put off, and only the press's own challenge is
-// taken, once the button said that it may be released. The frames of the hold,
-// the one thing the script repeats by itself, only draw.
+// taken, once the button said that it may be released. The frames of the hold
+// are the one thing the script repeats by itself. They draw, and ask for the
+// press's challenge once, when it has lasted longer than a tap; they never ask
+// the passkey and never send (TestSeatApproveHoldSendsNothing).
 func TestSeatApproveHoldAsksInTheRelease(t *testing.T) {
 	js := newRig(t).do("GET", "/static/decide.js", nil, nil).Body.String()
 	release, decide := funcBody(t, js, "release"), funcBody(t, js, "decide")
@@ -275,8 +277,8 @@ func TestSeatApproveHoldAsksInTheRelease(t *testing.T) {
 			}
 		}
 	}
-	ready, taken := strings.Index(release, "if (!p.ready) {"), strings.Index(release, "decide(p.got);")
-	if ready < 0 || taken < ready || strings.Count(js, "decide(p.got);") != 1 || strings.Count(js, "p.ready = true;") != 1 ||
+	ready, taken := strings.Index(release, "if (!p.ready) {"), strings.Index(release, "decide(p.got, true);")
+	if ready < 0 || taken < ready || strings.Count(js, "decide(p.got") != 1 || strings.Count(js, "p.ready = true;") != 1 ||
 		!strings.Contains(js, "if (!p.ready && p.got && held >= HOLD_MS) {") {
 		t.Error("a hold goes on that did not say it may be released")
 	}
@@ -286,7 +288,38 @@ func TestSeatApproveHoldAsksInTheRelease(t *testing.T) {
 	if n := strings.Count(js, "requestAnimationFrame("); n != 2 || strings.Count(js, "frame = requestAnimationFrame(show);") != n {
 		t.Errorf("%d calls for a frame, want two, each for show", n)
 	}
-	wantAll(t, "decide.js", js, "var HOLD_MS = 800;")
+	const asks = "if (!p.asked && held >= TAP_MS) { question(p); }"
+	if strings.Count(js, "question(p)") != 2 || !strings.Contains(funcBody(t, js, "show"), asks) ||
+		!strings.Contains(funcBody(t, js, "question"), "p.asked = true;") || strings.Count(js, ".asked = ") != 2 ||
+		!strings.Contains(funcBody(t, js, "press"), "p.asked = false;") {
+		t.Error("the frames do not ask for the challenge once for each press, after a tap's length")
+	}
+	for _, name := range []string{"press", "show"} {
+		for _, bad := range []string{"inTurn(", "challenge(", "post(", "ask(", "start("} {
+			if strings.Contains(funcBody(t, js, name), bad) {
+				t.Errorf("%s() holds %q: the challenge is asked in question() alone", name, bad)
+			}
+		}
+	}
+	wantAll(t, "decide.js", js, "var HOLD_MS = 800;", "var TAP_MS = 300;")
+}
+
+// TestSeatApproveHoldFallsBack: a passkey call that a hold began and that is
+// refused before the owner can have answered opens the two-step confirmation,
+// through the path of a tap and so with a challenge of its own. A later refusal,
+// and any refusal of the confirmation's button, is a cancel. It does not open on
+// a stale card.
+func TestSeatApproveHoldFallsBack(t *testing.T) {
+	js := newRig(t).do("GET", "/static/decide.js", nil, nil).Body.String()
+	wantAll(t, "decide.js", js, "var UNASKED_MS = 700;", "decide(p.got, true);", "decide(p, false);")
+	wantAll(t, "confirm()", funcBody(t, js, "confirm"),
+		`if (held && e && e.name === "NotAllowedError" && performance.now() - began < UNASKED_MS) { unasked(); return; }`)
+	body := funcBody(t, js, "unasked")
+	wantAll(t, "unasked()", body, "if (stale()) { back(SAY.hold_stale); return; }", "back(SAY.unasked);", `start("approve", SAY.unasked);`)
+	if strings.Index(body, "back(SAY.unasked);") > strings.Index(body, "start(") {
+		t.Error("the confirmation is asked for before the card is as it was, without the sent mark")
+	}
+	wantAll(t, "ask()", funcBody(t, js, "ask"), `if (words && stale()) { throw { code: "stale", say: SAY.hold_stale }; }`)
 }
 
 // TestSeatApproveHoldLook: a long press on the button selects no text and opens

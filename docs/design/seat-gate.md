@@ -1241,8 +1241,15 @@ How it is built (G9), where the points above left a choice:
   confirm button, asks one assertion with `allowCredentials` holding only the
   session's credential. On a control card that only allows a desk operation
   (`window`, `renew`, `start`, `unlock`) Approve is one press and hold instead:
-  the press asks the challenge, and the release of a hold of 800 ms that has its
-  challenge asks the assertion within that same event, as phone browsers require.
+  the press asks the challenge once it has lasted 300 ms, so that a tap or a
+  scroll takes none of the room at the gate, and the release of a hold of 800 ms
+  that has its challenge asks the assertion within that same event, as phone
+  browsers require. It is not proven that every phone browser takes the end of a
+  long press for a gesture of the user. So an assertion that a hold asked and
+  that is refused (`NotAllowedError`) within 700 ms, before the owner can have
+  answered, opens the two steps with a new challenge, whose confirm button is a
+  plain tap; on a page whose card changed it does not. A later refusal, or one of
+  the confirm button's own, is a cancel.
   Any other end of the press sends nothing and forgets the challenge in the page;
   the seat drops it when the next one is asked or when it expires. The page asks
   its challenges one after the other, so that the one the seat keeps is the last

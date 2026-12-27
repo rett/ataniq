@@ -102,8 +102,14 @@ touch with a second finger, when the page loses the screen, or when the card
 changed or its time ran out. The page then says that nothing was sent. A short
 tap only says "Hold the button to approve." The button never approves by
 itself, however long you hold it. If the seat is slow it goes on saying "Keep
-holding". Each press asks the desk for a new challenge, so after several presses
-in a row the page can say "The desk is busy" or "Too many taps". Wait a minute.
+holding". Each hold longer than a short tap (about a third of a second) asks the
+desk for a new challenge, so after several holds in a row the page can say "The
+desk is busy" or "Too many taps". Wait a minute. A short tap, or a scroll that
+starts on the button, asks for none.
+
+If the phone refuses the passkey at once, without asking you, the page says
+"Your phone did not ask for your passkey. Nothing was sent." and opens the
+question "Approve this window?". Check it and tap **Approve with your passkey**.
 
 With a keyboard, hold Space or Enter on the button in the same way. With a
 screen reader or switch control, activate the button: the page then asks

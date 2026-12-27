@@ -4,5 +4,6 @@
   approved and its code stand right above the button. Letting go early, moving
   off the button, scrolling or a second finger sends nothing, and the page says
   so. Holding Space or Enter works the same way, and a screen reader's
-  activation opens the confirmation as before. Deny, the cards that add or
+  activation opens the confirmation as before. So does a phone that refuses the
+  passkey at once, without asking. Deny, the cards that add or
   remove a passkey and the project cards keep their two steps.
