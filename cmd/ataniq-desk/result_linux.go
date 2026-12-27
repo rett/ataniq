@@ -53,15 +53,41 @@ func (s *deskState) forgetResult(outcome *string) {
 	}
 }
 
-// unsentNote says that a confirmation went away with its connection. A y may have
-// been typed that the desk had not taken yet, so it does not speak of the user.
-const unsentNote = "Not sent: the connection was lost before the confirmation."
-
 // unsentPrompt is a confirmation that was open when the connection was lost and
 // at which the desk had taken no key, so nothing of it was sent.
 type unsentPrompt struct {
 	open bool
+	op   string
 	lead commandLead // none for a close or a lock, which are for the connection
+}
+
+// unsentWords name what a confirmation asked for, in the words of its line.
+var unsentWords = map[string]string{
+	clientapi.OpLeadStart: "Start", clientapi.OpLeadStop: "Stop", clientapi.OpBrakeStop: "Brake-stop",
+	clientapi.OpLeadSend: "Message", clientapi.OpLeadInterrupt: "Interrupt",
+	clientapi.OpWindowClose: "Window close", clientapi.OpDeskLock: "Desk lock",
+}
+
+// unsentRow says on one row of cols columns that a confirmation went away with
+// its connection: what was not sent, then its lead where another one is selected,
+// and the reason last, which a narrow screen cuts first. A y may have been typed
+// that the desk had not taken yet, so the row does not speak of the user.
+//
+// below is for the row under another result, which can be an uncertain one of the
+// same operation. "Later" then keeps the row from being read as its answer.
+func (s *deskState) unsentRow(cols int, below bool) string {
+	text := unsentWords[s.unsent.op]
+	if text == "" {
+		text = "Command"
+	}
+	if below {
+		text = "Later " + strings.ToLower(text)
+	}
+	text += " not sent"
+	if name := s.otherLead(s.unsent.lead); name != "" {
+		text += " for " + name
+	}
+	return cutText(text+": the connection was lost before the confirmation.", cols)
 }
 
 // openPrompt is the confirmation on the screen, with its generation, which is nil
@@ -70,7 +96,7 @@ func (s *deskState) openPrompt() (unsentPrompt, *confirmationGeneration) {
 	if !s.promptLive() {
 		return unsentPrompt{}, nil
 	}
-	p := unsentPrompt{open: true}
+	p := unsentPrompt{open: true, op: s.confirm.Op}
 	switch c := s.confirm; {
 	case revocation(c.Op):
 	case c.Op == clientapi.OpLeadStart:
