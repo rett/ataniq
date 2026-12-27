@@ -131,8 +131,9 @@ commit of the branch counts, and its tree holds the folder `r` and nothing else:
 - if wanted `r/NONCE.review.md`, a text for the reviewer, at most 64 KiB. The
   program does not read it.
 
-`NONCE` is 16 to 64 lower-case letters and digits, new for each request. Both
-are plain files. The branch must not become part of the lead's work: a commit
+`NONCE` is exactly 32 lower-case hex digits (`0` to `9`, `a` to `f`), new for
+each request. The service that is to carry the answer back takes no other form.
+Both are plain files. The branch must not become part of the lead's work: a commit
 that holds a path `r` or `r/` is refused.
 
 To send a feature branch:
@@ -140,7 +141,7 @@ To send a feature branch:
 ```json
 {
   "version": 1,
-  "nonce": "7d1f0c52a9e84b36",
+  "nonce": "7d1f0c52a9e84b36a5c3e2f10b9d8e76",
   "kind": "push-feature",
   "branch": "feature/login-page",
   "old": "none",
@@ -158,7 +159,7 @@ To send the merge of a feature to `develop`:
 ```json
 {
   "version": 1,
-  "nonce": "c40be1973f2d6a58",
+  "nonce": "c40be1973f2d6a58b17e90d4425cfa83",
   "kind": "push-develop",
   "branch": "develop",
   "old": "2222222222222222222222222222222222222222",
@@ -207,7 +208,7 @@ lead's collected `develop` holds it and GitHub's does not.
 An outcome looks like this:
 
 ```json
-{"word":"origin-moved","detail":"branch","kind":"push-feature","nonce":"7d1f0c52a9e84b36","branch":"feature/login-page","old":"none","new":"1111111111111111111111111111111111111111","origin":"5555555555555555555555555555555555555555","time":"2026-01-02T03:04:05Z"}
+{"word":"origin-moved","detail":"branch","kind":"push-feature","nonce":"7d1f0c52a9e84b36a5c3e2f10b9d8e76","branch":"feature/login-page","old":"none","new":"1111111111111111111111111111111111111111","origin":"5555555555555555555555555555555555555555","time":"2026-01-02T03:04:05Z"}
 ```
 
 `detail` is a second fixed word, `origin` is the commit that GitHub holds,

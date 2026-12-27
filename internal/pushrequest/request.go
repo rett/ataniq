@@ -36,7 +36,7 @@ const (
 // is a claim that the checks prove or refuse.
 type Request struct {
 	Version int `json:"version"`
-	// Nonce names the request. The file has the same name.
+	// Nonce names the request: 32 lower-case hex digits. The file has the same name.
 	Nonce string `json:"nonce"`
 	Kind  string `json:"kind"`
 	// Branch is the branch to push: a feature branch, or develop.
@@ -63,7 +63,8 @@ var (
 		MaxDepth: 2,
 	}
 
-	nonceForm  = regexp.MustCompile(`^[a-z0-9]{16,64}$`)
+	// nonceForm is the form that the service takes which carries the answer back.
+	nonceForm  = regexp.MustCompile(`^[0-9a-f]{32}$`)
 	letterForm = regexp.MustCompile(`^` + kindLetter + `(-[a-z]+)*$`)
 	// featureForm is stricter than git: one level below feature/, lower-case
 	// letters, digits, dots, dashes and underscores.

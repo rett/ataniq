@@ -19,10 +19,49 @@ func form(r Request) string {
 	return string(data)
 }
 
+// otherNonce has the right form and is none that the test bench gives out.
+const otherNonce = "ffffffffffffffffffffffffffffffff"
+
+// badNonces are near the right form.
+var badNonces = map[string]string{
+	"31 digits":            "7d1f0c52a9e84b36a5c3e2f10b9d8e7",
+	"33 digits":            "7d1f0c52a9e84b36a5c3e2f10b9d8e760",
+	"upper case":           "7D1F0C52A9E84B36A5C3E2F10B9D8E76",
+	"one upper-case digit": "7d1f0c52a9e84b36a5c3e2f10b9d8E76",
+	"a letter beyond f":    "7d1f0c52a9e84b36a5c3e2f10b9d8g76",
+	"16 digits":            "7d1f0c52a9e84b36",
+	"64 digits":            strings.Repeat("7d1f0c52", 8),
+	"a line end":           "7d1f0c52a9e84b36a5c3e2f10b9d8e76\n",
+	"nothing":              "",
+}
+
+// TestNonceForm is about a nonce of another form that the file name and the
+// field agree on. The file name is judged first, so both are tried.
+func TestNonceForm(t *testing.T) {
+	l := newLab(t)
+	good := l.feature("one", map[string]string{"one.txt": "1\n"})
+	for what, nonce := range badNonces {
+		r := good
+		r.Nonce = nonce
+		_, err := parseRequest(nonce, []byte(form(r)))
+		if f, ok := err.(*refusal); !ok || f.word != Malformed || f.detail != "nonce" {
+			t.Errorf("%s: %v, want malformed (nonce)", what, err)
+		}
+		l.ask(file{modeFile, nonce + ".json", form(r)})
+		if o := l.check()[0]; o.Word != Malformed || o.Detail != "tree" || o.Nonce != "" {
+			t.Errorf("%s as a file name: %+v", what, o)
+		}
+	}
+	r := good
+	r.Nonce = otherNonce
+	l.ask(file{modeFile, otherNonce + ".json", form(r)})
+	l.want(l.check(), Ready)
+}
+
 // TestParseRequest is the other half of check a: the text of the request.
 func TestParseRequest(t *testing.T) {
 	const a, b, c = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "cccccccccccccccccccccccccccccccccccccccc"
-	const nonce = "nonce00000000001"
+	const nonce = "7d1f0c52a9e84b36a5c3e2f10b9d8e76"
 	feature := form(Request{Version: 1, Nonce: nonce, Kind: KindFeature, Branch: "feature/a.b_c-1", Old: noneID, New: b})
 	develop := form(Request{Version: 1, Nonce: nonce, Kind: KindDevelop, Branch: "develop", Old: a, New: b, Head: c, Feature: "feature/a", Members: []string{a, c}})
 	for _, text := range []string{feature, develop, strings.Replace(feature, `"none"`, `"`+a+`"`, 1),
@@ -45,7 +84,7 @@ func TestParseRequest(t *testing.T) {
 		{feature, `"push-feature"`, `""`, "kind"},
 		{feature, `"push-feature"`, `"letters"`, "kind"},
 		{feature, `"version":1`, `"version":2`, "version"},
-		{feature, nonce, "nonce00000000002", "nonce"},
+		{feature, nonce, otherNonce, "nonce"},
 		{feature, b, "develop", "commit"},
 		{feature, b, "bbbbbbb", "commit"},
 		{feature, b, strings.Repeat("b", 64), "commit"},

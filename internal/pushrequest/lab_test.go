@@ -226,7 +226,7 @@ func (l *lab) askTop(top string) string {
 func (l *lab) request(r Request) string {
 	l.t.Helper()
 	l.nonces++
-	r.Nonce, r.Version = fmt.Sprintf("nonce%011d", l.nonces), 1
+	r.Nonce, r.Version = fmt.Sprintf("c0de%028x", l.nonces), 1
 	l.ask(file{modeFile, r.Nonce + ".json", form(r)})
 	return r.Nonce
 }

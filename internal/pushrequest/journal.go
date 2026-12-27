@@ -144,6 +144,9 @@ func (j *journal) note(e entry) error {
 	if !j.writable {
 		return errors.New("the journal is open for reading only")
 	}
+	if !nonceForm.MatchString(e.Nonce) {
+		return fmt.Errorf("the journal: %w", errBadNonce)
+	}
 	e.Version, e.Time = 1, stamp(j.now())
 	line, err := json.Marshal(e)
 	if err != nil {
@@ -233,7 +236,12 @@ type state struct {
 
 func newState() state { return state{byNonce: map[string]*request{}} }
 
+var errBadNonce = errors.New("a nonce that is not 32 lower-case hex digits")
+
 func (s *state) add(e entry) error {
+	if !nonceForm.MatchString(e.Nonce) {
+		return errBadNonce
+	}
 	r := s.byNonce[e.Nonce]
 	switch e.Event {
 	case evRefused, evPushIntent:

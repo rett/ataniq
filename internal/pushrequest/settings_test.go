@@ -103,7 +103,8 @@ func noon() time.Time { return time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC) }
 
 func TestJournal(t *testing.T) {
 	const id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	intent := entry{Event: evPushIntent, Nonce: "n1", Blob: "b1", Kind: KindFeature, Branch: "feature/a", Old: noneID, New: id}
+	const nonce = "7d1f0c52a9e84b36a5c3e2f10b9d8e76"
+	intent := entry{Event: evPushIntent, Nonce: nonce, Blob: "b1", Kind: KindFeature, Branch: "feature/a", Old: noneID, New: id}
 	dir := t.TempDir()
 	if _, err := openJournal(dir, true, noon); err == nil {
 		t.Fatal("a folder that others can open is accepted")
@@ -135,13 +136,21 @@ func TestJournal(t *testing.T) {
 	if err := j.note(intent); err != nil {
 		t.Fatal(err)
 	}
-	if err := j.note(entry{Event: evPushed, Nonce: "n1", Origin: id}); err != nil {
+	if err := j.note(entry{Event: evPushed, Nonce: nonce, Origin: id}); err != nil {
 		t.Fatal(err)
 	}
 	if fi, err := os.Stat(name); err != nil || fi.Mode() != 0o600 {
 		t.Fatalf("mode %v, %v", fi.Mode(), err)
 	}
-	if err := j.note(entry{Event: evPushed, Nonce: "unknown"}); err == nil {
+	before := size()
+	for what, bad := range badNonces {
+		e := intent
+		e.Nonce = bad
+		if err := j.note(e); err == nil || size() != before {
+			t.Errorf("a nonce with %s is noted", what)
+		}
+	}
+	if err := j.note(entry{Event: evPushed, Nonce: otherNonce}); err == nil {
 		t.Error("an end without a beginning is accepted")
 	}
 	// That line is in the file and every later start stops at it.
@@ -160,17 +169,17 @@ func TestJournal(t *testing.T) {
 		t.Fatal(err)
 	}
 	cut := size()
-	if r := open(false).state.byNonce["n1"]; !r.pushed || r.open || size() != cut {
+	if r := open(false).state.byNonce[nonce]; !r.pushed || r.open || size() != cut {
 		t.Fatalf("state %+v, size %d", r, size())
 	}
 	j = open(true)
 	if size() != int64(len(whole)) {
 		t.Fatalf("size %d, want %d", size(), len(whole))
 	}
-	if err := j.note(entry{Event: evStart, Nonce: "n1", After: 7}); err != nil {
+	if err := j.note(entry{Event: evStart, Nonce: nonce, After: 7}); err != nil {
 		t.Fatal(err)
 	}
-	if r := open(false).state.byNonce["n1"]; len(r.starts) != 1 || r.starts[0].after != 7 {
+	if r := open(false).state.byNonce[nonce]; len(r.starts) != 1 || r.starts[0].after != 7 {
 		t.Fatalf("starts %+v", r.starts)
 	}
 
@@ -180,6 +189,7 @@ func TestJournal(t *testing.T) {
 		"another version":                      strings.Replace(whole, `"v":1`, `"v":2`, 1),
 		"a nonce with two requests":            lines[0] + strings.Replace(lines[0], `"b1"`, `"b2"`, 1),
 		"an unknown event":                     lines[0] + strings.Replace(lines[1], `"pushed"`, `"shoved"`, 1),
+		"a nonce of another form":              strings.ReplaceAll(whole, nonce, nonce[1:]),
 		"an unknown field":                     strings.Replace(whole, `{`, `{"x":1,`, 1),
 		"a run of no start":                    whole + strings.Replace(lines[1], `"pushed"`, `"run"`, 1),
 	} {

@@ -22,8 +22,8 @@ func TestRequestTree(t *testing.T) {
 	}{
 		"nothing":                     {nil, "tree"},
 		"a review text alone":         {[]file{{modeFile, good.Nonce + ".review.md", "x"}}, "tree"},
-		"two requests":                {[]file{json, {modeFile, "nonce99999999999.json", text}}, "tree"},
-		"the text of another request": {[]file{json, {modeFile, "nonce99999999999.review.md", "x"}}, "tree"},
+		"two requests":                {[]file{json, {modeFile, otherNonce + ".json", text}}, "tree"},
+		"the text of another request": {[]file{json, {modeFile, otherNonce + ".review.md", "x"}}, "tree"},
 		"another file":                {[]file{json, {modeFile, "notes.txt", "x"}}, "tree"},
 		"three files":                 {[]file{json, {modeFile, good.Nonce + ".review.md", "x"}, {modeFile, "x", "x"}}, "tree"},
 		"a link":                      {[]file{{"120000", name, "/etc/passwd"}}, "tree"},
@@ -31,10 +31,10 @@ func TestRequestTree(t *testing.T) {
 		"a submodule":                 {[]file{{"160000", name, l.develop}}, "tree"},
 		"a folder":                    {[]file{{modeTree, name, l.gitIn(l.src, "rev-parse", l.develop+"^{tree}")}}, "tree"},
 		"an empty folder beside it":   {[]file{json, {modeTree, "x", l.gitWith(l.src, "", "mktree")}}, "tree"},
-		"a name with a newline":       {[]file{{modeFile, "nonce\n0000000000000.json", text}}, "tree"},
+		"a name with a newline":       {[]file{{modeFile, "c0de\n000000000000000000000000000.json", text}}, "tree"},
 		"a name in capitals":          {[]file{{modeFile, strings.ToUpper(good.Nonce) + ".json", text}}, "tree"},
-		"a short name":                {[]file{{modeFile, "nonce.json", text}}, "tree"},
-		"another nonce inside":        {[]file{{modeFile, "nonce99999999999.json", text}}, "nonce"},
+		"a short name":                {[]file{{modeFile, "c0de.json", text}}, "tree"},
+		"another nonce inside":        {[]file{{modeFile, otherNonce + ".json", text}}, "nonce"},
 		"a long request":              {[]file{{modeFile, name, text + strings.Repeat(" ", maxRequest)}}, "too-long"},
 		"a long text":                 {[]file{json, {modeFile, good.Nonce + ".review.md", strings.Repeat("x", maxReviewText+1)}}, "too-long"},
 		"a huge file":                 {[]file{{modeFile, name, strings.Repeat("x", 5<<20)}}, "too-long"},
@@ -124,7 +124,7 @@ func TestNothingOfTheRequestBranch(t *testing.T) {
 
 	// The branch merges the request branch and takes its folder out again. The
 	// request that asks for it is the merged commit itself.
-	r := Request{Version: 1, Nonce: "nonce11111111111", Kind: KindFeature, Branch: "feature/loop", Old: noneID}
+	r := Request{Version: 1, Nonce: otherNonce, Kind: KindFeature, Branch: "feature/loop", Old: noneID}
 	first := l.request(Request{Kind: KindFeature, Branch: "feature/loop", Old: noneID, New: l.develop})
 	asked := l.gitIn(l.s.Mirror, "rev-parse", "refs/leads/lead/heads/"+RequestsBranch)
 	l.gitIn(l.src, "fetch", "--quiet", l.s.Mirror, asked)
