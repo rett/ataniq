@@ -1109,8 +1109,12 @@ page holds the decide form, and no other page has a decide control.
 
 The card list is headed "Now" and has two sources, each with its own result:
 the control requests of the desk (from the state the open window's strip reads,
-kept 5 seconds in the app, with one read for both) and the project cards
-(`owner.list`).
+with one read for both) and the project cards (`owner.list`). The app keeps that
+state for 5 seconds, and what it reads can come from the seat link's own memory,
+which is kept for 20. So a control request on the page is at most about 25 seconds
+old. Not in this number are the time an answer of the gate travels and the time the
+page waits for its slower reads, each at most the 15 seconds of one read. An act of
+the seat and the decision of a control card drop both memories.
 
 | Result of a source | When | What the page says |
 | --- | --- | --- |
@@ -1120,8 +1124,9 @@ kept 5 seconds in the app, with one read for both) and the project cards
 
 - The reads run side by side, each with the time of one read, so a source that
   hangs holds the page for that time at most and takes nothing from the other.
-- "Nothing is waiting" needs two answers, both empty. When neither source
-  answered, the same page has the status of the failed read (503 and the like).
+- "Nothing was waiting at about TIME", with the time of the page, needs two answers,
+  both empty. When neither source answered, the same page has the status of the
+  failed read (503 and the like).
 - On ports without a hello (`GateOffers`), control that is not offered counts as
   "not offered" only when the answer about the cards shows that the link is up.
 - A row of a control request has its kind, desk, times and id. The state names no
@@ -1130,7 +1135,9 @@ kept 5 seconds in the app, with one read for both) and the project cards
   ones and are listed here alone, and the recent records of state `unknown`.
   "Recent activity" holds the other records of the listing, with no total.
 - The page's stream and poll follow the version of the project cards alone. A new
-  control request does not reload the page.
+  control request does not reload the page, so while the desk's source answered the
+  page says under its heading how old the read can be and that new requests do not
+  appear by themselves.
 
 What the seat app does with a decision (G9, built):
 

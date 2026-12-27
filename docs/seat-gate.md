@@ -627,15 +627,20 @@ a card's page. Two lists stand on it, each with its own result:
 | `unavailable` | The list could not be read. That does not mean that nothing waits. Tap "Try this page again" when it is offered, or look at the desk. |
 | `not offered` | This machine has no such list for the phone. A managed desk offers desk requests only, and the scratch owner channel project cards only. |
 
-One list that is unavailable does not hide the other. "Nothing is waiting" shows
-only when both lists were read and are empty. **Needs attention** shows only when
-there is something: a card that is held past the day's limit, and a record whose
-outcome is unknown. **Recent activity** shows the latest records the machine
+One list that is unavailable does not hide the other. "Nothing was waiting at about"
+and the time of the page show only when both lists were read and are empty.
+**Needs attention** shows only when there is something: a card that is held past
+the day's limit, and a record whose outcome is unknown. **Recent activity** shows the latest records the machine
 gave. It is no complete history, and desk requests have none here.
 
 The project cards and the Card page update by themselves, see
-[Live refresh](#live-refresh). Desk requests do not: select **Cards** again to
-read them, at most about 25 seconds old.
+[Live refresh](#live-refresh). Desk requests do not, and the page says so under
+their heading. Select **Cards** again to read them. What the page then shows of
+them is at most about 25 seconds old: the seat's link to the gate keeps the last
+answer for 20 seconds and the app for 5 more. The seat drops both answers after an
+act on the Desk page and after the decision of a desk request, so a request you
+decided on the phone is gone from the next page. Only an answer that is itself slow
+can make this longer, by the time that the page waited.
 
 **Moving between pages.** Every page behind the login has a short row of links
 at the top. With `--gate`, the last hello determines which links

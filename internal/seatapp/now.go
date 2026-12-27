@@ -80,8 +80,9 @@ type cardsData struct {
 // Attention reports whether the page has something for "Needs attention".
 func (d cardsData) Attention() bool { return len(d.Held) != 0 || len(d.Unknown) != 0 }
 
-// Nothing reports whether nothing waits on the whole page: both sources said
-// so, and nothing needs attention.
+// Nothing reports whether nothing waited on the whole page when it was made: both
+// sources said so, and nothing needs attention. The page says it with its time,
+// since a desk request that comes later does not reload it.
 func (d cardsData) Nothing() bool {
 	return d.Desk.Answered && d.Project.Answered && d.Desk.Count == 0 && d.Project.Count == 0 && !d.Attention()
 }

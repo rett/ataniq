@@ -52,13 +52,16 @@ const (
 	sayNoDesk    = " This does not mean that none waits."
 	sayNoCards   = " This does not mean that none waits or is held."
 	cannotReach  = "The desk cannot be reached. Try again in a moment."
-	nothingWaits = "Nothing is waiting."
+	sayDeskAge   = "Read at most about 25 seconds before this page was made. New desk requests do not appear by themselves."
+	nothingWaits = "Nothing was waiting at about 2026-11-22 12:00 UTC."
 )
 
 // TestNowPageSources: the page for every pair of results of its two sources,
 // whole. Each source says its own result, whatever the other's is: its count
 // and its rows, that none waits, that it is unavailable, or that this machine
-// does not offer it. "Nothing is waiting" stands only over two that are empty.
+// does not offer it. "Nothing was waiting" stands only over two that are empty, with
+// the time of the page, and a desk source that answered says, whatever it holds,
+// that the page does not follow it.
 // The page is a page as soon as one source answered; when none did, it is the
 // same page with the status of the failure.
 func TestNowPageSources(t *testing.T) {
@@ -67,10 +70,10 @@ func TestNowPageSources(t *testing.T) {
 		set  func(*fakeControl)
 		want []string
 	}{
-		{"rows", func(f *fakeControl) { f.state = fullDeskState() }, []string{"# Desk requests 2 waiting",
+		{"rows", func(f *fakeControl) { f.state = fullDeskState() }, []string{"# Desk requests 2 waiting", sayDeskAge,
 			"start request", "Desk desk:owner", "Asked 2026-11-22 11:55 UTC", "Ends 2026-11-22 12:10 UTC, in 10 min", "cc-start-0001",
 			"key-remove request", "Asked 2026-11-22 11:58 UTC", "Ends 2026-11-22 12:03 UTC, in 3 min", "cc-remove"}},
-		{"none", func(f *fakeControl) { f.state = ControlState{} }, []string{"# Desk requests none waiting"}},
+		{"none", func(f *fakeControl) { f.state = ControlState{} }, []string{"# Desk requests none waiting", sayDeskAge}},
 		{"unavailable", func(f *fakeControl) { f.stateErr = ErrDaemonUnavailable }, []string{"# Desk requests unavailable", cannotReach + sayNoDesk}},
 		{"not offered", func(f *fakeControl) { f.stateErr = ErrNotOffered }, []string{"# Desk requests not offered", sayNotDesk}},
 	}
@@ -423,7 +426,7 @@ func TestNowPageNeedsAttention(t *testing.T) {
 		r, _, s := controlRig(t, ControlState{})
 		r.daemon.listing = tc.listing
 		page := r.body(t, cardsPath, s)
-		wantLines(t, tc.name, nowLines(t, page), append([]string{"# Desk requests none waiting"}, slices.Concat(tc.want...)...))
+		wantLines(t, tc.name, nowLines(t, page), append([]string{"# Desk requests none waiting", sayDeskAge}, slices.Concat(tc.want...)...))
 		for _, id := range []string{"ap-20261122-0008", "ap-20261121-0004"} {
 			if n := strings.Count(page, `href="/cards/`+id+`"`); n > 1 {
 				t.Errorf("%s: %d links to %s", tc.name, n, id)
@@ -443,7 +446,7 @@ func TestNowPageDeskRow(t *testing.T) {
 	r.daemon.listing = Listing{}
 	page := r.body(t, cardsPath, s)
 	lines := nowLines(t, page)
-	wantLines(t, "the rows", lines[:11], []string{"# Desk requests 2 waiting",
+	wantLines(t, "the rows", lines[:12], []string{"# Desk requests 2 waiting", sayDeskAge,
 		"start request", "Desk desk:owner", "Asked 2026-11-22 11:55 UTC", "Ends 2026-11-22 12:10 UTC, in 10 min", ctlStartID,
 		"<b>window</b> request", `Desk desk:owner\u001b[2J`, "Asked unknown", "Ends unknown", ctlWindowID})
 	card := f.cards[ctlStartID].Start
