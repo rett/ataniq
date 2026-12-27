@@ -23,7 +23,8 @@ const (
 // Push makes every check on the open request and then the push. For a request
 // that is done it gives the noted outcome, and finishes only what a start that
 // ended early left open: the search for the result of a push, and the start of
-// the test workflow.
+// the test workflow. A request for what an earlier one pushed, when GitHub still
+// stands there, is answered like a repeat of that one.
 func (p *Program) Push(ctx context.Context) error {
 	unlock, err := p.lock()
 	if err != nil {
@@ -49,12 +50,17 @@ func (p *Program) Push(ctx context.Context) error {
 				return p.finish(o, err)
 			}
 		}
-		if known.pushed {
+		if known.pushed || known.same != nil {
 			return s.after(ctx, known, noted)
 		}
 		if o, ok := known.noted(); ok {
 			return p.say(o)
 		}
+	}
+	if same, err := s.pushedBefore(ctx); err != nil {
+		return p.finish(o, err)
+	} else if same != nil {
+		return s.after(ctx, same, true)
 	}
 	err = s.local(ctx)
 	if err == nil {
@@ -69,6 +75,31 @@ func (p *Program) Push(ctx context.Context) error {
 		return p.finish(o, s.noteRefusal(err))
 	}
 	return s.push(ctx)
+}
+
+// pushedBefore looks for an earlier request of the same kind that pushed exactly
+// the commit to the branch. When there is one and GitHub's branch stands at that
+// commit now, the nonce is noted as used, and the request is returned. In every
+// other case it returns nil, and the checks decide.
+func (s *session) pushedBefore(ctx context.Context) (*request, error) {
+	r := s.req
+	first := s.j.state.pushedAs(r.Kind, r.Branch, r.New)
+	if first == nil {
+		return nil, nil
+	}
+	heads, err := s.far(ctx, r.Branch, developBranch)
+	if err != nil {
+		return nil, err
+	}
+	if heads[r.Branch] != r.New {
+		return nil, nil
+	}
+	e := s.line(evSame)
+	e.Earlier = first.Nonce
+	if err := s.j.note(e); err != nil {
+		return nil, err
+	}
+	return s.j.state.byNonce[r.Nonce], nil
 }
 
 // checkFiles looks at the files that a push needs.
@@ -208,20 +239,29 @@ func (s *session) settle(ctx context.Context, r *request) error {
 	}
 }
 
-// after gives out that the request is pushed, and starts or finds its run when
-// that is still to be done.
-func (s *session) after(ctx context.Context, r *request, noted bool) error {
-	p := s.p
-	o := about(r.Request)
-	o.Word, o.Origin, o.Runs, o.Noted, o.line = Pushed, r.New, r.runIDs(), noted, r.lastLine()
+// after gives out that the request asked is pushed, by itself or by an earlier
+// one, and starts or finds the run when that is still to be done. The lead has no
+// word about the run under the nonce of a request that an earlier one had
+// pushed, so what the journal knows of it is given out too.
+func (s *session) after(ctx context.Context, asked *request, noted bool) error {
+	p, r := s.p, asked
+	if asked.same != nil {
+		r = asked.same
+	}
+	r.answer = asked.Nonce
+	o := r.about()
+	o.Word, o.Origin, o.Runs, o.Noted, o.line = Pushed, r.New, r.runIDs(), noted, asked.lastLine()
 	if err := p.say(o); err != nil {
 		return err
 	}
-	o = about(r.Request)
+	o = r.about()
 	if len(r.starts) == 0 && r.Kind == KindFeature {
 		return p.finish(o, s.start(ctx, r))
 	}
 	if n := len(r.starts); n > 0 && (r.starts[n-1].found() || r.starts[n-1].many || r.starts[n-1].refused) {
+		if asked != r {
+			return s.sayRun(r, r.knownRun(), true)
+		}
 		return nil
 	}
 	return p.finish(o, s.await(ctx, r))
@@ -292,7 +332,7 @@ func (s *session) await(ctx context.Context, r *request) error {
 			v := st.broken()
 			return &refusal{word: v.word, detail: v.detail, runs: r.runIDs(), line: v.line}
 		}
-		o := about(r.Request)
+		o := r.about()
 		o.Word, o.Runs, o.line = RunStarted, r.runIDs(), st.line
 		return s.p.say(o)
 	}
@@ -470,11 +510,11 @@ func (p *Program) Again(ctx context.Context, commit string) error {
 		return p.finish(Outcome{New: commit}, err)
 	}
 	defer s.w.remove()
-	r := s.j.state.feature("", commit)
+	r := s.j.state.pushedAs(KindFeature, "", commit)
 	if r == nil {
 		return p.finish(Outcome{New: commit}, refuse(NoRun, "not-pushed"))
 	}
-	o := about(r.Request)
+	o := r.about()
 	v, err := s.verdict(ctx, r)
 	if err != nil {
 		return p.finish(o, err)
@@ -482,13 +522,31 @@ func (p *Program) Again(ctx context.Context, commit string) error {
 	if v.word == RunBroken || v.word == NoRun {
 		return p.finish(o, s.start(ctx, r))
 	}
-	return s.sayVerdict(r, v)
+	return s.sayRun(r, v, false)
 }
 
-func (s *session) sayVerdict(r *request, v judged) error {
-	o := about(r.Request)
-	o.Word, o.Detail, o.Runs, o.failed, o.line = v.word, v.detail, r.runIDs(), v.failed, v.line
+// sayRun gives out how the runs of the request stand. noted says that this is
+// from the journal alone.
+func (s *session) sayRun(r *request, v judged, noted bool) error {
+	o := r.about()
+	o.Word, o.Detail, o.Runs, o.failed, o.line, o.Noted = v.word, v.detail, r.runIDs(), v.failed, v.line, noted
 	return s.p.say(o)
+}
+
+// knownRun says what the journal knows of the runs of a request whose newest
+// start is known to have a run or none that counts.
+func (r *request) knownRun() judged {
+	st := r.failedStart()
+	if st == nil {
+		st = r.starts[len(r.starts)-1]
+	}
+	switch {
+	case st.refused || st.many:
+		return st.broken()
+	case st.word != "":
+		return judged{word: st.word, detail: st.line.Detail, failed: st.line.Failed, line: st.line}
+	}
+	return judged{word: RunStarted, line: st.line}
 }
 
 // Verdict asks GitHub for the state of the runs that the journal notes, and
@@ -515,7 +573,7 @@ func (p *Program) Verdict(ctx context.Context, commit string) error {
 			continue
 		}
 		any = true
-		o := about(r.Request)
+		o := r.about()
 		if r.open {
 			if err := s.settle(ctx, r); err != nil {
 				if err := p.finish(o, err); err != nil {
@@ -536,12 +594,12 @@ func (p *Program) Verdict(ctx context.Context, commit string) error {
 		}
 		v, err := s.verdict(ctx, r)
 		if err != nil {
-			if err := p.finish(about(r.Request), err); err != nil {
+			if err := p.finish(r.about(), err); err != nil {
 				return err
 			}
 			continue
 		}
-		if err := s.sayVerdict(r, v); err != nil {
+		if err := s.sayRun(r, v, false); err != nil {
 			return err
 		}
 	}

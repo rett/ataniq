@@ -268,7 +268,7 @@ func (s *session) sameTree(ctx context.Context, a, b string) (bool, error) {
 // localRun is the half of check j that needs no network: the feature was
 // pushed by this program at exactly head, and a run is noted for it.
 func (s *session) localRun() (*request, error) {
-	f := s.j.state.feature(s.req.Feature, s.req.Head)
+	f := s.j.state.pushedAs(KindFeature, s.req.Feature, s.req.Head)
 	if f == nil {
 		return nil, refuse(NoRun, "not-pushed")
 	}

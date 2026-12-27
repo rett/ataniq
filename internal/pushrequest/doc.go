@@ -37,6 +37,9 @@
 //     commit, the push counts as made. If it still holds the old commit, every
 //     check is made again, and the push with the same lease. If it holds another
 //     commit, the word is unclear and nothing goes on.
+//   - A request with a new nonce for what an earlier one pushed makes no effect
+//     when GitHub's branch still stands at that commit. The journal notes it with
+//     the nonce of the earlier one, and it is answered from that one's lines.
 //   - A start that was announced is never made again by the program, because
 //     GitHub gives a start no number of ours to ask for. Its run is looked for:
 //     the one run that a start by hand made on the branch after the runs that were

@@ -243,6 +243,16 @@ An outcome looks like this:
 | `not-read` | GitHub could not be read. Nothing was sent |
 | `stopped` | The program had to stop. The operator looks |
 
+**The same commit asked for again.** A request with a new nonce for a commit that
+this program already pushed to that branch is answered like a repeat of the
+earlier request, as long as GitHub's branch stands at that commit: `pushed`, and
+then what the journal knows of its run. Both have the new nonce, and so has each
+later word about that commit. Nothing is pushed and no run is started a second
+time. The journal notes the new nonce as used, with the earlier one. What the new
+request says of `old`, `head` and `feature` is not looked at then: the outcome
+shows what was pushed. When GitHub holds another commit, or when somebody else
+pushed this one, the checks decide as for any request.
+
 A nonce is done once. After `pushed`, `tip-moved`, `shape`, `not-forward`,
 `origin-moved`, `run-failed`, and a `scan` that is the commit's fault, a repeat
 gives the noted outcome, and the lead needs a new request. After any other word

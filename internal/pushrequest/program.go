@@ -135,6 +135,11 @@ func about(r Request) Outcome {
 // noted returns the outcome that the journal holds for a request, or false
 // when the request is still to be done.
 func (r *request) noted() (Outcome, bool) {
+	if r.same != nil {
+		o, ok := r.same.noted()
+		o.Nonce, o.line = r.Nonce, r.lastLine()
+		return o, ok
+	}
 	o := about(r.Request)
 	o.Noted, o.line = true, r.lastLine()
 	switch {
@@ -205,10 +210,14 @@ func (p *Program) Status(commit string) error {
 				o.Word, o.Detail = Unclear, "not-there"
 			}
 		}
-		if n := len(r.starts); r.pushed && n > 0 {
-			if r.failed() {
+		by := r
+		if r.same != nil {
+			by = r.same
+		}
+		if n := len(by.starts); by.pushed && n > 0 {
+			if by.failed() {
 				o.Word = RunFailed
-			} else if w := r.starts[n-1].word; w != "" {
+			} else if w := by.starts[n-1].word; w != "" {
 				o.Word = w
 			}
 		}
