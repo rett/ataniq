@@ -421,3 +421,26 @@ func TestParseCommitsChecksContextAndDeadlineBetweenCommits(t *testing.T) {
 		t.Errorf("a cancelled context: %v", err)
 	}
 }
+
+// TestParseCommitIsTheReviewsReader: the exported reader gives the same fields
+// and the same errors as a review, and has the review's bound on an object.
+func TestParseCommitIsTheReviewsReader(t *testing.T) {
+	const id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	head := "tree " + id + "\nparent " + id + "\nauthor A <a@example.invalid> 1 +0000\ncommitter A <a@example.invalid> 1 +0000\n"
+	c, err := ParseCommit(id, []byte(head+"\nsubject\n"))
+	if err != nil || c.ID != id || len(c.Parents) != 1 || c.Subject != "subject" {
+		t.Fatalf("ParseCommit = %+v, %v", c, err)
+	}
+	for name, tc := range map[string]struct {
+		raw  string
+		want error
+	}{
+		"another encoding": {head + "encoding UTF-16\n\nx\n", ErrCommitEncoding},
+		"no headers":       {"\nx\n", ErrCommitFormat},
+		"too long":         {head + "\n" + strings.Repeat("x", maxCommitObject), ErrLimit},
+	} {
+		if _, err := ParseCommit(id, []byte(tc.raw)); !errors.Is(err, tc.want) {
+			t.Errorf("%s: %v, want %v", name, err, tc.want)
+		}
+	}
+}
