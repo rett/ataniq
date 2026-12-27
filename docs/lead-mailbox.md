@@ -128,7 +128,7 @@ The word tells the lead what to do next:
 | `run-passed` | The checks of `new` passed. A feature can now be merged, and the merge asked for. |
 | `malformed` | The request was not in form; `detail` says where. Write a new one in the right form, with a new nonce. |
 | `not-supported` | This kind of request cannot be asked for yet. Do not repeat it. |
-| `tip-moved` | Your branch moved after the request. Ask again for the commit that it holds. |
+| `tip-moved` | Your branch does not stand at `new`. Ask again for the commit that it holds. For a merge it is your branch `ataniq/develop-next`, not your develop. |
 | `shape` | The commit is not built as asked; `detail` says what is wrong. Build it again, then ask again. |
 | `not-forward` | Bring in the commit that is missing (your `old`, or develop at `origin`) and ask again. |
 | `scan` | With `secret-found` or `name-found`, take it out of the history; a later commit does not help. With `encoding`, write the commit again in UTF-8. Any other `detail` is about the scanner or the size of what is new: wait. |
@@ -139,7 +139,7 @@ The word tells the lead what to do next:
 | `run-broken` | A run ended without a verdict. It says nothing about your work: change nothing for it and wait. The operator can start it again. |
 | `run-waits` | The run is at work or not listed yet. Wait. |
 | `review-open` | The review record is missing, not in its form, or has something high open. Wait for the review. |
-| `develop-open` | The feature holds a merge that is still on its way to develop. Wait for that push. |
+| `develop-open` | The feature holds a merge that is still on its way to develop. Wait for that push. When that merge was refused, [build it again](push-request.md#the-leads-steps-for-a-merge). |
 | `unclear` | A push was tried, and GitHub does not show it. Do not ask again; the operator looks. |
 | `not-read` | GitHub could not be read. It says nothing about your work: wait. The same request can be tried again. |
 | `stopped` | The program had to stop. Wait; the operator looks. |

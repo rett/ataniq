@@ -198,6 +198,13 @@ func (l *lab) farHead(branch string) string {
 	return l.gitIn(l.far, "for-each-ref", "--format=%(objectname)", "refs/heads/"+branch)
 }
 
+// uncollect takes a collected branch of the lead out of the mirror, as a
+// collection does after the lead has deleted it.
+func (l *lab) uncollect(branch string) {
+	l.t.Helper()
+	l.gitIn(l.s.Mirror, "update-ref", "-d", "refs/leads/lead/heads/"+branch)
+}
+
 // file is one file of a request tree.
 type file struct{ mode, name, text string }
 
@@ -248,14 +255,15 @@ func (l *lab) feature(name string, files map[string]string) Request {
 }
 
 // tested pushes a feature, lets its run pass, and collects and asks for the
-// merge into develop, with a review record.
+// merge into develop, with a review record. The lead's own develop stays at old.
 func (l *lab) tested(name string) Request {
 	l.t.Helper()
 	f := l.feature(name, map[string]string{name + ".txt": "x\n"})
 	l.want(l.push(), Pushed, RunStarted)
 	l.gh.end("success")
 	r := Request{Version: 1, Kind: KindDevelop, Branch: "develop", Old: l.develop, Head: f.New, Feature: f.Branch, New: l.merge(l.develop, f.New)}
-	l.collect("develop", r.New)
+	l.collect(developBranch, r.Old)
+	l.collect(DevelopNextBranch, r.New)
 	l.record(r.Old, r.Head, 0)
 	r.Nonce = l.request(r)
 	return r

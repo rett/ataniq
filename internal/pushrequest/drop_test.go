@@ -208,7 +208,7 @@ func TestMergedBranchGoesToo(t *testing.T) {
 		l.want(l.push(), Pushed, RunStarted)
 		l.gh.end("success")
 		r := Request{Kind: KindDevelop, Branch: "develop", Old: l.develop, Head: f.New, Feature: f.Branch, New: l.merge(l.develop, f.New)}
-		l.collect("develop", r.New)
+		l.collect(DevelopNextBranch, r.New)
 		l.record(r.Old, r.Head, 0)
 		l.request(r)
 		l.gh.add(eventPush, "develop", r.New)

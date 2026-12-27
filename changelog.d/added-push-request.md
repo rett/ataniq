@@ -1,10 +1,12 @@
 - `ataniq-push-request` checks a push that a managed lead asked for and sends
   the collected commit to GitHub. The lead puts one request file on its branch
-  `ataniq/requests`. The program compares it with the mirror and with GitHub,
-  runs a secret scan and a private-name scan over everything new, holds
-  `.github/` and the listed scripts to GitHub's `develop` or to contents that
-  the owner accepted, and wants a passed test run and a review record before a
-  merge goes to `develop`. A commit whose test run failed is refused under every
+  `ataniq/requests`. A merge into `develop` is taken from the lead's branch
+  `ataniq/develop-next`, so its own `develop` moves only after the push. No
+  branch `ataniq/...` goes to GitHub. The program compares the request with the
+  mirror and with GitHub, runs a secret scan and a private-name scan over
+  everything new, holds `.github/` and the listed scripts to GitHub's `develop`
+  or to contents that the owner accepted, and wants a passed test run and a
+  review record before a merge goes to `develop`. A commit whose test run failed is refused under every
   branch name. It pushes one commit id with git's lease, reads GitHub back,
   starts the test workflow once, also when a new request asks for the same
   commit again, and gives each outcome as one line of JSON with a fixed word. When its settings say so, it deletes a feature branch on GitHub once the

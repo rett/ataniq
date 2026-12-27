@@ -105,6 +105,41 @@ func TestTipMoved(t *testing.T) {
 	l.untouched()
 }
 
+// TestMergeTipMoved is check b for a merge: only develop-next counts, and the
+// lead's own develop never stands in for it.
+func TestMergeTipMoved(t *testing.T) {
+	for name, prepare := range map[string]func(l *lab, r Request){
+		"the merge is on develop only": func(l *lab, r Request) { l.collect(DevelopNextBranch, r.Old) },
+		"there is no develop-next":     func(l *lab, _ Request) { l.uncollect(DevelopNextBranch) },
+		"develop-next went on after it": func(l *lab, r Request) {
+			l.collect(DevelopNextBranch, l.commit(r.New, map[string]string{"x": "x\n"}, "x"))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newLab(t)
+			r := l.tested("one")
+			before := l.pushes()
+			l.collect(developBranch, r.New)
+			prepare(l, r)
+			l.refused(l.check(), TipMoved, "collected")
+			if o := l.refused(l.push(), TipMoved, "collected"); o.Branch != developBranch {
+				t.Errorf("the outcome names the branch %q", o.Branch)
+			}
+			// That is final: a new request is needed once the branch is right.
+			l.collect(DevelopNextBranch, r.New)
+			if o := l.refused(l.push(), TipMoved, "collected"); !o.Noted {
+				t.Error("a closed request was checked again")
+			}
+			if l.pushes() != before {
+				t.Fatal("GitHub moved")
+			}
+			l.gh.add(eventPush, developBranch, r.New)
+			l.request(r)
+			l.want(l.push(), Pushed, RunStarted)
+		})
+	}
+}
+
 // TestNothingOfTheRequestBranch is check c.
 func TestNothingOfTheRequestBranch(t *testing.T) {
 	l := newLab(t)
@@ -284,7 +319,7 @@ func TestMergeShape(t *testing.T) {
 	} {
 		r := d
 		tc.change(&r)
-		l.collect("develop", r.New)
+		l.collect(DevelopNextBranch, r.New)
 		l.collect("feature/keep", unrelated)
 		l.request(r)
 		if o := l.push()[0]; o.Word != tc.word || o.Detail != tc.detail {

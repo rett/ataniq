@@ -193,12 +193,54 @@ To send the merge of a feature to `develop`:
 }
 ```
 
+`branch` is the branch on GitHub, so it is always `develop`. The commit itself is
+taken from the lead's branch `ataniq/develop-next`, and only from there: the
+collected branch must stand exactly at `new`. The lead's own `develop` is not
+looked at for this. No branch `ataniq/...` ever goes to GitHub.
+
 `new` is a merge commit with exactly two parents, `old` and then `head`. `head`
 is the tested commit of the feature. It must contain `old`, so that the merge has
 the same files as `head`. `members` may be left out. It holds at most two
 commits, and each must be contained in `head`.
 
 A kind `letter` is refused as `not-supported` for now.
+
+### The lead's steps for a merge
+
+The lead's own `develop` stays where it is until the push is made, so there is
+nothing to move back after a refusal. The feature is pushed and its run passed
+before the first step.
+
+1. Make the merge on `ataniq/develop-next`, from the commit that GitHub's
+   `develop` holds. That commit is `old`:
+
+   ```sh
+   git switch -C ataniq/develop-next OLD
+   git merge --no-ff -m "Merge branch 'feature/login-page' into develop" feature/login-page
+   ```
+
+   Give the message: the one that git makes names `ataniq/develop-next`, and it
+   would be public.
+2. Ask: write the request on `ataniq/requests`, with the merge as `new`.
+3. Wait for `pushed`, or for a refusal that is final. Until then change nothing on
+   `ataniq/develop-next`, also after a word with which the same request can be
+   tried again: a branch that moved is `tip-moved`, and that is final for the
+   request.
+4. After `pushed` bring the own `develop` forward to that commit:
+
+   ```sh
+   git switch develop
+   git merge --ff-only NEW
+   ```
+
+`ataniq/develop-next` may stay as it is, or be deleted. The next merge starts at
+step 1 again. The branch holds one merge at a time.
+
+**After a refusal that is final** the refused merge is still on
+`ataniq/develop-next`. It counts as [on its way](#a-merge-that-is-on-its-way) as
+long as it is there. Do step 1 again and ask with a new nonce, or delete the branch
+when the merge is not wanted any more. A feature that does not hold that merge is
+not hindered meanwhile.
 
 ## The checks
 
@@ -207,7 +249,7 @@ They run in this order, and the first that does not pass ends the push.
 | Check | Rule | Word |
 | --- | --- | --- |
 | a | The request has the form above and its nonce is new | `malformed` |
-| b | The collected branch stands exactly at `new` | `tip-moved` |
+| b | The collected branch stands exactly at `new`. For `develop` that is the lead's `ataniq/develop-next` | `tip-moved` |
 | c | `new` holds nothing of the request branch, and no path twice in one tree | `shape` |
 | d | `new` contains `old` | `not-forward` |
 | e | Neither scanner finds anything in what is new | `scan` |
@@ -224,8 +266,15 @@ Then one commit goes to one branch, with git's lease on `old`, and GitHub is rea
 again. After a feature the test workflow is started once and its run looked for.
 After `develop` the run that starts by itself is looked for.
 
+### A merge that is on its way
+
 For check l a merge is on its way when a request for it is open, or when the
-lead's collected `develop` holds it and GitHub's does not.
+lead's collected `ataniq/develop-next` or its collected `develop` holds it and
+GitHub's `develop` does not. The lead's `develop` counts because a feature can be
+cut from it. A request that was refused and can be tried again is open, so its merge
+stays on its way also after the lead has built `ataniq/develop-next` again. To
+close such a request, the lead puts the same request on `ataniq/requests` once
+more after that. The answer is `tip-moved`, which is final.
 
 ### The branch of a merged feature
 
@@ -287,7 +336,7 @@ message to the reader.
 | `run-passed` | The run passed. A feature can now be merged and asked for |
 | `malformed` | The request is not in form, see `detail`. Write a new one in the right form, with a new nonce |
 | `not-supported` | This kind cannot be asked for yet. Do not repeat it |
-| `tip-moved` | The branch moved after the request. Ask again for the commit that it holds |
+| `tip-moved` | The branch does not stand at `new`. Ask again for the commit that it holds. For a merge the branch is `ataniq/develop-next`, never the own `develop` |
 | `shape` | The commit is not built as asked: see `detail`, build it again |
 | `not-forward` | Bring in the commit that is missing (`old`, or GitHub's `develop` in `origin`) and ask again |
 | `scan` | `secret-found` or `name-found`: take it out of the history, a later commit does not help. `encoding`: write the commit again in UTF-8. Any other `detail` is about the scanner or the size of what is new: wait for the operator |
@@ -298,7 +347,7 @@ message to the reader.
 | `run-broken` | The run ended without a verdict, for example with a lost runner, a time-out or a cancel. It says nothing about the commit: wait. The operator can start it again |
 | `run-waits` | The run is at work or not listed yet. Wait |
 | `review-open` | The review record is missing, not in its form, or has something high open. Wait for the review |
-| `develop-open` | The feature holds a merge that is on its way to `develop`. Wait for that push |
+| `develop-open` | The feature holds a merge that is on its way to `develop`. Wait for that push. When that merge was refused, [build it again](#the-leads-steps-for-a-merge) |
 | `unclear` | A push was tried, and GitHub does not show it. Do not ask again. The operator looks |
 | `branch-deleted` | The merge was pushed to `develop`, and the feature branch is gone on GitHub. Nothing to do. A later push of that name is one of a new branch, with `old` as `none` |
 | `branch-kept` | The merge was pushed to `develop`, and the feature branch may still be on GitHub. Nothing to do. The operator looks after it |
