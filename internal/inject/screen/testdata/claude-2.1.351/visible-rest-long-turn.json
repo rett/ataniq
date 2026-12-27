@@ -1,0 +1,19 @@
+{
+ "source": "capture/launch-5/0214",
+ "description": "at rest after a turn of 10m 53s",
+ "cols": 80,
+ "rows": 24,
+ "cursor_x": 2,
+ "cursor_y": 21,
+ "cursor_hidden": false,
+ "alt_screen": true,
+ "title": "Branch commit and check result",
+ "faint": [],
+ "want": {
+  "known": true,
+  "composer": true,
+  "composer_empty": true,
+  "cursor_in_composer": true,
+  "mode": "acceptEdits"
+ }
+}

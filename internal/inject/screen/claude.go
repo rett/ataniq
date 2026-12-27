@@ -106,7 +106,8 @@ var claudeGrammars = map[string]claudeGrammar{
 	// Each line is named by the recorded screens that show it.
 	"2.1.351": {
 		lines: map[string]claudeFooter{
-			// accept-idle-after-turn, offline-interrupted-cleared. Also every
+			// accept-idle-after-turn, visible-rest-long-turn,
+			// visible-rest-interrupted, offline-interrupted-cleared. Also every
 			// composer that holds something, whether the client works or not:
 			// offline-text, offline-working-text and the others.
 			"  ⏵⏵ accept edits on (shift+tab to cycle)": {mode: "acceptEdits"},
@@ -121,6 +122,13 @@ var claudeGrammars = map[string]claudeGrammar{
 			"  ⏵⏵ accept edits on (shift+tab to cycle) · esc to interrupt · ← for agents": {mode: "acceptEdits", working: true},
 			// accept-background-running.
 			"  ⏵⏵ accept edits on · 1 shell · esc to interrupt · ↓ to manage": {mode: "acceptEdits", working: true, shell: true},
+			// visible-shell-open.
+			"  ⏵⏵ accept edits on · 1 shell · esc to interrupt · ← for agents · ↓ to manage": {mode: "acceptEdits", working: true, shell: true},
+			// visible-agent-started, visible-refused-command. It says nothing of a
+			// background task: it stays for a while after the agent has ended
+			// (visible-agent-ended).
+			"  ⏵⏵ accept edits on · /tasks to see subagents · esc to interrupt": {mode: "acceptEdits", working: true},
+			// A resting line with a shell count or with /tasks is not recorded.
 		},
 		// offline-paste-collapsed, offline-paste-after-text,
 		// offline-working-paste-collapsed.
@@ -138,12 +146,19 @@ var (
 	claudeShells       = regexp.MustCompile(`^[1-9][0-9]* shells?$`)
 	claudeShellsStatus = regexp.MustCompile(` · [1-9][0-9]* shells? still running$`)
 	// claudeFinished is the one recorded line that starts with a sign and stands
-	// over a client at rest: "✻ Baked for 31s · done 11:17 AM". The verb varies.
-	claudeFinished = regexp.MustCompile(`^✻ \pL+ for [0-9]+s · done [0-9]{1,2}:[0-9]{2} [AP]M$`)
+	// over a client at rest: "✻ Baked for 31s · done 11:17 AM", with minutes after a
+	// longer turn: "✻ Cogitated for 10m 53s · done 2:32 PM" (visible-rest-long-turn,
+	// accept-rest-minutes). The verb varies. A weekday before the clock is recorded
+	// only further up, over an older turn (visible-working-old-finished), and hours
+	// not at all: neither is taken for rest.
+	claudeFinished = regexp.MustCompile(`^✻ \pL+ for (?:(?:[1-9]|[1-5][0-9])m )?[0-9]+s · done [0-9]{1,2}:[0-9]{2} [AP]M$`)
 )
 
-// claudeSigns are the turning signs that start the working line.
-const claudeSigns = "·✢✳✶✻✽"
+// claudeSigns are the turning signs that start the working line. The ASCII '*' is
+// one of them (visible-working-star, visible-shell-closed). Over a composer that
+// holds text this line is the screen's only sign of work, so a sign that is missing
+// here hides a turn whose report is late or lost.
+const claudeSigns = "·✢✳✶✻✽*"
 
 // workingLine reports whether the last block of rows above the composer, whose
 // upper rule is row upper, is the line of a client that works: "✽ Marinating…

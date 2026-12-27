@@ -2,6 +2,7 @@ package screen
 
 import (
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -681,9 +682,10 @@ func TestClaude325ReadingsUnchanged(t *testing.T) {
 }
 
 // TestAcceptEditsFixtures: the screens of claude 2.1.351 that were recorded from
-// a managed lead are these eight, each a blank composer with a hidden cursor
-// under an accept-edits footer. The cursor keeps every one of them from reading
-// as empty. The ones recorded offline are in TestOfflineFixtures351.
+// a managed lead with a hidden cursor are these nine, each a blank composer under
+// an accept-edits footer. The cursor keeps every one of them from reading as
+// empty. The ones with a visible cursor are in TestVisibleFixtures351, the ones
+// recorded offline in TestOfflineFixtures351.
 func TestAcceptEditsFixtures(t *testing.T) {
 	base := Reading{Known: true, Composer: true, Mode: "acceptEdits"}
 	working, background := base, base
@@ -692,6 +694,7 @@ func TestAcceptEditsFixtures(t *testing.T) {
 	want := map[string]Reading{
 		"accept-start":              working,
 		"accept-idle-after-turn":    base,
+		"accept-rest-minutes":       base,
 		"accept-working":            working,
 		"accept-background-running": background,
 		"accept-refused-tool":       working,
@@ -700,17 +703,62 @@ func TestAcceptEditsFixtures(t *testing.T) {
 		"accept-continue-start":     working,
 	}
 	for _, l := range loadAll(t) {
-		if l.runtime != "claude" || l.version != "2.1.351" || strings.HasPrefix(l.name, "offline-") {
+		if l.runtime != "claude" || l.version != "2.1.351" || strings.HasPrefix(l.name, "offline-") || strings.HasPrefix(l.name, "visible-") {
 			continue
 		}
 		w, ok := want[l.name]
 		if !ok {
-			t.Errorf("%s: not one of the eight recorded screens", l.name)
+			t.Errorf("%s: not one of the nine recorded screens", l.name)
 			continue
 		}
 		delete(want, l.name)
 		if !l.fix.CursorHidden {
 			t.Errorf("%s: recorded with a visible cursor", l.name)
+		}
+		if got := withoutEnd(recogniserFor(t, l).Read(l.snap())); !reflect.DeepEqual(got, w) {
+			t.Errorf("%s:\n got  %+v\n want %+v", l.name, got, w)
+		}
+	}
+	for name := range want {
+		t.Errorf("no fixture %s", name)
+	}
+}
+
+// TestVisibleFixtures351: the screens of claude 2.1.351 that were recorded from a
+// managed lead with a visible cursor are these eleven, each an empty composer under
+// an accept-edits footer. Two of them are at rest. Only a shell count in the footer
+// says that a background task runs: the footer that names /tasks is there after the
+// agent has ended too.
+func TestVisibleFixtures351(t *testing.T) {
+	rest := Reading{Known: true, Composer: true, ComposerEmpty: true, CursorInComposer: true, Mode: "acceptEdits"}
+	working, background := rest, rest
+	working.Working = true
+	background.Working, background.BackgroundTask = true, true
+	want := map[string]Reading{
+		"visible-rest-long-turn":       rest,
+		"visible-rest-interrupted":     rest,
+		"visible-shell-open":           background,
+		"visible-working-long":         working,
+		"visible-working-old-finished": working,
+		"visible-working-star":         working,
+		"visible-shell-closed":         working,
+		"visible-agent-started":        working,
+		"visible-agent-ended":          working,
+		"visible-agent-gone":           working,
+		"visible-refused-command":      working,
+	}
+	for _, l := range loadAll(t) {
+		if !strings.HasPrefix(l.name, "visible-") {
+			continue
+		}
+		w, ok := want[l.name]
+		if !ok || l.runtime != "claude" || l.version != "2.1.351" {
+			t.Errorf("%s %s %s: not one of the eleven recorded screens", l.runtime, l.version, l.name)
+			continue
+		}
+		delete(want, l.name)
+		if l.fix.CursorHidden {
+			t.Errorf("%s: recorded with a hidden cursor", l.name)
 		}
 		if got := withoutEnd(recogniserFor(t, l).Read(l.snap())); !reflect.DeepEqual(got, w) {
 			t.Errorf("%s:\n got  %+v\n want %+v", l.name, got, w)
@@ -791,6 +839,9 @@ func TestFootersArePerVersion(t *testing.T) {
 		"  ⏵⏵ accept edits on (shift+tab to cycle) · ← for agents · esc to interrupt",
 		"  ⏵⏵ accept edits on · esc to interrupt · 1 shell · ↓ to manage",
 		"  ⏵⏵ accept edits on · 1 shell · ↓ to manage · esc to interrupt",
+		"  ⏵⏵ accept edits on · 1 shell · ← for agents · esc to interrupt · ↓ to manage",
+		"  ⏵⏵ accept edits on · esc to interrupt · 1 shell · ← for agents · ↓ to manage",
+		"  ⏵⏵ accept edits on · esc to interrupt · /tasks to see subagents",
 		"  esc to interrupt · ⏵⏵ accept edits on (shift+tab to cycle)",
 		// Another number of blanks.
 		"   ⏵⏵ accept edits on (shift+tab to cycle)",
@@ -806,9 +857,13 @@ func TestFootersArePerVersion(t *testing.T) {
 		"  ⏵⏵ accept edits on · 1 shell",
 		"  ⏵⏵ accept edits on · 1 shell · ↓ to manage",
 		"  ⏵⏵ accept edits on · 1 shell · esc to interrupt",
+		"  ⏵⏵ accept edits on · 1 shell · ← for agents · ↓ to manage",
+		"  ⏵⏵ accept edits on · /tasks to see subagents",
 		"  ⏵⏵ accept edits on · esc to interrupt · ↓ to manage",
 		// Another count.
 		"  ⏵⏵ accept edits on · 2 shells · esc to interrupt · ↓ to manage",
+		"  ⏵⏵ accept edits on · 2 shells · esc to interrupt · ← for agents · ↓ to manage",
+		"  ⏵⏵ accept edits on · 2 shells · /tasks to see subagents · esc to interrupt",
 		"  ⏵⏵ accept edits on · 0 shells · esc to interrupt · ↓ to manage",
 		"  ⏵⏵ accept edits on · 1 shells · esc to interrupt · ↓ to manage",
 		// Other words.
@@ -1002,7 +1057,8 @@ func TestHoldsOnly(t *testing.T) {
 
 // TestWorkingLine351: the last block above the composer that starts at the first
 // column with a turning sign means that the client works, whatever the composer
-// holds and the footer says. Only the recorded finished line does not.
+// holds and the footer says. Only the finished line in its two recorded forms does
+// not: after seconds, and after minutes and seconds.
 func TestWorkingLine351(t *testing.T) {
 	l := fixtureNamed(t, "claude", "accept-idle-after-turn")
 	rec := recogniserFor(t, l)
@@ -1054,8 +1110,21 @@ func TestWorkingLine351(t *testing.T) {
 		"finished, another sign":   {[]string{"✽ Baked for 31s · done 11:17 AM", ""}, true},
 		"finished, no time":        {[]string{"✻ Baked for 31s", ""}, true},
 		"finished, two verbs":      {[]string{"✻ Baked it for 31s · done 11:17 AM", ""}, true},
-		"finished, minutes":        {[]string{"✻ Baked for 1m 3s · done 11:17 AM", ""}, true},
+		"finished, minutes":        {[]string{"✻ Baked for 1m 3s · done 11:17 AM", ""}, false},
+		"finished, 59 minutes":     {[]string{"✻ Baked for 59m 59s · done 2:32 PM", ""}, false},
+		"finished, 0 minutes":      {[]string{"✻ Baked for 0m 31s · done 11:17 AM", ""}, true},
+		"finished, a leading zero": {[]string{"✻ Baked for 01m 3s · done 11:17 AM", ""}, true},
+		"finished, 60 minutes":     {[]string{"✻ Baked for 60m 3s · done 11:17 AM", ""}, true},
+		"finished, minutes alone":  {[]string{"✻ Baked for 2m · done 11:17 AM", ""}, true},
+		"finished, two blanks":     {[]string{"✻ Baked for 1m  3s · done 11:17 AM", ""}, true},
+		"finished, no blank":       {[]string{"✻ Baked for 1m3s · done 11:17 AM", ""}, true},
+		"finished, an hour":        {[]string{"✻ Baked for 1h 2m 3s · done 11:17 AM", ""}, true},
+		"finished, a weekday":      {[]string{"✻ Sautéed for 1m 47s · done Thursday 11:43 AM", ""}, true},
+		"minutes, another sign":    {[]string{"✽ Baked for 1m 3s · done 11:17 AM", ""}, true},
+		"minutes, the sign *":      {[]string{"* Baked for 1m 3s · done 11:17 AM", ""}, true},
+		"minutes, more behind it":  {[]string{"✻ Baked for 1m 3s · done 11:17 AM · more", ""}, true},
 		"finished, 24 hours":       {[]string{"✻ Baked for 31s · done 23:17", ""}, true},
+		"minutes, 24 hours":        {[]string{"✻ Baked for 1m 3s · done 23:17", ""}, true},
 		"finished, more behind it": {[]string{finished + " · more", ""}, true},
 		"finished, a row below":    {[]string{finished, tip, ""}, true},
 
@@ -1070,7 +1139,7 @@ func TestWorkingLine351(t *testing.T) {
 		"an error line":             {[]string{"∷ API Error: Connection refused", ""}, false},
 		"a menu under text":         {append([]string{"● Some text.", ""}, menu...), false},
 		"a menu, a sign further up": {append([]string{"✽" + verb, "", "● Some text.", ""}, menu...), false},
-		"a sign that is not known":  {[]string{"*" + verb, ""}, false},
+		"a sign that is not known":  {[]string{"+" + verb, ""}, false},
 		"a sign after one blank":    {[]string{" ✻" + verb, ""}, false},
 		// What remains: such a list as the last block reads as working, until
 		// anything is printed below it.
@@ -1107,6 +1176,7 @@ func TestWorkingLine351(t *testing.T) {
 	// Every recorded screen of the version, with the footer that says nothing:
 	// the line alone tells the working ones from the others.
 	const rest = "  ⏵⏵ accept edits on (shift+tab to cycle)"
+	lines := []string{"Marinating…", "Hullaballooing…", "Manifesting…", "Working…", "retrying in"}
 	seen := 0
 	for _, l := range loadAll(t) {
 		if l.runtime != "claude" || l.version != "2.1.351" {
@@ -1118,7 +1188,7 @@ func TestWorkingLine351(t *testing.T) {
 			continue
 		}
 		r := rows(l.text)
-		if strings.Contains(l.text, "Marinating…") || strings.Contains(l.text, "Hullaballooing…") || strings.Contains(l.text, "retrying in") {
+		if slices.ContainsFunc(lines, func(line string) bool { return strings.Contains(l.text, line) }) {
 			seen++
 			if !before.Working {
 				t.Errorf("%s: a client that works: %+v", l.name, before)
@@ -1136,8 +1206,8 @@ func TestWorkingLine351(t *testing.T) {
 			t.Errorf("%s with the resting footer: %+v, want Working %v", l.name, got, before.Working)
 		}
 	}
-	if seen != 14 {
-		t.Errorf("%d recorded screens of a client that works, want 14", seen)
+	if seen != 23 {
+		t.Errorf("%d recorded screens of a client that works, want 23", seen)
 	}
 
 	// 2.1.325 does not read the line: its footer shows the state.

@@ -1,0 +1,17 @@
+{
+ "source": "capture/launch-4/0036",
+ "description": "at rest after a turn of 1m 47s; the cursor is hidden",
+ "cols": 80,
+ "rows": 24,
+ "cursor_x": 2,
+ "cursor_y": 21,
+ "cursor_hidden": true,
+ "alt_screen": true,
+ "title": "Branch commit and check result",
+ "faint": [],
+ "want": {
+  "known": true,
+  "composer": true,
+  "mode": "acceptEdits"
+ }
+}

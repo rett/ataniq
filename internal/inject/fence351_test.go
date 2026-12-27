@@ -193,6 +193,35 @@ func TestFenceDelivers351(t *testing.T) {
 	})
 }
 
+// TestFenceStar351: the client also draws its working line behind the ASCII sign
+// '*' (visible-working-star). A turn that starts after the paste, with its report
+// lost or late, is seen in such a line too: there is a paste and no Enter.
+func TestFenceStar351(t *testing.T) {
+	messages := map[string]Message{
+		"one line":    {Text: message("m1", "").Header, Header: message("m1", "").Header},
+		"three lines": {Text: sampleText, Header: strings.SplitN(sampleText, "\n", 2)[0]},
+		"collapsed":   message("m2", "one\ntwo\nthree\nfour\nfive"),
+	}
+	for name, m := range messages {
+		for turn, late := range map[string]bool{"its report is lost": false, "its report is late": true} {
+			t.Run(name+", then a turn starts, "+turn, func(t *testing.T) {
+				f := newFake351(t)
+				rest, ok := strings.CutPrefix(f.line[0], "✻ ")
+				if !ok {
+					t.Fatalf("the working line starts with another sign: %q", f.line[0])
+				}
+				f.line = append([]string{"* " + rest}, f.line[1:]...)
+				f.at(stepSettle2, evTurn(late))
+				res := deliver(t, f, m)
+				wantResult(t, res, WrittenPaste, OutcomeNotSubmitted)
+				if !hasFailed(res.After, "state working") || len(f.submissions) != 0 {
+					t.Errorf("failed %q, submissions %q", res.After.Failed, f.submissions)
+				}
+			})
+		}
+	}
+}
+
 // TestFenceSecondCheckHeader: an idle that rests on the report alone passes the
 // second check with this message in a composer that the first check read as empty.
 // The header of an older message, or a message that was there before the paste,

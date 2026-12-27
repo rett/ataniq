@@ -158,8 +158,8 @@ because the profile it ran with denies a tool call instead of prompting.
 
 The attended runs, and every recorded screen of claude 2.1.325 and codex 0.169,
 came from an earlier prototype holder and fence, not from this library, and used
-single-line messages only. The screens of claude 2.1.351 came from a managed
-lead to which nothing was sent, and from offline sessions into which keys and
+single-line messages only. The screens of claude 2.1.351 came from managed
+leads to which no message was sent, and from offline sessions into which keys and
 pastes were written without this library's fence.
 That prototype is not the `ataniq-holder` of
 [the lead holder guide](lead-holder.md), whose injection is a disabled stub
@@ -289,11 +289,14 @@ not idle.
 
 ### claude 2.1.351
 
-The signals and the vetoes are those of 2.1.325. The screens differ, and two sets
-of them are recorded. In a managed lead this version draws its own cursor and
-hides the terminal's, on every screen of that set. The offline set comes from
-sessions started with `CLAUDE_CODE_ACCESSIBILITY=1`, which keeps the terminal's
-cursor visible: no login, a made-up key and no network, so no turn ever
+The signals and the vetoes are those of 2.1.325. The screens differ, and three
+sets of them are recorded. By default this version draws its own cursor and hides
+the terminal's: so it is on every screen of the first set, from a managed lead. The
+other two sets come from sessions started with `CLAUDE_CODE_ACCESSIBILITY=1`, which
+keeps the terminal's cursor visible. One is of a managed lead started with the agent
+kit's environment: at rest after a long turn and after an interrupted one, and at
+work, also with a background shell and after a background agent was started. The
+other was recorded offline: no login, a made-up key and no network, so no turn ever
 succeeded. The visible cursor stays visible in a menu too, so for this version it
 proves little. Its reading is therefore stricter:
 
@@ -307,12 +310,15 @@ proves little. Its reading is therefore stricter:
   | `⏵⏵ accept edits on (shift+tab to cycle) · esc to interrupt` | working |
   | `⏵⏵ accept edits on (shift+tab to cycle) · esc to interrupt · ← for agents` | working |
   | `⏵⏵ accept edits on · 1 shell · esc to interrupt · ↓ to manage` | working, with a background task |
+  | `⏵⏵ accept edits on · 1 shell · esc to interrupt · ← for agents · ↓ to manage` | working, with a background task |
+  | `⏵⏵ accept edits on · /tasks to see subagents · esc to interrupt` | working; nothing of a background task, because the line stays for a while after the agent has ended |
   | `paste again to expand` | nothing, as for 2.1.325; known only with the pasted-text marker in the composer |
 
   Any other line makes the screen unknown: another part, order or shell count,
   the notice `ctrl+c again to exit`, and the lines of the manual and plan modes,
-  which were recorded and are left unknown. 2.1.325 does not know the accept-edits
-  lines, and this version does not know the mode lines of 2.1.325.
+  which were recorded and are left unknown. A resting line with a shell count or
+  with `/tasks` is not recorded, so it is unknown too. 2.1.325 does not know the
+  accept-edits lines, and this version does not know the mode lines of 2.1.325.
 - **Composer.** Text on one, two and three rows, blanks, a collapsed paste
   (`[Pasted text #N +M lines]`) and the faint hints of an empty composer were
   recorded and are read as for 2.1.325. A paste of three lines was shown as text
@@ -338,13 +344,16 @@ proves little. Its reading is therefore stricter:
   `✽ Marinating… (2s · ↓ 142 tokens)`, or
   `✻ Connection refused — … · retrying in 1s · attempt 3/10`, wrapped onto an
   indented row. So the last block of rows above the composer is read. When it
-  starts at the first column with one of the signs `·`, `✢`, `✳`, `✶`, `✻` and
-  `✽`, the client works. Blank rows and the hint at the right edge may follow the
-  block, and a menu that touches the composer is passed over. One form is taken
-  for rest, by its shape and with any verb, alone on its row:
-  `✻ Baked for 31s · done 11:17 AM`. Every other form counts as working, so the
-  line can only make a screen less idle. 2.1.325 is read without this line,
-  because its footer shows the state.
+  starts at the first column with one of the signs `·`, `✢`, `✳`, `✶`, `✻`, `✽`
+  and the ASCII `*`, the client works. Blank rows and the hint at the right edge may
+  follow the block, and a menu that touches the composer is passed over. One form is
+  taken for rest, by its shape and with any verb, alone on its row:
+  `✻ Baked for 31s · done 11:17 AM`, and after a longer turn with 1 to 59 minutes
+  before the seconds, `✻ Cogitated for 10m 53s · done 2:32 PM`. Every other form
+  counts as working, so the line can only make a screen less idle: also one with
+  hours, and one with a weekday before the clock, which was recorded only further
+  up, over an older turn. The recorded interrupted turn left no such line. 2.1.325 is read
+  without this line, because its footer shows the state.
 - **Menus.** Settings, help and the model picker have no rule line directly above
   the last row, so their screens are unknown. The two start questions (the folder,
   a key in the environment) are not on the alternate screen and are unknown too.
@@ -368,15 +377,17 @@ are those of an empty composer at rest, and `StateHidden` is false. The working
 line refuses it, and so does the report, which says `working`.
 
 Not recorded for this version: a permission dialog, a survey, the notices of a
-signed-in session, and an idle screen of a managed lead with the visible cursor.
+signed-in session, a managed lead at rest before its first turn, and one at rest
+with a task still open. A survey, a notice or an indented question above a blank
+composer would read idle (see "Something above the composer" under
+[Limits](#limits-and-what-is-not-established)).
 The dialog marks of 2.1.325 are looked for on its screens as well, but they
 probably do not fit its permission dialog: the start questions of this version end
 in the lower-case line `enter to confirm · esc to cancel`, and the mark is
 `Esc to cancel`. Such a dialog would read as an unknown screen, and the lead as
 `unknown` and not `blocked`, unless the report says `blocked`. Nothing is written
-in either case. There is no send row for this version, and no canary run that
-delivers to its live client, before an idle screen of a managed lead with the
-visible cursor is recorded and read. Pass A is no such run: it takes two recorded
+in either case. There is no send row for this version yet, and no canary run
+delivers to its live client. Pass A is no such run: it takes two recorded
 screens of this version through the fence with a stand-in.
 
 #### Why nothing can be sent until a person acts
@@ -394,7 +405,8 @@ is sent: no paste and no Enter.
   removal key, and none has one yet (see
   [Removing the caller's own text](#removing-the-callers-own-text)).
 - **A screen of fewer than 80 columns.** It is unknown until it is made wider.
-- **A finished line in a form that is not recorded.** It reads as `working` until
+- **A finished line in a form that is not taken for rest.** After a turn of an hour
+  or more, or with a weekday before the clock, it reads as `working` until
   something else stands below it. If the next turn ends in such a line too, the
   lead reads as `working` again.
 
@@ -445,7 +457,7 @@ The report forms recorded from the two agents:
 | Agent | Payloads recorded |
 | --- | --- |
 | claude 2.1.325 | `state=idle:app=claude-code`, `state=working:app=claude-code`, `state=done:app=claude-code`, `state=blocked:app=claude-code:kind=permission:msg=<base64>`, `state=clear` |
-| claude 2.1.351 | `state=idle:app=claude-code`, `state=working:app=claude-code`, `state=working:app=claude-code:msg=<base64>`, `state=done:app=claude-code`, `state=error:app=claude-code:msg=<base64>` (a turn failed), `state=blocked:app=claude-code:kind=permission:msg=<base64>` (the start question about the folder), `state=clear` (also when that question ends), `state=working:app=claude-code:id=b5en3r2bz:title=<base64>` (a task opens), `state=clear:id=b5en3r2bz` (it closes, with no app) |
+| claude 2.1.351 | `state=idle:app=claude-code`, `state=working:app=claude-code`, `state=working:app=claude-code:msg=<base64>`, `state=done:app=claude-code`, `state=error:app=claude-code:msg=<base64>` (a turn failed), `state=blocked:app=claude-code:kind=permission:msg=<base64>` (the start question about the folder), `state=clear` (also when that question ends), `state=working:app=claude-code:id=b5en3r2bz:title=<base64>` (a task opens, here a background shell; a background agent reports in the same form, with its own id and title), `state=clear:id=b5en3r2bz` (it closes, with no app; an agent's too) |
 | codex 0.169 | `state=idle:app=codex`, `state=working:app=codex`, `state=done:app=codex`, `state=blocked:app=codex:kind=permission`, `state=clear` |
 
 `state=clear` has no app. The tracker keeps it as the last report.
@@ -586,9 +598,10 @@ where it was recorded, and the expected reading (`want`). They come from
 attended runs of the agents, made with the earlier prototype holder and fence
 and not with this library: where a fixture's description says "the fence
 pasted", it means that prototype, not `Deliver`. The set of claude 2.1.351 is
-different. Eight screens come from the capture of a managed lead of the dev
-launch build in a disposable project, all with a hidden cursor over a blank
-composer. The ones named `offline-` were recorded offline, through the holder's
+different. Twenty screens come from the capture of managed leads of the dev
+launch build in a disposable project, all over a blank composer: the nine named
+`accept-` with a hidden cursor, the eleven named `visible-` with a visible one. The
+ones named `offline-` were recorded offline, through the holder's
 own session, pane and recorder, with a visible cursor: composers that hold
 something, removals of a text with Ctrl+U, menus, notices and the start questions,
 but no permission dialog.
@@ -620,7 +633,10 @@ To add a fixture:
    one is missing.
 6. For a screen of claude 2.1.351 recorded offline, start its name with `offline-`
    and write its reading into `TestOfflineFixtures351`
-   (`internal/inject/screen/built_test.go`).
+   (`internal/inject/screen/built_test.go`). For one of a managed lead with a
+   visible cursor, start the name with `visible-` and write the reading into
+   `TestVisibleFixtures351` there. One at rest is also named in
+   `TestVisibleScreens351` and `resting` (`internal/inject/idle/replay_test.go`).
 
 A recorded removal is a series of fixtures: the composer with the whole text, and
 the screen after each Ctrl+U, down to the empty composer. The recorded ones are
@@ -1339,11 +1355,11 @@ bluntly as we can state them.
 - **claude during a blocking tool call** is untested. claude is injected only
   when idle.
 - **Few screens were recorded.** For claude 2.1.325, only the manual and auto
-  footers and one dialog kind (a file write). For claude 2.1.351, a managed lead
-  with a hidden cursor over a blank composer, and offline sessions in which no
-  turn succeeded: no permission dialog, no survey, no notice of a signed-in
-  session, no idle screen after an ended background task, and no idle screen of a
-  managed lead with the visible cursor. For
+  footers and one dialog kind (a file write). For claude 2.1.351, managed leads
+  over a blank composer, with a hidden and with a visible cursor, and offline
+  sessions in which no turn succeeded: no permission dialog, no survey, no notice
+  of a signed-in session, and of a managed lead with a visible cursor two screens
+  at rest, one after a long turn and one after an interrupted one. For
   codex, one dialog kind (a command to run). Any other footer or dialog reads as
   an unknown screen, or, if its marks match, as a dialog.
 - **Something above the composer of claude 2.1.351.** With a visible cursor,
@@ -1360,9 +1376,11 @@ bluntly as we can state them.
   the first column with such a sign and is not the recorded finished line. That
   can be a list or a notice printed there; text of the agent starts with `●` or is
   indented, so it does not count. It can also be the finished line in a form that
-  is not recorded: a turn of a minute or more, or a clock of 24 hours. Only turns
-  of some seconds were recorded, so whether a longer one ends in the same shape is
-  open. The lead reads as before when anything else is printed below it.
+  is not taken for rest: a turn of an hour or more, a weekday before the clock, or
+  a clock of 24 hours. The longest turn that was recorded to its end took less
+  than 11 minutes. A line with a weekday was recorded only over an older turn, so
+  whether a lead that rests until the next day shows one is open. The lead reads as
+  before when anything else is printed below it.
 - **Every recorded claude screen is from the fullscreen renderer.** claude
   2.1.325 draws either with a fullscreen renderer on the alternate screen or
   with a classic one on the main screen, and it chooses per process: the

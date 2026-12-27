@@ -64,11 +64,12 @@
 // The last rule but one, that no report leaves the screen's answer, holds for
 // claude 2.1.325 only (versions.Entry.IdleWithoutReport). claude 2.1.351 also
 // needs an idle or done report: with no report it is unknown. The recorded screens
-// of a managed lead have a hidden cursor, so none of them is idle. The ones
-// recorded offline have a visible cursor, and an empty composer with a resting
-// footer and such a report is idle. A working client whose composer holds typed
-// blanks, with the cursor moved back to the first column, shows the same composer
-// and footer: the working line above the composer refuses it, and its report.
+// with a hidden cursor, all of a managed lead, are never idle. The others, of a
+// managed lead and recorded offline, have a visible cursor, and an empty composer
+// with a resting footer and such a report is idle. A working client whose composer
+// holds typed blanks, with the cursor moved back to the first column, shows the
+// same composer and footer: the working line above the composer refuses it, and its
+// report.
 //
 // The state does not say whether the composer is empty. Classification.
 // ComposerEmpty is copied from the screen reading and is separate: a composer

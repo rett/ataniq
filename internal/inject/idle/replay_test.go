@@ -94,16 +94,30 @@ const noReport = osc7501.State("")
 // fixture without a row fails the test, so a new recording is classified on
 // purpose.
 var replayWant = map[string]replayCase{
-	// claude 2.1.351 as a managed lead: no screen has a visible cursor, so the
-	// one after a turn is unknown and none is idle.
+	// claude 2.1.351 as a managed lead with a hidden cursor: the two after a turn
+	// are unknown and none is idle.
 	"claude/accept-background-running": {osc7501.StateWorking, "acceptEdits", StateWorking},
 	"claude/accept-continue-start":     {osc7501.StateWorking, "acceptEdits", StateWorking},
 	"claude/accept-idle-after-turn":    {osc7501.StateDone, "acceptEdits", StateUnknown},
 	"claude/accept-plan-attempt":       {osc7501.StateWorking, "acceptEdits", StateWorking},
 	"claude/accept-question-attempt":   {osc7501.StateWorking, "acceptEdits", StateWorking},
 	"claude/accept-refused-tool":       {osc7501.StateWorking, "acceptEdits", StateWorking},
+	"claude/accept-rest-minutes":       {osc7501.StateDone, "acceptEdits", StateUnknown},
 	"claude/accept-start":              {osc7501.StateWorking, "acceptEdits", StateWorking},
 	"claude/accept-working":            {osc7501.StateWorking, "acceptEdits", StateWorking},
+	// claude 2.1.351 as a managed lead with a visible cursor, each with the report
+	// the session had sent last. An interrupted turn ends in idle, not in done.
+	"claude/visible-agent-ended":          {osc7501.StateWorking, "acceptEdits", StateWorking},
+	"claude/visible-agent-gone":           {osc7501.StateWorking, "acceptEdits", StateWorking},
+	"claude/visible-agent-started":        {osc7501.StateWorking, "acceptEdits", StateWorking},
+	"claude/visible-refused-command":      {osc7501.StateWorking, "acceptEdits", StateWorking},
+	"claude/visible-rest-interrupted":     {osc7501.StateIdle, "acceptEdits", StateIdle},
+	"claude/visible-rest-long-turn":       {osc7501.StateDone, "acceptEdits", StateIdle},
+	"claude/visible-shell-closed":         {osc7501.StateWorking, "acceptEdits", StateWorking},
+	"claude/visible-shell-open":           {osc7501.StateWorking, "acceptEdits", StateWorking},
+	"claude/visible-working-long":         {osc7501.StateWorking, "acceptEdits", StateWorking},
+	"claude/visible-working-old-finished": {osc7501.StateWorking, "acceptEdits", StateWorking},
+	"claude/visible-working-star":         {osc7501.StateWorking, "acceptEdits", StateWorking},
 	// claude 2.1.351 recorded offline, with a visible cursor, each with the
 	// report its session had sent.
 	"claude/offline-blanks":                  {osc7501.StateIdle, "acceptEdits", StateIdle},
@@ -386,19 +400,33 @@ func TestClaudeNoReportEqualsIdleReport(t *testing.T) {
 var allModes = []string{"manual", "auto", "acceptEdits", "default", "plan", ""}
 
 // offline reports whether a fixture is one of claude 2.1.351 that was recorded
-// offline. The others of that version come from a managed lead and have a hidden
-// cursor.
+// offline. The others of that version come from a managed lead.
 func offline(rec recorded) bool { return strings.HasPrefix(rec.name, "offline-") }
 
+// visible reports whether a fixture is one of claude 2.1.351 that was recorded
+// from a managed lead with a visible cursor. The other ones of a managed lead have
+// a hidden cursor.
+func visible(rec recorded) bool { return strings.HasPrefix(rec.name, "visible-") }
+
+// resting reports whether a screen of a managed lead of claude 2.1.351 was recorded
+// at rest.
+func resting(rec recorded) bool {
+	switch rec.name {
+	case "accept-idle-after-turn", "accept-rest-minutes", "visible-rest-long-turn", "visible-rest-interrupted":
+		return true
+	}
+	return false
+}
+
 // TestHiddenCursorRefuses351: the screens of claude 2.1.351 that were recorded
-// from a managed lead are never idle and never an empty composer, whatever the
-// session reports and whatever mode is expected. With a visible cursor only the
-// screen after a turn is idle, and only with an idle or done report and in its
-// own mode.
+// from a managed lead with a hidden cursor are never idle and never an empty
+// composer, whatever the session reports and whatever mode is expected. With a
+// visible cursor only the two screens after a turn are idle, and only with an idle
+// or done report and in their own mode.
 func TestHiddenCursorRefuses351(t *testing.T) {
 	n, idle := 0, 0
 	for _, rec := range loadAll(t) {
-		if rec.runtime != "claude" || rec.version != "2.1.351" || offline(rec) {
+		if rec.runtime != "claude" || rec.version != "2.1.351" || offline(rec) || visible(rec) {
 			continue
 		}
 		n++
@@ -413,7 +441,7 @@ func TestHiddenCursorRefuses351(t *testing.T) {
 
 				in.Screen.CursorHidden = false
 				cl := c.Classify(in)
-				want := rec.name == "accept-idle-after-turn" && (name == "idle" || name == "done") && mode == "acceptEdits"
+				want := resting(rec) && (name == "idle" || name == "done") && mode == "acceptEdits"
 				if (cl.State == StateIdle) != want || cl.ReportOnly {
 					t.Errorf("%s, cursor visible: state %q, ReportOnly %v, want idle %v", where, cl.State, cl.ReportOnly, want)
 				}
@@ -425,8 +453,81 @@ func TestHiddenCursorRefuses351(t *testing.T) {
 			}
 		}
 	}
-	if n != 8 || idle != 2 {
-		t.Errorf("%d screens and %d idle inputs, want 8 and 2", n, idle)
+	if n != 9 || idle != 4 {
+		t.Errorf("%d screens and %d idle inputs, want 9 and 4", n, idle)
+	}
+}
+
+// restingFooter351 is the footer of claude 2.1.351 over a composer that holds
+// something, whether the client works or not.
+const restingFooter351 = "  ⏵⏵ accept edits on (shift+tab to cycle)"
+
+// filledOver puts a text into the empty composer of a recorded screen of claude
+// 2.1.351, with the footer that every filled composer has.
+func filledOver(t *testing.T, s screen.Snapshot, text string) screen.Snapshot {
+	t.Helper()
+	rows := strings.Split(strings.TrimSuffix(s.Text, "\n"), "\n")
+	composer := len(rows) - 3
+	if composer != s.CursorY || strings.TrimRight(rows[composer], " \u00a0") != "❯" {
+		t.Fatalf("the composer is not the blank row %d", composer)
+	}
+	rows[composer], rows[len(rows)-1] = "❯ "+text, restingFooter351
+	s.Text, s.CursorX = strings.Join(rows, "\n"), 2+len([]rune(text))
+	return s
+}
+
+// TestVisibleScreens351: the screens of claude 2.1.351 that were recorded from a
+// managed lead with a visible cursor. Only the two at rest are idle, only with an
+// idle or done report of the session, only in their own mode, and never with an
+// open task. A working one stays working when its composer is filled and its report
+// is late: the footer is then the resting one, and only the line above the composer
+// says that the client works.
+func TestVisibleScreens351(t *testing.T) {
+	n, idle := 0, 0
+	for _, rec := range loadAll(t) {
+		if !visible(rec) {
+			continue
+		}
+		if n++; rec.runtime != "claude" || rec.version != "2.1.351" || rec.snap.CursorHidden {
+			t.Errorf("%s %s %s: cursor hidden %v", rec.runtime, rec.version, rec.name, rec.snap.CursorHidden)
+		}
+		c := lookup(t, rec.runtime, rec.version)
+		rests := rec.name == "visible-rest-long-turn" || rec.name == "visible-rest-interrupted"
+		for name, st := range reportVariants(rec.runtime) {
+			for _, mode := range allModes {
+				where := rec.name + " report " + name + " mode " + mode
+				in := Input{Screen: rec.snap, Report: st, ExpectedMode: mode}
+				cl := c.Classify(in)
+				want := rests && (name == "idle" || name == "done") && mode == "acceptEdits"
+				if (cl.State == StateIdle) != want || cl.ReportOnly || !cl.ComposerEmpty {
+					t.Errorf("%s: state %q, ReportOnly %v, ComposerEmpty %v, want idle %v", where, cl.State, cl.ReportOnly, cl.ComposerEmpty, want)
+				}
+				if want {
+					idle++
+				}
+				checkProperty(t, c, in, cl, where)
+				checkTaskVeto(t, c, in, cl, where)
+
+				in.Report.OpenTasks, in.Report.TaskIDs = 1, []string{"t1"}
+				if cl := c.Classify(in); cl.State == StateIdle {
+					t.Errorf("%s: idle with an open task", where)
+				}
+			}
+		}
+
+		// The composer filled, with a report that says the turn is done.
+		in := replayInput(rec, osc7501.StateDone, rec.mode)
+		in.Screen = filledOver(t, rec.snap, "hello")
+		cl := c.Classify(in)
+		if !cl.Screen.Known || !cl.Screen.StateHidden || cl.ComposerEmpty || cl.Screen.ComposerText != "hello" {
+			t.Errorf("%s, filled: %+v", rec.name, cl.Screen)
+		}
+		if want := map[bool]State{true: StateIdle, false: StateWorking}[rests]; cl.State != want || cl.ReportOnly != rests {
+			t.Errorf("%s, filled, report done: state %q, ReportOnly %v, want %q", rec.name, cl.State, cl.ReportOnly, want)
+		}
+	}
+	if n != 11 || idle != 4 {
+		t.Errorf("%d screens and %d idle inputs, want 11 and 4", n, idle)
 	}
 }
 
@@ -447,7 +548,6 @@ func cutTo(s screen.Snapshot, cols int) screen.Snapshot {
 // 2.1.351 can be the resting one to the letter. Below 80 columns, the width of
 // every recorded screen, no screen of it is known, so none is idle.
 func TestNarrowScreensRefuse351(t *testing.T) {
-	const resting = "  ⏵⏵ accept edits on (shift+tab to cycle)"
 	looksResting := 0
 	for _, rec := range loadAll(t) {
 		if rec.runtime != "claude" || rec.version != "2.1.351" {
@@ -459,7 +559,7 @@ func TestNarrowScreensRefuse351(t *testing.T) {
 			t.Fatalf("%s: recorded with %d columns, the narrowest known width is 80", rec.name, rec.snap.Cols)
 		}
 		// The offline screens at 80 columns are in the tests below.
-		rests := rec.name == "accept-idle-after-turn" || offline(rec)
+		rests := resting(rec) || offline(rec)
 		if got := c.Classify(replayInput(rec, osc7501.StateDone, "acceptEdits")); !offline(rec) && ((got.State == StateIdle) != rests || !got.Screen.Known) {
 			t.Errorf("%s at 80 columns: state %q, screen %+v", rec.name, got.State, got.Screen)
 		}
@@ -467,7 +567,7 @@ func TestNarrowScreensRefuse351(t *testing.T) {
 			cut := rec
 			cut.snap = cutTo(rec.snap, cols)
 			rows := strings.Split(strings.TrimRight(cut.snap.Text, "\n"), "\n")
-			if !rests && strings.TrimRight(rows[len(rows)-1], " ") == resting {
+			if !rests && strings.TrimRight(rows[len(rows)-1], " ") == restingFooter351 {
 				looksResting++
 			}
 			got := c.Classify(replayInput(cut, osc7501.StateDone, "acceptEdits"))
