@@ -171,7 +171,7 @@ func TestStyleSheet(t *testing.T) {
 			// colour's edge on the ground is above. Then the code panel's
 			// text and its label.
 			{"fg", "panel", 7}, {"muted", "panel", 4.5}, {"stop", "panel", 4.5}, {"seat", "panel", 4.5},
-			{"ok", "panel", 3}, {"warn", "panel", 3}, {"focus", "panel", 3},
+			{"ok", "panel", 3}, {"warn", "panel", 4.5}, {"focus", "panel", 3},
 			{"fg", "tint", 7}, {"muted", "tint", 4.5}, {"seat", "tint", 4.5}, {"focus", "tint", 3},
 		} {
 			if got := contrast(v[c.a], v[c.b]); got < c.min {
@@ -366,9 +366,7 @@ func TestStyleSheetWideScreen(t *testing.T) {
 // content. Then that a page holds nothing there but such sections, at most
 // two, so the rule reaches all of it.
 func TestStyleSheetWideNotices(t *testing.T) {
-	state := openWindowState()
-	state.Desks = append(state.Desks, ControlDesk{Principal: "desk:second", Account: "ataniq-desk-second",
-		Window: &ControlWindow{Epoch: 1, Opened: ctlTime("11:43:00"), Leads: 1}})
+	state := twoWindowState()
 	state.Credentials[0].New = true
 	r, _, s := controlRig(t, state)
 	wide := mediaBlock(r.do("GET", "/static/app.css", nil, nil).Body.String(), "@media (min-width: 60rem)")

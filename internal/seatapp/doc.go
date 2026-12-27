@@ -395,9 +395,11 @@
 //
 // While any control window is open, every page behind a session but a problem
 // page, which has the navigation without the banner, shows a banner under the
-// navigation: "Desk control open since 2026-11-22 10:43 UTC
-// for 2 leads · 14 operations (reported by the AI host)", with the seat's own
-// acts, each a plain form that posts to /control/act: Close window (bound to
+// navigation, a compact strip with a block for each open window: "Desk control
+// open since 2026-11-22 10:43 UTC for 2 leads · 14 operations (reported by the
+// AI host). Desk desk:owner.", with the seat's own acts side by side where they
+// fit, outlined and with nothing to tap first, in a plain form that posts to
+// /control/act: Close window (bound to
 // the window's epoch, so a window that was replaced is not closed), Lock this
 // desk (which ends the desk's connections and refuses its requests), and
 // Brake off for this desk. Each only reduces what the desk can do, so each

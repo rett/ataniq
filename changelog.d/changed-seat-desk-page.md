@@ -1,3 +1,5 @@
-- On a wide screen the seat shows the notice of an open control window, and the
-  one of a new passkey, above the page's content. Before, the notice pushed the
-  content into the narrow column of the links.
+- While a control window is open, every seat page shows a compact strip above its
+  content: what is open, and the outlined buttons `Close window`, `Lock this
+  desk` and `Brake off for this desk`, side by side where they fit. On a wide
+  screen the strip, and the notice of a new passkey, no longer push the content
+  into the narrow column of the links.

@@ -315,6 +315,97 @@ a {
   letter-spacing: 0.04em;
 }
 
+/*
+ * The strip between the header and the content, as wide as the page, while a
+ * control window is open: a ring and a word say the state, beside the colour of
+ * a warning; then each window's facts, and its acts. It is in the page's flow,
+ * so it covers nothing, and all of it is always there. The notice of a new
+ * passkey stands in the same place, in the danger colour.
+ */
+.strip {
+  padding: 4px max(16px, calc(50% - 19rem)) 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+  box-shadow: inset 5px 0 0 var(--warn);
+}
+
+.strip.flag {
+  padding-top: 12px;
+  box-shadow: inset 5px 0 0 var(--stop);
+}
+
+.strip h2 {
+  margin: 0;
+  font-size: 1rem;
+  line-height: 1.5;
+}
+
+.strip p {
+  margin: 0;
+}
+
+.strip form + p {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.strip-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0 16px;
+}
+
+.strip-head h2 {
+  color: var(--warn);
+}
+
+.strip-head a {
+  display: flex;
+  align-items: center;
+  min-width: 44px;
+  min-height: 44px;
+}
+
+.ring {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  margin-right: 8px;
+  border: 2px solid;
+  border-radius: 6px;
+}
+
+/* Who reported a count, inside a sentence: the sentence goes on in its line. */
+.strip .meta {
+  display: inline;
+}
+
+/*
+ * The seat's own acts on a desk. Each only takes something from the desk, or
+ * asks for a card, so none is filled: a filled button approves. Side by side
+ * where they fit, else one under the other.
+ */
+.acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.acts button {
+  width: auto;
+  min-width: 44px;
+  max-width: 100%;
+  padding: 8px 12px;
+  border-color: var(--muted);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fg);
+}
+
 .cards,
 .rows {
   margin: 0 0 16px;
@@ -1122,6 +1213,11 @@ button.stop {
   .nav-page > section,
   .nav-page > main {
     grid-column: 2;
+  }
+
+  .nav-page > section {
+    padding-left: 32px;
+    padding-right: 32px;
   }
 
   .nav-page > header {
