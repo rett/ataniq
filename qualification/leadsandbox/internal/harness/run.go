@@ -169,9 +169,12 @@ type attempt struct {
 	start                                                    time.Time
 	name, dir, bound, specDir, resolvPath, chanDir, fifoPath string
 
-	in       profile.Inputs
-	resolvEv ResolvEvidence
-	res      mountpoints.Resolution
+	in profile.Inputs
+	// machineID is the scratch lead's machine id, "" for an identity that
+	// shows none.
+	machineID string
+	resolvEv  ResolvEvidence
+	res       mountpoints.Resolution
 	// res2 is the second resolution, the one of the recheck: the last
 	// resolution before the check of the bind sources.
 	res2     mountpoints.Resolution
@@ -269,6 +272,9 @@ func (a *attempt) execute(ctx context.Context) (*Outcome, error) {
 	var verr error
 	if !a.step(StepValidate, func() error {
 		if verr = a.cfg.Validate(); verr != nil {
+			return verr
+		}
+		if a.machineID, verr = a.cfg.leadMachineID(a.opt.System); verr != nil {
 			return verr
 		}
 		a.host, verr = checkHost(a.cfg)
@@ -454,8 +460,9 @@ func (a *attempt) plantedNotRun(step, why string) {
 // deriveResolv derives the resolv.conf from the host and writes it into the
 // harness's folder. A derivation that is refused (only loopback servers) is the
 // second half of case S4 and ends the run before a launch. In the user mode it
-// writes the fixed passwd and group file beside it, and makes the empty covers
-// when the lead's instruction file and skills lie on the read-only root.
+// writes the fixed passwd and group file and the lead's machine id beside it,
+// makes the empty folder for /mnt, and the empty covers when the lead's
+// instruction file and skills lie on the read-only root.
 func (a *attempt) deriveResolv() error {
 	res, err := sandboxnet.DeriveFromFS(a.opt.NetFS)
 	a.resolvEv = ResolvEvidence{Source: string(res.Source), Nameservers: len(res.Nameservers), DroppedLoopback: res.DroppedLoopback, Notes: res.Notes}
@@ -475,17 +482,29 @@ func (a *attempt) deriveResolv() error {
 	if err := writeFileMode(a.bound, groupName, []byte(group), 0o444); err != nil {
 		return err
 	}
+	if err := writeFileMode(a.bound, machineIDName, []byte(a.machineID+"\n"), 0o444); err != nil {
+		return err
+	}
+	if err := a.emptyFolder(noMntName); err != nil {
+		return err
+	}
 	if _, _, ok := profile.ManagedPlaces(a.in.Runtime, a.in.Identity); !ok {
 		return nil
 	}
 	if err := writeFileMode(a.bound, noInstrName, nil, 0o444); err != nil {
 		return err
 	}
-	skills := a.bound + "/" + noSkillsName
-	if err := os.Mkdir(skills, 0o700); err != nil {
+	return a.emptyFolder(noSkillsName)
+}
+
+// emptyFolder makes an empty folder beside the resolv.conf that nobody can
+// write.
+func (a *attempt) emptyFolder(name string) error {
+	p := a.bound + "/" + name
+	if err := os.Mkdir(p, 0o700); err != nil {
 		return err
 	}
-	return os.Chmod(skills, 0o555)
+	return os.Chmod(p, 0o555)
 }
 
 // resolveSources resolves every bind source with its links evaluated. A source
@@ -664,6 +683,7 @@ func (a *attempt) writeSpec() error {
 		HolderPaths: a.holderPaths(),
 		LoopbackTCP: a.canary.TCP, LoopbackTCP2: a.canary.TCP2, AbstractSocket: a.canary.Abstract,
 		ProviderHost: a.cfg.ProviderHost, ManagedMarker: a.cfg.Sources.ManagedMarker,
+		MachineID: a.machineID,
 	}
 	// Without the identities of the owner and holder paths (and of their
 	// ancestors) assertion 1 is not checked, so the list is collected here, on

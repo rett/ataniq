@@ -37,6 +37,7 @@ const (
 	RoleGitIdentity     = "git-identity"
 	RoleTree            = "tree"
 	RoleGitMeta         = "git-meta"
+	RoleGitInfo         = "git-info"
 	RoleMirror          = "mirror"
 	RoleQargi           = "qargi"
 	RoleRecords         = "qargi-records"
@@ -54,6 +55,11 @@ const (
 	// puts the lead's own on the read-only root.
 	RoleEmptySkills       = "empty-skills"
 	RoleEmptyInstructions = "empty-instructions"
+
+	// RoleMachineID is the file with the lead's made-up machine id and
+	// RoleEmptyMnt the empty folder shown at MntInside (UserPlaces).
+	RoleMachineID = "machine-id"
+	RoleEmptyMnt  = "empty-mnt"
 )
 
 // Bind is one row of the bind table (the lead-hosting design, section 3.3).
@@ -192,9 +198,14 @@ func (in Inputs) table(treeInside, mirrorInside string) []Bind {
 		rw(treeInside, l.Tree(), RoleTree),
 	)
 	// The three protected git paths keep their targets in the tree, but their
-	// sources are Ataniq's copies, in a folder the lead cannot write.
+	// sources are Ataniq's copies, in a folder the lead cannot write. The
+	// info folder comes from GitInfoDir when the inputs name one.
 	for _, rel := range GitReadOnlyRel() {
-		t = append(t, ro(treeInside+"/"+rel, GitMetaSource(in.GitMeta, rel), RoleGitMeta, rel != ".git/config"))
+		src, role := GitMetaSource(in.GitMeta, rel), RoleGitMeta
+		if rel == gitInfoRel && in.GitInfoDir != "" {
+			src, role = in.GitInfoDir, RoleGitInfo
+		}
+		t = append(t, ro(treeInside+"/"+rel, src, role, rel != ".git/config"))
 	}
 	for _, p := range in.ExtraPlaceholders {
 		t = append(t, ro(treeInside+"/"+p.Rel, p.Source, RoleExtra, p.Dir))
@@ -225,6 +236,17 @@ func (in Inputs) table(treeInside, mirrorInside string) []Bind {
 	// cannot make, remove or replace a file there.
 	if in.RenderGateDir != "" {
 		t = append(t, ro(RenderGateInside, in.RenderGateDir, RoleRenderGate, true))
+	}
+	// The places of the user mode come last, so that no row before them moves.
+	// The two tmpfs rows are like the one of /tmp. Bubblewrap makes the folders
+	// above all four on the root, which the last row makes read-only.
+	if in.Identity.UserPlaces() {
+		t = append(t,
+			ro(MachineIDInside, in.MachineIDFile, RoleMachineID, false),
+			ro(MntInside, in.EmptyMnt, RoleEmptyMnt, true),
+			Bind{Kind: KindTmpfs, Inside: VarTmpInside, IsDir: true},
+			Bind{Kind: KindTmpfs, Inside: RunLockInside, IsDir: true},
+		)
 	}
 	t = append(t, Bind{Kind: KindRemountRO, Inside: rootInsidePath, IsDir: true})
 	markWritable(t)

@@ -1,0 +1,4 @@
+# made by the tools of this project
+/.tools/
+/.cache/
+*.local.json

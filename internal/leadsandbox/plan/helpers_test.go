@@ -72,6 +72,7 @@ func userMode(in profile.Inputs) profile.Inputs {
 	if _, _, ok := profile.ManagedPlaces(in.Runtime, in.Identity); ok {
 		in.EmptyInstruction, in.EmptySkills = "/opt/ataniq/bound/arc-lead/empty-instructions", "/opt/ataniq/bound/arc-lead/empty-skills"
 	}
+	in.MachineIDFile, in.EmptyMnt = "/opt/ataniq/bound/arc-lead/machine-id", "/opt/ataniq/bound/arc-lead/empty-mnt"
 	return in
 }
 

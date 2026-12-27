@@ -30,6 +30,8 @@
 --walk-dir 34 /state pub/demo
 --walk-dir 35 /opt/ataniq/assignment demo
 --walk-dir 36 /opt/ataniq/projection demo
+--walk-file 37 /opt/ataniq/bound/arc-lead machine-id
+--walk-dir 38 /opt/ataniq/bound/arc-lead empty-mnt
 --
 # bubblewrap
 /usr/bin/bwrap
@@ -102,6 +104,10 @@
 --ro-bind-fd 34 /coord
 --ro-bind-fd 35 /ataniq/assignment
 --ro-bind-fd 36 /ataniq/projection
+--ro-bind-fd 37 /etc/machine-id
+--ro-bind-fd 38 /mnt
+--tmpfs /var/tmp
+--tmpfs /run/lock
 --chdir /work/demo
 --remount-ro /
 --
@@ -170,6 +176,10 @@ rw-bind /ataniq/mail /state/leads/arc-lead/mail [fd 33]
 ro-bind /coord /state/pub/demo [fd 34]
 ro-bind /ataniq/assignment /opt/ataniq/assignment/demo [fd 35]
 ro-bind /ataniq/projection /opt/ataniq/projection/demo [fd 36]
+ro-bind /etc/machine-id /opt/ataniq/bound/arc-lead/machine-id [fd 37]
+ro-bind /mnt /opt/ataniq/bound/arc-lead/empty-mnt [fd 38]
+tmpfs /var/tmp
+tmpfs /run/lock
 # files
 fd 3 write report /opt/ataniq/run/arc-lead/report.fifo
 # walks
@@ -200,8 +210,10 @@ fd 33 dir /ataniq/mail /state leads/arc-lead/mail
 fd 34 dir /coord /state pub/demo
 fd 35 dir /ataniq/assignment /opt/ataniq/assignment demo
 fd 36 dir /ataniq/projection /opt/ataniq/projection demo
+fd 37 file /etc/machine-id /opt/ataniq/bound/arc-lead machine-id
+fd 38 dir /mnt /opt/ataniq/bound/arc-lead empty-mnt
 # digest
-a530fb61d873694e70942f8f8a4fc24cfb80eacad69d69025291488a76a3be87
+b09238438ce3de71ebca43495f5cf21f2fa7233746b3912ed4c613c13c9f46e1
 # workdir
 /work/demo
 # set-controlling-terminal

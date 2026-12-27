@@ -105,8 +105,9 @@ type System interface {
 }
 
 // Bound is the folder of the files the plan binds read-only into the sandbox:
-// resolv.conf, the passwd and the group file of the identity mode "user", the
-// empty covers of the config folder's places, and the folder with the spec. Close
+// resolv.conf, the passwd and the group file of the identity mode "user", its
+// machine id and its empty folder for /mnt, the empty covers of the config
+// folder's places, and the folder with the spec. Close
 // removes what was made.
 type Bound interface {
 	// WriteResolv creates resolv.conf (mode 0644), exclusively.
@@ -119,6 +120,10 @@ type Bound interface {
 	// config folder's places when the lead's own instruction file and skills lie
 	// on the read-only root (profile.ManagedPlaces), and in no other start.
 	MakeEmptyCovers() error
+	// MakeUserPlaces creates the file machine-id (mode 0444) with the content
+	// and the empty folder empty-mnt (mode 0555), exclusively: what the
+	// identity mode "user" shows at /etc/machine-id and /mnt, and no other.
+	MakeUserPlaces(machineID []byte) error
 	// WriteSpec creates spec.json in the spec folder (mode 0600), exclusively.
 	WriteSpec(content []byte) error
 	// Close removes the files and the folders. It is safe to call twice.

@@ -39,7 +39,12 @@ type Fixture struct {
 	Resolv string
 	// Sysctl is the content of the fake dev.tty.legacy_tiocsti.
 	Sysctl string
+	// HostMachineID is the content of the fake host's machine id file.
+	HostMachineID string
 }
+
+// HostMachineID is the made-up machine id of the fake host.
+const HostMachineID = "00112233445566778899aabbccddeeff"
 
 // New builds the world for a runtime.
 func New(t *testing.T, rt profile.Runtime) *Fixture {
@@ -49,7 +54,8 @@ func New(t *testing.T, rt profile.Runtime) *Fixture {
 		t.Fatal(err)
 	}
 	f := &Fixture{T: t, Base: base, Campaign: base + "/campaign", State: base + "/state", Owned: base + "/owned",
-		Role: "qual-lead", Project: "qualproj", Runtime: rt, Resolv: "nameserver 192.0.2.53\n", Sysctl: "0\n"}
+		Role: "qual-lead", Project: "qualproj", Runtime: rt, Resolv: "nameserver 192.0.2.53\n", Sysctl: "0\n",
+		HostMachineID: HostMachineID + "\n"}
 	l := profile.Layout{StateRoot: f.State, Role: f.Role, Project: f.Project}
 	cfgDir, _ := l.ConfigDir(rt)
 	for _, d := range []string{f.Campaign, l.LeadDir(), l.Home(), cfgDir, l.Tree(), l.QargiRecords(), l.Requests(), l.Mail()} {
@@ -198,7 +204,7 @@ func (f *Fixture) Options(l harness.Launcher) harness.Options {
 		Resolver:         f.resolve,
 		CheckBindSources: f.CheckBindSources,
 		HostHas:          func(string) bool { return true },
-		System:           sysctlSystem{content: f.Sysctl},
+		System:           sysctlSystem{content: f.Sysctl, hostID: f.HostMachineID},
 	}
 }
 
@@ -282,10 +288,11 @@ func (n fakeNetFS) ReadFile(name string, limit int) ([]byte, error) {
 
 func (n fakeNetFS) RealPath(name string) (string, error) { return name, nil }
 
-// sysctlSystem answers the one file the outside checks read.
+// sysctlSystem answers the one file the outside checks read, and the host's
+// machine id, which a run of the user identity reads.
 type sysctlSystem struct {
 	assert.System
-	content string
+	content, hostID string
 }
 
 // Identity gives each path an identity made from its name, so that the
@@ -321,7 +328,10 @@ func (s sysctlSystem) ReadFile(path string, limit int) ([]byte, error) {
 	if strings.HasSuffix(path, "legacy_tiocsti") {
 		return []byte(s.content), nil
 	}
-	return nil, errors.New("harnesstest: only the sysctl may be read")
+	if path == profile.HostMachineIDFile {
+		return []byte(s.hostID), nil
+	}
+	return nil, errors.New("harnesstest: only the sysctl and the machine id may be read")
 }
 
 // FailingDirNames wraps a System and makes every listing of a folder fail with

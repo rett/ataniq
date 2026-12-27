@@ -229,6 +229,16 @@ func TestVerifyHoldsTheUserMode(t *testing.T) {
 			i, j := findBind(t, p, in.InstructionFile), findBind(t, p, in.EmptyInstruction)
 			p.Bwrap[i+1], p.Bwrap[j+1] = p.Bwrap[j+1], p.Bwrap[i+1]
 		}},
+		{"the host's machine id", ProbBindByPath, func(p *Plan) {
+			i := findBind(t, p, in.MachineIDFile)
+			p.Bwrap[i], p.Bwrap[i+1] = "--ro-bind", "/etc/machine-id"
+		}},
+		{"a writable mnt", ProbMountDiffers, func(p *Plan) {
+			p.Bwrap[findBind(t, p, in.EmptyMnt)] = "--bind-fd"
+		}},
+		{"no tmpfs at the lock folder", ProbMountMissing, func(p *Plan) {
+			cut(p, find(t, p, "--tmpfs", "/run/lock"))
+		}},
 		{"the skills writable on the root", ProbMountDiffers, func(p *Plan) {
 			p.Bwrap[findBind(t, p, in.LeadSkills)] = "--bind-fd"
 		}},

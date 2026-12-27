@@ -53,9 +53,9 @@ const (
 	// MaxPassFDs is the most descriptors the pass-through step places, of
 	// every kind together: the cap of the probe's pass-fds mode, which a test
 	// of the probe compares with this number. A plan needs one per bind row
-	// Ataniq supplies (27 at most in the bind table today), one per extra
+	// Ataniq supplies (29 at most in the bind table today), one per extra
 	// placeholder (the profile allows 64), the seccomp file and the report
-	// channel: 93 at most. 128 leaves room for rows the table gains. A plan above it is
+	// channel: 95 at most. 128 leaves room for rows the table gains. A plan above it is
 	// refused rather than left to fail in the step.
 	MaxPassFDs = 128
 )

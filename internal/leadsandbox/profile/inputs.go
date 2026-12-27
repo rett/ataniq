@@ -110,6 +110,15 @@ type Inputs struct {
 	// path.
 	GitMeta string
 
+	// GitInfoDir is optional, for IdentityUser only: a folder of the system's
+	// that holds the file GitExcludeFileName ("exclude") and nothing else. When
+	// it is set, the tree's .git/info is bound read-only from it (the role
+	// RoleGitInfo) and not from the entry of GitMeta, so the lines can be
+	// changed without a write below the state root. It lies outside the state
+	// root, and it is refused together with extra placeholders, whose lines are
+	// kept and checked in the entry of GitMeta.
+	GitInfoDir string
+
 	// QargiInstall is the Qargi install, bound at QargiInside.
 	QargiInstall string
 
@@ -145,6 +154,13 @@ type Inputs struct {
 	// package does not look at them: the starter makes them empty.
 	EmptyInstruction string
 	EmptySkills      string
+
+	// MachineIDFile is the file the starter wrote with the lead's made-up
+	// machine id (LeadMachineID), and EmptyMnt the empty folder it made for
+	// MntInside. Both are required where IdentityMode.UserPlaces is true and
+	// refused everywhere else. The package does not look at them.
+	MachineIDFile string
+	EmptyMnt      string
 
 	// Network names the network policy of the sandbox: one that
 	// sandboxnet.LookupPolicy knows, which are sandboxnet.PolicyOpen,
@@ -308,6 +324,9 @@ func (in Inputs) check() error {
 	if err := in.checkGitMeta(); err != nil {
 		return err
 	}
+	if err := in.checkGitInfo(); err != nil {
+		return err
+	}
 	if err := in.checkRenderGate(); err != nil {
 		return err
 	}
@@ -385,7 +404,28 @@ func (in Inputs) checkIdentity() error {
 	if err := in.checkUserFiles(); err != nil {
 		return err
 	}
-	return in.checkEmptyCovers()
+	if err := in.checkEmptyCovers(); err != nil {
+		return err
+	}
+	return in.checkUserPlaces()
+}
+
+// checkUserPlaces holds the machine id file and the empty folder for MntInside
+// to the identity mode: both for the mode that has the places, none for a mode
+// that has not.
+func (in Inputs) checkUserPlaces() error {
+	for _, f := range []struct{ field, p string }{{"machine id file", in.MachineIDFile}, {"empty mnt folder", in.EmptyMnt}} {
+		if !in.Identity.UserPlaces() {
+			if f.p != "" {
+				return refuse(f.field, "is given for the %q mode, which does not show it", in.Identity)
+			}
+			continue
+		}
+		if err := CheckPath(f.field, f.p); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // checkEmptyCovers holds the empty file and the empty folder to ManagedPlaces:
@@ -509,6 +549,32 @@ func (in Inputs) checkRecords() error {
 func (in Inputs) checkGitMeta() error {
 	if want := in.Layout().GitMeta(); in.GitMeta != want {
 		return refuse("git metadata folder", "must be %s (Layout.GitMeta): a folder elsewhere could lie in, above or beside a folder the lead can write, or have a link above it that nothing looks for", want)
+	}
+	return nil
+}
+
+// checkGitInfo checks the folder shown at the tree's .git/info in place of the
+// entry of GitMeta, when one is named: the user mode only, an absolute, clean
+// path that is neither the root nor related to the state root, and no extra
+// placeholders beside it.
+func (in Inputs) checkGitInfo() error {
+	if in.GitInfoDir == "" {
+		return nil
+	}
+	const field = "git info folder"
+	if in.Identity != IdentityUser {
+		return refuse(field, "is given for the %q mode; only %q takes one", in.Identity, IdentityUser)
+	}
+	if err := CheckPath(field, in.GitInfoDir); err != nil {
+		return err
+	}
+	switch {
+	case in.GitInfoDir == "/":
+		return refuse(field, "must not be the file system root")
+	case related(in.GitInfoDir, in.StateRoot):
+		return refuse(field, "must lie outside the state root, and not above it")
+	case len(in.ExtraPlaceholders) > 0:
+		return refuse(field, "is given with extra placeholders, whose exclude lines are kept in the git metadata folder")
 	}
 	return nil
 }

@@ -471,14 +471,22 @@ func dlakW(v dlakVals) string {
 
 // dlakPlace is the last command of the agent and the inputs step, for three pairs of
 // a SHA-256 and a final name: three compared copies get their mode and their names.
-func dlakPlace(mode string, f [3][2]string) string {
-	a, b, c := f[0][1], f[1][1], f[2][1]
-	copies := a + ".new " + b + ".new " + c + ".new"
-	return "(stop() { rm -f -- " + copies + `; echo "stop: $1" >&2; exit 1; }; ` +
-		`printf '%s\n' '` + f[0][0] + "  " + a + ".new' '" + f[1][0] + "  " + b + ".new' '" + f[2][0] + "  " + c + ".new' | sha256sum --check --strict --quiet || stop '" + dlakStopCopy + "'; " +
-		"test ! -d " + a + " && test ! -d " + b + " && test ! -d " + c + " || stop '" + dlakStopFolder + "'; " +
-		"chmod " + mode + " -- " + copies + " && mv -f -T -- " + a + ".new " + a + " && mv -f -T -- " + b + ".new " + b + " && mv -f -T -- " + c + ".new " + c +
-		" || stop '" + dlakStopRename + "')"
+func dlakPlace(mode string, f ...[2]string) string {
+	var copies, lines, folders, renames []string
+	for _, c := range f {
+		copies = append(copies, c[1]+".new")
+		lines = append(lines, "'"+c[0]+"  "+c[1]+".new'")
+		folders = append(folders, "test ! -d "+c[1])
+		renames = append(renames, "mv -f -T -- "+c[1]+".new "+c[1])
+	}
+	all, words := strings.Join(copies, " "), strings.NewReplacer()
+	if len(f) == 4 { // the inputs step with --tree-exclude
+		words = strings.NewReplacer("three", "four")
+	}
+	return "(stop() { rm -f -- " + all + `; echo "stop: $1" >&2; exit 1; }; ` +
+		`printf '%s\n' ` + strings.Join(lines, " ") + " | sha256sum --check --strict --quiet || stop '" + words.Replace(dlakStopCopy) + "'; " +
+		strings.Join(folders, " && ") + " || stop '" + words.Replace(dlakStopFolder) + "'; " +
+		"chmod " + mode + " -- " + all + " && " + strings.Join(renames, " && ") + " || stop '" + words.Replace(dlakStopRename) + "')"
 }
 
 // dlakPublish is the command of the inputs step that gives the staged skill
@@ -558,7 +566,7 @@ func dlakWant(t *testing.T, a dlakAgent, v dlakVals) map[string][]string {
 			"install -T -o root -g root -m 0600 " + v.out + "/" + a.exe + " " + agent + ".new",
 			"install -T -o root -g root -m 0600 " + v.out + "/guard-hook " + hook + ".new",
 			"install -T -o root -g root -m 0600 " + v.pasta + " " + pasta + ".new",
-			dlakPlace("0555", [3][2]string{{"AGENT_SHA256", agent}, {"HOOK_SHA256", hook}, {"PASTA_SHA256", pasta}}),
+			dlakPlace("0555", [2]string{"AGENT_SHA256", agent}, [2]string{"HOOK_SHA256", hook}, [2]string{"PASTA_SHA256", pasta}),
 		},
 		"inputs": slices.Concat([]string{
 			"install -d -o root -g root -m 0755 " + c.inputs + " " + d + " " + src + " " + src + "/git-identity " + src + "/assignment " + src + "/projection",
@@ -574,7 +582,7 @@ func dlakWant(t *testing.T, a dlakAgent, v dlakVals) map[string][]string {
 			"install -T -o root -g root -m 0600 " + v.out + "/managed-settings.json " + settings + ".new",
 			"install -T -o root -g root -m 0600 " + v.out + "/git-identity.config " + identity + ".new",
 			"install -T -o root -g root -m 0600 " + v.out + "/lead.json " + lead + ".new",
-			dlakPlace("0644", [3][2]string{{"SETTINGS_SHA256", settings}, {"IDENTITY_SHA256", identity}, {"LEAD_SHA256", lead}}),
+			dlakPlace("0644", [2]string{"SETTINGS_SHA256", settings}, [2]string{"IDENTITY_SHA256", identity}, [2]string{"LEAD_SHA256", lead}),
 		}),
 		"check": {
 			`printf '%s\n' 'LEAD_SHA256  ` + lead + "' 'SETTINGS_SHA256  " + settings + "' 'INSTRUCTION_SHA256  " + set + "/instructions.md' 'MANIFEST_SHA256  " + manifest + "' " + skillRead +
@@ -3343,9 +3351,9 @@ func dlakReadmeSection(t *testing.T) {
 	}
 	for _, mode := range []string{"agent-kit.sh --dry", "agent-kit.sh --self-test", "--self-test case DIR", "--self-test write ROOT OUT",
 		"agent-kit.sh --write OUT --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH] [--standin PATH]",
-		"`--agent standin` or `--agent claude`", "--self-test write ROOT OUT [standin|claude|claude-memory|exchange|exchange-go|claude-exchange]",
+		"`--agent standin` or `--agent claude`", "--self-test write ROOT OUT [standin|claude|claude-memory|exchange|exchange-go|claude-exchange|tree-exclude]",
 		"agent-kit.sh --write OUT --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH]",
-		"agent-kit.sh --self-test update ROOT OUT fresh|continue [exchange|exchange-go]",
+		"agent-kit.sh --self-test update ROOT OUT fresh|continue [exchange|exchange-go|tree-exclude]",
 		"agent-kit.sh --update OUT --start fresh|continue --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --provider-host NAME [--revision N] [--pasta PATH] [--bwrap PATH]"} {
 		if !strings.Contains(section, mode) {
 			t.Errorf("the section does not name the mode %s", mode)
@@ -3795,7 +3803,7 @@ func dlakUpdateSteps(t *testing.T) {
 func dlakUpdateNoWorkspace(t *testing.T) {
 	c := dlakConstsOf(t)
 	ws := dlakSampleVals.ws
-	for _, u := range dlakUpdates {
+	for _, u := range append(slices.Clone(dlakUpdates), dlakUpdate{form: "tree-exclude"}) {
 		text := u.golden(t, "STEPS")
 		for i, line := range strings.Split(strings.TrimSuffix(text, "\n"), "\n") {
 			for _, bad := range []string{ws, "state/", "runuser", "lead.provisioned", ".credentials.json", ".claude.json", "config/claude", "--managed-prepare", "auth "} {
@@ -3982,7 +3990,7 @@ func dlakUpdateStampOwner(t *testing.T) {
 		t.Error("the live write and update do not run with SAMPLE=0")
 	}
 	var sets []string
-	for _, f := range []string{"sample_root", "st_golden", "st_golden_capture", "st_golden_memory", "st_golden_exchange", "st_golden_exchange_go", "st_golden_update", "st_bad_one"} {
+	for _, f := range []string{"sample_root", "st_golden", "st_golden_capture", "st_golden_memory", "st_golden_exchange", "st_golden_exchange_go", "st_golden_exclude", "st_golden_update", "st_bad_one"} {
 		sets = append(sets, regexp.MustCompile(`SAMPLE=1`).FindAllString(dlakFunc(script, f), -1)...)
 	}
 	if n := strings.Count(script, "SAMPLE=1"); n != len(sets) || n == 0 {
@@ -4343,7 +4351,11 @@ func dlakRootFaults(steps []dlakStep, sums map[string]string) (faults []string, 
 				}
 			}
 			if in == "" {
-				var f [3][2]string
+				// Three copies, or four where the output has the --tree-exclude file.
+				f := make([][2]string, 3)
+				if s.id == "inputs" && sums["OUT/tree-exclude"] != "" {
+					f = make([][2]string, 4)
+				}
 				mode := dlakRootMode.FindStringSubmatch(cmd)
 				if mode == nil || len(held) != len(f) || !slices.Equal(held, copies) {
 					bad("is not the compare and the renames of every copy", cmd)
@@ -4354,7 +4366,7 @@ func dlakRootFaults(steps []dlakStep, sums map[string]string) (faults []string, 
 					f[i] = [2]string{sums[source[c]], strings.TrimSuffix(c, ".new")}
 					modes[f[i][1]] = mode[1]
 				}
-				if cmd != dlakPlace(mode[1], f) {
+				if cmd != dlakPlace(mode[1], f...) {
 					bad("does not compare every copy, look for folders, rename and remove what is left in the one form", cmd)
 				}
 				copies = nil
@@ -4410,6 +4422,8 @@ func dlakRootOutputs(t *testing.T) []dlakRootOutput {
 		{"golden-exchange", steps("golden-exchange"), dlakStandin, of(dlakStandin.golden), true, true},
 		{"golden-exchange-go", steps("golden-exchange-go"), dlakStandin, of(dlakStandin.golden), true, true},
 		{"golden-update-exchange", steps("golden-update-exchange"), dlakClaude, of(dlakUpdates[0].golden), true, false},
+		{"golden-tree-exclude", steps("golden-tree-exclude"), dlakStandin, of(dlakExclGoldens[0].golden), false, true},
+		{"golden-update-tree-exclude", steps("golden-update-tree-exclude"), dlakClaude, of(dlakExclGoldens[1].golden), false, false},
 	}
 	for _, u := range dlakUpdates {
 		outs = append(outs, dlakRootOutput{"golden-update-" + u.form, steps("golden-update-" + u.form), dlakClaude, of(u.golden), false, u.newVersion})
@@ -4422,12 +4436,18 @@ func dlakRootOutputs(t *testing.T) []dlakRootOutput {
 	return outs
 }
 
+// excluded says that the output is one of --tree-exclude.
+func (o dlakRootOutput) excluded() bool { return strings.HasSuffix(o.what, "-tree-exclude") }
+
 func (o dlakRootOutput) sums(t *testing.T) map[string]string {
 	t.Helper()
 	sums := dlakSourceSums(t, o.agent, o.golden)
 	sums["OUT/memory.sha256"] = dlakSha(dlakRead(t, dlakMemGolden+"/memory.sha256"))
 	if o.what == "golden-exchange-go" {
 		sums["CHECKOUT/template.json"] = dlakSha(dlakRead(t, dlakSamples+"/sample-exchange-go/template.json"))
+	}
+	if o.excluded() {
+		sums["OUT/tree-exclude"] = dlakSha([]byte(o.golden("tree-exclude")))
 	}
 	return sums
 }
@@ -4451,6 +4471,9 @@ func dlakRootSteps(t *testing.T) {
 		}
 		if o.placed {
 			want[c.agents+"/"+o.agent.dir+"/"+o.agent.exe], want[c.agents+"/"+o.agent.hookDir+"/guard-hook"], want[c.agents+"/tools/pasta"] = "0555", "0555", "0555"
+		}
+		if o.excluded() {
+			want[d+"/lead.d/git-info/exclude"] = "0644"
 		}
 		if o.exchange {
 			const dir = "/etc/ataniq-devlaunch/exchange/sample."
@@ -4532,6 +4555,9 @@ func dlakRootCheck(t *testing.T) {
 		for _, f := range o.agent.goldenFiles(t) {
 			want = append(want, sums["OUT/"+f])
 		}
+		if o.excluded() {
+			want = append(want, sums["OUT/tree-exclude"])
+		}
 		if slices.Sort(got); !slices.Equal(got, slices.Sorted(slices.Values(want))) {
 			t.Errorf("%s: the check step holds the values %v, want %v", o.what, got, want)
 		}
@@ -4550,12 +4576,15 @@ type dlakRootHost struct {
 	meanwhile  string // the shell words that run just before mv -n, with the new name in $a
 }
 
-func dlakRootHostOf(t *testing.T, a dlakAgent) dlakRootHost {
+func dlakRootHostOf(t *testing.T, a dlakAgent, sample ...string) dlakRootHost {
 	t.Helper()
 	dlakUnprivileged(t)
 	r := dlakRoot(t, "", dlakRootOpts{})
 	out := filepath.Join(r, "out")
-	if text, code, _ := dlakSampleRun(t, "", r, out, a.name); code != 0 {
+	if len(sample) == 0 {
+		sample = []string{a.name}
+	}
+	if text, code, _ := dlakSampleRun(t, "", r, out, sample...); code != 0 {
 		t.Fatalf("the sample write exited %d:\n%s", code, text)
 	}
 	steps, err := os.ReadFile(filepath.Join(out, "STEPS"))

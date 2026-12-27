@@ -344,12 +344,17 @@ func (c *Config) Validate() error {
 	}
 	// A trial spec: the provider host, the managed-settings marker and the
 	// names the spec checks.
+	machineID := ""
+	if in.Identity.UserPlaces() {
+		machineID = trialMachineID
+	}
 	_, err = assert.NewSpec(in, []profile.EnvVar{{Name: "PWD", Value: profile.TreeInside(in.Project)}}, assert.HostFacts{
 		HolderPaths:    []string{path.Join(c.Campaign, "placeholder/report.fifo")},
 		LoopbackTCP:    "127.0.0.1:1",
 		AbstractSocket: "ataniq-config-trial",
 		ProviderHost:   c.ProviderHost,
 		ManagedMarker:  c.Sources.ManagedMarker,
+		MachineID:      machineID,
 	})
 	return err
 }
@@ -426,18 +431,38 @@ func (c *Config) checkCampaign(in profile.Inputs) error {
 	return nil
 }
 
-// The names of the user mode's two files and of its two empty covers, beside
-// the resolv.conf.
+// The names of the user mode's three files, of its two empty covers and of its
+// empty folder for /mnt, beside the resolv.conf.
 const (
-	passwdName   = "passwd"
-	groupName    = "group"
-	noSkillsName = "empty-skills"
-	noInstrName  = "empty-instructions"
+	passwdName    = "passwd"
+	groupName     = "group"
+	machineIDName = "machine-id"
+	noSkillsName  = "empty-skills"
+	noInstrName   = "empty-instructions"
+	noMntName     = "empty-mnt"
 )
 
+// trialMachineID has the form of a lead's machine id and is nobody's: the trial
+// of the spec uses it, before a run knows the host.
+const trialMachineID = "11111111111141118111111111111111"
+
+// leadMachineID makes the machine id of the scratch lead from the host's, as
+// the start sequence does (profile.LeadMachineID), with the state root in the
+// workspace's place. It is "" for an identity that shows none.
+func (c *Config) leadMachineID(sys assert.System) (string, error) {
+	if !profile.IdentityMode(c.Identity).UserPlaces() {
+		return "", nil
+	}
+	host, err := sys.ReadFile(profile.HostMachineIDFile, profile.MaxMachineIDFile)
+	if err != nil {
+		return "", profile.ErrHostMachineID
+	}
+	return profile.LeadMachineID(host, c.State.Project, c.State.Role, c.State.Root)
+}
+
 // inputs builds the profile inputs from the configuration, with the two
-// harness-owned paths given. The passwd and the group file and the empty covers
-// of the user mode lie beside the resolv.conf.
+// harness-owned paths given. What the user mode adds lies beside the
+// resolv.conf.
 func (c *Config) inputs(resolv, specDir string) (profile.Inputs, error) {
 	rt, err := profile.ParseRuntime(c.Runtime)
 	if err != nil {
@@ -468,6 +493,7 @@ func (c *Config) inputs(resolv, specDir string) (profile.Inputs, error) {
 	if c.Identity == string(profile.IdentityUser) {
 		in.Identity = profile.IdentityUser
 		in.PasswdFile, in.GroupFile = path.Join(path.Dir(resolv), passwdName), path.Join(path.Dir(resolv), groupName)
+		in.MachineIDFile, in.EmptyMnt = path.Join(path.Dir(resolv), machineIDName), path.Join(path.Dir(resolv), noMntName)
 	}
 	if _, _, ok := profile.ManagedPlaces(rt, in.Identity); ok {
 		in.EmptySkills, in.EmptyInstruction = path.Join(path.Dir(resolv), noSkillsName), path.Join(path.Dir(resolv), noInstrName)

@@ -82,7 +82,7 @@ func List(in profile.Inputs) ([]Point, error) {
 		}
 		pt := Point{
 			Inside: b.Inside, HostPath: host, Root: kind, RootDir: rootDir, Rel: rel, Dir: b.IsDir,
-			Git:         b.SourceRole == profile.RoleGitMeta,
+			Git:         b.SourceRole == profile.RoleGitMeta || b.SourceRole == profile.RoleGitInfo,
 			Placeholder: b.SourceRole == profile.RoleExtra,
 		}
 		if pt.Placeholder {

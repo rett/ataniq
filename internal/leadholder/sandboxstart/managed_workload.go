@@ -130,6 +130,7 @@ type workload struct {
 	pin       profile.Inputs
 	versions  ToolVersions
 	notes     []string
+	machineID string
 	lock      *managedprovision.Lock
 	bound     Bound
 	walk      assert.StartWalk
@@ -274,7 +275,8 @@ func (w *workload) readStart() error {
 	return nil
 }
 
-// inputs opens root's file by the read rule, from the command line's path only.
+// inputs opens root's file by the read rule, from the command line's path only,
+// and makes the lead's machine id.
 func (w *workload) inputs() error {
 	m, raw, err := managedprovision.Read(w.cfg.Rule, w.cfg.InputsPath)
 	if err != nil {
@@ -297,7 +299,10 @@ func (w *workload) inputs() error {
 	if ok, err := managedprovision.CheckStamp(w.cfg.Rule, stamp); err != nil || !ok {
 		return errors.Join(err, errors.New("the workspace is not stamped as provisioned"))
 	}
-	w.mi, err = JudgeManaged(m, raw, w.tup)
+	if w.mi, err = JudgeManaged(m, raw, w.tup); err != nil {
+		return err
+	}
+	w.machineID, err = w.mi.Inputs.leadMachineID(m.Workspace, w.host.Assert())
 	return err
 }
 
@@ -395,7 +400,7 @@ func (w *workload) resolv() error {
 	if err := w.bound.WriteResolv([]byte(network.ResolvConf())); err != nil {
 		return err
 	}
-	return writeIdentityFiles(w.bound, w.pin)
+	return writeIdentityFiles(w.bound, w.pin, w.machineID)
 }
 
 func (w *workload) resolve() (err error) {
@@ -476,6 +481,7 @@ func (w *workload) writeSpec() error {
 		HolderPaths: w.holderPaths(),
 		LoopbackTCP: c.TCP, LoopbackTCP2: c.TCP2, AbstractSocket: c.Abstract,
 		ProviderHost: in.ProviderHost, ManagedMarker: in.Sources.ManagedMarker,
+		MachineID: w.machineID,
 	}
 	data, err := specBytes(w.pin, w.pl, facts, idsFromWire(w.start.HolderFacts.Identities), w.host.Assert())
 	if err == nil {
