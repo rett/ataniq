@@ -43,7 +43,7 @@ import (
 // means the whole message was sent; that a result with keys removed no text but
 // the holder's own earlier unsent one; that it delivers at most one message for
 // a message ID; and that its status says it takes messages only when its runtime, version,
-// permission mode and settings match its send table.
+// permission mode, settings and environment match its send table.
 //
 // The text is in memory for the length of the request only. The control
 // journal, a receipt, a log line and an error carry the command ID, the launch,
