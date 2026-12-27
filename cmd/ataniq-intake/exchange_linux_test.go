@@ -25,6 +25,8 @@ import (
 	"ataniq/internal/exchange/exchangeconnect"
 	"ataniq/internal/exchange/exchangeserve"
 	"ataniq/internal/exchange/exchangewire"
+	"ataniq/internal/exchange/mailboxconnect"
+	"ataniq/internal/exchange/mailboxserve"
 )
 
 // runStreams calls run with the streams given and returns the status and the
@@ -335,12 +337,13 @@ func TestServeRefusesOutsideAView(t *testing.T) {
 
 // TestOnlyNamedSubcommandsReadStandardInput: every subcommand is on one side
 // by name. Each of the others runs a whole intake with the reader that fails
-// the test when it is read.
+// the test when it is read. deliver is a side of its own: its tests give it the
+// same reader.
 func TestOnlyNamedSubcommandsReadStandardInput(t *testing.T) {
-	readers := map[string]bool{"connect": true, "serve": true, "classify": true}
+	readers := map[string]bool{"connect": true, "serve": true, "classify": true, "mail-serve": true}
 	order := []string{"init", "fetch", "branches", "review", "verify", "integrate"}
 	for name := range commands {
-		if readers[name] == slices.Contains(order, name) {
+		if readers[name] == (name == "deliver" || slices.Contains(order, name)) {
 			t.Errorf("the subcommand %s is on neither side, or on both: place it by name", name)
 		}
 	}
@@ -380,6 +383,8 @@ func TestOnlyNamedSubcommandsReadStandardInput(t *testing.T) {
 var commandFields = map[reflect.Type][]string{
 	reflect.TypeFor[exchangeconnect.Config](): {"Socket", "Project", "Role", "Measure"},
 	reflect.TypeFor[exchangeserve.Config]():   {"Project", "Role", "Clone", "MaxSource"},
+	reflect.TypeFor[mailboxconnect.Config]():  {"Socket", "Project", "Role", "Kind", "Nonce", "File", "Escape"},
+	reflect.TypeFor[mailboxserve.Config]():    {"Project", "Role"},
 }
 
 // documentedTestFields are the test fields as each package's documentation
@@ -387,12 +392,16 @@ var commandFields = map[reflect.Type][]string{
 var documentedTestFields = map[reflect.Type][]string{
 	reflect.TypeFor[exchangeconnect.Config](): {"WantFolderOwner", "WantListener", "Peer", "Limits"},
 	reflect.TypeFor[exchangeserve.Config]():   {"ViewRoot", "ReadOnly", "Interfaces", "Geteuid", "CheckSocket", "HelloTimeout", "CanExec", "Exec"},
+	reflect.TypeFor[mailboxconnect.Config]():  {"WantFolderOwner", "WantListener", "Peer", "Limits"},
+	reflect.TypeFor[mailboxserve.Config]():    {"ViewRoot", "Mount", "Interfaces", "Geteuid", "CheckSocket", "HelloTimeout", "BodyTimeout", "LockTimeout"},
 }
 
 // configPkgs are the packages whose Config the command builds.
 var configPkgs = map[string]reflect.Type{
 	"ataniq/internal/exchange/exchangeconnect": reflect.TypeFor[exchangeconnect.Config](),
 	"ataniq/internal/exchange/exchangeserve":   reflect.TypeFor[exchangeserve.Config](),
+	"ataniq/internal/exchange/mailboxconnect":  reflect.TypeFor[mailboxconnect.Config](),
+	"ataniq/internal/exchange/mailboxserve":    reflect.TypeFor[mailboxserve.Config](),
 }
 
 // testFieldNames returns the exported fields of each Config that are not the
@@ -508,12 +517,12 @@ func scanConfigs(name string, f *ast.File, testFields map[string]bool) (built in
 	return built, faults
 }
 
-// TestServeAndConnectSetNoTestFields: the command's non-test source builds
+// TestTheHalvesSetNoTestFields: the command's non-test source builds
 // each Config with the command's fields only and names no test field, and
 // main.go sets no function of deps that reaches a Config, nor LoadPolicy, so
 // that the command reads a policy with policy.Load and its owner check. A
 // planted source shows that the scan finds each form.
-func TestServeAndConnectSetNoTestFields(t *testing.T) {
+func TestTheHalvesSetNoTestFields(t *testing.T) {
 	testFields := testFieldNames(t)
 
 	planted := `package main
@@ -560,8 +569,8 @@ func planted(p *xc.Config) {
 			t.Error(fault)
 		}
 	}
-	if built != 2 {
-		t.Errorf("the command builds %d Config values, want 2 (connect and serve)", built)
+	if built != 4 {
+		t.Errorf("the command builds %d Config values, want 4 (connect, serve, deliver and mail-serve)", built)
 	}
 
 	// The fields of deps whose type reaches a Config, and main.go.
@@ -575,7 +584,7 @@ func planted(p *xc.Config) {
 			reaches := false
 			ast.Inspect(field.Type, func(n ast.Node) bool {
 				if sel, ok := n.(*ast.SelectorExpr); ok && sel.Sel.Name == "Config" {
-					if x, ok := sel.X.(*ast.Ident); ok && (x.Name == "exchangeconnect" || x.Name == "exchangeserve") {
+					if x, ok := sel.X.(*ast.Ident); ok && (configPkgs["ataniq/internal/exchange/"+x.Name] != nil) {
 						reaches = true
 					}
 				}
@@ -589,8 +598,8 @@ func planted(p *xc.Config) {
 		}
 		return false
 	})
-	if !slices.Equal(hooks, []string{"ConnectTestFields"}) {
-		t.Fatalf("the fields of deps that reach a Config are %v, want ConnectTestFields alone", hooks)
+	if !slices.Equal(hooks, []string{"ConnectTestFields", "DeliverTestFields"}) {
+		t.Fatalf("the fields of deps that reach a Config are %v, want ConnectTestFields and DeliverTestFields", hooks)
 	}
 	// The field exists under this name: a rename must not empty the check.
 	if _, ok := reflect.TypeFor[deps]().FieldByName("LoadPolicy"); !ok {

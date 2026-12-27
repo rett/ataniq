@@ -14,9 +14,9 @@ import (
 	"ataniq/internal/exchange/sandboxplan"
 )
 
-// maxSocketPath is the longest socket path that connect accepts: a Unix
-// socket address holds 108 bytes with the closing NUL. exchangeconnect keeps
-// the same limit and does not export it; a test of this command holds the two
+// maxSocketPath is the longest socket path that connect and deliver accept: a
+// Unix socket address holds 108 bytes with the closing NUL. The packages that
+// they call keep the same limit; a test of this command holds the two
 // together.
 const maxSocketPath = 107
 
@@ -68,7 +68,8 @@ func (e *env) parseWords(name string, fs *flag.FlagSet, args []string, max int) 
 	return fs.Args(), 0, false
 }
 
-// checkNames checks the project and the role of connect and serve.
+// checkNames checks the project and the role of a subcommand that is a half of
+// a connection.
 func checkNames(project, role string) error {
 	if !sandboxplan.ValidName(project) {
 		return usagef("--project: not a valid name (a lower-case letter or digit, then up to 62 lower-case letters, digits or dashes)")

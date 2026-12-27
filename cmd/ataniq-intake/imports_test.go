@@ -27,6 +27,9 @@ var allowedInternal = map[string]bool{
 	"ataniq/internal/exchange/exchangeconnect":      true,  // connect: the dial lives there
 	"ataniq/internal/exchange/exchangeserve":        true,  // serve: the checked start lives there
 	"ataniq/internal/exchange/exchangewire":         true,  // the codes of the exchange
+	"ataniq/internal/exchange/mailboxconnect":       true,  // deliver: the dial lives there
+	"ataniq/internal/exchange/mailboxserve":         true,  // mail-serve: the checked service lives there
+	"ataniq/internal/exchange/mailboxwire":          true,  // the kinds and the codes of a delivery
 }
 
 // allowedIn lets one file import a package that the rest of the command may
