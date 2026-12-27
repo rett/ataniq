@@ -44,8 +44,10 @@ type Settings struct {
 	Journal string `json:"journal"`
 	// Acceptance is the owner's file of accepted contents.
 	Acceptance string `json:"acceptance"`
-	// JudgedPaths are the files outside .github that jobs with a write token
-	// run. Like all of .github they are judged by content.
+	// Policy is the intake policy of the project, a file of root.
+	Policy string `json:"policy"`
+	// JudgedPaths are those of the owner_first patterns of the policy whose files
+	// wait for the owner. Like all of .github they are judged by content.
 	JudgedPaths []string `json:"judged_paths"`
 	// Workflow is the file name of the test workflow in .github/workflows.
 	Workflow string `json:"workflow"`
@@ -70,7 +72,7 @@ type Scanner struct {
 var settingsShape = strictjson.Shape{
 	Keys: map[string][]string{
 		"": {"version", "project", "role", "mirror", "mirror_owner?", "github", "remote", "deploy_key", "known_hosts", "token_file",
-			"journal", "acceptance", "judged_paths", "workflow", "jobs", "delete_merged", "secret_scan", "name_scan"},
+			"journal", "acceptance", "policy", "judged_paths", "workflow", "jobs", "delete_merged", "secret_scan", "name_scan"},
 		"github":      {"owner", "name"},
 		"secret_scan": {"command", "report"},
 		"name_scan":   {"command", "report"},
@@ -85,6 +87,7 @@ var (
 	// pathForm keeps out what ssh or git would read as more than a path: a
 	// blank, a quote, "%", "~" and "$".
 	pathForm = regexp.MustCompile(`^/[A-Za-z0-9._/+=,-]+$`)
+	// treeForm is a path in the repository that an acceptance can name.
 	treeForm = regexp.MustCompile(`^[A-Za-z0-9._+=,-]+(/[A-Za-z0-9._+=,-]+)*$`)
 )
 
@@ -115,6 +118,7 @@ func (s *Settings) check() error {
 	for _, p := range [][2]string{
 		{"mirror", s.Mirror}, {"deploy_key", s.DeployKey}, {"known_hosts", s.KnownHosts},
 		{"token_file", s.TokenFile}, {"journal", s.Journal}, {"acceptance", s.Acceptance},
+		{"policy", s.Policy},
 	} {
 		if !pathForm.MatchString(p[1]) || filepath.Clean(p[1]) != p[1] {
 			return fmt.Errorf("%s is not an absolute, clean path of plain characters", p[0])
@@ -142,13 +146,15 @@ func (s *Settings) check() error {
 		}
 	}
 	if len(s.JudgedPaths) > 200 {
-		return errors.New("judged_paths has more than 200 paths")
+		return errors.New("judged_paths has more than 200 patterns")
 	}
 	for i, p := range s.JudgedPaths {
-		if !treeForm.MatchString(p) || filepath.Clean(p) != p || p == "." || p == ".." || strings.HasPrefix(p, "../") ||
-			slices.Contains(s.JudgedPaths[:i], p) {
-			return errors.New("judged_paths holds a path that is repeated or not a plain path in the repository")
+		if slices.Contains(s.JudgedPaths[:i], p) {
+			return errors.New("judged_paths holds a pattern twice")
 		}
+	}
+	if _, err := judgedSet(s.JudgedPaths); err != nil {
+		return fmt.Errorf("judged_paths: %w", err)
 	}
 	for _, sc := range []struct {
 		name string

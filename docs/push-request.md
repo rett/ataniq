@@ -48,7 +48,8 @@ ataniq-push-request --settings FILE status [COMMIT]
 ```
 
 - `check` makes the checks that need this machine only. It opens no key and no
-  token, uses no network and adds no line to the journal. The scanners run.
+  token, uses no network and adds no line to the journal. The scanners run. It
+  also names [the files for the reviewer](#the-files-for-the-reviewer).
 - `push` makes all checks and then the push. For a request that is done it gives
   the noted outcome and does nothing, but for a merged branch that is still there
   (see [below](#the-branch-of-a-merged-feature)).
@@ -87,7 +88,8 @@ an unknown, repeated or missing key is refused.
   "token_file": "/srv/push/token",
   "journal": "/srv/push/journal",
   "acceptance": "/srv/push/acceptance.json",
-  "judged_paths": ["scripts/publish.sh"],
+  "policy": "/etc/ataniq-policies/demo.json",
+  "judged_paths": ["/bin/", "/install.sh", "Makefile", "*.mk"],
   "workflow": "ci.yml",
   "jobs": ["suite", "tags"],
   "delete_merged": true,
@@ -105,7 +107,8 @@ an unknown, repeated or missing key is refused.
 | `known_hosts` | The host keys of GitHub. ssh accepts no other |
 | `journal` | A folder of the running user with mode 0700, on a disk with room for what one push adds (see [the work folder](#the-work-folder)) |
 | `acceptance` | [The owner's acceptance file](#the-owners-acceptance-file). It may be missing |
-| `judged_paths` | Every file outside `.github/` that a job with a write token runs, and the [owner-first files](#the-judged-paths) of the project's intake policy. A folder stands for all files in it |
+| `policy` | The [intake policy](lead-intake.md#policy-mode-and-the-merge-listing) of the project and the role. Root owns the file and its folder, and neither may be writable by their group or others |
+| `judged_paths` | The [patterns](#the-judged-paths) of the files outside `.github/` that wait for the owner, a chosen part of the policy's `owner_first` list |
 | `workflow`, `jobs` | The file name of the test workflow in `.github/workflows/`, and the names of the jobs that must have passed |
 | `delete_merged` | `true` or `false`: whether [a merged feature branch is deleted](#the-branch-of-a-merged-feature) on GitHub |
 | `secret_scan`, `name_scan` | The two scanners: a command with an absolute path, and the form of its report |
@@ -115,10 +118,62 @@ itself on a push to `develop`.
 
 ### The judged paths
 
-`judged_paths` must hold every file outside `.github/` that the intake policy of the
-project names in `owner_first`. The two lists stand in two files and nothing compares
-them, so change both together. `judged_paths` takes paths only: for a pattern such as
-`*.mk`, write the files that it means.
+A push waits for the owner when it changes `.github/` or a file that a pattern of
+`judged_paths` covers. `.github/` is always judged and need not be listed. Choose from
+the `owner_first` list of the intake policy:
+
+- the programs and build files that the jobs of the checks run;
+- what installs the project;
+- what checks signatures.
+
+The other files of `owner_first`, such as texts for agents, skills and guides, do not
+stop a push. The reviewer looks at them, and `check` and `push`
+[name them](#the-files-for-the-reviewer).
+
+For example, a policy has this list:
+
+```json
+"owner_first": ["/bin/", "/install.sh", "Makefile", "*.mk", "/skills/", "/docs/guide.md"]
+```
+
+The jobs run `make` and the programs in `bin/`, so the settings choose:
+
+```json
+"judged_paths": ["/bin/", "/install.sh", "Makefile", "*.mk"]
+```
+
+A pattern has [the form of the policy](lead-intake.md#project-additions) and is matched
+by the same code: `/bin/` is the folder at the root with all that is in it, `Makefile` a
+file of that name in any folder, and letter case does not count. A new file that a
+pattern covers is judged, and so is one that is gone.
+
+Each pattern must stand in the `owner_first` list of the policy file, word for word. A
+pattern that is only built into every policy does not count until the file names it.
+Each start of `check` and `push` reads the policy first. When the file is missing or
+not root's, is for another project or role, or lacks a pattern, the word is `stopped`,
+standard error says why, and GitHub is not asked for anything. So change the policy
+first and the settings after it when you add a pattern, and the other way round when
+you remove one. `verdict`, `push again` and `status` judge no path and do not read the
+policy.
+
+### The files for the reviewer
+
+`check` and `push` compare the files of `new` with those of GitHub's `develop`. The
+first outcome after that has the key `for_review`:
+
+```json
+{"develop":"2222222222222222222222222222222222222222","count":2,"paths":["docs/guide.md","skills/one/text.md"]}
+```
+
+These are the files that differ, are owner-first by the policy, its built-in rules
+included, and are not judged. `count` counts them. `paths` shows at most 20, each cut at
+120 bytes and escaped like the paths of `owner-first`. `"cut":true` says that a name is
+missing or not whole. Then compare the two commits by hand.
+
+The key refuses nothing. It is for the operator and the reviewer only and is not in
+[a result for the mailbox](#results-for-the-mailbox) or in the journal. `check` uses no
+network: for a merge it compares with `old`, and for a feature with `develop` as the
+mirror has it. When the mirror has none, the key is missing.
 
 ### The work folder
 
@@ -256,7 +311,7 @@ They run in this order, and the first that does not pass ends the push.
 | f | `develop` only: the merge has the shape above | `shape` |
 | g | GitHub's branch holds exactly `old`, or does not exist for `none` | `origin-moved` |
 | h | A new feature branch contains GitHub's `develop` | `not-forward` |
-| i | All of `.github/` and each judged path are as on GitHub's `develop`, or the owner accepted the content | `owner-first` |
+| i | All of `.github/` and each file that `judged_paths` covers are as on GitHub's `develop`, or the owner accepted the content | `owner-first` |
 | j | No run of the commit (of `head` for `develop`) failed a test, whatever branch this program pushed it to | `run-failed` |
 | j | `develop` only: this program pushed `head` as that feature, and its run passed with all named jobs | `no-run`, `run-broken`, `run-waits` |
 | k | `develop` only: a review record for `old` and `head` exists, with nothing high open | `review-open` |
@@ -326,7 +381,8 @@ An outcome looks like this:
 With `owner-first`, `path_count` counts the files that differ and `paths` shows at
 most 20 of them, each cut at 120 bytes. The lead chose these names, so all but
 printable ASCII is escaped, a blank too (`\x20`). They are names and never a
-message to the reader.
+message to the reader. `for_review` names
+[files for the reviewer](#the-files-for-the-reviewer) and refuses nothing.
 
 | Word | What it means for the lead |
 | --- | --- |
@@ -468,8 +524,9 @@ The program cannot judge these four things. Whoever reviews looks at them:
 
 - **The lead's own tests.** Read the changed tests first: was one weakened, skipped
   or removed? The lead writes them, so a run that passed is evidence and no proof.
-- **Files that a job loads** and that are neither in `.github/` nor in
-  `judged_paths`, also new ones.
+- **Files that a job loads** and that are neither in `.github/` nor covered by
+  `judged_paths`, also new ones, and [the other owner-first
+  files](#the-files-for-the-reviewer).
 - **What the code does on a runner.** It runs there with an open network, for a
   feature even before this review.
 - **The message of the merge commit.** No check reads it but the scanners. A word
@@ -534,9 +591,9 @@ moves on to another content of that path, or the older one stays accepted.
   review. The scanners are the last stop before that.
 - The checks say where a commit comes from, that it was tested and that a record
   of a review exists. They do not say that the code is good.
-- The content rule knows only `.github/` and the listed paths. A file whose path
-  is not listed can still change what a job with a write token loads, so the
-  reviewer looks at new files beside programs.
+- The content rule knows only `.github/` and the listed patterns. A file that no
+  pattern covers can still change what a job of the checks loads, so the reviewer
+  looks at new files beside programs.
 - A scanner is as good as its command. It gets file contents as they are stored,
   so text in a packed file or in another encoding may pass it.
 - A run that breaks without a failed step counts as no verdict. A test that hangs

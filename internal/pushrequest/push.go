@@ -31,6 +31,9 @@ func (p *Program) Push(ctx context.Context) error {
 		return p.finish(Outcome{}, err)
 	}
 	defer unlock()
+	if err := p.protect(); err != nil {
+		return p.finish(Outcome{}, err)
+	}
 	s, err := p.open(ctx, true)
 	if err != nil {
 		return p.finish(Outcome{}, err)

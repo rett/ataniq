@@ -28,6 +28,12 @@
 // files of the commit with those of GitHub's develop, not the changes: a branch
 // can carry an old and weaker workflow file that none of its commits touches.
 //
+// The files of that rule are .github and a part of the owner-first files of the
+// project's intake policy, which the settings choose by its own patterns. The
+// policy is read with the loader and matched with the code of package policy.
+// The other owner-first files that differ are named in an outcome for the
+// reviewer and stop nothing.
+//
 // # Effects and the journal
 //
 // There are three effects: the push, the start of the test workflow, and the

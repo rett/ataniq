@@ -114,7 +114,7 @@ func TestKilledStart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		p.from = "file://" + dir + "/far.git"
+		p.from, p.LoadPolicy = "file://"+dir+"/far.git", policyOfTest
 		t.Fatal("not killed: ", p.Push(context.Background()))
 	}
 	l := newLab(t)

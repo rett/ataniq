@@ -52,8 +52,9 @@ const (
 )
 
 // Outcome is one result, printed as one line of JSON. It holds fixed words,
-// commit ids, numbers, times, the checked branch name and, for owner-first,
-// paths as showPath writes them. Nothing else that a lead wrote is in it.
+// commit ids, numbers, times, the checked branch name and, for owner-first and
+// for the reviewer, paths as showPath writes them. Nothing else that a lead
+// wrote is in it.
 type Outcome struct {
 	Word Word `json:"word"`
 	// Detail is a second fixed word that says which rule it was.
@@ -72,6 +73,9 @@ type Outcome struct {
 	// maxShownPaths of PathCount.
 	Paths     []string `json:"paths,omitempty"`
 	PathCount int      `json:"path_count,omitempty"`
+	// ForReview is in the first outcome after a start has compared the files. It
+	// refuses nothing and is in no result.
+	ForReview *Files `json:"for_review,omitempty"`
 	// Noted says that the outcome is an earlier one, read from the journal.
 	Noted bool   `json:"noted,omitempty"`
 	Time  string `json:"time"`
@@ -99,6 +103,12 @@ const (
 // blank too, is \xNN. The result is cut at maxShownPath bytes, never inside of
 // an escape.
 func showPath(path string) string {
+	shown, _ := fitPath(path)
+	return shown
+}
+
+// fitPath is showPath, and reports whether the path is there to its end.
+func fitPath(path string) (string, bool) {
 	var shown []byte
 	for _, c := range []byte(path) {
 		unit := []byte{c}
@@ -109,11 +119,11 @@ func showPath(path string) string {
 			unit = fmt.Appendf(nil, `\x%02x`, c)
 		}
 		if len(shown)+len(unit) > maxShownPath {
-			break
+			return string(shown), false
 		}
 		shown = append(shown, unit...)
 	}
-	return string(shown)
+	return string(shown), true
 }
 
 // OK reports whether the outcome is one of success. A merged branch that stays

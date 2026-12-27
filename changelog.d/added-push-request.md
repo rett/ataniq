@@ -4,10 +4,12 @@
   `ataniq/develop-next`, so its own `develop` moves only after the push. No
   branch `ataniq/...` goes to GitHub. The program compares the request with the
   mirror and with GitHub, runs a secret scan and a private-name scan over
-  everything new, holds `.github/` and the listed scripts to GitHub's `develop`
+  everything new, holds `.github/` and the files that its settings choose from
+  the owner-first patterns of the project's intake policy to GitHub's `develop`
   or to contents that the owner accepted, and wants a passed test run and a
-  review record before a merge goes to `develop`. A commit whose test run failed is refused under every
-  branch name. It pushes one commit id with git's lease, reads GitHub back,
+  review record before a merge goes to `develop`. The other owner-first files
+  that a change touches are named for the reviewer and stop nothing. A commit
+  whose test run failed is refused under every branch name. It pushes one commit id with git's lease, reads GitHub back,
   starts the test workflow once, also when a new request asks for the same
   commit again, and gives each outcome as one line of JSON with a fixed word. When its settings say so, it deletes a feature branch on GitHub once the
   merge is in `develop` there and nothing more was asked for or pushed to it.

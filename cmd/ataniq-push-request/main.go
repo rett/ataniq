@@ -19,6 +19,7 @@ import (
 	"ataniq/internal/exchange/boundedexec"
 	"ataniq/internal/exchange/gitenv"
 	"ataniq/internal/exchange/leadtext"
+	"ataniq/internal/intake/policy"
 	"ataniq/internal/pushrequest"
 )
 
@@ -56,6 +57,12 @@ func main() {
 
 // run is main with its streams as arguments.
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	return runWith(ctx, args, stdout, stderr, nil)
+}
+
+// runWith is run with another way to read the intake policy, for tests only.
+// With nil it is a file of root.
+func runWith(ctx context.Context, args []string, stdout, stderr io.Writer, load func(string) (*policy.Policy, error)) int {
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
 		fmt.Fprint(stdout, usage)
 		return exitOK
@@ -97,6 +104,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return json.NewEncoder(stdout).Encode(o)
 	})
 	if err == nil {
+		program.LoadPolicy = load
 		if withResults {
 			if err := program.WriteResults(results); err != nil {
 				complain(err)

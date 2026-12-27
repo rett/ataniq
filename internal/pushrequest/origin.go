@@ -115,7 +115,7 @@ func (s *session) remote(ctx context.Context) error {
 			}
 		}
 	}
-	// i: what runs with a write token is GitHub's develop, or accepted.
+	// i: what waits for the owner is GitHub's develop, or accepted.
 	if err := s.contentRule(ctx, r.New, develop); err != nil {
 		return err
 	}
@@ -142,27 +142,19 @@ func (s *session) remote(ctx context.Context) error {
 
 // contentRule is check i. It compares contents and not changes: a branch that
 // was cut from an old develop can carry an old, weaker workflow file without
-// any commit that touches it.
+// any commit that touches it. The other owner-first files that differ go into
+// the next outcome, for the reviewer.
 func (s *session) contentRule(ctx context.Context, id, develop string) error {
-	mine, err := s.judged(ctx, id)
+	mine, err := s.files(ctx, id)
 	if err != nil {
 		return ofNew(err)
 	}
-	theirs, err := s.judged(ctx, develop)
+	theirs, err := s.files(ctx, develop)
 	if err != nil {
 		return err
 	}
-	var differ []string
-	for p, e := range mine {
-		if theirs[p] != e {
-			differ = append(differ, p)
-		}
-	}
-	for p := range theirs {
-		if _, ok := mine[p]; !ok {
-			differ = append(differ, p)
-		}
-	}
+	differ, others := s.p.rules.split(mine, theirs)
+	s.p.forReview = showFiles(develop, others)
 	if len(differ) == 0 {
 		return nil
 	}
@@ -183,24 +175,7 @@ func (s *session) contentRule(ctx context.Context, id, develop string) error {
 	if len(differ) == 0 {
 		return nil
 	}
-	slices.Sort(differ)
 	return &refusal{word: OwnerFirst, detail: "content", origin: develop, paths: differ}
-}
-
-// judged returns the entries of a commit that check i compares, by path.
-func (s *session) judged(ctx context.Context, id string) (map[string]treeEntry, error) {
-	all, err := s.w.tree(ctx, id, true, maxListing)
-	if err != nil {
-		return nil, err
-	}
-	roots := append([]string{".github"}, s.p.s.JudgedPaths...)
-	entries := map[string]treeEntry{}
-	for _, e := range all {
-		if slices.ContainsFunc(roots, func(r string) bool { return e.path == r || strings.HasPrefix(e.path, r+"/") }) {
-			entries[e.path] = e
-		}
-	}
-	return entries, nil
 }
 
 // developWay is check l. A merge into develop waits when a push of it is asked

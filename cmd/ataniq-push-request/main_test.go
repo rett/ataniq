@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"ataniq/internal/exchange/gitenv"
+	"ataniq/internal/intake/policy"
 	"ataniq/internal/mirror"
 )
 
@@ -18,8 +19,17 @@ const commit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
 func call(args ...string) (status int, stdout, stderr string) {
 	var out, errs bytes.Buffer
-	status = run(context.Background(), args, &out, &errs)
+	status = runWith(context.Background(), args, &out, &errs, policyOfTest)
 	return status, out.String(), errs.String()
+}
+
+// policyOfTest reads a policy that is not a file of root.
+func policyOfTest(path string) (*policy.Policy, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return policy.Parse(data)
 }
 
 // TestWords: a command takes fixed words and full commit ids, and nothing else
@@ -81,10 +91,14 @@ func bench(t *testing.T) (dir, text string, write func(name, text string) string
 	if _, err := mirror.Create(context.Background(), git, dir+"/mirrors/demo.git"); err != nil {
 		t.Fatal(err)
 	}
+	write("policy.json", `{"version":1,"project":"demo","role":"lead","template_sha256":"`+strings.Repeat("ab", 32)+`",
+"fetch":{"max_source":1,"max_staged":1,"max_mirror":1,"timeout_seconds":1},
+"screen":{"max_commits":1,"max_blob_bytes":1,"login_names":[],"markers_hex":[]},"ordinary":[],"owner_first":[],"targets":["accepted/*"],
+"small":{"max_commits":1,"max_paths":1,"max_patch_bytes":1,"max_file_bytes":1},"gates":[{"name":"test","command":"true"}]}`)
 	text = strings.ReplaceAll(`{"version":1,"project":"demo","role":"lead","mirror":"DIR/mirrors/demo.git",
 "github":{"owner":"example","name":"demo"},"remote":"git@github.com:example/demo.git","deploy_key":"DIR/key",
 "known_hosts":"DIR/known_hosts","token_file":"DIR/token","journal":"DIR/journal","acceptance":"DIR/acceptance.json",
-"judged_paths":[],"workflow":"ci.yml","jobs":["suite"],"delete_merged":true,"secret_scan":{"command":["/bin/false"],"report":"list"},
+"policy":"DIR/policy.json","judged_paths":[],"workflow":"ci.yml","jobs":["suite"],"delete_merged":true,"secret_scan":{"command":["/bin/false"],"report":"list"},
 "name_scan":{"command":["/bin/false"],"report":"list"}}`, "DIR", dir)
 	return dir, text, write
 }
@@ -111,6 +125,23 @@ func TestRun(t *testing.T) {
 	bad := write("bad.json", strings.Replace(text, `"version":1`, `"version":1,"\u001b[31mred":1`, 1))
 	if status, out, errs := call("--settings", bad, "check"); status != exitUsage || out != "" || strings.ContainsRune(errs, 0x1b) || !strings.Contains(errs, "unknown key") {
 		t.Errorf("a bad settings file: %d %q %q", status, out, errs)
+	}
+}
+
+// TestPolicyOfRoot: the command as main starts it takes an intake policy of
+// root only. status reads none.
+func TestPolicyOfRoot(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("the files of this test are files of root")
+	}
+	_, text, write := bench(t)
+	settings := write("settings.json", text)
+	for word, want := range map[string]int{"check": exitStopped, "push": exitStopped, "status": exitOK} {
+		var out, errs bytes.Buffer
+		status := run(context.Background(), []string{"--settings", settings, word}, &out, &errs)
+		if status != want || strings.Contains(errs.String(), "owned by uid") != (want == exitStopped) {
+			t.Errorf("%s: %d %q %q", word, status, out.String(), errs.String())
+		}
 	}
 }
 

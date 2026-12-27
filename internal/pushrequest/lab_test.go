@@ -89,6 +89,7 @@ func newLab(t *testing.T) *lab {
 	l.write("key", theKey+"\n", 0o600)
 	l.write("token", theToken+"\n", 0o600)
 	l.write("known_hosts", "github.com ssh-ed25519 AAAA\n", 0o600)
+	l.write("policy.json", policyText("demo", "lead", thePatterns...), 0o600)
 
 	path := filepath.Join(dir, "mirrors", "demo.git")
 	if _, err := mirror.Create(context.Background(), git, path); err != nil {
@@ -285,7 +286,7 @@ func (l *lab) run(f func(*Program) error) (out []Outcome, err error, stopped boo
 		return nil
 	})
 	l.must(err)
-	p.from, p.ssh = "file://"+l.far, l.dir+"/ssh"
+	p.from, p.ssh, p.LoadPolicy = "file://"+l.far, l.dir+"/ssh", policyOfTest
 	if l.results != "" {
 		l.must(p.WriteResults(l.results))
 		if l.resultWrite != nil {

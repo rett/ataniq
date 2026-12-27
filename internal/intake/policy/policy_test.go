@@ -260,8 +260,6 @@ func fillGates(g []gateJSON) {
 	}
 }
 
-// TestPolicyDigest: the digest is the SHA-256 of the bytes read, and one
-// blank more changes it.
 // TestParseMarkers: a list in a file of its own has the policy's rules.
 func TestParseMarkers(t *testing.T) {
 	sample := hex.EncodeToString([]byte("exchange-sample-marker"))
@@ -289,6 +287,8 @@ func TestParseMarkers(t *testing.T) {
 	}
 }
 
+// TestPolicyDigest: the digest is the SHA-256 of the bytes read, and one
+// blank more changes it.
 func TestPolicyDigest(t *testing.T) {
 	data := render(t, sample())
 	p := mustParse(t, data)

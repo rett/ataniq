@@ -8,11 +8,16 @@ import (
 	"time"
 
 	"ataniq/internal/exchange/gitenv"
+	"ataniq/internal/intake/policy"
 	"ataniq/internal/mirror"
 )
 
 // Program is the program for one project. [New] makes it.
 type Program struct {
+	// LoadPolicy reads the intake policy. Test only; nil means policy.Load, which
+	// takes a file of root only.
+	LoadPolicy func(path string) (*policy.Policy, error)
+
 	s    Settings
 	git  gitenv.Git
 	emit func(Outcome) error
@@ -20,6 +25,10 @@ type Program struct {
 	results *results
 	// seen is what this start last read of GitHub's develop.
 	seen reading
+	// rules are set by protect.
+	rules protected
+	// forReview waits for the next outcome.
+	forReview *Files
 
 	// What follows is fixed in New. Only the tests of this package set it
 	// otherwise: they read from a local repository, start a script in place of
@@ -66,6 +75,7 @@ func pause(ctx context.Context, d time.Duration) error {
 // result that cannot be written changes nothing here: ResultsErr tells of it.
 func (p *Program) say(o Outcome) error {
 	o.Time = stamp(p.now())
+	o.ForReview, p.forReview = p.forReview, nil
 	err := p.emit(o)
 	if p.results != nil {
 		p.results.add(o, p.seen)
@@ -166,6 +176,9 @@ func (r *request) noted() (Outcome, bool) {
 // the runs of the commit, and the review record of a develop push. It opens no key and no token, talks to
 // no other host, and writes nothing to the journal.
 func (p *Program) Check(ctx context.Context) error {
+	if err := p.protect(); err != nil {
+		return p.finish(Outcome{}, err)
+	}
 	s, err := p.open(ctx, false)
 	if err != nil {
 		return p.finish(Outcome{}, err)
@@ -184,6 +197,9 @@ func (p *Program) Check(ctx context.Context) error {
 		}
 	}
 	if err = s.local(ctx); err == nil {
+		err = s.lookLocal(ctx)
+	}
+	if err == nil {
 		_, err = s.localRun()
 	}
 	if err == nil && s.req.Kind == KindDevelop {

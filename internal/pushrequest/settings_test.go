@@ -14,7 +14,7 @@ import (
 func sampleSettings(dir string) Settings {
 	s := Settings{Version: 1, Project: "demo", Role: "lead", Mirror: dir + "/mirrors/demo.git", Remote: "git@github.com:example/demo.git",
 		DeployKey: dir + "/key", KnownHosts: dir + "/known_hosts", TokenFile: dir + "/token", Journal: dir + "/journal",
-		Acceptance: dir + "/acceptance.json", JudgedPaths: []string{"scripts/publish.sh"}, Workflow: "ci.yml", Jobs: []string{"suite", "tags"},
+		Acceptance: dir + "/acceptance.json", Policy: dir + "/policy.json", JudgedPaths: []string{"scripts/publish.sh"}, Workflow: "ci.yml", Jobs: []string{"suite", "tags"},
 		SecretScan: Scanner{Command: []string{dir + "/scan-secret"}, Report: reportFindings},
 		NameScan:   Scanner{Command: []string{dir + "/scan-name"}, Report: reportList}}
 	s.GitHub.Owner, s.GitHub.Name = "example", "demo"
@@ -67,7 +67,16 @@ func TestSettings(t *testing.T) {
 		{`["suite","tags"]`, `[]`},
 		{`["suite","tags"]`, `["suite","suite"]`},
 		{`["scripts/publish.sh"]`, `["../x"]`},
-		{`["scripts/publish.sh"]`, `["/x"]`},
+		{`["scripts/publish.sh"]`, `["a//b"]`},
+		{`["scripts/publish.sh"]`, `[""]`},
+		{`["scripts/publish.sh"]`, `["/"]`},
+		{`["scripts/publish.sh"]`, `["[ab]"]`},
+		{`["scripts/publish.sh"]`, `["x","y","x"]`},
+		{`["scripts/publish.sh"]`, `["` + strings.Repeat("x", 256) + `"]`},
+		{`["scripts/publish.sh"]`, `null`},
+		{`"policy":"` + dir + `/policy.json",`, ``},
+		{dir + `/policy.json`, `policy.json`},
+		{dir + `/policy.json`, dir + `/./policy.json`},
 		{`"delete_merged":false,`, ``},
 		{`"delete_merged":false`, `"delete_merged":null`},
 		{`"delete_merged":false`, `"delete_merged":"true"`},

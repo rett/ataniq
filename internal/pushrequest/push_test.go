@@ -1015,7 +1015,7 @@ func TestTwoAtOnce(t *testing.T) {
 		var out []Outcome
 		p, err := New(l.s, func(o Outcome) error { out = append(out, o); return nil })
 		if err == nil {
-			p.from, p.ssh = "file://"+l.far, l.dir+"/ssh"
+			p.from, p.ssh, p.LoadPolicy = "file://"+l.far, l.dir+"/ssh", policyOfTest
 			p.sleep = func(context.Context, time.Duration) error { return nil }
 			p.apiFor = func(a *api) { a.base, a.client.Transport = l.gh.server.URL, l.gh.server.Client().Transport }
 			_ = p.Push(context.Background())
