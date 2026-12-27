@@ -123,3 +123,14 @@
 {{end}}{{end}}
 
 {{define "reported"}}<span class="meta">(reported by the AI host)</span>{{end}}
+
+{{define "mark"}}<span class="mark" aria-hidden="true">!</span> {{end}}
+
+{{/* A control request that waits, on the Desk page and on the Now page: what the state knows of it, in one link. */}}
+{{define "control-ask"}}<li><a class="panel ask" href="{{mount}}{{cardHref .ID}}">
+<span class="what">{{text .Kind maxName}} request</span>
+{{if .Principal}}<span class="line">Desk {{text .Principal maxName}}</span>
+{{end}}<span class="line">Asked {{when .Asked}}</span>
+<strong>Ends {{when .Expires}}{{if not .Expires.IsZero}}, {{until .Now .Expires}}{{end}}</strong>
+<span class="line mono">{{text .ID maxID}}</span>
+</a></li>{{end}}
