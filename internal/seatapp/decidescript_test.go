@@ -1,6 +1,7 @@
 package seatapp
 
 import (
+	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -360,7 +361,53 @@ func TestSeatApproveHoldFallsBack(t *testing.T) {
 	if strings.Index(body, "back(SAY.unasked);") > strings.Index(body, "start(") {
 		t.Error("the confirmation is asked for before the card is as it was, without the sent mark")
 	}
-	wantAll(t, "ask()", funcBody(t, js, "ask"), `if (words && stale()) { throw { code: "stale", say: SAY.hold_stale }; }`)
+	wantAll(t, "ask()", funcBody(t, js, "ask"), `if (unusual && stale()) { throw { code: "stale", say: SAY.hold_stale }; }`)
+}
+
+// TestSeatApproveHoldWords: on a page with a button to hold, the script has words
+// of its own for each refusal of the seat whose words speak of a tap, and they do
+// not. The refusals are read from decide.go, so a new one is not forgotten.
+func TestSeatApproveHoldWords(t *testing.T) {
+	js := newRig(t).do("GET", "/static/decide.js", nil, nil).Body.String()
+	_, try, _ := strings.Cut(js, "  var TRY = {\n")
+	try, _, ok := strings.Cut(try, "\n  };")
+	if !ok {
+		t.Fatal("decide.js has no words of its own")
+	}
+	src, err := os.ReadFile("decide.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	says := map[string]string{}
+	for _, m := range regexp.MustCompile(`(?m)^\t(say\w+)\s+= "([^"]+)"$`).FindAllStringSubmatch(string(src), -1) {
+		says[m[1]] = m[2]
+	}
+	speaksOfTap := regexp.MustCompile(`(?i)\btaps?\b`)
+	own := map[string]string{}
+	for _, m := range regexp.MustCompile(`(?m)^    (\w+): "([^"]+)",?$`).FindAllStringSubmatch(try, -1) {
+		own[m[1]] = m[2]
+		if speaksOfTap.MatchString(m[2]) {
+			t.Errorf("the page's own words of %s speak of a tap: %q", m[1], m[2])
+		}
+	}
+	found := 0
+	for _, m := range regexp.MustCompile(`= decideError\{http\.\w+, "(\w+)", (say\w+)\}`).FindAllStringSubmatch(string(src), -1) {
+		if says[m[2]] == "" {
+			t.Errorf("%s has no words in decide.go that this test reads", m[1])
+		}
+		if !speaksOfTap.MatchString(says[m[2]]) {
+			continue
+		}
+		found++
+		if own[m[1]] == "" {
+			t.Errorf("%s says %q on a page with a button to hold", m[1], says[m[2]])
+		}
+	}
+	if found != len(own) || found == 0 {
+		t.Errorf("%d refusals speak of a tap, and the page has %d words of its own", found, len(own))
+	}
+	wantAll(t, "decide.js", js, `function words(e) { return (holds && TRY[e.code]) || e.say || ""; }`,
+		"SAY.unreachable : words(e) || SAY.failed;", "back(words(e) || SAY.failed);", "back(holds ? TRY.challenge_expired : SAY.expired);")
 }
 
 // TestSeatApproveHoldLook: a long press on the button selects no text and opens

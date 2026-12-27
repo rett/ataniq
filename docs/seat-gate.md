@@ -120,7 +120,7 @@ and opens the two steps by itself. If it refuses later, or you cancel, the page
 says "Cancelled" and that you can also tap.
 
 Each tap, and each press longer than a tap, asks the desk for a new challenge, so
-after several in a row the page can say "The desk is busy" or "Too many taps".
+after several in a row the page can say "The desk is busy" or "Too many tries".
 Wait a minute. A quick scroll that starts on the button asks for none.
 
 **Deny, and every card that adds or removes a passkey, have only the two steps.**
@@ -1537,7 +1537,7 @@ What the phone shows, by the code the seat's API answers:
 | "The browser refused this site's name for a passkey." | `site_refused` (a browser error) | The origin is not a valid relying party for the phone's browser. | Check the origin and the proxy's name and certificate. |
 | "Set a screen lock on this phone, then try again." | `user_verification_required` | The phone has no screen lock. | Set one. |
 | "Pairing failed.", "Logging in failed.", "Something went wrong." | `failed` | A refusal with no code the page knows, including a 403 from the Host, `Origin` or `Sec-Fetch-Site` rules. | Look in the proxy's log for 403, and check [the reverse proxy](#the-reverse-proxy). |
-| "This took too long, or the card changed. Look at the card and tap again." | `challenge_stale` | The challenge expired (5 minutes), was used, or the daemon was restarted. | Tap again. |
+| "This took too long, or the card changed. Look at the card and tap again.", or "... Look at the card, then try again." on a card that is approved by a hold or a tap | `challenge_stale` | The challenge expired (5 minutes), was used, or the daemon was restarted. | Tap again. |
 | "The card changed. Look at it again." | `card_changed` | The card was replaced since the page was read. | Reload the card. |
 | "The card's time ran out." | `card_expired` | The card expired; a new challenge cannot renew it. | Nothing to do on the phone; see the card at the desk. |
 | "The card cannot be decided now. Look at it again." | `cannot_decide` | Already decided, void or in another state. | Reload the card. |

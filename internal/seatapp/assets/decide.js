@@ -70,9 +70,17 @@
     hold_button: "The mouse button changed. Nothing was sent.",
     hold_away:"The hold was interrupted. Nothing was sent.",
     hold_stale: "The card changed. Nothing was sent.",
-    hold_long: "This was held for too long. Nothing was sent. Hold the button again.",
-    hold_late: "This took too long. Nothing was sent. Hold the button again.",
+    hold_long: "This was held for too long. Nothing was sent. Hold the button again, or tap it.",
+    hold_late: "This took too long. Nothing was sent. Hold the button again, or tap it.",
     unasked: "Your phone did not ask for your passkey. Nothing was sent. Check the card, then confirm with the button."
+  };
+  // The seat's own words for these say to tap, or that there were too many taps.
+  // On a page with a button to hold these stand in their place, by the seat's
+  // code: they fit a hold, a tap and Deny.
+  var TRY = {
+    challenge_expired: "This took too long. Try again.",
+    challenge_stale: "This took too long, or the card changed. Look at the card, then try again.",
+    rate_limited: "Too many tries. Wait a minute, then try again."
   };
   // What the page asks for, in its own fixed words: "start", or "card" on a
   // page that names nothing.
@@ -240,12 +248,12 @@
   }
 
   // ask asks for the challenge, and shows what it is for before the passkey is
-  // asked. words, when given, are those of a hold whose passkey the phone did not
+  // asked. unusual, when given, are the words of a hold whose passkey the phone did not
   // ask: they stand in place of the usual ones, and a card that changed since
   // gets no confirmation.
-  async function ask(action, words) {
+  async function ask(action, unusual) {
     pending = await inTurn(function () { return challenge(action); });
-    if (words && stale()) { throw { code: "stale", say: SAY.hold_stale }; }
+    if (unusual && stale()) { throw { code: "stale", say: SAY.hold_stale }; }
     showForm(false);
     confirmAction.textContent = ACTIONS[action][0];
     goBtn.textContent = ACTIONS[action][1];
@@ -254,17 +262,20 @@
     goBtn.classList.toggle("deny", action === "deny");
     confirmEl.hidden = false;
     shown = performance.now();
-    say(words || SAY.check);
+    say(unusual || SAY.check);
     // The heading takes the focus, so that it is read first and no key press
     // or second tap lands on a button that decides.
     confirmAction.focus();
   }
 
+  // words are those of a refusal of the seat, or "" when it gave none.
+  function words(e) { return (holds && TRY[e.code]) || e.say || ""; }
+
   // refused says why no challenge came. Of a hold it also says that nothing
   // was sent, unless an earlier decision of the card may have been.
   function refused(e, held) {
     e = e || {};
-    var text = e.code === "network" ? SAY.unreachable : e.say || SAY.failed;
+    var text = e.code === "network" ? SAY.unreachable : words(e) || SAY.failed;
     if (held && e.code !== "sent_unknown" && text.indexOf("Nothing was sent.") < 0) { text += " Nothing was sent."; }
     if (e.code === "key_revoked" || e.code === "session_ended" || e.code === "sent_unknown" || e.code === "look_again" || e.code === "card_changed") {
       onlyLook(text);
@@ -275,12 +286,12 @@
 
   // start opens the two steps. While a request, a hold or a confirmation goes on
   // it does nothing.
-  function start(action, words) {
+  function start(action, unusual) {
     if (busy || hold || pending || stale()) { return; }
     busy = true;
     refresh();
     say(SAY.asking);
-    ask(action, words).then(function () { busy = false; }, function (e) { refused(e, !!words); });
+    ask(action, unusual).then(function () { busy = false; }, function (e) { refused(e, !!unusual); });
   }
 
   // unasked opens the confirmation after a hold whose passkey call was refused
@@ -297,7 +308,7 @@
   // with user verification required and the session's one credential
   // allowed, and sends it once. held says that the release of a hold asks.
   async function confirm(p, held) {
-    if (Date.now() >= p.deadline) { back(SAY.expired); return; }
+    if (Date.now() >= p.deadline) { back(holds ? TRY.challenge_expired : SAY.expired); return; }
     say(SAY.waiting);
     var cred;
     var began = performance.now();
@@ -333,12 +344,12 @@
       // No answer, or one that leaves the outcome open: the decision may
       // have been taken. It is never sent again; the card is read again.
       if (e.code === "network" || !AGAIN[e.code]) { onlyLook(e.say || SAY.unknown); return; }
-      back(e.say || SAY.failed);
+      back(words(e) || SAY.failed);
       return;
     }
     var line = typeof out.line === "string" ? out.line : "";
-    var words = typeof out.say === "string" ? out.say : "";
-    onlyLook(out.held ? line + "\n" + words : words + "\n" + line);
+    var done = typeof out.say === "string" ? out.say : "";
+    onlyLook(out.held ? line + "\n" + done : done + "\n" + line);
   }
 
   // decide takes one challenge to the passkey, at once: it is called inside the

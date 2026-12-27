@@ -1267,7 +1267,10 @@ How it is built (G9), where the points above left a choice:
   one, and a hold that has been ready for 10 seconds. The seat drops the
   challenge when the next one is asked or when it expires. The page asks its
   challenges one after the other, so that the one the seat keeps is the last one
-  asked. The routes and what they check are the same for both ways.
+  asked. The routes and what they check are the same for both ways. Where the
+  seat's words for a refusal speak of a tap (`challenge_expired`,
+  `challenge_stale`, `rate_limited`), a page with a button to hold shows words of
+  its own that say to try again.
   `POST /api/decide` burns the kept decision first,
   takes the assertion only for its id and the session's credential, and
   sends the kept frame.

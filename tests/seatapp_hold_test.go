@@ -47,7 +47,7 @@ const doc = new Node("document"), win = new Node("window");
 doc.documentElement = new Node("html");
 doc.getElementById = (id) => el[id] || null;
 doc.hidden = false;
-const seat = { delay: 20, expires: 60, answer: null, refuse: null, refusal: "NotAllowedError" };
+const seat = { delay: 20, expires: 60, answer: null, verdict: null, refuse: null, refusal: "NotAllowedError" };
 const after = (ms, f) => later.push({ at: now + ms, f });
 const answer = (ok, body) => ({ ok, json: async () => body });
 const box = {
@@ -64,7 +64,7 @@ const box = {
   } } },
   fetch: (path, o) => new Promise((yes, no) => {
     const body = JSON.parse(o.body);
-    if (path === "/api/decide") { sent.push(body.challenge_id); yes(answer(true, { line: "Done.", say: "Sent.", held: false })); return; }
+    if (path === "/api/decide") { sent.push(body.challenge_id); yes(seat.verdict ? answer(false, seat.verdict) : answer(true, { line: "Done.", say: "Sent.", held: false })); return; }
     asks.push(body.action);
     const id = "challenge " + asks.length, given = seat.answer;
     after(seat.delay, () => {
@@ -132,6 +132,8 @@ type holdPage struct {
 	Says, Button     string
 	Gets, Asks, Sent []string
 	Confirms, Marked bool
+	// Refused says that the seat refused the decision sent, and the mark is gone.
+	Refused bool `json:"-"`
 	// Waits says that the phone still asks: the mark is there, and nothing is sent.
 	Waits bool `json:"-"`
 }
@@ -157,11 +159,13 @@ func TestSeatHoldScriptRuns(t *testing.T) {
 		off       = "You moved off the button. Nothing was sent."
 		second    = "Another finger or key stopped the hold. Nothing was sent."
 		away      = "The hold was interrupted. Nothing was sent."
-		long      = "This was held for too long. Nothing was sent. Hold the button again."
+		long      = "This was held for too long. Nothing was sent. Hold the button again, or tap it."
 		button    = "The mouse button changed. Nothing was sent."
 		mouse     = `const m = { pointerType: "mouse", buttons: 1 }; await down(m); await wait(900); `
 		done      = "Sent.\nDone."
 		goOn      = `await fire(el["confirm-go"], "click", { detail: 1 }); `
+		rate      = `seat.answer = { error: "rate_limited", say: "Too many taps. Wait a minute, then try again." }; `
+		old       = `seat.verdict = { error: "challenge_stale", say: "This took too long, or the card changed. Look at the card and tap again." }; `
 		asking    = "Asking the desk for this decision's challenge."
 		check     = "Check the card, then confirm with your passkey."
 		held      = `await down(); await wait(900); `
@@ -220,7 +224,7 @@ func TestSeatHoldScriptRuns(t *testing.T) {
 			want: holdPage{Says: "The card changed. Nothing was sent.", Asks: one}},
 		{name: "stale at the release", steps: held + `doc.documentElement.dataset.stale = "yes"; await lift();`, want: holdPage{Says: "The card changed. Nothing was sent.", Asks: one}},
 		{name: "a press on a stale page", steps: `doc.documentElement.dataset.stale = "yes"; ` + held + `await lift();`, want: holdPage{Says: notYet, Asks: none}},
-		{name: "the challenge ran out", steps: `seat.expires = 5; await down(); await wait(6000); await lift();`, want: holdPage{Says: "This took too long. Nothing was sent. Hold the button again.", Asks: one}},
+		{name: "the challenge ran out", steps: `seat.expires = 5; await down(); await wait(6000); await lift();`, want: holdPage{Says: "This took too long. Nothing was sent. Hold the button again, or tap it.", Asks: one}},
 		{name: "the card expired", steps: `seat.answer = { error: "card_expired", say: "The card's time ran out." }; ` + held + `await lift(); await click(1);`,
 			want: holdPage{Says: "The card's time ran out. Nothing was sent.", Asks: one}},
 		{name: "the session ended", steps: `seat.answer = { error: "session_ended", say: "The session ended. Log in again." }; ` + held + `await lift();`,
@@ -348,6 +352,22 @@ func TestSeatHoldScriptRuns(t *testing.T) {
 		{name: "a tap in an ended session", steps: `seat.answer = { error: "session_ended", say: "The session ended. Log in again." }; ` + tap + `await wait(100); el.approve.disabled = false; ` + tap + `await wait(100);`,
 			want: holdPage{Says: "The session ended. Log in again.", Asks: one}},
 
+		// The words of a refusal fit what the page asks for: a hold, a tap or Deny.
+		// A page of two steps keeps the seat's.
+		{name: "too many holds", steps: rate + held + `await lift();`, want: holdPage{Says: "Too many tries. Wait a minute, then try again. Nothing was sent.", Asks: one}},
+		{name: "too many taps", steps: rate + tap + `await wait(100);`, want: holdPage{Says: "Too many tries. Wait a minute, then try again.", Asks: one}},
+		{name: "too many taps on Deny", steps: rate + `await fire(el.deny, "click", { detail: 1 }); await wait(100);`, want: holdPage{Says: "Too many tries. Wait a minute, then try again.", Asks: []string{"deny"}}},
+		{name: "too many taps on a page of two steps", twoSteps: true, steps: rate + `await click(1); await wait(100);`, want: holdPage{Says: "Too many taps. Wait a minute, then try again.", Asks: one}},
+		{name: "a hold whose challenge was too old", steps: `seat.answer = { error: "challenge_expired", say: "This took too long. Tap again." }; ` + held + `await lift();`,
+			want: holdPage{Says: "This took too long. Try again. Nothing was sent.", Asks: one}},
+		{name: "a confirmation left too long", steps: `seat.expires = 5; ` + tap + `await wait(6000); ` + goOn, want: holdPage{Says: "This took too long. Try again.", Asks: one}},
+		{name: "a confirmation left too long on a page of two steps", twoSteps: true, steps: `seat.expires = 5; await click(1); await wait(6000); ` + goOn,
+			want: holdPage{Says: "This took too long. Tap again.", Asks: one}},
+		{name: "a decision that came too late", steps: old + held + `await lift();`,
+			want: holdPage{Says: "This took too long, or the card changed. Look at the card, then try again.", Gets: []string{uv}, Asks: one, Sent: []string{"challenge 1"}, Refused: true}},
+		{name: "a decision that came too late on a page of two steps", twoSteps: true, steps: old + `await click(1); await wait(1000); ` + goOn,
+			want: holdPage{Says: "This took too long, or the card changed. Look at the card and tap again.", Gets: []string{"click required"}, Asks: one, Sent: []string{"challenge 1"}, Refused: true}},
+
 		// A click without a press opens the confirmation, whose button decides.
 		{name: "an activation", steps: `await click(0); await wait(100);`, want: holdPage{Says: check, Asks: one, Confirms: true}},
 		{name: "an activation with a made-up press", steps: `await down({ width: 0, height: 0 }); await lift(); await click(1); await wait(100);`,
@@ -395,7 +415,7 @@ func TestSeatHoldScriptRuns(t *testing.T) {
 			if want.Button == "" && !tc.twoSteps {
 				want.Button = "idle"
 			}
-			want.Marked = len(want.Sent) > 0 || want.Waits
+			want.Marked = len(want.Sent) > 0 && !want.Refused || want.Waits
 			if got.Marked != want.Marked || got.Says != want.Says || got.Button != want.Button || got.Confirms != want.Confirms ||
 				!slices.Equal(got.Gets, want.Gets) || !slices.Equal(got.Asks, want.Asks) || !slices.Equal(got.Sent, want.Sent) {
 				t.Errorf("the page came to\n%+v, want\n%+v", got, want)
