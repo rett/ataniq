@@ -40,7 +40,7 @@ func TestUserFiles(t *testing.T) {
 }
 
 func TestUserFlags(t *testing.T) {
-	f, err := userMode(fixture(Claude)).Flags()
+	f, err := userMode(fixture(firstRuntime)).Flags()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +95,7 @@ func TestUserRefusals(t *testing.T) {
 		{"a passwd file in the root mode", rootMode, func(in *Inputs) { in.PasswdFile = "/srv/owned/passwd" }, "passwd file", "host's own"},
 		{"a group file in the root mode", rootMode, func(in *Inputs) { in.GroupFile = "/srv/owned/group" }, "group file", "host's own"},
 	} {
-		in := tt.mode(fixture(Claude))
+		in := tt.mode(fixture(firstRuntime))
 		tt.mutate(&in)
 		ref := refusalOf(t, in.Validate())
 		if ref.Field != tt.field || !strings.Contains(ref.Reason, tt.reason) {
@@ -104,16 +104,16 @@ func TestUserRefusals(t *testing.T) {
 	}
 }
 
-const goldenClaudeUser = "2ac10fc455937d5ceb7a8c6758df18271e8f46d86bec1aac4e4c6c82a8bbec15"
+const goldenUser = "2ac10fc455937d5ceb7a8c6758df18271e8f46d86bec1aac4e4c6c82a8bbec15"
 
 func TestUserDigest(t *testing.T) {
-	in := userMode(fixture(Claude))
+	in := userMode(fixture(firstRuntime))
 	base := mustDigest(t, in)
-	if base != goldenClaudeUser {
-		t.Errorf("digest = %s\nwant %s", base, goldenClaudeUser)
+	if base != goldenUser {
+		t.Errorf("digest = %s\nwant %s", base, goldenUser)
 	}
 	// Host data, the places of the two files included, is not in it.
-	if other := mustDigest(t, userMode(otherHost(Claude))); other != base {
+	if other := mustDigest(t, userMode(otherHost(firstRuntime))); other != base {
 		t.Errorf("two hosts, two digests: %s and %s", base, other)
 	}
 	moved := in
@@ -122,12 +122,12 @@ func TestUserDigest(t *testing.T) {
 		t.Error("the place of the files changes the digest")
 	}
 	// The mode, its ids, its name and both files are.
-	owner := fixture(Claude)
+	owner := fixture(firstRuntime)
 	owner.Identity, owner.OwnerUID, owner.OwnerGID, owner.OwnerUser = IdentityOwner, UserUID, UserGID, UserName
-	if d := mustDigest(t, owner); d == base || d == goldenClaude {
+	if d := mustDigest(t, owner); d == base || d == goldenFirst {
 		t.Error("the owner mode with the same ids and name has the digest of another mode")
 	}
-	if base == goldenClaude {
+	if base == goldenFirst {
 		t.Error("the mode does not change the digest")
 	}
 	enc := string(in.definition().encode())
@@ -155,9 +155,9 @@ func TestUserDigest(t *testing.T) {
 		}
 	}
 	// The other modes have no such field: their encoding ends as before.
-	d := fixture(Claude).definition()
+	d := fixture(firstRuntime).definition()
 	d.Passwd, d.Group = "x", "y"
-	if d.digest() != goldenClaude {
+	if d.digest() != goldenFirst {
 		t.Error("the files are encoded for the root mode")
 	}
 }

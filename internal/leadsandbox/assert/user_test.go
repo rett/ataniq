@@ -11,7 +11,7 @@ import (
 
 // userSpec is testSpec for the mode of the fixed ordinary user.
 func userSpec() Spec {
-	s := testSpec(profile.Claude)
+	s := testSpec(profile.Runtimes()[0])
 	s.Identity = profile.IdentityUser
 	return s
 }
@@ -54,7 +54,7 @@ func TestUserModeInside(t *testing.T) {
 		})
 	}
 	// Another mode is judged by its environment alone, as before.
-	s := testSpec(profile.Claude)
+	s := testSpec(profile.Runtimes()[0])
 	want(t, RunInside(s, goodSystem(s)), 2, StatusOK, "the environment equals the allowlist of 3 variables")
 	if d := find(t, RunInside(s, goodSystem(s)), 2).Detail; strings.Contains(d, "uid") {
 		t.Errorf("the detail of another mode names an id: %q", d)
@@ -78,10 +78,10 @@ func TestSpecNamesTheUserModeOnly(t *testing.T) {
 		}
 		return s, data
 	}
-	if s, data := spec(profileInputs(profile.Claude)); s.Identity != "" || bytes.Contains(data, []byte(`"identity"`)) {
+	if s, data := spec(profileInputs(profile.Runtimes()[0])); s.Identity != "" || bytes.Contains(data, []byte(`"identity"`)) {
 		t.Errorf("the spec of the root mode names an identity: %q", s.Identity)
 	}
-	in := profileInputs(profile.Claude)
+	in := profileInputs(profile.Runtimes()[0])
 	in.Identity, in.PasswdFile, in.GroupFile = profile.IdentityUser, "/srv/owned/bound/passwd", "/srv/owned/bound/group"
 	s, data := spec(in)
 	if s.Identity != profile.IdentityUser || !bytes.Contains(data, []byte(`"identity": "user"`)) {
@@ -91,7 +91,7 @@ func TestSpecNamesTheUserModeOnly(t *testing.T) {
 		t.Errorf("decoded: %q %v", got.Identity, err)
 	}
 	for _, id := range []profile.IdentityMode{profile.IdentityRoot, profile.IdentityOwner, "wheel"} {
-		bad := testSpec(profile.Claude)
+		bad := testSpec(profile.Runtimes()[0])
 		bad.Identity = id
 		if r := refusalOf(t, bad.Validate()); r.Field != "identity" {
 			t.Errorf("%q: refused at %q", id, r.Field)

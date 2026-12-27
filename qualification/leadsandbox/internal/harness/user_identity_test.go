@@ -16,7 +16,7 @@ import (
 // The user identity needs no name: a run writes the two fixed files into its
 // own folder, binds them, and the spec asks the probe to compare them.
 func TestUserIdentityWritesAndBindsItsOwnFiles(t *testing.T) {
-	f := harnesstest.New(t, profile.Claude)
+	f := harnesstest.New(t, profile.Runtimes()[0])
 	approved(f)
 	f.Config.Identity = "user"
 	r := execute(t, f, okProbe(assert.StatusOK, 0, 0), nil)
@@ -55,7 +55,7 @@ func TestUserIdentityWritesAndBindsItsOwnFiles(t *testing.T) {
 }
 
 func TestIdentityValuesOfTheConfiguration(t *testing.T) {
-	f := harnesstest.New(t, profile.Claude)
+	f := harnesstest.New(t, profile.Runtimes()[0])
 	f.Config.Identity = "user"
 	if _, err := harness.LoadConfig(f.WriteConfig()); err != nil {
 		t.Errorf("user identity: %v", err)
