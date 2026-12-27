@@ -28,15 +28,16 @@ const usage = `usage: ataniq-push-request --settings FILE [--results DIR] COMMAN
   push               make all checks, then the push
   push again COMMIT  start the test workflow again for a pushed commit whose
                      run gave no verdict
-  verdict [COMMIT]   ask GitHub how the noted pushes and runs stand
+  verdict [COMMIT]   ask GitHub how the noted pushes, deletions and runs stand
   status [COMMIT]    show what the journal holds
 
 FILE is an absolute path. COMMIT is a full commit id. Each outcome is one line
 of JSON. With --results, for push, push again and verdict only, the program also
 writes a file for the mailbox of the lead for each outcome of a request. DIR is
 the absolute path of a folder of your own with mode 0700. The exit status is 0
-when every outcome is a success, 1 when one is not, 2 for a wrong call, settings
-file or DIR, 3 when the program had to stop or could not write a result.
+when every outcome is a success or branch-kept, 1 when one is not, 2 for a wrong
+call, settings file or DIR, 3 when the program had to stop or could not write a
+result.
 `
 
 // The exit statuses.

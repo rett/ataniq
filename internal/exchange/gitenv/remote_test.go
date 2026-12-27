@@ -82,6 +82,16 @@ func TestRemoteCommandsHaveOneForm(t *testing.T) {
 	if err != nil || !slices.Contains(created.Argv, "--force-with-lease=refs/heads/a:") {
 		t.Errorf("a new branch: %v %q", err, created.Argv)
 	}
+	gone, err := g.DeleteFeature("/srv/w.git", "git@github.com:example/demo.git", []string{"/usr/bin/ssh", "-i", "/k/it's"}, "refs/heads/feature/a", idA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// It is the push command with nothing before the colon.
+	want := slices.Clone(push.Argv)
+	want[len(want)-1] = ":refs/heads/feature/a"
+	if !reflect.DeepEqual(gone.Argv, want) || !reflect.DeepEqual(gone.Env, push.Env) {
+		t.Errorf("deletion\n got  %q\n want %q", gone.Argv, want)
+	}
 }
 
 func TestRemoteCommandsRefuse(t *testing.T) {
@@ -143,6 +153,27 @@ func TestRemoteCommandsRefuse(t *testing.T) {
 			t.Errorf("PushCommit accepts %s: %q", name, r.Argv)
 		}
 	}
+	for _, ref := range []string{"", "develop", "feature/a", "refs/heads/develop", "refs/heads/master", "refs/heads/release/1", "refs/heads/feature",
+		"refs/heads/feature/", "refs/heads/feature/a/b", "refs/heads/feature/*", "refs/heads/feature/a b", "refs/heads/feature/a..b",
+		"refs/heads/feature/../develop", "refs/heads/feature/-a", "refs/heads/feature/a.lock", "refs/heads/feature/a\n", "+refs/heads/feature/a",
+		"refs/heads/feature/a:refs/heads/develop", ":refs/heads/develop", "refs/tags/feature/a", "refs/heads/Feature/a"} {
+		if r, err := g.DeleteFeature("/srv/w.git", remote, ssh, ref, idA); err == nil {
+			t.Errorf("DeleteFeature accepts the ref %q: %q", ref, r.Argv)
+		}
+	}
+	for name, f := range map[string]func() (Remote, error){
+		"an https remote": func() (Remote, error) { return g.DeleteFeature("/srv/w.git", good, ssh, "refs/heads/feature/a", idA) },
+		"no ssh":          func() (Remote, error) { return g.DeleteFeature("/srv/w.git", remote, nil, "refs/heads/feature/a", idA) },
+		"no commit":       func() (Remote, error) { return g.DeleteFeature("/srv/w.git", remote, ssh, "refs/heads/feature/a", "") },
+		"a name for the commit": func() (Remote, error) {
+			return g.DeleteFeature("/srv/w.git", remote, ssh, "refs/heads/feature/a", "HEAD")
+		},
+		"a relative repository": func() (Remote, error) { return g.DeleteFeature("w.git", remote, ssh, "refs/heads/feature/a", idA) },
+	} {
+		if r, err := f(); err == nil {
+			t.Errorf("DeleteFeature accepts %s: %q", name, r.Argv)
+		}
+	}
 	// The general builder still knows no remote.
 	for _, c := range []Cmd{
 		{GitDir: "/srv/w.git", Args: []string{"push", remote}},
@@ -155,7 +186,7 @@ func TestRemoteCommandsRefuse(t *testing.T) {
 	}
 }
 
-// TestRemoteCommandsWithGit runs the three commands with the installed git.
+// TestRemoteCommandsWithGit runs the four commands with the installed git.
 func TestRemoteCommandsWithGit(t *testing.T) {
 	g := needGit(t)
 	env := fixtureEnv(t)
@@ -210,6 +241,20 @@ func TestRemoteCommandsWithGit(t *testing.T) {
 	if out := fixture(t, g, env, far, "for-each-ref", "--format=%(objectname) %(refname)"); out !=
 		second+" refs/heads/develop\n"+first+" refs/heads/new\n"+first+" refs/tags/v1" {
 		t.Fatalf("refs after the pushes: %q", out)
+	}
+	fixture(t, g, env, src, "push", far, first+":refs/heads/feature/a", second+":refs/heads/feature/a2")
+	drop := func(old string) (string, error) {
+		return do(g.DeleteFeature(src+"/.git", "git@github.com:example/demo.git", []string{stub, "-F", "/dev/null"}, "refs/heads/feature/a", old))
+	}
+	if out, err := drop(second); err == nil {
+		t.Fatalf("a deletion with a stale lease succeeds: %q", out)
+	}
+	if out, err := drop(first); err != nil {
+		t.Fatalf("deletion: %v %q", err, out)
+	}
+	if out := fixture(t, g, env, far, "for-each-ref", "--format=%(objectname) %(refname)"); out !=
+		second+" refs/heads/develop\n"+second+" refs/heads/feature/a2\n"+first+" refs/heads/new\n"+first+" refs/tags/v1" {
+		t.Fatalf("refs after the deletion: %q", out)
 	}
 	noted, err := os.ReadFile(calls)
 	if err != nil {

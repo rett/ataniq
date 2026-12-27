@@ -7,5 +7,6 @@
   the lead's side and refuses outside its view. It writes a new file, whole or
   not at all, checks the text and never repairs it, puts a first line before a
   letter and a log that says they approve nothing, and never removes a file. A
-  result is one JSON object without a place for free text. No unit starts
+  result is one JSON object without a place for free text, and its key `request`
+  names the request that it answers. No unit starts
   `mail-serve` yet, so nothing is delivered today.

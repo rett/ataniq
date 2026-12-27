@@ -179,10 +179,10 @@ Its format is package `internal/intake/policy`'s. This folder holds three.
   `ordinary` list of `ataniq.policy.json` and holds that no pattern can match
   a path below one of the folders in `confinementFolders` (`policy_test.go`):
   the folders of the limits, the approval, the keys, the gates, the witnesses,
-  the host layout, a lead's environment and records, the intake and the
-  commands that run them, the proxy of the network limit, and the console with
-  its client and its views of approvals, leads and pairing, plus the folders
-  planned for the request channel. The list errs on the side of the owner's
+  the host layout, a lead's environment and records, the intake, the program
+  that pushes to GitHub, the commands that run them, the proxy of the network
+  limit, and the console with its client and its views of approvals, leads and
+  pairing, plus the folders planned for the request channel. The list errs on the side of the owner's
   sign-off. An `owner_first` rule does not excuse a pattern, since it could be
   taken back. Each folder must exist, and a new package of this kind is added
   to the list in the change that makes it. `TestConfinementReach` tests the function
@@ -208,7 +208,8 @@ Its format is package `internal/intake/policy`'s. This folder holds three.
   files, the toolchain and module files, unit, names and template files, the
   instruction files, the folders `deploy`, `qualification`, `packs`,
   `third_party`, `scripts`, `tests` and `.github`, the import guards and the
-  intake's own packages and command are owner-first patterns too.
+  packages and commands of the intake and of the program that pushes to GitHub
+  are owner-first patterns too.
 - **The gates:** with `ataniq-intake.json` the gates of
   `ataniq.policy.json` build the branch's code. Whether they pass in the
   verify view is shown only on the dev server.
@@ -286,10 +287,8 @@ It binds `exchange-intake.json` by its SHA-256.
   an agent, so it is in neither group until someone has read it and the list
   names it. The repository has no changelog fragments. Its `CHANGELOG.md` is in
   neither group, since the release job publishes a section of it.
-- **What no pattern catches:** the scripts of `verify` put `lib` first on
-  Python's search path, so a new file there with the name of a standard module
-  (`lib/base64.py`) would run in that job. Such a file is in neither group. The
-  reviewer looks for a new name of that kind in `lib`.
+- **What no pattern catches:** a file whose path no pattern names can still change
+  what a release check loads. The reviewer looks at new files beside programs.
 - **The gate:** one, `tree`, which runs `test -f README.md`. It says nothing
   about the code. The repository's own suite starts sandboxes, and the intake's
   view allows none inside it. The full run on GitHub is the outside verdict: read

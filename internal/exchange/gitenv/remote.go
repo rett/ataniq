@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-// This file holds the three commands that talk to another host. They are not
+// This file holds the four commands that talk to another host. They are not
 // reachable through [Git.Argv], which still refuses "push", "ls-remote" and
 // every transport but "file": a caller that reviews a lead's work can never
 // name a remote by accident. Each command here has one exact form, and the
@@ -20,6 +20,7 @@ import (
 //     one ref of a repository the caller owns, with object checking on.
 //   - [Git.PushCommit] sends one commit to one branch over the ssh command
 //     the caller gives, with git's lease on the commit the branch must hold.
+//   - [Git.DeleteFeature] deletes one feature branch in the same way.
 //
 // A read also takes a "file://" URL, the transport that the rest of the
 // package allows already; the tests read from local repositories with it.
@@ -150,6 +151,34 @@ func (g Git) FetchRemote(gitDir, url, src, dst string) (Remote, error) {
 // protocol version, the host and the remote command. No hook runs, no tag, no
 // submodule, no signature and no other ref is sent.
 func (g Git) PushCommit(gitDir, url string, ssh []string, ref, old, id string) (Remote, error) {
+	if !strings.HasPrefix(ref, "refs/heads/") {
+		return Remote{}, fmt.Errorf("gitenv: %q is not a branch", ref)
+	}
+	if !IsObjectID(id) || (old != "" && !IsObjectID(old)) {
+		return Remote{}, errors.New("gitenv: a push takes full object ids only")
+	}
+	return g.push(gitDir, url, ssh, ref, old, id)
+}
+
+// DeleteFeature returns the command that deletes the branch ref of the
+// repository at url. ref is refs/heads/feature/NAME with one name, so no other
+// kind of branch can be deleted. The branch must stand at the commit old: git's
+// lease makes the far side refuse the deletion otherwise. url and ssh are as in
+// [Git.PushCommit], and so is all that the command does not do.
+func (g Git) DeleteFeature(gitDir, url string, ssh []string, ref, old string) (Remote, error) {
+	name, ok := strings.CutPrefix(ref, "refs/heads/feature/")
+	if !ok || strings.Contains(name, "/") {
+		return Remote{}, fmt.Errorf("gitenv: %q is not a feature branch", ref)
+	}
+	if !IsObjectID(old) {
+		return Remote{}, errors.New("gitenv: a deletion takes a full object id only")
+	}
+	return g.push(gitDir, url, ssh, ref, old, "")
+}
+
+// push builds the command that sends src, an object id or nothing, to the one
+// ref. Its callers have checked the ids and what kind of ref it is.
+func (g Git) push(gitDir, url string, ssh []string, ref, old, src string) (Remote, error) {
 	if !sshURL.MatchString(url) || strings.Contains(url, "..") {
 		return Remote{}, fmt.Errorf("gitenv: %q is not a plain git@HOST:PATH remote", url)
 	}
@@ -166,12 +195,6 @@ func (g Git) PushCommit(gitDir, url string, ssh []string, ref, old, id string) (
 	if err := checkRemoteRef(ref); err != nil {
 		return Remote{}, err
 	}
-	if !strings.HasPrefix(ref, "refs/heads/") {
-		return Remote{}, fmt.Errorf("gitenv: %q is not a branch", ref)
-	}
-	if !IsObjectID(id) || (old != "" && !IsObjectID(old)) {
-		return Remote{}, errors.New("gitenv: a push takes full object ids only")
-	}
 	return g.remote(gitDir, "ssh", []string{
 		"core.sshCommand=" + strings.Join(words, " "),
 		// Without it git may start the program once more, to ask its kind.
@@ -181,6 +204,6 @@ func (g Git) PushCommit(gitDir, url string, ssh []string, ref, old, id string) (
 	}, []string{
 		"push", "--porcelain", "--no-verify", "--no-follow-tags", "--no-signed",
 		"--no-recurse-submodules", "--force-with-lease=" + ref + ":" + old,
-		"--end-of-options", url, id + ":" + ref,
+		"--end-of-options", url, src + ":" + ref,
 	})
 }

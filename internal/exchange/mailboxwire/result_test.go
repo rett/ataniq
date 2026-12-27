@@ -8,9 +8,12 @@ import (
 	"time"
 )
 
+// asked is the nonce of the lead's request in the sample.
+const asked = "00112233445566778899aabbccddeeff"
+
 func sample() Result {
 	return Result{
-		V: 1, Nonce: nonce, Word: WordRunFailed, Detail: "second-try", Branch: "feature/a.b_c-1",
+		V: 1, Nonce: nonce, Request: asked, Word: WordRunFailed, Detail: "second-try", Branch: "feature/a.b_c-1",
 		New: strings.Repeat("a1", 20), Origin: strings.Repeat("c3", 20), Runs: []int64{1234, 1240},
 		Failed: []string{"test", "test-canary"}, Develop: strings.Repeat("b2", 20),
 		DevelopReadAt: "2030-01-02T03:04:05Z", At: ResultTime(time.Date(2030, 1, 2, 4, 4, 6, 9, time.FixedZone("x", 3600))),
@@ -18,7 +21,7 @@ func sample() Result {
 }
 
 func TestResultHasOneForm(t *testing.T) {
-	want := `{"v":1,"nonce":"` + nonce + `","word":"run-failed","detail":"second-try","branch":"feature/a.b_c-1","new":"` +
+	want := `{"v":1,"nonce":"` + nonce + `","request":"` + asked + `","word":"run-failed","detail":"second-try","branch":"feature/a.b_c-1","new":"` +
 		strings.Repeat("a1", 20) + `","origin":"` + strings.Repeat("c3", 20) +
 		`","runs":[1234,1240],"failed":["test","test-canary"],"develop":"` + strings.Repeat("b2", 20) +
 		`","develop_read_at":"2030-01-02T03:04:05Z","at":"2030-01-02T03:04:06Z"}` + "\n"
@@ -31,7 +34,7 @@ func TestResultHasOneForm(t *testing.T) {
 	}
 	// The least a result can say.
 	none, err := FormatResult(Result{V: 1, Nonce: nonce, Word: WordMalformed, At: "2030-01-02T03:04:05Z"})
-	if err != nil || !strings.Contains(string(none), `"word":"malformed","detail":"","branch":"","new":"","origin":"","runs":[],"failed":[],"develop":"","develop_read_at":"",`) {
+	if err != nil || !strings.Contains(string(none), `"request":"","word":"malformed","detail":"","branch":"","new":"","origin":"","runs":[],"failed":[],"develop":"","develop_read_at":"",`) {
 		t.Errorf("an empty result: %q, %v", none, err)
 	}
 	if _, err := ParseResult(none); err != nil {
@@ -50,6 +53,7 @@ func TestResultHasOneForm(t *testing.T) {
 		"an unknown key":          strings.Replace(want, `"v":1`, `"v":1,"note":"read me"`, 1),
 		"a doubled key":           strings.Replace(want, `"v":1`, `"v":1,"v":1`, 1),
 		"a missing key":           strings.Replace(want, `"runs":[1234,1240],`, "", 1),
+		"no request":              strings.Replace(want, `"request":"`+asked+`",`, "", 1),
 		"a key in other letters":  strings.Replace(want, `"runs":`, `"Runs":`, 1),
 		"another order":           strings.Replace(want, `"v":1,"nonce":"`+nonce+`"`, `"nonce":"`+nonce+`","v":1`, 1),
 		"null":                    strings.Replace(want, `["test","test-canary"]`, "null", 1),
@@ -73,6 +77,9 @@ func TestResultValues(t *testing.T) {
 	refused := map[string]func(*Result){
 		"another version":              func(r *Result) { r.V = 2 },
 		"a bad nonce":                  func(r *Result) { r.Nonce = "x" },
+		"a bad request":                func(r *Result) { r.Request = "x" },
+		"a request in capitals":        func(r *Result) { r.Request = strings.ToUpper(asked) },
+		"a long request":               func(r *Result) { r.Request = asked + "0" },
 		"no word":                      func(r *Result) { r.Word = "" },
 		"an unknown word":              func(r *Result) { r.Word = "merged" },
 		"a sentence as detail":         func(r *Result) { r.Detail = "see the log" },
@@ -136,7 +143,8 @@ func TestResultValues(t *testing.T) {
 // new commit and whether it may name failed jobs.
 func TestResultWords(t *testing.T) {
 	list := strings.Fields(`pushed run-started run-passed malformed not-supported tip-moved shape not-forward scan
-		origin-moved owner-first no-run run-failed run-broken run-waits review-open develop-open unclear not-read stopped`)
+		origin-moved owner-first no-run run-failed run-broken run-waits review-open develop-open unclear not-read stopped
+		branch-deleted branch-kept`)
 	if got := Words(); len(got) != len(list) {
 		t.Fatalf("the list has %d words, want %d", len(got), len(list))
 	}

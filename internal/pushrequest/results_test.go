@@ -61,10 +61,10 @@ func (l *lab) result(name string) mailboxwire.Result {
 }
 
 // deliveryNonce is the rule of the guide, written a second time.
-func deliveryNonce(request string, r mailboxwire.Result) string {
+func deliveryNonce(r mailboxwire.Result) string {
 	r.Nonce = "00000000000000000000000000000000"
 	body, _ := mailboxwire.FormatResult(r)
-	sum := sha256.Sum256([]byte(request + "\n" + string(body)))
+	sum := sha256.Sum256(body)
 	return hex.EncodeToString(sum[:])[:32]
 }
 
@@ -241,6 +241,19 @@ func TestResults(t *testing.T) {
 			l.write("ssh", "#!/bin/sh\ngit --git-dir='"+l.far+"' update-ref refs/heads/"+r.Branch+" "+l.develop+"\nexec git-receive-pack '"+l.far+"'\n", 0o755)
 			return r.Nonce
 		}, act: push, words: []Word{Unclear}, detail: "other-commit", noted: true, develop: true},
+		"a merged branch that goes": {prepare: func(l *lab) string {
+			l.s.DeleteMerged = true
+			r := l.tested("one")
+			l.gh.add(eventPush, "develop", r.New)
+			return r.Nonce
+		}, act: push, words: []Word{Pushed, BranchDeleted, RunStarted}, noted: true, develop: true},
+		"a merged branch that stays": {prepare: func(l *lab) string {
+			l.s.DeleteMerged = true
+			r := l.tested("one")
+			l.gh.add(eventPush, "develop", r.New)
+			l.github(r.Feature, l.commit(r.Head, map[string]string{"x": "x\n"}, "somebody else"))
+			return r.Nonce
+		}, act: push, words: []Word{Pushed, BranchKept, RunStarted}, detail: "other-commit", noted: true, develop: true},
 		"GitHub is away": {prepare: func(l *lab) string {
 			r := l.feature("one", oneFile)
 			l.must(os.Rename(l.far, l.far+".away"))
@@ -283,14 +296,21 @@ func TestResults(t *testing.T) {
 			}
 			for _, o := range out {
 				r := fresh[o.Word]
-				if r.Nonce != deliveryNonce(nonce, r) {
+				if r.Nonce != deliveryNonce(r) {
 					t.Errorf("%s: another nonce than the rule gives", o.Word)
+				}
+				if r.Request != nonce {
+					t.Errorf("%s: the result is for the request %q, want %q", o.Word, r.Request, nonce)
 				}
 				origin := o.Origin
 				if origin == noneID {
 					origin = ""
 				}
-				if r.Detail != o.Detail || r.Detail != tc.detail || r.Branch != o.Branch || r.New != o.New || r.Origin != origin ||
+				detail := tc.detail
+				if o.Word == Pushed || o.Word == RunStarted {
+					detail = "" // it belongs to the word beside them
+				}
+				if r.Detail != o.Detail || r.Detail != detail || r.Branch != o.Branch || r.New != o.New || r.Origin != origin ||
 					!slices.Equal(r.Failed, tc.failed) || (o.Word != Pushed && !slices.Equal(r.Runs, o.Runs)) {
 					t.Errorf("result %+v of the outcome %+v", r, o)
 				}
@@ -391,6 +411,24 @@ func shownAs(t *testing.T, out []Outcome) string {
 	return string(data)
 }
 
+// TestResultsOfTwoRequests: what differs in nothing but the request has two
+// results with two nonces, and each names its request.
+func TestResultsOfTwoRequests(t *testing.T) {
+	o := Outcome{Word: NotRead, Detail: "branches", Branch: "develop", Time: "2026-01-02T03:04:05Z"}
+	names := map[string]bool{}
+	for _, nonce := range []string{strings.Repeat("a", 32), strings.Repeat("b", 32)} {
+		o.Nonce = nonce
+		name, body, err := o.result(reading{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r, err := mailboxwire.ParseResult(body); err != nil || r.Request != nonce || names[name] {
+			t.Errorf("%s: %+v %v", name, r, err)
+		}
+		names[name] = true
+	}
+}
+
 // TestResultNames: what a result cannot hold as it is.
 func TestResultNames(t *testing.T) {
 	sixty := strings.Repeat("abcdef", 10)
@@ -414,16 +452,15 @@ func TestResultNames(t *testing.T) {
 		t.Errorf("newestRuns: %d of %d", got, runs)
 	}
 	nonce := strings.Repeat("a", 32)
-	for name, want := range map[string]string{
-		"feature/" + strings.Repeat("x", 63): "feature/" + strings.Repeat("x", 63),
-		"feature/" + strings.Repeat("x", 64): "",
-		"develop":                            "develop",
-	} {
+	for _, name := range []string{"develop", "feature/" + strings.Repeat("x", mailboxwire.MaxFeatureName)} {
+		if name != "develop" && featureFault(name) != "" {
+			t.Errorf("a request cannot name %q", name)
+		}
 		_, body, err := Outcome{Word: NotRead, Nonce: nonce, Branch: name, Origin: noneID, Time: "2026-01-02T03:04:05Z"}.result(reading{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if r, err := mailboxwire.ParseResult(body); err != nil || r.Branch != want || r.Origin != "" {
+		if r, err := mailboxwire.ParseResult(body); err != nil || r.Branch != name || r.Origin != "" {
 			t.Errorf("the branch %q: %+v %v", name, r, err)
 		}
 	}

@@ -29,7 +29,8 @@
 //
 // # Effects and the journal
 //
-// There are two effects: the push, and the start of the test workflow. Each has
+// There are three effects: the push, the start of the test workflow, and the
+// deletion of a feature branch whose merge is in GitHub's develop. Each has
 // a line in the journal that is written and synced before it, and one after it.
 // One lock covers the whole command. So after a crash or a lost reply:
 //
@@ -37,11 +38,18 @@
 //     commit, the push counts as made. If it still holds the old commit, every
 //     check is made again, and the push with the same lease. If it holds another
 //     commit, the word is unclear and nothing goes on.
+//   - A request with a new nonce for what an earlier one pushed makes no effect
+//     when GitHub's branch still stands at that commit. The journal notes it with
+//     the nonce of the earlier one, and it is answered from that one's lines.
 //   - A start that was announced is never made again by the program, because
 //     GitHub gives a start no number of ours to ask for. Its run is looked for:
 //     the one run that a start by hand made on the branch after the runs that were
 //     listed before. When there is none for ten minutes the start counts as lost,
 //     and the operator can start again with [Program.Again].
+//   - A deletion that was announced is looked for on GitHub. If the branch is
+//     gone, it counts as made. If it still stands at the tested commit, Push reads
+//     every condition anew and tries again with the same lease. Whatever becomes
+//     of it, the push of the merge stays what it is.
 //
 // A run is judged by all its attempts and by its jobs. A step that failed is a
 // failed test and is final for the commit. A run that ended in any other way
@@ -61,7 +69,7 @@
 //
 // After [Program.WriteResults] each outcome that the mailbox of the lead takes
 // (package mailboxwire) is also written as one file, whole or not at all. The
-// name and the nonce of the file follow from its content and the nonce of the
+// name and the nonce of the file follow from its content, which names the
 // request. The time in it is the one of the journal line that the outcome comes
 // from. Such a start notes in its journal lines what else a result needs: the
 // fitted names of the jobs that did not pass, and GitHub's develop as it was

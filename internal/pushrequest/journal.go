@@ -26,11 +26,15 @@ const (
 	evPushed     = "pushed"        // GitHub was read back and holds the commit
 	evUnclear    = "push-unclear"  // the push was tried and not read back
 	evNotPushed  = "push-not-made" // GitHub was read again and still holds old
+	evSame       = "pushed-before" // an earlier request pushed this very commit
 	evStart      = "start-intent"  // the test workflow is about to be started
 	evStartNot   = "start-refused" // GitHub answered that it did not start it
 	evRun        = "run"           // the run of the commit was found
 	evStartMany  = "start-unknown" // more than one run can be the one started
 	evVerdict    = "verdict"       // GitHub gave a final state of a run
+	evDrop       = "delete-intent" // the branch of a merged feature is about to be deleted
+	evDropped    = "deleted"       // GitHub was read and the branch is gone
+	evKept       = "not-deleted"   // the branch stays, for the reason in detail
 )
 
 // entry is one line of the journal. Each event uses some of the fields.
@@ -53,6 +57,8 @@ type entry struct {
 	Origin  string   `json:"origin,omitempty"`
 	Paths   []string `json:"paths,omitempty"`
 	Closed  bool     `json:"closed,omitempty"`
+	// Earlier is the nonce of the request that pushed the commit before.
+	Earlier string `json:"earlier,omitempty"`
 	// After is the highest run id that was there before a start.
 	After int64 `json:"after,omitempty"`
 	// Start is the number of the start that a run belongs to, from 0.
@@ -79,7 +85,7 @@ const (
 
 var entryShape = strictjson.Shape{
 	Keys: map[string][]string{"": {"v", "time", "event", "nonce", "blob?", "kind?", "branch?", "old?", "new?", "head?",
-		"feature?", "members?", "word?", "detail?", "origin?", "paths?", "closed?", "after?", "start?", "runs?",
+		"feature?", "members?", "word?", "detail?", "origin?", "paths?", "closed?", "earlier?", "after?", "start?", "runs?",
 		"failed?", "develop?", "develop_read_at?"}},
 	MaxDepth: 2,
 }
@@ -225,6 +231,23 @@ type request struct {
 	// pushed: GitHub was seen to hold the commit.
 	pushed bool
 	starts []*start
+	// same is the earlier request that pushed what this one asks for, or nil.
+	// This one then has no push and no run of its own.
+	same *request
+	// answer is the nonce that the outcomes about the push and its runs name:
+	// the one of the newest request that asked for the commit.
+	answer string
+	// drop is the newest line about the deletion of the branch whose merge this
+	// request pushed, or nil.
+	drop *entry
+}
+
+// about returns an outcome with the fields of the request, for the one that
+// asked last.
+func (r *request) about() Outcome {
+	o := about(r.Request)
+	o.Nonce = r.answer
+	return o
 }
 
 // lastLine returns a copy of the line last.
@@ -252,9 +275,11 @@ func (s *start) found() bool { return !s.many && len(s.runs) == 1 }
 type state struct {
 	byNonce map[string]*request
 	order   []*request
+	// tips holds for each branch the commit that was pushed to it last.
+	tips map[string]string
 }
 
-func newState() state { return state{byNonce: map[string]*request{}} }
+func newState() state { return state{byNonce: map[string]*request{}, tips: map[string]string{}} }
 
 var errBadNonce = errors.New("a nonce that is not 32 lower-case hex digits")
 
@@ -264,9 +289,9 @@ func (s *state) add(e entry) error {
 	}
 	r := s.byNonce[e.Nonce]
 	switch e.Event {
-	case evRefused, evPushIntent:
+	case evRefused, evPushIntent, evSame:
 		if r == nil {
-			r = &request{blob: e.Blob, Request: Request{Nonce: e.Nonce, Kind: e.Kind, Branch: e.Branch, Old: e.Old,
+			r = &request{blob: e.Blob, answer: e.Nonce, Request: Request{Nonce: e.Nonce, Kind: e.Kind, Branch: e.Branch, Old: e.Old,
 				New: e.New, Head: e.Head, Feature: e.Feature, Members: e.Members}}
 			s.byNonce[e.Nonce] = r
 			s.order = append(s.order, r)
@@ -288,6 +313,18 @@ func (s *state) add(e entry) error {
 		r.open, r.last = false, e
 	case evPushed:
 		r.open, r.pushed, r.last = false, true, e
+		s.tips[r.Branch] = r.New
+	case evDrop, evDropped, evKept:
+		if r.Kind != KindDevelop || !r.pushed {
+			return errors.New("a deletion without a pushed merge")
+		}
+		r.drop = &e
+	case evSame:
+		first := s.byNonce[e.Earlier]
+		if r.open || r.pushed || first == nil || !first.pushed || first.Kind != r.Kind || first.Branch != r.Branch || first.New != r.New {
+			return errors.New("a repeat of a push that is not known")
+		}
+		r.same, r.last, first.answer = first, e, r.Nonce
 	case evStart:
 		r.starts = append(r.starts, &start{after: e.After, at: e.Time})
 	case evStartNot:
@@ -318,23 +355,26 @@ func (s *state) add(e entry) error {
 	return nil
 }
 
-// feature returns the newest request that pushed the commit id as the feature
-// branch, or as any when branch is empty, or nil.
-func (s *state) feature(branch, id string) *request {
+// pushedAs returns the newest request of the kind that pushed the commit id to
+// the branch, or to any when branch is empty, or nil.
+func (s *state) pushedAs(kind, branch, id string) *request {
 	for _, r := range slices.Backward(s.order) {
-		if r.Kind == KindFeature && r.pushed && r.New == id && (branch == "" || r.Branch == branch) {
+		if r.Kind == kind && r.pushed && r.New == id && (branch == "" || r.Branch == branch) {
 			return r
 		}
 	}
 	return nil
 }
 
+// waits reports whether the push is asked for and neither made nor closed.
+func (r *request) waits() bool { return !r.pushed && r.same == nil && !r.last.Closed }
+
 // openDevelop returns the commits of the develop pushes that are asked for and
 // neither made nor closed.
 func (s *state) openDevelop() []string {
 	var ids []string
 	for _, r := range s.order {
-		if r.Kind == KindDevelop && !r.pushed && !r.last.Closed {
+		if r.Kind == KindDevelop && r.waits() {
 			ids = append(ids, r.New)
 		}
 	}

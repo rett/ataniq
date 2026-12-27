@@ -79,7 +79,7 @@ func (o Outcome) result(seen reading) (name string, body []byte, err error) {
 		return "", nil, nil
 	}
 	r := mailboxwire.Result{
-		V: mailboxwire.ResultVersion, Nonce: strings.Repeat("0", 32), Word: word, Detail: o.Detail,
+		V: mailboxwire.ResultVersion, Nonce: strings.Repeat("0", 32), Request: asked, Word: word, Detail: o.Detail,
 		Branch: o.Branch, New: o.New, Origin: o.Origin,
 		Develop: seen.id, DevelopReadAt: seen.at, At: o.Time,
 	}
@@ -88,10 +88,6 @@ func (o Outcome) result(seen reading) (name string, body []byte, err error) {
 	}
 	if r.Origin == noneID {
 		r.Origin = ""
-	}
-	// A request may have a longer branch name than a result.
-	if len(strings.TrimPrefix(r.Branch, "feature/")) > mailboxwire.MaxFeatureName {
-		r.Branch = ""
 	}
 	// A repeated pushed knows the runs that came later. They have results of
 	// their own, and the one of pushed stays as it was.
@@ -104,7 +100,7 @@ func (o Outcome) result(seen reading) (name string, body []byte, err error) {
 	if body, err = mailboxwire.FormatResult(r); err != nil {
 		return "", nil, err
 	}
-	sum := sha256.Sum256(append([]byte(asked+"\n"), body...))
+	sum := sha256.Sum256(body)
 	r.Nonce = hex.EncodeToString(sum[:16])
 	body, err = mailboxwire.FormatResult(r)
 	return r.Nonce + ".json", body, err

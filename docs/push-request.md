@@ -50,11 +50,12 @@ ataniq-push-request --settings FILE status [COMMIT]
 - `check` makes the checks that need this machine only. It opens no key and no
   token, uses no network and writes nothing to the journal. The scanners run.
 - `push` makes all checks and then the push. For a request that is done it gives
-  the noted outcome and does nothing.
+  the noted outcome and does nothing, but for a merged branch that is still there
+  (see [below](#the-branch-of-a-merged-feature)).
 - `push again` starts the test workflow once more for a pushed feature commit
   whose run gave no verdict. It pushes nothing.
-- `verdict` asks GitHub how the noted runs stand, and how a push ended that is
-  not clear. It pushes and starts nothing.
+- `verdict` asks GitHub how the noted runs stand, and how a push or a deletion
+  ended that is not clear. It pushes, deletes and starts nothing.
 - `status` shows what the journal holds and asks nobody.
 
 A command takes these words and full commit ids, nothing else. There is no
@@ -63,9 +64,9 @@ option for a remote, for a branch or for force. `--results DIR` also writes
 stands before the command, and `check` and `status` do not take it.
 
 Each outcome is one line of JSON on standard output. The exit status is 0 when
-every outcome is a success, 1 when one is not, 2 for a wrong call, settings file
-or results folder, and 3 when the program had to stop or could not write a
-result. For 2 and 3 standard error says why.
+every outcome is a success or `branch-kept`, 1 when one is not, 2 for a wrong
+call, settings file or results folder, and 3 when the program had to stop or
+could not write a result. For 2 and 3 standard error says why.
 
 ## The settings
 
@@ -89,6 +90,7 @@ an unknown, repeated or missing key is refused.
   "judged_paths": ["scripts/publish.sh"],
   "workflow": "ci.yml",
   "jobs": ["suite", "tags"],
+  "delete_merged": true,
   "secret_scan": {"command": ["/usr/local/bin/scan-secrets"], "report": "list"},
   "name_scan": {"command": ["/usr/local/bin/scan-names"], "report": "findings"}
 }
@@ -105,6 +107,7 @@ an unknown, repeated or missing key is refused.
 | `acceptance` | [The owner's acceptance file](#the-owners-acceptance-file). It may be missing |
 | `judged_paths` | Every file outside `.github/` that a job with a write token runs. A folder stands for all files in it |
 | `workflow`, `jobs` | The file name of the test workflow in `.github/workflows/`, and the names of the jobs that must have passed |
+| `delete_merged` | `true` or `false`: whether [a merged feature branch is deleted](#the-branch-of-a-merged-feature) on GitHub |
 | `secret_scan`, `name_scan` | The two scanners: a command with an absolute path, and the form of its report |
 
 The workflow must allow a start by hand (`workflow_dispatch`) and must run by
@@ -153,8 +156,9 @@ To send a feature branch:
 
 `old` is the commit that the branch has on GitHub, or `none` when it is not there
 yet. `new` is the commit to send, and the collected branch must stand at it. A
-feature branch has one name after `feature/`, of lower-case letters, digits,
-dots, dashes and underscores. A new one must contain GitHub's `develop`.
+feature branch has one name after `feature/`, of at most 63 lower-case letters,
+digits, dots, dashes and underscores. A longer one is `malformed` with the detail
+`branch-too-long`. A new branch must contain GitHub's `develop`.
 
 To send the merge of a feature to `develop`:
 
@@ -205,6 +209,43 @@ After `develop` the run that starts by itself is looked for.
 For check l a merge is on its way when a request for it is open, or when the
 lead's collected `develop` holds it and GitHub's does not.
 
+### The branch of a merged feature
+
+With `delete_merged` the program deletes the branch of the request's `feature` on
+GitHub, after the push to `develop` is noted as made. It does so only when all of
+this holds:
+
+- this program pushed that branch, and pushed nothing more to it after `head`;
+- GitHub's `develop`, read at that moment, contains the merge;
+- GitHub's branch stands exactly at `head`;
+- no request for that branch is open. A request that was refused and can be tried
+  again is open, unless `head` already contains its commit.
+
+The deletion names one branch `feature/NAME` and uses git's lease on `head`, so a
+branch that somebody moves meanwhile stays. Then GitHub is read again. The outcome
+is a line of its own, `branch-deleted` or `branch-kept`, whose `branch` is the
+feature branch and whose `new` is `head`. It never changes the outcome of the push
+to `develop`, and `branch-kept` is no failure. The branch in the lead's sandbox and
+in the mirror stays.
+
+| `detail` | Meaning |
+| --- | --- |
+| none | The program deleted it |
+| `already-gone` | It was gone before the program sent anything |
+| `not-read` | GitHub could not be read. Nothing was sent |
+| `unclear` | The deletion was sent, and GitHub could not be read after it |
+| `not-made` | The branch still stands at `head`: the deletion did not arrive, or GitHub refused it |
+| `other-commit` | The branch stands at `origin`, which is not `head` |
+| `later-push` | This program pushed more to it after `head` |
+| `not-pushed` | This program did not push it |
+| `request-open` | A request for the branch is open |
+| `not-in-develop` | GitHub's `develop` does not hold the merge any more |
+
+After `branch-kept` the same `push` looks at everything again and deletes the
+branch when it now may. `verdict` only finds out how a deletion ended that is
+`unclear`, and `status` shows what is noted. The deploy key must be allowed to
+delete the branch.
+
 ## The words, for the lead inside
 
 An outcome looks like this:
@@ -222,25 +263,37 @@ An outcome looks like this:
 | `pushed` | GitHub was read back and holds `new` |
 | `run-started` | The run for the pushed commit was found. Wait for its verdict |
 | `run-passed` | The run passed. A feature can now be merged and asked for |
-| `malformed` | Write a new request in the right form, with a new nonce |
-| `not-supported` | This kind cannot be asked for yet |
+| `malformed` | The request is not in form, see `detail`. Write a new one in the right form, with a new nonce |
+| `not-supported` | This kind cannot be asked for yet. Do not repeat it |
 | `tip-moved` | The branch moved after the request. Ask again for the commit that it holds |
 | `shape` | The commit is not built as asked: see `detail`, build it again |
 | `not-forward` | Bring in the commit that is missing (`old`, or GitHub's `develop` in `origin`) and ask again |
-| `scan` | `secret-found` or `name-found`: take it out of the history, a later commit does not help. `encoding`: write the commit again in UTF-8. Else the scanner needs the operator |
-| `origin-moved` | GitHub's branch holds `origin`. Bring that in and ask again |
+| `scan` | `secret-found` or `name-found`: take it out of the history, a later commit does not help. `encoding`: write the commit again in UTF-8. Any other `detail` is about the scanner or the size of what is new: wait for the operator |
+| `origin-moved` | GitHub's branch holds `origin`, or is gone when that is `none`. The commit may not be in the sandbox: wait for a letter unless you have it. Then bring it in and ask again |
 | `owner-first` | The files in `paths` differ from GitHub's `develop`. Bring in `develop`, or wait for the owner to accept the content |
-| `no-run` | The feature was not pushed by this program at `head`, or its test was not started |
+| `no-run` | The feature was not pushed by this program at `head`, or its test was not started. Ask for the feature's push first |
 | `run-failed` | A test failed. This is final for the commit: make a new one |
-| `run-broken` | The run ended without a verdict, for example with a lost runner, a time-out or a cancel. The operator can start it again |
-| `run-waits` | The run is at work or not listed yet. Nothing to do |
-| `review-open` | The review record is missing, not in its form, or has something high open |
+| `run-broken` | The run ended without a verdict, for example with a lost runner, a time-out or a cancel. It says nothing about the commit: wait. The operator can start it again |
+| `run-waits` | The run is at work or not listed yet. Wait |
+| `review-open` | The review record is missing, not in its form, or has something high open. Wait for the review |
 | `develop-open` | The feature holds a merge that is on its way to `develop`. Wait for that push |
 | `unclear` | A push was tried, and GitHub does not show it. Do not ask again. The operator looks |
+| `branch-deleted` | The merge was pushed to `develop`, and the feature branch is gone on GitHub. Nothing to do. A later push of that name is one of a new branch, with `old` as `none` |
+| `branch-kept` | The merge was pushed to `develop`, and the feature branch may still be on GitHub. Nothing to do. The operator looks after it |
 | `no-request` | There is no branch `ataniq/requests` |
 | `busy` | Another start of the program is at work |
-| `not-read` | GitHub could not be read. Nothing was sent |
-| `stopped` | The program had to stop. The operator looks |
+| `not-read` | GitHub could not be read. This says nothing about the commit, and a `pushed` before it stays true. Wait: the same request can be tried again |
+| `stopped` | The program had to stop. Wait: the operator looks |
+
+**The same commit asked for again.** A request with a new nonce for a commit that
+this program already pushed to that branch is answered like a repeat of the
+earlier request, as long as GitHub's branch stands at that commit: `pushed`, and
+then what the journal knows of its run. Both have the new nonce, and so has each
+later word about that commit. Nothing is pushed and no run is started a second
+time. The journal notes the new nonce as used, with the earlier one. What the new
+request says of `old`, `head` and `feature` is not looked at then: the outcome
+shows what was pushed. When GitHub holds another commit, or when somebody else
+pushed this one, the checks decide as for any request.
 
 A nonce is done once. After `pushed`, `tip-moved`, `shape`, `not-forward`,
 `origin-moved`, `run-failed`, and a `scan` that is the commit's fault, a repeat
@@ -264,17 +317,19 @@ ataniq-intake deliver --socket PATH --project NAME --role NAME \
 ```
 
 `NONCE` is the name of the file without `.json`. It names the delivery and is not
-the nonce of the request. It is made of the request's nonce and the content: the
-first 32 hex digits of the SHA-256 over the request's nonce, a newline, and the
-file as it is with 32 zeros for its nonce. So the same outcome always gives the
-same file, and any other outcome gives another one. A second delivery of the same
-file does no harm. After its delivery you can remove a file.
+the nonce of the request: that one stands in the file under the key `request`,
+always, and the lead matches an answer to its request by it. `NONCE` is made of
+the content alone: the first 32 hex digits of the SHA-256 of the file as it is
+with 32 zeros for its own `nonce`. So the same outcome always gives the same file,
+and any other outcome, or the same one of another request, gives another file. A
+second delivery of the same file does no harm. After its delivery you can remove
+a file.
 
 **No file** comes from `ready`, `no-request` and `busy`, and from an outcome that
 belongs to no request: a commit that no request names, a stop before the request
 was read, or a request branch that is not one file `r/NONCE.json` with at most its
 text for the reviewer. Any other request that is `malformed` or `not-supported`
-has a file: its nonce is the one in the name of the request's file.
+has a file: its `request` is the nonce in the name of the request's file.
 
 **The time.** `at` is the time of the journal line that the outcome comes from.
 Without a line it is the time of the start, so each start gives a new file:
@@ -283,6 +338,7 @@ Without a line it is the time of the start, so each start gives a new file:
 | --- | --- |
 | `malformed`, `not-supported`, `not-read`, `stopped` | Never |
 | `run-waits`, `no-run` | Only when it refuses a merge into `develop` |
+| `branch-kept` | Always, but for the detail `not-read` |
 | `run-broken` | As the two above for the details `start-lost` and `branch-moved`, else always |
 | All others | Always |
 
@@ -300,8 +356,6 @@ You need not deliver a new `run-waits` that says nothing new.
   A job that was skipped is named only when `jobs` of the settings names it.
 - `develop` and `develop_read_at` are GitHub's `develop` as this start read it, or
   both empty. For an outcome in the journal they are the ones of the line.
-- `branch` is empty when the name after `feature/` is longer than 63 characters.
-  The mailbox takes no longer one. `new` still says which commit it is about.
 
 A start with `--results` notes `failed` and `develop` in its journal lines, or a
 later start could not write the same file again. For a line that a start without
@@ -364,6 +418,10 @@ changed file mode: such a change goes to `develop` by the owner's own hand first
   it stays `not-there`, GitHub refuses the push, for example by a branch rule or
   because the key may not write. `other-commit`: somebody else moved the branch.
   Look at it by hand.
+- **`branch-kept`.** With `not-read`, `unclear` or `not-made` start the same `push`
+  again. When it stays `not-made`, GitHub refuses the deletion, for example by a
+  branch rule. Then, and for the other details, look at the branch and delete it
+  by hand if it should go.
 - **`run-broken`.** Look at the run, then `push again COMMIT`. All run ids stay
   noted. If any of them failed a test, the commit stays failed.
 - **A start without a run.** GitHub gives a start no number that the program
@@ -383,8 +441,9 @@ changed file mode: such a change goes to `develop` by the owner's own hand first
   account keeps them, and because of the branch rules on GitHub itself.
 - The checks say where a commit comes from, that it was tested and that a record
   of a review exists. They do not say that the code is good.
-- The content rule knows the files that the settings list. A workflow that runs a
-  file outside `.github/` with a write token needs that file in `judged_paths`.
+- The content rule knows only `.github/` and the listed paths. A file whose path
+  is not listed can still change what a job with a write token loads, so the
+  reviewer looks at new files beside programs.
 - A scanner is as good as its command. It gets file contents as they are stored,
   so text in a packed file or in another encoding may pass it.
 - A run that breaks without a failed step counts as no verdict. A test that hangs

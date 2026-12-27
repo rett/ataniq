@@ -38,12 +38,16 @@ const (
 	WordUnclear      Word = "unclear"
 	WordNotRead      Word = "not-read"
 	WordStopped      Word = "stopped"
+	// These two are about the branch of a feature whose merge was pushed.
+	WordBranchDeleted Word = "branch-deleted"
+	WordBranchKept    Word = "branch-kept"
 )
 
 var words = []Word{
 	WordPushed, WordRunStarted, WordRunPassed, WordMalformed, WordNotSupported, WordTipMoved, WordShape,
 	WordNotForward, WordScan, WordOriginMoved, WordOwnerFirst, WordNoRun, WordRunFailed, WordRunBroken,
 	WordRunWaits, WordReviewOpen, WordDevelopOpen, WordUnclear, WordNotRead, WordStopped,
+	WordBranchDeleted, WordBranchKept,
 }
 
 // Words returns the closed list of the words of a result.
@@ -72,6 +76,10 @@ type Result struct {
 	V int `json:"v"`
 	// Nonce is the nonce of the delivery.
 	Nonce string `json:"nonce"`
+	// Request is the nonce of the lead's request that the result answers, in
+	// the same form, or empty when it answers none. The lead finds its answer
+	// by it.
+	Request string `json:"request"`
 	// Word says how far the request came or which check refused it.
 	Word Word `json:"word"`
 	// Detail is empty or one fixed word that says more, [a-z][a-z-]{0,31}. The
@@ -80,7 +88,8 @@ type Result struct {
 	// Branch is empty, "develop" or "feature/NAME".
 	Branch string `json:"branch"`
 	// New is the commit that was pushed or meant to be. [WordPushed],
-	// [WordRunStarted] and [WordRunPassed] have one.
+	// [WordRunStarted] and [WordRunPassed] have one. With [WordBranchDeleted] and
+	// [WordBranchKept] it is the commit that the branch was pushed at.
 	New string `json:"new"`
 	// Origin is the commit that the branch was at on the origin. With
 	// [WordOriginMoved] an empty one says that the branch is gone.
@@ -108,7 +117,8 @@ func ResultTime(t time.Time) string { return t.UTC().Format(timeForm) }
 
 func (r Result) valid() bool {
 	switch {
-	case r.V != ResultVersion, !ValidNonce(r.Nonce), !slices.Contains(words, r.Word),
+	case r.V != ResultVersion, !ValidNonce(r.Nonce), r.Request != "" && !ValidNonce(r.Request),
+		!slices.Contains(words, r.Word),
 		r.Detail != "" && !isDetail(r.Detail), r.Branch != "" && !isBranch(r.Branch),
 		r.New != "" && !isCommit(r.New), r.Origin != "" && !isCommit(r.Origin),
 		r.New == "" && slices.Contains([]Word{WordPushed, WordRunStarted, WordRunPassed}, r.Word),

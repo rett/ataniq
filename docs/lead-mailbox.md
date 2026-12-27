@@ -93,11 +93,12 @@ in this order, on one line with a newline at the end:
 | Key | Value |
 | --- | --- |
 | `v` | `1` |
-| `nonce` | the nonce of the delivery |
+| `nonce` | the nonce of the delivery. It is not yours and says nothing about your request |
+| `request` | the nonce of your request that this answers, or `""` when it answers none |
 | `word` | one word of the table below: how far the request came, or which check refused it |
 | `detail` | `""`, or one more fixed word of `[a-z-]`, at most 32 letters, that the program which makes the result chose. It is a word, never a sentence. |
 | `branch` | `develop`, `feature/NAME` or `""` |
-| `new` | the commit that was pushed or meant to be, 40 or 64 hex digits, or `""`. `pushed`, `run-started` and `run-passed` always have one. |
+| `new` | the commit that was pushed or meant to be, 40 or 64 hex digits, or `""`. `pushed`, `run-started` and `run-passed` always have one. With `branch-deleted` and `branch-kept` it is the tested commit that the branch was pushed at. |
 | `origin` | the commit that the branch was at on the origin, or `""` |
 | `runs` | the numbers of the runs of the checks, at most 8, ascending |
 | `failed` | at most 8 names of jobs that did not pass, each of `[a-z0-9-]`; only with `run-failed` or `run-broken` |
@@ -111,6 +112,10 @@ service accepts exactly the bytes that it writes. `ataniq-push-request` writes
 such files with its option `--results`, and does not deliver them (see
 [the push guide](push-request.md#results-for-the-mailbox)).
 
+**To find the answer to a request,** the lead compares `request` with the nonce in
+its request file, and nothing else: two requests can name the same branch and the
+same commit. One request can have more than one result.
+
 The word tells the lead what to do next:
 
 | Word | What the lead does next |
@@ -123,8 +128,8 @@ The word tells the lead what to do next:
 | `tip-moved` | Your branch moved after the request. Ask again for the commit that it holds. |
 | `shape` | The commit is not built as asked; `detail` says what is wrong. Build it again, then ask again. |
 | `not-forward` | Bring in the commit that is missing (your `old`, or develop at `origin`) and ask again. |
-| `scan` | With `secret-found` or `name-found`, take it out of the history; a later commit does not help. With `encoding`, write the commit again in UTF-8. Any other `detail` is about the scanner: wait. |
-| `origin-moved` | The branch on GitHub holds `origin`; an empty `origin` says that it is gone. The commit may not be in your sandbox: wait for a letter unless you have it. |
+| `scan` | With `secret-found` or `name-found`, take it out of the history; a later commit does not help. With `encoding`, write the commit again in UTF-8. Any other `detail` is about the scanner or the size of what is new: wait. |
+| `origin-moved` | The branch on GitHub holds `origin`; an empty `origin` says that it is gone. The commit may not be in your sandbox: wait for a letter unless you have it. Then bring it in and ask again. |
 | `owner-first` | Files that the owner decides on differ from GitHub's develop, which is at `origin`. Bring in develop, or wait for the owner. A result never names the files; that text comes as a letter. |
 | `no-run` | The feature was not pushed by the program at that commit, or its checks were not started. Ask for the feature's push first. |
 | `run-failed` | A test failed; `failed` names the jobs. This is final for the commit: correct the work in a new commit and ask for that one. |
@@ -135,10 +140,13 @@ The word tells the lead what to do next:
 | `unclear` | A push was tried, and GitHub does not show it. Do not ask again; the operator looks. |
 | `not-read` | GitHub could not be read. It says nothing about your work: wait. The same request can be tried again. |
 | `stopped` | The program had to stop. Wait; the operator looks. |
+| `branch-deleted` | Your merge was pushed to develop, and `branch` is gone on GitHub. Nothing to do; the branch in your sandbox stays. A later push of that name is one of a new branch, with `old` as `none`. |
+| `branch-kept` | Your merge was pushed to develop, and `branch` may still be on GitHub; `detail` says why. Nothing to do; the operator looks after it. |
 
 To ask again is to write a new request with a new nonce. After `owner-first`,
-`no-run`, `run-broken`, `run-waits`, `review-open`, `develop-open` and `not-read`
-the operator can also try the same request again, so it need not be written anew.
+`no-run`, `run-broken`, `run-waits`, `review-open`, `develop-open`, `not-read` and
+a `scan` that is not about your commit the operator can also try the same request
+again, so it need not be written anew.
 [The push guide](push-request.md#the-words-for-the-lead-inside) says what each word
 means to the program that chose it.
 
