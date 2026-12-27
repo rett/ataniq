@@ -23,19 +23,21 @@ func publish(ctx context.Context, updates chan<- *deskScreen, s *deskScreen) boo
 	}
 }
 
-// Only the last notice, unresolved receipts and, with them, the message that the
-// daemon named (see namedSend) survive a reconnect. Never carry window state,
+// Only the last notice, the word on a confirmation that the lost connection ended,
+// unresolved receipts and, with them, the message that the daemon named (see
+// namedSend) survive a reconnect. Never carry window state,
 // grants, confirmations or keyboard input across it.
 type deskOutcome struct {
 	note     string
 	result   commandResult // the lead of note, as in deskState
 	pending  pendingCommands
+	unsent   unsentPrompt
 	dropNote string   // the last note of dropEndedSends
 	dropped  []string // command IDs of its sends, oldest first, at most maxDropped
 }
 
 func (o deskOutcome) viewer() deskState {
-	return deskState{note: o.note, result: o.result, pending: o.pending}
+	return deskState{note: o.note, result: o.result, pending: o.pending, unsent: o.unsent}
 }
 
 // Read only after the worker stops, including when the terminal failed
@@ -124,10 +126,23 @@ const (
 	playClosedNote      = "Recording closed: the desk's state changed."
 )
 
-func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (net.Conn, error), views *Views, updates chan<- *deskScreen, keys <-chan deskKey, outcome *deskOutcome) error {
+func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (net.Conn, error), views *Views, updates chan<- *deskScreen, keys <-chan deskKey, outcome *deskOutcome) (ended error) {
 	s := deskScreen{deskState: outcome.viewer()}
 	s.playback = views.recordings.mayPlay()
-	defer func() { outcome.pending, outcome.result = s.pending, s.result }()
+	// asked is the confirmation on the screen while the worker has taken no key
+	// at it, and askedAt its generation, which a cancelling key has cancelled.
+	var asked unsentPrompt
+	var askedAt *confirmationGeneration
+	defer func() {
+		if errors.Is(ended, errDeskDropped) && askedAt != nil && !askedAt.cancelled.Load() {
+			s.unsent = asked
+			// It takes the place of the last notice, but never of an uncertain one.
+			if outcome.note != s.result.text || !s.result.uncertain {
+				outcome.note = ""
+			}
+		}
+		outcome.pending, outcome.result, outcome.unsent = s.pending, s.result, s.unsent
+	}()
 	var closeView func()
 	endView := func() {
 		if closeView != nil {
@@ -184,7 +199,7 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 			s.confirm = desk.Confirmation{}
 			endView()
 			shown = nil
-			if !publish(read, updates, &deskScreen{deskState: deskState{note: s.note, result: s.result, pending: s.pending}, waiting: "refreshing directory"}) {
+			if !publish(read, updates, &deskScreen{deskState: deskState{note: s.note, result: s.result, pending: s.pending, unsent: s.unsent}, waiting: "refreshing directory"}) {
 				return read.Err()
 			}
 			err = readOnce(read)
@@ -244,6 +259,7 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 			}
 		}
 		republish = true
+		asked, askedAt = s.openPrompt()
 		var viewDone <-chan struct{}
 		if s.view != nil {
 			viewDone = s.view.Done()
@@ -279,6 +295,11 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 			if k.screen != shown {
 				continue
 			}
+			// A y typed at the prompt that is gone does nothing, and must not
+			// take the word on it off the screen.
+			if shown.wants(missedKey{key: k.key}, time.Now()) {
+				s.unsent = unsentPrompt{}
+			}
 			// The second layer that keeps keys from a lead while a recording is
 			// shown. The terminal's loop, which is the first, sends only p.
 			if s.play != nil {
@@ -300,7 +321,7 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 			}
 			if s.promptLive() {
 				prompt := s.confirm
-				s.confirm = desk.Confirmation{}
+				s.confirm, askedAt = desk.Confirmation{}, nil
 				if k.key == 'y' && s.can(prompt.Op) && shown.fits(k.rows, k.cols) {
 					call, cancel := context.WithTimeout(ctx, 50*time.Second)
 					err := readOnce(call)

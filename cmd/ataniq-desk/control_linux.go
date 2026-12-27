@@ -34,6 +34,7 @@ type deskState struct {
 	note       string
 	result     commandResult // the lead of note, while note is a command's result
 	pending    pendingCommands
+	unsent     unsentPrompt // until the desk takes a key that does something
 
 	// requestTarget and requestLaunch identify the held request after any
 	// observed rebind. Until the opening is observed, only seat status on
@@ -118,7 +119,7 @@ func (s *deskScreen) unchanged(shown *deskScreen) bool {
 		s.lastTarget == shown.lastTarget && s.lastLaunch == shown.lastLaunch &&
 		s.confirm == shown.confirm && s.send == shown.send &&
 		s.draft == shown.draft && s.draftRow == shown.draftRow &&
-		s.note == shown.note && s.result == shown.result && s.pending == shown.pending && s.recording == shown.recording &&
+		s.note == shown.note && s.result == shown.result && s.unsent == shown.unsent && s.pending == shown.pending && s.recording == shown.recording &&
 		s.interrupted == shown.interrupted &&
 		s.playback == shown.playback
 }

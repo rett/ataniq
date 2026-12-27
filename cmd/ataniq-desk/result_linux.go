@@ -53,6 +53,34 @@ func (s *deskState) forgetResult(outcome *string) {
 	}
 }
 
+// unsentNote says that a confirmation went away with its connection. A y may have
+// been typed that the desk had not taken yet, so it does not speak of the user.
+const unsentNote = "Not sent: the connection was lost before the confirmation."
+
+// unsentPrompt is a confirmation that was open when the connection was lost and
+// at which the desk had taken no key, so nothing of it was sent.
+type unsentPrompt struct {
+	open bool
+	lead commandLead // none for a close or a lock, which are for the connection
+}
+
+// openPrompt is the confirmation on the screen, with its generation, which is nil
+// without one.
+func (s *deskState) openPrompt() (unsentPrompt, *confirmationGeneration) {
+	if !s.promptLive() {
+		return unsentPrompt{}, nil
+	}
+	p := unsentPrompt{open: true}
+	switch c := s.confirm; {
+	case revocation(c.Op):
+	case c.Op == clientapi.OpLeadStart:
+		p.lead = commandLead{target: c.Target}
+	default:
+		p.lead = commandLead{c.Target, c.Launch}
+	}
+	return p, s.generation
+}
+
 // otherLead names lead where the selected row is not it, and is empty where it
 // is or where there is no lead.
 func (s *deskState) otherLead(lead commandLead) string {

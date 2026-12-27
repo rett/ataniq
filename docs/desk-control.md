@@ -647,6 +647,14 @@ something, unless a resize, a newer paint or a terminal that is too small stops 
 first. Another key is dropped, an arrow key too: the first one acts, and an `x`
 typed after a `j` cannot act on the row that the `j` leaves. A waiting key that
 would do nothing on its screen gives its place to any key.
+If the connection is lost while a confirmation is open, nothing was sent. The desk
+says so in one line, `Not sent: the connection was lost before the confirmation.`,
+and names the lead if another one is selected after the reconnect. The line comes
+only when the desk had taken no key at that prompt. A `y` that still waited counts
+as not taken. It goes at the next key that does something. An uncertain result or
+an unresolved command keeps its own row, and the line then stands below it. Once
+the desk has taken the `y`, the outcome can be unknown, and the
+[receipt](#recovering-a-lost-reply) tells it.
 The desk re-reads the selection, count,
 epoch and capabilities before submitting. It publishes the result of those
 reads and clears the confirmation before waiting for the receipt. Every read,

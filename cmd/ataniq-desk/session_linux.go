@@ -805,6 +805,10 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 		if pending.Op != "" {
 			line = s.note
 		}
+		if line == "" && s.unsent.open && (pending.Op != "" || s.note != "") {
+			// Another result has the row above.
+			line = strings.Join(s.resultRows(unsentNote, s.unsent.lead, cols), "  ")
+		}
 		if s.waiting == "" && s.pending.count > 0 {
 			if pending.Op == "" {
 				help = "n pending   " + help
@@ -875,6 +879,8 @@ func (s *deskScreen) notes(v deskView, cols int) []string {
 	switch pending := s.pending.current(); {
 	case pending.Op != "":
 		info, lead = pending.message(), pending.lead()
+	case info == "" && s.unsent.open:
+		info, lead = unsentNote, s.unsent.lead
 	case info == "" && v.NoteDialogWaiting:
 		info = "Waiting on a dialog nobody can answer here."
 	case info == "" && v.NoteStopCountUnknown:
