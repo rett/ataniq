@@ -313,8 +313,10 @@ func (c *Config) Validate() error {
 	if c.Sources.Seccomp != nil && !c.Sources.Seccomp.ReviewedBPF {
 		return configErr("sources.seccomp", "a seccomp file is refused unless the configuration states \"reviewed_bpf\": true; nothing here reviews a filter")
 	}
-	if c.Identity != "" && c.Identity != string(profile.IdentityRoot) && c.Identity != string(profile.IdentityOwner) {
-		return configErr("identity", "must be %q or %q", profile.IdentityRoot, profile.IdentityOwner)
+	switch profile.IdentityMode(c.Identity) {
+	case "", profile.IdentityRoot, profile.IdentityUser, profile.IdentityOwner:
+	default:
+		return configErr("identity", "must be %q, %q or %q", profile.IdentityRoot, profile.IdentityUser, profile.IdentityOwner)
 	}
 	if err := c.checkTerminal(); err != nil {
 		return err
@@ -424,8 +426,18 @@ func (c *Config) checkCampaign(in profile.Inputs) error {
 	return nil
 }
 
+// The names of the user mode's two files and of its two empty covers, beside
+// the resolv.conf.
+const (
+	passwdName   = "passwd"
+	groupName    = "group"
+	noSkillsName = "empty-skills"
+	noInstrName  = "empty-instructions"
+)
+
 // inputs builds the profile inputs from the configuration, with the two
-// harness-owned paths given.
+// harness-owned paths given. The passwd and the group file and the empty covers
+// of the user mode lie beside the resolv.conf.
 func (c *Config) inputs(resolv, specDir string) (profile.Inputs, error) {
 	rt, err := profile.ParseRuntime(c.Runtime)
 	if err != nil {
@@ -452,6 +464,13 @@ func (c *Config) inputs(resolv, specDir string) (profile.Inputs, error) {
 		in.OwnerUID, in.OwnerGID, in.OwnerUser = uint32(os.Getuid()), uint32(os.Getgid()), c.OwnerUser
 	} else if c.OwnerUser != "" {
 		return profile.Inputs{}, configErr("owner_user", "is given for the %q identity only", profile.IdentityOwner)
+	}
+	if c.Identity == string(profile.IdentityUser) {
+		in.Identity = profile.IdentityUser
+		in.PasswdFile, in.GroupFile = path.Join(path.Dir(resolv), passwdName), path.Join(path.Dir(resolv), groupName)
+	}
+	if _, _, ok := profile.ManagedPlaces(rt, in.Identity); ok {
+		in.EmptySkills, in.EmptyInstruction = path.Join(path.Dir(resolv), noSkillsName), path.Join(path.Dir(resolv), noInstrName)
 	}
 	if s := c.Sources.Seccomp; s != nil {
 		in.SeccompFile, in.SeccompSHA256 = s.File, s.SHA256

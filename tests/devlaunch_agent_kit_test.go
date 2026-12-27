@@ -1434,6 +1434,7 @@ func dlakClaudeInputs(t *testing.T) {
 		Inputs struct {
 			Runtime        string
 			RuntimeVersion string `json:"runtime_version"`
+			Identity       string
 			Sources        map[string]string
 			Terminal       map[string]string
 		}
@@ -1474,7 +1475,7 @@ func dlakClaudeInputs(t *testing.T) {
 	}
 
 	if want := []string{"/ataniq/agent/claude", "--model=" + args["--model"], "--effort=medium", "--permission-mode=" + settings.Permissions.DefaultMode, "--strict-mcp-config",
-		"Do the task in your user instructions now. Commit the result on this branch, show the commit and the check result, then stop."}; !slices.Equal(lead.Agent.Argv, want) {
+		"Do the task in your instructions now. Commit the result on this branch, show the commit and the check result, then stop."}; !slices.Equal(lead.Agent.Argv, want) {
 		t.Errorf("the arguments are %q, want %q", lead.Agent.Argv, want)
 	}
 	if want := []string{"DISABLE_UPDATES=1", "DISABLE_INSTALLATION_CHECKS=1", "DISABLE_TELEMETRY=1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
@@ -1489,6 +1490,9 @@ func dlakClaudeInputs(t *testing.T) {
 	p := lead.Card.Provider
 	if v == "" || v != settings.Min || v != settings.Max || v != p.Build || !strings.HasSuffix(dlakPack, "/"+v+"/") {
 		t.Errorf("runtime_version %q, the settings' %q to %q, the card's build %q and the pack's folder %s are not one version", v, settings.Min, settings.Max, p.Build, dlakPack)
+	}
+	if lead.Inputs.Identity != string(profile.IdentityUser) {
+		t.Errorf("the identity %q is not the profile's fixed user", lead.Inputs.Identity)
 	}
 	if lead.Inputs.Runtime != dlakFirstRuntime(t) || p.Name != lead.Inputs.Runtime {
 		t.Errorf("the runtime %q and the card's name %q are not the profile's first runtime", lead.Inputs.Runtime, p.Name)
@@ -3256,6 +3260,7 @@ func dlakFixedValues(t *testing.T) {
 		Inputs struct {
 			Runtime        string `json:"runtime"`
 			RuntimeVersion string `json:"runtime_version"`
+			Identity       string `json:"identity"`
 		} `json:"inputs"`
 		Agent struct {
 			Argv []string `json:"argv"`
@@ -3279,6 +3284,9 @@ func dlakFixedValues(t *testing.T) {
 	clone := dlakStepByID(dlakGoldenSteps(t), "clone")
 	if len(clone.cmds) != 4 || !strings.HasSuffix(clone.cmds[1], " origin "+mirror) {
 		t.Errorf("the clone step's remote is not %s: %q", mirror, clone.cmds)
+	}
+	if golden.Inputs.Identity != string(profile.IdentityUser) {
+		t.Errorf("the golden's identity %q is not the profile's fixed user", golden.Inputs.Identity)
 	}
 	if golden.Inputs.Runtime != dlakFirstRuntime(t) {
 		t.Errorf("the golden's runtime %q is not the profile's first", golden.Inputs.Runtime)
@@ -3928,6 +3936,18 @@ func dlakUpdateInstalledRefused(t *testing.T) {
 		if text, code, _ := dlakUpdateRun(t, "", r, filepath.Join(r, "out"), "fresh"); code != 0 {
 			t.Errorf("a stamp of mode %04o: exit %d, %q", mode, code, text)
 		}
+	}
+	// A file of the kit before it wrote an identity is taken, and the new file
+	// names the fixed user: the update is the way out of the root identity.
+	before := strings.Replace(good, `,"identity":"user"`, "", 1)
+	if before == good {
+		t.Fatal("the golden names no identity")
+	}
+	rb, _ := dlakUpdateRoot(t, dlakRootOpts{}, []byte(before))
+	if text, code, _ := dlakUpdateRun(t, "", rb, filepath.Join(rb, "out"), "continue"); code != 0 {
+		t.Errorf("a file without an identity: exit %d, %q", code, text)
+	} else if got, err := os.ReadFile(filepath.Join(rb, "out/lead.json")); err != nil || !strings.Contains(string(got), `,"identity":"user",`) {
+		t.Errorf("the updated file names no fixed user (%v)", err)
 	}
 	// A file the kit may not read. This test does not run as root, who could.
 	r, dir := dlakUpdateRoot(t, dlakRootOpts{}, []byte(good))

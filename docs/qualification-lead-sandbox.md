@@ -247,7 +247,8 @@ caller's environment or home.
   a scratch state root: the harness never reads a real lead's folders.
 - **Sources**: the agent's install folder for the pinned version; the managed
   settings file and its SHA-256 (for claude it must contain the text named by
-  `managed_marker`); the lead skills folder; the instruction file; the git
+  `managed_marker`); the lead skills folder; the instruction file, which must not
+  be empty in the user mode of claude (assertion 8); the git
   identity folder (`sources.git_identity_dir`), which holds the file `config`
   (a regular file; the whole folder is bound read-only, so it holds that file
   and nothing else); the Qargi install; the assignment and projection folders;
@@ -340,7 +341,7 @@ managed-settings file with it and refuses a difference.
 | `executables` | `pasta`, `bwrap` and `probe`: absolute, regular, not group- or other-writable. Three different files. |
 | `runtime`, `runtime_version` | `claude` or `codex`, and the pinned version string. |
 | `state` | The scratch state root, the role and the project. |
-| `identity`, `owner_user` | `root` (the default) or `owner`, which needs the owner's login name; `owner_user` is given for `owner` only. |
+| `identity`, `owner_user` | `root` (the default), `user` (the fixed user `lead`, id 1000, with a passwd and a group file the harness writes) or `owner`, which needs the owner's login name; `owner_user` is given for `owner` only. |
 | `sources` | Every host source of the profile (see above). `git_identity_dir` is a folder that holds the file `config`; `qargi_records_inside` is required, and its host folder is `<state root>/leads/<role>/qargi`, which has no key. The earlier key `git_identity_file` is refused as an unknown key. There is no key for the folder that holds the copy of the tree's `.git/config`, `.git/hooks` and `.git/info`: it is `<state root>/leads/<role>/gitmeta`, and a `git_meta` key is refused as an unknown key. `managed_settings_inside` is required for codex, whose managed-configuration path the design does not name, and must be absent or the provider's own path for claude. `seccomp` is the optional object with `file`, `sha256` and `reviewed_bpf`. `extra_placeholders` lists extra tree bind targets (`rel`, `source`, `dir`). |
 | `never_mounted` | Host paths no bind source may equal, lie below or lie above. At least one. |
 | `scratch_command` | The command run inside, as an absolute argv. Absent: `/bin/sh -c 'echo ataniq-leadsandbox-scratch-marker'`. |
@@ -677,6 +678,33 @@ sockets and files listed for S1 and S2); whether the nested sandbox can change a
 read-only bind of the outer one; and the kernel release. If a nested sandbox does
 not start, record that too: it is a fact about this host, and the plan's R17 note
 (nested sandboxes stay available) then does not describe it.
+
+Also measure whether a read-only cover can be removed from a nested namespace, in
+the root and in the user mode, with the hand test kept with the qualification
+evidence.
+
+For the covers in a lead-writable folder, record for each whether the name was
+removed, whether the lead could then put its own file there, and whether the
+cover's mount left the lead's own sandbox: `.git/config`, `.git/hooks`,
+`.git/info`, the extra tree placeholders, `/home/lead/.claude/CLAUDE.md` and
+`/home/lead/.claude/skills` (the lead's own in the root mode, empty ones in the
+user mode), codex's counterparts, and a rename of the config folder and of the
+Qargi records folder in the home. Measured so far, in both modes: the three
+`.git` covers, an extra tree placeholder and claude's two were removed and
+replaced. Codex's counterparts and the two renames are not measured.
+
+For the covers whose mount point is on the read-only root, record that the
+removal is refused with EROFS and the name stays: `/etc/passwd`, the
+managed-settings file, `/etc/group`, `/etc/resolv.conf`, every read-only mount
+below `/ataniq`, `/coord`, and in the user mode of claude
+`/etc/claude-code/CLAUDE.md` and `/etc/claude-code/.claude/skills`, with their
+content after the attempt. Measured so far, in both modes: the four files in
+`/etc`, a file below `/ataniq` and a folder below `/coord` held. Measured in the
+user mode: the two places below `/etc/claude-code` held, with their content
+unchanged. The owner mode is not measured.
+In the user mode also record that a file the lead then writes at a place in the
+config folder is loaded beside the managed instructions, not in their place, and
+whether the client can be made to leave out the managed instructions or skills.
 
 For S8, also start qargi's member box inside the lead sandbox. Record
 the following observations.

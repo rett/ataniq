@@ -70,6 +70,12 @@ type Spec struct {
 	// The report carries it back.
 	Digest  string          `json:"digest"`
 	Runtime profile.Runtime `json:"runtime"`
+	// Identity is profile.IdentityUser when the sandbox runs as the fixed user
+	// with a passwd and a group file of its own, which assertion 2 then checks.
+	// It is left out for every other mode, whose ids it does not check, so
+	// their spec is what it was before the field existed. A probe without the
+	// field refuses a spec that has it.
+	Identity profile.IdentityMode `json:"identity,omitempty"`
 
 	// Env is the expected environment, names and values (assertion 2).
 	Env []EnvEntry `json:"env"`
@@ -157,6 +163,14 @@ type Spec struct {
 	// hook is active.
 	ManagedSettings string `json:"managed_settings"`
 	ManagedMarker   string `json:"managed_marker,omitempty"`
+	// ManagedInstructions and ManagedSkills are the lead's instruction file and
+	// its skills folder inside, where they lie on the read-only root and empty
+	// ones cover their places in the config folder (profile.ManagedPlaces). The
+	// probe then checks all four (assertion 8). They are left out for every
+	// other runtime and identity, whose spec is what it was before the fields
+	// existed. A probe without the fields refuses a spec that has them.
+	ManagedInstructions string `json:"managed_instructions,omitempty"`
+	ManagedSkills       string `json:"managed_skills,omitempty"`
 
 	// Optional lists assertions whose not-checked result does not fail the
 	// start. Only assertion 4 (OptionalAssertion, the provider host
@@ -261,13 +275,15 @@ func EncodeSpec(s Spec) ([]byte, error) {
 }
 
 // Validate refuses a spec the probe cannot use: a wrong version, an invalid
-// runtime or digest, an empty list that would make an assertion vacuous, an
+// runtime or digest, an identity other than the user mode, an empty list that would make an assertion vacuous, an
 // entry or list over its bound, an identity with inode 0, an optional assertion
 // other than 4, a relative or unclean path, a control character, an address of
 // assertion 3 that is not loopback, a host name that is an address, an
 // other-runtime folder that is not the profile's, git paths that are not the
 // tree's three, and a claude spec without a marker or with another
-// managed-settings path. Of the network policy it refuses a name that is empty
+// managed-settings path, and a place of the managed instruction file or of the
+// managed skills that is not the profile's for the runtime and the identity,
+// or that is left out there. Of the network policy it refuses a name that is empty
 // or unknown; an address beside the policy open; for a policy that limits,
 // anything but one or more denied IPv4 addresses, one denied IPv6 address and,
 // without an egress proxy, one allowed IPv4 address that is not denied; for a
@@ -287,6 +303,9 @@ func (s Spec) Validate() error {
 	}
 	if !s.Runtime.Valid() {
 		return refuse("runtime", "must be %q or %q", profile.Claude, profile.Codex)
+	}
+	if s.Identity != "" && s.Identity != profile.IdentityUser {
+		return refuse("identity", "must be left out or be %q", profile.IdentityUser)
 	}
 	if err := s.checkEnv(); err != nil {
 		return err
@@ -646,6 +665,19 @@ func (s Spec) checkManaged() error {
 	}
 	if len(s.ManagedMarker) > MaxMarkerBytes || !cleanMarker(s.ManagedMarker) {
 		return refuse("managed_marker", "must be at most %d bytes of printable text", MaxMarkerBytes)
+	}
+	instructions, skills, _ := profile.ManagedPlaces(s.Runtime, s.Identity)
+	for _, f := range []struct{ field, got, want string }{
+		{"managed_instructions", s.ManagedInstructions, instructions},
+		{"managed_skills", s.ManagedSkills, skills},
+	} {
+		switch {
+		case f.got == f.want:
+		case f.want == "":
+			return refuse(f.field, "must be left out for this runtime and identity: the profile puts nothing there")
+		default:
+			return refuse(f.field, "must be %s, the profile's place for this runtime and identity", f.want)
+		}
 	}
 	return nil
 }

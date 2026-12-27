@@ -2,6 +2,7 @@ package profile
 
 import (
 	"fmt"
+	"path"
 	"reflect"
 	"strings"
 	"testing"
@@ -359,6 +360,70 @@ func TestInputsRefusals(t *testing.T) {
 				t.Error("Flags accepted the inputs")
 			}
 		})
+	}
+}
+
+// The records row is read-write, so it is refused at, below and above the
+// folder of the managed settings, for both runtimes and in every identity mode.
+func TestRecordsStayOutOfTheManagedFolder(t *testing.T) {
+	const field, reason = "Qargi records inside path", "the folder of the managed settings"
+	modes := map[string]func(Inputs) Inputs{
+		"root": func(in Inputs) Inputs { return in },
+		"owner": func(in Inputs) Inputs {
+			in.Identity, in.OwnerUID, in.OwnerGID, in.OwnerUser = IdentityOwner, 1000, 1000, "owner"
+			return in
+		},
+		"user": userMode,
+	}
+	for _, rt := range Runtimes() {
+		managed := fixture(rt).ManagedInside()
+		dir := path.Dir(managed)
+		refused := []struct{ inside, field, reason string }{
+			// The table refuses a folder that holds the managed settings;
+			// its refusal names the row it would cover.
+			{"/etc", "", "before its parent /etc"},
+			{dir, "", "before its parent " + dir},
+			{managed, field, reason},
+			{dir + "/managed-settings.d", field, reason},
+			{dir + "/" + rt.ConfigDirName(), field, reason},
+			{dir + "/" + rt.ConfigDirName() + "/rules", field, reason},
+			{dir + "/" + rt.ConfigDirName() + "/skills/q", field, reason},
+		}
+		// The dev agent kit's place, the home, and a name that only starts
+		// like the folder's.
+		accepted := []string{"/ataniq/records", "/home/lead/.qargi", dir + "-records"}
+		for mode, with := range modes {
+			for _, tt := range refused {
+				in := with(fixture(rt))
+				in.QargiRecordsInside = tt.inside
+				err := in.Validate()
+				if err == nil {
+					t.Errorf("%s, %s mode: the records at %s are accepted", rt, mode, tt.inside)
+					continue
+				}
+				ref := refusalOf(t, err)
+				if (tt.field != "" && ref.Field != tt.field) || !strings.Contains(ref.Reason, tt.reason) {
+					t.Errorf("%s, %s mode, records at %s: refusal = {%q, %q}, want a reason with %q", rt, mode, tt.inside, ref.Field, ref.Reason, tt.reason)
+				}
+			}
+			for _, inside := range accepted {
+				in := with(fixture(rt))
+				in.QargiRecordsInside = inside
+				if err := in.Validate(); err != nil {
+					t.Errorf("%s, %s mode, records at %s: %v", rt, mode, inside, err)
+				}
+			}
+		}
+	}
+	// A managed-settings file directly under /etc makes /etc that folder.
+	in := fixture(Codex)
+	in.ManagedSettingsInside, in.QargiRecordsInside = "/etc/codex.toml", "/etc/lead"
+	err := in.Validate()
+	if err == nil {
+		t.Fatal("the records beside a managed-settings file under /etc are accepted")
+	}
+	if ref := refusalOf(t, err); ref.Field != field || !strings.Contains(ref.Reason, reason) {
+		t.Errorf("records beside a file under /etc: refusal = {%q, %q}", ref.Field, ref.Reason)
 	}
 }
 

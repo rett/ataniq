@@ -72,6 +72,12 @@ type definition struct {
 	IPv6Sentinel    string
 	AllowedSentinel string
 	SentinelPort    int
+	// Passwd and Group are the content of the sandbox's own passwd and group
+	// file, empty for an identity mode that shows the host's. They are encoded
+	// for IdentityUser only, so the encoding of the other modes is what it was
+	// before that mode existed; Identity, encoded earlier, tells them apart.
+	Passwd string
+	Group  string
 }
 
 // addrText is the address as text, and "" for the zero Addr, which prints as
@@ -94,7 +100,7 @@ func textsOf[T fmt.Stringer](list []T) []string {
 // definition builds the host-independent definition of the profile. The
 // inputs must have passed Validate.
 func (in Inputs) definition() definition {
-	flags := flagSet("0", "0")
+	flags := in.Identity.fixedFlags()
 	if in.Identity == IdentityOwner {
 		flags = flagSet(ownerUIDToken, ownerGIDToken)
 	}
@@ -113,6 +119,7 @@ func (in Inputs) definition() definition {
 	}
 	// The error is Validate's to report: it has passed.
 	network, _ := in.NetworkPolicy()
+	passwd, group, _ := in.Identity.UserFiles()
 	return definition{
 		Version:         Version,
 		Runtime:         in.Runtime,
@@ -134,6 +141,8 @@ func (in Inputs) definition() definition {
 		IPv6Sentinel:    addrText(network.DeniedIPv6Sentinel()),
 		AllowedSentinel: addrText(network.AllowedSentinel()),
 		SentinelPort:    int(network.SentinelPort()),
+		Passwd:          passwd,
+		Group:           group,
 	}
 }
 
@@ -201,6 +210,10 @@ func (d definition) encode() []byte {
 	str(d.IPv6Sentinel)
 	str(d.AllowedSentinel)
 	num(d.SentinelPort)
+	if d.Identity == IdentityUser {
+		str(d.Passwd)
+		str(d.Group)
+	}
 	return b
 }
 
@@ -219,7 +232,8 @@ func (d definition) digest() string {
 // every extra variable), the seccomp file digest (or "none"), the digest of
 // the managed-settings file, and the network policy: its pasta arguments, its
 // name, its address lists, its fixed resolver line and its sentinels with
-// their port. An empty policy name counts as open. The card text of the policy
+// their port. In the user mode the content of the sandbox's own passwd and
+// group file is in it too. An empty policy name counts as open. The card text of the policy
 // is not in it; the digest of the managed inputs file covers that. The state
 // root, the role, the project and every host path are not in it, nor are the
 // values the host terminal or the lead gives (TERM, COLORTERM, LANG, TZ,

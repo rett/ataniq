@@ -24,6 +24,8 @@ const (
 	RoleNone            = ""
 	RoleHost            = "host" // the host path equals the inside path
 	RoleResolv          = "resolv-conf"
+	RolePasswd          = "passwd"
+	RoleGroup           = "group"
 	RoleProbe           = "probe"
 	RoleSpec            = "spec"
 	RoleAgent           = "agent"
@@ -46,6 +48,12 @@ const (
 	RoleProjection      = "projection"
 	RoleExtra           = "extra-placeholder"
 	RoleRenderGate      = "render-gate"
+
+	// RoleEmptySkills and RoleEmptyInstructions are the empty folder and the
+	// empty file that cover the places in the config folder where ManagedPlaces
+	// puts the lead's own on the read-only root.
+	RoleEmptySkills       = "empty-skills"
+	RoleEmptyInstructions = "empty-instructions"
 )
 
 // Bind is one row of the bind table (the lead-hosting design, section 3.3).
@@ -118,6 +126,32 @@ func (in Inputs) table(treeInside, mirrorInside string) []Bind {
 		return Bind{Kind: KindRwBind, Inside: inside, Source: src, SourceRole: role, IsDir: true}
 	}
 
+	// The passwd and group files are the host's, or the sandbox's own.
+	passwd, group := host(PasswdInside, false), host(GroupInside, false)
+	if _, _, own := in.Identity.UserFiles(); own {
+		passwd = ro(PasswdInside, in.PasswdFile, RolePasswd, false)
+		group = ro(GroupInside, in.GroupFile, RoleGroup, false)
+	}
+
+	// The lead's skills and instruction file cover their places in the config
+	// folder, or they lie on the read-only root and empty ones cover those
+	// places, so that nothing is loaded twice.
+	inConfig := []Bind{
+		ro(SkillsInside(rt), in.LeadSkills, RoleSkills, true),
+		ro(InstructionInside(rt), in.InstructionFile, RoleInstructions, false),
+	}
+	var onRoot []Bind
+	if instruction, skills, ok := ManagedPlaces(rt, in.Identity); ok {
+		onRoot = []Bind{
+			ro(skills, in.LeadSkills, RoleSkills, true),
+			ro(instruction, in.InstructionFile, RoleInstructions, false),
+		}
+		inConfig = []Bind{
+			ro(SkillsInside(rt), in.EmptySkills, RoleEmptySkills, true),
+			ro(InstructionInside(rt), in.EmptyInstruction, RoleEmptyInstructions, false),
+		}
+	}
+
 	t := []Bind{{Kind: KindTmpfs, Inside: rootInsidePath, IsDir: true}}
 	t = append(t, host("/usr", true))
 	// /lib64 and /sbin are links to /usr only on some distributions.
@@ -132,8 +166,8 @@ func (in Inputs) table(treeInside, mirrorInside string) []Bind {
 		hostTry("/etc/ca-certificates", true),
 		host("/etc/hosts", false),
 		hostTry("/etc/nsswitch.conf", false),
-		host("/etc/passwd", false),
-		host("/etc/group", false),
+		passwd,
+		group,
 		hostTry("/etc/localtime", false),
 		ro(ResolvConfInside, in.ResolvConf, RoleResolv, false),
 		Bind{Kind: KindDev, Inside: "/dev", IsDir: true},
@@ -143,10 +177,14 @@ func (in Inputs) table(treeInside, mirrorInside string) []Bind {
 		ro(SpecDirInside, in.SpecDir, RoleSpec, true),
 		ro(AgentInside, in.AgentInstall, RoleAgent, true),
 		ro(in.ManagedInside(), in.ManagedSettings, RoleManagedSettings, false),
+	)
+	t = append(t, onRoot...)
+	t = append(t,
 		rw(HomeInside, l.Home(), RoleHome),
 		rw(ConfigInside(rt), cfg, RoleConfig),
-		ro(SkillsInside(rt), in.LeadSkills, RoleSkills, true),
-		ro(InstructionInside(rt), in.InstructionFile, RoleInstructions, false),
+	)
+	t = append(t, inConfig...)
+	t = append(t,
 		// The git identity is bound as its folder, not as the file: a bind
 		// of a single file keeps the file it was made from when the holder
 		// replaces the file by rename.

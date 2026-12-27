@@ -53,9 +53,9 @@ const (
 	// MaxPassFDs is the most descriptors the pass-through step places, of
 	// every kind together: the cap of the probe's pass-fds mode, which a test
 	// of the probe compares with this number. A plan needs one per bind row
-	// Ataniq supplies (23 in the bind table today), one per extra placeholder
-	// (the profile allows 64), the seccomp file and the report channel: 89 at
-	// most. 128 leaves room for rows the table gains. A plan above it is
+	// Ataniq supplies (27 at most in the bind table today), one per extra
+	// placeholder (the profile allows 64), the seccomp file and the report
+	// channel: 93 at most. 128 leaves room for rows the table gains. A plan above it is
 	// refused rather than left to fail in the step.
 	MaxPassFDs = 128
 )
@@ -1112,9 +1112,15 @@ func notes(in profile.Inputs, opt Options, workDir string, left []string) []stri
 	} else {
 		n = append(n, NoteNoSeccomp)
 	}
-	if in.Identity == profile.IdentityOwner {
+	switch in.Identity {
+	case profile.IdentityOwner:
 		n = append(n, fmt.Sprintf("identity: the owner's ids %d:%d inside (the fallback mode)", in.OwnerUID, in.OwnerGID))
-	} else {
+	case profile.IdentityUser:
+		n = append(n, fmt.Sprintf("identity: the fixed user %s, uid %d and gid %d inside, mapped to the owner outside; the passwd and group files are the sandbox's own, not the host's", profile.UserName, profile.UserUID, profile.UserGID))
+		if instruction, skills, ok := profile.ManagedPlaces(in.Runtime, in.Identity); ok {
+			n = append(n, fmt.Sprintf("the instruction file and the skills are bound at %s and %s, on the read-only root; an empty file and an empty folder cover their places in the config folder", instruction, skills))
+		}
+	default:
 		n = append(n, "identity: uid and gid 0 inside, mapped to the owner outside; tools that run as UID 0 are untested")
 	}
 	if opt.Gate != nil {

@@ -227,6 +227,7 @@ recordings-age-off root, lead
 # The values the kit fixes for the stand-in. Each says where it comes from.
 K_LAYOUT_ROLE=lead # the managed lead's layout role
 K_RUNTIME=claude # internal/leadsandbox/profile Claude: the runtime the stand-in poses as
+K_IDENTITY=user # internal/leadsandbox/profile IdentityUser: the fixed user lead inside, for both agents, so that a lead can run the nested bubblewrap sandboxes its tools start
 K_RUNTIME_VERSION=2.1.325 # RUNTIME_VERSION of qualification/canary/run/canary-prepare.sh, the canary's tested version
 K_NEVER_1=/root # the never-mounted list, first: a person's folder that does not exist inside
 K_NEVER_2=/var/lib # the never-mounted list, second: the hosts' state folders, absent inside. a person's home folder cannot be listed: the sandbox has its own home folder below that name, and assertions 1 and 6 refuse a list that names a path that exists or is mounted inside
@@ -256,7 +257,7 @@ K_CARD_CLASS=stand-in # the card's provider.class
 # policy, provider-only/2, with the proxy variables that the profile itself sets
 # for the agent; the kit names none. No digest is computed here: a test of
 # internal/leadholder/sandboxstart holds both to ProfileDigest.
-K_PROFILE_DIGEST=edfc2fe16d000cdef5c2d0067da362b850cb963dc766a8e693edfc808234635a
+K_PROFILE_DIGEST=a6055c3b35f8a059b8f03f3bc0f1be8a769cd35774f9a5f82d0e8f950c8d3120
 # The paragraph that ends the instructions of every lead, after one empty line:
 # the stand-in's sentence or the Claude lead's task comes first. It is the same
 # for every lead, and no text of a command line or a file becomes part of it.
@@ -277,7 +278,7 @@ K_CLAUDE_HOOK_DIR=qargi-claude-$K_CLAUDE_VERSION # its guard hook's own folder, 
 K_CLAUDE_EFFORT=medium # agent.argv
 K_CLAUDE_MODE=acceptEdits # agent.argv, the card's provider.permission_mode and the settings' defaultMode
 K_CLAUDE_CLASS=accept-edits # the card's provider.class: the launch policy's class of that mode
-K_CLAUDE_PROMPT='Do the task in your user instructions now. Commit the result on this branch, show the commit and the check result, then stop.' # agent.argv, last
+K_CLAUDE_PROMPT='Do the task in your instructions now. Commit the result on this branch, show the commit and the check result, then stop.' # agent.argv, last
 # Three of the switches below turn off the automatic plugin marketplace of the
 # client, its error reports and the crash uploads of its runtime. The last of
 # the three is an enable switch, so it is 0. They bind the client, not a
@@ -331,9 +332,9 @@ recordings-remove root, lead
 recordings-age-off root, lead
 '
 # The digest of golden-claude/, as K_PROFILE_DIGEST is that of golden/. It
-# covers the settings' SHA-256, the version, the environment and the network
-# policy: a change of one needs a new value here and new goldens.
-K_CLAUDE_PROFILE_DIGEST=7fd3bc5c506ea4c76f0534217e2128229de6039f955d866de905e2226e5b7c6f
+# covers the settings' SHA-256, the version, the identity, the environment and
+# the network policy: a change of one needs a new value here and new goldens.
+K_CLAUDE_PROFILE_DIGEST=0155d68da418a9e6c2a146fab25ba9f1f44973a4ae6d9ca10f47eb39d25ebb41
 
 # The values of the update mode (--update). The prompt of --start continue is
 # this constant alone: no text of a command line or a file becomes part of it.
@@ -1717,8 +1718,8 @@ render() {
   S_INS_SHA=$(sha_text "$R_INS") || return 1
   S_AGENT_SHA=$R_AHASH S_MS_SHA=$_msh
   set_dests
-  R_INNER=$(printf '{"version":1,"canary":false,"project":"%s","layout_role":"%s","state_root":"%s/state","runtime_root":"%s/run","runtime":"%s","runtime_version":"%s",' \
-    "$S_PROJECT" "$K_LAYOUT_ROLE" "$S_WS" "$S_WS" "$K_RUNTIME" "$V_VERSION")
+  R_INNER=$(printf '{"version":1,"canary":false,"project":"%s","layout_role":"%s","state_root":"%s/state","runtime_root":"%s/run","runtime":"%s","runtime_version":"%s","identity":"%s",' \
+    "$S_PROJECT" "$K_LAYOUT_ROLE" "$S_WS" "$S_WS" "$K_RUNTIME" "$V_VERSION" "$K_IDENTITY")
   R_INNER=$R_INNER$(printf '"executables":{"pasta":"%s","bwrap":"%s","probe":"%s"},' "$D_PASTA" "$A_BWRAP" "$D_PROBE")
   R_INNER=$R_INNER$(printf '"sources":{"agent_install":"%s","managed_settings":"%s","managed_settings_sha256":"%s","managed_marker":"%s","lead_skills":"%s","instruction_file":"%s","git_identity_dir":"%s","qargi_install":"%s","qargi_records_inside":"%s","assignment_dir":"%s","projection_dir":"%s"},' \
     "$D_AGENT_DIR" "$D_MS" "$_msh" "$K_MARKER" "$D_SKILLS" "$D_INS" "$D_GIDIR" "$D_HOOK_DIR" "$K_RECORDS_INSIDE" "$D_ASSIGN" "$D_PROJ")

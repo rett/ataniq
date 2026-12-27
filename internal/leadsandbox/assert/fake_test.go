@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"ataniq/internal/leadsandbox/profile"
 	"ataniq/internal/leadsandbox/sandboxnet"
 )
 
@@ -313,6 +314,15 @@ func (f *fakeSys) setMount(point string, ro bool) {
 	f.mounts = append(f.mounts, Mount{ID: 100 + len(f.mounts), Root: "/", Point: point, Options: opts, FSType: "tmpfs", Source: "tmpfs", SuperOptions: "rw"})
 }
 
+// zeroCapStatus is the five capability lines of /proc/self/status, all zero,
+// and NoNewPrivs 1, as assertion 2 checks them in every identity mode.
+const zeroCapStatus = "CapInh:\t0000000000000000\n" +
+	"CapPrm:\t0000000000000000\n" +
+	"CapEff:\t0000000000000000\n" +
+	"CapBnd:\t0000000000000000\n" +
+	"CapAmb:\t0000000000000000\n" +
+	"NoNewPrivs:\t1\n"
+
 // goodSystem is a fake that passes every inside check of the spec.
 func goodSystem(s Spec) *fakeSys {
 	f := &fakeSys{
@@ -354,20 +364,38 @@ func goodSystem(s Spec) *fakeSys {
 		f.setProxy(s, p)
 	}
 	f.setFile(tiocstiSysctl, "0\n")
-	f.setFile(procStatus, "Name:\tprobe\nSeccomp:\t0\nSeccomp_filters:\t0\n")
+	f.setFile(procStatus, "Name:\tprobe\n"+zeroCapStatus+"Seccomp:\t0\nSeccomp_filters:\t0\n")
 	f.setDir(s.Tree)
 	f.setDir(s.Tree + "/.git")
 	f.setFile(s.GitReadOnly[0], "[core]\n")
 	f.setDir(s.GitReadOnly[1])
 	f.setDir(s.GitReadOnly[2])
 	f.setFile(s.ManagedSettings, `{"hooks":{"PreToolUse":"`+s.ManagedMarker+`"}}`)
-	f.setMount("/", false)
+	if passwd, group, own := s.Identity.UserFiles(); own {
+		f.setFile(procStatus, "Name:\tprobe\nUid:\t1000\t1000\t1000\t1000\nGid:\t1000\t1000\t1000\t1000\n"+zeroCapStatus+"Seccomp:\t0\nSeccomp_filters:\t0\n")
+		for p, content := range map[string]string{"/etc/passwd": passwd, "/etc/group": group} {
+			f.setFile(p, content)
+			f.setMount(p, true)
+		}
+	}
+	// The root is read-only where the spec puts something of the lead on it.
+	f.setMount("/", s.ManagedInstructions != "")
 	f.setMount("/home/lead", false)
 	f.setMount(s.Tree, false)
 	for _, p := range s.GitReadOnly {
 		f.setMount(p, true)
 	}
 	f.setMount(s.ManagedSettings, true)
+	if s.ManagedInstructions != "" {
+		f.setFile(s.ManagedInstructions, "Do the work.\n")
+		f.setDir(s.ManagedSkills)
+		f.setFile(s.ManagedSkills+"/sample/SKILL.md", "sample\n")
+		f.setFile(profile.InstructionInside(s.Runtime), "")
+		f.setDir(profile.SkillsInside(s.Runtime))
+		for _, p := range []string{s.ManagedInstructions, s.ManagedSkills, profile.InstructionInside(s.Runtime), profile.SkillsInside(s.Runtime)} {
+			f.setMount(p, true)
+		}
+	}
 	// The four parent folders, each a bind of its own: the requests and the
 	// mail folder read-write, the mailbox and the published folder read-only.
 	for _, pf := range parentFolders() {

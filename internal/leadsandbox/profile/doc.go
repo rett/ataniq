@@ -115,6 +115,30 @@
 // folder to the layout's (the holder of a managed start does), and a scratch
 // start names none.
 //
+// # The identity modes and the passwd file
+//
+// [IdentityRoot], the default, is UID and GID 0 inside; [IdentityOwner] is the
+// owner's own ids; [IdentityUser] is a fixed ordinary user, [UserUID] and
+// [UserGID] with the name [UserName]. In the first two the sandbox shows the
+// host's /etc/passwd and /etc/group. In the user mode the fixed id would be a
+// person of the host there, or nobody at all, so the two rows bind files of the
+// sandbox's own ([Inputs.PasswdFile] and [Inputs.GroupFile], source roles
+// [RolePasswd] and [RoleGroup]) with the fixed content of
+// [IdentityMode.UserFiles]. The digest covers that content. The digest of the
+// other modes is what it was before the user mode existed.
+//
+// The user mode also moves the lead's instruction file and its skills out of
+// the config folder, for a runtime that reads managed ones beside its managed
+// settings ([ManagedPlaces]). A cover in the config folder lies in a folder the
+// lead can write, and a lead with a mount namespace of its own can remove it
+// there; on the read-only root it cannot. The sources are the same inputs. An
+// empty file and an empty folder that the starter makes
+// ([Inputs.EmptyInstruction] and [Inputs.EmptySkills], source roles
+// [RoleEmptyInstructions] and [RoleEmptySkills]) cover the places in the config
+// folder, so that nothing is loaded twice. The digest covers the rows with
+// their roles. A runtime without the two places keeps both in the config
+// folder in every mode.
+//
 // # The git identity is bound as a folder
 //
 // GIT_CONFIG_GLOBAL names [GitIdentityInside], /ataniq/git/config. The row
@@ -128,7 +152,8 @@
 //
 // The managed-settings file and the instruction file stay binds of a single
 // file: the design names only the identity as a folder, and the instruction
-// file lies over a place inside the config folder, which is itself bound. The
+// file lies over a place inside the config folder, which is itself bound, or
+// in the user mode beside the managed settings. The
 // consequence is the one above: a managed-settings or instruction file that
 // Ataniq replaces while the lead runs is seen at the lead's next start, not
 // before.
@@ -171,7 +196,8 @@
 //   - the network policy (Inputs.NetworkPolicy): its pasta arguments, its name,
 //     its deny and allow lists, its fixed resolver line, and its sentinels with
 //     their port. All of them are constants of the policy, so no address of a
-//     host is in the digest.
+//     host is in the digest;
+//   - in the user mode, the content of the passwd and the group file.
 //
 // # What the digest does not cover
 //

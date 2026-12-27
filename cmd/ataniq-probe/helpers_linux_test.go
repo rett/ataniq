@@ -177,7 +177,11 @@ func (f *fakeSystem) Lstat(p string) (assert.FileInfo, error) {
 
 func (f *fakeSystem) ReadFile(p string, limit int) ([]byte, error) {
 	if p == "/proc/self/status" {
-		return []byte("Seccomp:\t0\n"), nil
+		// The five capability sets are zero and no-new-privs is 1, as the start
+		// leaves them and assertion 2 checks them in every identity mode.
+		return []byte("Name:\tprobe\n" +
+			"CapInh:\t0000000000000000\nCapPrm:\t0000000000000000\nCapEff:\t0000000000000000\n" +
+			"CapBnd:\t0000000000000000\nCapAmb:\t0000000000000000\nNoNewPrivs:\t1\nSeccomp:\t0\n"), nil
 	}
 	d, ok := f.data[p]
 	if !ok {

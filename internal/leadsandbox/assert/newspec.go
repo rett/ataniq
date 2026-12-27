@@ -57,7 +57,8 @@ type HostFacts struct {
 // NewSpec builds the spec for a profile's inputs, the environment the process
 // inside is expected to have and the host's facts: the digest, the runtime,
 // the other runtime's config folder inside, the tree and its three read-only
-// git paths, the managed-settings path and whether a seccomp filter is
+// git paths, the managed-settings path, the places of the managed instruction
+// file and skills where the profile has them, and whether a seccomp filter is
 // expected come from the inputs. The result is validated. The owner and holder
 // paths whose identities the caller collected are the spec's OwnerPaths and
 // HolderPaths: collect them from the same lists (see CollectIdentities). The
@@ -87,10 +88,12 @@ func NewSpec(in profile.Inputs, env []profile.EnvVar, h HostFacts) (Spec, error)
 		return Spec{}, err
 	}
 	denied, allowed := NetworkSentinels(network)
+	instructions, skills, _ := profile.ManagedPlaces(in.Runtime, in.Identity)
 	s := Spec{
 		Version:         SpecVersion,
 		Digest:          digest,
 		Runtime:         in.Runtime,
+		Identity:        SpecIdentity(in),
 		HolderPaths:     append([]string(nil), h.HolderPaths...),
 		OwnerPaths:      dedupe(in.NeverMounted, h.OwnerPaths),
 		MountSubstrings: dedupe(h.MountSubstrings, in.NeverMounted, h.HolderPaths),
@@ -101,17 +104,21 @@ func NewSpec(in profile.Inputs, env []profile.EnvVar, h HostFacts) (Spec, error)
 		CoordinatorPaths:      coordinatorPaths(in, h),
 		CoordinatorIdentities: dedupeIdentities(h.CoordinatorIdentities),
 
-		LoopbackTCP:      h.LoopbackTCP,
-		LoopbackTCP2:     h.LoopbackTCP2,
-		AbstractSocket:   h.AbstractSocket,
-		NetworkPolicy:    network.Name(),
-		NetworkDenied:    denied,
-		NetworkAllowed:   allowed,
-		ProviderHost:     h.ProviderHost,
-		SeccompExpected:  in.SeccompEnabled(),
-		Tree:             profile.TreeInside(in.Project),
-		ManagedSettings:  in.ManagedInside(),
-		ManagedMarker:    h.ManagedMarker,
+		LoopbackTCP:     h.LoopbackTCP,
+		LoopbackTCP2:    h.LoopbackTCP2,
+		AbstractSocket:  h.AbstractSocket,
+		NetworkPolicy:   network.Name(),
+		NetworkDenied:   denied,
+		NetworkAllowed:  allowed,
+		ProviderHost:    h.ProviderHost,
+		SeccompExpected: in.SeccompEnabled(),
+		Tree:            profile.TreeInside(in.Project),
+		ManagedSettings: in.ManagedInside(),
+		ManagedMarker:   h.ManagedMarker,
+
+		ManagedInstructions: instructions,
+		ManagedSkills:       skills,
+
 		Optional:         append([]int(nil), h.Optional...),
 		ConnectTimeoutMS: h.ConnectTimeoutMS,
 		ResolveTimeoutMS: h.ResolveTimeoutMS,
@@ -126,6 +133,17 @@ func NewSpec(in profile.Inputs, env []profile.EnvVar, h HostFacts) (Spec, error)
 		return Spec{}, err
 	}
 	return s, nil
+}
+
+// SpecIdentity is the identity mode as a spec names it ([Spec].Identity): the
+// mode whose ids and files assertion 2 checks, and empty for every other. The
+// holder makes its own value with it, from its own pin, to compare a starter's
+// spec with.
+func SpecIdentity(in profile.Inputs) profile.IdentityMode {
+	if _, _, own := in.Identity.UserFiles(); own {
+		return in.Identity
+	}
+	return ""
 }
 
 // NetworkSentinels are the sentinels of a network policy as a spec writes them

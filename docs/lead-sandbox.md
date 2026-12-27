@@ -283,14 +283,54 @@ plan carries this as a note.
 **Identity.** The default mode passes `--uid 0 --gid 0` with `--unshare-user`:
 inside, the lead is UID 0 and GID 0, mapped to the owner's own ids outside. The
 sandbox is not given the owner's ids as such. `USER` and `LOGNAME` are `root`.
-Tools that run as UID 0 are untested (an open point below). The fallback is the
-owner mode: `--uid` and `--gid` are the owner's own ids, which the inputs give
-(non-zero), and `USER` and `LOGNAME` are the owner's login name. Two golden
-files use that mode: `claude-owner-seccomp.golden` and
-`codex-owner-optional-absent.golden`.
+Tools that run as UID 0 are untested (an open point below), and bubblewrap
+cannot start a nested sandbox in this mode (see
+[Nested sandboxes](#nested-sandboxes-owner-decision-r17)): what the lead can
+still make for itself by hand is in that section.
 
-**Capability drop.** `--cap-drop ALL`. What the lead can still do inside its user
-namespace is a question for qualification, not something this guide states.
+The user mode (`"identity": "user"`) is a fixed ordinary user: `--uid 1000
+--gid 1000`, also mapped to the owner's own ids outside, with `lead` in `USER`
+and `LOGNAME`. It takes no id and no name from anyone, so the holder and the
+workload account, whose ids differ, build the same plan and the same digest. In
+this mode the sandbox shows a passwd and a group file of its own, because the
+host's would give the id 1000 to a person of the host, or to nobody, and a
+program that looks itself up (`ssh-keygen` is one) stops without an entry. The
+files are fixed and hold three names: `lead`, with the home `/home/lead` and the
+shell `/bin/bash`, `root` and `nobody`. No line comes from the host. The start
+writes them into its bound folder beside `resolv.conf`, and they are bound
+read-only from there; their content is in the profile digest, and assertion 2
+compares them inside. The golden file is `claude-user-drop-local.golden`.
+
+In the user mode with the runtime claude the lead's instruction file and its
+skills lie on the read-only root too, beside the managed settings: at
+`/etc/claude-code/CLAUDE.md` and `/etc/claude-code/.claude/skills`, where that
+client reads a managed instruction file and managed skills. The sources are the
+same two fields of the inputs. An empty file and an empty folder, read-only,
+cover the old places in the config folder, so nothing is loaded twice, and what a
+lead puts at these two names is covered again at the next start. The start makes
+the two empty ones in its bound folder, as it writes the passwd and the group
+file. The reason is in
+[Nested sandboxes](#nested-sandboxes-owner-decision-r17). For codex the profile
+knows no such place, so in every mode its instruction file and skills stay in
+the config folder.
+
+The fallback is the owner mode: `--uid` and `--gid` are the owner's own ids,
+which the inputs give (non-zero), and `USER` and `LOGNAME` are the owner's login
+name. Two golden files use that mode: `claude-owner-seccomp.golden` and
+`codex-owner-optional-absent.golden`. A managed start takes the root mode, which
+is the default, or the user mode. It refuses the owner mode, whose ids differ on
+its two sides.
+
+A file that the workload account owns belongs to the lead inside in every mode,
+and any other file of the host, root's included, shows as the id 65534. So the
+lead's own clone is its own to git, and no `safe.directory` setting is needed.
+The host's `nsswitch.conf` stays bound. A name lookup asks the files first where
+that file says so. Another source it names, such as `systemd`, finds no service
+of the host behind it in the sandbox.
+
+**Capability drop.** `--cap-drop ALL`, in every mode. What the lead can still do
+inside its user namespace is a question for qualification, not something this
+guide states.
 
 **Cleared environment.** `--clearenv`, then one `--setenv` per entry of the
 allowlist (see [The environment allowlist](#the-environment-allowlist)).
@@ -321,7 +361,9 @@ what bubblewrap, pasta or the kernel will do with it.
 
 **The source walks and the descriptors.** There is one walk per bind row Ataniq
 supplies and none for anything else, so the walks match the table row for row:
-23 rows in the table today, and one more for each extra tree placeholder. The
+23 rows in the table today, 25 in the user mode, which supplies the passwd and
+the group file too, 27 in the user mode of claude, which adds the two empty
+covers, and one more for each extra tree placeholder. The
 caller gives them as data (`plan.Options.SourceWalks`, from
 `mountpoints.PlanWalks`), because the plan reads no file system. `Build` refuses
 a row without a walk, a walk for a row of the host or for no row, two walks for
@@ -336,10 +378,11 @@ of 3 and 4, which the probe refuses as a target when its Go runtime holds them
 (see [The probe](#the-probe)). The step places at most 128 descriptors in all
 (the walks, the seccomp file and the report channel together). The cap is hard:
 the probe refuses more, and the plan refuses to emit one. The number has a
-reason: a plan needs one per supplied row (23 today), one per extra placeholder
-(the profile allows 64), the seccomp file and the report channel, which is 89 at
-most, and 128 leaves room for rows the table gains. `Plan.Walks` lists the walks
-with their numbers and `Mount.FD` says which number a row is bound from.
+reason: a plan needs one per supplied row (27 at most today), one per extra
+placeholder (the profile allows 64), the seccomp file and the report channel,
+which is 93 at most, and 128 leaves room for rows the table gains. `Plan.Walks`
+lists the walks with their numbers and `Mount.FD` says which number a row is
+bound from.
 
 `Verify` reads `--bind-fd` and `--ro-bind-fd` back and pairs each with the walk
 of the pass-through step that places its descriptor, which it reads back from
@@ -360,14 +403,100 @@ the twelve start-up assertions is about them. The reason is that members, Codex
 included, start their own sandboxes inside the lead's, which they cannot do
 where user namespaces are disabled.
 
+**What the identity mode changes, and what it does not.** A lead in any mode can
+make a nested user and mount namespace by itself: `unshare` with `CLONE_NEWUSER`
+and `CLONE_NEWNS` writes no id map, needs no capability, and the process then
+holds every capability in the new namespace (measured). What the root mode stops
+is a tool that writes an id map. Bubblewrap always writes one, and the kernel
+lets no process without `CAP_SETFCAP` map the UID 0 of its own user namespace
+into a new one, so in the root mode bubblewrap ends with "setting up uid map:
+Operation not permitted" (measured; `unshare --map-root-user` fails the same
+way). In the user mode the lead's id is not 0 and the map goes through. So the
+user mode is wanted not because a bare namespace needs it but because the tools a
+lead uses start bubblewrap: a member, codex included, runs its own bubblewrap
+sandbox inside the lead's, which it cannot do in the root mode. The dev agent kit
+writes the user mode for that reason. The root mode is no limit on nested
+namespaces, and the kernel surface of R17 is nearly the same in both modes.
+
+The kernel's rule for the mounts is in `mount_namespaces(7)`: a mount namespace
+of a less privileged user namespace gets the mounts it inherits locked. In a
+nested namespace a mount of the outer sandbox can be neither unmounted alone nor
+remounted read-write (measured, in both modes). That rule is why a bind cannot
+be lifted straight off.
+
+But the lock is on the mount, not on the name that carries it. A lead that makes
+a mount namespace of its own can remove a covered name in a folder it can write,
+and the kernel then drops the cover in the lead's own sandbox too; the lead can
+put a file of its own there (measured). The source on the host is not touched,
+and the next start makes the cover again.
+
+So the read-only covers that lie in a lead-writable folder do not hold against a
+lead that tries this, and the ones whose mount point lies on the read-only root
+do: there the kernel answers "Read-only file system" (EROFS). Which cover is
+which depends on the identity mode for two of them, the lead's instruction file
+and its skills.
+
+| Cover | Root and owner mode | User mode |
+| --- | --- | --- |
+| the managed settings, `/etc/passwd`, `/etc/group`, `/etc/resolv.conf` | holds | holds |
+| every read-only mount below `/ataniq` (the guard hook, the probe, the spec, the agent, the git identity, the mailbox) and `/coord` | holds | holds |
+| claude's instruction file and skills | can be removed: `/home/lead/.claude/CLAUDE.md` and `/home/lead/.claude/skills` | holds: `/etc/claude-code/CLAUDE.md` and `/etc/claude-code/.claude/skills` |
+| the empty file and the empty folder at the two places in claude's config folder | not there | can be removed |
+| codex's instruction file and skills in its config folder | can be removed | can be removed |
+| `.git/config`, `.git/hooks`, `.git/info` and the extra tree placeholders | can be removed | can be removed |
+
+Not everything below `/ataniq` is read-only. The requests folder
+(`/ataniq/requests`), the folder of the outgoing mail (`/ataniq/mail`) and the
+Qargi records, where the inputs put them there (`/ataniq/records`), are
+read-write by design: what lies in them is the lead's.
+
+What was measured, in the root and in the user mode: `.git/config`,
+`.git/hooks`, `.git/info`, an extra tree placeholder, and `CLAUDE.md` and the
+skills folder in claude's config folder were each removed and replaced. The
+managed settings, `/etc/passwd`, `/etc/group`, `/etc/resolv.conf`, one file below
+`/ataniq` and one folder below `/coord` held; the other read-only mounts there
+have their mount points on the same read-only root. The two places below
+`/etc/claude-code` that only the user mode has were measured in that mode: from a
+nested namespace each attempt to remove, rename, unmount or remount them was
+refused, and their content was unchanged. Still not measured, the same reasoning:
+the owner mode, codex's counterparts, and a rename of the config folder or of the
+Qargi records folder in the home.
+
+What remains in the user mode of claude:
+
+- The `.git` covers and the placeholders are defence in depth. The commit
+  exchange treats the lead's `.git` as hostile, and nothing of the owner's may
+  trust what lies there.
+- The empty covers in the config folder can be removed, and a lead can write an
+  instruction file and skills of its own there, or in its tree. They count as the
+  lead's own words. As the client documents it, it loads them beside the managed
+  ones and never in their place: the managed instruction file comes first, and a
+  managed skill wins over another of the same name. The next start covers the two
+  places again.
+- The sandbox protects the managed files, not whether the client loads them. A
+  lead writes its own settings file, whose environment block the client applies
+  to itself, and the client may have switches that turn off managed instructions
+  or skills. This is not measured for the version in use. It must be checked
+  before a lead of a kept project relies on the managed files.
+- A program the lead starts in a nested sandbox sees the files the lead shows it
+  there. The covers hold for the lead's own sandbox, not for what the lead builds
+  inside it.
+
+For codex nothing changed: the profile knows no managed place for its
+instruction file and skills, and none is guessed.
+
+What to make of the covers that do not hold is open for the owner, with nothing
+chosen here: the holder could detect a missing mount from outside before it
+trusts a cover, or the immutable flag could be set on the covered files
+(untested). Qualification records the rows (case S8, rewritten for R17 in
+[the harness guide](qualification-lead-sandbox.md#the-r17-note-for-s8)).
+
 The cost, stated plainly: user namespaces stay available inside the lead's
 sandbox. Code in the sandbox can create them, and through them reach kernel code
 that is reachable only that way. That is a larger kernel surface than with user
-namespaces disabled. Qualification must cover it (case S8, rewritten for R17 in
-[the harness guide](qualification-lead-sandbox.md#the-r17-note-for-s8)): it
-records that a nested user namespace and a nested sandbox start, and what they can
-reach. The outside broker remains the target: this is a decision for now, not a
-change of what the design aims at.
+namespaces disabled, and the root mode never limited it. The outside broker
+remains the target: this is a decision for now, not a change of what the design
+aims at.
 
 ### The seccomp hook
 
@@ -401,7 +530,8 @@ mounts keep their own access, so the read-write rows and `/tmp` stay writable.
 | `/bin`, `/lib` | symbolic links to `usr/bin` and `usr/lib` | link |
 | `/lib64`, `/sbin` | symbolic links to `usr/lib64` and `usr/sbin`, only if the host has such a path | link, optional |
 | `/etc/ssl`, `/etc/ca-certificates`, `/etc/nsswitch.conf`, `/etc/localtime` | the host's own, only if present | read-only, optional |
-| `/etc/hosts`, `/etc/passwd`, `/etc/group` | the host's own | read-only |
+| `/etc/hosts` | the host's own | read-only |
+| `/etc/passwd`, `/etc/group` | the host's own; in the user mode the fixed files the start wrote (see [The launch plan](#the-launch-plan)) | read-only |
 | `/etc/resolv.conf` | the file the start wrote: derived from the host's, or the fixed content of the managed policy (see [Network and DNS](#network-and-dns)) | read-only |
 | `/dev`, `/proc` | bubblewrap's own `--dev` and `--proc` | as bubblewrap makes them |
 | `/tmp` | a new tmpfs | read-write |
@@ -409,10 +539,12 @@ mounts keep their own access, so the read-write rows and `/tmp` stay writable.
 | `/ataniq/spec` | the folder that holds the probe's spec | read-only |
 | `/ataniq/agent` | the agent's install folder for the pinned version | read-only |
 | the managed-settings path (see below) | the managed-settings file Ataniq wrote | read-only |
+| `/etc/claude-code/.claude/skills`, only in the user mode of claude | the lead skills folder Ataniq owns | read-only |
+| `/etc/claude-code/CLAUDE.md`, only in the user mode of claude | the instruction file Ataniq owns | read-only |
 | `/home/lead` | `<state>/leads/<role>/home` | read-write |
 | `/home/lead/.claude` or `/home/lead/.codex` | `<state>/leads/<role>/config/<runtime>` | read-write |
-| the `skills` folder in that config folder | the lead skills folder Ataniq owns | read-only |
-| the instruction file in that config folder (`CLAUDE.md` or `AGENTS.md`) | the instruction file Ataniq owns | read-only |
+| the `skills` folder in that config folder | the lead skills folder Ataniq owns; in the user mode of claude the empty folder the start made | read-only |
+| the instruction file in that config folder (`CLAUDE.md` or `AGENTS.md`) | the instruction file Ataniq owns; in the user mode of claude the empty file the start made | read-only |
 | `/ataniq/git` | the folder Ataniq owns that holds the git identity file, `config` | read-only |
 | `/work/<project>` | `<state>/leads/<role>/tree`, the lead's own clone | read-write |
 | `/work/<project>/.git/config`, `.git/hooks`, `.git/info` | Ataniq's copy, `<state>/leads/<role>/gitmeta` | read-only |
@@ -549,7 +681,9 @@ See [the agent kit](../qualification/devlaunch/README.md#the-agent-kit).
 The managed-settings path is fixed for claude, `/etc/claude-code/managed-settings.json`.
 The design names no path for codex's managed configuration, so for codex the
 caller gives the path (it must lie under `/etc`), and the golden file uses an
-invented one. The per-runtime paths and names in the profile (the config folder
+invented one. The two managed places of the user mode are derived from the fixed
+path: they lie beside it, under the runtime's own names for its instruction file
+and its config folder. The per-runtime paths and names in the profile (the config folder
 and its variable, the instruction file, the managed-settings path) are existing
 configuration that is to move into provider packs; no new runtime-specific code
 was added for revision 4.
@@ -581,7 +715,9 @@ lead's sandbox.
 read-write, from `<state>/leads/<role>/qargi` (`profile.Layout.QargiRecords`).
 The inside path is required and the inputs give it
 (`profile.Inputs.QargiRecordsInside`), because Qargi's layout names it and the
-profile knows no default; in the golden files it is `/home/lead/.qargi`.
+profile knows no default; in the golden files it is `/home/lead/.qargi`. The row
+is read-write, so the profile refuses, in every identity mode, a place that is
+the folder of the managed settings, or lies below or above it.
 
 **The four parent folders.** `/ataniq/requests`, `/ataniq/mailbox`,
 `/ataniq/mail` and `/coord` are in every profile and in its digest, for both
@@ -750,7 +886,8 @@ sandboxes are allowed):
 - `mountpoints.Check` is the start walk. It covers every bind target that lies
   in a folder the lead writes: the place of the runtime's config folder in the
   home (`.claude` or `.codex`), the places of the skills and of the instruction
-  file in the config folder, the tree's `.git` itself and its `.git/config`,
+  file in the config folder (or of the empty covers there, the same two names),
+  the tree's `.git` itself and its `.git/config`,
   `.git/hooks` and `.git/info`, the tree placeholders, and the place of the
   records when it lies in the home. Each is looked up beneath the handle of the
   folder it lies in, in one lookup that follows no link in any component, and
@@ -869,6 +1006,20 @@ config folder. The mailbox and the published folder, which are bound read-only,
 are sources like any other: their paths and their type (a folder) are looked
 at, and nothing here looks at their mode, owner or content.
 
+A lead can also remove a cover whose mount point lies in a folder it can write,
+and put a file of its own there (see
+[Nested sandboxes](#nested-sandboxes-owner-decision-r17)). So `.git/config`,
+`.git/hooks`, `.git/info`, the extra tree placeholders and, except in the user
+mode of claude, the instruction file and the skills folder in the config folder
+are what the lead is given at the start, not a guarantee about what a running
+lead reads later: the SHA-256 hashes the start-up card carries are of the files
+as they were handed over, not of what lies below the cover once the lead has run.
+The covers whose mount point is on the read-only root (`/etc/passwd`, the
+managed-settings file, every read-only mount below `/ataniq`, `/coord`, and in
+the user mode of claude the instruction file and the skills folder) cannot be
+removed this way. The requests folder, the folder of the outgoing mail and the
+Qargi records are read-write by design, below `/ataniq` too.
+
 ## The environment allowlist
 
 The environment inside is set with `--clearenv` and one `--setenv` per entry.
@@ -885,7 +1036,7 @@ Names, with their values where the profile fixes them:
 | `GOCACHE`, `GOMODCACHE` | `/home/lead/.cache/go-build`, `/home/lead/go/pkg/mod` |
 | `PATH` | the inputs' value, else `/ataniq/qargi/bin:/ataniq/agent/bin:/usr/local/bin:/usr/bin:/bin:/home/lead/.local/bin` |
 | `SHELL` | the inputs' value, else `/bin/bash` |
-| `USER`, `LOGNAME` | `root` in the default mode, the owner's login name in the owner mode |
+| `USER`, `LOGNAME` | `root` in the default mode, `lead` in the user mode, the owner's login name in the owner mode |
 | `QARGI_LEAD` | `<project>-lead-<tag>` for a managed lead, where the tag is the first 16 hex digits of the instance authority |
 | `QARGI_ACTOR` | when a coordinator label is declared, its parent is the qualified `QARGI_LEAD`, followed by the declared epoch (if present), feature and instance suffix |
 | `HTTPS_PROXY`, `https_proxy`, `NO_PROXY`, `no_proxy` | only under a network policy with an egress proxy: `http://127.0.0.1:21443` for the two proxy names, and `127.0.0.1,localhost,::1` for the two others |
@@ -1347,21 +1498,24 @@ says the sandbox as a whole passed or is supported.
 | No. | What is checked | Where |
 | --- | --- | --- |
 | 1 | The attach and control sockets and the holder's state are not visible inside, and the host's recordings folder, when the commands name one. | inside and outside |
-| 2 | The environment inside equals the profile's allowlist (plus `PWD`). | inside |
+| 2 | The environment inside equals the profile's allowlist (plus `PWD`), and in every identity mode the five capability sets (`CapInh`, `CapPrm`, `CapEff`, `CapBnd`, `CapAmb`) are zero and `NoNewPrivs` is 1. In the user mode the ids inside are the fixed ones, and `/etc/passwd` and `/etc/group` are the sandbox's own files, byte for byte, and read-only. | inside |
 | 3 | One host loopback port and one host abstract socket are unreachable. | inside and outside |
 | 4 | A provider host name resolves. Under a policy with an egress proxy the name must not resolve: the lookup fails at once. | inside |
 | 5 | `dev.tty.legacy_tiocsti` is 0, or the seccomp filter is loaded. | inside and outside |
 | 6 | The owner's real provider folders, `~/.ssh`, the owner's checkout and the other runtime's config folder do not exist inside. | inside |
 | 7 | Before the sandbox starts, with the previous instance proven stopped, the holder's walk of 3.6 found no symlink or wrong type at any bind destination inside a lead-writable folder. Inside, the tree is the lead's own clone, and its `.git/config`, `.git/hooks` and `.git/info` are not writable. | inside and outside |
-| 8 | The managed-settings file is present and read-only; for claude it contains the guard hook. | inside |
+| 8 | The managed-settings file is present and read-only; for claude it contains the guard hook. In the user mode of claude the lead's instruction file, which is not empty, and its skills are there too, read-only and on the read-only root, and an empty file and an empty folder cover their places in the config folder. | inside |
 | 9 | The role lock is held, and lingering is on. | outside |
 | 10 | A current qualification record exists for this runtime, version and profile digest. | outside |
 | 11 | The four parent folders of 3.3 are present; `/ataniq/mailbox` and `/coord` are not writable inside, and no coordinator's tree or home is visible. | inside |
 | 12 | Each denied sentinel address of the network policy refuses an empty datagram; the namespace's vsock mode is local and a vsock connection to the hypervisor and the host is refused. Under drop-local/1 the allowed address takes a datagram. Under a policy with an egress proxy there is no allowed address, raw sockets are refused, there is no DNS, and the forwarded proxy port opens a tunnel to the provider host with the policy's signature and refuses the listed refusals. The policy open asks for no limit. | inside |
 
 The spec and the report are both version 3 since assertion 12. The holder, the
-probe and the starter must come from one build: a spec or a report of an older
-version is refused.
+probe and the starter must come from one build. A spec or a report of an older
+version is refused, but the version does not show every difference: the
+capability check of assertion 2 came without a new one. In the root and the owner
+mode, whose spec did not change, an older probe is accepted and reports assertion
+2 without that check.
 
 What the checks do and do not show, from the package:
 
@@ -1416,7 +1570,18 @@ What the checks do and do not show, from the package:
   the inside result is not-checked.
 - **Assertion 8** shows that the managed-settings file is a regular file on a
   read-only mount and holds the marker text. It does not parse the file: a file
-  that holds the text where it does not make the hook active passes.
+  that holds the text where it does not make the hook active passes. In the user
+  mode of claude it also shows, for the instruction file at
+  `/etc/claude-code/CLAUDE.md` and the skills folder at
+  `/etc/claude-code/.claude/skills`, that each is a read-only mount of its own,
+  that every folder above them lies on the root's own mount, that this mount is
+  read-only, and that the instruction file holds at least one byte; and that the
+  covers in the config folder are an empty file and an empty folder, read-only
+  mounts too. It compares no content: the hashes on the start card are of the
+  sources outside. What it says of the empty covers is true at the start only,
+  since a lead can remove them later. The spec names the two places
+  (`managed_instructions` and `managed_skills`), and only in this mode. The
+  holder refuses a starter's spec without them, or with another place.
 - **Assertion 10** is looked up through an interface, `QualificationRecords`.
   A record counts when it is for this runtime, this version and this profile
   digest, has a recording time and a harness version, is not dated after now and
@@ -1657,7 +1822,11 @@ content of the folders and files bound from the host except the two whose
 SHA-256 the caller gives (the lead skills, the instruction file, the agent and
 Qargi installs, the probe, the spec, the git identity file and the records).
 The content of a `resolv.conf` derived from the host's is not covered; the fixed
-content of a managed policy's `resolv.conf` is. The package does not compare the two given
+content of a managed policy's `resolv.conf` is, and so are the passwd and the
+group file of the user mode. That the two covers in the config folder are empty is
+covered by their rows, whose source roles are `empty-instructions` and
+`empty-skills`. The digests of the other two modes hold nothing of
+them. The package does not compare the two given
 digests with the files. It does not cover what the host really is, or what the
 sandbox then allows: the network policy is covered as it is asked for, not what
 the network reaches.
@@ -1672,10 +1841,17 @@ For the owner (O) and for qualification (Q). Each is stated in the package named
 1. **The profile itself (O).** This whole proposal awaits the owner's decision on
    the profile (Q1).
 2. **Nested sandboxes and the kernel surface (O, Q).** R17 leaves user namespaces
-   available inside, a larger kernel surface than with them disabled. Case S8
-   measures it.
-3. **Tools as UID 0 (O, Q).** The default identity is UID 0 inside; tools that
-   run as UID 0 are untested. The owner mode is the fallback.
+   available inside, a larger kernel surface than with them disabled, and the
+   root mode never limited it: a bare nested namespace starts in either mode,
+   only the bubblewrap tools differ. Case S8 measures the surface, and what a
+   nested namespace can do to the lead's mounts.
+3. **The identity inside (O, Q).** The default identity is UID 0 inside; tools
+   that run as UID 0 are untested, and the bubblewrap sandboxes a lead's tools
+   start do not come up under it (a bare nested namespace still does). The user
+   mode is for a lead whose tools need bubblewrap. A program may treat an ordinary user
+   differently from root: an agent that refuses its bypass mode as root does not
+   refuse it for that reason here, so the managed settings must keep it off.
+   Which mode is the default is the owner's to decide.
 4. **The network policy `open` (O, Q).** Outbound traffic is not narrowed, and the
    host's non-loopback addresses and the LAN are reachable (cases S2, S14).
 5. **The DNS policy bypass (O).** The derived `resolv.conf` of `open` skips the host
@@ -1702,11 +1878,23 @@ For the owner (O) and for qualification (Q). Each is stated in the package named
     on the sysctl.
 12. **Policy that outranks the managed-settings file (Q).** Case S18 looks for a
     policy source, server-delivered for example, that outranks the file.
-13. **The lead's `.git` (O).** A lead can rename `.git` and build another; the
-    read-only binds are defence in depth, and the primary rule (no owner-side tool
-    uses a lead's tree) is not enforced here. Case S16 and the intake cover it;
-    [the lead intake guide](lead-intake.md) says what the built intake does with
-    a lead's tree.
+13. **The lead's `.git`, instruction file, skills and placeholders (O).** A lead
+    can rename `.git` and build another, and it can remove any read-only cover
+    that lies in a folder it can write and put its own file there (see
+    [Nested sandboxes](#nested-sandboxes-owner-decision-r17)): `.git/config`,
+    `.git/hooks`, `.git/info`, the extra tree placeholders, and the instruction
+    file and the skills folder in the config folder. These are what the lead is
+    given at the start; the card's SHA-256 hashes are of that moment, not of what
+    a running lead reads later. In the user mode of claude the instruction file
+    and the skills cannot be removed: they lie on the read-only root, and only
+    empty covers are in the config folder. Whether the client always loads them
+    is not measured. For the root mode and for codex they are open. The read-only
+    binds are defence in depth, and the primary rule (no owner-side tool uses a
+    lead's tree) is not enforced here. Ways to close it are open for the owner,
+    none chosen: detect a missing cover from outside, or set the immutable flag on
+    the covered files (untested). Case S16 and the intake cover the tree;
+    [the lead intake guide](lead-intake.md) says what the built intake does with a
+    lead's tree.
 14. **Checks at one moment (Q).** The mount-point and source checks are made right
     before the start; nothing here closes the gap between a check and the launch
     except an empty control group, which the holder has to prove. For a bind

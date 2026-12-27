@@ -57,9 +57,21 @@ func fixture(rt profile.Runtime) profile.Inputs {
 // defaultFixture returns the inputs of the runtime the network tests use.
 func defaultFixture() profile.Inputs { return fixture(profile.Claude) }
 
+func rootMode(in profile.Inputs) profile.Inputs { return in }
+
 func ownerMode(in profile.Inputs) profile.Inputs {
 	in.Identity = profile.IdentityOwner
 	in.OwnerUID, in.OwnerGID, in.OwnerUser = 1000, 1001, "owner"
+	return in
+}
+
+// userMode is the mode of the fixed ordinary user, with files of its own.
+func userMode(in profile.Inputs) profile.Inputs {
+	in.Identity = profile.IdentityUser
+	in.PasswdFile, in.GroupFile = "/opt/ataniq/bound/arc-lead/passwd", "/opt/ataniq/bound/arc-lead/group"
+	if _, _, ok := profile.ManagedPlaces(in.Runtime, in.Identity); ok {
+		in.EmptyInstruction, in.EmptySkills = "/opt/ataniq/bound/arc-lead/empty-instructions", "/opt/ataniq/bound/arc-lead/empty-skills"
+	}
 	return in
 }
 

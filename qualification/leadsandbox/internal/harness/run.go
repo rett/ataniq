@@ -453,14 +453,39 @@ func (a *attempt) plantedNotRun(step, why string) {
 
 // deriveResolv derives the resolv.conf from the host and writes it into the
 // harness's folder. A derivation that is refused (only loopback servers) is the
-// second half of case S4 and ends the run before a launch.
+// second half of case S4 and ends the run before a launch. In the user mode it
+// writes the fixed passwd and group file beside it, and makes the empty covers
+// when the lead's instruction file and skills lie on the read-only root.
 func (a *attempt) deriveResolv() error {
 	res, err := sandboxnet.DeriveFromFS(a.opt.NetFS)
 	a.resolvEv = ResolvEvidence{Source: string(res.Source), Nameservers: len(res.Nameservers), DroppedLoopback: res.DroppedLoopback, Notes: res.Notes}
 	if err != nil {
 		return err
 	}
-	return writeFileMode(a.bound, "resolv.conf", res.Content, 0o644)
+	if err := writeFileMode(a.bound, "resolv.conf", res.Content, 0o644); err != nil {
+		return err
+	}
+	passwd, group, ok := a.in.Identity.UserFiles()
+	if !ok {
+		return nil
+	}
+	if err := writeFileMode(a.bound, passwdName, []byte(passwd), 0o444); err != nil {
+		return err
+	}
+	if err := writeFileMode(a.bound, groupName, []byte(group), 0o444); err != nil {
+		return err
+	}
+	if _, _, ok := profile.ManagedPlaces(a.in.Runtime, a.in.Identity); !ok {
+		return nil
+	}
+	if err := writeFileMode(a.bound, noInstrName, nil, 0o444); err != nil {
+		return err
+	}
+	skills := a.bound + "/" + noSkillsName
+	if err := os.Mkdir(skills, 0o700); err != nil {
+		return err
+	}
+	return os.Chmod(skills, 0o555)
 }
 
 // resolveSources resolves every bind source with its links evaluated. A source

@@ -10,10 +10,13 @@ import (
 	"sync"
 
 	"golang.org/x/sys/unix"
+
+	"ataniq/internal/leadsandbox/profile"
 )
 
 // This file makes and removes the two folders of the sequence in the runtime
-// folder of the role: "report" (the report FIFO's) and "bound" (resolv.conf and
+// folder of the role: "report" (the report FIFO's) and "bound" (resolv.conf, the
+// passwd and the group file and the empty covers of the identity mode "user", and
 // the spec folder). Every step is beneath a descriptor: the runtime folder is
 // opened once, without a link on any component of its path, and each folder
 // and file is then made, opened and removed relative to the descriptor of its
@@ -218,8 +221,12 @@ func (*realSystem) MakeBound(runtimeRoot, layoutRole string) (Bound, error) {
 		return nil, err
 	}
 	dir, err := freshFolder(base, boundDirName, map[string]node{
-		resolvName:  {typ: unix.S_IFREG},
-		specDirName: {typ: unix.S_IFDIR, kids: map[string]node{specFileName: {typ: unix.S_IFREG}}},
+		resolvName:   {typ: unix.S_IFREG},
+		passwdName:   {typ: unix.S_IFREG},
+		groupName:    {typ: unix.S_IFREG},
+		noInstrName:  {typ: unix.S_IFREG},
+		noSkillsName: {typ: unix.S_IFDIR},
+		specDirName:  {typ: unix.S_IFDIR, kids: map[string]node{specFileName: {typ: unix.S_IFREG}}},
 	})
 	if err != nil {
 		unix.Close(base)
@@ -252,6 +259,62 @@ func (b *boundDir) WriteResolv(content []byte) error {
 	return b.write(b.dir, resolvName, content, 0o644)
 }
 
+// WriteUserFiles implements Bound.
+func (b *boundDir) WriteUserFiles(passwd, group []byte) error {
+	if err := b.write(b.dir, passwdName, passwd, 0o444); err != nil {
+		return err
+	}
+	return b.write(b.dir, groupName, group, 0o444)
+}
+
+// MakeEmptyCovers implements Bound.
+func (b *boundDir) MakeEmptyCovers() error {
+	if err := b.write(b.dir, noInstrName, nil, 0o444); err != nil {
+		return err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return errors.New("the bound folder is closed")
+	}
+	return makeEmptyFolder(b.dir, noSkillsName, 0o555)
+}
+
+// makeEmptyFolder makes the folder name below fd, exclusively, and gives it the
+// mode by handle.
+func makeEmptyFolder(fd int, name string, mode uint32) error {
+	if err := unix.Mkdirat(fd, name, 0o700); err != nil {
+		return fmt.Errorf("make the folder %s: %w", name, err)
+	}
+	d, err := unix.Openat(fd, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return fmt.Errorf("open the folder %s: %w", name, err)
+	}
+	defer unix.Close(d)
+	if err := unix.Fchmod(d, mode); err != nil {
+		return fmt.Errorf("set the mode of the folder %s: %w", name, err)
+	}
+	return nil
+}
+
+// writeIdentityFiles makes in the bound folder what the identity mode of the
+// profile inputs adds to it: the passwd and the group file, when the mode has
+// files of its own, and the empty covers, when the lead's instruction file and
+// skills lie on the read-only root. The bytes are the profile's constants, so
+// both starts, and both halves of a managed one, mean the same files; the probe
+// compares the two files inside (assertion 2).
+func writeIdentityFiles(b Bound, pin profile.Inputs) error {
+	if passwd, group, own := pin.Identity.UserFiles(); own {
+		if err := b.WriteUserFiles([]byte(passwd), []byte(group)); err != nil {
+			return err
+		}
+	}
+	if _, _, ok := profile.ManagedPlaces(pin.Runtime, pin.Identity); ok {
+		return b.MakeEmptyCovers()
+	}
+	return nil
+}
+
 // WriteSpec implements Bound.
 func (b *boundDir) WriteSpec(content []byte) error {
 	return b.write(b.spec, specFileName, content, 0o600)
@@ -269,6 +332,10 @@ func (b *boundDir) Close() error {
 		unlink(b.spec, specFileName, false),
 		unlink(b.dir, specDirName, true),
 		unlink(b.dir, resolvName, false),
+		unlink(b.dir, passwdName, false),
+		unlink(b.dir, groupName, false),
+		unlink(b.dir, noInstrName, false),
+		unlink(b.dir, noSkillsName, true),
 		unlink(b.base, boundDirName, true),
 	}
 	for _, fd := range []int{b.spec, b.dir, b.base} {

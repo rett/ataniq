@@ -17,6 +17,13 @@ const (
 	IdentityRoot IdentityMode = "root"
 	// IdentityOwner is the stated fallback: the owner's own ids inside.
 	IdentityOwner IdentityMode = "owner"
+	// IdentityUser is a fixed ordinary user inside, UserUID and UserGID with
+	// the name UserName, mapped to the owner outside. It takes no id and no
+	// name from the caller, and the sandbox shows a passwd and a group file of
+	// its own (UserFiles). A lead in this mode can run the bubblewrap-based
+	// tools (its own nested sandboxes) that fail under the root mode's UID 0; a
+	// bare nested namespace starts in any mode.
+	IdentityUser IdentityMode = "user"
 )
 
 // Placeholder is an extra bind target in the lead's work tree, bound read-only
@@ -77,7 +84,8 @@ type Inputs struct {
 
 	// LeadSkills is the Ataniq-owned folder bound over the skills folder of
 	// the config folder; InstructionFile is the Ataniq-owned instruction file
-	// bound over its place in the config folder.
+	// bound over its place in the config folder. Where ManagedPlaces gives
+	// other places, on the read-only root, they are bound there.
 	LeadSkills      string
 	InstructionFile string
 
@@ -122,6 +130,21 @@ type Inputs struct {
 
 	// ResolvConf is the resolv.conf file the holder wrote.
 	ResolvConf string
+
+	// PasswdFile and GroupFile are the passwd and the group file the starter
+	// wrote, with the content of IdentityMode.UserFiles. They are required for
+	// IdentityUser and refused for every other mode, which binds the host's
+	// own two files. The package does not read them.
+	PasswdFile string
+	GroupFile  string
+
+	// EmptyInstruction and EmptySkills are the empty file and the empty folder
+	// the starter made, which cover the places in the config folder when the
+	// lead's own instruction file and skills lie on the read-only root. They are
+	// required where ManagedPlaces is ok and refused everywhere else. The
+	// package does not look at them: the starter makes them empty.
+	EmptyInstruction string
+	EmptySkills      string
 
 	// Network names the network policy of the sandbox: one that
 	// sandboxnet.LookupPolicy knows, which are sandboxnet.PolicyOpen,
@@ -352,8 +375,53 @@ func (in Inputs) checkIdentity() error {
 		if !validLogin(in.OwnerUser) {
 			return refuse("identity", "the %q mode needs the owner's login name ([a-z_][a-z0-9_-]{0,31})", IdentityOwner)
 		}
+	case IdentityUser:
+		if in.OwnerUID != 0 || in.OwnerGID != 0 || in.OwnerUser != "" {
+			return refuse("identity", "owner ids or a name are given for the %q mode, whose ids and name are fixed", IdentityUser)
+		}
 	default:
-		return refuse("identity", "must be %q or %q", IdentityRoot, IdentityOwner)
+		return refuse("identity", "must be %q, %q or %q", IdentityRoot, IdentityUser, IdentityOwner)
+	}
+	if err := in.checkUserFiles(); err != nil {
+		return err
+	}
+	return in.checkEmptyCovers()
+}
+
+// checkEmptyCovers holds the empty file and the empty folder to ManagedPlaces:
+// both where the lead's instruction file and skills lie on the read-only root,
+// none where they lie in the config folder.
+func (in Inputs) checkEmptyCovers() error {
+	_, _, onRoot := ManagedPlaces(in.Runtime, in.Identity)
+	for _, f := range []struct{ field, p string }{{"empty instruction file", in.EmptyInstruction}, {"empty skills folder", in.EmptySkills}} {
+		if !onRoot {
+			if f.p != "" {
+				return refuse(f.field, "is given for the %q mode of %s, in which the lead's own covers the place in the config folder", in.Identity, in.Runtime)
+			}
+			continue
+		}
+		if err := CheckPath(f.field, f.p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkUserFiles holds the passwd and group files to the identity mode: both
+// for the mode that shows files of its own, none for a mode that shows the
+// host's.
+func (in Inputs) checkUserFiles() error {
+	_, _, own := in.Identity.UserFiles()
+	for _, f := range []struct{ field, p string }{{"passwd file", in.PasswdFile}, {"group file", in.GroupFile}} {
+		if !own {
+			if f.p != "" {
+				return refuse(f.field, "is given for the %q mode, which shows the host's own", in.Identity)
+			}
+			continue
+		}
+		if err := CheckPath(f.field, f.p); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -418,6 +486,13 @@ func (in Inputs) checkRecords() error {
 	// before what is bound over it, and no inside path is used twice).
 	if other := in.Runtime.Other(); other != "" && (ri == ConfigInside(other) || below(ri, ConfigInside(other))) {
 		return refuse("Qargi records inside path", "must not lie in the %s config folder %s", other, ConfigInside(other))
+	}
+	// The records row is read-write, so in the folder of the managed settings
+	// it would give the lead a writable place for managed policy, in every
+	// identity mode. The folder itself and the folders above it are refused by
+	// the table, as above: the row of the managed settings comes first.
+	if dir := path.Dir(in.ManagedInside()); below(ri, dir) {
+		return refuse("Qargi records inside path", "must not lie in %s, the folder of the managed settings", dir)
 	}
 	return nil
 }
