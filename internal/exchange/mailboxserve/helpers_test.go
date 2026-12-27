@@ -127,10 +127,15 @@ func (s served) number() int {
 func serve(t *testing.T, cfg Config, send string) served {
 	t.Helper()
 	srv, cli := socketpair(t)
+	sent := make(chan struct{})
 	go func() {
+		defer close(sent)
 		cli.Write([]byte(send))
 		unix.Shutdown(int(cli.Fd()), unix.SHUT_WR)
 	}()
+	// Also when a test stops Run with a panic: the caller ends before its
+	// socket is closed.
+	defer func() { srv.Close(); <-sent }()
 	var got served
 	cfg.trace = func(step string) { got.trace = append(got.trace, step) }
 	var errw bytes.Buffer
