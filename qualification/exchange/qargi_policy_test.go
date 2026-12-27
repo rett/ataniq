@@ -248,7 +248,7 @@ func TestQargiPolicyExampleChange(t *testing.T) {
 		{"CHANGELOG.md", modeFile, groupNeither},
 		{"README.md", modeFile, groupNeither},
 		{"lib/guard.py", modeExecutable, groupNeither},
-		{"lib/base64.py", modeFile, groupNeither},
+		{"lib/new.py", modeFile, groupNeither}, // a new file beside programs: no pattern names it
 		{"tests/run.sh", modeFile, groupNeither},
 		{"man/qargi.1", modeFile, groupNeither},
 		{"docs/members-and-providers/models.md", modeFile, groupNeither},

@@ -88,6 +88,7 @@ internal/pack
 internal/peeradmit
 internal/peercred
 internal/pidfd
+internal/pushrequest
 internal/qr
 internal/renderbroker
 internal/sandboxfilter
