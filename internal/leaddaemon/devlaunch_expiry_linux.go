@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"ataniq/internal/assignment"
+	"ataniq/internal/homeclient"
 	"ataniq/internal/launcher/brokerwire"
 	"ataniq/internal/launcher/client"
 	"ataniq/internal/leadlifecycle"
@@ -23,28 +24,53 @@ type devExpiryConfig struct {
 }
 
 // DevExpiry holds the deadline of one waiver: the one this daemon booted with,
-// or the one that a lead it took back was started under. A renewal takes a
-// restart and moves neither for a lead that runs. Once observed, expiry survives
-// a wall-clock step back.
+// or the one that a lead it took back was started under. A renewal moves
+// neither deadline of a running lead.
 type DevExpiry struct {
 	end   time.Time
 	now   func() time.Time
+	boot  func() uint64
+	limit uint64 // CLOCK_BOOTTIME nanoseconds, zero means expired
 	ended atomic.Bool
 	log   func(string)
 }
 
+// NewDevExpiry fixes the daemon's limit when it accepts its startup waiver,
+// before any lead can start. The launcher samples independently at start.
+// It also takes this limit as a ceiling, so a step back between the two
+// readings cannot extend either watch.
 func NewDevExpiry(end time.Time, now func() time.Time, log func(string)) *DevExpiry {
-	return &DevExpiry{end: end, now: now, log: log}
+	return newDevExpiry(end, now, homeclient.SystemClock{}.BoottimeNS, log)
+}
+
+func newDevExpiry(end time.Time, now func() time.Time, boot func() uint64, log func(string)) *DevExpiry {
+	e := &DevExpiry{end: end.UTC(), now: now, boot: boot, log: log}
+	// Charge any pause between the boot and wall reads to the waiver.
+	// Refuse a wall clock that steps back during the sample.
+	before := now().UTC()
+	ns := boot()
+	at := now().UTC()
+	left := e.end.Sub(at)
+	if ns != 0 && !at.Before(before) && left > 0 && ns+uint64(left) > ns {
+		e.limit = ns + uint64(left)
+	}
+	return e
 }
 
 func (e *DevExpiry) expired() bool {
-	if e == nil {
-		return false
-	}
-	if !e.now().Before(e.end) {
+	return e != nil && e.remaining() <= 0
+}
+
+func (e *DevExpiry) remaining() time.Duration {
+	left := e.end.Sub(e.now().UTC())
+	ns := e.boot()
+	if left <= 0 || ns == 0 || ns >= e.limit {
 		e.ended.Store(true)
 	}
-	return e.ended.Load()
+	if e.ended.Load() {
+		return 0
+	}
+	return time.Duration(min(uint64(left), e.limit-ns))
 }
 
 type expiryStop struct{}
@@ -56,6 +82,7 @@ func (m *managedDaemon) configureDevExpiry(c *client.Config) {
 	if m.cfg.Expiry == nil {
 		m.cfg.Expiry = NewDevExpiry(m.banner.NotAfter, m.Clock.Now, func(line string) { m.logf("%s", line) })
 	}
+	c.BootLimitNS = m.cfg.Expiry.limit
 	c.SignalFrame = func(ctx context.Context) byte {
 		if ctx.Value(expiryStop{}) == true {
 			return brokerwire.DevExpirySignal
@@ -101,9 +128,9 @@ func (m *managedDaemon) watchDevExpiry(ctx context.Context) func() {
 
 // awaitExpiry returns nil once e has expired, or an error if ctx ends first.
 func (m *managedDaemon) awaitExpiry(ctx context.Context, e *DevExpiry) error {
-	for !e.expired() {
-		// Re-read the wall clock across suspend and clock adjustments.
-		if err := m.Clock.Sleep(ctx, min(e.end.Sub(m.Clock.Now()), time.Second)); err != nil {
+	for left := e.remaining(); left > 0; left = e.remaining() {
+		// Re-read both clocks across suspend and clock adjustments.
+		if err := m.Clock.Sleep(ctx, min(left, time.Second)); err != nil {
 			return err
 		}
 	}

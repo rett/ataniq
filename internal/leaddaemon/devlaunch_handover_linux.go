@@ -62,7 +62,7 @@ const (
 	// also says of itself (handoverLine), is raised with any change of the file
 	// that the build before does not read.
 	handoverFormat       = "ataniq.lead-handover/" + handoverFormatNumber
-	handoverFormatNumber = "1"
+	handoverFormatNumber = "2"
 
 	// handoverMaxLine bounds the first line, without its LF, and
 	// handoverMaxLeads the leads in it.
@@ -210,8 +210,9 @@ type handoverUnit struct {
 
 // handoverOwnWaiver is the waiver that a launch was started under.
 type handoverOwnWaiver struct {
-	Digest   string    `json:"digest"`
-	NotAfter time.Time `json:"not_after"`
+	Digest      string    `json:"digest"`
+	NotAfter    time.Time `json:"not_after"`
+	BootLimitNS uint64    `json:"boot_limit_ns,string"`
 }
 
 // handoverHead is the public part of a record.
@@ -392,6 +393,8 @@ func (h *leadHandover) problem() string {
 			return "workload"
 		case !handoverHex(l.Waiver.Digest, 64) || end.IsZero() || end.Location() != time.UTC || end.Nanosecond() != 0:
 			return "waiver"
+		case l.Waiver.BootLimitNS <= h.WrittenNS || l.Waiver.BootLimitNS-h.WrittenNS > uint64(reattachMaxLife):
+			return "boot_limit_ns"
 		case !reattachesAuth(l.Auth):
 			return "auth"
 		case wire.CheckLaunchAuthSecret(l.Secret.bytes()) != nil:
@@ -1009,9 +1012,10 @@ func (m *managedDaemon) handoverLeads(d *DevHandover, table *launchSecrets, next
 	if err != nil {
 		return nil, err
 	}
-	if m.cfg.Expiry.expired() || !m.Clock.Now().Before(own.NotAfter) {
+	if m.cfg.Expiry == nil || m.cfg.Expiry.expired() || !m.cfg.Expiry.end.Equal(own.NotAfter) || !m.Clock.Now().Before(own.NotAfter) {
 		return nil, nil
 	}
+	own.BootLimitNS = m.cfg.Expiry.limit
 	stops, err := m.stopsInDoubt()
 	if err != nil {
 		return nil, err

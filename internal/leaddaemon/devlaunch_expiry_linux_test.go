@@ -177,6 +177,53 @@ func TestDevLaunchKeptLeadExpiryReadError(t *testing.T) {
 	h.stop(x)
 }
 
+func TestDevExpiryClocks(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		stepAt, wall, elapsed time.Duration
+	}{
+		{"back just before expiry", 59 * time.Second, -time.Minute, time.Minute},
+		{"back after start", time.Second, -time.Hour, time.Minute},
+		{"suspend", time.Second, time.Hour, time.Hour},
+		{"forward", time.Second, time.Minute, 2 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			start := bannerValue().NotAfter.Add(-time.Minute)
+			wall, boot := start, handoverTestNow
+			e := newDevExpiry(start.Add(time.Minute), func() time.Time { return wall }, func() uint64 { return boot }, nil)
+			wall, boot = start.Add(tc.stepAt), handoverTestNow+uint64(tc.stepAt)
+			if e.expired() {
+				t.Fatal("early expiry")
+			}
+			wall = start.Add(tc.wall)
+			if tc.wall < 0 {
+				boot = handoverTestNow + uint64(time.Minute) - 1
+				if left := e.remaining(); left != time.Nanosecond {
+					t.Fatalf("rollback left %v, want 1 ns", left)
+				}
+			}
+			boot = handoverTestNow + uint64(tc.elapsed)
+			if !e.expired() {
+				t.Fatal("watch missed the earlier deadline")
+			}
+			wall = start
+			if !e.expired() {
+				t.Fatal("expiry was forgotten")
+			}
+		})
+	}
+}
+
+func TestDevExpiryClockFailure(t *testing.T) {
+	now := bannerValue().NotAfter.Add(-time.Minute)
+	for _, ns := range []uint64{0, ^uint64(0)} {
+		e := newDevExpiry(now.Add(time.Minute), func() time.Time { return now }, func() uint64 { return ns }, nil)
+		if !e.expired() {
+			t.Fatal("unreadable or overflowing boot time allowed a start")
+		}
+	}
+}
+
 func TestDevExpiry(t *testing.T) {
 	t.Run("StartsRefused", func(t *testing.T) {
 		banner := bannerValue()

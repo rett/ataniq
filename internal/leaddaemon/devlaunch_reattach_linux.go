@@ -140,6 +140,7 @@ type reattacher struct {
 	secrets  *launchSecrets
 	projects []string // the projects that this daemon's waiver covers
 	clock    leadunit.Clock
+	current  *DevExpiry
 	dial     func(ctx context.Context, holder, cgroup string) (holderDialer, error)
 	nonce    io.Reader // nil is crypto/rand
 }
@@ -148,7 +149,7 @@ type reattacher struct {
 // parts. It returns nil if the daemon lacks one of them, and then no lead can
 // be taken back.
 func (m *managedDaemon) newReattacher(h *leadHandover) *reattacher {
-	if h == nil || m.banner == nil || m.journal == nil || m.reg == nil || m.ctl == nil || m.drive == nil || m.drive.closer == nil {
+	if h == nil || m.banner == nil || m.cfg.Expiry == nil || m.journal == nil || m.reg == nil || m.ctl == nil || m.drive == nil || m.drive.closer == nil {
 		return nil
 	}
 	secrets, ok := m.drive.secrets.(*launchSecrets)
@@ -158,7 +159,7 @@ func (m *managedDaemon) newReattacher(h *leadHandover) *reattacher {
 	return &reattacher{
 		pin: h.ControlPinSHA256, boot: h.BootID,
 		journal: m.journal, reg: m.reg, life: m.ctl, closer: m.drive.closer, secrets: secrets,
-		projects: m.banner.Projects, clock: m.Clock, dial: m.drive.openDial,
+		projects: m.banner.Projects, clock: m.Clock, current: m.cfg.Expiry, dial: m.drive.openDial,
 	}
 }
 
@@ -239,7 +240,8 @@ func launchOf(lead handoverLead) assignment.LaunchID {
 }
 
 func (r *reattacher) waiverEnded(lead handoverLead) bool {
-	return !r.clock.Now().Before(lead.Waiver.NotAfter)
+	ns := r.current.boot()
+	return ns == 0 || ns >= lead.Waiver.BootLimitNS || !r.clock.Now().Before(lead.Waiver.NotAfter) || r.current.expired()
 }
 
 // checkLaunch reads the registry: it must have exactly the handover's launch
@@ -599,8 +601,11 @@ func (m *managedDaemon) keep(ctx context.Context, p *provenLead) string {
 	if code := p.takeBack(ctx); code != "" {
 		return code
 	}
+	// Recomputing from today's wall clock could give the lead extra time.
+	w := p.lead.Waiver
+	end := &DevExpiry{end: w.NotAfter, now: m.Clock.Now, boot: p.r.current.boot, limit: w.BootLimitNS}
 	m.kept = append(m.kept, keptLead{role: p.lead.Role, launch: launchOf(p.lead), holder: p.lead.Holder.Unit,
-		waiver: p.lead.Waiver, auth: p.lead.Auth, end: NewDevExpiry(p.lead.Waiver.NotAfter, m.Clock.Now, nil)})
+		waiver: w, auth: p.lead.Auth, end: end})
 	return ""
 }
 

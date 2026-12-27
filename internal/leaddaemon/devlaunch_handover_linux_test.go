@@ -78,7 +78,7 @@ func handoverOf(t *testing.T, n int) *leadHandover {
 			handoverLeadHead: handoverLeadHead{
 				Role: role, LaunchEpoch: 3, LaunchIntent: fmt.Sprintf("%032x", i+100),
 				Holder: unit("holder", "1"), Workload: unit("workload", "2"),
-				Waiver: handoverOwnWaiver{Digest: strings.Repeat("9", 64), NotAfter: time.Date(2001, 2, 3, 4, 5, 6, 0, time.UTC)},
+				Waiver: handoverOwnWaiver{Digest: strings.Repeat("9", 64), NotAfter: time.Date(2001, 2, 3, 4, 5, 6, 0, time.UTC), BootLimitNS: handoverTestNow + uint64(time.Hour)},
 				Auth:   wire.LaunchAuthVersion,
 			},
 			Secret: secret,
@@ -181,6 +181,19 @@ func wantHandoverWiped(t *testing.T, what string, h *leadHandover) {
 }
 
 func TestDevLaunchHandoverCodec(t *testing.T) {
+	t.Run("old file without a boot limit", func(t *testing.T) {
+		data := handoverBytes(t, handoverOf(t, 1))
+		line := strings.Replace(string(data[:len(data)-handoverTail]), handoverFormat, "ataniq.lead-handover/1", 1)
+		line = strings.Replace(line, `,"boot_limit_ns":"8600000000000"`, "", 1)
+		f := handoverPlace(t)
+		handoverPut(t, f, handoverSealed(line))
+		h, err := f.take(handoverTestWant)
+		wantHandoverCode(t, "old file", err, handoverBad)
+		if h != nil || len(handoverNames(t, f)) != 0 {
+			t.Fatal("an old file was used or left behind")
+		}
+	})
+
 	t.Run("RoundTrip", func(t *testing.T) {
 		for _, n := range []int{1, 2, handoverMaxLeads} {
 			in := handoverOf(t, n)
@@ -246,7 +259,9 @@ func TestDevLaunchHandoverCodec(t *testing.T) {
 			"a space":                     {`{"format"`, `{ "format"`},
 			"a number for a string":       {`"written_ns":"`, `"written_ns":1,"x":"`},
 			"a leading zero":              {`"launch_epoch":"3"`, `"launch_epoch":"03"`},
-			"another format":              {handoverFormat, "ataniq.lead-handover/2"},
+			"another format":              {handoverFormat, "ataniq.lead-handover/3"},
+			"a missing boot limit":        {`,"boot_limit_ns":"8600000000000"`, ``},
+			"an overflowing boot limit":   {`"8600000000000"`, `"18446744073709551616"`},
 			"another auth":                {`"auth":3`, `"auth":2`},
 			"another role grammar":        {"project-0", "Project-0"},
 			"a second value":              {`]}`, `]}{}`},
@@ -286,6 +301,9 @@ func TestDevLaunchHandoverCodec(t *testing.T) {
 			"no control group":        func(h *leadHandover) { h.Leads[0].Workload.ControlGroup = "" },
 			"a relative group":        func(h *leadHandover) { h.Leads[0].Holder.ControlGroup = "x" },
 			"no waiver":               func(h *leadHandover) { h.Leads[0].Waiver = handoverOwnWaiver{} },
+			"no boot limit":           func(h *leadHandover) { h.Leads[0].Waiver.BootLimitNS = 0 },
+			"already due at write":    func(h *leadHandover) { h.Leads[0].Waiver.BootLimitNS = h.WrittenNS },
+			"more than seven days":    func(h *leadHandover) { h.Leads[0].Waiver.BootLimitNS = h.WrittenNS + uint64(reattachMaxLife) + 1 },
 			"a waiver's part second":  func(h *leadHandover) { h.Leads[0].Waiver.NotAfter = h.Leads[0].Waiver.NotAfter.Add(1) },
 			"no secret":               func(h *leadHandover) { h.Leads[1].Secret = handoverSecret{} },
 			"a line break in a value": func(h *leadHandover) { h.Leads[0].Holder.Invocation = "a\nb" },
@@ -1102,6 +1120,13 @@ func prepareHandoverRun(t *testing.T, r *mrRig, started activation.Verified, bef
 	if before != nil {
 		before(x)
 	}
+	if x.cfg.Expiry == nil {
+		end, err := time.Parse(time.RFC3339, x.started.Record.Waiver.NotAfter)
+		if err != nil {
+			t.Fatal(err)
+		}
+		x.cfg.Expiry = NewDevExpiry(end, x.cfg.Clock.Now, func(string) {})
+	}
 	x.cfg.Handover = NewDevHandover(x.started, func() activation.State { return x.next })
 	x.cfg.Handover.place = func(f *handoverFile) {
 		f.memory = func(int) (bool, error) { return true, nil }
@@ -1118,9 +1143,9 @@ func (x *handoverRun) begin() {
 	x.m = x.start()
 	if x.cfg.Clock == leadunit.Clock(x.clock) {
 		x.firstSleep()
-	} else {
-		x.waitLog("home: the launch check passed")
 	}
+	// The expiry watcher can reach its sleep before the home check.
+	x.waitLog("home: the launch check passed")
 	x.r.reg = x.m.reg
 }
 
@@ -1295,7 +1320,7 @@ func TestDevLaunchHandoverWrittenLast(t *testing.T) {
 	lead := handoverLeadHead{Role: mrRole(t, dvProject), LaunchEpoch: id.Epoch, LaunchIntent: id.Intent,
 		Holder:   handoverUnit{Unit: holder, Invocation: strings.Repeat("1", 32), ControlGroup: "/test.slice/holder.service"},
 		Workload: handoverUnit{Unit: workload, Invocation: strings.Repeat("2", 32), ControlGroup: "/test.slice/workload.service"},
-		Waiver:   handoverOwnWaiver{Digest: x.started.Digest, NotAfter: end}, Auth: wire.LaunchAuthVersion}
+		Waiver:   handoverOwnWaiver{Digest: x.started.Digest, NotAfter: end, BootLimitNS: x.cfg.Expiry.limit}, Auth: wire.LaunchAuthVersion}
 	if len(h.Leads) != 1 || !reflect.DeepEqual(h.Leads[0].handoverLeadHead, lead) || !bytes.Equal(h.Leads[0].Secret.bytes(), secretMarker) {
 		t.Error("the leads are not the one released lead with its secret")
 	}

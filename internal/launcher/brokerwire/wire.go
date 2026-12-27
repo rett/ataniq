@@ -319,6 +319,8 @@ type StartHolderRequest struct {
 	Line         string        `json:"line"`
 	HolderSecret HolderSecret  `json:"holder_secret"`
 	Definition   []byte        `json:"definition"`
+	// Only dev endpoints send or accept the daemon's CLOCK_BOOTTIME ceiling.
+	BootLimitNS frame.Counter `json:"boot_limit_ns,omitempty"`
 }
 
 // NameRequest is the body of KindInspect, KindObserve and KindFence: the line
