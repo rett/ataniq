@@ -515,7 +515,10 @@ moves on to another content of that path, or the older one stays accepted.
 - **A start without a run.** GitHub gives a start no number that the program
   could ask for, so the program never repeats one by itself. After ten minutes
   the word is `run-broken` (`start-lost`), and `push again` is allowed. When two
-  runs can be the one that was started, neither counts (`more-than-one`).
+  runs can be the one that was started, neither lets the commit pass
+  (`more-than-one`). But `verdict` asks GitHub about both, and one that failed a
+  test fails the commit. While a noted run is still at work, a later one that
+  passed does not count yet: the word is `run-waits`.
 - **A run on `develop` that never comes.** A commit message can tell GitHub to
   skip the runs of a push. The word becomes `run-broken` (`start-lost`).
 - **`stopped` with an error about the journal.** The journal is never repaired

@@ -428,8 +428,9 @@ func (s *session) find(ctx context.Context, a *api, r *request, n int) (bool, er
 }
 
 // verdict asks GitHub how the runs of a pushed request stand, and notes what is
-// final. One failed run decides, however many runs there are; else the newest
-// start does.
+// final. One failed run decides, however many runs there are, also one of a
+// start that has more than one; else the newest start does. While any noted run
+// is at work a passed one does not count yet, because the other can still fail.
 func (s *session) verdict(ctx context.Context, r *request) (judged, error) {
 	if st := r.failedStart(); st != nil {
 		return judged{word: RunFailed, detail: "test", failed: st.line.Failed, line: st.line}, nil
@@ -452,6 +453,7 @@ func (s *session) verdict(ctx context.Context, r *request) (judged, error) {
 		}
 	}
 	var v judged
+	atWork := false
 	for n := 0; n < len(r.starts); n++ {
 		st := r.starts[n]
 		if !st.refused && !st.many && len(st.runs) == 0 {
@@ -460,16 +462,24 @@ func (s *session) verdict(ctx context.Context, r *request) (judged, error) {
 			}
 		}
 		switch {
-		case st.refused || st.many:
+		case st.refused:
 			v = st.broken()
 		case len(st.runs) == 0:
 			v = s.missing(st.at)
-		default:
-			if v, err = a.judge(ctx, st.runs[0], r.event(), r.Branch, r.New, s.p.s.Jobs); err != nil {
+		}
+		// A start has one run, or many of which nobody knows the right one. None
+		// of many can let the commit pass, but each can fail it.
+		for _, id := range st.runs {
+			if v, err = a.judge(ctx, id, r.event(), r.Branch, r.New, s.p.s.Jobs); err != nil {
 				return judged{}, notRead(ctx, "runs")
 			}
-			if v.word != RunWaits && v.word != st.word {
-				if err := s.j.note(entry{Event: evVerdict, Nonce: r.Nonce, Runs: st.runs, Word: v.word, Detail: v.detail, Failed: v.failed}); err != nil {
+			atWork = atWork || v.word == RunWaits
+			note := v.word == RunFailed
+			if !st.many {
+				note = v.word != RunWaits && v.word != st.word && (v.word != RunPassed || !atWork)
+			}
+			if note {
+				if err := s.j.note(entry{Event: evVerdict, Nonce: r.Nonce, Runs: []int64{id}, Word: v.word, Detail: v.detail, Failed: v.failed}); err != nil {
 					return judged{}, err
 				}
 			}
@@ -480,6 +490,12 @@ func (s *session) verdict(ctx context.Context, r *request) (judged, error) {
 				return v, nil
 			}
 		}
+		if st.many {
+			v = st.broken()
+		}
+	}
+	if atWork && v.word == RunPassed {
+		return judged{word: RunWaits, detail: "running"}, nil
 	}
 	return v, nil
 }
@@ -574,10 +590,10 @@ func (r *request) knownRun() judged {
 		st = r.starts[len(r.starts)-1]
 	}
 	switch {
-	case st.refused || st.many:
-		return st.broken()
 	case st.word != "":
 		return judged{word: st.word, detail: st.line.Detail, failed: st.line.Failed, line: st.line}
+	case st.refused || st.many:
+		return st.broken()
 	}
 	return judged{word: RunStarted, line: st.line}
 }
