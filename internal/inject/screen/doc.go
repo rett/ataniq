@@ -53,9 +53,10 @@
 // blanks included, while the agent works too. Reading.StateHidden is true in
 // both cases, with a note: Working and the footer part of BackgroundTask are not
 // observed, and a consumer takes the working state from the runtime's OSC 7501
-// report. One case cannot be seen: blanks typed into a working 2.1.351, with the
-// cursor moved back to the first input column, are an empty composer at rest to
-// the letter. Only the report tells that one apart.
+// report. One case the composer and the footer cannot show: blanks typed into a
+// working 2.1.351, with the cursor moved back to the first input column, are those
+// of an empty composer at rest to the letter. Only the working line above the
+// composer and the report tell that one apart.
 //
 // For claude a Reading also says how many rows the composer box has
 // (Reading.ComposerRows), in which column its text ends (Reading.TextEnd), and whether

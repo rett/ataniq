@@ -61,6 +61,8 @@ internal/inject/screen/doc.go claude codex # Migration: Move the runtime-specifi
 internal/inject/screen/replay_test.go claude codex # Migration: Move the runtime-specific terminal readings and their examples into the packs at cutover.
 internal/inject/screen/screen.go claude codex # Migration: Move the runtime-specific terminal readings and their examples into the packs at cutover.
 internal/inject/screen/versions_test.go claude codex # Migration: Move the runtime-specific terminal readings and their examples into the packs at cutover.
+internal/inject/sendtable/send.go claude # Migration: Move the runtime-specific send rows into the packs at cutover.
+internal/inject/sendtable/send_test.go claude # Migration: Move the runtime-specific send rows into the packs at cutover.
 internal/inject/session.go claude codex # Migration: Move the runtime-specific terminal readings and their examples into the packs at cutover.
 internal/inject/title/doc.go claude codex # Migration: Move the runtime-specific terminal readings and their examples into the packs at cutover.
 internal/inject/title/title.go claude codex # Migration: Move the runtime-specific terminal readings and their examples into the packs at cutover.
