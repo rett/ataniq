@@ -815,7 +815,7 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 		}
 		if line == "" && s.unsent.open && (pending.Op != "" || s.note != "") {
 			// Another result has the row above.
-			line = strings.Join(s.resultRows(unsentNote, s.unsent.lead, cols), "  ")
+			line = s.unsentRow(cols, true)
 		}
 		help = footerKeys(s.keyHints(v), cols-noteWidth)
 	}
@@ -877,7 +877,7 @@ func (s *deskScreen) notes(v deskView, cols int) (rows []string, result bool) {
 	case pending.Op != "":
 		info, lead, result = pending.message(), pending.lead(), true
 	case info == "" && s.unsent.open:
-		info, lead, result = unsentNote, s.unsent.lead, true
+		return []string{s.unsentRow(cols, false)}, true
 	case info == "" && v.NoteDialogWaiting:
 		info = "Waiting on a dialog nobody can answer here."
 	case info == "" && v.NoteStopCountUnknown:
@@ -892,7 +892,8 @@ func confirmationFits(rows, cols, width int) bool {
 	return deskFrameFits(rows, cols) && width <= min(cols, deskgrid.MaxCols)
 }
 
-// bindings are in the order in which a narrow footer keeps them.
+// bindings are in the order in which the footer shows them, within their groups.
+// keptKeys has the order in which a narrow footer keeps them.
 var bindings = []struct {
 	key       byte
 	label, op string
@@ -902,7 +903,6 @@ var bindings = []struct {
 	{'s', "request start", clientapi.OpStartRequest, keysLead}, {'s', "start", clientapi.OpLeadStart, keysLead},
 	{'x', "stop", clientapi.OpLeadStop, keysLead}, {'m', "message", clientapi.OpLeadSend, keysLead},
 	{'b', "brake-stop", clientapi.OpBrakeStop, keysLead},
-	// After the stops, whose hints a narrow footer then drops no sooner.
 	{'i', "interrupt", clientapi.OpLeadInterrupt, keysLead},
 	{'c', "close window", clientapi.OpWindowClose, keysWindow}, {'L', "lock desk", clientapi.OpDeskLock, keysDesk},
 }

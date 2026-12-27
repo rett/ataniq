@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -758,6 +759,11 @@ func (a *app) decidePost(w http.ResponseWriter, r *http.Request) {
 		ChallengeID: pd.challengeID, Frame: pd.frame,
 		CredentialID: credID, AuthenticatorData: authData, ClientDataJSON: clientData, Signature: sig,
 	})
+	if strings.HasPrefix(pd.card, ControlID) {
+		// Whatever the answer, the card may no longer wait: the state kept from
+		// before is not shown again.
+		a.controlForget()
+	}
 	if err != nil {
 		e, certain := decideFailure(err)
 		if certain {

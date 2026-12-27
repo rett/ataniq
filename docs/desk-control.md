@@ -225,8 +225,10 @@ The keys stand in four groups with a `│` between them: look (`r`, `n`, `j/k`, 
 `p`), lead (`s`, `x`, `m`, `b`, `i`), window (`w`, `c`) and desk (`q`, `L`). The
 footer names only keys that the desk offers now. Where they do not all fit, it
 drops whole keys and keeps the others in their groups. It keeps them in this
-order: `r`, `n`, `j/k`, `q`, `v`, `w`, `s`, `x`, `m`, `b`, `i`, `c`, `L`, `p`. A key
-that the footer has no room for works all the same.
+order: `r`, `n`, `j/k`, `q`, `v`, `c`, `L`, `x`, `b`, `w`, `s`, `m`, `i`, `p`. So `p`
+goes first, and the keys that only take power away (`q`, `c`, `L`, `x`, `b`) stay
+longer than those that ask for something or act on a lead's work. A key that the
+footer has no room for works all the same.
 
 ```text
 v view │ s request start  x stop  m message  b brake-stop │ c close window │ q quit  L lock desk
@@ -683,13 +685,20 @@ something, unless a resize, a newer paint or a terminal that is too small stops 
 first. Another key is dropped, an arrow key too: the first one acts, and an `x`
 typed after a `j` cannot act on the row that the `j` leaves. A waiting key that
 would do nothing on its screen gives its place to any key.
-If the connection is lost while a confirmation is open, nothing was sent. The desk
-says so in one line, `Not sent: the connection was lost before the confirmation.`,
-and names the lead if another one is selected after the reconnect. The line comes
-only when the desk had taken no key at that prompt. A `y` that still waited counts
-as not taken. It goes at the next key that does something. An uncertain result or
-an unresolved command keeps its own row, and the line then stands below it. Once
-the desk has taken the `y`, the outcome can be unknown, and the
+If the connection is lost while a confirmation is open and the desk has taken no key
+at it, nothing of it was sent, and the desk says so in one line. A `y` that still
+waited counts as not taken. The line starts with what was not sent, as in
+`Stop not sent: the connection was lost before the confirmation.` It can also start
+with `Start`, `Brake-stop`, `Message`, `Interrupt`, `Window close` or `Desk lock`. If
+another lead is selected after the reconnect, the line names its own lead before the
+reason, as in `Stop not sent for tools/lead`. A narrow terminal cuts the end of the
+line and marks the cut with `…`. The line goes at the next key that does something.
+
+An uncertain result or an unresolved command keeps its own row. The line then stands
+below it and starts with `Later`, as in `Later message not sent`. It speaks only of
+the confirmation that was open last and does not settle the result above it. Do not
+repeat that command because of this line: read its receipt, or look at the lead's
+view. Once the desk has taken the `y`, the outcome can be unknown, and the
 [receipt](#recovering-a-lost-reply) tells it.
 The desk re-reads the selection, count,
 epoch and capabilities before submitting. It publishes the result of those

@@ -262,9 +262,10 @@
 // that this machine does not offer it. One that failed, gave no answer in the
 // time of a read or cannot be known is unavailable and never reads as empty,
 // and the other still shows; the reads run side by side, so the page waits for
-// no more than one. "Nothing is waiting" stands only over two sources that
-// answered and are empty. While no source answered the page has the status of
-// the failed read. A row says what the list knows: a control request its kind,
+// no more than one. "Nothing was waiting", with the time of the page, stands only
+// over two sources that answered and are empty. A new control request does not
+// reload the page, and the page says so under the name of that source. While no
+// source answered the page has the status of the failed read. A row says what the list knows: a control request its kind,
 // desk, times and id, and no lead and no window, which only its card names; a
 // project card all the listing has of it. Under "Needs attention", only when
 // there is one, stand the held cards, which are counted as waiting and listed
@@ -310,8 +311,9 @@
 // action, the card, its project, what it does, its target and its revision
 // (the binding's first 12 digits). The heading of that part takes the focus,
 // never a button that decides, and the confirm button has the look of the
-// button tapped (Deny its red outline). Only a second tap, on the confirm
-// button, asks navigator.credentials.get for one assertion, with user
+// button tapped (Deny its red outline). Cancel gives the focus back to the
+// button tapped, which decides nothing by itself. Only a second tap, on the
+// confirm button, asks navigator.credentials.get for one assertion, with user
 // verification "required". A cancel or a failed prompt sends nothing and
 // leaves the card as it was. POST /api/decide carries the challenge's id
 // and the assertion: the kept decision is burnt first, the assertion is

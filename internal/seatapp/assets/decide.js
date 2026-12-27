@@ -247,7 +247,9 @@
   if (denyBtn) { denyBtn.addEventListener("click", function () { start("deny"); }); }
   cancelBtn.addEventListener("click", function () {
     if (!pending || busy) { return; }
+    var tapped = pending.action !== "deny" ? approveBtn : denyBtn;
     back(SAY.cancelled);
+    tapped.focus(); // the button that opened the confirmation, shown again
   });
   goBtn.addEventListener("click", function () {
     if (busy || stale() || !pending) { return; }

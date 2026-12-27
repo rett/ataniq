@@ -4,10 +4,11 @@
 {{define "content"}}
 <h1 class="title">Now</h1>
 <p class="sub">Page made {{when .Now}}</p>
-{{if .Nothing}}<p class="calm">Nothing is waiting{{if mount}} on {{text instance maxName}}{{end}}.</p>
+{{if .Nothing}}<p class="calm">Nothing was waiting{{if mount}} on {{text instance maxName}}{{end}} at about {{when .Now}}.</p>
 {{end}}{{/* Two sources, each with its own result: one that is not there never reads as empty. */}}<section class="fact-group" aria-labelledby="desk-requests">
 <h2 id="desk-requests" class="named">Desk requests {{template "tally" .Desk}}</h2>
-{{if .Desk.Answered}}{{with .Asks}}<ul class="stack">
+{{if .Desk.Answered}}<p>Read at most about 25 seconds before this page was made. New desk requests do not appear by themselves.</p>
+{{with .Asks}}<ul class="stack">
 {{range .}}{{template "control-ask" .}}
 {{end}}</ul>
 {{end}}{{if .More}}<p>{{num .More}} more desk requests are not listed here. Read them at the desk.</p>

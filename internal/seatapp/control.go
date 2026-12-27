@@ -528,8 +528,10 @@ type controlCardData struct {
 	Form      string
 	Unsettled bool
 	// Past says the card was read as pending and nothing is offered for it,
-	// since its time ran out by the seat's clock. The host has not said
-	// what became of it, so the page does not either.
+	// since its time ran out by the seat's clock. The page then says that the
+	// request expired and when, as it does for a card of state "expired", but
+	// names no state and does not say that nothing was approved: the host has
+	// not said what became of the card.
 	Past  bool
 	Watch watchPage
 	Nav   *navView

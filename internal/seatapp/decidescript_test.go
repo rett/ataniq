@@ -50,16 +50,26 @@ func TestSeatDecideScriptKeepsEveryOfferOffWhileStale(t *testing.T) {
 }
 
 // TestSeatDecideScriptFocusesTheHeading: once the challenge is there the
-// script moves the focus to the heading of the confirmation, and that is the
-// one focus call it makes: no button, and so no button that decides, is ever
-// focused by script. The heading can take the focus on both pages that load
-// the script, and no element of either asks for it by itself.
+// script moves the focus to the heading of the confirmation. The one other focus
+// call it makes is that of Cancel, which gives the focus back to the button that
+// opened the confirmation, once that is shown again: the button that decides, the
+// confirm button, is never focused by script. The heading can take the focus on
+// both pages that load the script, and no element of either asks for it by itself.
 func TestSeatDecideScriptFocusesTheHeading(t *testing.T) {
 	r := newRig(t)
 	dec := r.do("GET", "/static/decide.js", nil, nil).Body.String()
 	calls := regexp.MustCompile(`([\w.]+)\.focus\(`).FindAllStringSubmatch(dec, -1)
-	if len(calls) != 1 || calls[0][1] != "confirmAction" || strings.Count(dec, "focus(") != 1 {
-		t.Errorf("decide.js moves the focus to %q, want the confirmation's heading alone", calls)
+	if len(calls) != 2 || calls[0][1] != "confirmAction" || calls[1][1] != "tapped" || strings.Count(dec, "focus(") != 2 {
+		t.Errorf("decide.js moves the focus to %q, want the confirmation's heading, and the button tapped", calls)
+	}
+	const cancel = `
+  cancelBtn.addEventListener("click", function () {
+    if (!pending || busy) { return; }
+    var tapped = pending.action !== "deny" ? approveBtn : denyBtn;
+    back(SAY.cancelled);
+    tapped.focus();`
+	if !strings.Contains(dec, cancel) || strings.Count(dec, "tapped") != 3 {
+		t.Error("Cancel does not give the focus back to the button that opened the confirmation, after the form is shown again")
 	}
 	ask := funcBody(t, dec, "ask")
 	shown, focused := strings.Index(ask, "confirmEl.hidden = false;"), strings.Index(ask, "confirmAction.focus();")
