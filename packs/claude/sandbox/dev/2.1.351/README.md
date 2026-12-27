@@ -52,7 +52,8 @@ shell command. It is `managed-settings.json` with two differences, and
   `CLAUDE_CODE_DISABLE_POLICY_SKILLS`, both `"0"`, so that no setting of the lead's
   own project can switch off the managed instructions or skills with them.
 
-The guard hook is the same file. There is no copy of it in `work/`.
+The guard hook is the same file. There is no copy of it in `work/`. The agent kit
+installs these settings with `--settings work`, and the test lead's without it.
 
 What this means:
 

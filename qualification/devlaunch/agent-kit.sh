@@ -48,6 +48,13 @@
 # Claude Code lead of one pinned build, with the settings and the guard hook of
 # packs/claude/sandbox/dev/.
 #
+# With --settings work, in either mode and for the Claude lead only, that lead gets
+# the pack's second settings file, for a lead that does real work: it may run every
+# shell command. The guard hook is the same. The send table has no row for that
+# file, so such a lead takes no message from the desk yet. Without the option the
+# lead gets the test settings, also in an update of a lead that has the work
+# settings: the step after then says that the kind changes.
+#
 # The update mode (--update) is for a Claude lead that has its stamp. It renders
 # the same files for --start fresh (a new conversation) or --start continue (the
 # client's --continue and one fixed prompt) and prints only the steps that
@@ -59,8 +66,8 @@
 #   agent-kit.sh --dry [--agent standin|claude]
 #   agent-kit.sh --self-test
 #   agent-kit.sh --self-test case DIR
-#   agent-kit.sh --self-test write ROOT OUT [standin|claude|claude-memory|exchange|exchange-go|claude-exchange|tree-exclude]
-#   agent-kit.sh --self-test update ROOT OUT fresh|continue [exchange|exchange-go|tree-exclude]
+#   agent-kit.sh --self-test write ROOT OUT [standin|claude|claude-work|claude-memory|exchange|exchange-go|claude-exchange|tree-exclude]
+#   agent-kit.sh --self-test update ROOT OUT fresh|continue [work|exchange|exchange-go|tree-exclude]
 #   agent-kit.sh --write OUT --projects FILE --project NAME --upstream PATH
 #                --provider-host NAME [--branch NAME] [--revision N]
 #                [--pasta PATH] [--bwrap PATH] [--standin PATH]
@@ -74,7 +81,7 @@
 #                [--revision N] [--pasta PATH] [--bwrap PATH]
 #   and with --write or --update
 #                [--collector NAME --exchange-policy FILE --exchange-template FILE]
-#                [--tree-exclude FILE]
+#                [--tree-exclude FILE], and for the Claude lead [--settings work]
 #
 # Who runs what. --write and --update are the lead's to run, on the scratch
 # machine only, never on the authority host or the AI host: each refuses a host
@@ -362,6 +369,18 @@ K_CLAUDE_PROFILE_DIGEST=5773f253c01bb8fc10d03446d4977b1aee7552839d795f36da356bea
 # The same with --tree-exclude, as K_PROFILE_DIGEST_EXCLUDE.
 K_CLAUDE_PROFILE_DIGEST_EXCLUDE=b740dcb43f5482a6a2f32924c91acff74b00b6ca8d1edd2ce433daa80dc6f49d
 
+# The second settings file (--settings work): the option's one word is also the
+# name of its folder in the pack. The settings' SHA-256 is part of the profile
+# digest, so this file has two digests of its own. A test of packs/claude holds
+# them to the holder's.
+K_WORK=work
+K_CLAUDE_WORK_PROFILE_DIGEST=f6b038ceeddaceda30d7619f6b2fb77182ddfc1a320c64d8849824cb60bad275
+K_CLAUDE_WORK_PROFILE_DIGEST_EXCLUDE=c5b3aeb04fda87389912aeb287565ee2296e7b1fb1ff4d46d6bb616b741b2802
+# What the step after says of a lead with that file, in both modes.
+K_WORK_WORDS='The lead has the work settings (--settings work): it may run every shell command without asking, and the sandbox, its own account and the network limit are the walls. It takes no message from the desk yet: the send table has no row for this settings file, and a row needs an attended check of its own.'
+# What an update adds when the kind of the settings changes or may change.
+K_KIND_RULE='A change of kind needs no define and no --start fresh: define compares the provider, the version and the permission mode, and each start reads the installed settings anew.'
+
 # The values of the update mode (--update). The prompt of --start continue is
 # this constant alone: no text of a command line or a file becomes part of it.
 K_CLAUDE_CONTINUE_PROMPT='Continue from your handoff note in the work tree. End your turn with your question in plain text when you need an answer.' # agent.argv of --start continue, last, after --continue
@@ -545,6 +564,8 @@ MEMORY_DIR=''
 MEMORY_LIST=''
 # --capture-disposable's value: the capture steps print only when it is set.
 A_CAPTURE=''
+# --settings' value: empty for the test settings.
+A_SETTINGS=''
 # --collector's value: the exchange and the mail units and steps exist only when it
 # is set. T_MARKERS is the policy's list of markers, "HEX","HEX", or empty.
 A_COLLECTOR=''
@@ -559,10 +580,13 @@ S_REPO=''
 MY_GID=''
 # write (--write and --dry) or update (--update); U_NEWVERSION is 1 when the
 # update's installed lead.json names another client version than K_CLAUDE_VERSION,
-# and U_EXCLUDE is 1 when it names a --tree-exclude file (git_info_dir).
+# and U_EXCLUDE is 1 when it names a --tree-exclude file (git_info_dir). U_KIND
+# compares the SHA-256 of its settings with this run's: same, other (the other
+# kind's) or unknown (neither, as with the files of another build).
 KIT_MODE=write
 U_NEWVERSION=0
 U_EXCLUDE=0
+U_KIND=same
 
 # --- messages -----------------------------------------------------------------
 
@@ -581,7 +605,7 @@ refuse_err() {
 }
 
 usage() {
-  refuse usage "$ME --dry [--agent standin|claude] | --self-test | --self-test case DIR | --self-test write ROOT OUT [standin|claude|claude-memory|exchange|exchange-go|claude-exchange|tree-exclude] | --self-test update ROOT OUT fresh|continue [exchange|exchange-go|tree-exclude] | --write OUT --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH] [--standin PATH] | --write OUT --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS and the options above but --standin [--capture-disposable PROJECT] [--memory-dir DIR --memory-list FILE] | --update OUT --start fresh|continue --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --provider-host NAME [--revision N] [--pasta PATH] [--bwrap PATH] | and with --write or --update [--collector NAME --exchange-policy FILE --exchange-template FILE] [--tree-exclude FILE]"
+  refuse usage "$ME --dry [--agent standin|claude] | --self-test | --self-test case DIR | --self-test write ROOT OUT [standin|claude|claude-work|claude-memory|exchange|exchange-go|claude-exchange|tree-exclude] | --self-test update ROOT OUT fresh|continue [work|exchange|exchange-go|tree-exclude] | --write OUT --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH] [--standin PATH] | --write OUT --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS and the options above but --standin [--capture-disposable PROJECT] [--memory-dir DIR --memory-list FILE] | --update OUT --start fresh|continue --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --provider-host NAME [--revision N] [--pasta PATH] [--bwrap PATH] | and with --write or --update [--collector NAME --exchange-policy FILE --exchange-template FILE] [--tree-exclude FILE], and with --agent claude [--settings work]"
 }
 
 # --- the host's marker judge: byte for byte deploy-root.sh's -----------------------
@@ -688,7 +712,7 @@ set_agent() {
       V_TERMINAL="\"term\":\"$K_TERM\"" V_DIGEST=$K_PROFILE_DIGEST V_DIGEST_EXCLUDE=$K_PROFILE_DIGEST_EXCLUDE
       V_CARD_NAME=$K_CARD_NAME V_CARD_MODE=$K_CARD_MODE V_CARD_CLASS=$K_CARD_CLASS
       V_PIN='' V_AFTER='build the stand-in with make canary-build before --write.' V_STAMP=''
-      V_WHO=$K_WHO V_LEGEND=''
+      V_WHO=$K_WHO V_LEGEND='' V_SETTINGS=''
       V_EARLY=' It needs only a prepare that exited 0: the lead types it right after prepare.'
       ;;
     claude)
@@ -698,6 +722,13 @@ set_agent() {
       V_CARD_NAME=$K_RUNTIME V_CARD_MODE=$K_CLAUDE_MODE V_CARD_CLASS=$K_CLAUDE_CLASS
       V_PIN=$K_CLAUDE_SHA256
       if [ "$ST_MODE" = 1 ]; then V_PIN=$K_CLAUDE_SAMPLE_SHA256; fi
+      # The settings file in the pack, the golden folder that pins it and that of
+      # the other kind.
+      V_MS=managed-settings.json V_SUMS=golden-claude V_OTHER_SUMS=golden-claude-$K_WORK V_SETTINGS=''
+      if [ -n "$A_SETTINGS" ]; then
+        V_MS=$K_WORK/managed-settings.json V_SUMS=golden-claude-$K_WORK V_OTHER_SUMS=golden-claude V_SETTINGS=" $K_WORK_WORDS"
+        V_DIGEST=$K_CLAUDE_WORK_PROFILE_DIGEST V_DIGEST_EXCLUDE=$K_CLAUDE_WORK_PROFILE_DIGEST_EXCLUDE
+      fi
       V_AFTER="the --agent-file of --$KIT_MODE is the executable of Claude Code $K_CLAUDE_VERSION, SHA-256 $K_CLAUDE_SHA256."
       V_STAMP=' The step sign-in-check must have passed too.'
       V_WHO=$K_CLAUDE_WHO
@@ -752,7 +783,7 @@ below_or_equal() {
 reset_args() {
   A_PROJECT='' A_UPSTREAM='' A_BRANCH='' A_PROVIDER='' A_REVISION='' A_PASTA='' A_BWRAP=''
   A_PROJECTS_SET='' A_STANDIN_SET=''
-  A_AGENT='' A_AGENT_FILE='' A_MODEL='' A_TASK='' A_BUDGET='' A_START='' A_CAPTURE=''
+  A_AGENT='' A_AGENT_FILE='' A_MODEL='' A_TASK='' A_BUDGET='' A_START='' A_CAPTURE='' A_SETTINGS=''
   A_MEMORY_DIR='' A_MEMORY_LIST='' A_COLLECTOR='' A_XPOLICY='' A_XTEMPLATE='' X_GO=0
   A_EXCLUDE='' T_EXCLUDE=''
   S_PROJECT='' S_WS='' S_WU='' S_WUID='' S_WGID='' S_HUID='' S_HU=''
@@ -769,7 +800,7 @@ parse_opts() {
           return 1
         fi
         ;;
-      --project | --upstream | --branch | --provider-host | --revision | --pasta | --bwrap | --agent | --model | --budget | --start | --capture-disposable | --collector) ;;
+      --project | --upstream | --branch | --provider-host | --revision | --pasta | --bwrap | --agent | --model | --budget | --start | --capture-disposable | --collector | --settings) ;;
       *)
         ERR='refused: usage an option is not one of the closed list'
         return 1
@@ -801,6 +832,7 @@ parse_opts() {
       --budget) [ -z "$A_BUDGET" ] || { ERR="refused: usage $_o is given twice"; return 1; }; A_BUDGET=$_v ;;
       --start) [ -z "$A_START" ] || { ERR="refused: usage $_o is given twice"; return 1; }; A_START=$_v ;;
       --capture-disposable) [ -z "$A_CAPTURE" ] || { ERR="refused: usage $_o is given twice"; return 1; }; A_CAPTURE=$_v ;;
+      --settings) [ -z "$A_SETTINGS" ] || { ERR="refused: usage $_o is given twice"; return 1; }; A_SETTINGS=$_v ;;
       --memory-dir) [ -z "$A_MEMORY_DIR" ] || { ERR="refused: usage $_o is given twice"; return 1; }; A_MEMORY_DIR=$_v ;;
       --memory-list) [ -z "$A_MEMORY_LIST" ] || { ERR="refused: usage $_o is given twice"; return 1; }; A_MEMORY_LIST=$_v ;;
       --collector) [ -z "$A_COLLECTOR" ] || { ERR="refused: usage $_o is given twice"; return 1; }; A_COLLECTOR=$_v ;;
@@ -965,6 +997,13 @@ judge_mode() {
 # judge_agent: --agent, and the options that belong to one agent only. Root
 # states the four of the Claude lead, so none of them has a default.
 judge_agent() {
+  case $A_SETTINGS in
+    '' | "$K_WORK") ;;
+    *)
+      ERR="refused: settings --settings is not $K_WORK"
+      return 1
+      ;;
+  esac
   set_agent "${A_AGENT:-standin}" || return 1
   _only='' _need=''
   if [ "$AGENT" = standin ]; then
@@ -982,6 +1021,10 @@ judge_agent() {
     fi
     if [ -n "$A_MEMORY_DIR$A_MEMORY_LIST" ]; then
       ERR='refused: memory --memory-dir and --memory-list are for --agent claude only'
+      return 1
+    fi
+    if [ -n "$A_SETTINGS" ]; then
+      ERR='refused: settings --settings is for --agent claude only'
       return 1
     fi
     return 0
@@ -1631,12 +1674,13 @@ judge_memory_files() {
 # final LF. The kit writes them back with one LF, so a file is refused unless
 # that gives its bytes again. A CR LF ending would pass that and leave a hook
 # that cannot run, hence plain_text. Each file must also be the one whose line
-# golden-claude/SHA256SUMS holds: nothing after this kit judges the hook, and the
-# holder would refuse other settings only at the start.
+# golden-claude/SHA256SUMS holds, or golden-claude-work/SHA256SUMS with --settings
+# work: nothing after this kit judges the hook, and the holder would refuse other
+# settings only at the start. T_MS_SHA is the SHA-256 of the settings and, for
+# --update, T_OTHER_SHA that of the other kind.
 load_pack() {
-  _ps=$ST/golden-claude/SHA256SUMS _psums=''
-  if [ ! -L "$_ps" ] && [ -f "$_ps" ] && [ -r "$_ps" ]; then _psums=$NL$(cat < "$_ps")$NL; fi
-  for _pf in managed-settings.json guard-hook; do
+  _psums=$NL$(golden_sums "$V_SUMS")$NL
+  for _pf in "$V_MS" guard-hook; do
     _pp=$REPO/$K_CLAUDE_PACK/$_pf
     if [ -L "$_pp" ] || [ ! -f "$_pp" ] || [ ! -r "$_pp" ]; then
       ERR="refused: pack $_pf is not a readable regular file of the pack (a link is refused)"
@@ -1652,18 +1696,31 @@ load_pack() {
       return 1
     fi
     case $_psums in
-      *"$NL$_ph  $_pf$NL"*) ;;
+      *"$NL$_ph  ${_pf##*/}$NL"*) ;;
       *)
-        ERR="refused: pack $_pf does not have the SHA-256 that agent-kit-self-test/golden-claude/SHA256SUMS holds for it"
+        ERR="refused: pack $_pf does not have the SHA-256 that agent-kit-self-test/$V_SUMS/SHA256SUMS holds for it"
         return 1
         ;;
     esac
     case $_pf in
       guard-hook) T_GH=$_pt ;;
-      *) T_MS=$_pt ;;
+      *) T_MS=$_pt T_MS_SHA=$_ph ;;
     esac
   done
+  [ "$KIT_MODE" = update ] || return 0
+  T_OTHER_SHA=$(golden_sums "$V_OTHER_SUMS" | awk '$2 == "managed-settings.json" && length($1) == 64 { print $1 }')
+  if [ -z "$T_OTHER_SHA" ]; then
+    ERR="refused: pack agent-kit-self-test/$V_OTHER_SUMS/SHA256SUMS holds no SHA-256 of the other settings file"
+    return 1
+  fi
   return 0
+}
+
+# golden_sums FOLDER: the text of that golden folder's SHA256SUMS, or nothing when
+# it is no readable regular file.
+golden_sums() {
+  _gs=$ST/$1/SHA256SUMS
+  if [ ! -L "$_gs" ] && [ -f "$_gs" ] && [ -r "$_gs" ]; then cat < "$_gs"; fi
 }
 
 # judge_file ARGSFILE [ARG...]: the sample's way: the arguments are the ARGs
@@ -2139,13 +2196,21 @@ update_steps() {
   if [ "$U_NEWVERSION" = 1 ]; then
     _new=" The installed lead.json names another client version: the agent step installs Claude Code $K_CLAUDE_VERSION and its guard hook first, and after the check root runs define, as the line after these steps says."
   fi
+  # An unknown kind is named only with the option: without it the kit prints what it
+  # printed before there were two kinds.
+  _kind=''
+  case $A_SETTINGS:$U_KIND in
+    :other) _kind=" The installed lead.json names the work settings and this update was given no --settings, so from its next start on the lead has the test settings again, with their short list of commands. $K_KIND_RULE" ;;
+    ?*:other) _kind=" The installed lead.json names the test settings, so these steps change the kind of the lead's settings. $K_KIND_RULE" ;;
+    ?*:unknown) _kind=" The installed lead.json names neither settings file of this kit, so the kit cannot tell whether the kind changes. $K_KIND_RULE" ;;
+  esac
   # The exchange steps and the mail steps need nothing of the lead's end: a
   # collection and a delivery are for a lead that runs, they install files of their
   # own only, and the units hold nothing of the client version or of the form of the
   # start, which an update changes.
   _alone=''
   [ -z "$A_COLLECTOR" ] || _alone=' The exchange steps and the mail steps are the exception: while the lead runs they may be typed on their own, only these, because they change no file of the lead, stop none of its units and need nothing that comes with its end. They write one thing below the state folder: mail-check has the mail service put a test letter into the mailbox.'
-  step after "the update mode, for a lead that has its stamp. Run the steps only after the lead has ended and its units are gone. These are for $_form No step writes into the workspace or below the lead's state folder, the lock and the stamp stay, and this mode prints no sign-in: a new login comes only through renew-sign-in and renew-swap of the first STEPS, then renew-end-old, and end-login and remove-login of the first STEPS still come after the lead's last run; $V_AFTER$_new$_alone Each step below names who types it: root, lead is a root step that the lead types on the scratch machine, each logged to the drafts, and that is the owner's hand, as root, on every other host."
+  step after "the update mode, for a lead that has its stamp. Run the steps only after the lead has ended and its units are gone. These are for $_form No step writes into the workspace or below the lead's state folder, the lock and the stamp stay, and this mode prints no sign-in: a new login comes only through renew-sign-in and renew-swap of the first STEPS, then renew-end-old, and end-login and remove-login of the first STEPS still come after the lead's last run; $V_AFTER$V_SETTINGS$_kind$_new$_alone Each step below names who types it: root, lead is a root step that the lead types on the scratch machine, each logged to the drafts, and that is the owner's hand, as root, on every other host."
   [ "$U_NEWVERSION" = 0 ] || agent_step
   inputs_step
   check_step
@@ -2185,7 +2250,7 @@ steps() {
   # its stamp gets them from the update mode.
   _exists=''
   if [ -n "$A_COLLECTOR" ] && [ "$AGENT" = standin ]; then _exists=' A stand-in that has its stamp gets no exchange steps and no mail steps from the kit (refusal provisioned): use a new project for it.'; fi
-  step after "run after the configuration kit's project and files steps (the workload account and the projects file $N_LAUNCHER_PROJECTS exist) and after a deploy that installed $D_PROBE; $V_AFTER$_exists Each step below names who types it: root, lead is a root step that the lead types on the scratch machine, each logged to the drafts, and that is the owner's hand, as root, on every other host.$V_LEGEND"
+  step after "run after the configuration kit's project and files steps (the workload account and the projects file $N_LAUNCHER_PROJECTS exist) and after a deploy that installed $D_PROBE; $V_AFTER$V_SETTINGS$_exists Each step below names who types it: root, lead is a root step that the lead types on the scratch machine, each logged to the drafts, and that is the owner's hand, as root, on every other host.$V_LEGEND"
   step workspace "make the workspace folder of the workload user, mode 0700, and in it state, run, the mirror folder, the lead's folder and mailbox, and the project's published folder."
   cmd "mkdir -m 0700 -- $S_WS"
   cmd "chown -- $S_WUID:$S_WGID $S_WS"
@@ -2626,9 +2691,9 @@ judge_stamp() {
 
 # The installed lead.json in the form render writes it: one line, the members
 # in the kit's order, and no backslash, so that each string ends at the next
-# quote. It prints "ERR refused: ..." for the first refusal, else "OK VERSION",
-# the inputs' runtime_version, and " exclude" after it when the inputs name
-# git_info_dir.
+# quote. It prints "ERR refused: ..." for the first refusal, else "OK VERSION
+# SETTINGS", the inputs' runtime_version and managed_settings_sha256 (- when that is
+# not 64 hex digits), and " exclude" after them when the inputs name git_info_dir.
 AWK_INSTALLED='
 function bad(r) { print "ERR refused: installed lead.json " r; done = 1; exit 0 }
 function lit(l) { if (substr(s, 1, length(l)) != l) bad(form); s = substr(s, length(l) + 1) }
@@ -2651,6 +2716,10 @@ NR > 1 { bad(form) }
   i = index(s, ",\"card\":{\"definition\":{\"revision\":\"")
   if (i == 0) bad(form)
   if (index(substr(s, 1, i - 1), ",\"git_info_dir\":\"/") != 0) x = " exclude"
+  k = ",\"managed_settings_sha256\":\""
+  j = index(substr(s, 1, i - 1), k)
+  m = j == 0 ? "" : substr(s, j + length(k), 64)
+  if (length(m) != 64 || m ~ /[^0-9a-f]/) m = "-"
   s = substr(s, i)
   lit(",\"card\":{\"definition\":{\"revision\":\""); val()
   lit("\"},\"provider\":{\"name\":\""); n = val()
@@ -2659,12 +2728,13 @@ NR > 1 { bad(form) }
   if (w != ws) bad("names another workspace than the line of --project in the projects file")
   if (n != "claude") bad("is not a Claude lead: its card names another provider, and a stand-in is never updated")
 }
-END { if (!done) print "OK " v x }
+END { if (!done) print "OK " v " " m x }
 '
 
 # judge_installed FILE: root's lead.json that is installed for the project. It
-# sets U_NEWVERSION and U_EXCLUDE. Nothing of the file but its version and that it
-# names git_info_dir is kept, and nothing of it is printed or rendered.
+# sets U_NEWVERSION, U_EXCLUDE and U_KIND, from its version, from whether it names
+# git_info_dir and from its settings' SHA-256. Nothing else of the file is kept, and
+# nothing of it is printed or rendered.
 judge_installed() {
   _lj=$1
   if [ -L "$_lj" ] || [ ! -f "$_lj" ] || [ ! -r "$_lj" ]; then
@@ -2691,9 +2761,14 @@ judge_installed() {
       ;;
   esac
   U_NEWVERSION=0 U_EXCLUDE=0
-  case $_res in *' exclude') U_EXCLUDE=1 ;; esac
-  _res=${_res% exclude}
-  [ "${_res#OK }" = "$K_CLAUDE_VERSION" ] || U_NEWVERSION=1
+  set -- ${_res#OK }
+  [ "$1" = "$K_CLAUDE_VERSION" ] || U_NEWVERSION=1
+  case $2 in
+    "$T_MS_SHA") U_KIND=same ;;
+    "$T_OTHER_SHA") U_KIND=other ;;
+    *) U_KIND=unknown ;;
+  esac
+  [ "${3-}" != exclude ] || U_EXCLUDE=1
   return 0
 }
 
@@ -2849,7 +2924,8 @@ ST_COLLECTOR=sample-collector
 ST_XTEMPLATE=''
 
 # sample_of SAMPLE: the suffix of a sample's sample and golden folders: an agent,
-# or claude-memory, the Claude lead with the two memory options. exchange and
+# claude-work, the Claude lead with --settings work, or claude-memory, the Claude
+# lead with the two memory options. exchange and
 # claude-exchange are the two agents' samples with --collector, and exchange-go is
 # the stand-in's with the template that binds the Go folder. tree-exclude is the
 # stand-in's with --tree-exclude.
@@ -2857,7 +2933,7 @@ sample_of() {
   case $1 in
     standin | exchange | exchange-go | tree-exclude) SFX='' ;;
     claude | claude-exchange) SFX=-claude ;;
-    claude-memory) SFX=-claude-memory ;;
+    claude-work | claude-memory) SFX=-$1 ;;
     *) usage ;;
   esac
 }
@@ -2915,7 +2991,7 @@ sample_write() {
   do_write
 }
 
-# sample_update ROOT OUT START [exchange|exchange-go|tree-exclude]: the update path over a sample tree,
+# sample_update ROOT OUT START [work|exchange|exchange-go|tree-exclude]: the update path over a sample tree,
 # which must hold the stamp and an installed lead.json.
 sample_update() {
   case $3 in
@@ -2927,6 +3003,7 @@ sample_update() {
   OUT=$2
   case ${4-} in
     '') set -- --start "$3" ;;
+    work) set -- --start "$3" --settings "$K_WORK" ;;
     exchange) set -- --start "$3" --collector "$ST_COLLECTOR" ;;
     exchange-go)
       ST_XTEMPLATE=$ST/sample-exchange-go/template.json
@@ -2981,7 +3058,8 @@ st_bad() {
 st_cmp() {
   _gn="golden$SFX $1" _g=$ST/golden$SFX/$1
   case $AGENT:$1 in
-    claude:managed-settings.json | claude:guard-hook) _gn="pack $1" _g=$REPO/$K_CLAUDE_PACK/$1 ;;
+    claude:managed-settings.json) _gn="pack $V_MS" _g=$REPO/$K_CLAUDE_PACK/$V_MS ;;
+    claude:guard-hook) _gn="pack $1" _g=$REPO/$K_CLAUDE_PACK/$1 ;;
     *) _names="$_names$1 " ;;
   esac
   if [ -L "$_g" ] || [ ! -f "$_g" ]; then
@@ -3222,25 +3300,28 @@ st_golden_exclude() {
       st_bad "golden$SFX holds another file than$_eown"
     fi
   fi
-  KIT_MODE=write EXCLUDE_FILE='' T_EXCLUDE='' U_NEWVERSION=0 U_EXCLUDE=0
+  KIT_MODE=write EXCLUDE_FILE='' T_EXCLUDE='' U_NEWVERSION=0 U_EXCLUDE=0 U_KIND=same
 }
 
-# st_golden_update FORM START INSTALLED NEW: the update mode's sample with
-# --start START, over the installed lead.json INSTALLED, against the golden
-# golden-update-FORM; NEW is the U_NEWVERSION that INSTALLED must give.
+# st_golden_update FORM START INSTALLED NEW KIND [ARG...]: the update mode's sample
+# with --start START and the ARGs, over the installed lead.json INSTALLED, against
+# the golden golden-update-FORM; NEW and KIND are the U_NEWVERSION and the U_KIND
+# that INSTALLED must give.
 st_golden_update() {
   KIT_MODE=update ROOT=/ SAMPLE=1 LIVE=0 ST_MODE=1 SFX=-update-$1
   sample_files
-  if ! judge_file "$ST/sample-update/args" --start "$2"; then
+  _start=$2 _inst=$3 _form=$4:$5
+  shift 5
+  if ! judge_file "$ST/sample-update/args" --start "$_start" "$@"; then
     st_bad "golden$SFX: the sample is refused: ${ERR#refused: }"
-  elif ! judge_installed "$3"; then
+  elif ! judge_installed "$_inst"; then
     st_bad "golden$SFX: the installed lead.json is refused: ${ERR#refused: }"
-  elif [ "$U_NEWVERSION" != "$4" ]; then
+  elif [ "$U_NEWVERSION:$U_KIND" != "$_form" ]; then
     st_bad "golden$SFX: the installed lead.json does not give the form of the golden"
   else
     st_render "golden$SFX"
   fi
-  KIT_MODE=write U_NEWVERSION=0 U_EXCLUDE=0
+  KIT_MODE=write U_NEWVERSION=0 U_EXCLUDE=0 U_KIND=same
 }
 
 # st_render WHAT: render the judged sample and compare every file with its
@@ -3416,16 +3497,21 @@ self_test() {
   st_digest K_CLAUDE_PROFILE_DIGEST "$K_CLAUDE_PROFILE_DIGEST"
   st_digest K_PROFILE_DIGEST_EXCLUDE "$K_PROFILE_DIGEST_EXCLUDE"
   st_digest K_CLAUDE_PROFILE_DIGEST_EXCLUDE "$K_CLAUDE_PROFILE_DIGEST_EXCLUDE"
+  st_digest K_CLAUDE_WORK_PROFILE_DIGEST "$K_CLAUDE_WORK_PROFILE_DIGEST"
+  st_digest K_CLAUDE_WORK_PROFILE_DIGEST_EXCLUDE "$K_CLAUDE_WORK_PROFILE_DIGEST_EXCLUDE"
   st_digest K_CLAUDE_SHA256 "$K_CLAUDE_SHA256"
   st_golden standin
   st_golden claude
+  st_golden claude-work
   st_golden_capture
   st_golden_memory
   # The installed lead.json of fresh and continue is the first mode's golden;
-  # sample-update/lead.json names another client version.
-  st_golden_update fresh fresh "$ST/golden-claude/lead.json" 0
-  st_golden_update continue continue "$ST/golden-claude/lead.json" 0
-  st_golden_update version continue "$ST/sample-update/lead.json" 1
+  # sample-update/lead.json names another client version. work is the change from
+  # the test settings to the work settings.
+  st_golden_update fresh fresh "$ST/golden-claude/lead.json" 0 same
+  st_golden_update continue continue "$ST/golden-claude/lead.json" 0 same
+  st_golden_update version continue "$ST/sample-update/lead.json" 1 same
+  st_golden_update work fresh "$ST/golden-claude/lead.json" 0 other --settings "$K_WORK"
   st_golden_exchange -exchange ''
   st_golden_exchange -update-exchange -update-fresh
   st_golden_exchange_go

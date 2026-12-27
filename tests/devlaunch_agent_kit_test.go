@@ -196,7 +196,7 @@ func (a dlakAgent) who() [][2]string {
 }
 
 // dlakCodes are the refusal codes the README lists.
-var dlakCodes = strings.Fields("root names usage projects project capture memory exchange workspace upstream branch provider-host revision tool standin out production-host no-dev-config no-dev-libdir no-probe provisioned sample agent agent-file model task budget pack start not-provisioned stamp installed")
+var dlakCodes = strings.Fields("root names usage projects project capture memory exchange workspace upstream branch provider-host revision tool standin out production-host no-dev-config no-dev-libdir no-probe provisioned sample agent agent-file model task budget settings pack start not-provisioned stamp installed")
 
 func dlakRead(t *testing.T, rel string) []byte {
 	t.Helper()
@@ -877,7 +877,7 @@ func dlakSnapshot(t *testing.T, dir string) map[string]string {
 	return m
 }
 
-// dlakTree copies the kit, its samples, the names file and the two files of the
+// dlakTree copies the kit, its samples, the names file and the three files of the
 // pack into a new repository-shaped folder and returns it.
 func dlakTree(t *testing.T) string {
 	t.Helper()
@@ -899,6 +899,7 @@ func dlakTree(t *testing.T) string {
 	for _, f := range dlakPackFiles {
 		copyFile(dlakPack + f)
 	}
+	copyFile(dlakWorkSettings)
 	err = filepath.WalkDir(filepath.Join(root(t), dlakSamples), func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
@@ -1167,6 +1168,8 @@ func TestDevLaunchAgentKitInstruction(t *testing.T) {
 		for dir, start := range map[string]string{
 			"golden":                 dlakStandinInstruction + "\n",
 			"golden-claude":          task,
+			"golden-claude-work":     task,
+			"golden-update-work":     task,
 			"golden-update-continue": task,
 			"golden-update-fresh":    task,
 			"golden-update-version":  task,
@@ -1575,6 +1578,9 @@ func TestDevLaunchAgentKitCursorSetting(t *testing.T) {
 		return lead.Agent.Env
 	}
 	files := map[string]string{"golden-claude": dlakClaude.golden(t, "lead.json")}
+	for _, g := range dlakWorkGoldens {
+		files[g.dir] = g.golden(t, "lead.json")
+	}
 	for _, u := range dlakUpdates {
 		files["golden-update-"+u.form] = u.golden(t, "lead.json")
 	}
@@ -3361,9 +3367,9 @@ func dlakReadmeSection(t *testing.T) {
 	}
 	for _, mode := range []string{"agent-kit.sh --dry", "agent-kit.sh --self-test", "--self-test case DIR", "--self-test write ROOT OUT",
 		"agent-kit.sh --write OUT --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH] [--standin PATH]",
-		"`--agent standin` or `--agent claude`", "--self-test write ROOT OUT [standin|claude|claude-memory|exchange|exchange-go|claude-exchange|tree-exclude]",
+		"`--agent standin` or `--agent claude`", "--self-test write ROOT OUT [standin|claude|claude-work|claude-memory|exchange|exchange-go|claude-exchange|tree-exclude]",
 		"agent-kit.sh --write OUT --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH]",
-		"agent-kit.sh --self-test update ROOT OUT fresh|continue [exchange|exchange-go|tree-exclude]",
+		"agent-kit.sh --self-test update ROOT OUT fresh|continue [work|exchange|exchange-go|tree-exclude]",
 		"agent-kit.sh --update OUT --start fresh|continue --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --provider-host NAME [--revision N] [--pasta PATH] [--bwrap PATH]"} {
 		if !strings.Contains(section, mode) {
 			t.Errorf("the section does not name the mode %s", mode)
@@ -3813,7 +3819,7 @@ func dlakUpdateSteps(t *testing.T) {
 func dlakUpdateNoWorkspace(t *testing.T) {
 	c := dlakConstsOf(t)
 	ws := dlakSampleVals.ws
-	for _, u := range append(slices.Clone(dlakUpdates), dlakUpdate{form: "tree-exclude"}) {
+	for _, u := range append(slices.Clone(dlakUpdates), dlakUpdate{form: "tree-exclude"}, dlakUpdate{form: "work"}) {
 		text := u.golden(t, "STEPS")
 		for i, line := range strings.Split(strings.TrimSuffix(text, "\n"), "\n") {
 			for _, bad := range []string{ws, "state/", "runuser", "lead.provisioned", ".credentials.json", ".claude.json", "config/claude", "--managed-prepare", "auth "} {
@@ -4430,6 +4436,8 @@ func dlakRootOutputs(t *testing.T) []dlakRootOutput {
 	outs := []dlakRootOutput{
 		{"golden", steps("golden"), dlakStandin, of(dlakStandin.golden), false, true},
 		{"golden-claude", steps("golden-claude"), dlakClaude, of(dlakClaude.golden), false, true},
+		{"golden-claude-work", steps("golden-claude-work"), dlakClaude, of(dlakWorkGoldens[0].golden), false, true},
+		{"golden-update-work", steps("golden-update-work"), dlakClaude, of(dlakWorkGoldens[1].golden), false, false},
 		{"golden-claude-capture", steps("golden-claude-capture"), dlakClaude, of(dlakClaude.golden), false, true},
 		{"golden-claude-memory", steps("golden-claude-memory"), dlakClaude, of(dlakClaude.golden), false, true},
 		{"golden-exchange", steps("golden-exchange"), dlakStandin, of(dlakStandin.golden), true, true},
