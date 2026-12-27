@@ -185,6 +185,8 @@ func dlakExclGuide(t *testing.T) {
 	for _, want := range []string{
 		"`--tree-exclude FILE`", "at most 4 KiB and 64 lines", "no line that starts with `!`",
 		"No step writes or reads it below the state folder", "An `--update` without the option takes the lines away",
+		"### Plain git inside the sandbox", "judge such a command by its effect, not by its exit code alone",
+		"from one pid namespace at a time", "Reading it is harmless.",
 	} {
 		if !strings.Contains(flat, want) {
 			t.Errorf("the README's agent kit section does not say: %s", want)

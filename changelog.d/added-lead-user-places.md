@@ -10,3 +10,5 @@
   checked file beside the lead's other sources and pins its SHA-256, and the
   start shows it read-only. A later `--update` can replace it, with no write in
   the workspace. The holder, the probe and the starter must be of this build.
+  The guide says what git does inside the sandbox, where its configuration is
+  read-only.

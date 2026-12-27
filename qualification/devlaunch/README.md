@@ -3121,6 +3121,43 @@ mode, and the planner rereads root's file at each start card and shows its
 digest. Every start still needs an open window, its own start card and the seat
 decision.
 
+### Plain git inside the sandbox
+
+The lead uses the tree's git as it is. Three places of its `.git` are read-only:
+`config`, `hooks` and `info`. A git that wants to write its configuration cannot, and
+most commands do more than that one write. Measured in a sandbox of this form:
+
+| Command | What it does there |
+|---|---|
+| `fetch`, `commit`, `worktree`, `stash` | they work |
+| `branch -d`, `branch -D` | delete the branch, and print an error about the configuration beside it |
+| `branch -m` | renames the branch, and exits 128 |
+| `remote add`, `config` | fail, and change nothing |
+| `checkout -b X origin/Y`, `push -u` | do their work, but store no tracking |
+| a push to the mirror | is refused: the mirror is read-only |
+
+So a lead must judge such a command by its effect, not by its exit code alone: look at
+the branches after it with `git branch` or `git rev-parse`. A second try of a rename that
+worked fails for another reason and misleads. Where a tracking branch is missing, name
+the remote and the branch in the command. A tool that stops at the first exit code that
+is not 0 needs the same care.
+
+The kit's fixed paragraph says nothing of this. An owner can put these words in the
+task text of a lead (`--task`):
+
+> Git in your work tree cannot write its configuration. Judge a git command by its
+> effect, not by its exit code alone: `git branch -m` renames the branch and still exits
+> 128, and `git branch -d` deletes it and prints an error. `git config` and
+> `git remote add` fail, and no branch gets a tracking branch, so name the remote and the
+> branch each time. You cannot push: commit, and say in your handoff note which branch
+> is ready.
+
+One rule for a tool of the lead's that keeps locks in its records folder. Such a lock
+often names a process id, and an id means something only in its own pid namespace. The
+sandbox has one of its own. So run the tool against that folder from one pid namespace
+at a time: while the lead runs, nothing outside runs it there, or each side may take the
+other's lock for one that is left over. Reading it is harmless.
+
 ### The exchange units
 
 The coordinating lead collects a managed lead's commits with `ataniq-intake
