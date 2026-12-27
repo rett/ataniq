@@ -1239,7 +1239,23 @@ How it is built (G9), where the points above left a choice:
   then names the action, the card, its project, what it does, its target and
   its revision (the binding's first 12 digits), and a second tap, on the
   confirm button, asks one assertion with `allowCredentials` holding only the
-  session's credential. `POST /api/decide` burns the kept decision first,
+  session's credential. On a control card that only allows a desk operation
+  (`window`, `renew`, `start`, `unlock`) Approve is one press and hold instead:
+  the press asks the challenge once it has lasted 300 ms, so that a tap or a
+  scroll takes none of the room at the gate, and the release of a hold of 800 ms
+  that has its challenge asks the assertion within that same event, as phone
+  browsers require. It is not proven that every phone browser takes the end of a
+  long press for a gesture of the user. So an assertion that a hold asked and
+  that is refused (`NotAllowedError`) within 700 ms, before the owner can have
+  answered, opens the two steps with a new challenge, whose confirm button is a
+  plain tap; on a page whose card changed it does not. A later refusal, or one of
+  the confirm button's own, is a cancel.
+  Any other end of the press sends nothing and forgets the challenge in the page;
+  the seat drops it when the next one is asked or when it expires. The page asks
+  its challenges one after the other, so that the one the seat keeps is the last
+  one asked. A click without a press (a screen reader, a switch control) opens
+  the two steps. The routes and what they check are the same for both.
+  `POST /api/decide` burns the kept decision first,
   takes the assertion only for its id and the session's credential, and
   sends the kept frame.
 - The largest bodies the page sends are 1230 bytes for a challenge (the
@@ -1660,8 +1676,8 @@ in the pending set, so a page that named it would be told `gone` for a card
 that moved long ago, or that this session decided on the page before. Such a
 page carries `data-still` instead, polls for the status line only and never
 reloads. A page that sent its decision marks the document (`data-sent`) when
-its confirm button is tapped, and clears the mark when the card is known to be
-as it was; the script then withdraws the offer when the card is `gone` and
+its confirm button is tapped or its hold is released, and clears the mark when
+the card is known to be as it was; the script then withdraws the offer when the card is `gone` and
 does not show the line "decided elsewhere", since the page itself says what
 became of the decision. It polls once at a time, at least 2 seconds
 apart, and not while the page is hidden; it polls at once when the page is shown

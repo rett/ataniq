@@ -174,6 +174,178 @@ func TestSeatDecideScriptPointsNowhere(t *testing.T) {
 	}
 }
 
+// TestSeatApproveHoldPages: Approve is one press and hold on the cards that
+// only allow a desk operation (a window, its renewal, a start and an unlock),
+// and says so. A card that adds or removes a passkey, one of a kind the app does
+// not know, and a project card keep their two steps; and Deny keeps them on
+// every page. What is approved and its code stand right above the button.
+func TestSeatApproveHoldPages(t *testing.T) {
+	pages := decidePages(t)
+	r, f, s := controlRig(t, openWindowState())
+	for id, change := range map[string]func(*ControlCard){
+		"cc-remove": func(c *ControlCard) { c.Kind, c.RemoveKeyID = "key-remove", otherDisplayID },
+		"cc-mixed":  func(c *ControlCard) { c.RemoveKeyID = otherDisplayID },
+		"cc-new":    func(c *ControlCard) { c.Kind = "another" },
+	} {
+		c := windowCard()
+		c.ID = id
+		change(&c)
+		f.cards[id] = c
+		pages[id] = r.body(t, "/cards/"+id, s)
+	}
+	holds := map[string]string{ctlWindowID: "window", ctlRenewID: "renewal", ctlStartID: "start", ctlUnlockID: "unlock"}
+	codes := map[string]string{ctlWindowID: "K7Q-4MZ", ctlRenewID: "R5T-8WD", ctlStartID: "R2D-9XK", ctlUnlockID: "M3P-6HJ"}
+	for id, page := range pages {
+		if strings.Count(page, `<button id="deny" type="button" class="deny" data-offer="open" hidden>Deny`) != 1 {
+			t.Errorf("%s: Deny is not the plain button of two steps", id)
+		}
+		what, hold := holds[id]
+		if !hold {
+			for _, bad := range []string{"data-hold", "hold-facts", "hold-note", "hold the button", "Hold to approve"} {
+				if strings.Contains(page, bad) {
+					t.Errorf("%s: a card of two steps holds %q", id, bad)
+				}
+			}
+			if !strings.Contains(page, `<button id="approve" type="button" data-offer="open" hidden disabled>Approve`) {
+				t.Errorf("%s: Approve is not the plain button of two steps", id)
+			}
+			continue
+		}
+		wantAll(t, id, page, `<span class="hold-idle">Hold to approve `+what+`</span><span class="hold-wait">Keep holding</span><span class="hold-ready">Release to approve</span></button>`,
+			"To approve, hold the button until it says Release to approve, then let go.",
+			"</dl>\n</section>\n<button id=\"approve\"", `<p id="hold-say" class="unseen" role="status"></p>`, `<p id="hold-note" role="status"></p>`)
+		_, facts, _ := strings.Cut(page, `<section class="fact-group" id="hold-facts" hidden>`)
+		facts, _, _ = strings.Cut(facts, "</section>")
+		rows := factRe.FindAllStringSubmatch(facts, -1)
+		if len(rows) < 3 || plain(rows[0][1]) != "What" || plain(rows[1][1]) != "Desk" || plain(rows[len(rows)-1][2]) != codes[id] {
+			t.Errorf("%s: above the button stands %q, want what is asked, the desk and the code", id, plain(facts))
+		}
+	}
+	// Approve withheld: there is nothing to hold.
+	r.daemon.offer = Offer{ApproveWhy: "of a reason", Deny: true}
+	if page := r.body(t, "/cards/"+ctlWindowID, s); strings.Contains(page, "hold-facts") || strings.Contains(page, "hold the button") {
+		t.Error("a card whose Approve is withheld says to hold a button")
+	}
+}
+
+// TestSeatApproveHoldSendsNothing: every way out of a hold but its release goes
+// through drop, which forgets the press with its challenge and neither asks the
+// passkey nor sends anything, with words that say that nothing was sent. The
+// tests package runs the script through each of them, where node is installed.
+func TestSeatApproveHoldSendsNothing(t *testing.T) {
+	js := newRig(t).do("GET", "/static/decide.js", nil, nil).Body.String()
+	for _, name := range []string{"letGo", "drop", "show", "question", "press"} {
+		for _, bad := range []string{"confirm(", "decide(", "release(", "credentials", "/api/decide"} {
+			if strings.Contains(strings.Replace(funcBody(t, js, name), "function "+name+"(", "", 1), bad) {
+				t.Errorf("%s() holds %q", name, bad)
+			}
+		}
+	}
+	if !strings.Contains(funcBody(t, js, "letGo"), "hold = null;") || !strings.Contains(funcBody(t, js, "drop"), "letGo();") {
+		t.Error("a dropped press is not forgotten")
+	}
+	for _, m := range regexp.MustCompile(`hold_(\w+): "([^"]+)"`).FindAllStringSubmatch(js, -1) {
+		switch m[1] {
+		case "ready", "wait", "release", "tap":
+		default:
+			if !strings.Contains(m[2], "Nothing was sent.") {
+				t.Errorf("the words of %s do not say that nothing was sent: %q", m[1], m[2])
+			}
+		}
+	}
+	wantAll(t, "decide.js", js, `hold_tap: "Hold the button to approve.",`,
+		`document.addEventListener("pointercancel",`, `document.addEventListener("pointermove",`, `document.addEventListener("scroll",`,
+		`document.addEventListener("visibilitychange",`, `window.addEventListener("blur", away);`, `window.addEventListener("pagehide", away);`,
+		`document.addEventListener("pointerdown", function () { if (hold) { drop(SAY.hold_second); } }, true);`)
+}
+
+// TestSeatApproveHoldAsksInTheRelease: the passkey is asked within the event
+// that ends the hold. From release() to the one call for the assertion nothing
+// is awaited and nothing is put off, and only the press's own challenge is
+// taken, once the button said that it may be released. The frames of the hold
+// are the one thing the script repeats by itself. They draw, and ask for the
+// press's challenge once, when it has lasted longer than a tap; they never ask
+// the passkey and never send (TestSeatApproveHoldSendsNothing).
+func TestSeatApproveHoldAsksInTheRelease(t *testing.T) {
+	js := newRig(t).do("GET", "/static/decide.js", nil, nil).Body.String()
+	release, decide := funcBody(t, js, "release"), funcBody(t, js, "decide")
+	confirm, _, _ := strings.Cut(funcBody(t, js, "confirm"), "cred = await navigator.credentials.get(")
+	for name, body := range map[string]string{"release": release, "decide": decide, "confirm": strings.Replace(confirm, "async function", "", 1)} {
+		for _, bad := range []string{"await", "async", ".then(", "requestAnimationFrame", "queueMicrotask", "post(", "inTurn("} {
+			if strings.Contains(body, bad) {
+				t.Errorf("%s() holds %q before the passkey is asked", name, bad)
+			}
+		}
+	}
+	ready, taken := strings.Index(release, "if (!p.ready) {"), strings.Index(release, "decide(p.got, true);")
+	if ready < 0 || taken < ready || strings.Count(js, "decide(p.got") != 1 || strings.Count(js, "p.ready = true;") != 1 ||
+		!strings.Contains(js, "if (!p.ready && p.got && held >= HOLD_MS) {") {
+		t.Error("a hold goes on that did not say it may be released")
+	}
+	if n := strings.Count(js, "release();"); n != 2 {
+		t.Errorf("%d places release a hold, want the pointer's and the key's", n)
+	}
+	if n := strings.Count(js, "requestAnimationFrame("); n != 2 || strings.Count(js, "frame = requestAnimationFrame(show);") != n {
+		t.Errorf("%d calls for a frame, want two, each for show", n)
+	}
+	const asks = "if (!p.asked && held >= TAP_MS) { question(p); }"
+	if strings.Count(js, "question(p)") != 2 || !strings.Contains(funcBody(t, js, "show"), asks) ||
+		!strings.Contains(funcBody(t, js, "question"), "p.asked = true;") || strings.Count(js, ".asked = ") != 2 ||
+		!strings.Contains(funcBody(t, js, "press"), "p.asked = false;") {
+		t.Error("the frames do not ask for the challenge once for each press, after a tap's length")
+	}
+	for _, name := range []string{"press", "show"} {
+		for _, bad := range []string{"inTurn(", "challenge(", "post(", "ask(", "start("} {
+			if strings.Contains(funcBody(t, js, name), bad) {
+				t.Errorf("%s() holds %q: the challenge is asked in question() alone", name, bad)
+			}
+		}
+	}
+	wantAll(t, "decide.js", js, "var HOLD_MS = 800;", "var TAP_MS = 300;")
+}
+
+// TestSeatApproveHoldFallsBack: a passkey call that a hold began and that is
+// refused before the owner can have answered opens the two-step confirmation,
+// through the path of a tap and so with a challenge of its own. A later refusal,
+// and any refusal of the confirmation's button, is a cancel. It does not open on
+// a stale card.
+func TestSeatApproveHoldFallsBack(t *testing.T) {
+	js := newRig(t).do("GET", "/static/decide.js", nil, nil).Body.String()
+	wantAll(t, "decide.js", js, "var UNASKED_MS = 700;", "decide(p.got, true);", "decide(p, false);")
+	wantAll(t, "confirm()", funcBody(t, js, "confirm"),
+		`if (held && e && e.name === "NotAllowedError" && performance.now() - began < UNASKED_MS) { unasked(); return; }`)
+	body := funcBody(t, js, "unasked")
+	wantAll(t, "unasked()", body, "if (stale()) { back(SAY.hold_stale); return; }", "back(SAY.unasked);", `start("approve", SAY.unasked);`)
+	if strings.Index(body, "back(SAY.unasked);") > strings.Index(body, "start(") {
+		t.Error("the confirmation is asked for before the card is as it was, without the sent mark")
+	}
+	wantAll(t, "ask()", funcBody(t, js, "ask"), `if (words && stale()) { throw { code: "stale", say: SAY.hold_stale }; }`)
+}
+
+// TestSeatApproveHoldLook: a long press on the button selects no text and opens
+// no menu, a finger that moves up or down still scrolls, only the words of the
+// moment are seen, the note under the button keeps its room while it is held,
+// and the fill is gone where less motion is asked for.
+func TestSeatApproveHoldLook(t *testing.T) {
+	r := newRig(t)
+	css := r.do("GET", "/static/app.css", nil, nil).Body.String()
+	wantAll(t, "the button to hold", ruleOf(t, css, ".decision button.hold {"),
+		"-webkit-touch-callout: none;", "-webkit-user-select: none;", "\n  user-select: none;", "touch-action: pan-y pinch-zoom;")
+	wantAll(t, "its words", ruleOf(t, css, ".hold > span {"), "visibility: hidden;", "grid-area: 1 / 1;")
+	wantAll(t, "the words of the moment", css, `.hold[data-hold="idle"] > .hold-idle,
+.hold[data-hold="wait"] > .hold-wait,
+.hold[data-hold="ready"] > .hold-ready {
+  visibility: visible;`)
+	wantAll(t, "the note", ruleOf(t, css, `.hold:not([data-hold="idle"]) ~ #hold-note {`), "visibility: hidden;")
+	wantAll(t, "less motion", mediaBlock(css, "@media (prefers-reduced-motion: reduce)"), ".hold > progress {\n    display: none;")
+	js := r.do("GET", "/static/decide.js", nil, nil).Body.String()
+	wantAll(t, "decide.js", js, `approveBtn.addEventListener("contextmenu", function (e) { e.preventDefault(); });`,
+		`document.addEventListener("selectstart", function (e) { if (hold) { e.preventDefault(); } });`)
+	if strings.Contains(js, ".style") {
+		t.Error("decide.js sets a style")
+	}
+}
+
 // decidePages are the pages that load decide.js, by name: the Card page of a
 // Qargi card, and of each kind of control card.
 func decidePages(t *testing.T) map[string]string {
