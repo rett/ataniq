@@ -164,9 +164,9 @@ func TestPolicyOfRoot(t *testing.T) {
 // from develop. They refuse nothing, and no result has them.
 func TestForReview(t *testing.T) {
 	l := withResults(t)
-	files := map[string]string{"docs/guide.md": "x\n", "skills/one/text.md": "x\n", "a.txt": "b\n", "CLAUDE" + ".md": "x\n"}
+	files := map[string]string{"docs/guide.md": "x\n", "skills/one/text.md": "x\n", "a.txt": "b\n", "AGENTS.md": "x\n"}
 	r := l.feature("one", files)
-	want := []string{"CLAUDE" + ".md", "docs/guide.md", "skills/one/text.md"}
+	want := []string{"AGENTS.md", "docs/guide.md", "skills/one/text.md"}
 	see := func(o Outcome, develop string) {
 		t.Helper()
 		if f := o.ForReview; f == nil || f.Develop != develop || f.Count != len(want) || f.Cut || !slices.Equal(f.Paths, want) {
