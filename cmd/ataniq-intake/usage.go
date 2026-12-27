@@ -499,8 +499,8 @@ came by way of your account. It is not the owner's word and approves nothing.
 Serve one delivery to a lead's mailbox, with the connection as standard input
 and output: check the account, the view and the text, and write one new file
 into /ataniq/mail-in/NAME. Only a unit file is to start it, as the lead's
-workload account inside its view, and outside that view it refuses. No such
-unit exists yet. It never removes a file of the mailbox.
+workload account inside its view, and outside that view it refuses. It never
+removes a file of the mailbox.
 
   --project NAME   the project (required)
   --role NAME      the lead's role (required)

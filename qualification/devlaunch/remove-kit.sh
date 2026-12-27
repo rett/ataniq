@@ -21,9 +21,9 @@
 #
 #   --dry        not as root. It reads no host file and checks only its
 #                arguments. It prints the order of a removal, each step with
-#                who types it, the commands of the agent kit's step
-#                exchange-off, the form of the owner's word and the form of
-#                the plan. It runs none of what it prints.
+#                who types it, the commands of the agent kit's steps
+#                exchange-off and mail-off, the form of the owner's word and
+#                the form of the plan. It runs none of what it prints.
 #   --self-test  not as root. It judges the cases of remove-kit-self-test/ in
 #                place: the plan goldens, every refusal, and the search's
 #                pruning, filtering and cap. Each case's files stand in for
@@ -166,6 +166,7 @@ collect collector
 compare collector
 word root, owner
 exchange-off root, lead
+mail-off root, lead
 retire root, lead
 plan root, lead
 apply root, lead
@@ -188,6 +189,7 @@ K_AGE_RULE="The age rule of the recordings is for every project and stays: when 
 K_EXPORTS=$L_RECORDINGS-exports # agent-kit.sh K_EXPORTS: the owner's exported captures, which this kit does not touch
 K_EXPORTS_NOTE="exported captures lie in $K_EXPORTS and are the owner's: exports of the project, if any, stay"
 K_EXCHANGE_UNIT=ataniq-dev-exchange- # agent-kit.sh K_EXCHANGE_UNIT
+K_MAIL_UNIT=ataniq-dev-mail- # agent-kit.sh K_MAIL_UNIT
 K_EXCHANGE_UNITS=/etc/systemd/system # agent-kit.sh K_EXCHANGE_UNITS
 K_GATE_NOTE='the render broker reads this file once at its start: after removing the entry, restart the dev render broker by hand'
 
@@ -614,20 +616,20 @@ fact_accounts() {
 }
 
 # fact_units list: FACT, the loaded units whose names start with
-# L_UNIT_PREFIX. fact_units exchange: FACT, the loaded units of the project's
-# exchange: its socket and the instances of its service. fact_units user UNIT:
-# FACT, the unit's User property.
+# L_UNIT_PREFIX. fact_units project: FACT, the loaded units of the project's
+# exchange and of its mailbox: the two sockets and the instances of the two
+# services. fact_units user UNIT: FACT, the unit's User property.
 fact_units() {
   if [ "$SAMPLE" = 1 ]; then
     case $1 in
       list) FACT=$("$ROOT/tools/systemctl" list-units --all --full --plain --no-legend --no-pager "$L_UNIT_PREFIX*") || return 1 ;;
-      exchange) FACT=$("$ROOT/tools/systemctl" list-units --all --full --plain --no-legend --no-pager "$K_EXCHANGE_UNIT$A_PROJECT.socket" "$K_EXCHANGE_UNIT$A_PROJECT@*") || return 1 ;;
+      project) FACT=$("$ROOT/tools/systemctl" list-units --all --full --plain --no-legend --no-pager "$K_EXCHANGE_UNIT$A_PROJECT.socket" "$K_EXCHANGE_UNIT$A_PROJECT@*" "$K_MAIL_UNIT$A_PROJECT.socket" "$K_MAIL_UNIT$A_PROJECT@*") || return 1 ;;
       user) FACT=$("$ROOT/tools/systemctl" show --property=User --value "$2") || return 1 ;;
     esac
   else
     case $1 in
       list) FACT=$(systemctl list-units --all --full --plain --no-legend --no-pager "$L_UNIT_PREFIX*") || return 1 ;;
-      exchange) FACT=$(systemctl list-units --all --full --plain --no-legend --no-pager "$K_EXCHANGE_UNIT$A_PROJECT.socket" "$K_EXCHANGE_UNIT$A_PROJECT@*") || return 1 ;;
+      project) FACT=$(systemctl list-units --all --full --plain --no-legend --no-pager "$K_EXCHANGE_UNIT$A_PROJECT.socket" "$K_EXCHANGE_UNIT$A_PROJECT@*" "$K_MAIL_UNIT$A_PROJECT.socket" "$K_MAIL_UNIT$A_PROJECT@*") || return 1 ;;
       user) FACT=$(systemctl show --property=User --value "$2") || return 1 ;;
     esac
   fi
@@ -1297,9 +1299,9 @@ AWK_UNITFILES='
 '
 
 # gather_units: F_UNITS, the loaded units of the two accounts, the loaded units
-# of the project's exchange and the units whose files name an account. An
-# exchange unit counts by its name alone, whole up to .socket or @, so that the
-# units of a project alpha-2 are not alpha's: a socket whose unit file is gone
+# of the project's exchange and mailbox and the units whose files name an
+# account. An exchange or mail unit counts by its name alone, whole up to
+# .socket or @, so that the units of a project alpha-2 are not alpha's: a socket whose unit file is gone
 # still listens, and no file names its account any more.
 gather_units() {
   if [ -n "$CASE" ]; then
@@ -1331,11 +1333,11 @@ gather_units() {
   done <<EOF
 $_gu_list
 EOF
-  fact_units exchange || {
+  fact_units project || {
     fail units 'systemctl list-units failed'
     return 1
   }
-  _gu_list=$(printf '%s\n' "$FACT" | awk -v u="$K_EXCHANGE_UNIT$A_PROJECT" '{ for (i = 1; i <= NF; i++) if ($i == u ".socket" || index($i, u "@") == 1) { print $i; break } }') || return 1
+  _gu_list=$(printf '%s\n' "$FACT" | awk -v u="$K_EXCHANGE_UNIT$A_PROJECT" -v m="$K_MAIL_UNIT$A_PROJECT" '{ for (i = 1; i <= NF; i++) if ($i == u ".socket" || index($i, u "@") == 1 || $i == m ".socket" || index($i, m "@") == 1) { print $i; break } }') || return 1
   if [ -n "$_gu_list" ]; then F_UNITS="$F_UNITS$_gu_list$NL"; fi
   _gu_files=''
   for _gu in $K_UNIT_DIRS; do
@@ -2280,7 +2282,7 @@ judge_hits() {
     return 1
   fi
   if [ -n "$F_UNITS" ]; then
-    fail units "units of the two accounts or of the project's exchange are loaded, or a unit file names an account (for a unit $K_EXCHANGE_UNIT$A_PROJECT do the step exchange-off again):$NL$(cap_list "$F_UNITS")"
+    fail units "units of the two accounts or of the project's exchange or mailbox are loaded, or a unit file names an account (for a unit $K_EXCHANGE_UNIT$A_PROJECT do the step exchange-off again, for a unit $K_MAIL_UNIT$A_PROJECT the step mail-off):$NL$(cap_list "$F_UNITS")"
     return 1
   fi
 }
@@ -3072,10 +3074,20 @@ dry_step() {
 # dry_cmd COMMAND: prints one command of a step. Nothing here runs it.
 dry_cmd() { say "    $1"; }
 
+# dry_off UNIT: the six commands that take a socket unit, its service and their
+# files away. exchange-off and mail-off differ in the unit's name alone.
+dry_off() {
+  dry_cmd "systemctl stop $1.socket"
+  dry_cmd "systemctl disable $1.socket"
+  dry_cmd "systemctl stop '$1@*.service'"
+  dry_cmd "rm -f -- $K_EXCHANGE_UNITS/$1.socket $K_EXCHANGE_UNITS/$1@.service"
+  dry_cmd "systemctl daemon-reload"
+  dry_cmd "systemctl is-active $1.socket"
+}
+
 do_dry() {
   _n=$A_PROJECT
   _d=$L_SANDBOX_INPUTS/$_n
-  _u=$K_EXCHANGE_UNIT$_n
   say "$ME --dry: the removal of the project $_n, in this order. Each step names who types it. A root, lead step is a root step that the lead types on the scratch machine only, each logged. No agent types a step of the owner's, but the lead may type the word file of a throwaway project that never held a login (qualification/devlaunch/README.md, What the lead may type on the scratch machine)."
   dry_step commit "before the last stop, the owner sends the lead of the project a message from the desk: commit your work. Only the owner sends it, and only once the desk takes messages. What is not committed after that is given up, and nobody looks at the workspace."
   dry_step stop 'stop the lead and every coordinator of the project.'
@@ -3089,12 +3101,9 @@ do_dry() {
   say '    recordings delete'
   say "  or commits given-up with one line given-up REFNAME for each ref given up, recordings keep to keep the recordings, and a line upstream /ABSOLUTE/PATH to remove the upstream too."
   dry_step exchange-off "the agent kit's step exchange-off, after the last fetch and the word, and before every other root step: a socket that is still on starts a process as the workload account at each connection. Type every command, also when an earlier one says that the unit is not loaded or that its file does not exist. The last must not print active. The commands:"
-  dry_cmd "systemctl stop $_u.socket"
-  dry_cmd "systemctl disable $_u.socket"
-  dry_cmd "systemctl stop '$_u@*.service'"
-  dry_cmd "rm -f -- $K_EXCHANGE_UNITS/$_u.socket $K_EXCHANGE_UNITS/$_u@.service"
-  dry_cmd "systemctl daemon-reload"
-  dry_cmd "systemctl is-active $_u.socket"
+  dry_off "$K_EXCHANGE_UNIT$_n"
+  dry_step mail-off "the agent kit's step mail-off, right after exchange-off and for the same reason: a mail socket that is still on starts a process as the workload account at each connection. Type every command, also for a project that never had the mail units. The last must not print active. The commands:"
+  dry_off "$K_MAIL_UNIT$_n"
   dry_step retire "$L_LIB/$L_DAEMON_EXE admin retire --project $_n"
   say "  It must print $_n: retired N, then $_n: removed no, and exit 0. On a line $_n: left M (CODES) between them, type it again."
   dry_step plan "$ME --run --project $_n"
@@ -3279,8 +3288,8 @@ st_tables() {
   _stm=$(printf '%s\n' "$L_MARKERS" | awk 'NF == 2 { n++ } END { print n + 0 }')
   if [ "$_stm" = 9 ]; then st_ok 'markers: nine rows'; else st_bad "markers: $_stm rows, want 9"; fi
   _stw=$(printf '%s\n' "$K_WHO" | awk 'NF { printf "%s ", $1 }')
-  if [ "$_stw" = 'commit stop end-login collect compare word exchange-off retire plan apply tell-daemon ' ]; then
-    st_ok 'the order of a removal: eleven steps'
+  if [ "$_stw" = 'commit stop end-login collect compare word exchange-off mail-off retire plan apply tell-daemon ' ]; then
+    st_ok 'the order of a removal: twelve steps'
   else
     st_bad "the order of a removal is $_stw"
   fi

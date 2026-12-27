@@ -9,8 +9,8 @@
 // its standard input and output and the journal as its error stream. In the
 // view /usr is read-only and the mailbox folder of the lead is bound, writable,
 // at /ataniq/mail-in/PROJECT. The lead sees the same folder in its own sandbox
-// read-only, as /ataniq/mailbox, so nobody inside can write there. No such unit
-// exists yet.
+// read-only, as /ataniq/mailbox, so nobody inside can write there. The unit of
+// the dev layout is rendered by qualification/devlaunch/agent-kit.sh.
 //
 // It is the mirror image of exchangeserve and shares the checks of servecheck
 // with it. The two views are kept apart: that one holds a lead's tree

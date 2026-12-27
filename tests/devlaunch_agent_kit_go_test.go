@@ -122,7 +122,7 @@ func dlakXGoPlaces(t *testing.T) {
 			t.Errorf("%s: STEPS is not the golden", x.run.name)
 		}
 		texts = append(texts, step)
-		for _, f := range []string{dlakXSocket, dlakXService, "SHA256SUMS"} {
+		for _, f := range append([]string{"SHA256SUMS"}, dlakXOnly...) {
 			if dlakXOut(t, out, f) != string(dlakRead(t, x.base+"/"+f)) {
 				t.Errorf("%s: OUT/%s is not that of the plain template", x.run.name, f)
 			}

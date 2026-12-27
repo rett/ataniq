@@ -387,7 +387,8 @@ ataniq-intake deliver --socket PATH --project NAME --role NAME \
     --kind result --nonce NONCE DIR/NONCE.json
 ```
 
-`NONCE` is the name of the file without `.json`. It names the delivery and is not
+`PATH` is the project's mail socket, `/run/ataniq-devlaunch-mail/PROJECT/lead.sock` for
+the units of the dev agent kit. `NONCE` is the name of the file without `.json`. It names the delivery and is not
 the nonce of the request: that one stands in the file under the key `request`,
 always, and the lead matches an answer to its request by it. `NONCE` is made of
 the content alone: the first 32 hex digits of the SHA-256 of the file as it is

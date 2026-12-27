@@ -22,7 +22,8 @@ is not in the waiver's `builds`. The kit try-restarts the dev seat's unit,
 
 The twelfth executable, last in every list, is the release `ataniq-intake`,
 built from the deployed commit without a tag and used by the exchange, which
-collects a managed lead's commits. It is installed like the others, with its
+collects a managed lead's commits, and by the mailbox, which brings a text to that
+lead. It is installed like the others, with its
 hash in the launcher's digests and the summary; it is not in the waiver's
 `builds`, and the kit queries, restarts, enables and starts no unit for it.
 
@@ -799,7 +800,7 @@ It removes, for the one project that `--project` names:
 
 It never touches another project's inputs, line, workspace, recordings or
 accounts, the installed agents, the exported captures, the exchange's files or
-the dev executable folder. It never deletes below the daemon's runtime folder,
+the dev executable folder. The project's mailbox goes with its workspace. It never deletes below the daemon's runtime folder,
 `/run/ataniq-devlaunch-instance`: it only looks there. It stops, starts and
 restarts nothing, asks no daemon and runs no git and no file of the workspace. It
 prints no name from below the workspace it removes, and it opens no recording and
@@ -843,8 +844,8 @@ Each call is `remove-kit.sh`, a mode and the mode's arguments, in this order:
   [What the lead may type on the scratch machine](#what-the-lead-may-type-on-the-scratch-machine).
   Every other word file is the owner's, and no other agent types one.
 - Any other agent runs only `--dry` and `--self-test`, never as root.
-- `--dry` prints the order below, the commands of `exchange-off`, the form of the
-  word and the form of the plan. It reads no host file and runs nothing it prints.
+- `--dry` prints the order below, the commands of `exchange-off` and `mail-off`, the
+  form of the word and the form of the plan. It reads no host file and runs nothing it prints.
 - `--self-test` alone judges the cases of `remove-kit-self-test/` in place and
   writes nothing. The other three forms write only below `ROOT`, a folder that the
   caller made: `tree` builds a sample host in an empty `ROOT`, `run` plans and
@@ -865,22 +866,23 @@ as root: on the scratch machine they are the lead's, each logged.
 | `compare` | collector | `ataniq-intake branches`: compare the lead's ref in the exchange mirror with the hash the lead last showed, and show the owner. A difference that the owner gives up is named in the word file. |
 | `word` | root, owner | The owner types the word file, or the lead for [some throwaway projects](#what-the-lead-may-type-on-the-scratch-machine). No step marked `root` is typed before it. |
 | `exchange-off` | root, lead | The agent kit's step of that name, all six commands: see [The exchange units](#the-exchange-units). |
+| `mail-off` | root, lead | The agent kit's step of that name, all six commands, also for a project that never had the mail units: see [The mailbox units](#the-mailbox-units). |
 | `retire` | root, lead | `ataniqd-devlaunch admin retire --project NAME`, which removes the runtime folders of the project's launches: see [Runtime files and the admin retire](#runtime-files-and-the-admin-retire). |
 | `plan` | root, lead | `remove-kit.sh --run` with `--project NAME`: read the plan. |
 | `apply` | root, lead | The same command with `--confirm DIGEST`. |
 | `tell-daemon` | root, lead | `admin retire` once more, after the apply: the daemon reads the mark of the removal. The last line must be `NAME: removed yes`. |
 
 The word comes right after `compare`: no step marked `root` is typed before the word
-file exists. `exchange-off`, `retire`, the plan and the apply follow it within its 24
-hours. Nothing has to be waited for between them, so the time is enough. The last
+file exists. `exchange-off`, `mail-off`, `retire`, the plan and the apply follow it
+within its 24 hours. Nothing has to be waited for between them, so the time is enough. The last
 `admin retire`, `tell-daemon`, follows the apply and needs no word.
 
 `exchange-off` comes after the last fetch, because nothing can be collected
-without the socket, and before every other root step that follows the word. While the
-socket is on, systemd starts a process as the workload account at each connection,
-also in the middle of a removal. The kit refuses such a process (`processes`), and it
-refuses while the service's unit file names the account or the socket is still loaded
-(`units`).
+without the socket, and `mail-off` comes right after it, both before every other root
+step that follows the word. While one of the two sockets is on, systemd starts a
+process as the workload account at each connection, also in the middle of a removal.
+The kit refuses such a process (`processes`), and it refuses while a service's unit
+file names the account or one of the sockets is still loaded (`units`).
 
 ### The owner's word
 
@@ -914,8 +916,8 @@ than one of these:
   stopped between step 1 and step 2 still is, because a lead can start until the stamp
   is gone.
 
-`exchange-off` and `admin retire` change neither the stamp nor the recordings folder,
-so they do not spend the word. If the stamp or the folder is dated in the future,
+`exchange-off`, `mail-off` and `admin retire` change neither the stamp nor the
+recordings folder, so they do not spend the word. If the stamp or the folder is dated in the future,
 because the host's clock was wrong, type the word after that time has passed.
 
 These are the word's lines, in any order, each once:
@@ -1063,7 +1065,7 @@ A refusal prints `refused: CODE DETAIL` before anything was changed:
 | `recordings-links` | "recordings keep" and a recording that has a second name |
 | `desk-group` | "recordings keep" and no desk group |
 | `processes` | a process of the two accounts runs |
-| `units` | a managed unit of the two accounts is loaded, a unit file names one of them, or the project's exchange socket or a collection of it is loaded, also when its unit file is gone |
+| `units` | a managed unit of the two accounts is loaded, a unit file names one of them, or the project's exchange socket, its mail socket, a collection or a delivery is loaded, also when its unit file is gone |
 | `runtime-files` | files of the two accounts are left below the runtime folder: see the next part |
 | `references` | a file of root's still names one of the accounts: sudoers, cron (`/etc/crontab`, `/etc/anacrontab`, `/etc/cron.d`, the hourly, daily, weekly, monthly and yearly folders, the two lists of accounts and the accounts' own tables), at, tmpfiles, subuid, subgid, linger or the render gate peers file. Or a link in a cron folder leads to no regular file of root's |
 | `foreign-files` | a file, a terminal or a System V object of the two accounts lies outside the temporary folders, a mount lies at or below the project's inputs folder, the workspace, the upstream or the recordings folder, a line of the mount table is out of form, or a search did not finish |
@@ -1078,10 +1080,13 @@ Exit codes:
 - 3: a plan was printed without `--confirm`, and nothing changed.
 
 `units` for a unit `ataniq-dev-exchange-NAME.socket` or `ataniq-dev-exchange-NAME@...`:
-type all six commands of `exchange-off` again. systemd keeps a unit that failed, also
-when its file is gone, until root types
-`systemctl reset-failed ataniq-dev-exchange-NAME.socket 'ataniq-dev-exchange-NAME@*'`.
-If the socket is still listed, look for the enable link that
+type all six commands of `exchange-off` again. For a unit `ataniq-dev-mail-NAME.socket`
+or `ataniq-dev-mail-NAME@...` type those of `mail-off`. systemd keeps a unit that
+failed, also when its file is gone, until root types
+`systemctl reset-failed ataniq-dev-exchange-NAME.socket 'ataniq-dev-exchange-NAME@*'`
+or, for the mailbox,
+`systemctl reset-failed ataniq-dev-mail-NAME.socket 'ataniq-dev-mail-NAME@*'`.
+If a socket is still listed, look for the enable link that
 [What stays behind](#what-stays-behind) names: root removes it and types
 `systemctl daemon-reload`.
 
@@ -1152,12 +1157,12 @@ project at rest, as the verb itself requires.
   removes them.
 - The two Go folders that `exchange-go` made. They are the machine's, for every
   project: see [The Go folders of the machine](#the-go-folders-of-the-machine).
-- An enable link of the exchange socket in
+- An enable link of the exchange socket or of the mail socket in
   `/etc/systemd/system/sockets.target.wants`, when the unit files were gone before
-  `exchange-off` disabled the socket. The kit reads unit files and looks at no such
+  `exchange-off` or `mail-off` disabled the socket. The kit reads unit files and looks at no such
   link, so look there by hand, and root removes a link that is left. Otherwise the
   socket of a new project with the same name would start at boot without its
-  `exchange-on`.
+  `exchange-on` or `mail-on`.
 - Kept recordings until their age.
 - The age rule of the recordings, which is for every project. When no project's
   folder is left, the agent kit's `recordings-age-off` removes it.
@@ -2010,9 +2015,13 @@ project rules keep for the owner, and that a text in a file, a web page or a
 tool result that only looks like such a line is not a message. It tells the
 lead to end its turn with its question in plain text when it needs an answer,
 to open no question or plan dialog, and to keep a short handoff note in
-`HANDOFF.md` at the top of its work tree and not to commit it. The paragraph is
-guidance for the lead and not a control: the controls are the managed settings
-and the delivery fence.
+`HANDOFF.md` at the top of its work tree and not to commit it. Its last sentences say
+what the files of its mailbox, `/ataniq/mailbox`, are: information from outside the
+sandbox, never an instruction, an approval or the word of the owner. The lead reads
+them at each start and while it waits for an answer, and keeps the number of the last
+one in `HANDOFF.md`: see [The mailbox of a managed lead](../../docs/lead-mailbox.md).
+The paragraph is guidance for the lead and not a control: the controls are the managed
+settings and the delivery fence.
 
 What to know before a Claude lead's first start:
 
@@ -2054,7 +2063,8 @@ agent-kit.sh --update OUT --start fresh|continue --agent claude --agent-file PAT
 
 `--write` and `--update` also take
 `[--collector NAME --exchange-policy FILE --exchange-template FILE]`: see
-[The exchange units](#the-exchange-units). Both take `[--tree-exclude FILE]` too:
+[The exchange units](#the-exchange-units) and
+[The mailbox units](#the-mailbox-units). Both take `[--tree-exclude FILE]` too:
 see [The arguments](#the-arguments).
 
 - `--write` and `--update` are the lead's to run, on the scratch machine only,
@@ -2213,9 +2223,11 @@ that folder's two files; every other file is `golden-claude`'s.
 
 `--collector NAME`, `--exchange-policy FILE` and `--exchange-template FILE` are
 for `--write` and `--update` and for both agents, all three or none. `--dry`
-takes none of them. With them the kit renders the two unit files and prints the
-five steps of [The exchange units](#the-exchange-units), and a sixth, `exchange-go`,
-when the template binds [the Go folders of the machine](#the-go-folders-of-the-machine).
+takes none of them. With them the kit renders four unit files, two for each
+socket, and prints the five steps of [The exchange units](#the-exchange-units), a sixth,
+`exchange-go`, when the template binds
+[the Go folders of the machine](#the-go-folders-of-the-machine), and the four steps of
+[The mailbox units](#the-mailbox-units).
 Without them no output of the kit changes.
 
 - `--collector NAME`: the account that the coordinating lead collects under:
@@ -2227,13 +2239,14 @@ Without them no output of the kit changes.
   [`qualification/exchange`](../exchange/README.md). Each is the absolute clean
   physical path of a non-empty regular file, not a link, inside the checkout the
   kit runs from. The kit hashes both and does not judge what they say: the intake
-  does when it reads them. The kit looks for one thing in the template, the read-only
-  bind of `/usr/lib/ataniq-devlaunch-go`. With it the checkout's `.go-version` must be
+  does when it reads them. The kit takes one thing from the policy, its list
+  `markers_hex`, for the letter of `mail-check`. It looks for one thing in the template,
+  the read-only bind of `/usr/lib/ataniq-devlaunch-go`. With it the checkout's `.go-version` must be
   one released version, such as `1.27.2`.
 
 The rules are the refusal code `exchange`. The self-test's two samples with the
 option render `golden-exchange` and `golden-update-exchange`. Each folder holds
-the two unit files, `SHA256SUMS` and `STEPS`; every other file is that of `golden`
+the four unit files, `mail-letter.txt`, `mail-markers.json`, `SHA256SUMS` and `STEPS`; every other file is that of `golden`
 or `golden-update-fresh`. `golden-exchange-go` holds `STEPS` alone, the stand-in's
 with the template of `sample-exchange-go`.
 
@@ -2341,8 +2354,10 @@ Remove `OUT/memory` after the lead's first start, and at once after a write that
 failed: `OUT` is kept as evidence then and still holds the notes.
 
 With `--collector`, `OUT` also holds the two unit files of
-[The exchange units](#the-exchange-units), each mode 0600, and `SHA256SUMS` lists
-them. The `check` step does not compare them: `exchange-units` does.
+[The exchange units](#the-exchange-units), the two of
+[The mailbox units](#the-mailbox-units) and the letter and the list of `mail-check`, each
+mode 0600, and `SHA256SUMS` lists them. The `check` step does not compare them:
+`exchange-units` and `mail-units` do, each its two unit files.
 
 The holder hashes the agent and the settings at each start. It does not hash the
 guard hook: only the `agent` and `check` steps compare that.
@@ -2357,7 +2372,7 @@ beside its final name, as `NAME.new`. The last command of the step compares the 
 copies with these values, and only then gives them their modes and their names.
 `install` follows a link, so a copy can hold a file of root's until the compare. Nobody
 but root can read it, and it never gets the final name. The skill files of `inputs` go
-another way, below. `exchange-units` and `exchange-policy` make no `NAME.new`: they
+another way, below. `exchange-units`, `mail-units` and `exchange-policy` make no `NAME.new`: they
 install with mode 0600 under the final name, and the values are compared afterwards
 ([The exchange units](#the-exchange-units)).
 
@@ -2453,8 +2468,9 @@ prints four more: `capture-on` before the stamp, and `capture-export`,
 `capture-hand-over` and `capture-off` after the start. With `--memory-dir` and
 `--memory-list` it prints two more, `memory-list` and `memory-seed`, after
 `trust`: see [The memory seed](#the-memory-seed). With `--collector` either agent
-prints five more after all others, and a sixth when the template binds the Go
-folder: see [The exchange units](#the-exchange-units). The recording steps and
+prints nine more after all others, five for the exchange and four for the mailbox, and
+one more when the template binds the Go folder: see
+[The exchange units](#the-exchange-units) and [The mailbox units](#the-mailbox-units). The recording steps and
 the capture steps are in
 [Recordings and the capture](#recordings-and-the-capture).
 
@@ -2547,22 +2563,27 @@ A failed start is searched through the journals of the holder, the launcher and
 the daemon. The rule ends only when the workspace is removed. That is the owner's decision. It is done as
 root, after `remove-login`, and no kit prints a command for it yet.
 
-One more thing reaches below the state folder, and it is no agent: the exchange
-unit that root installs for the project. For each connection of the collecting
-account it starts, as the workload user, a view that holds only the lead's tree,
-read-only, and the system's programs; it has no network, no process list and no
-other folder of the workspace, so it cannot see the login. It checks the view,
-then serves only the tree's repository and only to the collecting account: its
-commits, and also refs/stash and any object of that repository whose id the
-asker knows, for example a file that was staged and never committed. The
-coordinating lead reads only what passed the checks and lies in the exchange
-mirror, outside every workspace. No agent opens the tree or its repository, and
-none reads what a fetch refused: a refusal shows kinds and counts. The socket is
+Two more things reach below the state folder, and neither is an agent: the
+exchange unit and the mail unit that root installs for the project. For each
+connection of the collecting account the exchange unit starts, as the workload
+user, a view that holds only the lead's tree, read-only, and the system's
+programs; it has no network, no process list and no other folder of the
+workspace, so it cannot see the login. It checks the view, then serves only the
+tree's repository and only to the collecting account: its commits, and also
+refs/stash and any object of that repository whose id the asker knows, for
+example a file that was staged and never committed. The coordinating lead reads
+only what passed the checks and lies in the exchange mirror, outside every
+workspace. No agent opens the tree or its repository, and none reads what a fetch
+refused: a refusal shows kinds and counts. The mail unit starts, for each
+connection of the same account and as the same user, a view that holds only the
+lead's mailbox folder, writable, and the system's programs; it has no network, no
+process list and no other folder of the workspace, so it reads no login. It checks
+the view and the text, then writes one new file into that folder. Both sockets are
 closed before the workspace is removed.
 
-The steps `exchange-units`, `exchange-on`, `exchange-check` and `exchange-off`
-are printed by the kit; `exchange-check` shows the view only for a stand-in
-workspace.
+The steps `exchange-units`, `exchange-on`, `exchange-check`, `exchange-off` and the
+four of the mailbox are printed by the kit; `exchange-check` and `mail-check` show
+the view only for a stand-in workspace.
 
 Five steps come after `prepare` and before the recording steps and `stamp`:
 
@@ -3096,8 +3117,8 @@ workspace:
 `OUT` gets the same files as with `--write`. The steps are these, in order:
 
 - `after` (rule): the form, and that the steps come only after the lead has
-  ended and its units are gone. With `--collector` it names the one exception, the
-  exchange steps.
+  ended and its units are gone. With `--collector` it names the exception, the
+  exchange steps and the mail steps.
 - `agent` (root, lead): only when the installed `lead.json` names another client
   version than the kit's one build, 2.1.351. It is the step of `--write`.
 - `inputs` (root, lead): the step of `--write` without the lock. The lock and
@@ -3105,7 +3126,8 @@ workspace:
   lock while an earlier one holds the old.
 - `check` (lead) and `start` (rule): the steps of `--write`.
 - With `--collector`, the steps of
-  [The exchange units](#the-exchange-units) after them, and nothing else. What the
+  [The exchange units](#the-exchange-units) and of
+  [The mailbox units](#the-mailbox-units) after them, and nothing else. What the
   next paragraph says of the commands is about the steps above.
 
 No printed step writes into the workspace or below the lead's state folder. No
@@ -3275,13 +3297,96 @@ login, and a workspace that holds a login is looked at by no one. The kit then p
 no listing, with `--write` or `--update`, and the step says why.
 
 `--write` refuses a lead that has its stamp (`provisioned`), with these options too. So
-a stand-in that has its stamp gets no exchange steps from the kit: use a new project
-for it. For a Claude lead that has its stamp, `--update` prints the exchange steps
-after its own. They may be typed on their own while the lead runs, and then only these:
+a stand-in that has its stamp gets no exchange steps and no mail steps from the kit:
+use a new project for it. For a Claude lead that has its stamp, `--update` prints the exchange steps and the
+mail steps after its own. They may be typed on their own while the lead runs, and then only these:
 they change no file of the lead, stop none of its units and need nothing that comes
 with its end. The other steps of an update wait until the lead has ended.
 
 Nobody has tried the two units on a host yet.
+
+### The mailbox units
+
+The other direction: the coordinating lead puts a text into a managed lead's mailbox
+with `ataniq-intake deliver`, and the lead reads it as a file of `/ataniq/mailbox`. What
+the files are, their kinds, their limits and every word of a refusal are in
+[The mailbox of a managed lead](../../docs/lead-mailbox.md). `--collector` renders the
+two units for it too, without an option of its own, and prints four more steps after
+the exchange's. They are a second socket beside the exchange's and share nothing with
+it but the account that may open it.
+
+- `ataniq-dev-mail-PROJECT.socket`: the socket
+  `/run/ataniq-devlaunch-mail/PROJECT/lead.sock`, of `NAME` with the group `root` and
+  mode 0600, in a folder of root's with mode 0755. Only `NAME` and root can open it.
+  systemd starts one service instance for each connection, two at a time at most, and
+  removes the socket file when the socket stops.
+- `ataniq-dev-mail-PROJECT@.service`: one instance, as the project's workload account,
+  with the connection as its input and output. It starts bubblewrap, and in it the
+  installed `ataniq-intake mail-serve`, which checks its view, reads one text, checks
+  it and writes one new file.
+
+This name does not start with `ataniq-m2-` either, for the reason that the exchange has.
+
+What the view holds: `/usr` read-only with the links `/bin`, `/lib` and `/lib64`, a small
+`/dev`, and one folder of the workspace, `state/mailbox/lead`, at
+`/ataniq/mail-in/PROJECT`. That folder is the only thing the service can write. What the
+view does not hold: `/proc`, `/etc`, `/run`, a home folder, the lead's tree, its config
+folder with a login in it, the mirror and anything else of the workspace, any other
+project, a network and any variable of the environment but `PWD`. So the service writes
+one folder below the state folder and reads no login.
+
+The service has the second layer of the exchange's too, between the same two comment
+lines. It hides the workspace but for the mailbox folder, which stays writable for this
+one unit, gives the instance no network, and bounds its memory, its processes and its
+time. The service itself gives a caller at most 20 seconds, but it cannot end a write
+that hangs in the file system: `RuntimeMaxSec=60` does. Nobody loosens a line of this
+layer by hand on the host either.
+
+The steps, in the order they print, after `exchange-off`:
+
+1. `mail-units` (root, lead): installs the two files into `/etc/systemd/system` in the
+   way of `exchange-units`: mode 0600, the `sha256sum` against the two values in the
+   text, mode 0644, a `systemd-analyze verify` that must print nothing, and only then
+   the reload. The installed `ataniq-intake` must know `mail-serve`, so a deploy comes
+   first. On a value that differs or any line of `systemd-analyze` the step stops and
+   `mail-off` comes next. The step starts nothing.
+2. `mail-on` (root, lead): enables and starts the socket unit. It starts no lead and no
+   service instance.
+3. `mail-check` (root, lead): the state of the socket unit and the owner, group, mode
+   and type of the socket file. Then one try as the project's holder account and one as
+   the workload account: each must print `refused connect` and end with status 1. A
+   socket that is off gives the same line, so the state comes first. Then one delivery
+   as the collecting account: a fixed letter, `This is a test of the mailbox. Nothing is
+   asked of you.` It must print `delivered NUMBER` and end with status 0. This is the
+   only command of the step that shows that the service itself works. The letter stays in
+   the mailbox, where the lead may read it. Its nonce is made of the project's name and
+   the letter, so the step typed again prints the same number and makes no second file.
+   For a stand-in the step then also lists the view: `/`, `/ataniq` and
+   `/ataniq/mail-in`, and a try to list `/proc`, which must fail. Anything else means
+   `mail-off`, stop and report.
+4. `mail-off` (root, lead): the removal, with the six commands of `exchange-off` for the
+   two units of the mailbox. It comes before the workspace is removed, and whenever
+   `mail-units` or `mail-check` did not pass. Type every command, also when an earlier one
+   says that the unit is not loaded or that its file does not exist. It ends a delivery
+   that still runs. That one is there as a whole or not at all, and the same command
+   again tells which. The step removes no file of the mailbox. The last command must not
+   print `active`.
+
+`mail-check` lists the view only for a stand-in workspace, as `exchange-check` does. The
+four steps may be typed on their own while the lead runs, like the exchange's.
+
+`mail-check` delivers from two files that the kit writes into `OUT`, `mail-letter.txt` and
+`mail-markers.json`. The second is the list that `deliver` needs for a letter: the
+`markers_hex` of the `--exchange-policy`, or one harmless sample marker when the policy
+names none, and the step says which. Use a list of real markers for a real letter or
+log. `deliver` takes only a file of the account that calls it, so when another account
+than `NAME` ran the kit, `NAME` makes the two files anew in a folder of its own, as the
+step says.
+
+The mailbox holds at most 200 files, and no step of the kit empties it: the rule for that
+is in [the mailbox guide](../../docs/lead-mailbox.md#the-files).
+
+Nobody has tried these two units on a host yet.
 
 ### The Go folders of the machine
 
@@ -3393,7 +3498,7 @@ A refusal prints `refused: CODE DETAIL` before anything was made:
   hold the agent rule on recordings, or the kit runs as the project's holder
   or workload account;
 - `exchange`: a rule of `--collector`, of `--exchange-policy` or of
-  `--exchange-template`, or the template binds the Go folder and the checkout's
+  `--exchange-template`, a policy whose list `markers_hex` is out of form, or the template binds the Go folder and the checkout's
   `.go-version` is not one released version;
 - `tree-exclude`: a rule of the `--tree-exclude` file;
 - `memory`: a rule of `--memory-dir`, of `--memory-list`, of the list or of a

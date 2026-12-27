@@ -18,9 +18,8 @@
 // changed paths of a merge that come to the owner under a policy, for a look
 // before the merge. deliver and mail-serve are the two halves of a mailbox
 // delivery, the one way into a lead's sandbox for a text: the coordinating
-// lead's account runs deliver with one file, and a unit is to start mail-serve
-// on the lead's side for each connection; no such unit exists yet. connect,
-// serve, mail-serve and classify alone read standard input: for the first two
+// lead's account runs deliver with one file, and a unit starts mail-serve on the
+// lead's side, inside its view, for each connection. connect, serve, mail-serve and classify alone read standard input: for the first two
 // it carries git's stream, for mail-serve the delivery, for classify the raw
 // records of git diff-tree. The others never read it.
 //

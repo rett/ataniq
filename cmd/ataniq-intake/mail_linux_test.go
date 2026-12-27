@@ -162,6 +162,23 @@ func TestDeliver(t *testing.T) {
 	want(lost, "letter", letter, "unclear", exitFailed, markers...)
 }
 
+// TestDeliverAtAClosedSocket: a socket that the account may not open is refused with
+// connect, and /proc/self/comm is a file that deliver takes from every account. The
+// step mail-check of qualification/devlaunch/agent-kit.sh rests on both.
+func TestDeliverAtAClosedSocket(t *testing.T) {
+	if testUID == 0 {
+		t.Skip("root opens every socket")
+	}
+	sock := mailListener(t, func(*os.File) { t.Error("the closed socket was opened") })
+	if err := os.Chmod(sock, 0); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errb := deliverAsTestUser(t, "--socket", sock, "--project", testProject, "--role", testRole, "--kind", "result", "--nonce", mailNonce, "/proc/self/comm")
+	if code != exitRefused || out != "refused connect\n" || errb != "" {
+		t.Errorf("exit %d, %q, %q", code, out, errb)
+	}
+}
+
 // TestMailServe: the usage of mail-serve, and that it refuses streams that are
 // no connection and an account without the mailbox folder of a view.
 func TestMailServe(t *testing.T) {
