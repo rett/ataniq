@@ -96,8 +96,7 @@ func hello(t *testing.T, kind mailboxwire.Kind, nonce, body string) string {
 func resultBody(t *testing.T, nonce string) string {
 	t.Helper()
 	b, err := mailboxwire.FormatResult(mailboxwire.Result{
-		V: 1, Nonce: nonce, Outcome: mailboxwire.Pushed, New: strings.Repeat("a1", 20),
-		RunOutcome: mailboxwire.RunNone, At: "2030-01-02T03:04:05Z",
+		V: 1, Nonce: nonce, Word: mailboxwire.WordPushed, New: strings.Repeat("a1", 20), At: "2030-01-02T03:04:05Z",
 	})
 	if err != nil {
 		t.Fatal(err)

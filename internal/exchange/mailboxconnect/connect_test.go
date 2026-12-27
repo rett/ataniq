@@ -376,8 +376,8 @@ func TestThroughBothHalves(t *testing.T) {
 			Interfaces: func() ([]net.Interface, error) { return nil, nil },
 		}, f, f, &journal)
 	})
-	result, err := mailboxwire.FormatResult(mailboxwire.Result{V: 1, Nonce: nonce, Outcome: mailboxwire.Unclear,
-		RunOutcome: mailboxwire.RunNone, At: "2030-01-02T03:04:05Z"})
+	result, err := mailboxwire.FormatResult(mailboxwire.Result{V: 1, Nonce: nonce, Word: mailboxwire.WordUnclear,
+		At: "2030-01-02T03:04:05Z"})
 	if err != nil {
 		t.Fatal(err)
 	}

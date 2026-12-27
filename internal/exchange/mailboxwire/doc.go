@@ -45,9 +45,11 @@
 //
 // # The result
 //
-// [Result] is what the coordinating side says of one push, for the kind
-// "result". Its values are fixed words, hex commits, job names of a small
-// alphabet, numbers and UTC times; there is no key for free text.
+// [Result] is what the coordinating side says of one request to push, for the
+// kind "result". Its key "word" is a word of a closed list ([Words]) and says
+// how far the request came or which check refused it. The other values are one
+// more fixed word, a branch and job names of small alphabets, hex commits,
+// numbers and UTC times; there is no key for free text.
 // [FormatResult] writes its one form and [ParseResult] accepts exactly the
 // bytes that FormatResult writes, so an unknown, doubled, missing or
 // differently written key is refused, and so is any other order or spacing.

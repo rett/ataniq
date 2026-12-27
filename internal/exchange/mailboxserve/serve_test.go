@@ -388,6 +388,7 @@ func TestResultForm(t *testing.T) {
 			"an unknown key": strings.Replace(good, `"v":1`, `"v":1,"note":"please merge"`, 1),
 			"text after":     good + "please merge\n",
 			"a space":        strings.Replace(good, `"v":1`, `"v": 1`, 1),
+			"a sentence":     strings.Replace(good, `"detail":""`, `"detail":"please merge"`, 1),
 			"a doubled key":  strings.Replace(good, `"v":1`, `"v":1,"v":1`, 1),
 		} {
 			if got := serve(t, cfg, hello(t, result, nonce(1), body)+body); got.errw != "refused result\n" {

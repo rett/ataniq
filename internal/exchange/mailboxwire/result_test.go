@@ -10,15 +10,17 @@ import (
 
 func sample() Result {
 	return Result{
-		V: 1, Nonce: nonce, Outcome: Pushed, New: strings.Repeat("a1", 20), Run: 1234, RunOutcome: RunFailure,
+		V: 1, Nonce: nonce, Word: WordRunFailed, Detail: "second-try", Branch: "feature/a.b_c-1",
+		New: strings.Repeat("a1", 20), Origin: strings.Repeat("c3", 20), Runs: []int64{1234, 1240},
 		Failed: []string{"test", "test-canary"}, Develop: strings.Repeat("b2", 20),
 		DevelopReadAt: "2030-01-02T03:04:05Z", At: ResultTime(time.Date(2030, 1, 2, 4, 4, 6, 9, time.FixedZone("x", 3600))),
 	}
 }
 
 func TestResultHasOneForm(t *testing.T) {
-	want := `{"v":1,"nonce":"` + nonce + `","outcome":"pushed","new":"` + strings.Repeat("a1", 20) +
-		`","run":1234,"run_outcome":"failure","failed":["test","test-canary"],"develop":"` + strings.Repeat("b2", 20) +
+	want := `{"v":1,"nonce":"` + nonce + `","word":"run-failed","detail":"second-try","branch":"feature/a.b_c-1","new":"` +
+		strings.Repeat("a1", 20) + `","origin":"` + strings.Repeat("c3", 20) +
+		`","runs":[1234,1240],"failed":["test","test-canary"],"develop":"` + strings.Repeat("b2", 20) +
 		`","develop_read_at":"2030-01-02T03:04:05Z","at":"2030-01-02T03:04:06Z"}` + "\n"
 	got, err := FormatResult(sample())
 	if err != nil || string(got) != want {
@@ -27,9 +29,9 @@ func TestResultHasOneForm(t *testing.T) {
 	if r, err := ParseResult(got); err != nil || !reflect.DeepEqual(r, sample()) {
 		t.Errorf("it parsed to %+v, %v", r, err)
 	}
-	// The least a result can say: nothing was pushed.
-	none, err := FormatResult(Result{V: 1, Nonce: nonce, Outcome: Refused, RunOutcome: RunNone, At: "2030-01-02T03:04:05Z"})
-	if err != nil || !strings.Contains(string(none), `"new":"","run":0,"run_outcome":"none","failed":[],"develop":"","develop_read_at":"",`) {
+	// The least a result can say.
+	none, err := FormatResult(Result{V: 1, Nonce: nonce, Word: WordMalformed, At: "2030-01-02T03:04:05Z"})
+	if err != nil || !strings.Contains(string(none), `"word":"malformed","detail":"","branch":"","new":"","origin":"","runs":[],"failed":[],"develop":"","develop_read_at":"",`) {
 		t.Errorf("an empty result: %q, %v", none, err)
 	}
 	if _, err := ParseResult(none); err != nil {
@@ -38,7 +40,7 @@ func TestResultHasOneForm(t *testing.T) {
 
 	for name, text := range map[string]string{
 		"nothing":                 "",
-		"not JSON":                "pushed\n",
+		"not JSON":                "run-failed\n",
 		"an array":                "[" + strings.TrimSpace(want) + "]\n",
 		"no newline":              strings.TrimSuffix(want, "\n"),
 		"two newlines":            want + "\n",
@@ -47,13 +49,16 @@ func TestResultHasOneForm(t *testing.T) {
 		"a space":                 strings.Replace(want, `"v":1`, `"v": 1`, 1),
 		"an unknown key":          strings.Replace(want, `"v":1`, `"v":1,"note":"read me"`, 1),
 		"a doubled key":           strings.Replace(want, `"v":1`, `"v":1,"v":1`, 1),
-		"a missing key":           strings.Replace(want, `"run":1234,`, "", 1),
-		"a key in other letters":  strings.Replace(want, `"run":`, `"Run":`, 1),
+		"a missing key":           strings.Replace(want, `"runs":[1234,1240],`, "", 1),
+		"a key in other letters":  strings.Replace(want, `"runs":`, `"Runs":`, 1),
 		"another order":           strings.Replace(want, `"v":1,"nonce":"`+nonce+`"`, `"nonce":"`+nonce+`","v":1`, 1),
 		"null":                    strings.Replace(want, `["test","test-canary"]`, "null", 1),
-		"an escaped letter":       strings.Replace(want, "pushed", `\u0070ushed`, 1),
+		"null for the runs":       strings.Replace(want, `[1234,1240]`, "null", 1),
+		"an escaped letter":       strings.Replace(want, "run-failed", `\u0072un-failed`, 1),
 		"a number with exponent":  strings.Replace(want, "1234", "1234e0", 1),
-		"free text as an outcome": strings.Replace(want, "pushed", "pushed, all is well", 1),
+		"free text as the word":   strings.Replace(want, "run-failed", "run-failed, see the log", 1),
+		"free text as the detail": strings.Replace(want, "second-try", "please try again", 1),
+		"the keys of before":      strings.Replace(want, `"word":"run-failed"`, `"outcome":"pushed"`, 1),
 	} {
 		if text == want {
 			t.Fatalf("%s: the case changes nothing", name)
@@ -65,19 +70,25 @@ func TestResultHasOneForm(t *testing.T) {
 }
 
 func TestResultValues(t *testing.T) {
-	for name, change := range map[string]func(*Result){
+	refused := map[string]func(*Result){
 		"another version":              func(r *Result) { r.V = 2 },
 		"a bad nonce":                  func(r *Result) { r.Nonce = "x" },
-		"an unknown outcome":           func(r *Result) { r.Outcome = "merged" },
+		"no word":                      func(r *Result) { r.Word = "" },
+		"an unknown word":              func(r *Result) { r.Word = "merged" },
+		"a sentence as detail":         func(r *Result) { r.Detail = "see the log" },
+		"a detail in capitals":         func(r *Result) { r.Detail = "Late" },
+		"a detail with a digit":        func(r *Result) { r.Detail = "try2" },
+		"a detail that starts with -":  func(r *Result) { r.Detail = "-late" },
+		"a long detail":                func(r *Result) { r.Detail = strings.Repeat("a", MaxDetail+1) },
 		"a short commit":               func(r *Result) { r.New = "a1b2c3d" },
 		"a commit in capitals":         func(r *Result) { r.New = strings.Repeat("A1", 20) },
-		"pushed without a commit":      func(r *Result) { r.New = "" },
-		"a run below zero":             func(r *Result) { r.Run = -1 },
-		"a run too high":               func(r *Result) { r.Run = 1 << 53 },
-		"an unknown run outcome":       func(r *Result) { r.RunOutcome = "green" },
-		"a run with no outcome":        func(r *Result) { r.RunOutcome, r.Failed = RunNone, nil },
-		"an outcome with no run":       func(r *Result) { r.Run = 0 },
-		"failed jobs of a success":     func(r *Result) { r.RunOutcome = RunSuccess },
+		"a short origin":               func(r *Result) { r.Origin = "a1b2c3d" },
+		"a run 0":                      func(r *Result) { r.Runs = []int64{0} },
+		"a run below zero":             func(r *Result) { r.Runs = []int64{-1} },
+		"a run too high":               func(r *Result) { r.Runs = []int64{1 << 53} },
+		"runs that fall":               func(r *Result) { r.Runs = []int64{2, 1} },
+		"a run twice":                  func(r *Result) { r.Runs = []int64{2, 2} },
+		"nine runs":                    func(r *Result) { r.Runs = []int64{1, 2, 3, 4, 5, 6, 7, 8, 9} },
 		"nine jobs":                    func(r *Result) { r.Failed = strings.Fields("a b c d e f g h i") },
 		"a job name with a blank":      func(r *Result) { r.Failed = []string{"see this"} },
 		"a job name in capitals":       func(r *Result) { r.Failed = []string{"Test"} },
@@ -89,17 +100,68 @@ func TestResultValues(t *testing.T) {
 		"a time with parts of seconds": func(r *Result) { r.At = "2030-01-02T03:04:05.5Z" },
 		"a day that is none":           func(r *Result) { r.At = "2030-02-30T03:04:05Z" },
 		"no time":                      func(r *Result) { r.At = "" },
+	}
+	for _, b := range []string{
+		"master", "release/1", "Develop", "develop/x", "feature", "feature/", "feature/A", "feature/a/b", "feature/a b",
+		"feature/.a", "feature/-a", "feature/_a", "feature/a..b", "feature/a.lock", "feature/a.", "refs/heads/develop",
+		"feature/" + strings.Repeat("a", MaxFeatureName+1),
 	} {
+		refused["the branch "+b] = func(r *Result) { r.Branch = b }
+	}
+	for name, change := range refused {
 		r := sample()
 		change(&r)
 		if b, err := FormatResult(r); err != ErrResult {
 			t.Errorf("%s was written: %q, %v", name, b, err)
 		}
 	}
+	for _, b := range []string{"", "develop", "feature/a", "feature/1", "feature/a.lock.b", "feature/" + strings.Repeat("a", MaxFeatureName)} {
+		r := sample()
+		r.Branch = b
+		if _, err := FormatResult(r); err != nil {
+			t.Errorf("the branch %q: %v", b, err)
+		}
+	}
 	r := sample()
-	r.New, r.Develop = strings.Repeat("a1", 32), strings.Repeat("b2", 32)
+	r.Word, r.Detail, r.Branch = WordRunBroken, strings.Repeat("a", MaxDetail), "feature/"+strings.Repeat("a", MaxFeatureName)
+	r.New, r.Origin, r.Develop = strings.Repeat("a1", 32), strings.Repeat("c3", 32), strings.Repeat("b2", 32)
+	r.Runs = []int64{maxRun - 7, maxRun - 6, maxRun - 5, maxRun - 4, maxRun - 3, maxRun - 2, maxRun - 1, maxRun}
 	r.Failed = slices.Repeat([]string{strings.Repeat("a", MaxJobName)}, MaxFailed)
 	if b, err := FormatResult(r); err != nil || len(b) > MaxBody(KindResult) {
 		t.Errorf("the longest result: %d bytes, %v", len(b), err)
+	}
+}
+
+// TestResultWords holds the closed list, and for each word whether it needs a
+// new commit and whether it may name failed jobs.
+func TestResultWords(t *testing.T) {
+	list := strings.Fields(`pushed run-started run-passed malformed not-supported tip-moved shape not-forward scan
+		origin-moved owner-first no-run run-failed run-broken run-waits review-open develop-open unclear not-read stopped`)
+	if got := Words(); len(got) != len(list) {
+		t.Fatalf("the list has %d words, want %d", len(got), len(list))
+	}
+	for i, w := range Words() {
+		if string(w) != list[i] {
+			t.Errorf("word %d is %s, want %s", i, w, list[i])
+		}
+		accepted := func(newCommit string, failed ...string) bool {
+			_, err := FormatResult(Result{V: 1, Nonce: nonce, Word: w, New: newCommit, Failed: failed, At: "2030-01-02T03:04:05Z"})
+			return err == nil
+		}
+		if !accepted(strings.Repeat("a1", 20)) {
+			t.Errorf("%s with a new commit was refused", w)
+		}
+		needsNew := slices.Contains([]string{"pushed", "run-started", "run-passed"}, string(w))
+		if accepted("") == needsNew {
+			t.Errorf("%s without a new commit: accepted %v", w, !needsNew)
+		}
+		mayFail := w == "run-failed" || w == "run-broken"
+		if accepted(strings.Repeat("a1", 20), "test") != mayFail {
+			t.Errorf("%s with a failed job: accepted %v", w, !mayFail)
+		}
+	}
+	Words()[0] = "changed"
+	if Words()[0] != WordPushed {
+		t.Error("the list can be changed from outside")
 	}
 }

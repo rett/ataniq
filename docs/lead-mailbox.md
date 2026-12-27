@@ -66,7 +66,7 @@ source of every package that it uses and holds that.
 
 | Kind | At most | What it holds |
 | --- | --- | --- |
-| `result` | 4 KiB | What became of one push, as one JSON object of a fixed form. |
+| `result` | 4 KiB | What became of one request to push, as one JSON object of a fixed form. |
 | `log` | 16 KiB | The end of a log. |
 | `letter` | 64 KiB | A text of the coordinating lead. |
 
@@ -94,11 +94,13 @@ in this order, on one line with a newline at the end:
 | --- | --- |
 | `v` | `1` |
 | `nonce` | the nonce of the delivery |
-| `outcome` | `pushed`, `refused`, `failed` or `unclear` |
-| `new` | the commit that was pushed or meant to be, 40 or 64 hex digits, or `""` |
-| `run` | the number of the run of the checks, or `0` |
-| `run_outcome` | `none`, `running`, `success`, `failure`, `cancelled` or `timed-out` |
-| `failed` | at most 8 names of jobs that did not pass, each of `[a-z0-9-]` |
+| `word` | one word of the table below: how far the request came, or which check refused it |
+| `detail` | `""`, or one more fixed word of `[a-z-]`, at most 32 letters, that the program which makes the result chose. It is a word, never a sentence. |
+| `branch` | `develop`, `feature/NAME` or `""` |
+| `new` | the commit that was pushed or meant to be, 40 or 64 hex digits, or `""`. `pushed`, `run-started` and `run-passed` always have one. |
+| `origin` | the commit that the branch was at on the origin, or `""` |
+| `runs` | the numbers of the runs of the checks, at most 8, ascending |
+| `failed` | at most 8 names of jobs that did not pass, each of `[a-z0-9-]`; only with `run-failed` or `run-broken` |
 | `develop` | the commit that develop was at, or `""` |
 | `develop_read_at` | when that was read, or `""` |
 | `at` | when the result was made |
@@ -106,6 +108,33 @@ in this order, on one line with a newline at the end:
 Times are UTC in whole seconds, such as `2030-01-02T03:04:05Z`. The Go type is
 `mailboxwire.Result`; a program that makes a result uses `FormatResult`, and the
 service accepts exactly the bytes that it writes.
+
+The word tells the lead what to do next:
+
+| Word | What the lead does next |
+| --- | --- |
+| `pushed` | `new` is on the branch. Wait for a result on its checks. |
+| `run-started` | The checks of `new` run. Wait for their result. |
+| `run-passed` | The checks of `new` passed. Go on with the next piece of work. |
+| `malformed` | The request was not in form. Correct the request and make it again. |
+| `not-supported` | The request asks for something that is not done this way. Do not repeat it; choose another way. |
+| `tip-moved` | Your branch was at another commit than the request named. Make a new request for the tip that you mean. |
+| `shape` | The commits are not of a shape that is taken. Make them anew in the right shape, then ask again. |
+| `not-forward` | `new` does not follow from the commit on the origin. Put your work on top of that one, then ask again. |
+| `scan` | The scan found something that must not leave. Take it out of every commit, not only out of the last, then ask again. |
+| `origin-moved` | The branch on the origin is not where it was expected; an empty `origin` says that it is gone. Do not repeat the request; wait for word on what is there. |
+| `owner-first` | The change touches something that the owner decides first. Wait. Which files they are does not stand here: the text about them comes later, as a letter. |
+| `no-run` | No run of the checks was found. Do not take the commit as checked; wait. |
+| `run-failed` | Checks failed; `failed` names the jobs. Read the log if one came, correct the work and ask again. |
+| `run-broken` | A run ended without a verdict. It says nothing about your work: change nothing for it and wait. |
+| `run-waits` | A run waits for something outside. Wait. |
+| `review-open` | A review is not closed. Wait for it, or for a letter with its findings. |
+| `develop-open` | Something about develop is not closed yet. Wait, and keep what builds on it back. |
+| `unclear` | Nobody can tell whether the push went through. Do not repeat the request; wait for the next result. |
+| `not-read` | Something that had to be read could not be. Nothing is said about your work; wait, then ask again. |
+| `stopped` | The work on the request was stopped before its end. Wait for word before you ask again. |
+
+No word is a yes of the owner, and `run-passed` is none either.
 
 ## The files
 
