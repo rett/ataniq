@@ -640,3 +640,33 @@ func dlakMWords(t *testing.T) {
 		}
 	}
 }
+
+// The guides say what the kit renders and what nobody has tried.
+func TestDevLaunchAgentKitMailGuide(t *testing.T) {
+	flatten := func(s string) string { return strings.Join(strings.Fields(s), " ") }
+	_, section, ok := strings.Cut(string(dlakRead(t, dlakReadme)), "\n### The mailbox units\n")
+	if !ok {
+		t.Fatal("the README has no part ### The mailbox units")
+	}
+	section, _, _ = strings.Cut(section, "\n### ")
+	if listed := dlakXListed(section); !slices.Equal(listed, dlakMWho) {
+		t.Errorf("the README lists the steps %v, want %v", listed, dlakMWho)
+	}
+	flat := flatten(section)
+	for _, want := range []string{"`ataniq-dev-mail-PROJECT.socket`", "`ataniq-dev-mail-PROJECT@.service`", "`/run/ataniq-devlaunch-mail/PROJECT/lead.sock`",
+		"That folder is the only thing the service can write.", "So the service writes one folder below the state folder and reads no login.",
+		"`RuntimeMaxSec=60` does.", "`" + dlakMLetterText + "`", "`" + dlakMLetter + "` and `" + dlakMMarkers + "`",
+		"each must print `refused connect` and end with status 1. A socket that is off gives the same line, so the state comes first.",
+		"no step of the kit empties it", "Nobody has tried these two units on a host yet."} {
+		if !strings.Contains(flat, want) {
+			t.Errorf("the README's mailbox part does not say: %s", want)
+		}
+	}
+	guide := flatten(string(dlakRead(t, "docs/lead-mailbox.md")))
+	for _, want := range []string{"**Status: provisional, and not tried on a host yet.**", "(../qualification/devlaunch/README.md#the-mailbox-units)",
+		"`/run/ataniq-devlaunch-mail/PROJECT/lead.sock`", "A result answers the request whose nonce stands in its `request`."} {
+		if !strings.Contains(guide, want) {
+			t.Errorf("the mailbox guide does not say: %s", want)
+		}
+	}
+}

@@ -9342,16 +9342,23 @@ func dlakXWords(t *testing.T) {
 	}
 }
 
+// dlakXListed: the steps that a part of the README lists by number.
+func dlakXListed(part string) [][2]string {
+	var listed [][2]string
+	for _, g := range regexp.MustCompile("(?m)^[0-9]\\. `([a-z-]+)` \\(([a-z, ]+)\\): ").FindAllStringSubmatch(part, -1) {
+		listed = append(listed, [2]string{g[1], g[2]})
+	}
+	return listed
+}
+
 func dlakXGuide(t *testing.T) {
 	_, section, ok := strings.Cut(string(dlakRead(t, dlakReadme)), "\n### The exchange units\n")
 	if !ok {
 		t.Fatal("the README has no part ### The exchange units")
 	}
 	section, refusals, _ := strings.Cut(section, "\n### Refusals and exit codes\n")
-	var listed [][2]string
-	for _, g := range regexp.MustCompile("(?m)^[0-9]\\. `([a-z-]+)` \\(([a-z, ]+)\\): ").FindAllStringSubmatch(section, -1) {
-		listed = append(listed, [2]string{g[1], g[2]})
-	}
+	own, _, _ := strings.Cut(section, "\n### The mailbox units\n")
+	listed := dlakXListed(own)
 	if !slices.Equal(listed, dlakXGoWho) {
 		t.Errorf("the README lists the steps %v, want %v", listed, dlakXGoWho)
 	}

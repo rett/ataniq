@@ -11,5 +11,4 @@
   refuses one without. A log or a letter that holds a marker of the required
   list, the beginning of a key or a token, is refused. A result is one JSON
   object without a place for free text, and its key `request` names the request
-  that it answers. No unit starts `mail-serve` yet, so nothing is delivered
-  today.
+  that it answers.
