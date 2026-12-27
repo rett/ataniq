@@ -114,7 +114,7 @@ func TestStyleSheetStrip(t *testing.T) {
 	for head, wants := range map[string][]string{
 		"\n.strip {":        {"background: var(--panel);", "box-shadow: inset 5px 0 0 var(--warn);"},
 		"\n.strip.flag {":   {"box-shadow: inset 5px 0 0 var(--stop);"},
-		"\n.strip .meta {":  {"display: inline;"},
+		"\n.strip .meta,":   {"display: inline;"},
 		"\n.strip-head a {": {"min-width: 44px;", "min-height: 44px;"},
 		"\n.ring {":         {"border: 2px solid;", "width: 12px;", "height: 12px;"},
 		"\n.acts {":         {"display: flex;", "flex-wrap: wrap;", "gap: 8px;"},

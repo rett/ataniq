@@ -109,6 +109,14 @@ an unlock or a root break-glass window cannot start a lead. Every managed
 desk start requires its own seat decision. See the
 [desk guide](desk-control.md#managed-start-requests).
 
+**Desk** lists the requests that wait first, under **Waiting for you**: each
+row is a link to its card and says the kind, the desk, when it was asked and
+when it ends, and its ID. **Needs attention** follows only when a desk is
+locked, a brake is off or a passkey is new. Then comes each desk with its
+window, its state and its own actions, and last the **Paired passkeys**.
+**Unlock this desk** and **Review passkey removal** each raise a card to
+decide.
+
 ### Add an owner passkey
 
 Root starts each addition with `ataniqd admin pair --add`. On the scratch

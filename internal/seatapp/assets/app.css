@@ -390,7 +390,8 @@ a {
 }
 
 /* Who reported a count, inside a sentence: the sentence goes on in its line. */
-.strip .meta {
+.strip .meta,
+.fact-group > p .meta {
   display: inline;
 }
 
@@ -666,6 +667,57 @@ pre {
   .fact-group .facts dd:not(:first-of-type) {
     border-top: 1px solid var(--hair);
   }
+}
+
+/*
+ * The Desk page's groups: panels one under the other, a sentence between a
+ * group's name and its panels, the seat's acts at the foot of the panel they
+ * belong to, and a waiting card, whose whole panel is its link.
+ */
+.stack {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.fact-group > p {
+  margin: 0;
+  padding: 0 16px 12px;
+}
+
+.fact-group .panel {
+  margin: 0;
+  padding: 16px;
+}
+
+.fact-group .acts {
+  margin-top: -6px;
+  padding: 10px 16px 16px;
+  border-radius: 6px;
+  background: var(--panel);
+}
+
+.ask {
+  display: block;
+  min-height: 44px;
+  color: var(--fg);
+  text-decoration: none;
+}
+
+.ask .what {
+  font-size: 1.25rem;
+  line-height: 1.25;
+  text-decoration: underline;
+}
+
+.ask .what::first-letter {
+  text-transform: uppercase;
+}
+
+.ends {
+  margin: 16px 4px 0;
 }
 
 /*

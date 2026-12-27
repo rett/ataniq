@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -180,7 +181,17 @@ type controlData struct {
 	// Note is one of the fixed words of controlNotes, or empty.
 	Note  string
 	State ControlState
-	Nav   *navView
+	// Attention says the state holds something the owner should look at: a
+	// desk that is locked or whose brake is off, or a new passkey.
+	Attention bool
+	Nav       *navView
+}
+
+// needsAttention reports whether a state holds something the owner should
+// look at, beside the cards that wait.
+func needsAttention(st ControlState) bool {
+	return slices.ContainsFunc(st.Desks, func(d ControlDesk) bool { return d.Locked || d.BrakeOff }) ||
+		slices.ContainsFunc(st.Credentials, func(c ControlCredential) bool { return c.New })
 }
 
 // controlNotes are the fixed words the desk page shows after an act, by the
@@ -198,8 +209,9 @@ var controlNotes = map[string]string{
 	"too-many":           "Too many acts in a minute. Wait a minute, then try again.",
 }
 
-// controlPage answers GET /control/: the desks and their windows, the control
-// cards waiting, and the paired credentials with a notice for each new one.
+// controlPage answers GET /control/: the control cards waiting, what needs the
+// owner's attention, the desks and their windows, and the paired credentials
+// with a notice for each new one.
 func (a *app) controlPage(w http.ResponseWriter, r *http.Request, s Session) {
 	c, ok := a.controlPort()
 	if !ok {
@@ -229,7 +241,7 @@ func (a *app) controlPage(w http.ResponseWriter, r *http.Request, s Session) {
 	st.Desks = capRows(desks, maxControlDesks)
 	st.Pending = capRows(st.Pending, maxControlPending)
 	st.Credentials = capRows(st.Credentials, maxControlKeys)
-	d := controlData{Title: pageTitles["control"], Now: a.cfg.Now(), State: st,
+	d := controlData{Title: pageTitles["control"], Now: a.cfg.Now(), State: st, Attention: needsAttention(st),
 		Nav: a.newNav(navControl, a.projectsOffered.Load())}
 	if !d.Nav.Control {
 		a.problem(w, r, problemNotOffered)

@@ -408,9 +408,13 @@
 // a locked desk, or of one whose brake is off, is a card: the act "unlock"
 // raises the unlock card, and the seat goes to it. A credential that is new
 // since the owner last looked is a notice on the same pages, so not on a
-// problem page either, and the desk page at
-// /control/ lists the desks, the control cards waiting and the paired
-// credentials, each with what its authenticator claims (nothing is attested).
+// problem page either. The desk page at /control/ has, in this order, the
+// control cards that wait, each with its kind, desk, times and id and no lead;
+// under "Needs attention", only when there is one, each desk that is locked or
+// whose brake is off and each new credential; every desk with its facts and
+// its own acts; and the paired credentials, each with what its authenticator
+// claims (nothing is attested). What needs attention is named there and told
+// whole at its desk or credential.
 // The state the banner shows is kept 5 seconds, so the gate is not asked for
 // each page; an act drops it. The acts of one credential are limited to 12 a
 // minute. A pinned gate's last hello determines the "Desk" link. Before
