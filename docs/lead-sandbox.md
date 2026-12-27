@@ -435,30 +435,53 @@ the cover, in its own folder, is the lead's. The covers are made again at the
 next start.
 
 So the read-only covers that lie in a lead-writable folder do not hold against a
-lead that tries this: `.git/config`, `.git/hooks`, `.git/info`, the extra tree
-placeholders, the instruction file at `/home/lead/.claude/CLAUDE.md` and the
-skills folder at `/home/lead/.claude/skills` (and codex's counterparts, and a
-rename of the config folder or of the Qargi records folder in the home). The
-stripping was measured in both identity modes on `.git/config`, `.git/hooks`,
-`.git/info`, an extra tree placeholder, `CLAUDE.md` and the skills folder: each
-was removed and replaced. Codex's counterparts and the two renames are the same
-reasoning, not measured.
+lead that tries this, and the ones whose mount point lies on the read-only root
+do: there the kernel answers "Read-only file system" (EROFS). Which cover is
+which depends on the identity mode for two of them, the lead's instruction file
+and its skills.
 
-The covers that do hold are the ones whose mount point lies on the read-only
-root, where a detach gives EROFS in both modes: the managed-settings file at
-`/etc/claude-code/managed-settings.json`, `/etc/passwd`, `/etc/group`,
-`/etc/resolv.conf`, and everything below `/ataniq` (the guard hook, the probe,
-the spec, the agent, the git identity and the mailbox) and `/coord`. This was
-measured on the four files in `/etc`, on one file below `/ataniq` and on one
-folder below `/coord`; the other names below those two folders lie on the same
-read-only root.
+| Cover | Root and owner mode | User mode |
+| --- | --- | --- |
+| the managed settings, `/etc/passwd`, `/etc/group`, `/etc/resolv.conf` | holds | holds |
+| everything below `/ataniq` (the guard hook, the probe, the spec, the agent, the git identity, the mailbox) and `/coord` | holds | holds |
+| claude's instruction file and skills | can be removed: `/home/lead/.claude/CLAUDE.md` and `/home/lead/.claude/skills` | holds: `/etc/claude-code/CLAUDE.md` and `/etc/claude-code/.claude/skills` |
+| the empty file and the empty folder at the two places in claude's config folder | not there | can be removed |
+| codex's instruction file and skills in its config folder | can be removed | can be removed |
+| `.git/config`, `.git/hooks`, `.git/info` and the extra tree placeholders | can be removed | can be removed |
+
+What was measured, in the root and in the user mode: `.git/config`,
+`.git/hooks`, `.git/info`, an extra tree placeholder, and `CLAUDE.md` and the
+skills folder in claude's config folder were each removed and replaced. The
+managed settings, `/etc/passwd`, `/etc/group`, `/etc/resolv.conf`, one file below
+`/ataniq` and one folder below `/coord` held; the other names below those two
+folders lie on the same read-only root. Not measured, the same reasoning: the two
+places below `/etc/claude-code` that the user mode added since, the owner mode,
+codex's counterparts, and a rename of the config folder or of the Qargi records
+folder in the home.
+
+What remains in the user mode of claude:
+
+- The `.git` covers and the placeholders are defence in depth. The commit
+  exchange treats the lead's `.git` as hostile, and nothing of the owner's may
+  trust what lies there.
+- The empty covers in the config folder can be removed, and a lead can write an
+  instruction file and skills of its own there, or in its tree. They count as the
+  lead's own words. As the client documents it, it loads them beside the managed
+  ones and never in their place: the managed instruction file comes first and no
+  setting of the user leaves it out, and a managed skill wins over another of the
+  same name. The next start covers the two places again.
+- A program the lead starts in a nested sandbox sees the files the lead shows it
+  there. The covers hold for the lead's own sandbox, not for what the lead builds
+  inside it.
+
+For codex nothing changed: the profile knows no managed place for its
+instruction file and skills, and none is guessed.
 
 What to make of the covers that do not hold is open for the owner, with nothing
 chosen here: the holder could detect a missing mount from outside before it
-trusts a cover; the instruction file could be placed on the read-only root
-instead of in the writable home; or the immutable flag could be set on the
-covered files (untested). Qualification records the rows (case S8, rewritten for
-R17 in [the harness guide](qualification-lead-sandbox.md#the-r17-note-for-s8)).
+trusts a cover, or the immutable flag could be set on the covered files
+(untested). Qualification records the rows (case S8, rewritten for R17 in
+[the harness guide](qualification-lead-sandbox.md#the-r17-note-for-s8)).
 
 The cost, stated plainly: user namespaces stay available inside the lead's
 sandbox. Code in the sandbox can create them, and through them reach kernel code
@@ -977,13 +1000,15 @@ A cover in a lead-writable folder can be stripped from inside, not only renamed.
 A lead with a nested user and mount namespace can detach a cover whose mount
 point lies in a folder it can write and then replace the name below it (see
 [Nested sandboxes](#nested-sandboxes-owner-decision-r17)). So `.git/config`,
-`.git/hooks`, `.git/info`, the extra tree placeholders, the instruction file at
-`/home/lead/.claude/CLAUDE.md` and the skills folder are what the lead is given
-at the start, not a guarantee about what a running lead reads later: the SHA-256
-hashes the start-up card carries are of the files as they were handed over, not
-of what lies below the cover once the lead has run. The covers whose mount point
-is on the read-only root (`/etc/passwd`, the managed-settings file, everything
-below `/ataniq` and `/coord`) cannot be stripped this way.
+`.git/hooks`, `.git/info`, the extra tree placeholders and, except in the user
+mode of claude, the instruction file and the skills folder in the config folder
+are what the lead is given at the start, not a guarantee about what a running
+lead reads later: the SHA-256 hashes the start-up card carries are of the files
+as they were handed over, not of what lies below the cover once the lead has run.
+The covers whose mount point is on the read-only root (`/etc/passwd`, the
+managed-settings file, everything below `/ataniq` and `/coord`, and in the user
+mode of claude the instruction file and the skills folder) cannot be stripped
+this way.
 
 ## The environment allowlist
 
@@ -1845,16 +1870,18 @@ For the owner (O) and for qualification (Q). Each is stated in the package named
     can strip any read-only cover that lies in a folder it can write and put its
     own file below it (see
     [Nested sandboxes](#nested-sandboxes-owner-decision-r17)): `.git/config`,
-    `.git/hooks`, `.git/info`, the extra tree placeholders, the instruction file
-    and the skills folder. These are what the lead is given at the start; the
-    card's SHA-256 hashes are of that moment, not of what a running lead reads
-    later. The read-only binds are defence in depth, and the primary rule (no
+    `.git/hooks`, `.git/info`, the extra tree placeholders, and the instruction
+    file and the skills folder in the config folder. These are what the lead is
+    given at the start; the card's SHA-256 hashes are of that moment, not of what
+    a running lead reads later. In the user mode of claude the instruction file
+    and the skills are closed: they lie on the read-only root, and only empty
+    covers are in the config folder. For the root mode and for codex they are
+    open. The read-only binds are defence in depth, and the primary rule (no
     owner-side tool uses a lead's tree) is not enforced here. Ways to close it are
-    open for the owner, none chosen: detect a missing cover from outside, place
-    the instruction file on the read-only root, or set the immutable flag on the
-    covered files (untested). Case S16 and the intake cover the tree;
-    [the lead intake guide](lead-intake.md) says what the built intake does with
-    a lead's tree.
+    open for the owner, none chosen: detect a missing cover from outside, or set
+    the immutable flag on the covered files (untested). Case S16 and the intake
+    cover the tree; [the lead intake guide](lead-intake.md) says what the built
+    intake does with a lead's tree.
 14. **Checks at one moment (Q).** The mount-point and source checks are made right
     before the start; nothing here closes the gap between a check and the launch
     except an empty control group, which the holder has to prove. For a bind
