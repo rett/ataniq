@@ -396,8 +396,20 @@ proves little. Its reading is therefore stricter:
   before the seconds, `✻ Cogitated for 10m 53s · done 2:32 PM`. Every other form
   counts as working, so the line can only make a screen less idle: also one with
   hours, and one with a weekday before the clock, which was recorded only further
-  up, over an older turn. The recorded interrupted turn left no such line. 2.1.325 is read
-  without this line, because its footer shows the state.
+  up, over an older turn. The recorded interrupted turn left no such line.
+
+  Over a composer that holds something, this line and the report are all that stop
+  the Enter. So there every row of the bottom window (20 rows) counts, not the last
+  block alone: any row above the composer that starts at the first column with a
+  sign means that the client works, also with a tool line or an indented block
+  printed below it. Every recorded screen has the working line last, so this is a
+  precaution. The finished lines of older turns stay on the screen and are passed
+  over, in the forms above and with a weekday before the clock. Over an empty
+  composer the last block alone decides.
+
+  All of this holds for 2.1.351 only. 2.1.325 is read without this line, because its
+  footer shows the state, and no screen of it was recorded that works over a filled
+  composer.
 - **Menus.** Settings, help and the model picker have no rule line directly above
   the last row, so their screens are unknown. The two start questions (the folder,
   a key in the environment) are not on the alternate screen and are unknown too.
@@ -1425,7 +1437,12 @@ bluntly as we can state them.
   a clock of 24 hours. The longest turn that was recorded to its end took less
   than 11 minutes. A line with a weekday was recorded only over an older turn, so
   whether a lead that rests until the next day shows one is open. The lead reads as
-  before when anything else is printed below it.
+  before when anything else is printed below it, but only over an empty composer.
+  Over a filled one such a row counts as long as it is in the bottom 20 rows, unless
+  it is a finished line in a recorded form. So after a turn of an hour or more and a
+  short one, the first check can pass and the second one refuse: the message then
+  stays in the composer without its Enter, the command ends `not submitted`, and a
+  person has to act.
 - **Every recorded claude screen is from the fullscreen renderer.** claude
   2.1.325 draws either with a fullscreen renderer on the alternate screen or
   with a classic one on the main screen, and it chooses per process: the

@@ -23,7 +23,7 @@ import (
 // for on its screens too, because a mark only ever makes a screen look less idle.
 //
 // Rows above the box are not read, except for the marks, the shell status line
-// and, for 2.1.351, the working line (see workingLine). A menu that opens there
+// and, for 2.1.351, the working line (workingLine, workingRow). A menu that opens there
 // leaves the composer in place, with what was typed or pasted in it. The recorded
 // menu of a typed "/" is a composer that holds "/": not empty, and no message, so
 // nothing is pasted or submitted. A pasted message that ends in "@", "@no" or
@@ -61,7 +61,8 @@ type claudeGrammar struct {
 	// and the reading has StateHidden, unless the footer shows one after all.
 	filledShows bool
 	// lineUnread is true when the working line above the composer is not looked
-	// for. Left out, it is, and a line of an unknown form counts as working.
+	// for, neither in the last block nor further up. Left out, it is, and a line of
+	// an unknown form counts as working.
 	lineUnread bool
 	// narrowest is the fewest columns a screen may have; a narrower one is
 	// unknown. A working footer cut at the right edge can be the resting one
@@ -152,6 +153,10 @@ var (
 	// only further up, over an older turn (visible-working-old-finished), and hours
 	// not at all: neither is taken for rest.
 	claudeFinished = regexp.MustCompile(`^✻ \pL+ for (?:(?:[1-9]|[1-5][0-9])m )?[0-9]+s · done [0-9]{1,2}:[0-9]{2} [AP]M$`)
+	// claudeFinishedOlder is the finished line as it may stand over an older turn:
+	// the same, or with a weekday before the clock. Only workingRow asks it. Of the
+	// weekdays only Thursday is recorded.
+	claudeFinishedOlder = regexp.MustCompile(`^✻ \pL+ for (?:(?:[1-9]|[1-5][0-9])m )?[0-9]+s · done (?:(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day )?[0-9]{1,2}:[0-9]{2} [AP]M$`)
 )
 
 // claudeSigns are the turning signs that start the working line. The ASCII '*' is
@@ -172,7 +177,7 @@ const claudeSigns = "·✢✳✶✻✽*"
 // can only make a screen less idle. False proves nothing: a high composer can
 // push the line off the screen.
 func (g *grid) workingLine(upper int) bool {
-	gap := func(i int) bool { return blank(g.rows[i]) || leadingSpaces(g.rows[i]) >= g.cols/2 }
+	gap := g.gap
 	// block returns the first row of the block that ends at row i.
 	block := func(i int) int {
 		for i > 0 && leadingSpaces(g.rows[i]) > 0 && !gap(i-1) {
@@ -198,6 +203,36 @@ func (g *grid) workingLine(upper int) bool {
 		return false
 	}
 	return top != i || !claudeFinished.MatchString(string(row))
+}
+
+// gap reports whether a row separates two blocks above the composer: it is blank or
+// holds only a hint at the right edge.
+func (g *grid) gap(i int) bool {
+	return blank(g.rows[i]) || leadingSpaces(g.rows[i]) >= g.cols/2
+}
+
+// workingRow reports whether any of the bottom rows above the composer, whose upper
+// rule is row upper, starts at the first column with a sign and is no finished line
+// on a row of its own. It is for a composer that holds something: the footer then
+// hides the state, and an Enter may follow. workingLine reads the last block only,
+// so a row that the client prints below its line would hide a turn from it. The
+// finished lines of older turns stay in the transcript, so here one with a weekday
+// counts as finished too.
+//
+// It is asked beside workingLine and never in its place, so it can only make a
+// screen less idle.
+func (g *grid) workingRow(upper int) bool {
+	for i := g.windowStart(); i < upper; i++ {
+		row := trimRight(g.rows[i])
+		if len(row) == 0 || !strings.ContainsRune(claudeSigns, row[0]) {
+			continue
+		}
+		wraps := leadingSpaces(g.rows[i+1]) > 0 && !g.gap(i+1)
+		if wraps || !claudeFinishedOlder.MatchString(string(row)) {
+			return true
+		}
+	}
+	return false
 }
 
 // claudeMarks finds the marks of an open dialog in the bottom rows. A mark
@@ -327,10 +362,6 @@ func (c claude) Read(s Snapshot) Reading {
 			r.BackgroundTask = true
 		}
 	}
-	if !foot.working && !c.lineUnread && g.workingLine(upper) {
-		r.Working = true
-		r.Notes = append(r.Notes, "working by the line above the composer; the footer does not show it")
-	}
 	text := composerText(box, 2)
 	switch {
 	case len(box) == 1 && text == "" && emptyCursor(s, upper+1):
@@ -342,6 +373,13 @@ func (c claude) Read(s Snapshot) Reading {
 		r.ComposerText = text
 	}
 	r.PastedMarker = strings.Contains(r.ComposerText, "[Pasted text #")
+	// Blanks are held only where a visible cursor shows that they were typed: a
+	// blank row with the cursor hidden or elsewhere cannot tell.
+	holds := !r.ComposerEmpty && (text != "" || len(box) > 1 || r.CursorInComposer)
+	if !foot.working && !c.lineUnread && (g.workingLine(upper) || holds && g.workingRow(upper)) {
+		r.Working = true
+		r.Notes = append(r.Notes, "working by the line above the composer; the footer does not show it")
+	}
 	if foot.paste {
 		if r.ComposerEmpty || !r.PastedMarker {
 			return unknown("paste footer without a pasted-text marker in the composer")
@@ -353,9 +391,6 @@ func (c claude) Read(s Snapshot) Reading {
 		r.Notes = append(r.Notes, "paste footer: the working hint and the shell count are not shown, so Working and BackgroundTask are not observed; take the working state from the OSC 7501 report")
 		return r
 	}
-	// Blanks are held only where a visible cursor shows that they were typed: a
-	// blank row with the cursor hidden or elsewhere cannot tell.
-	holds := !r.ComposerEmpty && (text != "" || len(box) > 1 || r.CursorInComposer)
 	if holds && foot.blankOnly {
 		return unknown("the agents hint in the footer below a composer that holds something")
 	}

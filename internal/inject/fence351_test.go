@@ -222,6 +222,28 @@ func TestFenceStar351(t *testing.T) {
 	}
 }
 
+// TestFenceLineFurtherUp351: a turn starts after the paste, its report is lost or
+// late, and the client prints a tool line below its working line. The line is still
+// seen over the pasted text: there is a paste and no Enter.
+func TestFenceLineFurtherUp351(t *testing.T) {
+	for name, m := range map[string]Message{
+		"one line":    {Text: message("m1", "").Header, Header: message("m1", "").Header},
+		"three lines": {Text: sampleText, Header: strings.SplitN(sampleText, "\n", 2)[0]},
+		"collapsed":   message("m2", "one\ntwo\nthree\nfour\nfive"),
+	} {
+		for _, late := range []bool{false, true} {
+			f := newFake351(t)
+			f.line = []string{"* Manifesting… (12s · ↓ 775 tokens)", "", "● Running ./check.sh"}
+			f.at(stepSettle2, evTurn(late))
+			res := deliver(t, f, m)
+			wantResult(t, res, WrittenPaste, OutcomeNotSubmitted)
+			if !hasFailed(res.After, "state working") || len(f.submissions) != 0 {
+				t.Errorf("%s, late %v: failed %q, submissions %q", name, late, res.After.Failed, f.submissions)
+			}
+		}
+	}
+}
+
 // TestFenceSecondCheckHeader: an idle that rests on the report alone passes the
 // second check with this message in a composer that the first check read as empty.
 // The header of an older message, or a message that was there before the paste,
