@@ -1,14 +1,14 @@
 // Package sendtable holds the send table: the runtime, version, permission
-// mode and managed settings file that a message may be sent to, each row a
-// candidate or qualified. Sendable reads it.
+// mode, managed settings file and environment that a message may be sent to,
+// each row a candidate or qualified. Sendable reads it.
 //
 // It is apart from the table of tested versions in package versions. A tested
 // version says only that the fence can read the version's screens. A send row
 // says that sending under that one configuration is on trial or qualified. A
-// row counts only for a version the tested table lists. The send table has no
-// row yet, so nothing is sendable. The managed holder of a dev launch build
-// calls Sendable at each start (cmd/ataniq-holder/managed_inject_linux.go)
-// and takes messages only for a key it accepts.
+// row counts only for a version the tested table lists. The send table has one
+// row, a candidate. The managed holder of a dev launch build calls Sendable at
+// each start (cmd/ataniq-holder/managed_inject_linux.go) and takes messages only
+// for a key it accepts.
 //
 // A candidate row counts only in a dev launch build. That is decided when the
 // package is built, by the constant sendCandidates: send_devlaunch.go, built
@@ -22,13 +22,18 @@
 package sendtable
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"slices"
+	"strings"
 
 	"ataniq/internal/inject/versions"
 )
 
 // SendKey names what a message may be sent to: one runtime, in one version
-// and one permission mode, started under one managed settings file.
+// and one permission mode, started under one managed settings file and in one
+// environment.
 type SendKey struct {
 	// Runtime is the runtime's key, as in versions.Entry.
 	Runtime string
@@ -40,6 +45,20 @@ type SendKey struct {
 	// SettingsSHA256 is the SHA-256 of the managed settings file, 64
 	// lower-case hex digits.
 	SettingsSHA256 string
+	// AgentEnvSHA256 is EnvSHA256 of the environment the agent was started
+	// with. A client can draw another screen under another variable, so a row
+	// holds only for the environment its screens were recorded in.
+	AgentEnvSHA256 string
+}
+
+// EnvSHA256 is the hash of an environment for SendKey.AgentEnvSHA256: the
+// SHA-256, 64 lower-case hex digits, of the NAME=VALUE entries, sorted, joined
+// with a line feed, and one line feed at the end. The order of pairs does not
+// count, as it does not for the profile digest. An entry must hold no line feed:
+// the sandbox profile refuses a value with one.
+func EnvSHA256(pairs []string) string {
+	sum := sha256.Sum256([]byte(strings.Join(slices.Sorted(slices.Values(pairs)), "\n") + "\n"))
+	return hex.EncodeToString(sum[:])
 }
 
 // SendState says how far the sending of messages is qualified for a row.
@@ -59,9 +78,20 @@ type SendRow struct {
 	State SendState
 }
 
-// sendTable lists every combination a message may be sent to. It has no row
-// yet.
-var sendTable []SendRow
+// sendTable lists every combination a message may be sent to.
+var sendTable = []SendRow{
+	// The managed Claude lead of the dev agent kit, on trial: it counts only in
+	// a dev launch build. The settings file is
+	// packs/claude/sandbox/dev/2.1.351/managed-settings.json, the environment
+	// that of the kit's Claude profile.
+	{SendKey: SendKey{
+		Runtime:        "claude",
+		Version:        "2.1.351",
+		PermissionMode: "acceptEdits",
+		SettingsSHA256: "8594871745a84d00107e2597021f47573d99b19ccf99077ff46fa7692bc5b6a2",
+		AgentEnvSHA256: "4cd921f93fed5e118a47e8cc244b79f25025d3bfbc55f85d5bcb0693113a30d8",
+	}, State: SendCandidate},
+}
 
 // Sendable returns nil when the send table has a row for exactly this key and
 // the row counts in this build. Every other answer is an error that begins
@@ -74,11 +104,11 @@ func Sendable(key SendKey) error {
 // sendable is Sendable over the rows given, with candidates saying whether a
 // candidate row counts.
 func sendable(rows []SendRow, key SendKey, candidates bool) error {
-	if key.Runtime == "" || key.Version == "" || key.PermissionMode == "" || key.SettingsSHA256 == "" {
-		return notSendable("the lead's runtime, version, permission mode or managed settings file is not known")
+	if key.Runtime == "" || key.Version == "" || key.PermissionMode == "" || key.SettingsSHA256 == "" || key.AgentEnvSHA256 == "" {
+		return notSendable("the lead's runtime, version, permission mode, managed settings file or environment is not known")
 	}
 	// The reason names the first part of the key that no row goes along with.
-	var runtime, version, mode bool
+	var runtime, version, mode, settings bool
 	for _, r := range rows {
 		if r.SendKey == key {
 			if _, ok := versions.Lookup(key.Runtime, key.Version); !ok {
@@ -88,11 +118,15 @@ func sendable(rows []SendRow, key SendKey, candidates bool) error {
 		}
 		sameRuntime := r.Runtime == key.Runtime
 		sameVersion := sameRuntime && r.Version == key.Version
+		sameMode := sameVersion && r.PermissionMode == key.PermissionMode
 		runtime = runtime || sameRuntime
 		version = version || sameVersion
-		mode = mode || sameVersion && r.PermissionMode == key.PermissionMode
+		mode = mode || sameMode
+		settings = settings || sameMode && r.SettingsSHA256 == key.SettingsSHA256
 	}
 	switch {
+	case settings:
+		return notSendable("sending messages is not qualified with the environment this lead was started with")
 	case mode:
 		return notSendable("sending messages is not qualified with the managed settings file this lead was started with")
 	case version:

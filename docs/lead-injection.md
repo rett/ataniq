@@ -29,7 +29,8 @@ per epoch, with no queue (see [the canary slice guide](canary-slice.md)). In a
 build with the `ataniq_devlaunch` tag, the managed holder attaches the
 status-report hook to every session, and delivers the daemon's desk sends
 through the fence only for a start that its send table takes. That table has
-no row yet (see
+one row, on trial, for the Claude lead of the dev agent kit (see
+[The send table](#the-send-table) and
 [the lead holder guide](lead-holder.md#in-a-dev-launch-build)). Release builds
 contain neither. The scratch-only holder of
 [the lead holder guide](lead-holder.md) answers an `inject` request with
@@ -118,7 +119,8 @@ These are the nine rules, with the place that enforces each.
 
 A row says that a version can be read. Whether a message may be sent to it is a
 second question only in the dev launch build: its managed holder also asks the
-send table, which is apart from this one and has no row. A canary build does not
+[send table](#the-send-table), which is apart from this one and has one row, a
+candidate for claude 2.1.351. A canary build does not
 ask the send table. There a row of this table is all that lets the fence try a
 delivery on a version, and only its two checks then decide what is written. For
 a live agent with `inject` on, the canary's config takes no `footer_mode` but
@@ -220,6 +222,48 @@ claude also has its own grammar.
 An entry is never added without its fixtures. Until it is, the version is
 untested and stays refused with `untested version`, as every unknown version
 does.
+
+## The send table
+
+`internal/inject/sendtable` says to which leads a message may be sent. Only the
+managed holder of a dev launch build asks it. A row counts only for a start that
+is equal to it in all five parts of its key:
+
+| Part | What it is |
+| --- | --- |
+| Runtime and version | Those of the lead's inputs. The version must be in the tested table. |
+| Permission mode | The mode the lead was started in. |
+| Managed settings | The SHA-256 of the managed settings file. |
+| Environment | The SHA-256 of the agent's own environment entries (`agent.env`) and of `TERM`, `COLORTERM` and `LANG`: the `NAME=VALUE` entries sorted, joined with a line feed, with one line feed at the end. |
+
+The environment is in the key because it decides what the client draws: without
+`CLAUDE_CODE_ACCESSIBILITY=1` the cursor is hidden and the lead never reads idle.
+`TZ` is not in it, since it differs by machine and only moves the text of a clock.
+The variables that the sandbox profile itself sets are not in it either.
+
+A row is `qualified` or a `candidate`. A candidate is on trial and counts only in
+a dev launch build. The table has one row, a candidate: the managed Claude lead
+of the dev agent kit, claude 2.1.351 in the mode `acceptEdits`, with the
+[dev profile's settings file](../packs/claude/sandbox/dev/2.1.351/README.md) and
+the environment the kit writes. A change of that file or of that environment
+needs a new row.
+
+What stays refused:
+
+- Every release, canary and owner channel build gets nothing from this table.
+- Every other version, permission mode, settings file or environment, a lead
+  started before the kit set the visible cursor included, and a launch whose
+  capture part was not taken.
+- A lead of the row's own kind that works, has a task open, reports an error,
+  shows another mode, is narrower than 80 columns, holds text in its composer, or
+  rests under a finished line with hours or a weekday (see
+  [Why nothing can be sent until a person acts](#why-nothing-can-be-sent-until-a-person-acts)).
+
+One limit is not a refusal. A survey, a notice of a signed-in session or an
+indented question above a blank composer is not recorded and reads idle. Until
+such a screen is recorded, sending stays in attended sittings (see
+[What must be checked live before use](#what-must-be-checked-live-before-use)).
+The removal of the caller's own text stays off, and a message approves nothing.
 
 ## Idle classification
 
@@ -386,7 +430,8 @@ probably do not fit its permission dialog: the start questions of this version e
 in the lower-case line `enter to confirm · esc to cancel`, and the mark is
 `Esc to cancel`. Such a dialog would read as an unknown screen, and the lead as
 `unknown` and not `blocked`, unless the report says `blocked`. Nothing is written
-in either case. There is no send row for this version yet, and no canary run
+in either case. [The send table](#the-send-table) has one row for this version, a
+candidate that counts only in a dev launch build. No canary run
 delivers to its live client. Pass A is no such run: it takes two recorded
 screens of this version through the fence with a stand-in.
 
@@ -1547,7 +1592,7 @@ bluntly as we can state them.
   a start its send table takes, after its own checks of the message ID, the
   header, the body and the characters (see
   [the lead holder guide](lead-holder.md#in-a-dev-launch-build)); the table
-  has no row yet. The handler that does this builds with the `ataniq_canary`
+  has one row, a candidate. The handler that does this builds with the `ataniq_canary`
   or the `ataniq_devlaunch` tag, never in a build without a tag, and only
   those two holders give it a deliverer.
 - The notices to the owner, including "this lead is waiting for an approval".

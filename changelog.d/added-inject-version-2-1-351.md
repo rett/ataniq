@@ -15,7 +15,8 @@
   or lost and when the line starts with the plain sign `*`. The line that a
   finished turn of seconds or minutes leaves there counts as rest. The menus,
   panels and start questions of the version never read as an idle, empty
-  composer. No permission dialog is recorded for it. On the managed path nothing
-  becomes sendable by this, because the send table has no row. A canary build
+  composer. No permission dialog is recorded for it. On the managed path the
+  entry alone makes nothing sendable: the send table decides, and it takes one
+  profile of this version, on trial, in a dev launch build. A canary build
   does not ask that table: there the entry lets the fence try a delivery on this
   version. The reading of 2.1.325 is unchanged.

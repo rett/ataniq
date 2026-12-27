@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -129,6 +130,20 @@ func (c *injCodes) got() []string {
 	return slices.Clone(c.codes)
 }
 
+// injEnvironment is the terminal of the inner inputs of m, and the SHA-256 of
+// the environment that a key of m names: the agent's own entries as the file
+// writes them, and the three variables of the terminal.
+func injEnvironment(m managedprovision.Managed) (sandboxstart.Terminal, string) {
+	var in struct {
+		Terminal sandboxstart.Terminal `json:"terminal"`
+	}
+	if err := json.Unmarshal(m.Inputs, &in); err != nil {
+		panic(fmt.Sprintf("the inner inputs of a test do not decode: %v", err))
+	}
+	env := append([]string{"LANG=" + in.Terminal.Lang, "COLORTERM=" + in.Terminal.ColorTerm, "TERM=" + in.Terminal.Term}, m.Agent.Env...)
+	return in.Terminal, sendtable.EnvSHA256(env)
+}
+
 // injLaunch is the launch facts of m, with the tested runtime and version and
 // the fixture's settings digest, and the send key they make.
 func injLaunch(t *testing.T, m managedprovision.Managed) (partLaunch, sendtable.SendKey) {
@@ -147,11 +162,13 @@ func injLaunchRaw(m managedprovision.Managed, raw []byte) (partLaunch, sendtable
 	tested := injTested()
 	in := sandboxstart.Inputs{Runtime: tested.Runtime, RuntimeVersion: tested.Version, AgentArgv: slices.Clone(m.Agent.Argv)}
 	in.Sources.ManagedSettingsSHA256 = sha256Hex(testSettingsBytes)
+	terminal, env := injEnvironment(m)
+	in.Terminal, in.AgentEnv = terminal, sandboxstart.AgentEnvOf(m.Agent.Env)
 	mode := ""
 	if m.Card != nil {
 		mode = m.Card.Provider.PermissionMode
 	}
-	key := sendtable.SendKey{Runtime: tested.Runtime, Version: tested.Version, PermissionMode: mode, SettingsSHA256: in.Sources.ManagedSettingsSHA256}
+	key := sendtable.SendKey{Runtime: tested.Runtime, Version: tested.Version, PermissionMode: mode, SettingsSHA256: in.Sources.ManagedSettingsSHA256, AgentEnvSHA256: env}
 	codes := &injCodes{}
 	return partLaunch{Inputs: sandboxstart.ManagedInputs{Inputs: in, Raw: raw}, Note: func(string) {}, Journal: codes.journal}, key, codes
 }
@@ -260,7 +277,14 @@ func injRig(t *testing.T, fake *injFake) *srig {
 	r.writeInputs(func(inner map[string]any, m *managedprovision.Managed) {
 		inner["runtime"], inner["runtime_version"] = tested.Runtime, tested.Version
 		m.Agent.Argv = injKitArgv(m.Agent.Argv[0], m.Card.Provider.PermissionMode)
-		key = sendtable.SendKey{Runtime: tested.Runtime, Version: tested.Version, PermissionMode: m.Card.Provider.PermissionMode, SettingsSHA256: sha256Hex(testSettingsBytes)}
+		// The rig encodes inner into the file after this function.
+		written := *m
+		var err error
+		if written.Inputs, err = json.Marshal(inner); err != nil {
+			t.Fatal(err)
+		}
+		_, env := injEnvironment(written)
+		key = sendtable.SendKey{Runtime: tested.Runtime, Version: tested.Version, PermissionMode: m.Card.Provider.PermissionMode, SettingsSHA256: sha256Hex(testSettingsBytes), AgentEnvSHA256: env}
 	})
 	r.approveInputs()
 	injWithSendable(t, key)
@@ -328,14 +352,16 @@ func TestManagedInjectPartOrder(t *testing.T) {
 }
 
 // TestManagedInjectNotSendable: with a table that takes one key, each of the
-// four parts of the key changed alone in what the start verified (the
-// inputs' runtime, version and settings digest, the card's mode) is not
-// sendable; and so is a launch without a card, with an empty mode, with
+// five parts of the key changed alone in what the start verified (the
+// inputs' runtime, version, settings digest and environment, the card's mode)
+// is not sendable; and so is a launch without a card, with an empty mode, with
 // arguments that are not in the agent kit's form or name another mode than
 // the card (the mode missing, in another word, only in the first argument,
 // the two-word form), without the one status-report hook (none or two),
-// without a handed-over tracker, and one under the real send table, which has
-// no row. The part then gives no deliverer and no status answer, so the
+// without a handed-over tracker, and one under the real send table, whose one
+// row names another version and another mode than the fixture's key
+// (TestManagedInjectKitKeySendable has the launch it takes). TZ is no part of
+// the key: another one stays sendable. The part then gives no deliverer and no status answer, so the
 // handler answers disabled and the status says no. A launch that matches, its
 // arguments in the kit's form, is the control. The prepare writes no journal
 // line; the start step of each case writes exactly one, the word of the
@@ -373,11 +399,20 @@ func TestManagedInjectNotSendable(t *testing.T) {
 		{name: "the two-word form", edit: func(m *managedprovision.Managed) {
 			m.Agent.Argv = []string{m.Agent.Argv[0], "--permission-mode", m.Card.Provider.PermissionMode}
 		}, reason: injectBadArgv},
-		// Each of the four parts of the key changed alone, in what the start
+		// Each of the five parts of the key changed alone, in what the start
 		// verified, while the table takes the unchanged key.
 		{name: "another runtime", inputs: func(in *sandboxstart.Inputs) { in.Runtime = otherRuntime }, reason: injectNotInTable},
 		{name: "another version", inputs: func(in *sandboxstart.Inputs) { in.RuntimeVersion = tested.Version + ".1" }, reason: injectNotInTable},
 		{name: "another settings digest", inputs: func(in *sandboxstart.Inputs) { in.Sources.ManagedSettingsSHA256 = hexOf('e', 64) }, reason: injectNotInTable},
+		{name: "another environment value", inputs: func(in *sandboxstart.Inputs) { in.AgentEnv[0].Value += "0" }, reason: injectNotInTable},
+		{name: "an entry missing", inputs: func(in *sandboxstart.Inputs) { in.AgentEnv = in.AgentEnv[1:] }, reason: injectNotInTable},
+		{name: "an entry more", inputs: func(in *sandboxstart.Inputs) {
+			in.AgentEnv = append(in.AgentEnv, sandboxstart.AgentEnvOf([]string{"SAMPLE_MORE=1"})...)
+		}, reason: injectNotInTable},
+		{name: "another TERM", inputs: func(in *sandboxstart.Inputs) { in.Terminal.Term += "-256color" }, reason: injectNotInTable},
+		{name: "another COLORTERM", inputs: func(in *sandboxstart.Inputs) { in.Terminal.ColorTerm += "x" }, reason: injectNotInTable},
+		{name: "another LANG", inputs: func(in *sandboxstart.Inputs) { in.Terminal.Lang += "x" }, reason: injectNotInTable},
+		{name: "another TZ", inputs: func(in *sandboxstart.Inputs) { in.Terminal.TZ += "UTC" }, sendable: true, reason: injectSendable},
 		{name: "another mode on the card, also in the arguments", edit: func(m *managedprovision.Managed) {
 			// The card and the kit's form agree on plan, so the grammar
 			// takes the arguments, and it is the table, which takes the
@@ -476,7 +511,7 @@ func TestManagedInjectNotSendable(t *testing.T) {
 		r.approveInputs()
 		releasedRun(t, r)
 		if ic := injServed(t, r); ic.Deliverer != nil || ic.TakesMessages != nil {
-			t.Error("the real send table, which has no row, gave the service a deliverer")
+			t.Error("the real send table, which has no row for the fixture's key, gave the service a deliverer")
 		}
 		if got := injPartLines(r); len(got) != 0 {
 			t.Errorf("the inject part's lines are %v", got)
@@ -484,14 +519,112 @@ func TestManagedInjectNotSendable(t *testing.T) {
 	})
 }
 
+// injKitLaunch is the launch facts of the agent kit's golden in dir: the inner
+// inputs of its managed file, with the agent's arguments and environment set as
+// the managed start sets them (sandboxstart.JudgeManaged). Nothing in it comes
+// from the test but edit, which changes the file before it is encoded again; a
+// nil edit takes the golden's own bytes.
+func injKitLaunch(t *testing.T, dir string, edit func(m *managedprovision.Managed)) (partLaunch, *injCodes) {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "qualification", "devlaunch", "agent-kit-self-test", dir, "lead.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := managedprovision.Decode(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if edit != nil {
+		edit(&m)
+		if raw, err = managedprovision.Encode(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var in sandboxstart.Inputs
+	if err := json.Unmarshal(m.Inputs, &in); err != nil {
+		t.Fatal(err)
+	}
+	in.AgentArgv, in.AgentEnv = slices.Clone(m.Agent.Argv), sandboxstart.AgentEnvOf(m.Agent.Env)
+	codes := &injCodes{}
+	return partLaunch{Inputs: sandboxstart.ManagedInputs{Inputs: in, Raw: raw}, Note: func(string) {}, Journal: codes.journal}, codes
+}
+
+// TestManagedInjectKitKeySendable: under the real send table the agent kit's
+// provider lead is sendable, in its first start and in both forms of an update:
+// the part gives a deliverer and a status answer, and its start writes the one
+// word sendable. The same launch without the setting that keeps the cursor
+// visible, of an older version, in the mode default on the card and in the
+// arguments, or with another settings file gives none and writes
+// not-sendable-table. The kit's stand-in lead, whose arguments are not a
+// provider lead's, is refused before the table.
+func TestManagedInjectKitKeySendable(t *testing.T) {
+	provider := "golden-" + injTested().Runtime
+	withoutCursor := func(m *managedprovision.Managed) {
+		n := len(m.Agent.Env)
+		m.Agent.Env = slices.DeleteFunc(slices.Clone(m.Agent.Env), func(kv string) bool {
+			return strings.HasSuffix(kv, "_ACCESSIBILITY=1")
+		})
+		if len(m.Agent.Env) != n-1 {
+			t.Errorf("%d entries of %d are left, want one less", len(m.Agent.Env), n)
+		}
+	}
+	defaultMode := func(m *managedprovision.Managed) {
+		old := injModeOption + m.Card.Provider.PermissionMode
+		m.Card.Provider.PermissionMode = "default"
+		m.Agent.Argv = slices.Clone(m.Agent.Argv)
+		i := slices.Index(m.Agent.Argv, old)
+		if i < 0 {
+			t.Fatalf("the golden's arguments %q lack %q", m.Agent.Argv, old)
+		}
+		m.Agent.Argv[i] = injModeOption + "default"
+	}
+	for _, c := range []struct {
+		name, dir string
+		edit      func(m *managedprovision.Managed)
+		inputs    func(in *sandboxstart.Inputs)
+		want      string
+	}{
+		{name: "the first start", dir: provider, want: injectSendable},
+		{name: "an update with a fresh start", dir: "golden-update-fresh", want: injectSendable},
+		{name: "an update that continues", dir: "golden-update-continue", want: injectSendable},
+		{name: "without the visible cursor", dir: provider, edit: withoutCursor, want: injectNotInTable},
+		{name: "an older version", dir: provider, inputs: func(in *sandboxstart.Inputs) { in.RuntimeVersion = "2.1.325" }, want: injectNotInTable},
+		{name: "the mode default", dir: provider, edit: defaultMode, want: injectNotInTable},
+		{name: "another settings file", dir: provider, inputs: func(in *sandboxstart.Inputs) { in.Sources.ManagedSettingsSHA256 = hexOf('e', 64) }, want: injectNotInTable},
+		{name: "the stand-in", dir: "golden", want: injectBadArgv},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			l, codes := injKitLaunch(t, c.dir, c.edit)
+			if c.inputs != nil {
+				c.inputs(&l.Inputs.Inputs)
+			}
+			tracker := &osc7501.Tracker{}
+			ic, start := injPrepared(t, l, tracker, []session.OSCHook{injectbridge.Hook(tracker, nil)})
+			sendable := c.want == injectSendable
+			if (ic.Deliverer != nil) != sendable || (ic.TakesMessages != nil) != sendable {
+				t.Errorf("a deliverer %v and a status answer %v are given, want both %v", ic.Deliverer != nil, ic.TakesMessages != nil, sendable)
+			}
+			if start == nil {
+				t.Fatal("the part has no start step, which writes its journal line")
+			}
+			injWithInner(t, &injFake{})
+			injStarted(t, l, start, sendable)
+			if got := codes.got(); !slices.Equal(got, []string{c.want}) {
+				t.Errorf("the part's journal lines are %q, want the one line %q", got, c.want)
+			}
+		})
+	}
+}
+
 // TestManagedInjectCheckOrder: the part's checks run in one order, card,
 // arguments, tracker, status-report hook, send table, and the one journal
 // line is the word of the first that refused. Each case fails two
 // neighbouring checks at once, so that only the order tells which word the
 // line carries, and the table takes the key of the unchanged launch in every
-// case but the last two, where the real table, which has no row, refuses it.
-// A swap of two checks fails the case of that pair. The words are compared
-// with the code's constants, and each case writes exactly one line.
+// case but the last two, where the real table, which has no row for the
+// fixture's version and mode, refuses it. A swap of two checks fails the case of
+// that pair. The words are compared with the code's constants, and each case
+// writes exactly one line.
 func TestManagedInjectCheckOrder(t *testing.T) {
 	tracker := &osc7501.Tracker{}
 	hook := injectbridge.Hook(tracker, nil)
