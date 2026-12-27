@@ -332,6 +332,24 @@ func TestReadLog(t *testing.T) {
 	}
 }
 
+// lockedBuffer is the journal of several connections.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 // TestThroughBothHalves sends each kind through a real socket to the service,
 // repeats a delivery, and shows the service's own refusals to the caller.
 func TestThroughBothHalves(t *testing.T) {
@@ -345,8 +363,7 @@ func TestThroughBothHalves(t *testing.T) {
 		}
 	}
 	box := filepath.Join(root, "ataniq", "mail-in", "p")
-	var mu sync.Mutex
-	var journal bytes.Buffer
+	var journal lockedBuffer
 	socket := listen(t, func(c *net.UnixConn) {
 		f, err := c.File()
 		if err != nil {
@@ -354,14 +371,10 @@ func TestThroughBothHalves(t *testing.T) {
 			return
 		}
 		defer f.Close()
-		var errw bytes.Buffer
 		mailboxserve.Run(mailboxserve.Config{Project: "p", Role: "r", ViewRoot: root,
 			Mount:      func(*os.File) (bool, bool, error) { return true, false, nil },
 			Interfaces: func() ([]net.Interface, error) { return nil, nil },
-		}, f, f, &errw)
-		mu.Lock()
-		defer mu.Unlock()
-		journal.Write(errw.Bytes())
+		}, f, f, &journal)
 	})
 	result, err := mailboxwire.FormatResult(mailboxwire.Result{V: 1, Nonce: nonce, Outcome: mailboxwire.Unclear,
 		RunOutcome: mailboxwire.RunNone, At: "2030-01-02T03:04:05Z"})
@@ -397,8 +410,7 @@ func TestThroughBothHalves(t *testing.T) {
 	check(t, "a tab", letter, "refused text", 1)
 	letter.Role = "other"
 	check(t, "another role", letter, "refused project", 1)
-	mu.Lock()
-	defer mu.Unlock()
+	// The service writes its line before it answers, so every line is there.
 	if n := strings.Count(journal.String(), "\n"); n != 7 || strings.Contains(journal.String(), nonce) {
 		t.Errorf("the journal has %d lines: %q", n, journal.String())
 	}
