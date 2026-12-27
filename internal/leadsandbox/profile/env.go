@@ -273,8 +273,11 @@ func (in Inputs) Environment() ([]EnvVar, error) {
 
 func (in Inputs) environment() []EnvVar {
 	user := "root"
-	if in.Identity == IdentityOwner {
+	switch in.Identity {
+	case IdentityOwner:
 		user = in.OwnerUser
+	case IdentityUser:
+		user = UserName
 	}
 	pathVal, shell := in.Path, in.Shell
 	if pathVal == "" {
@@ -335,7 +338,8 @@ func (in Inputs) EnvNames() []string {
 
 // profileEnvValues is the name and value of every variable whose value the
 // profile defines, sorted by name: the fixed values, PATH, SHELL, the config
-// variable, the git and Go variables, USER and LOGNAME in root mode, the four
+// variable, the git and Go variables, USER and LOGNAME in the modes whose name
+// is fixed (root and user), the four
 // proxy variables (HTTPS_PROXY, https_proxy, NO_PROXY and no_proxy) under a
 // policy with an egress proxy, and every extra variable. It leaves out what the host terminal or the lead
 // gives: TERM, COLORTERM, LANG, TZ, and USER and LOGNAME in owner mode.

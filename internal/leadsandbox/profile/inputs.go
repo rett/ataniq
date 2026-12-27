@@ -17,6 +17,11 @@ const (
 	IdentityRoot IdentityMode = "root"
 	// IdentityOwner is the stated fallback: the owner's own ids inside.
 	IdentityOwner IdentityMode = "owner"
+	// IdentityUser is a fixed ordinary user inside, UserUID and UserGID with
+	// the name UserName, mapped to the owner outside. It takes no id and no
+	// name from the caller, and the sandbox shows a passwd and a group file of
+	// its own (UserFiles). A lead in this mode can start a nested sandbox.
+	IdentityUser IdentityMode = "user"
 )
 
 // Placeholder is an extra bind target in the lead's work tree, bound read-only
@@ -122,6 +127,13 @@ type Inputs struct {
 
 	// ResolvConf is the resolv.conf file the holder wrote.
 	ResolvConf string
+
+	// PasswdFile and GroupFile are the passwd and the group file the starter
+	// wrote, with the content of IdentityMode.UserFiles. They are required for
+	// IdentityUser and refused for every other mode, which binds the host's
+	// own two files. The package does not read them.
+	PasswdFile string
+	GroupFile  string
 
 	// Network names the network policy of the sandbox: one that
 	// sandboxnet.LookupPolicy knows, which are sandboxnet.PolicyOpen,
@@ -352,8 +364,31 @@ func (in Inputs) checkIdentity() error {
 		if !validLogin(in.OwnerUser) {
 			return refuse("identity", "the %q mode needs the owner's login name ([a-z_][a-z0-9_-]{0,31})", IdentityOwner)
 		}
+	case IdentityUser:
+		if in.OwnerUID != 0 || in.OwnerGID != 0 || in.OwnerUser != "" {
+			return refuse("identity", "owner ids or a name are given for the %q mode, whose ids and name are fixed", IdentityUser)
+		}
 	default:
-		return refuse("identity", "must be %q or %q", IdentityRoot, IdentityOwner)
+		return refuse("identity", "must be %q, %q or %q", IdentityRoot, IdentityUser, IdentityOwner)
+	}
+	return in.checkUserFiles()
+}
+
+// checkUserFiles holds the passwd and group files to the identity mode: both
+// for the mode that shows files of its own, none for a mode that shows the
+// host's.
+func (in Inputs) checkUserFiles() error {
+	_, _, own := in.Identity.UserFiles()
+	for _, f := range []struct{ field, p string }{{"passwd file", in.PasswdFile}, {"group file", in.GroupFile}} {
+		if !own {
+			if f.p != "" {
+				return refuse(f.field, "is given for the %q mode, which shows the host's own", in.Identity)
+			}
+			continue
+		}
+		if err := CheckPath(f.field, f.p); err != nil {
+			return err
+		}
 	}
 	return nil
 }
