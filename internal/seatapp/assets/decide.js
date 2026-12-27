@@ -21,8 +21,10 @@
   var boxes = Array.prototype.slice.call(root.querySelectorAll("input.signoff"));
   var confirmEl = document.getElementById("confirm");
   var confirmAction = document.getElementById("confirm-action");
+  var confirmDoing = document.getElementById("confirm-doing");
   var goBtn = document.getElementById("confirm-go");
   var cancelBtn = document.getElementById("confirm-cancel");
+  var orEl = document.getElementById("or");
   var look = document.getElementById("look");
   var card = root.dataset.card;
   var form = root.dataset.form;
@@ -44,9 +46,12 @@
     reason_long: "The reason is longer than 500 bytes. Shorten it, then tap Deny again.",
     failed: "Something went wrong. Look at the card again."
   };
+  // What the page asks for, in its own fixed words: "start", or "card" on a
+  // page that names nothing.
+  var what = root.dataset.what || "card";
   var ACTIONS = {
-    approve: ["Approve this card?", "Approve with your passkey"],
-    deny: ["Deny this card?", "Deny with your passkey"]
+    approve: ["Approve this " + what + "?", "Approve with your passkey", "You are approving"],
+    deny: ["Deny this " + what + "?", "Deny with your passkey", "You are denying"]
   };
   // The answers to a decision after which the owner may tap again: nothing
   // was decided and the card is as it was.
@@ -75,7 +80,7 @@
   }
 
   function showForm(on) {
-    [approveBtn, denyBtn, reasonEl, reasonLabel, signoffs].forEach(function (el) { if (el) { el.hidden = !on; } });
+    [approveBtn, orEl, denyBtn, reasonEl, reasonLabel, signoffs].forEach(function (el) { if (el) { el.hidden = !on; } });
   }
 
   // back leaves the card as it was: the form again, nothing pending.
@@ -98,6 +103,7 @@
     busy = true;
     showForm(false);
     confirmEl.hidden = true;
+    statusEl.classList.add("answer");
     say(text);
     look.hidden = false;
   }
@@ -164,6 +170,7 @@
     showForm(false);
     confirmAction.textContent = ACTIONS[action][0];
     goBtn.textContent = ACTIONS[action][1];
+    if (confirmDoing) { confirmDoing.textContent = ACTIONS[action][2]; }
     // The last button keeps the look of the button tapped: Deny its outline.
     goBtn.classList.toggle("deny", action === "deny");
     confirmEl.hidden = false;

@@ -77,6 +77,20 @@ to see that gate's Desk.
 | Key removal | Check the passkey ID. Approving removal of the last paired owner key requires owner recovery. |
 | Renew | The seat can display and decide a replacement window for a specific epoch. The managed desk protocol has no renewal request yet. |
 
+The page of a card shows what is asked first, then the code in a tinted
+panel with the time this request ends, then the facts in named groups, and
+the two buttons last. The buttons name what they decide, such as **Approve
+start** and **Deny start**. On a window card the time the window would close
+is a group of its own, apart from the time the request ends. A window starts
+nothing: each start needs its own card. A start card names its lead in the
+heading and its window right below. A launch rule that is not held is marked
+and says **ON** or **WRITABLE**. A card that ended says so at the top. It
+keeps its code, without the instruction to compare it.
+
+After you tap a button, the page asks the question again, such as "Deny this
+window?", with what is asked, the target, the code, the card and its digest.
+No decision is sent until you confirm there with the passkey.
+
 For a desk request, approve only when both the code and the scope match
 what you requested. The short code lets you compare the two screens.
 Approving or denying requires a fresh passkey assertion bound to the card
@@ -117,7 +131,8 @@ The owner needs a live passkey for this gate that is off
    eight words across the three screens. Check the details in the table
    above. The managed gate has no named seat principal. The card shows
    *this gate's owner* for that unbound owner. Deny any unexpected card.
-   To approve, tap **Approve**, confirm and sign with the existing passkey.
+   To approve, tap **Approve key addition**, confirm and sign with the
+   existing passkey.
 5. The daemon syncs `approved` in the control journal, appends the
    credential to `keys.log`, then records `applied`. Only the append makes
    the key usable.

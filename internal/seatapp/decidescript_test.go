@@ -78,8 +78,8 @@ func TestSeatDecideScriptFocusesTheHeading(t *testing.T) {
 
 // TestSeatDecideScriptKeepsTheDenyLook: Deny is the one outlined button of
 // the page, and the confirm button takes its class for a deny and loses it for
-// an approve, before the confirmation is shown. The class changes nowhere
-// else.
+// an approve, before the confirmation is shown. The one other class the script
+// sets is that of the status line, once this page's part has ended.
 func TestSeatDecideScriptKeepsTheDenyLook(t *testing.T) {
 	r := newRig(t)
 	dec := r.do("GET", "/static/decide.js", nil, nil).Body.String()
@@ -88,8 +88,9 @@ func TestSeatDecideScriptKeepsTheDenyLook(t *testing.T) {
 	if i := strings.Index(ask, toggle); i < 0 || i > strings.Index(ask, "confirmEl.hidden = false;") {
 		t.Error("ask() does not give the confirm button the look of the action before it is shown")
 	}
-	if n := strings.Count(dec, "classList") + strings.Count(dec, "className"); n != 1 {
-		t.Errorf("decide.js touches a class %d times, want once", n)
+	if n := strings.Count(dec, "classList") + strings.Count(dec, "className"); n != 2 ||
+		!strings.Contains(funcBody(t, dec, "onlyLook"), `statusEl.classList.add("answer");`) {
+		t.Errorf("decide.js touches a class %d times, want the confirm button's and the answer's", n)
 	}
 	for name, page := range decidePages(t) {
 		deny := regexp.MustCompile(`<button id="deny"[^>]*>`).FindString(page)
@@ -104,6 +105,39 @@ func TestSeatDecideScriptKeepsTheDenyLook(t *testing.T) {
 	for _, want := range []string{"background: transparent;", "color: var(--stop);", "border-color: var(--stop);"} {
 		if !strings.Contains(ruleOf(t, css, "button.deny {"), want) {
 			t.Errorf("the rule of Deny lacks %q", want)
+		}
+	}
+}
+
+// TestSeatDecideScriptNamesTheAction: the confirmation's heading names the
+// action and what the page asks for, which is a word of the page's own markup
+// and "card" on a page that names nothing; and the word between the two
+// buttons is shown and hidden with them.
+func TestSeatDecideScriptNamesTheAction(t *testing.T) {
+	r := newRig(t)
+	dec := r.do("GET", "/static/decide.js", nil, nil).Body.String()
+	for _, want := range []string{
+		`var what = root.dataset.what || "card";`,
+		`approve: ["Approve this " + what + "?", "Approve with your passkey", "You are approving"],`,
+		`deny: ["Deny this " + what + "?", "Deny with your passkey", "You are denying"]`,
+		`if (confirmDoing) { confirmDoing.textContent = ACTIONS[action][2]; }`,
+		`[approveBtn, orEl, denyBtn, reasonEl, reasonLabel, signoffs].forEach(function (el) { if (el) { el.hidden = !on; } });`,
+	} {
+		if !strings.Contains(dec, want) {
+			t.Errorf("decide.js lacks %q", want)
+		}
+	}
+	for id, what := range map[string]string{testCardID: "", ctlWindowID: "window", ctlRenewID: "renewal", ctlStartID: "start",
+		ctlUnlockID: "unlock", "cc-add": "key addition"} {
+		page := decidePages(t)[id]
+		if what == "" {
+			if strings.Contains(page, "data-what") {
+				t.Errorf("%s names what it asks for: the script's own word is for it", id)
+			}
+			continue
+		}
+		if !strings.Contains(page, `data-what="`+what+`"`) {
+			t.Errorf("%s does not name %q for the confirmation", id, what)
 		}
 	}
 }

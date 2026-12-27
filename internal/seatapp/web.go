@@ -194,6 +194,7 @@ var funcs = template.FuncMap{
 	"span":        span,
 	"hhmm":        hhmm,
 	"opsLine":     opsLine,
+	"codeParts":   codeParts,
 	// The project pages' own addresses and the names and ids of a
 	// question's controls, made of the app's own words and of ids the app
 	// checked.

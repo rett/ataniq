@@ -224,6 +224,18 @@ type ControlWindowCard struct {
 	Held int
 }
 
+// AllowsStart reports whether the window's operations list start. The card
+// then says that a window starts nothing and that each start needs its own
+// card.
+func (w ControlWindowCard) AllowsStart() bool {
+	for _, op := range w.Ops {
+		if op == "start" {
+			return true
+		}
+	}
+	return false
+}
+
 // AllowsSend reports whether the window's operations list send. The card
 // then says in plain words what a send may do and that it approves nothing.
 func (w ControlWindowCard) AllowsSend() bool {
@@ -474,6 +486,7 @@ func (a *app) controlCardPage(w http.ResponseWriter, r *http.Request, s Session,
 			}
 		}
 		d.Decide = (d.Offer.Approve || d.Offer.Deny) && !d.Offer.Inhibited
+		d.Past = !d.Decide && !cc.Expires.IsZero() && !now.Before(cc.Expires)
 	}
 	var form pageForm
 	if d.Decide {
@@ -514,8 +527,22 @@ type controlCardData struct {
 	Decide    bool
 	Form      string
 	Unsettled bool
-	Watch     watchPage
-	Nav       *navView
+	// Past says the card was read as pending and nothing is offered for it,
+	// since its time ran out by the seat's clock. The host has not said
+	// what became of it, so the page does not either.
+	Past  bool
+	Watch watchPage
+	Nav   *navView
+}
+
+// codeParts are the parts of a short code between which a line may break when
+// the text is very large: after the hyphen of a code such as "K7M-4QP". Any
+// other text is one part. The page writes each part through [Text].
+func codeParts(code string) []string {
+	if i := strings.IndexByte(code, '-'); i > 0 && len(code) <= 16 && strings.Count(code, "-") == 1 {
+		return []string{code[:i+1], code[i+1:]}
+	}
+	return []string{code}
 }
 
 // span writes a number of seconds as the card draws a limit: "30 min", "8 h".

@@ -372,12 +372,18 @@
 // [Control].ControlCard and shown on the Card page at /cards/cc-..., by the
 // same decide form as any card, whose calls (Offer, DecideChallenge, Decide)
 // the port takes by the card's "cc-" id and answers over the control
-// challenge, not the decision's. Every field of the card is shown, in the
-// design's order, as plain text: the home and its gate (the first 6 and last
-// 2 digits of the fingerprint), the desk's account and principal, the code
-// the owner compares with the console's, the leads with their launches, what
-// the window allows and when it closes, what a start covers, or why a desk is
-// locked. Approve is not offered, and a tap that approves is not taken, when
+// challenge, not the decision's. Every field of the card is shown as plain
+// text, each once, in named groups: what is asked; the code the owner compares
+// with the console's, with the time the request ends; the leads with their
+// launches and what the window allows; when the window would close, a group of
+// its own; what a start covers, one fact a row; or why a desk is locked; then
+// the desk's account and principal, the home and its gate (the first 6 and
+// last 2 digits of the fingerprint) and the card itself; and the decision
+// last. The buttons and the confirmation name what is asked ("Approve start",
+// "Deny this window?"), and the confirmation its target, code, card and
+// digest. A card that ended says so at the top, that nothing was approved only
+// when it expired or was denied, and shows its code without the instruction to
+// compare it. Approve is not offered, and a tap that approves is not taken, when
 // a part of the card is not shown whole (a text longer than 128 characters,
 // more rows than the page shows, or a part the port cut); Deny stays. Every
 // count and time on a card is the AI host's claim, and each count is labelled
@@ -425,8 +431,13 @@
 // Phone first, operate mode: calm, plain, high contrast, one column. One
 // style sheet (assets/app.css), light and dark by prefers-color-scheme, 16 px
 // side gutters, no horizontal scroll at 320 px, 44 px touch targets, a visible
-// focus, text of at least 16 px, system fonts only, no framework. Tests check
-// the rules a test can: the viewport, the language, a title and the landmarks
+// focus, text of at least 16 px, system fonts only, no framework. The control
+// card has the look of soft panels, whose classes the other pages can use: a
+// large title between a kicker and a sub line, and on the ground, without an
+// edge, the panel, the tinted code-panel and the fact-group, whose name stands
+// above its panel and whose rows have a hairline between them. Corners are 6 px
+// at most; only a lead's words are strongly rounded. Tests check the rules a
+// test can: the viewport, the language, a title and the landmarks
 // of each page, and the style sheet's sizes and contrast.
 //
 // Every page behind a session has the main navigation: a "Skip to content"
