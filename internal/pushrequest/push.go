@@ -484,6 +484,27 @@ func (s *session) verdict(ctx context.Context, r *request) (judged, error) {
 	return v, nil
 }
 
+// verdictOf asks GitHub about the runs of every request that pushed the commit,
+// because one that failed is final for the commit and not for a branch name:
+// that is the refusal run-failed. Else it returns how the runs of the request
+// mine stand, which may be nil.
+func (s *session) verdictOf(ctx context.Context, commit string, mine *request) (judged, error) {
+	var of judged
+	for _, r := range s.j.state.pushedCommit(commit) {
+		v, err := s.verdict(ctx, r)
+		if err != nil {
+			return judged{}, err
+		}
+		if v.word == RunFailed {
+			return judged{}, &refusal{word: v.word, detail: v.detail, runs: r.runIDs(), failed: v.failed, line: v.line}
+		}
+		if r == mine {
+			of = v
+		}
+	}
+	return of, nil
+}
+
 func (r *request) event() string {
 	if r.Kind == KindDevelop {
 		return eventPush
@@ -510,7 +531,7 @@ func (s *session) missing(since string) judged {
 }
 
 // Again starts the test workflow once more for a pushed feature commit whose
-// runs all gave no verdict. The operator asks for it by hand.
+// runs, on whatever branch, all gave no verdict. The operator asks for it by hand.
 func (p *Program) Again(ctx context.Context, commit string) error {
 	unlock, err := p.lock()
 	if err != nil {
@@ -527,7 +548,7 @@ func (p *Program) Again(ctx context.Context, commit string) error {
 		return p.finish(Outcome{New: commit}, refuse(NoRun, "not-pushed"))
 	}
 	o := r.about()
-	v, err := s.verdict(ctx, r)
+	v, err := s.verdictOf(ctx, commit, r)
 	if err != nil {
 		return p.finish(o, err)
 	}

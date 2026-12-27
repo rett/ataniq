@@ -52,7 +52,9 @@
 //     of it, the push of the merge stays what it is.
 //
 // A run is judged by all its attempts and by its jobs. A step that failed is a
-// failed test and is final for the commit. A run that ended in any other way
+// failed test and is final for the commit, whatever the name of the branch that
+// it was pushed to: no push of that commit, and no merge of it, is made after it.
+// A run that ended in any other way
 // gave no verdict, and may be repeated.
 //
 // # What is shown

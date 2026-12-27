@@ -119,16 +119,17 @@ func (s *session) remote(ctx context.Context) error {
 	if err := s.contentRule(ctx, r.New, develop); err != nil {
 		return err
 	}
+	// j: no run of the commit failed, and the feature of a merge was pushed by
+	// this program and its run passed.
+	f, err := s.localRun()
+	if err != nil {
+		return err
+	}
+	v, err := s.verdictOf(ctx, r.tested(), f)
+	if err != nil {
+		return err
+	}
 	if r.Kind == KindDevelop {
-		// j: the feature was pushed by this program and its run passed.
-		f, err := s.localRun()
-		if err != nil {
-			return err
-		}
-		v, err := s.verdict(ctx, f)
-		if err != nil {
-			return err
-		}
 		if v.word != RunPassed {
 			return &refusal{word: v.word, detail: v.detail, runs: f.runIDs(), failed: v.failed}
 		}

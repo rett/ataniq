@@ -366,6 +366,18 @@ func (s *state) pushedAs(kind, branch, id string) *request {
 	return nil
 }
 
+// pushedCommit returns every request that pushed the commit id, to whatever
+// branch.
+func (s *state) pushedCommit(id string) []*request {
+	var rs []*request
+	for _, r := range s.order {
+		if r.pushed && r.New == id {
+			rs = append(rs, r)
+		}
+	}
+	return rs
+}
+
 // waits reports whether the push is asked for and neither made nor closed.
 func (r *request) waits() bool { return !r.pushed && r.same == nil && !r.last.Closed }
 

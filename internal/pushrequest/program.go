@@ -156,8 +156,8 @@ func (r *request) noted() (Outcome, bool) {
 	return o, true
 }
 
-// Check makes the checks that need this machine only: a to f, the noted run of
-// a develop push and its review record. It opens no key and no token, talks to
+// Check makes the checks that need this machine only: a to f, what is noted of
+// the runs of the commit, and the review record of a develop push. It opens no key and no token, talks to
 // no other host, and writes nothing to the journal.
 func (p *Program) Check(ctx context.Context) error {
 	s, err := p.open(ctx, false)
@@ -177,11 +177,11 @@ func (p *Program) Check(ctx context.Context) error {
 			return p.say(o)
 		}
 	}
-	err = s.local(ctx)
+	if err = s.local(ctx); err == nil {
+		_, err = s.localRun()
+	}
 	if err == nil && s.req.Kind == KindDevelop {
-		if _, err = s.localRun(); err == nil {
-			err = checkReview(p.s.Journal, s.req.Old, s.req.Head)
-		}
+		err = checkReview(p.s.Journal, s.req.Old, s.req.Head)
 	}
 	if err != nil {
 		return p.finish(o, err)

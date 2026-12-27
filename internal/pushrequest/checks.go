@@ -265,9 +265,27 @@ func (s *session) sameTree(ctx context.Context, a, b string) (bool, error) {
 	return ids[0] == ids[1], nil
 }
 
-// localRun is the half of check j that needs no network: the feature was
-// pushed by this program at exactly head, and a run is noted for it.
+// tested is the commit whose runs check j looks at.
+func (r Request) tested() string {
+	if r.Kind == KindDevelop {
+		return r.Head
+	}
+	return r.New
+}
+
+// localRun is the half of check j that needs no network. No run of the tested
+// commit is noted as failed, for whatever branch it was pushed. For a merge the
+// feature was pushed by this program at exactly head, and a run is noted for
+// it: that request is returned, and nil for a feature.
 func (s *session) localRun() (*request, error) {
+	for _, r := range s.j.state.pushedCommit(s.req.tested()) {
+		if st := r.failedStart(); st != nil {
+			return nil, &refusal{word: RunFailed, detail: "test", runs: r.runIDs(), failed: st.line.Failed}
+		}
+	}
+	if s.req.Kind != KindDevelop {
+		return nil, nil
+	}
 	f := s.j.state.pushedAs(KindFeature, s.req.Feature, s.req.Head)
 	if f == nil {
 		return nil, refuse(NoRun, "not-pushed")

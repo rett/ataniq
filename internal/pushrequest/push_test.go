@@ -322,6 +322,84 @@ func TestTestedFeature(t *testing.T) {
 		l.refused(l.push(), NoRun, "not-pushed")
 	})
 
+	t.Run("a failed commit under another name", func(t *testing.T) {
+		// noted: the failure is in the journal before the second request.
+		for _, noted := range []bool{true, false} {
+			l := newLab(t)
+			one := l.feature("one", map[string]string{"one.txt": "1\n"})
+			l.want(l.push(), Pushed, RunStarted)
+			l.gh.end("failure")
+			if noted {
+				l.want(l.verdict(one.New), RunFailed)
+			}
+			two := one
+			two.Branch = "feature/two"
+			l.collect(two.Branch, two.New)
+			two.Nonce = l.request(two)
+			if noted {
+				l.refused(l.check(), RunFailed, "test")
+			}
+			calls := l.read(l.calls)
+			o := l.refused(l.push(), RunFailed, "test")
+			if o.Nonce != two.Nonce || o.Branch != two.Branch || !slices.Equal(o.Runs, []int64{1001}) {
+				t.Errorf("outcome %+v", o)
+			}
+			if l.pushes() != 1 || l.gh.starts != 1 || l.read(l.calls) != calls {
+				t.Fatalf("%d pushes and %d starts", l.pushes(), l.gh.starts)
+			}
+			if o := l.refused(l.push(), RunFailed, "test"); !o.Noted {
+				t.Error("the request is not closed")
+			}
+			// A new commit on top is another one.
+			l.feature("two", map[string]string{"one.txt": "2\n"})
+			l.want(l.push(), Pushed, RunStarted)
+		}
+	})
+
+	t.Run("a merge of a commit that failed under another name", func(t *testing.T) {
+		l := newLab(t)
+		one := l.feature("one", map[string]string{"one.txt": "1\n"})
+		l.want(l.push(), Pushed, RunStarted)
+		// The run of the first name is at work, so the second is no bad request.
+		two := one
+		two.Branch = "feature/two"
+		l.collect(two.Branch, two.New)
+		l.request(two)
+		l.want(l.push(), Pushed, RunStarted)
+		l.gh.end("success")
+		l.want(l.verdict(two.New), RunWaits, RunPassed)
+		d := Request{Version: 1, Kind: KindDevelop, Branch: "develop", Old: l.develop, Head: two.New, Feature: two.Branch, New: l.merge(l.develop, two.New)}
+		l.collect("develop", d.New)
+		l.record(d.Old, d.Head, 0)
+		l.request(d)
+		l.want(l.check(), Ready)
+		failed := l.gh.runs[0]
+		failed.attempts[0] = fakeAttempt{status: "completed", conclusion: "failure", jobs: []ghJob{job("suite", "failure", "failure")}}
+		if o := l.refused(l.push(), RunFailed, "test"); !slices.Equal(o.Runs, []int64{1001}) {
+			t.Errorf("outcome %+v", o)
+		}
+		l.request(d)
+		l.refused(l.check(), RunFailed, "test")
+		if o := l.refused(l.again(two.New), RunFailed, "test"); o.Branch != two.Branch {
+			t.Errorf("outcome %+v", o)
+		}
+		if l.farHead("develop") != l.develop || l.gh.starts != 2 {
+			t.Fatalf("develop moved, or %d starts", l.gh.starts)
+		}
+	})
+
+	t.Run("a commit without a verdict under another name", func(t *testing.T) {
+		l := newLab(t)
+		one := l.feature("one", map[string]string{"one.txt": "1\n"})
+		l.want(l.push(), Pushed, RunStarted)
+		l.gh.end("lost")
+		l.want(l.verdict(one.New), RunBroken)
+		one.Branch = "feature/two"
+		l.collect(one.Branch, one.New)
+		l.request(one)
+		l.want(l.push(), Pushed, RunStarted)
+	})
+
 	t.Run("pushed under another name", func(t *testing.T) {
 		l := newLab(t)
 		r := l.tested("one")

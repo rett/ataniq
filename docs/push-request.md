@@ -198,7 +198,8 @@ They run in this order, and the first that does not pass ends the push.
 | g | GitHub's branch holds exactly `old`, or does not exist for `none` | `origin-moved` |
 | h | A new feature branch contains GitHub's `develop` | `not-forward` |
 | i | All of `.github/` and each judged path are as on GitHub's `develop`, or the owner accepted the content | `owner-first` |
-| j | `develop` only: this program pushed `head` as that feature, and its run passed with all named jobs | `no-run`, `run-failed`, `run-broken`, `run-waits` |
+| j | No run of the commit (of `head` for `develop`) failed a test, whatever branch this program pushed it to | `run-failed` |
+| j | `develop` only: this program pushed `head` as that feature, and its run passed with all named jobs | `no-run`, `run-broken`, `run-waits` |
 | k | `develop` only: a review record for `old` and `head` exists, with nothing high open | `review-open` |
 | l | A feature holds no merge into `develop` that is still on its way | `develop-open` |
 
@@ -272,7 +273,7 @@ An outcome looks like this:
 | `origin-moved` | GitHub's branch holds `origin`, or is gone when that is `none`. The commit may not be in the sandbox: wait for a letter unless you have it. Then bring it in and ask again |
 | `owner-first` | The files in `paths` differ from GitHub's `develop`. Bring in `develop`, or wait for the owner to accept the content |
 | `no-run` | The feature was not pushed by this program at `head`, or its test was not started. Ask for the feature's push first |
-| `run-failed` | A test failed. This is final for the commit: make a new one |
+| `run-failed` | A test failed. This is final for the commit, also under another branch name: make a new one |
 | `run-broken` | The run ended without a verdict, for example with a lost runner, a time-out or a cancel. It says nothing about the commit: wait. The operator can start it again |
 | `run-waits` | The run is at work or not listed yet. Wait |
 | `review-open` | The review record is missing, not in its form, or has something high open. Wait for the review |
