@@ -128,7 +128,7 @@ func TestSeatDecideFormOnTheCardPage(t *testing.T) {
 	checkHeadersGet(t, "the Card page", w, "(self)")
 	body := w.Body.String()
 	for _, want := range []string{
-		`<section id="decide" aria-labelledby="decide-title" data-rp-id="seat.example" data-card="` + testCardID + `" data-form="`,
+		`<section id="decide" class="decision" aria-labelledby="decide-title" data-rp-id="seat.example" data-card="` + testCardID + `" data-form="`,
 		`<input type="checkbox" id="signoff-0" class="signoff" value="0" data-offer="open">`,
 		`<input type="checkbox" id="signoff-1" class="signoff" value="1" data-offer="open">`,
 		`<button id="approve" type="button" data-offer="open" hidden disabled>Approve</button>`,

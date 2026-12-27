@@ -21,8 +21,10 @@
   var boxes = Array.prototype.slice.call(root.querySelectorAll("input.signoff"));
   var confirmEl = document.getElementById("confirm");
   var confirmAction = document.getElementById("confirm-action");
+  var confirmDoing = document.getElementById("confirm-doing");
   var goBtn = document.getElementById("confirm-go");
   var cancelBtn = document.getElementById("confirm-cancel");
+  var orEl = document.getElementById("or");
   var look = document.getElementById("look");
   var card = root.dataset.card;
   var form = root.dataset.form;
@@ -30,9 +32,9 @@
   // The page's own words, for what happens in the browser. The seat's
   // answers carry their own fixed words, in "say".
   var SAY = {
-    ready: "Approve or deny below. Nothing is sent until you confirm with your passkey.",
+    ready: "Approve or deny. Nothing is sent until you confirm with your passkey.",
     asking: "Asking the desk for this decision's challenge.",
-    check: "Check the card below, then confirm with your passkey.",
+    check: "Check the card, then confirm with your passkey.",
     waiting: "Waiting for your phone to ask for your face, finger or passcode.",
     sending: "Sending the decision.",
     cancelled: "Cancelled. Nothing was sent.",
@@ -44,9 +46,12 @@
     reason_long: "The reason is longer than 500 bytes. Shorten it, then tap Deny again.",
     failed: "Something went wrong. Look at the card again."
   };
+  // What the page asks for, in its own fixed words: "start", or "card" on a
+  // page that names nothing.
+  var what = root.dataset.what || "card";
   var ACTIONS = {
-    approve: ["Approve this card?", "Approve with your passkey"],
-    deny: ["Deny this card?", "Deny with your passkey"]
+    approve: ["Approve this " + what + "?", "Approve with your passkey", "You are approving"],
+    deny: ["Deny this " + what + "?", "Deny with your passkey", "You are denying"]
   };
   // The answers to a decision after which the owner may tap again: nothing
   // was decided and the card is as it was.
@@ -75,7 +80,7 @@
   }
 
   function showForm(on) {
-    [approveBtn, denyBtn, reasonEl, reasonLabel, signoffs].forEach(function (el) { if (el) { el.hidden = !on; } });
+    [approveBtn, orEl, denyBtn, reasonEl, reasonLabel, signoffs].forEach(function (el) { if (el) { el.hidden = !on; } });
   }
 
   // back leaves the card as it was: the form again, nothing pending.
@@ -98,6 +103,7 @@
     busy = true;
     showForm(false);
     confirmEl.hidden = true;
+    statusEl.classList.add("answer");
     say(text);
     look.hidden = false;
   }
@@ -164,9 +170,14 @@
     showForm(false);
     confirmAction.textContent = ACTIONS[action][0];
     goBtn.textContent = ACTIONS[action][1];
+    if (confirmDoing) { confirmDoing.textContent = ACTIONS[action][2]; }
+    // The last button keeps the look of the button tapped: Deny its outline.
+    goBtn.classList.toggle("deny", action === "deny");
     confirmEl.hidden = false;
     say(SAY.check);
-    goBtn.focus();
+    // The heading takes the focus, so that it is read first and no key press
+    // or second tap lands on a button that decides.
+    confirmAction.focus();
   }
 
   function start(action) {
@@ -236,7 +247,9 @@
   if (denyBtn) { denyBtn.addEventListener("click", function () { start("deny"); }); }
   cancelBtn.addEventListener("click", function () {
     if (!pending || busy) { return; }
+    var tapped = pending.action !== "deny" ? approveBtn : denyBtn;
     back(SAY.cancelled);
+    tapped.focus(); // the button that opened the confirmation, shown again
   });
   goBtn.addEventListener("click", function () {
     if (busy || stale() || !pending) { return; }

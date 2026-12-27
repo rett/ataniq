@@ -205,6 +205,44 @@ A project that root removed with the remove kit shows `Removed project`. Such
 rows come last in the selection. Every key works on them as on any row, and the
 row stays because the project's registration at the home is kept.
 
+The desk's own rows are told apart by weight, by a rule and by reverse video.
+None of them has a colour, so a terminal without colours shows all of it. From the
+top:
+
+1. The status of the connection and of the control window, in bold.
+2. The selected lead, plain.
+3. A rule, or the code to compare with the phone. That row is bold and reversed
+   over its whole width, and no other row is both. While the code waits, only a
+   confirmation that you open is reversed too.
+4. The lead's pane. A lead draws only there.
+5. The launch details. Their first row stands in a rule and ends the pane.
+6. The last result, in bold, or a plain hint. The row can be empty.
+7. An open confirmation, reversed. Otherwise the row is empty or holds a second
+   result.
+8. The keys, plain.
+
+The keys stand in four groups with a `│` between them: look (`r`, `n`, `j/k`, `v`,
+`p`), lead (`s`, `x`, `m`, `b`, `i`), window (`w`, `c`) and desk (`q`, `L`). The
+footer names only keys that the desk offers now. Where they do not all fit, it
+drops whole keys and keeps the others in their groups. It keeps them in this
+order: `r`, `n`, `j/k`, `q`, `v`, `c`, `L`, `x`, `b`, `w`, `s`, `m`, `i`, `p`. So `p`
+goes first, and the keys that only take power away (`q`, `c`, `L`, `x`, `b`) stay
+longer than those that ask for something or act on a lead's work. A key that the
+footer has no room for works all the same.
+
+```text
+v view │ s request start  x stop  m message  b brake-stop │ c close window │ q quit  L lock desk
+```
+
+The rules stand on rows that the desk keeps anyway, so the pane has the size it
+would have without them.
+
+The selection row ends with the lead's instance, the name of its home. Where a
+long hexadecimal instance does not fit, the row shows its first eight digits and
+`…`, and row 6 shows the whole of it after `Instance`. While that row holds
+something else, or the terminal has no room for the whole, the selection row shows
+as many digits as fit.
+
 The selection row shows `waiting for screen`, `live output` or a view error
 before the lead role. See [the screen of a view](#the-screen-of-a-view).
 The `stale` warning stays first even when the role is long.
@@ -390,8 +428,8 @@ phone card and leaves no trace in any journal, so with playback on anyone at the
 desk can play what the folder still holds of a lead's screens.
 
 With playback on, press `p` to play the recording of the
-selected lead. The footer shows `p recording` as its last hint. On a narrow
-terminal the end of the footer is cut, and `p` works all the same. An open view
+selected lead. The footer shows `p recording` after the hint of `v`. A narrow
+terminal drops this hint first, and `p` works all the same. An open view
 is closed first and does not open again by itself. The recording starts at the
 newest segment that the desk can read, whatever launch the row shows.
 
@@ -647,6 +685,21 @@ something, unless a resize, a newer paint or a terminal that is too small stops 
 first. Another key is dropped, an arrow key too: the first one acts, and an `x`
 typed after a `j` cannot act on the row that the `j` leaves. A waiting key that
 would do nothing on its screen gives its place to any key.
+If the connection is lost while a confirmation is open and the desk has taken no key
+at it, nothing of it was sent, and the desk says so in one line. A `y` that still
+waited counts as not taken. The line starts with what was not sent, as in
+`Stop not sent: the connection was lost before the confirmation.` It can also start
+with `Start`, `Brake-stop`, `Message`, `Interrupt`, `Window close` or `Desk lock`. If
+another lead is selected after the reconnect, the line names its own lead before the
+reason, as in `Stop not sent for tools/lead`. A narrow terminal cuts the end of the
+line and marks the cut with `…`. The line goes at the next key that does something.
+
+An uncertain result or an unresolved command keeps its own row. The line then stands
+below it and starts with `Later`, as in `Later message not sent`. It speaks only of
+the confirmation that was open last and does not settle the result above it. Do not
+repeat that command because of this line: read its receipt, or look at the lead's
+view. Once the desk has taken the `y`, the outcome can be unknown, and the
+[receipt](#recovering-a-lost-reply) tells it.
 The desk re-reads the selection, count,
 epoch and capabilities before submitting. It publishes the result of those
 reads and clears the confirmation before waiting for the receipt. Every read,
@@ -733,6 +786,15 @@ keep the ID and try `r` again later. A missing record or failed lookup
 cannot rule out an effect. If the outcome stays unresolved, have the
 operator check the control journal and launch evidence before deciding
 what to do.
+
+A result line belongs to one lead. While another lead is selected, as can happen
+after a reconnect, the line ends with the name of its own lead, for example
+`lead.send: sent (ID)  for tools/lead`. At a newer launch of the same lead it ends
+with the launch that the command was for, as in `for launch 12`. The result of a
+start does not, because the start makes the new launch itself. Where the name does
+not fit beside the ID, the ID and the name take the next row, and a very long name
+is cut. `j` and `k` end the line of a settled command for good. A line that says
+`uncertain`, or that an arrival is unknown, comes back after a reconnect.
 
 While a start, stop or brake-stop ID remains unresolved, the broker
 withholds both uses of `s`, ordinary stop (`x`), `m` and `i`. An unresolved send

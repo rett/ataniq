@@ -32,7 +32,9 @@ type deskState struct {
 	confirm    desk.Confirmation
 	generation *confirmationGeneration
 	note       string
+	result     commandResult // the lead of note, while note is a command's result
 	pending    pendingCommands
+	unsent     unsentPrompt // until the desk takes a key that does something
 
 	// requestTarget and requestLaunch identify the held request after any
 	// observed rebind. Until the opening is observed, only seat status on
@@ -117,7 +119,7 @@ func (s *deskScreen) unchanged(shown *deskScreen) bool {
 		s.lastTarget == shown.lastTarget && s.lastLaunch == shown.lastLaunch &&
 		s.confirm == shown.confirm && s.send == shown.send &&
 		s.draft == shown.draft && s.draftRow == shown.draftRow &&
-		s.note == shown.note && s.pending == shown.pending && s.recording == shown.recording &&
+		s.note == shown.note && s.result == shown.result && s.unsent == shown.unsent && s.pending == shown.pending && s.recording == shown.recording &&
 		s.interrupted == shown.interrupted &&
 		s.playback == shown.playback
 }
@@ -715,7 +717,8 @@ func (s *deskState) submit(ctx context.Context, c deskRPC, shown desk.Confirmati
 		s.clearCard()
 	}
 	var raw json.RawMessage
-	s.pending.add(pendingCommand{shown.Target, clientapi.ReceiptLookup{Op: shown.Op, Command: cmd}, "unknown"})
+	item := pendingCommand{shown.Target, clientapi.ReceiptLookup{Op: shown.Op, Command: cmd}, "unknown"}
+	s.pending.add(item)
 	s.note, *outcome = "", ""
 	if shown.Op == clientapi.OpLeadInterrupt {
 		s.interrupted = interruptMark{shown.Target, time.Now()}
@@ -725,15 +728,13 @@ func (s *deskState) submit(ctx context.Context, c deskRPC, shown desk.Confirmati
 			// The daemon refused the interrupt before its admission: nothing
 			// was admitted or written. The session and the window stay.
 			s.pending.settle()
-			*outcome = interruptRefusedWords(reason)
-			s.note = *outcome
+			s.setResult(outcome, interruptRefusedWords(reason), item.lead(), false)
 			return nil
 		}
 		var refused *clientapi.Error
 		if errors.As(err, &refused) {
 			s.pending.settle()
-			*outcome = refused.Error() + " (" + id + ")"
-			s.note = *outcome
+			s.setResult(outcome, refused.Error()+" ("+id+")", item.lead(), false)
 			return nil
 		}
 		return err
@@ -753,8 +754,7 @@ func (s *deskState) readReceipt(raw json.RawMessage, outcome *string) (clientapi
 	if receipt.Result == "uncertain" && !(item.Op == clientapi.OpLeadInterrupt && interruptSettled(receipt.Reason)) {
 		return receipt, nil
 	}
-	s.note = item.message()
-	*outcome = s.note
+	s.setResult(outcome, item.message(), item.lead(), receipt.Result == "uncertain")
 	s.pending.settle()
 	return receipt, nil
 }

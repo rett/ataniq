@@ -289,7 +289,7 @@ func TestDeskWallStepDuringPendingReply(t *testing.T) {
 			if strings.Contains(footer, "w request window") {
 				t.Fatalf("live request lost across %s reply on launch B: %q", op, footer)
 			}
-			if f.line(3) != "" {
+			if f.line(3) != ruleText("", testCols) {
 				t.Fatal("replacement launch displayed the old comparison code")
 			}
 		})
@@ -356,7 +356,7 @@ func TestDeskShorterDeadlineAfterCodeHidden(t *testing.T) {
 		footer := f.line(testRows)
 		return strings.Contains(footer, "c close window") && strings.Contains(footer, "L lock desk")
 	})
-	if code := f.line(3); code != "" {
+	if code := f.line(3); code != ruleText("", testCols) {
 		t.Fatalf("wall-expired comparison code still visible: %q", code)
 	}
 

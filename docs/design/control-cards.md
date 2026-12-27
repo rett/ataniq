@@ -64,6 +64,21 @@ Every field is in the card's canonical bytes. The surface draws every field and
 withholds Approve when one does not fit whole. Counts and times that the AI host
 reports are labelled as the AI host's claim where they are drawn.
 
+The seat draws a card in this order: what is asked, the short code with its
+instruction and the time the request ends, the facts in named groups, then the
+decision. Each fact is in one group. The time a window would close is in a
+group of its own, so that it is not taken for the time the request ends. A
+start card has one row for each of the provider and its build, the permission
+mode with its class, remote control, workspace hooks, hook settings, the
+network and the sandbox profile.
+
+A card that ended says at the top what ended. The seat knows the time only
+for `expired`, from the card's expiry, and says for the other states that the
+card does not say when. It says that nothing was approved for `expired` and
+`denied` only: the other states do not prove it to the seat. The code stays on
+the page. The instruction that goes with it does not, since there is nothing
+left to approve.
+
 ## Canonical bytes, digest and challenge
 
 The canonical bytes are the form of the approval records (package

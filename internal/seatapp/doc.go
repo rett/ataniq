@@ -236,14 +236,16 @@
 // The card pages need a session: a request without a live one is sent to the
 // login page (a 303), and nothing of the page, and no call to the daemon, is
 // made for it. Every response, these included, carries Cache-Control:
-// no-store. The list shows the waiting cards and the recent ones; a card
+// no-store. The list is the Now page, below; a card
 // shows its sections in the order the card model gives them (the facts, what
 // came after, the plan, the refs, the changes and their rows, the four lists,
 // the flagged paths, the evidence, the lead's note labelled "Lead-stated, not
 // checked", and how it differs from an earlier card), and links to the pages
 // of its whole path list when its rows are cut. Each page says that the desk
 // runs a STAND-IN door on scratch state and that nothing on it is a real
-// approval; the list and the path pages say that approve and deny are on a
+// approval (the Now page says so in the part of the project cards, since the
+// desk's control requests on it are no stand-ins); the list and the path pages
+// say that approve and deny are on a
 // card's own page or at the desk. A card id or page number that is not of
 // its form is a 404 and is not asked of the daemon.
 //
@@ -251,6 +253,25 @@
 // and checks their digest (package seatlink); the app takes a [Card] of plain
 // values and never markup. Text a lead wrote is a [Lead], whose only way onto
 // a page is [Text].
+//
+// The Now page, GET /cards/, is the place "Cards" of the navigation. It lists
+// what waits from two sources, each with its own result: the desk's control
+// requests ([Control].ControlState, the read the strip of every page makes, and
+// one read for both) and the project cards ([Daemon].List). A source says how
+// many wait and lists them, or that none waits, or that it is unavailable, or
+// that this machine does not offer it. One that failed, gave no answer in the
+// time of a read or cannot be known is unavailable and never reads as empty,
+// and the other still shows; the reads run side by side, so the page waits for
+// no more than one. "Nothing was waiting", with the time of the page, stands only
+// over two sources that answered and are empty. A new control request does not
+// reload the page, and the page says so under the name of that source. While no
+// source answered the page has the status of the failed read. A row says what the list knows: a control request its kind,
+// desk, times and id, and no lead and no window, which only its card names; a
+// project card all the listing has of it. Under "Needs attention", only when
+// there is one, stand the held cards, which are counted as waiting and listed
+// here alone, and the recent records whose outcome is unknown; "Recent
+// activity" has the other records the machine gave, with no total. The page
+// decides nothing: each row is a link to a card's own page.
 //
 // # Decisions
 //
@@ -288,8 +309,11 @@
 // a time (a new tap replaces the old), and answers the challenge with the
 // session's one credential as the allow-list. The page then names the
 // action, the card, its project, what it does, its target and its revision
-// (the binding's first 12 digits), and only a second tap, on the confirm
-// button, asks navigator.credentials.get for one assertion, with user
+// (the binding's first 12 digits). The heading of that part takes the focus,
+// never a button that decides, and the confirm button has the look of the
+// button tapped (Deny its red outline). Cancel gives the focus back to the
+// button tapped, which decides nothing by itself. Only a second tap, on the
+// confirm button, asks navigator.credentials.get for one assertion, with user
 // verification "required". A cancel or a failed prompt sends nothing and
 // leaves the card as it was. POST /api/decide carries the challenge's id
 // and the assertion: the kept decision is burnt first, the assertion is
@@ -370,12 +394,18 @@
 // [Control].ControlCard and shown on the Card page at /cards/cc-..., by the
 // same decide form as any card, whose calls (Offer, DecideChallenge, Decide)
 // the port takes by the card's "cc-" id and answers over the control
-// challenge, not the decision's. Every field of the card is shown, in the
-// design's order, as plain text: the home and its gate (the first 6 and last
-// 2 digits of the fingerprint), the desk's account and principal, the code
-// the owner compares with the console's, the leads with their launches, what
-// the window allows and when it closes, what a start covers, or why a desk is
-// locked. Approve is not offered, and a tap that approves is not taken, when
+// challenge, not the decision's. Every field of the card is shown as plain
+// text, each once, in named groups: what is asked; the code the owner compares
+// with the console's, with the time the request ends; the leads with their
+// launches and what the window allows; when the window would close, a group of
+// its own; what a start covers, one fact a row; or why a desk is locked; then
+// the desk's account and principal, the home and its gate (the first 6 and
+// last 2 digits of the fingerprint) and the card itself; and the decision
+// last. The buttons and the confirmation name what is asked ("Approve start",
+// "Deny this window?"), and the confirmation its target, code, card and
+// digest. A card that ended says so at the top, that nothing was approved only
+// when it expired or was denied, and shows its code without the instruction to
+// compare it. Approve is not offered, and a tap that approves is not taken, when
 // a part of the card is not shown whole (a text longer than 128 characters,
 // more rows than the page shows, or a part the port cut); Deny stays. Every
 // count and time on a card is the AI host's claim, and each count is labelled
@@ -387,9 +417,11 @@
 //
 // While any control window is open, every page behind a session but a problem
 // page, which has the navigation without the banner, shows a banner under the
-// navigation: "Desk control open since 2026-11-22 10:43 UTC
-// for 2 leads · 14 operations (reported by the AI host)", with the seat's own
-// acts, each a plain form that posts to /control/act: Close window (bound to
+// navigation, a compact strip with a block for each open window: "Desk control
+// open since 2026-11-22 10:43 UTC for 2 leads · 14 operations (reported by the
+// AI host). Desk desk:owner.", with the seat's own acts side by side where they
+// fit, outlined and with nothing to tap first, in a plain form that posts to
+// /control/act: Close window (bound to
 // the window's epoch, so a window that was replaced is not closed), Lock this
 // desk (which ends the desk's connections and refuses its requests), and
 // Brake off for this desk. Each only reduces what the desk can do, so each
@@ -398,11 +430,16 @@
 // a locked desk, or of one whose brake is off, is a card: the act "unlock"
 // raises the unlock card, and the seat goes to it. A credential that is new
 // since the owner last looked is a notice on the same pages, so not on a
-// problem page either, and the desk page at
-// /control/ lists the desks, the control cards waiting and the paired
-// credentials, each with what its authenticator claims (nothing is attested).
-// The state the banner shows is kept 5 seconds, so the gate is not asked for
-// each page; an act drops it. The acts of one credential are limited to 12 a
+// problem page either. The desk page at /control/ has, in this order, the
+// control cards that wait, each with its kind, desk, times and id and no lead;
+// under "Needs attention", only when there is one, each desk that is locked or
+// whose brake is off and each new credential; every desk with its facts and
+// its own acts; and the paired credentials, each with what its authenticator
+// claims (nothing is attested). What needs attention is named there and told
+// whole at its desk or credential.
+// The state the banner shows, or the failure of its read, is kept 5 seconds, so
+// the gate is not asked for each page; the Now page lists the control requests
+// from the same state; an act drops it. The acts of one credential are limited to 12 a
 // minute. A pinned gate's last hello determines the "Desk" link. Before
 // the first hello the link is shown. The banner requires a live offer.
 //
@@ -423,9 +460,21 @@
 // Phone first, operate mode: calm, plain, high contrast, one column. One
 // style sheet (assets/app.css), light and dark by prefers-color-scheme, 16 px
 // side gutters, no horizontal scroll at 320 px, 44 px touch targets, a visible
-// focus, text of at least 16 px, system fonts only, no framework. Tests check
-// the rules a test can: the viewport, the language, a title and the landmarks
-// of each page, and the style sheet's sizes and contrast.
+// focus, text of at least 16 px, system fonts only, no framework. The pages
+// have the look of soft panels, with one set of classes: a large title between
+// a kicker and a sub line, and on the ground, without an edge, the panel, the
+// tinted code-panel and the fact-group, whose name stands above its panel and
+// whose rows have a hairline between them. Tests check the rules a test can:
+// the viewport, the language, a title and the landmarks of each page, and the
+// style sheet's sizes and contrast.
+//
+// Two voices say who speaks, by shape as well as by colour. What the seat says
+// itself or takes from the host stands in cool ink, on the ground or on a
+// panel, with corners of 6 px at most. What a lead or an agent wrote stands in
+// a warm, strongly rounded block, the class lead, and nothing else does. The
+// block's edge, on its left, and its source, above it in the seat's plain
+// text, are outside the block. What the owner wrote is quoted and marked as the
+// owner's (a q element, "your own words"). voice_test.go holds the pages to it.
 //
 // Every page behind a session has the main navigation: a "Skip to content"
 // link first, then, in the header, <nav aria-label="Main"> of plain links

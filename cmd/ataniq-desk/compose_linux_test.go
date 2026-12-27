@@ -1042,7 +1042,7 @@ func TestDeskComposeEndedLaunchFreesRoom(t *testing.T) {
 				t.Errorf("published after %v, not by the tick that dropped", after)
 			}
 			rest := *w.screen
-			rest.note, rest.pending = shown.note, shown.pending
+			rest.note, rest.result, rest.pending = shown.note, shown.result, shown.pending
 			if w.screen.pending.count != 0 || !strings.Contains(w.painted(), "launch ended") || !rest.unchanged(shown) {
 				t.Fatalf("%d unresolved, nothing else changed: %v", w.screen.pending.count, rest.unchanged(shown))
 			}

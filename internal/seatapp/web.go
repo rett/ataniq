@@ -84,7 +84,7 @@ var pageTitles = map[string]string{
 	"leads": "Leads", "conversation": "Lead conversation",
 	"pair":    "Pair this phone",
 	"login":   "Log in",
-	"cards":   "Cards",
+	"cards":   "Now",
 	"card":    "Card",
 	"control": "Desk control", "controlcard": "Control card",
 	"paths": "Changed paths",
@@ -194,6 +194,7 @@ var funcs = template.FuncMap{
 	"span":        span,
 	"hhmm":        hhmm,
 	"opsLine":     opsLine,
+	"codeParts":   codeParts,
 	// The project pages' own addresses and the names and ids of a
 	// question's controls, made of the app's own words and of ids the app
 	// checked.
