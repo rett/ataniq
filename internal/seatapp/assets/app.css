@@ -6,17 +6,25 @@
  *
  * Colour system: two voices, Dusk with red alerts. Light value, then dark.
  * The seat is cool (cyan-blue on blue-slate); the agent, when it appears, is
- * warm grey. Square corners are the seat's; round corners are the agent's.
+ * warm grey. The seat's corners are square, and 6px at most on its panels;
+ * strongly round corners are the agent's.
  *
  * COLOUR ROLES
  *   ground        --bg #eef1f6, #11131b. Raised surface (the words box, inputs)
- *                 --field #fbfcfe, #0a0c12.
+ *                 --field #fbfcfe, #0a0c12. A panel of facts --panel #ffffff,
+ *                 #1d202c: lighter than the ground in both, and without an
+ *                 edge. The panel of a card's code --tint #dbe9f5, #13283a: the
+ *                 seat's colour, soft. Every fact on a panel has its name, so
+ *                 no panel's own shape has to be seen.
  *   text          --fg #161a24, #e7e9f0. Secondary text --muted #4d5466, #a6abb9.
  *   line          --line #858a96, #5e6270: the functional line (header rule,
  *                 status bar, box edges), at least 3:1 on --bg. Dusk's own
  *                 decorative hairline (#c6ccd9, #333747) is only 1.4:1 and 1.6:1,
  *                 so the nearest value that passes was taken: Dusk's hairline
  *                 moved toward the text colour until it reached 3:1.
+ *                 --hair #d5dae4, #333747 is such a hairline, between the rows
+ *                 of a panel: decoration alone, never a control's edge. On a
+ *                 panel an edge that says something is --muted.
  *   seat's voice  --seat #09558a, #74c7f7: the spine marker, the seat tag and
  *                 Approve (--approve #09558a, #0e4a73; --approve-ink #ffffff;
  *                 --approve-edge #09558a, #74c7f7). Links take it too. Nowhere
@@ -42,6 +50,9 @@
   color-scheme: light dark;
   --bg: #eef1f6;
   --field: #fbfcfe;
+  --panel: #ffffff;
+  --tint: #dbe9f5;
+  --hair: #d5dae4;
   --fg: #161a24;
   --muted: #4d5466;
   --line: #858a96;
@@ -65,6 +76,9 @@
   :root {
     --bg: #11131b;
     --field: #0a0c12;
+    --panel: #1d202c;
+    --tint: #13283a;
+    --hair: #333747;
     --fg: #e7e9f0;
     --muted: #a6abb9;
     --line: #5e6270;
@@ -396,6 +410,227 @@ pre {
   margin: 0 0 8px;
 }
 
+/*
+ * The look of a page about one thing, the control card first: what it is, in
+ * a large title with a short line above and a quiet one below; panels on the
+ * ground, without an edge; and the group names above their panels, in line
+ * with the text inside.
+ */
+.kicker,
+.title,
+.sub {
+  margin: 0;
+  padding: 0 4px;
+}
+
+.kicker {
+  color: var(--seat);
+  font-weight: 700;
+}
+
+.title {
+  font-size: 2.125rem;
+  font-weight: 800;
+  line-height: 1.12;
+  letter-spacing: -0.02em;
+}
+
+.sub {
+  margin: 4px 0 16px;
+  color: var(--muted);
+}
+
+.panel {
+  margin: 16px 0 0;
+  padding: 16px;
+  border-radius: 6px;
+  background: var(--panel);
+}
+
+.panel > :last-child {
+  margin-bottom: 0;
+}
+
+/* The code, the first thing to compare: as large as the page has. */
+.code-panel {
+  background: var(--tint);
+  text-align: center;
+}
+
+.code-panel h2 {
+  margin: 0;
+  color: var(--seat);
+  font-size: 1rem;
+  line-height: 1.5;
+}
+
+.code-panel p {
+  margin: 0 0 8px;
+}
+
+.code-panel p:not(.code-value)::first-letter {
+  text-transform: uppercase;
+}
+
+.code-panel .code-value {
+  margin: 2px 0 6px;
+  font-size: 2.75rem;
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: 0.08em;
+}
+
+.code-panel .facts {
+  margin: 0;
+}
+
+.code-panel dt,
+.code-panel dd {
+  display: inline;
+  margin: 0;
+  color: var(--fg);
+  font-weight: 700;
+}
+
+.code-panel dt::after {
+  content: " ";
+}
+
+/* A remark beside the facts: a thin rule on its left. */
+.side-note {
+  margin: 16px 4px 0;
+  padding-left: 12px;
+  border-left: 3px solid var(--line);
+  color: var(--muted);
+}
+
+/*
+ * A fact group: its name, then a panel with one fact a row and a hairline
+ * between the rows, which starts where the text does and runs to the panel's
+ * right edge. The name of a fact is above its value on a phone, and beside it
+ * once the group itself is 26rem wide, whatever the screen is.
+ */
+.fact-group {
+  container: facts / inline-size;
+  margin: 26px 0 0;
+}
+
+.fact-group > h2,
+.fact-group > h4,
+.decision > h2 {
+  margin: 0;
+  padding: 0 16px 8px;
+  color: var(--muted);
+  font-size: 1rem;
+  font-weight: 700;
+  line-height: 1.5;
+}
+
+.fact-group .facts {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  margin: 0;
+  padding-left: 16px;
+  border-radius: 6px;
+  background: var(--panel);
+}
+
+.fact-group .facts dt {
+  padding: 12px 16px 0 0;
+}
+
+.fact-group .facts dd {
+  margin: 0;
+  padding: 0 16px 12px 0;
+}
+
+.fact-group .facts dt:not(:first-of-type) {
+  border-top: 1px solid var(--hair);
+}
+
+@container facts (min-width: 26rem) {
+  .fact-group .facts {
+    grid-template-columns: minmax(8rem, 1fr) minmax(0, 2fr);
+  }
+
+  .fact-group .facts dt {
+    padding-bottom: 12px;
+  }
+
+  .fact-group .facts dd {
+    padding-top: 12px;
+  }
+
+  .fact-group .facts dd:not(:first-of-type) {
+    border-top: 1px solid var(--hair);
+  }
+}
+
+/*
+ * What ended, at the top of the page, always in words. An expired request has
+ * the danger colour's edge; an approved one a bar in the colour of what was
+ * done; one whose outcome is not known the colour of a warning.
+ */
+.ended {
+  border-left: 5px solid var(--muted);
+}
+
+.ended h2 {
+  margin: 0 0 4px;
+  font-size: 1.375rem;
+}
+
+.ended p {
+  margin: 0;
+}
+
+.ended.expired {
+  border: 2px solid var(--stop);
+}
+
+.ended.expired h2 {
+  color: var(--stop);
+}
+
+.ended.approved {
+  border-left-color: var(--ok);
+}
+
+.ended.unsure {
+  border-left-color: var(--warn);
+}
+
+/* A value that must not be missed: a mark and words, beside the colour. */
+.loud {
+  color: var(--stop);
+  font-weight: 700;
+}
+
+.mark {
+  display: inline-block;
+  min-width: 1.5rem;
+  border: 2px solid;
+  text-align: center;
+  line-height: 1.25;
+}
+
+/* The word between two buttons of which one is tapped, on a hairline. */
+.or {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 16px 16px;
+  color: var(--muted);
+}
+
+.or::before,
+.or::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+
 .readonly {
   margin-top: 24px;
   padding: 8px 12px;
@@ -430,6 +665,64 @@ a[href="/login/"],
 
 #decide button {
   margin: 0 0 16px;
+}
+
+/* The buttons that decide, on both card pages: larger, with the panels' corner. */
+#decide button {
+  min-height: 52px;
+  border-radius: 6px;
+}
+
+/*
+ * The decision of a page of panels: on the ground, under its group name, each
+ * button as wide as the panels. The confirmation is a step of its own, with
+ * the page's title look for its question.
+ */
+#decide.decision {
+  margin-top: 30px;
+  padding-top: 0;
+  border-top: 0;
+}
+
+.decision .how {
+  padding: 0 16px;
+}
+
+.decision button {
+  display: block;
+  width: 100%;
+}
+
+.decision .confirm-action {
+  margin: 26px 0 0;
+  padding: 0 4px;
+  font-size: 2.125rem;
+  font-weight: 800;
+  line-height: 1.12;
+  letter-spacing: -0.02em;
+}
+
+.decision .fact-group {
+  margin: 26px 0 20px;
+}
+
+.decision button.quiet {
+  background: var(--panel);
+}
+
+.code-again {
+  font-size: 1.5rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+/* What came of a decision, and the end of this page's part in it. */
+#decide-status.answer {
+  padding: 16px;
+  border-left: 5px solid var(--muted);
+  border-radius: 6px;
+  background: var(--panel);
+  font-weight: 700;
 }
 
 fieldset {
@@ -491,9 +784,18 @@ button.deny {
   border-color: var(--stop);
 }
 
+/* A Deny that is off looks off, as every other button does. */
+button.deny:disabled {
+  color: var(--muted);
+  border-color: var(--line);
+}
+
+/* The confirmation's heading. It takes the focus when it is shown. */
 .confirm-action {
+  margin: 0 0 16px;
   font-size: 1.25rem;
   font-weight: 700;
+  line-height: 1.5;
 }
 
 .note {

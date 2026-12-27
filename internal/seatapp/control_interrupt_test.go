@@ -80,8 +80,8 @@ func TestControlWindowInterrupt(t *testing.T) {
 				if a < 0 || m < a || i < m {
 					t.Errorf("%s with ops %q: the rows are not in order Allows, Messages, Interrupts", c.ID, ops)
 				}
-				if !strings.Contains(page, sendWords+interruptWords+"<dt>Closes</dt>") {
-					t.Errorf("%s with ops %q: the rows do not sit together above the Closes line", c.ID, ops)
+				if !strings.Contains(page, sendWords+interruptWords+closesGroup) {
+					t.Errorf("%s with ops %q: the rows do not sit together above the group of the Closes line", c.ID, ops)
 				}
 			}
 		}
