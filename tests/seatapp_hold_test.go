@@ -153,6 +153,8 @@ func TestSeatHoldScriptRuns(t *testing.T) {
 		off       = "You moved off the button. Nothing was sent."
 		second    = "Another finger or key stopped the hold. Nothing was sent."
 		away      = "The hold was interrupted. Nothing was sent."
+		button    = "The mouse button changed. Nothing was sent."
+		mouse     = `const m = { pointerType: "mouse", buttons: 1 }; await down(m); await wait(900); `
 		done      = "Sent.\nDone."
 		check     = "Check the card, then confirm with your passkey."
 		held      = `await down(); await wait(900); `
@@ -182,6 +184,17 @@ func TestSeatHoldScriptRuns(t *testing.T) {
 		{name: "taken by the browser", steps: held + `await fire(el.approve, "pointercancel", { pointerId: 1 }); await lift();`, want: holdPage{Says: away, Asks: one}},
 		{name: "a second finger", steps: held + `await fire(doc, "pointerdown", { pointerId: 2, isPrimary: false, button: 0 }); await lift();`, want: holdPage{Says: second, Asks: one}},
 		{name: "a second finger on the button", steps: held + `await down({ pointerId: 2, isPrimary: false }); await lift({ pointerId: 2 }); await lift();`, want: holdPage{Says: second, Asks: one}},
+		// Of a mouse, exactly the main button is pressed all the time: a second
+		// button is a move with other buttons, and one let go outside the page
+		// comes back with none.
+		{name: "a second mouse button", steps: mouse + `await move(Object.assign({}, m, { buttons: 3 })); await move(m); await lift(Object.assign({}, m, { buttons: 0 })); await click(1); await wait(2000);`,
+			want: holdPage{Says: button, Asks: one}},
+		{name: "a second mouse button at once", steps: `const m = { pointerType: "mouse", buttons: 1 }; await down(m); await wait(50); await move(Object.assign({}, m, { buttons: 5 })); await lift(Object.assign({}, m, { buttons: 0 })); await click(1); await wait(2000);`,
+			want: holdPage{Says: button, Asks: none}},
+		{name: "the mouse button was let go elsewhere", steps: mouse + `await move(Object.assign({}, m, { buttons: 0 })); await lift(Object.assign({}, m, { buttons: 0 }));`,
+			want: holdPage{Says: button, Asks: one}},
+		{name: "another mouse button alone", steps: `const m = { pointerType: "mouse", button: 2, buttons: 2 }; await down(m); await wait(900); await lift(Object.assign({}, m, { buttons: 0 }));`,
+			want: holdPage{Says: notYet, Asks: none}},
 		{name: "a key beside the finger", steps: held + `await fire(doc, "keydown", { key: "Tab" }); await lift();`, want: holdPage{Says: second, Asks: one}},
 		{name: "the window lost the focus", steps: held + `await fire(win, "blur"); await lift();`, want: holdPage{Says: away, Asks: one}},
 		{name: "the page was left", steps: held + `await fire(win, "pagehide"); await lift();`, want: holdPage{Says: away, Asks: one}},
@@ -225,6 +238,8 @@ func TestSeatHoldScriptRuns(t *testing.T) {
 		{name: "the passkey was cancelled at 750 ms", steps: `seat.refuse = 750; ` + held + `await lift(); await click(1); await wait(2000);`, want: holdPage{Says: cancelled, Gets: []string{uv}, Asks: one}},
 		{name: "again after a cancel", steps: `seat.refuse = 5000; ` + held + `await lift(); await wait(6000); seat.refuse = null; ` + held + `await lift();`,
 			want: holdPage{Says: done, Gets: []string{uv, uv}, Asks: []string{"approve", "approve"}, Sent: []string{"challenge 2"}}},
+		{name: "held with the mouse", steps: mouse + `await move(m); await lift(Object.assign({}, m, { buttons: 0 })); await click(1);`,
+			want: holdPage{Says: done, Gets: []string{uv}, Asks: one, Sent: []string{"challenge 1"}}},
 		{name: "space", steps: `await key("keydown", " "); for (let i = 0; i < 20; i++) { await wait(50); await key("keydown", " ", { repeat: true }); } await key("keyup", " ");`,
 			want: holdPage{Says: done, Gets: []string{"keyup required"}, Asks: one, Sent: []string{"challenge 1"}}},
 		{name: "enter", steps: `await key("keydown", "Enter"); await wait(900); await key("keyup", "Enter");`,

@@ -98,8 +98,9 @@ you approve and its code stand right above the button. Compare them first.
 
 To stop, slide off the button before you let go. Nothing is sent, and no
 passkey is asked, when you let go too early, move off the button, scroll, or
-touch with a second finger, when the page loses the screen, or when the card
-changed or its time ran out. The page then says that nothing was sent. A short
+touch with a second finger, when a mouse has any button pressed but the main
+one, when the page loses the screen, or when the card changed or its time ran
+out. The page then says that nothing was sent. A short
 tap only says "Hold the button to approve." The button never approves by
 itself, however long you hold it. If the seat is slow it goes on saying "Keep
 holding". Each hold longer than a short tap (about a third of a second) asks the

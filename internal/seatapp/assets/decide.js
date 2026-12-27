@@ -66,7 +66,8 @@
     hold_off: "You moved off the button. Nothing was sent.",
     hold_scrolled: "The page moved. Nothing was sent.",
     hold_second: "Another finger or key stopped the hold. Nothing was sent.",
-    hold_away: "The hold was interrupted. Nothing was sent.",
+    hold_button: "The mouse button changed. Nothing was sent.",
+    hold_away:"The hold was interrupted. Nothing was sent.",
     hold_stale: "The card changed. Nothing was sent.",
     hold_late: "This took too long. Nothing was sent. Hold the button again.",
     unasked: "Your phone did not ask for your passkey. Nothing was sent. Check the card, then confirm with the button."
@@ -448,6 +449,9 @@
     });
     document.addEventListener("pointermove", function (e) {
       if (!hold || e.pointerId !== hold.pointer) { return; }
+      // Another button of a mouse is no new press but a move, and so is the
+      // return of a mouse whose button was let go outside the page.
+      if (e.pointerType === "mouse" && e.buttons !== 1) { drop(SAY.hold_button); return; }
       hold.x = e.clientX;
       hold.y = e.clientY;
       if (!over(hold)) { drop(SAY.hold_off); }
