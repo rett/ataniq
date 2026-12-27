@@ -221,6 +221,7 @@ func dlakExclGuide(t *testing.T) {
 		"No step writes or reads it below the state folder", "An `--update` without the option takes the lines away",
 		"### Plain git inside the sandbox", "judge such a command by its effect, not by its exit code alone",
 		"The step `inputs` then says that the lines go and that the old file stays installed and unused.",
+		"The kit holds these rules on the lines.", "only to its SHA-256, its size, its owner and its mode",
 		"from one pid namespace at a time", "Reading it is harmless.",
 	} {
 		if !strings.Contains(flat, want) {

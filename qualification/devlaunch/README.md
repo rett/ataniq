@@ -2247,7 +2247,10 @@ stays empty. `--dry` does not take it. Without it no output of the kit changes.
   printable ASCII and LF (no tab, no CR). The last line is not empty and ends in LF.
   There is no line that starts with `!`: such a line takes back another rule, so git
   would show a file that the project leaves out. A comment (`#`) and an empty line
-  between others pass.
+  between others pass. The kit holds these rules on the lines. The start does not
+  know them: it holds the installed file only to its SHA-256, its size, its owner and
+  its mode. So a file that root installs by hand, with its own SHA-256 in `lead.json`,
+  may break them.
 - It holds no secret: every account of the host can read the installed file.
 - It is one more source of root's. The kit renders it as `OUT/tree-exclude`, the step
   `inputs` installs it with its SHA-256 beside the others, and `lead.json` names its
@@ -3136,8 +3139,9 @@ most commands do more than that one write. Measured in a sandbox of this form:
 | `branch -d`, `branch -D` | delete the branch, and print an error about the configuration beside it |
 | `branch -m` | renames the branch, and exits 128 |
 | `remote add`, `config` | fail, and change nothing |
-| `checkout -b X origin/Y`, `push -u` | do their work, but store no tracking |
-| a push to the mirror | is refused: the mirror is read-only |
+| `checkout -b X origin/Y` | makes the branch, but stores no tracking |
+| a push to the mirror, with `-u` or without | is refused: the mirror is read-only |
+| `push -u` where the push itself is allowed | pushes, but stores no tracking |
 
 So a lead must judge such a command by its effect, not by its exit code alone: look at
 the branches after it with `git branch` or `git rev-parse`. A second try of a rename that

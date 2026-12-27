@@ -845,7 +845,8 @@ in bubblewrap's `/dev`, which is a tmpfs too). What bounds all four in a managed
 start is the memory limit of the workload's unit, from the launcher's projects
 file: the kernel counts the pages of a tmpfs against the unit that wrote them.
 A scratch start makes no unit, so there only the kernel's own default holds,
-half of the host's memory for each tmpfs.
+half of the host's memory for each tmpfs. The four have no common limit there, so
+together they can ask for more memory than the host has.
 
 What is not promised:
 
@@ -854,6 +855,9 @@ What is not promised:
 - The id follows the path, so a workspace that is built again at the same path
   has the id of the one before, and a new machine id of the host gives every
   lead a new one.
+- Two hosts give different ids only when their own ids differ. Machines cloned from
+  one image with the same machine id, and with the same project, role and workspace
+  path, give a lead the same id.
 - `/var/tmp` does not outlive the lead, though on a usual host a file there
   outlives a restart. What must last belongs in the home or the tree.
 - A lead can cover any of the four in a mount namespace of its own. That holds
@@ -915,7 +919,8 @@ file. The row then has the source role `git-info`. Its place and its read-only f
 the same, and assertion 7 asks the same of it. The holder and the starter each look at
 the folder before every start and refuse a file of more than 4 KiB, a link, a file
 that its group or others can write and another SHA-256. The starter, which checks as
-the workload user, also refuses a second entry in the folder. So root can change the
+the workload user, also refuses a second entry in the folder. Neither looks at the
+lines: the rules on those are the dev agent kit's (`--tree-exclude`). So root can change the
 lead's exclude lines for the next start without a write in the workspace. The rest of the copy stays the source of the other two rows, and it must be
 whole as before. The two keys are refused in the other modes, for a folder in the
 workspace, and beside extra placeholders, whose lines stand in the copy. The profile
