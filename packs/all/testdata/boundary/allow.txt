@@ -196,6 +196,7 @@ tests/canary_runkit_real_test.go claude # Migration: Replace existing runtime-sp
 tests/canary_runkit_test.go anthropic claude codex # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
 tests/canary_runkit_version_test.go claude codex # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
 tests/console_first_boundary_test.go anthropic claude codex fable gpt haiku openai opus sonnet # Migration: Move the guard's vendor vocabulary into pack-owned test data at cutover.
+tests/devlaunch_agent_kit_settings_test.go claude # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
 tests/devlaunch_agent_kit_test.go claude # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
 tests/patched_ansi_input_test.go claude # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
 tests/scratch_seat_netcheck_test.go claude # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
