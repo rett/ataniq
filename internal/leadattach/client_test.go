@@ -319,13 +319,15 @@ func TestCheckMismatchReattachesAndTheNewSnapshotIsEqual(t *testing.T) {
 	leakCheck(t)
 	e := newEnv(t, setup{mode: leadattach.ModeViewer})
 	hc := e.attach(wire.RoleViewer)
+	// The second ticket is there before the mismatch: with none, the client
+	// stops saying resyncing at its next ask.
+	e.tickets.give(1)
 	hc.corrupt("\x1b[2J\x1b[Hhello X world", "\x1b[2J\x1b[Hhello Y world")
 	hc.check()
 	st := e.until("the mismatch", func(st terminalconsole.LiveStatus) bool { return st.CheckMismatches == 1 })
 	if st.Conn != terminalconsole.LiveResyncing && st.Conn != terminalconsole.LiveAttached {
 		t.Errorf("state after the mismatch: %v", st.Conn)
 	}
-	e.tickets.give(1)
 	hc.closed()
 
 	hc2 := e.h.accept()
