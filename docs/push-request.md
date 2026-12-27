@@ -271,9 +271,10 @@ After `develop` the run that starts by itself is looked for.
 For check l a merge is on its way when a request for it is open, or when the
 lead's collected `ataniq/develop-next` or its collected `develop` holds it and
 GitHub's `develop` does not. The lead's `develop` counts because a feature can be
-cut from it. A request that was refused and can be tried again is open. Its merge
-stays on its way also after the lead has built `ataniq/develop-next` again, so a
-feature that holds it must be built again without it.
+cut from it. A request that was refused and can be tried again is open, so its merge
+stays on its way also after the lead has built `ataniq/develop-next` again. To
+close such a request, the lead puts the same request on `ataniq/requests` once
+more after that. The answer is `tip-moved`, which is final.
 
 ### The branch of a merged feature
 

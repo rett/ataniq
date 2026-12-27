@@ -697,6 +697,27 @@ func TestDevelopNextLeftBehind(t *testing.T) {
 	l.want(l.push(), Pushed, RunStarted)
 }
 
+// TestDevelopNextGivenUp: a merge whose request can be tried again stays on its
+// way when the lead builds the branch again, until the same request is answered
+// once more, with tip-moved.
+func TestDevelopNextGivenUp(t *testing.T) {
+	l := newLab(t)
+	d := l.tested("one")
+	l.record(d.Old, d.Head, 1)
+	l.refused(l.push(), ReviewOpen, "high-open")
+	l.collect(DevelopNextBranch, l.develop)
+
+	carry := Request{Kind: KindFeature, Branch: "feature/two", Old: noneID, New: l.commit(d.New, map[string]string{"two": "2\n"}, "on the merge")}
+	l.collect(carry.Branch, carry.New)
+	l.request(carry)
+	l.refused(l.push(), DevelopOpen, "merge")
+
+	l.ask(file{modeFile, d.Nonce + ".json", form(d)})
+	l.refused(l.push(), TipMoved, "collected")
+	l.request(carry)
+	l.want(l.push(), Pushed, RunStarted)
+}
+
 // TestTheLease: somebody moves the branch after the checks. git's lease holds,
 // and the outcome says what GitHub holds and never that it was pushed.
 func TestTheLease(t *testing.T) {
