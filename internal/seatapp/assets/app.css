@@ -7,7 +7,9 @@
  * Colour system: two voices, Dusk with red alerts. Light value, then dark.
  * The seat is cool (cyan-blue on blue-slate); the agent, when it appears, is
  * warm grey. The seat's corners are square, and 6px at most on its panels;
- * strongly round corners are the agent's.
+ * strongly round corners are the agent's. One class, lead, is the agent's
+ * voice: every text a lead or an agent wrote stands in it, nothing of the seat
+ * or of the host does, and who speaks is written outside it.
  *
  * COLOUR ROLES
  *   ground        --bg #eef1f6, #11131b. Raised surface (the words box, inputs)
@@ -33,8 +35,8 @@
  *   agent's voice --bubble #e9e4da, #2b2824; --bubble-ink #4f4a42, #cdc5b8;
  *                 --bubble-line #8a8478, #857d70. Low chroma, never the seat's
  *                 hue, never filled with a state colour. Text a lead wrote
- *                 on a card (paths, refs, the plan, the note) is in it, with
- *                 round corners.
+ *                 in a conversation or on a card (paths, refs, the plan, the
+ *                 note) is in it, with round corners.
  *   danger        --stop #b3261e, #ff6b5e, with --stop-on #ffffff, #2b0504 on
  *                 a fill of it. Reserved: refusals, expiry, flagged things.
  *   hold, warn    --warn #6b4d0a, #e6c378. Quiet, with an icon and a word.
@@ -230,12 +232,6 @@ main {
   white-space: nowrap;
 }
 
-h1 {
-  margin: 8px 0 16px;
-  font-size: 1.5rem;
-  line-height: 1.25;
-}
-
 h2 {
   margin: 0 0 8px;
   font-size: 1.25rem;
@@ -250,6 +246,7 @@ p {
 #status,
 #decide-status,
 #watch-status {
+  margin-top: 16px;
   padding: 8px 12px;
   border-left: 4px solid var(--line);
 }
@@ -262,7 +259,7 @@ button {
   min-height: 44px;
   padding: 10px 20px;
   border: 2px solid var(--approve-edge);
-  border-radius: 0;
+  border-radius: 6px;
   background: var(--approve);
   color: var(--approve-ink);
   font: inherit;
@@ -316,9 +313,10 @@ a {
 
 /* The cards. One column; every row is a link of at least 44 px. */
 .banner {
-  padding: 8px 12px;
-  border-left: 4px solid var(--warn);
-  background: var(--field);
+  padding: 12px 16px;
+  border-left: 5px solid var(--warn);
+  border-radius: 6px;
+  background: var(--panel);
 }
 
 .banner strong {
@@ -478,16 +476,32 @@ a {
   margin: 0 0 8px;
 }
 
-/* Lead text: the agent's voice, never the seat's. */
+/*
+ * Lead text: the agent's voice, never the seat's. A warm block with strongly
+ * round corners, and an edge that stands apart on its left. Who speaks is said
+ * above the block, outside it, in the seat's plain text: the byline of a
+ * message, or the label of a card's part.
+ */
 .lead {
   display: block;
-  margin: 0 0 4px;
-  padding: 8px 12px;
+  position: relative;
+  margin: 0 0 4px 12px;
+  padding: 10px 16px;
   border: 1px solid var(--bubble-line);
-  border-radius: 12px;
+  border-radius: 18px;
   background: var(--bubble);
   color: var(--bubble-ink);
   white-space: pre-wrap;
+}
+
+.lead::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -13px;
+  width: 4px;
+  background: var(--bubble-line);
 }
 
 .mono,
@@ -502,8 +516,8 @@ pre {
 }
 
 .label {
+  margin: 0 0 8px;
   color: var(--muted);
-  font-style: italic;
 }
 
 .facts {
@@ -525,8 +539,10 @@ pre {
  * with the text inside.
  */
 .kicker,
+.chat-state,
+.sub,
 .title,
-.sub {
+h1 {
   margin: 0;
   padding: 0 4px;
 }
@@ -536,6 +552,7 @@ pre {
   font-weight: 700;
 }
 
+h1,
 .title {
   font-size: 2.125rem;
   font-weight: 800;
@@ -543,6 +560,7 @@ pre {
   letter-spacing: -0.02em;
 }
 
+.chat-state,
 .sub {
   margin: 4px 0 16px;
   color: var(--muted);
@@ -604,12 +622,18 @@ pre {
   content: " ";
 }
 
-/* A remark beside the facts: a thin rule on its left. */
+/* A remark beside the facts: a thin rule on its left. One that has to be read,
+   such as what gives no permission, is in the text colour. */
+.readonly,
 .side-note {
   margin: 16px 4px 0;
   padding-left: 12px;
   border-left: 3px solid var(--line);
   color: var(--muted);
+}
+
+.readonly {
+  color: var(--fg);
 }
 
 /*
@@ -623,6 +647,8 @@ pre {
   margin: 26px 0 0;
 }
 
+.chat-directory h2,
+.chat-layout h2,
 .fact-group > h2,
 .fact-group > h4,
 .decision > h2 {
@@ -736,6 +762,10 @@ pre {
   margin: 16px 4px 0;
 }
 
+.panel > .ends {
+  margin: 0;
+}
+
 /*
  * The Now page: the name of a list with what it came to at the other end of
  * the line, or under it where both do not fit; the line that says that nothing
@@ -756,7 +786,7 @@ pre {
 
 .fact-group > .banner {
   margin: 0 0 12px;
-  padding: 8px 12px;
+  padding: 12px 16px;
 }
 
 .fact-group .stack + p {
@@ -778,7 +808,6 @@ pre {
 
 .rest button:not(:disabled) {
   border-color: var(--muted);
-  border-radius: 6px;
   background: transparent;
   color: var(--fg);
 }
@@ -848,13 +877,8 @@ pre {
   background: var(--line);
 }
 
-.readonly {
-  margin-top: 24px;
-  padding: 8px 12px;
-  border-left: 4px solid var(--line);
-}
-
 /* The links that move between pages: as tall as a touch target. */
+.ends a,
 a[href="/login/"],
 #retry,
 #watch-status a,
@@ -988,8 +1012,8 @@ textarea {
   min-height: 88px;
   margin: 0 0 16px;
   padding: 10px 12px;
-  border: 2px solid var(--line);
-  border-radius: 0;
+  border: 2px solid var(--muted);
+  border-radius: 6px;
   background: var(--field);
   color: var(--fg);
   font: inherit;
@@ -1041,7 +1065,7 @@ button.deny:disabled {
 button.quiet {
   background: transparent;
   color: var(--fg);
-  border-color: var(--line);
+  border-color: var(--muted);
 }
 
 .leave {
@@ -1107,8 +1131,8 @@ input[type="text"] {
   min-height: 44px;
   margin: 0 0 16px;
   padding: 10px 12px;
-  border: 2px solid var(--line);
-  border-radius: 0;
+  border: 2px solid var(--muted);
+  border-radius: 6px;
   background: var(--field);
   color: var(--fg);
   font: inherit;
@@ -1190,17 +1214,40 @@ button.stop {
   }
 }
 
+/*
+ * The Leads pages: the list of the leads and a pane's facts are panels, as on
+ * the other pages; the conversation stands on the ground. In it a system entry
+ * is a square panel and a lead's message the lead's block, each under a line
+ * that says who speaks and when.
+ */
 .chat-rows,
 .chat-log {
-  list-style: none;
+  margin: 0;
   padding: 0;
-  margin: 0 0 1rem;
+  list-style: none;
 }
 
-.chat-rows > li,
-.chat-log > li {
-  padding: 0.75rem 0;
+.chat-rows,
+.chat-events {
+  border-radius: 6px;
+  background: var(--panel);
+}
+
+.chat-rows {
+  padding: 4px 16px;
+}
+
+.chat-rows > li {
+  padding: 8px 0 12px;
+}
+
+.chat-rows > li:not(:last-child),
+.chat-events > li:not(:last-child) {
   border-bottom: 1px solid var(--line);
+}
+
+.chat-log > li {
+  padding: 0 0 20px;
 }
 
 .chat-rows a,
@@ -1210,7 +1257,6 @@ button.stop {
   min-width: 44px;
   min-height: 44px;
   max-width: 100%;
-  padding: 0.375rem 0.25rem;
   overflow-wrap: anywhere;
 }
 
@@ -1227,17 +1273,9 @@ button.stop {
 .chat-badge {
   display: inline-block;
   max-width: 100%;
-  margin-top: 0.25rem;
-  padding: 0.125rem 0.5rem;
-  border: 1px solid var(--line);
-}
-
-.chat-state {
-  display: block;
-  margin-top: 0.25rem;
-  color: var(--muted);
-  font-size: 1rem;
-  font-weight: 400;
+  margin-top: 4px;
+  padding: 2px 8px;
+  border: 1px solid var(--muted);
 }
 
 .chat-aside {
@@ -1248,14 +1286,11 @@ button.stop {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   grid-template-areas: "thread" "context" "directory" "evidence" "timeline";
-  gap: 1.5rem;
-  margin-top: 1rem;
+  gap: 26px;
 }
 
 .chat-layout section {
   min-width: 0;
-  border-top: 2px solid var(--line);
-  padding-top: 0.75rem;
 }
 
 .chat-directory { grid-area: directory; }
@@ -1264,22 +1299,25 @@ button.stop {
 .chat-evidence { grid-area: evidence; }
 .chat-timeline { grid-area: timeline; }
 
-.chat-context dt,
-.chat-source,
-.chat-events time {
+.chat-layout .fact-group,
+.chat-layout .panel {
+  margin-top: 0;
+}
+
+.chat-source {
+  margin: 0 0 8px;
+  padding: 0 4px;
   color: var(--muted);
 }
 
-.chat-context dd {
-  margin: 0 0 0.5rem;
-}
-
 .chat-events {
-  padding-left: 1.5rem;
+  margin: 0;
+  padding: 4px 16px;
+  list-style: none;
 }
 
-.chat-events li {
-  margin-bottom: 1rem;
+.chat-events > li {
+  padding: 12px 0;
 }
 
 .chat-links,
@@ -1287,31 +1325,38 @@ button.stop {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: 0.25rem 1rem;
+  gap: 0 16px;
+  margin: 0 0 8px;
+  padding: 0 4px;
 }
 
-.chat-byline {
-  margin: 0 0 0.375rem;
+nav.chat-links {
+  margin-top: 12px;
 }
 
-.chat-byline time {
+.chat-log .meta {
+  padding: 0 4px;
+}
+
+.chat-byline,
+.chat-events time {
   color: var(--muted);
 }
 
+.chat-byline strong {
+  color: var(--fg);
+}
+
 .chat-body {
-  margin: 0 0 0.375rem;
+  margin-bottom: 4px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
-.chat-body:not(.lead),
-.chat-epoch {
-  padding: 0.5rem 0.75rem;
-  border-left: 3px solid var(--line);
-}
-
-.chat-epoch {
-  margin: 1rem 0;
+.chat-log .chat-body:not(.lead) {
+  padding: 10px 16px;
+  border-radius: 6px;
+  background: var(--panel);
 }
 
 /*
@@ -1402,8 +1447,10 @@ button.stop {
   .chat-aside {
     display: block;
     grid-area: aside;
-    border-right: 1px solid var(--line);
-    padding-right: 1rem;
+  }
+
+  .chat-aside .chat-directory {
+    margin-top: 26px;
   }
 
   .chat-thread {

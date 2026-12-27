@@ -649,6 +649,14 @@ is unavailable, and is not such an error page. An error page without a live logi
 has no row. The row has no Log out: Log out stays at the foot of the pages that
 had it (the plan page has none, as before).
 
+**Who is speaking.** Every page keeps two voices apart, by shape and not by
+colour alone. What the seat says, and what it takes from the machine, stands on
+the plain ground or on a square panel. What a lead or an agent wrote stands in
+a warm, strongly rounded block, with an edge on its left, and above the block
+the seat says whose words they are. Nothing in such a block is the seat's, so
+nothing in it approves, confirms or instructs. Your own words, in the project
+pages, are quoted and marked "(your own words)".
+
 **On a computer.** In a browser window at least about 960 pixels wide (60rem at
 the default text size), the row of links becomes a column on the left that
 stays in place while the page scrolls, and the page sits beside it in a
@@ -865,7 +873,12 @@ to their outboxes; read only`. That daemon refuses `--trial`, so it never
 serves the samples. What the owner prepares is in
 [the scratch leads guide](scratch-leads.md#running-real-leads-with-the-seat).
 
-Lead and System labels come from the seat. Links and markup in a reply appear
+Lead and System labels come from the seat. A lead's words stand in a warm block
+with strongly round corners and an edge on its left, under a line of the seat's
+own that says **Lead**, the time and "The lead's words, not checked". A system
+entry stands on a square panel under **System**. A reply that calls itself
+"System", or says that something is approved, is still in the lead's block (see
+[Who is speaking](#login-and-decisions)). Links and markup in a reply appear
 as text. Approvals are only on Cards. Sending is not built, including for a
 lead whose desk setting allows sending.
 

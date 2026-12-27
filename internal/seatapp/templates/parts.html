@@ -94,11 +94,11 @@
       {{if .Here}}<strong><bdi>{{text .Key maxID}}</bdi></strong>
       <span class="meta">Open conversation</span>
       {{else}}<a href="{{mount}}/leads/daemon/{{text .Key maxID}}#newest"><bdi>{{text .Key maxID}}</bdi></a>{{end}}
-      <span class="meta">{{template "chat-state" .}}</span>
+      <span class="{{if eq .State "unknown"}}held{{else}}meta{{end}}">{{if eq .State "unknown"}}{{template "mark"}}{{end}}{{template "chat-state" .}}</span>
       <span class="chat-badge">{{template "chat-sharing" .}}</span>
     {{end}}
   </li>{{end}}
-</ul>{{else}}<p>No leads are listed.</p>{{end}}
+</ul>{{else}}<p class="panel">No leads are listed.</p>{{end}}
 {{end}}
 
 {{/* The banner every page behind a session but a problem page shows while a control window is open: the seat's own acts, which only reduce what the desk can do. */}}
