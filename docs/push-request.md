@@ -41,7 +41,7 @@ build/push-request/ataniq-push-request --settings /srv/push/settings.json check
 
 ```text
 ataniq-push-request --settings FILE check
-ataniq-push-request --settings FILE [--results DIR] push
+ataniq-push-request --settings FILE [--results DIR] push [NONCE]
 ataniq-push-request --settings FILE [--results DIR] push again COMMIT
 ataniq-push-request --settings FILE [--results DIR] verdict [COMMIT]
 ataniq-push-request --settings FILE status [COMMIT]
@@ -53,13 +53,16 @@ ataniq-push-request --settings FILE status [COMMIT]
 - `push` makes all checks and then the push. For a request that is done it gives
   the noted outcome and does nothing, but for a merged branch that is still there
   (see [below](#the-branch-of-a-merged-feature)).
+- `push NONCE` is `push` for the request with this nonce only. When the newest
+  request on the branch has another one, nothing is pushed or noted and no result is
+  written. The word is `no-request` with the detail `other-nonce`.
 - `push again` starts the test workflow once more for a pushed feature commit
   whose run gave no verdict. It pushes nothing.
 - `verdict` asks GitHub how the noted runs stand, and how a push or a deletion
   ended that is not clear. It pushes, deletes and starts nothing.
 - `status` shows what the journal holds and asks nobody.
 
-A command takes these words and full commit ids, nothing else. There is no
+A command takes these words, full commit ids and the nonce of a request, nothing else. There is no
 option for a remote, for a branch or for force. `--results DIR` also writes
 [a file for the lead's mailbox](#results-for-the-mailbox) for each outcome. It
 stands before the command, and `check` and `status` do not take it.
@@ -314,7 +317,7 @@ They run in this order, and the first that does not pass ends the push.
 | i | All of `.github/` and each file that `judged_paths` covers are as on GitHub's `develop`, or the owner accepted the content | `owner-first` |
 | j | No run of the commit (of `head` for `develop`) failed a test, whatever branch this program pushed it to | `run-failed` |
 | j | `develop` only: this program pushed `head` as that feature, and its run passed with all named jobs | `no-run`, `run-broken`, `run-waits` |
-| k | `develop` only: a review record for `old` and `head` exists, with nothing high open | `review-open` |
+| k | `develop` only: a [review record](#the-review-record) for exactly this merge exists and accepts it, with nothing high open | `review-open` |
 | l | A feature holds no merge into `develop` that is still on its way | `develop-open` |
 
 Then one commit goes to one branch, with git's lease on `old`, and GitHub is read
@@ -402,12 +405,12 @@ message to the reader. `for_review` names
 | `run-failed` | A test failed. This is final for the commit, also under another branch name: make a new one |
 | `run-broken` | The run ended without a verdict, for example with a lost runner, a time-out or a cancel. It says nothing about the commit: wait. The operator can start it again |
 | `run-waits` | The run is at work or not listed yet. Wait |
-| `review-open` | The review record is missing, not in its form, or has something high open. Wait for the review |
+| `review-open` | The review record is missing (`no-record`), not in its form (`bad-record`), for another merge commit of the same two (`other-merge`), does not accept (`not-accepted`) or has something high open (`high-open`). Wait for the review |
 | `develop-open` | The feature holds a merge that is on its way to `develop`. Wait for that push. When that merge was refused, [build it again](#the-leads-steps-for-a-merge) |
 | `unclear` | A push was tried, and GitHub does not show it. Do not ask again. The operator looks |
 | `branch-deleted` | The merge was pushed to `develop`, and the feature branch is gone on GitHub. Nothing to do. A later push of that name is one of a new branch, with `old` as `none` |
 | `branch-kept` | The merge was pushed to `develop`, and the feature branch may still be on GitHub. Nothing to do. The operator looks after it |
-| `no-request` | There is no branch `ataniq/requests` |
+| `no-request` | There is no branch `ataniq/requests`, or with `other-nonce` its newest request is not the one that `push NONCE` named |
 | `busy` | Another start of the program is at work |
 | `not-read` | GitHub could not be read. This says nothing about the commit, and a `pushed` before it stays true. Wait: the same request can be tried again |
 | `stopped` | The program had to stop. Wait: the operator looks |
@@ -505,20 +508,33 @@ able to write them. They are strict JSON.
 
 Whoever leads the review writes it by hand after the review, as
 `reviews/OLD-HEAD.json` in the journal folder, with the two full commit ids. A
-later tool may write it. The lead whose work it is never does.
+later tool may write it. The lead whose work it is never does, and neither does anybody
+on its behalf.
 
 ```json
 {
   "version": 1,
   "old": "2222222222222222222222222222222222222222",
   "head": "1111111111111111111111111111111111111111",
+  "new": "3333333333333333333333333333333333333333",
+  "verdict": "accept",
+  "reviewer": "second-reader",
   "high_open": 0,
   "date": "2026-01-02"
 }
 ```
 
-`high_open` counts the findings of high weight that are open. The record counts
-for exactly these two commits.
+- `new` is the exact merge commit that was read, the `new` of the request. The
+  reviewer reads its message too. The record counts for this commit only: when the lead
+  makes the merge again, with the same parents and the same files, the word is
+  `review-open` with the detail `other-merge`, and the reviewer looks at the new message.
+- `verdict` is `accept` only when no blocking finding of any weight is open. With
+  anything else in it the push is refused with `not-accepted`.
+- `reviewer` is a short plain name of who read it: at most 40 lower-case letters,
+  digits and dashes, not a dash first.
+- `high_open` counts the findings of high weight that are open. It must be 0.
+
+All keys are required.
 
 The program cannot judge these four things. Whoever reviews looks at them:
 
@@ -529,8 +545,8 @@ The program cannot judge these four things. Whoever reviews looks at them:
   files](#the-files-for-the-reviewer).
 - **What the code does on a runner.** It runs there with an open network, for a
   feature even before this review.
-- **The message of the merge commit.** No check reads it but the scanners. A word
-  such as `[skip ci]` in it leaves `develop` without a run.
+- **The message of the merge commit.** No check reads it but the scanners, so read
+  it. A word such as `[skip ci]` in it leaves `develop` without a run.
 
 ### The owner's acceptance file
 
@@ -554,9 +570,19 @@ moves on to another content of that path, or the older one stays accepted.
 
 ## When something goes wrong
 
-- **A crash or a lost reply.** Start `push` again. It first reads GitHub. A push
-  that arrived is noted as made. One that did not is checked from the start and
-  made with the same lease. Nothing is pushed twice.
+- **A crash or a lost reply.** The lead may have asked for something else since, and
+  a bare `push` would take that newer request. So:
+  1. Look at `status`. It shows the nonce and the commit of the request that you
+     started. A request that is not there was not begun.
+  2. Run `verdict COMMIT` with the commit of that original request. It reads GitHub
+     and notes a push that arrived. It pushes nothing.
+  3. Run `push NONCE` with the nonce of that request. A push that arrived is not made
+     again, and what is still open after it is finished. One that did not arrive is
+     checked from the start and made with the same lease. Nothing is pushed twice.
+
+  When step 3 says `other-nonce`, the lead has put a newer request on the branch. The
+  push of the first one is then as step 2 says. If it arrived and its test was not
+  started, use `push again COMMIT`.
 - **`unclear`.** `not-read` and `not-there`: try `verdict` or `push` again. When
   it stays `not-there`, GitHub refuses the push, for example by a branch rule or
   because the key may not write. `other-commit`: somebody else moved the branch.

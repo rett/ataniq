@@ -25,7 +25,10 @@ const (
 // ended early left open: the search for the result of a push, and the start of
 // the test workflow. A request for what an earlier one pushed, when GitHub still
 // stands there, is answered like a repeat of that one.
-func (p *Program) Push(ctx context.Context) error {
+//
+// With a nonce it does all this for the request of that nonce only. When the
+// newest request has another one, the outcome says so and nothing is done.
+func (p *Program) Push(ctx context.Context, nonce string) error {
 	unlock, err := p.lock()
 	if err != nil {
 		return p.finish(Outcome{}, err)
@@ -39,7 +42,13 @@ func (p *Program) Push(ctx context.Context) error {
 		return p.finish(Outcome{}, err)
 	}
 	defer s.w.remove()
-	if err := s.readRequest(ctx); err != nil {
+	err = s.readRequest(ctx)
+	if nonce != "" && s.asked != "" && s.asked != nonce {
+		// Before the form of the request is judged: a fault of another request is
+		// not to be told now either.
+		return p.finish(Outcome{Nonce: nonce}, refuse(NoRequest, "other-nonce"))
+	}
+	if err != nil {
 		return p.finish(Outcome{asked: s.asked}, err)
 	}
 	o := about(s.req)

@@ -134,7 +134,7 @@ func (s *session) remote(ctx context.Context) error {
 			return &refusal{word: v.word, detail: v.detail, runs: f.runIDs(), failed: v.failed}
 		}
 		// k: the review record.
-		return checkReview(s.p.s.Journal, r.Old, r.Head)
+		return checkReview(s.p.s.Journal, r)
 	}
 	// l: no merge into develop that is still on its way.
 	return s.developWay(ctx, develop)

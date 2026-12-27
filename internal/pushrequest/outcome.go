@@ -45,6 +45,7 @@ const (
 	BranchKept    Word = "branch-kept"
 
 	// The words about the program itself. They say nothing about the commit.
+	// NoRequest: there is no request, or the newest is not the one asked for.
 	NoRequest Word = "no-request"
 	Busy      Word = "busy"
 	NotRead   Word = "not-read"

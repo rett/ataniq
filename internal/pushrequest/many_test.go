@@ -30,7 +30,7 @@ func manyRuns(t *testing.T) (l *lab, feature, merge Request) {
 	l.gh.onStart = nil
 	merge = Request{Kind: KindDevelop, Branch: developBranch, Old: l.develop, Head: feature.New, Feature: feature.Branch, New: l.merge(l.develop, feature.New)}
 	l.collect(DevelopNextBranch, merge.New)
-	l.record(merge.Old, merge.Head, 0)
+	l.record(merge, 0)
 	return l, feature, merge
 }
 

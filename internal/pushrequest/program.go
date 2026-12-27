@@ -203,7 +203,7 @@ func (p *Program) Check(ctx context.Context) error {
 		_, err = s.localRun()
 	}
 	if err == nil && s.req.Kind == KindDevelop {
-		err = checkReview(p.s.Journal, s.req.Old, s.req.Head)
+		err = checkReview(p.s.Journal, s.req)
 	}
 	if err != nil {
 		return p.finish(o, err)

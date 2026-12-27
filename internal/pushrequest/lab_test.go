@@ -265,15 +265,17 @@ func (l *lab) tested(name string) Request {
 	r := Request{Version: 1, Kind: KindDevelop, Branch: "develop", Old: l.develop, Head: f.New, Feature: f.Branch, New: l.merge(l.develop, f.New)}
 	l.collect(developBranch, r.Old)
 	l.collect(DevelopNextBranch, r.New)
-	l.record(r.Old, r.Head, 0)
+	l.record(r, 0)
 	r.Nonce = l.request(r)
 	return r
 }
 
-func (l *lab) record(old, head string, high int) {
+// record writes the record of a review that accepts the merge.
+func (l *lab) record(m Request, high int) {
 	l.t.Helper()
-	l.write("journal/reviews/"+old+"-"+head+".json",
-		fmt.Sprintf(`{"version":1,"old":%q,"head":%q,"high_open":%d,"date":"2026-01-02"}`, old, head, high), 0o600)
+	l.write("journal/reviews/"+m.Old+"-"+m.Head+".json",
+		fmt.Sprintf(`{"version":1,"old":%q,"head":%q,"new":%q,"verdict":"accept","reviewer":"second-reader","high_open":%d,"date":"2026-01-02"}`,
+			m.Old, m.Head, m.New, high), 0o600)
 }
 
 // run makes a new program, as a new start does, and gives its outcomes. When
@@ -335,7 +337,7 @@ func (l *lab) do(f func(*Program) error) []Outcome {
 
 func (l *lab) push() []Outcome {
 	l.t.Helper()
-	return l.do(func(p *Program) error { return p.Push(context.Background()) })
+	return l.do(func(p *Program) error { return p.Push(context.Background(), "") })
 }
 
 func (l *lab) check() []Outcome {

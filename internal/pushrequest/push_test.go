@@ -56,7 +56,7 @@ func TestTheWholeWay(t *testing.T) {
 	l.collect(DevelopNextBranch, r.New)
 	r.Nonce = l.request(r)
 	l.refused(l.check(), ReviewOpen, "no-record")
-	l.record(r.Old, r.Head, 0)
+	l.record(r, 0)
 	l.want(l.check(), Ready)
 	l.gh.mu.Lock()
 	l.gh.add(eventPush, "develop", r.New)
@@ -416,7 +416,7 @@ func TestContentRule(t *testing.T) {
 			`{"accepted":[{"path":"a","blob":"` + l.develop + `","date":"soon"}]}`,
 			`{"accepted":[{"path":"a","blob":"` + l.develop + `","date":"2026-01-02","by":"x"}]}`} {
 			l.write("acceptance.json", text, 0o600)
-			out, err, _ := l.run(func(p *Program) error { return p.Push(context.Background()) })
+			out, err, _ := l.run(func(p *Program) error { return p.Push(context.Background(), "") })
 			if !isStopped(err) {
 				t.Errorf("%q: no error", text)
 			}
@@ -494,7 +494,7 @@ func TestTestedFeature(t *testing.T) {
 		l.github("feature/hand", head)
 		r := Request{Kind: KindDevelop, Branch: "develop", Old: l.develop, Head: head, Feature: "feature/hand", New: l.merge(l.develop, head)}
 		l.collect(DevelopNextBranch, r.New)
-		l.record(r.Old, r.Head, 0)
+		l.record(r, 0)
 		l.request(r)
 		l.refused(l.check(), NoRun, "not-pushed")
 		l.refused(l.push(), NoRun, "not-pushed")
@@ -548,7 +548,7 @@ func TestTestedFeature(t *testing.T) {
 		l.want(l.verdict(two.New), RunWaits, RunPassed)
 		d := Request{Version: 1, Kind: KindDevelop, Branch: "develop", Old: l.develop, Head: two.New, Feature: two.Branch, New: l.merge(l.develop, two.New)}
 		l.collect(DevelopNextBranch, d.New)
-		l.record(d.Old, d.Head, 0)
+		l.record(d, 0)
 		l.request(d)
 		l.want(l.check(), Ready)
 		failed := l.gh.runs[0]
@@ -601,14 +601,46 @@ func TestReviewRecord(t *testing.T) {
 		strings.Replace(good, `"high_open":0`, `"high_open":0,"high_open":0`, 1):  "bad-record",
 		strings.Replace(good, `"high_open":0`, `"high_open":0,"note":"fine"`, 1):  "bad-record",
 		strings.Replace(good, r.Head, r.New, 1):                                   "bad-record",
+		strings.Replace(good, `"new":"`+r.New, `"new":"`+r.Head, 1):               "other-merge",
+		strings.Replace(good, r.New, r.New[:39], 1):                               "bad-record",
+		strings.Replace(good, `"new":"`+r.New+`",`, ``, 1):                        "bad-record",
+		strings.Replace(good, `"accept"`, `"reject"`, 1):                          "not-accepted",
+		strings.Replace(good, `"accept"`, `"Accept"`, 1):                          "not-accepted",
+		strings.Replace(good, `"accept"`, `""`, 1):                                "not-accepted",
+		strings.Replace(good, `"accept"`, `true`, 1):                              "bad-record",
+		strings.Replace(good, `"verdict":"accept",`, ``, 1):                       "bad-record",
+		strings.Replace(good, `second-reader`, ``, 1):                             "bad-record",
+		strings.Replace(good, `second-reader`, `Second reader`, 1):                "bad-record",
+		strings.Replace(good, `second-reader`, `-second`, 1):                      "bad-record",
+		strings.Replace(good, `second-reader`, strings.Repeat("a", 41), 1):        "bad-record",
+		strings.Replace(good, `"reviewer":"second-reader",`, ``, 1):               "bad-record",
 		strings.Replace(good, `"date":"2026-01-02"`, `"date":"yesterday"`, 1):     "bad-record",
 		strings.Replace(good, `"version":1`, `"version":2`, 1):                    "bad-record",
 		strings.Replace(good, `"high_open":0`, `"high_open":null`, 1):             "bad-record",
 		strings.Replace(good, `"date":"2026-01-02"`, `"date":"2026-01-02"} {`, 1): "bad-record",
 	} {
+		if text == good {
+			t.Fatalf("a case for %s changes nothing", detail)
+		}
 		l.write(name, text, 0o600)
+		l.refused(l.check(), ReviewOpen, detail)
 		l.refused(l.push(), ReviewOpen, detail)
 	}
+	l.write(name, strings.Replace(good, `second-reader`, strings.Repeat("a", 40), 1), 0o600)
+	l.want(l.check(), Ready)
+
+	// Another merge of the same two commits, with the same files, says something
+	// else in its message. The record is not for it.
+	l.write(name, good, 0o600)
+	other := r
+	other.New = l.gitWith(l.src, "Merge into develop [skip ci]", "commit-tree", "-F", "-", "-p", r.Old, "-p", r.Head, r.Head+"^{tree}")
+	l.collect(DevelopNextBranch, other.New)
+	l.request(other)
+	l.refused(l.check(), ReviewOpen, "other-merge")
+	l.refused(l.push(), ReviewOpen, "other-merge")
+	l.collect(DevelopNextBranch, r.New)
+	l.request(r)
+
 	l.write(name, good, 0o622)
 	l.refused(l.push(), ReviewOpen, "bad-record")
 	l.must(os.Remove(l.dir + "/" + name))
@@ -641,7 +673,7 @@ func TestDevelopOnItsWay(t *testing.T) {
 
 	// Neither holds it, but the request is noted and open.
 	l.collect(DevelopNextBranch, d.New)
-	l.record(d.Old, d.Head, 1)
+	l.record(d, 1)
 	d.Nonce = l.request(d)
 	l.refused(l.push(), ReviewOpen, "high-open")
 	l.collect(developBranch, l.develop)
@@ -658,7 +690,7 @@ func TestDevelopOnItsWay(t *testing.T) {
 
 	// When develop is on GitHub the first one goes through too.
 	l.gh.runs[0].attempts[0].status = "completed"
-	l.record(d.Old, d.Head, 0)
+	l.record(d, 0)
 	l.collect(DevelopNextBranch, d.New)
 	l.request(d)
 	l.gh.add(eventPush, "develop", d.New)
@@ -703,7 +735,7 @@ func TestDevelopNextLeftBehind(t *testing.T) {
 func TestDevelopNextGivenUp(t *testing.T) {
 	l := newLab(t)
 	d := l.tested("one")
-	l.record(d.Old, d.Head, 1)
+	l.record(d, 1)
 	l.refused(l.push(), ReviewOpen, "high-open")
 	l.collect(DevelopNextBranch, l.develop)
 
@@ -953,7 +985,7 @@ func TestCrash(t *testing.T) {
 			l := newLab(t)
 			r := l.feature("one", map[string]string{"one.txt": "1\n"})
 			l.stop = step
-			out, _, stopped := l.run(func(p *Program) error { return p.Push(context.Background()) })
+			out, _, stopped := l.run(func(p *Program) error { return p.Push(context.Background(), "") })
 			if !stopped {
 				t.Fatal("the program was not stopped")
 			}
@@ -987,7 +1019,7 @@ func TestCrashThenVerdict(t *testing.T) {
 	l := newLab(t)
 	r := l.feature("one", map[string]string{"one.txt": "1\n"})
 	l.stop = "push-made"
-	if _, _, stopped := l.run(func(p *Program) error { return p.Push(context.Background()) }); !stopped {
+	if _, _, stopped := l.run(func(p *Program) error { return p.Push(context.Background(), "") }); !stopped {
 		t.Fatal("not stopped")
 	}
 	l.stop = ""
@@ -1018,7 +1050,7 @@ func TestTwoAtOnce(t *testing.T) {
 			p.from, p.ssh, p.LoadPolicy = "file://"+l.far, l.dir+"/ssh", policyOfTest
 			p.sleep = func(context.Context, time.Duration) error { return nil }
 			p.apiFor = func(a *api) { a.base, a.client.Transport = l.gh.server.URL, l.gh.server.Client().Transport }
-			_ = p.Push(context.Background())
+			_ = p.Push(context.Background(), "")
 		}
 		done <- out
 	}()
@@ -1063,7 +1095,7 @@ func TestFilesOfAPush(t *testing.T) {
 			l.feature("one", map[string]string{"one.txt": "1\n"})
 			spoil(l)
 			l.want(l.check(), Ready)
-			out, err, _ := l.run(func(p *Program) error { return p.Push(context.Background()) })
+			out, err, _ := l.run(func(p *Program) error { return p.Push(context.Background(), "") })
 			if err == nil {
 				t.Fatal("no error")
 			}

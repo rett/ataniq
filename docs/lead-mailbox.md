@@ -144,7 +144,7 @@ The word tells the lead what to do next:
 | `run-failed` | A test failed; `failed` names the jobs. This is final for the commit: correct the work in a new commit and ask for that one. |
 | `run-broken` | A run ended without a verdict. It says nothing about your work: change nothing for it and wait. The operator can start it again. |
 | `run-waits` | The run is at work or not listed yet. Wait. |
-| `review-open` | The review record is missing, not in its form, or has something high open. Wait for the review. |
+| `review-open` | The review record is missing, not in its form, for another merge commit, or does not accept the merge. Wait for the review. |
 | `develop-open` | The feature holds a merge that is still on its way to develop. Wait for that push. When that merge was refused, [build it again](push-request.md#the-leads-steps-for-a-merge). |
 | `unclear` | A push was tried, and GitHub does not show it. Do not ask again; the operator looks. |
 | `not-read` | GitHub could not be read. It says nothing about your work: wait. The same request can be tried again. |

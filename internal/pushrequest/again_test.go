@@ -194,7 +194,7 @@ func TestSameCommitAfterACrash(t *testing.T) {
 		l := newLab(t)
 		r := l.feature("one", map[string]string{"one.txt": "1\n"})
 		l.stop = step
-		if _, _, stopped := l.run(func(p *Program) error { return p.Push(context.Background()) }); !stopped {
+		if _, _, stopped := l.run(func(p *Program) error { return p.Push(context.Background(), "") }); !stopped {
 			t.Fatal("not stopped")
 		}
 		l.stop = ""

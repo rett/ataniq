@@ -39,7 +39,7 @@ func TestJournalThatCannotBeUsed(t *testing.T) {
 			l := newLab(t)
 			l.feature("one", map[string]string{"one.txt": "1\n"})
 			spoil(l)
-			out, err, _ := l.run(func(p *Program) error { return p.Push(context.Background()) })
+			out, err, _ := l.run(func(p *Program) error { return p.Push(context.Background(), "") })
 			if err == nil {
 				t.Fatal("no error")
 			}
@@ -53,7 +53,7 @@ func TestJournalThatCannotBeUsed(t *testing.T) {
 		// A scanner is the last thing that runs before the push and can still
 		// change something: it puts a link in the journal's place.
 		l.write("scan-name", "#!/bin/sh\ncat >/dev/null; ln -s '"+l.dir+"/elsewhere' '"+l.s.Journal+"/"+journalName+"'; echo '[]'\n", 0o755)
-		out, err, _ := l.run(func(p *Program) error { return p.Push(context.Background()) })
+		out, err, _ := l.run(func(p *Program) error { return p.Push(context.Background(), "") })
 		if err == nil {
 			t.Fatal("no error")
 		}
@@ -76,7 +76,7 @@ func TestStopSignal(t *testing.T) {
 				cancel()
 			}
 		}
-		return p.Push(ctx)
+		return p.Push(ctx, "")
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -95,7 +95,7 @@ func TestStopSignal(t *testing.T) {
 	l.feature("one", map[string]string{"one.txt": "1\n"})
 	ctx, cancel = context.WithCancel(context.Background())
 	cancel()
-	out, err, _ = l.run(func(p *Program) error { return p.Push(ctx) })
+	out, err, _ = l.run(func(p *Program) error { return p.Push(ctx, "") })
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("error %v", err)
 	}
@@ -115,7 +115,7 @@ func TestKilledStart(t *testing.T) {
 			t.Fatal(err)
 		}
 		p.from, p.LoadPolicy = "file://"+dir+"/far.git", policyOfTest
-		t.Fatal("not killed: ", p.Push(context.Background()))
+		t.Fatal("not killed: ", p.Push(context.Background(), ""))
 	}
 	l := newLab(t)
 	r := l.feature("one", map[string]string{"one.txt": "not public yet\n"})
@@ -177,7 +177,7 @@ func TestKilledStart(t *testing.T) {
 
 	// The folder itself must be the user's own.
 	l.must(os.Chmod(works, 0o755))
-	out, err, _ := l.run(func(p *Program) error { return p.Push(context.Background()) })
+	out, err, _ := l.run(func(p *Program) error { return p.Push(context.Background(), "") })
 	if err == nil {
 		t.Error("no error")
 	}

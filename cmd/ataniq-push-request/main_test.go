@@ -15,7 +15,10 @@ import (
 	"ataniq/internal/mirror"
 )
 
-const commit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+const (
+	commit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	nonce  = "7d1f0c52a9e84b36a5c3e2f10b9d8e76"
+)
 
 func call(args ...string) (status int, stdout, stderr string) {
 	var out, errs bytes.Buffer
@@ -35,13 +38,15 @@ func policyOfTest(path string) (*policy.Policy, error) {
 // TestWords: a command takes fixed words and full commit ids, and nothing else
 // is looked at when a call is wrong.
 func TestWords(t *testing.T) {
-	for _, words := range [][]string{{"check"}, {"push"}, {"push", "again", commit}, {"verdict"}, {"verdict", commit}, {"status"}, {"status", commit}} {
+	for _, words := range [][]string{{"check"}, {"push"}, {"push", nonce}, {"push", "again", commit}, {"verdict"}, {"verdict", commit}, {"status"}, {"status", commit}} {
 		if parse(words) == nil {
 			t.Errorf("%q is refused", words)
 		}
 	}
 	for _, words := range [][]string{
 		{""}, {"Push"}, {"send"}, {"push", "--force"}, {"push", "-f"}, {"push", "origin"}, {"push", "develop"}, {"push", commit},
+		{"push", nonce[1:]}, {"push", nonce + "a"},
+		{"push", strings.ToUpper(nonce)}, {"push", nonce, nonce}, {"push", "again", nonce}, {"check", nonce}, {"verdict", nonce}, {"status", nonce}, {nonce},
 		{"push", "again"}, {"push", "again", "HEAD"}, {"push", "again", commit, commit}, {"push", "again", "again", commit}, {"again", commit},
 		{"push again", commit}, {"check", commit}, {"verdict", "HEAD"}, {"verdict", commit[:39]}, {"verdict", commit + "a"},
 		{"verdict", strings.Repeat("a", 64)}, {"status", "all"}, {"verdict", commit, commit},

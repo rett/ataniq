@@ -32,7 +32,7 @@ func (l *lab) pushAt(step string, f func()) []Outcome {
 				f()
 			}
 		}
-		return p.Push(context.Background())
+		return p.Push(context.Background(), "")
 	})
 }
 
@@ -209,7 +209,7 @@ func TestMergedBranchGoesToo(t *testing.T) {
 		l.gh.end("success")
 		r := Request{Kind: KindDevelop, Branch: "develop", Old: l.develop, Head: f.New, Feature: f.Branch, New: l.merge(l.develop, f.New)}
 		l.collect(DevelopNextBranch, r.New)
-		l.record(r.Old, r.Head, 0)
+		l.record(r, 0)
 		l.request(r)
 		l.gh.add(eventPush, "develop", r.New)
 		l.want(l.push(), Pushed, BranchDeleted, RunStarted)
@@ -266,7 +266,7 @@ func TestMergedBranchCrash(t *testing.T) {
 			for _, verdict := range []bool{false, true} {
 				l, r := merged(t)
 				l.stop = step
-				if _, _, stopped := l.run(func(p *Program) error { return p.Push(context.Background()) }); !stopped {
+				if _, _, stopped := l.run(func(p *Program) error { return p.Push(context.Background(), "") }); !stopped {
 					t.Fatal("the program was not stopped")
 				}
 				l.stop = ""

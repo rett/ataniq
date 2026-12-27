@@ -114,7 +114,7 @@ func TestPolicyOfTheProject(t *testing.T) {
 	} {
 		tc.spoil()
 		for _, f := range []func(*Program) error{
-			func(p *Program) error { return p.Push(context.Background()) },
+			func(p *Program) error { return p.Push(context.Background(), "") },
 			func(p *Program) error { return p.Check(context.Background()) },
 		} {
 			out, err, _ := l.run(f)
@@ -148,7 +148,7 @@ func TestPolicyOfRoot(t *testing.T) {
 	l := newLab(t)
 	l.feature("one", map[string]string{"one.txt": "1\n"})
 	for _, f := range []func(*Program) error{
-		func(p *Program) error { p.LoadPolicy = nil; return p.Push(context.Background()) },
+		func(p *Program) error { p.LoadPolicy = nil; return p.Push(context.Background(), "") },
 		func(p *Program) error { p.LoadPolicy = nil; return p.Check(context.Background()) },
 	} {
 		out, err, _ := l.run(f)

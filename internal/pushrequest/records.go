@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path/filepath"
+	"regexp"
 	"time"
 
 	"ataniq/internal/intake/strictjson"
@@ -23,20 +24,32 @@ type review struct {
 	// Old and Head are the two commits between which the change was read.
 	Old  string `json:"old"`
 	Head string `json:"head"`
+	// New is the merge commit that was read, with its message.
+	New string `json:"new"`
+	// Verdict is reviewAccepts, or the merge does not go on.
+	Verdict string `json:"verdict"`
+	// Reviewer is a short plain name of who made the review.
+	Reviewer string `json:"reviewer"`
 	// HighOpen counts the findings of high weight that are still open.
 	HighOpen int    `json:"high_open"`
 	Date     string `json:"date"`
 }
 
 var reviewShape = strictjson.Shape{
-	Keys:     map[string][]string{"": {"version", "old", "head", "high_open", "date"}},
+	Keys:     map[string][]string{"": {"version", "old", "head", "new", "verdict", "reviewer", "high_open", "date"}},
 	MaxDepth: 1,
 }
 
-// checkReview is check k: a record for exactly these two commits exists and
-// nothing of high weight is open. Its name is OLD-HEAD.json.
-func checkReview(journalDir, old, head string) error {
-	data, err := readOwn(filepath.Join(journalDir, reviewsName, old+"-"+head+".json"), 4<<10)
+const reviewAccepts = "accept"
+
+var reviewerForm = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
+
+// checkReview is check k: a record for exactly this merge exists, it accepts
+// it, and nothing of high weight is open. Its name is OLD-HEAD.json. Another
+// merge commit of the same two can have another message, which no other check
+// reads, so the record names the commit too.
+func checkReview(journalDir string, m Request) error {
+	data, err := readOwn(filepath.Join(journalDir, reviewsName, m.Old+"-"+m.Head+".json"), 4<<10)
 	if errors.Is(err, fs.ErrNotExist) {
 		return refuse(ReviewOpen, "no-record")
 	}
@@ -44,10 +57,15 @@ func checkReview(journalDir, old, head string) error {
 	if err == nil {
 		err = reviewShape.Decode(data, &r)
 	}
-	if err != nil || r.Version != 1 || r.Old != old || r.Head != head || r.HighOpen < 0 || !validDate(r.Date) {
+	switch {
+	case err != nil || r.Version != 1 || r.Old != m.Old || r.Head != m.Head || !isCommitID(r.New) ||
+		!reviewerForm.MatchString(r.Reviewer) || r.HighOpen < 0 || !validDate(r.Date):
 		return refuse(ReviewOpen, "bad-record")
-	}
-	if r.HighOpen != 0 {
+	case r.New != m.New:
+		return refuse(ReviewOpen, "other-merge")
+	case r.Verdict != reviewAccepts:
+		return refuse(ReviewOpen, "not-accepted")
+	case r.HighOpen != 0:
 		return refuse(ReviewOpen, "high-open")
 	}
 	return nil

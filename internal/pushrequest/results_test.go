@@ -227,7 +227,7 @@ func TestResults(t *testing.T) {
 		}, act: push, words: []Word{RunWaits}, detail: "running", noted: true, develop: true},
 		"a review with something open": {prepare: func(l *lab) string {
 			r := l.tested("one")
-			l.record(r.Old, r.Head, 1)
+			l.record(r, 1)
 			return r.Nonce
 		}, act: push, words: []Word{ReviewOpen}, detail: "high-open", noted: true, develop: true},
 		"a merge on its way": {prepare: func(l *lab) string {
@@ -264,7 +264,7 @@ func TestResults(t *testing.T) {
 			l.must(os.Chmod(l.s.DeployKey, 0o640))
 			return r.Nonce
 		}, act: func(l *lab) []Outcome {
-			out, err, _ := l.run(func(p *Program) error { return p.Push(context.Background()) })
+			out, err, _ := l.run(func(p *Program) error { return p.Push(context.Background(), "") })
 			if err == nil {
 				l.t.Fatal("no error")
 			}
