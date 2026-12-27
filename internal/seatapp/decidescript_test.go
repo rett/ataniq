@@ -76,6 +76,9 @@ func TestSeatDecideScriptFocusesTheHeading(t *testing.T) {
 	if shown < 0 || focused < shown {
 		t.Error("ask() does not focus the heading after it shows the confirmation")
 	}
+	// Nor does the confirm button take a click right after it appears.
+	wantAll(t, "decide.js", dec, "var SETTLE_MS = 700;", "confirmEl.hidden = false;\n    shown = performance.now();",
+		"if (busy || stale() || !pending || performance.now() - shown < SETTLE_MS) { return; }")
 	for name, page := range decidePages(t) {
 		if n := strings.Count(page, ` id="confirm-action" class="confirm-action" tabindex="-1"></h3>`); n != 1 {
 			t.Errorf("%s: %d confirmation headings that can take the focus, want 1", name, n)

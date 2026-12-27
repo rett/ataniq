@@ -98,6 +98,11 @@
   // A passkey call refused sooner than UNASKED_MS was not answered by the owner:
   // the phone never asked.
   var UNASKED_MS = 700;
+  // The confirm button takes no click for SETTLE_MS after it appears: a second
+  // quick tap, or a click that comes late, was not made for it. shown is when it
+  // appeared last.
+  var SETTLE_MS = 700;
+  var shown = 0;
   // hold is the one press that goes on: its pointer and where that is, or its
   // key; when it began; whether its challenge was asked; that challenge, once it
   // is there; and whether, and since when, the button says that it may be
@@ -245,6 +250,7 @@
     // The last button keeps the look of the button tapped: Deny its outline.
     goBtn.classList.toggle("deny", action === "deny");
     confirmEl.hidden = false;
+    shown = performance.now();
     say(words || SAY.check);
     // The heading takes the focus, so that it is read first and no key press
     // or second tap lands on a button that decides.
@@ -517,7 +523,7 @@
     tapped.focus(); // the button that opened the confirmation, shown again
   });
   goBtn.addEventListener("click", function () {
-    if (busy || stale() || !pending) { return; }
+    if (busy || stale() || !pending || performance.now() - shown < SETTLE_MS) { return; }
     var p = pending;
     pending = null;
     decide(p, false);

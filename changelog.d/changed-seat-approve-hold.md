@@ -6,4 +6,6 @@
   so. Holding Space or Enter works the same way, and a screen reader's
   activation opens the confirmation as before. So does a phone that refuses the
   passkey at once, without asking. Deny, the cards that add or
-  remove a passkey and the project cards keep their two steps.
+  remove a passkey and the project cards keep their two steps. The confirm
+  button of the two steps takes no tap for 0.7 seconds after it appears, so a
+  quick second tap decides nothing.

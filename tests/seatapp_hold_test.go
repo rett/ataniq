@@ -158,6 +158,7 @@ func TestSeatHoldScriptRuns(t *testing.T) {
 		button    = "The mouse button changed. Nothing was sent."
 		mouse     = `const m = { pointerType: "mouse", buttons: 1 }; await down(m); await wait(900); `
 		done      = "Sent.\nDone."
+		goOn      = `await fire(el["confirm-go"], "click", { detail: 1 }); `
 		check     = "Check the card, then confirm with your passkey."
 		held      = `await down(); await wait(900); `
 		uv        = "pointerup required"
@@ -268,7 +269,7 @@ func TestSeatHoldScriptRuns(t *testing.T) {
 			want: holdPage{Says: done, Gets: []string{uv, "click required"}, Asks: two, Sent: []string{"challenge 2"}}},
 		{name: "the confirmation's own button is refused", steps: `seat.refuse = 100; ` + held + `await lift(); await click(1); await wait(1000); await fire(el["confirm-go"], "click", { detail: 1 }); await wait(1000);`,
 			want: holdPage{Says: cancelled, Gets: []string{uv, "click required"}, Asks: two}},
-		{name: "a confirmation without a hold is refused", steps: `seat.refuse = 100; await click(0); await wait(100); await fire(el["confirm-go"], "click", { detail: 0 }); await wait(1000);`,
+		{name: "a confirmation without a hold is refused", steps: `seat.refuse = 100; await click(0); await wait(1000); await fire(el["confirm-go"], "click", { detail: 0 }); await wait(1000);`,
 			want: holdPage{Says: cancelled, Gets: []string{"click required"}, Asks: one}},
 		{name: "stale when the phone did not ask", steps: `seat.refuse = 100; ` + held + `await lift(); doc.documentElement.dataset.stale = "yes"; await wait(1000);`,
 			want: holdPage{Says: stale, Gets: []string{uv}, Asks: one}},
@@ -287,7 +288,21 @@ func TestSeatHoldScriptRuns(t *testing.T) {
 			want: holdPage{Says: check, Asks: one, Confirms: true}},
 		{name: "an activation after a finger", steps: held + `await lift({ clientX: 400 }); await click(0); await wait(100);`,
 			want: holdPage{Says: check, Asks: []string{"approve", "approve"}, Confirms: true}},
-		{name: "an activation confirmed", steps: `await click(0); await wait(100); await fire(el["confirm-go"], "click", { detail: 0 });`,
+		{name: "an activation confirmed", steps: `await click(0); await wait(1000); await fire(el["confirm-go"], "click", { detail: 0 });`,
+			want: holdPage{Says: done, Gets: []string{"click required"}, Asks: one, Sent: []string{"challenge 1"}}},
+
+		// The confirm button takes no click right after it appears, on every page
+		// and for both actions: a second quick tap was not made for it. The
+		// confirmation stays, and a later tap decides.
+		{name: "a second quick tap", twoSteps: true, steps: `await click(1); await wait(100); ` + goOn,
+			want: holdPage{Says: check, Asks: one, Confirms: true}},
+		{name: "a second quick tap on Deny", twoSteps: true, steps: `await fire(el.deny, "click", { detail: 1 }); await wait(100); ` + goOn,
+			want: holdPage{Says: check, Asks: []string{"deny"}, Confirms: true}},
+		{name: "a second tap at 650 ms", twoSteps: true, steps: `await click(1); await wait(32); await wait(640); ` + goOn,
+			want: holdPage{Says: check, Asks: one, Confirms: true}},
+		{name: "a second tap at 750 ms", twoSteps: true, steps: `await click(1); await wait(32); await wait(752); ` + goOn,
+			want: holdPage{Says: done, Gets: []string{"click required"}, Asks: one, Sent: []string{"challenge 1"}}},
+		{name: "a slow answer and a second quick tap", twoSteps: true, steps: `seat.delay = 2000; await click(1); await wait(2100); ` + goOn + `await wait(1000); ` + goOn,
 			want: holdPage{Says: done, Gets: []string{"click required"}, Asks: one, Sent: []string{"challenge 1"}}},
 		{name: "a page of two steps", twoSteps: true, steps: held + `await lift(); await click(1); await wait(100);`,
 			want: holdPage{Says: check, Asks: one, Confirms: true}},

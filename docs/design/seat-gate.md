@@ -1239,7 +1239,9 @@ How it is built (G9), where the points above left a choice:
   then names the action, the card, its project, what it does, its target and
   its revision (the binding's first 12 digits), and a second tap, on the
   confirm button, asks one assertion with `allowCredentials` holding only the
-  session's credential. On a control card that only allows a desk operation
+  session's credential. The script takes no click of the confirm button for
+  700 ms after it appears, so that a second quick tap, or a click that comes
+  late, decides nothing wherever it lands. On a control card that only allows a desk operation
   (`window`, `renew`, `start`, `unlock`) Approve is one press and hold instead:
   the press asks the challenge once it has lasted 300 ms, so that a tap or a
   scroll takes none of the room at the gate, and the release of a hold of 800 ms

@@ -120,8 +120,9 @@ screen reader or switch control, activate the button: the page then asks
 **Deny, and every card that adds or removes a passkey, keep two steps.** After
 you tap the button, the page asks the question again, such as "Deny this
 window?", with what is asked, the target, the code, the card and its digest.
-No decision is sent until you confirm there with the passkey. The cards of a
-project keep two steps for both buttons (see "Approve and deny").
+No decision is sent until you confirm there with the passkey. The confirm
+button takes no tap for 0.7 seconds after it appears, so a quick second tap
+decides nothing. The cards of a project keep two steps for both buttons (see "Approve and deny").
 
 For a desk request, approve only when both the code and the scope match
 what you requested. The short code lets you compare the two screens.
