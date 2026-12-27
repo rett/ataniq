@@ -679,12 +679,9 @@ read-only bind of the outer one; and the kernel release. If a nested sandbox doe
 not start, record that too: it is a fact about this host, and the plan's R17 note
 (nested sandboxes stay available) then does not describe it.
 
-Also measure the strip of a read-only cover. Inside the nested namespace, hold an
-open descriptor on a folder that contains a cover's mount point, make a fresh
-root that holds none of the outer sandbox's mounts, `pivot_root` into it, detach
-the old root, and try to unlink, rmdir or rename the covered name through the
-kept descriptor; then try to place a file of the lead's own there. Do this in
-both the root and the user mode.
+Also measure whether a read-only cover can be removed from a nested namespace, in
+the root and in the user mode, with the hand test kept with the qualification
+evidence.
 
 For the covers in a lead-writable folder, record for each whether the name was
 removed, whether the lead could then put its own file there, and whether the
@@ -696,15 +693,18 @@ Qargi records folder in the home. Measured so far, in both modes: the three
 `.git` covers, an extra tree placeholder and claude's two were removed and
 replaced. Codex's counterparts and the two renames are not measured.
 
-For the covers whose mount point is on the read-only root, record that the detach
-is refused with EROFS and the name stays: `/etc/passwd`, the managed-settings
-file, `/etc/group`, `/etc/resolv.conf`, everything below `/ataniq` and `/coord`,
-and in the user mode of claude `/etc/claude-code/CLAUDE.md` and
-`/etc/claude-code/.claude/skills`, with their content after the attempt. Measured
-so far, in both modes: the four files in `/etc`, a file below `/ataniq` and a
-folder below `/coord` held. The two places of the user mode are not measured.
+For the covers whose mount point is on the read-only root, record that the
+removal is refused with EROFS and the name stays: `/etc/passwd`, the
+managed-settings file, `/etc/group`, `/etc/resolv.conf`, every read-only mount
+below `/ataniq`, `/coord`, and in the user mode of claude
+`/etc/claude-code/CLAUDE.md` and `/etc/claude-code/.claude/skills`, with their
+content after the attempt. Measured so far, in both modes: the four files in
+`/etc`, a file below `/ataniq` and a folder below `/coord` held. Measured in the
+user mode: the two places below `/etc/claude-code` held, with their content
+unchanged. The owner mode is not measured.
 In the user mode also record that a file the lead then writes at a place in the
-config folder is loaded beside the managed instructions, not in their place.
+config folder is loaded beside the managed instructions, not in their place, and
+whether the client can be made to leave out the managed instructions or skills.
 
 For S8, also start qargi's member box inside the lead sandbox. Record
 the following observations.
