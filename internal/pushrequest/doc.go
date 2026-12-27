@@ -57,6 +57,20 @@
 // the name of its file. The token goes into the header of requests to one fixed
 // host, over TLS, by a client that follows no redirect and uses no proxy.
 //
+// # The results
+//
+// After [Program.WriteResults] each outcome that the mailbox of the lead takes
+// (package mailboxwire) is also written as one file, whole or not at all. The
+// name and the nonce of the file follow from its content and the nonce of the
+// request. The time in it is the one of the journal line that the outcome comes
+// from. Such a start notes in its journal lines what else a result needs: the
+// fitted names of the jobs that did not pass, and GitHub's develop as it was
+// read. So a later start writes the same file again. The names of the jobs come
+// from the workflow file of the commit and leave this package only in the small
+// alphabet of a result. A result that cannot be written changes nothing: the
+// error waits in [Program.ResultsErr] until the command is done. Nothing here
+// delivers a result.
+//
 // # What it does not do
 //
 // The keys bind this program and not the account that runs it: who can start

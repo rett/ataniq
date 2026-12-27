@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"time"
 )
@@ -213,39 +214,44 @@ func (a *api) jobs(ctx context.Context, id int64, attempt int) ([]ghJob, error) 
 // with a detail. It looks at every attempt, because somebody can repeat a run
 // on GitHub's pages: an attempt that failed stays a failure, whatever came
 // after it. An error means that GitHub was not read.
-func (a *api) judge(ctx context.Context, id int64, event, branch, commit string, names []string) (Word, string, error) {
+func (a *api) judge(ctx context.Context, id int64, event, branch, commit string, names []string) (judged, error) {
 	newest, err := a.run(ctx, id, 0)
 	if err != nil {
-		return "", "", err
+		return judged{}, err
 	}
 	if newest.HeadSHA != commit || newest.HeadBranch != branch || newest.Event != event || !a.isFlow(newest.Path) {
-		return RunBroken, "other-run", nil
+		return judged{word: RunBroken, detail: "other-run"}, nil
 	}
 	if newest.Attempt > maxAttempts {
-		return RunBroken, "attempts", nil
+		return judged{word: RunBroken, detail: "attempts"}, nil
 	}
 	for n := 1; n <= newest.Attempt; n++ {
 		r := newest
 		if n < newest.Attempt {
 			if r, err = a.run(ctx, id, n); err != nil {
-				return "", "", err
+				return judged{}, err
 			}
 		}
 		if r.Status != "completed" {
 			if n < newest.Attempt {
 				continue
 			}
-			return RunWaits, "running", nil
+			return judged{word: RunWaits, detail: "running"}, nil
 		}
 		jobs, err := a.jobs(ctx, id, n)
 		if err != nil {
-			return "", "", err
+			return judged{}, err
 		}
-		if word, detail := judgeAttempt(r, jobs, names); word == RunFailed || n == newest.Attempt {
-			return word, detail, nil
+		word, detail := judgeAttempt(r, jobs, names)
+		if word == RunFailed || n == newest.Attempt {
+			v := judged{word: word, detail: detail}
+			if word != RunPassed {
+				v.failed = notPassed(jobs, names)
+			}
+			return v, nil
 		}
 	}
-	return RunBroken, "attempts", nil
+	return judged{word: RunBroken, detail: "attempts"}, nil
 }
 
 // isFlow reports whether a run's path is the test workflow, with or without
@@ -287,6 +293,32 @@ func judgeAttempt(r ghRun, jobs []ghJob, names []string) (Word, string) {
 		}
 	}
 	return word, detail
+}
+
+// notPassed names the jobs of an attempt that did not pass, in the form of a
+// result: first those with a step that failed, then the others. A job that the
+// workflow skipped is named only when the settings name it, and so is a job of
+// the settings that is not there at all.
+func notPassed(jobs []ghJob, names []string) []string {
+	var first, then []string
+	there := map[string]bool{}
+	for _, j := range jobs {
+		there[j.Name] = true
+		switch {
+		case j.failed():
+			first = append(first, j.Name)
+		case j.Status == "completed" && j.Conclusion == "success":
+		case j.Conclusion == "skipped" && !slices.Contains(names, j.Name):
+		default:
+			then = append(then, j.Name)
+		}
+	}
+	for _, n := range names {
+		if !there[n] {
+			then = append(then, n)
+		}
+	}
+	return fitJobs(append(first, then...))
 }
 
 // failed reports whether a step of the job failed.

@@ -103,11 +103,13 @@ in this order, on one line with a newline at the end:
 | `failed` | at most 8 names of jobs that did not pass, each of `[a-z0-9-]`; only with `run-failed` or `run-broken` |
 | `develop` | the commit that develop was at, or `""` |
 | `develop_read_at` | when that was read, or `""` |
-| `at` | when the result was made |
+| `at` | when the program noted what the result says, or when the result was made |
 
 Times are UTC in whole seconds, such as `2030-01-02T03:04:05Z`. The Go type is
 `mailboxwire.Result`; a program that makes a result uses `FormatResult`, and the
-service accepts exactly the bytes that it writes.
+service accepts exactly the bytes that it writes. `ataniq-push-request` writes
+such files with its option `--results`, and does not deliver them (see
+[the push guide](push-request.md#results-for-the-mailbox)).
 
 The word tells the lead what to do next:
 

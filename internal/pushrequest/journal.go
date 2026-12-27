@@ -58,6 +58,13 @@ type entry struct {
 	// Start is the number of the start that a run belongs to, from 0.
 	Start int     `json:"start,omitempty"`
 	Runs  []int64 `json:"runs,omitempty"`
+	// Failed, Develop and DevelopReadAt are noted only by a start that writes
+	// results, so that a later start can write the same result again. Failed
+	// are the fitted names of the jobs that did not pass, Develop is GitHub's
+	// develop as that start last read it.
+	Failed        []string `json:"failed,omitempty"`
+	Develop       string   `json:"develop,omitempty"`
+	DevelopReadAt string   `json:"develop_read_at,omitempty"`
 }
 
 const (
@@ -72,7 +79,8 @@ const (
 
 var entryShape = strictjson.Shape{
 	Keys: map[string][]string{"": {"v", "time", "event", "nonce", "blob?", "kind?", "branch?", "old?", "new?", "head?",
-		"feature?", "members?", "word?", "detail?", "origin?", "paths?", "closed?", "after?", "start?", "runs?"}},
+		"feature?", "members?", "word?", "detail?", "origin?", "paths?", "closed?", "after?", "start?", "runs?",
+		"failed?", "develop?", "develop_read_at?"}},
 	MaxDepth: 2,
 }
 
@@ -81,7 +89,9 @@ type journal struct {
 	dir      string
 	now      func() time.Time
 	writable bool
-	state    state
+	// seen is set when this start writes results.
+	seen  *reading
+	state state
 }
 
 // checkFolder refuses a journal folder that anybody but the running user can
@@ -148,6 +158,11 @@ func (j *journal) note(e entry) error {
 		return fmt.Errorf("the journal: %w", errBadNonce)
 	}
 	e.Version, e.Time = 1, stamp(j.now())
+	if j.seen != nil {
+		e.Develop, e.DevelopReadAt = j.seen.id, j.seen.at
+	} else {
+		e.Failed = nil
+	}
 	line, err := json.Marshal(e)
 	if err != nil {
 		return fmt.Errorf("the journal: %w", err)
@@ -212,6 +227,9 @@ type request struct {
 	starts []*start
 }
 
+// lastLine returns a copy of the line last.
+func (r *request) lastLine() *entry { e := r.last; return &e }
+
 // start is one start of the test workflow for a feature, or the search for the
 // run that a push to develop starts.
 type start struct {
@@ -223,6 +241,8 @@ type start struct {
 	many    bool
 	// word is the final word of the run, or empty.
 	word Word
+	// line is the newest line about what became of the start, or nil.
+	line *entry
 }
 
 // found reports whether the start is known to have one run.
@@ -274,7 +294,8 @@ func (s *state) add(e entry) error {
 		if len(r.starts) == 0 {
 			return errors.New("the end of a start that is not known")
 		}
-		r.starts[len(r.starts)-1].refused = true
+		st := r.starts[len(r.starts)-1]
+		st.refused, st.line = true, &e
 	case evRun, evStartMany:
 		if len(r.starts) == 0 && r.Kind == KindDevelop {
 			// The run of a push to develop has no start of ours before it.
@@ -284,11 +305,11 @@ func (s *state) add(e entry) error {
 			return errors.New("a run of a start that is not known")
 		}
 		st := r.starts[e.Start]
-		st.many, st.runs = e.Event == evStartMany, e.Runs
+		st.many, st.runs, st.line = e.Event == evStartMany, e.Runs, &e
 	case evVerdict:
 		for _, st := range r.starts {
 			if len(e.Runs) == 1 && slices.Contains(st.runs, e.Runs[0]) {
-				st.word = e.Word
+				st.word, st.line = e.Word, &e
 			}
 		}
 	default:

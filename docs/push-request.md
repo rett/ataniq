@@ -41,9 +41,9 @@ build/push-request/ataniq-push-request --settings /srv/push/settings.json check
 
 ```text
 ataniq-push-request --settings FILE check
-ataniq-push-request --settings FILE push
-ataniq-push-request --settings FILE push again COMMIT
-ataniq-push-request --settings FILE verdict [COMMIT]
+ataniq-push-request --settings FILE [--results DIR] push
+ataniq-push-request --settings FILE [--results DIR] push again COMMIT
+ataniq-push-request --settings FILE [--results DIR] verdict [COMMIT]
 ataniq-push-request --settings FILE status [COMMIT]
 ```
 
@@ -58,12 +58,14 @@ ataniq-push-request --settings FILE status [COMMIT]
 - `status` shows what the journal holds and asks nobody.
 
 A command takes these words and full commit ids, nothing else. There is no
-option for a remote, for a branch or for force.
+option for a remote, for a branch or for force. `--results DIR` also writes
+[a file for the lead's mailbox](#results-for-the-mailbox) for each outcome. It
+stands before the command, and `check` and `status` do not take it.
 
 Each outcome is one line of JSON on standard output. The exit status is 0 when
-every outcome is a success, 1 when one is not, 2 for a wrong call or settings
-file, and 3 when the program had to stop. For 2 and 3 one line on standard error
-says why.
+every outcome is a success, 1 when one is not, 2 for a wrong call, settings file
+or results folder, and 3 when the program had to stop or could not write a
+result. For 2 and 3 standard error says why.
 
 ## The settings
 
@@ -244,6 +246,73 @@ A nonce is done once. After `pushed`, `tip-moved`, `shape`, `not-forward`,
 `origin-moved`, `run-failed`, and a `scan` that is the commit's fault, a repeat
 gives the noted outcome, and the lead needs a new request. After any other word
 the same request can be tried again, and every check is made anew.
+
+## Results for the mailbox
+
+The lead inside does not see what this program prints. With `--results DIR` the
+program also writes a file for each outcome, in the one form that
+[the lead's mailbox](lead-mailbox.md) takes for the kind `result`. `DIR` is the
+absolute path of a folder of the account that runs the program. Its mode is 0700
+and it is not a link. Any other folder is refused before anything is done.
+
+The program does not deliver the file and opens no socket for it. The operator
+does that next, for each new file, the oldest first (`ls -tr DIR`):
+
+```sh
+ataniq-intake deliver --socket PATH --project NAME --role NAME \
+    --kind result --nonce NONCE DIR/NONCE.json
+```
+
+`NONCE` is the name of the file without `.json`. It names the delivery and is not
+the nonce of the request. It is made of the request's nonce and the content: the
+first 32 hex digits of the SHA-256 over the request's nonce, a newline, and the
+file as it is with 32 zeros for its nonce. So the same outcome always gives the
+same file, and any other outcome gives another one. A second delivery of the same
+file does no harm. After its delivery you can remove a file.
+
+**No file** comes from `ready`, `no-request` and `busy`, and from an outcome that
+belongs to no request: a commit that no request names, a stop before the request
+was read, or a request branch that is not one file `r/NONCE.json` with at most its
+text for the reviewer. Any other request that is `malformed` or `not-supported`
+has a file: its nonce is the one in the name of the request's file.
+
+**The time.** `at` is the time of the journal line that the outcome comes from.
+Without a line it is the time of the start, so each start gives a new file:
+
+| Word | In the journal |
+| --- | --- |
+| `malformed`, `not-supported`, `not-read`, `stopped` | Never |
+| `run-waits`, `no-run` | Only when it refuses a merge into `develop` |
+| `run-broken` | As the two above for the details `start-lost` and `branch-moved`, else always |
+| All others | Always |
+
+You need not deliver a new `run-waits` that says nothing new.
+
+**What differs from the printed outcome:**
+
+- `paths` of `owner-first` are never in a result. Tell the lead in a letter.
+- `runs` has the newest 8. The result of `pushed` has none: they come with the
+  words about the run.
+- `failed` names at most 8 jobs that did not pass, first those with a failed step.
+  A job's name comes from the workflow file, which the lead may have written. It
+  is made to fit: lower case, a hyphen for each other byte, cut after 40 bytes,
+  none twice. The name as it was is in no result, outcome, error or journal line.
+  A job that was skipped is named only when `jobs` of the settings names it.
+- `develop` and `develop_read_at` are GitHub's `develop` as this start read it, or
+  both empty. For an outcome in the journal they are the ones of the line.
+- `branch` is empty when the name after `feature/` is longer than 63 characters.
+  The mailbox takes no longer one. `new` still says which commit it is about.
+
+A start with `--results` notes `failed` and `develop` in its journal lines, or a
+later start could not write the same file again. For a line that a start without
+the option wrote, `develop` stays empty, and so does `failed` of `run-failed`.
+
+**When a result cannot be written**, for example on a full disk, the push, the
+journal and the printed outcomes are the same as ever. Standard error says which
+word it was, and the exit status is 3. No part of a file is left, and a file of
+the same name with another content is not replaced. Make room and start the same
+command again. `run-started` is said only once: use `verdict` for the state of
+the run.
 
 ## What people write
 

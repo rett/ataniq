@@ -72,6 +72,16 @@ type Outcome struct {
 	// Noted says that the outcome is an earlier one, read from the journal.
 	Noted bool   `json:"noted,omitempty"`
 	Time  string `json:"time"`
+
+	// What follows is never printed. Only the result file uses it.
+
+	// asked is the nonce in the name of a request file whose content was not
+	// taken as a request.
+	asked string
+	// failed names the jobs that did not pass, as fitJobs writes them.
+	failed []string
+	// line is the journal line that the outcome comes from, or nil.
+	line *entry
 }
 
 // maxShownPaths and maxShownPath bound what an outcome shows of paths.
@@ -92,6 +102,9 @@ type refusal struct {
 	origin string
 	paths  []string
 	runs   []int64
+	// failed and line are what Outcome has of the same names.
+	failed []string
+	line   *entry
 }
 
 func (r *refusal) Error() string { return fmt.Sprintf("refused: %s (%s)", r.word, r.detail) }
@@ -127,6 +140,7 @@ func (r *refusal) closes() bool {
 // into fills the fields of the refusal into o.
 func (r *refusal) into(o *Outcome) {
 	o.Word, o.Detail, o.Origin, o.Runs = r.word, r.detail, r.origin, r.runs
+	o.failed, o.line = r.failed, r.line
 	o.PathCount = len(r.paths)
 	for _, p := range r.paths[:min(len(r.paths), maxShownPaths)] {
 		shown, _ := leadtext.Line(p, maxShownPath)

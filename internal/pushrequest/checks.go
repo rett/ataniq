@@ -20,6 +20,8 @@ type session struct {
 	blob string
 	// requests is the newest commit of the request branch.
 	requests string
+	// asked is the nonce in the name of the request file.
+	asked string
 	// known is the commit whose content the scan took as already public, or ""
 	// when it scanned everything.
 	known string
@@ -52,6 +54,7 @@ func (s *session) readRequest(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	s.asked = nonce
 	ids := []string{file.id}
 	if text != nil {
 		ids = append(ids, text.id)

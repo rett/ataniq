@@ -36,7 +36,7 @@ func (p *Program) Push(ctx context.Context) error {
 	}
 	defer s.w.remove()
 	if err := s.readRequest(ctx); err != nil {
-		return p.finish(Outcome{}, err)
+		return p.finish(Outcome{asked: s.asked}, err)
 	}
 	o := about(s.req)
 	if known := s.j.state.byNonce[s.req.Nonce]; known != nil {
@@ -103,8 +103,8 @@ func (s *session) line(event string) entry {
 }
 
 // noteRefusal writes a refusal of a check to the journal, unless it only says
-// what the last line says, or that GitHub could not be read. It returns err, or
-// the error of the journal.
+// what the last line says, or that GitHub could not be read. It returns err,
+// which then knows its line, or the error of the journal.
 func (s *session) noteRefusal(err error) error {
 	var r *refusal
 	if !errors.As(err, &r) || r.word == NotRead {
@@ -115,13 +115,16 @@ func (s *session) noteRefusal(err error) error {
 	if known := s.j.state.byNonce[s.req.Nonce]; known != nil && known.last.Event == evRefused &&
 		known.last.Word == o.Word && known.last.Detail == o.Detail && known.last.Origin == o.Origin &&
 		slices.Equal(known.last.Paths, o.Paths) {
+		r.line = known.lastLine()
 		return err
 	}
 	e := s.line(evRefused)
 	e.Word, e.Detail, e.Origin, e.Paths, e.Runs, e.Closed = o.Word, o.Detail, o.Origin, o.Paths, o.Runs, r.closes()
+	e.Failed = o.failed
 	if nerr := s.j.note(e); nerr != nil {
 		return nerr
 	}
+	r.line = s.j.state.byNonce[s.req.Nonce].lastLine()
 	return err
 }
 
@@ -184,7 +187,7 @@ func (s *session) unclear(r *request, origin string) error {
 			return err
 		}
 	}
-	return &refusal{word: Unclear, detail: detail, origin: origin}
+	return &refusal{word: Unclear, detail: detail, origin: origin, line: r.lastLine()}
 }
 
 // settle finds out how a push ended that an earlier start announced. GitHub is
@@ -210,7 +213,7 @@ func (s *session) settle(ctx context.Context, r *request) error {
 func (s *session) after(ctx context.Context, r *request, noted bool) error {
 	p := s.p
 	o := about(r.Request)
-	o.Word, o.Origin, o.Runs, o.Noted = Pushed, r.New, r.runIDs(), noted
+	o.Word, o.Origin, o.Runs, o.Noted, o.line = Pushed, r.New, r.runIDs(), noted, r.lastLine()
 	if err := p.say(o); err != nil {
 		return err
 	}
@@ -258,7 +261,7 @@ func (s *session) start(ctx context.Context, r *request) error {
 		if err := s.j.note(entry{Event: evStartNot, Nonce: r.Nonce}); err != nil {
 			return err
 		}
-		return &refusal{word: RunBroken, detail: "start-refused", runs: r.runIDs()}
+		return &refusal{word: RunBroken, detail: "start-refused", runs: r.runIDs(), line: r.starts[len(r.starts)-1].line}
 	}
 	return s.await(ctx, r)
 }
@@ -286,11 +289,11 @@ func (s *session) await(ctx context.Context, r *request) error {
 		}
 		st := r.starts[len(r.starts)-1]
 		if st.many || st.word == RunBroken {
-			word, detail := st.broken()
-			return &refusal{word: word, detail: detail, runs: r.runIDs()}
+			v := st.broken()
+			return &refusal{word: v.word, detail: v.detail, runs: r.runIDs(), line: v.line}
 		}
 		o := about(r.Request)
-		o.Word, o.Runs = RunStarted, r.runIDs()
+		o.Word, o.Runs, o.line = RunStarted, r.runIDs(), st.line
 		return s.p.say(o)
 	}
 	return &refusal{word: RunWaits, detail: "not-found", runs: r.runIDs()}
@@ -301,15 +304,26 @@ type noteError struct{ error }
 
 func (e *noteError) Unwrap() error { return e.error }
 
+// judged says how a run stands.
+type judged struct {
+	word   Word
+	detail string
+	// failed names the jobs that did not pass, as fitJobs writes them.
+	failed []string
+	// line is the journal line that says the same, or nil.
+	line *entry
+}
+
 // broken names why a start has no run that can be judged.
-func (s *start) broken() (Word, string) {
+func (s *start) broken() judged {
+	v := judged{word: RunBroken, detail: "other-commit", line: s.line}
 	switch {
 	case s.refused:
-		return RunBroken, "start-refused"
+		v.detail = "start-refused"
 	case s.many:
-		return RunBroken, "more-than-one"
+		v.detail = "more-than-one"
 	}
-	return RunBroken, "other-commit"
+	return v
 }
 
 // find looks once for the run of the start number n of the request and notes
@@ -364,57 +378,58 @@ func (s *session) find(ctx context.Context, a *api, r *request, n int) (bool, er
 // verdict asks GitHub how the runs of a pushed request stand, and notes what is
 // final. One failed run decides, however many runs there are; else the newest
 // start does.
-func (s *session) verdict(ctx context.Context, r *request) (Word, string, error) {
-	if r.failed() {
-		return RunFailed, "test", nil
+func (s *session) verdict(ctx context.Context, r *request) (judged, error) {
+	if st := r.failedStart(); st != nil {
+		return judged{word: RunFailed, detail: "test", failed: st.line.Failed, line: st.line}, nil
 	}
 	a, err := s.p.api()
 	if err != nil {
-		return "", "", err
+		return judged{}, err
 	}
 	if len(r.starts) == 0 {
 		if r.Kind == KindFeature {
-			return NoRun, "not-started", nil
+			return judged{word: NoRun, detail: "not-started"}, nil
 		}
 		// The run of a push to develop is looked for by its commit.
 		found, err := s.find(ctx, a, r, 0)
 		if err != nil {
-			return "", "", s.findFailed(ctx, err)
+			return judged{}, s.findFailed(ctx, err)
 		}
 		if !found {
-			word, detail := s.missing(r.last.Time)
-			return word, detail, nil
+			return s.missing(r.last.Time), nil
 		}
 	}
-	var word Word
-	var detail string
+	var v judged
 	for n := 0; n < len(r.starts); n++ {
 		st := r.starts[n]
 		if !st.refused && !st.many && len(st.runs) == 0 {
 			if _, err := s.find(ctx, a, r, n); err != nil {
-				return "", "", s.findFailed(ctx, err)
+				return judged{}, s.findFailed(ctx, err)
 			}
 		}
 		switch {
 		case st.refused || st.many:
-			word, detail = st.broken()
+			v = st.broken()
 		case len(st.runs) == 0:
-			word, detail = s.missing(st.at)
+			v = s.missing(st.at)
 		default:
-			if word, detail, err = a.judge(ctx, st.runs[0], r.event(), r.Branch, r.New, s.p.s.Jobs); err != nil {
-				return "", "", notRead(ctx, "runs")
+			if v, err = a.judge(ctx, st.runs[0], r.event(), r.Branch, r.New, s.p.s.Jobs); err != nil {
+				return judged{}, notRead(ctx, "runs")
 			}
-			if word != RunWaits && word != st.word {
-				if err := s.j.note(entry{Event: evVerdict, Nonce: r.Nonce, Runs: st.runs, Word: word, Detail: detail}); err != nil {
-					return "", "", err
+			if v.word != RunWaits && v.word != st.word {
+				if err := s.j.note(entry{Event: evVerdict, Nonce: r.Nonce, Runs: st.runs, Word: v.word, Detail: v.detail, Failed: v.failed}); err != nil {
+					return judged{}, err
 				}
 			}
-			if word == RunFailed {
-				return word, detail, nil
+			if v.word != RunWaits {
+				v.line = st.line
+			}
+			if v.word == RunFailed {
+				return v, nil
 			}
 		}
 	}
-	return word, detail, nil
+	return v, nil
 }
 
 func (r *request) event() string {
@@ -434,12 +449,12 @@ func (s *session) findFailed(ctx context.Context, err error) error {
 }
 
 // missing judges a start without a run by its age.
-func (s *session) missing(since string) (Word, string) {
+func (s *session) missing(since string) judged {
 	at, err := time.Parse(time.RFC3339, since)
 	if err == nil && s.p.now().Sub(at) < lostAfter {
-		return RunWaits, "not-found"
+		return judged{word: RunWaits, detail: "not-found"}
 	}
-	return RunBroken, "start-lost"
+	return judged{word: RunBroken, detail: "start-lost"}
 }
 
 // Again starts the test workflow once more for a pushed feature commit whose
@@ -460,19 +475,19 @@ func (p *Program) Again(ctx context.Context, commit string) error {
 		return p.finish(Outcome{New: commit}, refuse(NoRun, "not-pushed"))
 	}
 	o := about(r.Request)
-	word, detail, err := s.verdict(ctx, r)
+	v, err := s.verdict(ctx, r)
 	if err != nil {
 		return p.finish(o, err)
 	}
-	if word == RunBroken || word == NoRun {
+	if v.word == RunBroken || v.word == NoRun {
 		return p.finish(o, s.start(ctx, r))
 	}
-	return s.sayVerdict(r, word, detail)
+	return s.sayVerdict(r, v)
 }
 
-func (s *session) sayVerdict(r *request, word Word, detail string) error {
+func (s *session) sayVerdict(r *request, v judged) error {
 	o := about(r.Request)
-	o.Word, o.Detail, o.Runs = word, detail, r.runIDs()
+	o.Word, o.Detail, o.Runs, o.failed, o.line = v.word, v.detail, r.runIDs(), v.failed, v.line
 	return s.p.say(o)
 }
 
@@ -508,7 +523,7 @@ func (p *Program) Verdict(ctx context.Context, commit string) error {
 				}
 				continue
 			}
-			o.Word, o.Origin = Pushed, r.New
+			o.Word, o.Origin, o.line = Pushed, r.New, r.lastLine()
 			if !r.pushed {
 				o.Word, o.Detail, o.Origin = Unclear, "not-there", r.Old
 			}
@@ -519,14 +534,14 @@ func (p *Program) Verdict(ctx context.Context, commit string) error {
 				continue
 			}
 		}
-		word, detail, err := s.verdict(ctx, r)
+		v, err := s.verdict(ctx, r)
 		if err != nil {
 			if err := p.finish(about(r.Request), err); err != nil {
 				return err
 			}
 			continue
 		}
-		if err := s.sayVerdict(r, word, detail); err != nil {
+		if err := s.sayVerdict(r, v); err != nil {
 			return err
 		}
 	}
@@ -544,6 +559,13 @@ func (r *request) final() bool {
 
 // failed reports whether a run of the request failed. That is final for the
 // commit.
-func (r *request) failed() bool {
-	return slices.ContainsFunc(r.starts, func(s *start) bool { return s.word == RunFailed })
+func (r *request) failed() bool { return r.failedStart() != nil }
+
+func (r *request) failedStart() *start {
+	for _, st := range r.starts {
+		if st.word == RunFailed {
+			return st
+		}
+	}
+	return nil
 }

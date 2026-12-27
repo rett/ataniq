@@ -22,7 +22,7 @@ import (
 	"ataniq/internal/pushrequest"
 )
 
-const usage = `usage: ataniq-push-request --settings FILE COMMAND
+const usage = `usage: ataniq-push-request --settings FILE [--results DIR] COMMAND
 
   check              make the checks that need this machine only
   push               make all checks, then the push
@@ -32,8 +32,11 @@ const usage = `usage: ataniq-push-request --settings FILE COMMAND
   status [COMMIT]    show what the journal holds
 
 FILE is an absolute path. COMMIT is a full commit id. Each outcome is one line
-of JSON. The exit status is 0 when every outcome is a success, 1 when one is
-not, 2 for a wrong call or settings file, 3 when the program had to stop.
+of JSON. With --results, for push, push again and verdict only, the program also
+writes a file for the mailbox of the lead for each outcome of a request. DIR is
+the absolute path of a folder of your own with mode 0700. The exit status is 0
+when every outcome is a success, 1 when one is not, 2 for a wrong call, settings
+file or DIR, 3 when the program had to stop or could not write a result.
 `
 
 // The exit statuses.
@@ -60,7 +63,16 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprint(stderr, usage)
 		return exitUsage
 	}
-	command := parse(args[2:])
+	words, results := args[2:], ""
+	withResults := words[0] == "--results"
+	if withResults {
+		if len(words) < 3 || !givesResults(words[2]) {
+			fmt.Fprint(stderr, usage)
+			return exitUsage
+		}
+		results, words = words[1], words[2:]
+	}
+	command := parse(words)
 	if command == nil {
 		fmt.Fprint(stderr, usage)
 		return exitUsage
@@ -84,14 +96,30 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return json.NewEncoder(stdout).Encode(o)
 	})
 	if err == nil {
+		if withResults {
+			if err := program.WriteResults(results); err != nil {
+				complain(err)
+				return exitUsage
+			}
+		}
 		err = command(ctx, program)
 	}
 	if err != nil {
 		complain(err)
-		return exitStopped
+		status = exitStopped
+	}
+	if program != nil {
+		if err := program.ResultsErr(); err != nil {
+			complain(err)
+			status = exitStopped
+		}
 	}
 	return status
 }
+
+// givesResults reports whether the command with this first word has outcomes
+// for the lead. check and status only show the operator something.
+func givesResults(name string) bool { return name == "push" || name == "verdict" }
 
 // parse returns the command that the words name, or nil. The words are fixed,
 // and the only other thing a command takes is a full commit id.

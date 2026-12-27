@@ -16,6 +16,10 @@ type Program struct {
 	s    Settings
 	git  gitenv.Git
 	emit func(Outcome) error
+	// results is nil unless WriteResults was called.
+	results *results
+	// seen is what this start last read of GitHub's develop.
+	seen reading
 
 	// What follows is fixed in New. Only the tests of this package set it
 	// otherwise: they read from a local repository, start a script in place of
@@ -59,10 +63,15 @@ func pause(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// say gives one outcome out, with the time.
+// say gives one outcome out, with the time, and then writes its result file. A
+// result that cannot be written changes nothing here: ResultsErr tells of it.
 func (p *Program) say(o Outcome) error {
 	o.Time = stamp(p.now())
-	return p.emit(o)
+	err := p.emit(o)
+	if p.results != nil {
+		p.results.add(o, p.seen)
+	}
+	return err
 }
 
 // open starts a session: the journal, the mirror and the work repository.
@@ -70,6 +79,9 @@ func (p *Program) open(ctx context.Context, writable bool) (*session, error) {
 	j, err := openJournal(p.s.Journal, writable, p.now)
 	if err != nil {
 		return nil, err
+	}
+	if p.results != nil {
+		j.seen = &p.seen
 	}
 	var opts []mirror.Option
 	if p.s.MirrorOwner != nil {
@@ -124,7 +136,7 @@ func about(r Request) Outcome {
 // when the request is still to be done.
 func (r *request) noted() (Outcome, bool) {
 	o := about(r.Request)
-	o.Noted = true
+	o.Noted, o.line = true, r.lastLine()
 	switch {
 	case r.open:
 		o.Word, o.Detail, o.Origin = Unclear, r.last.Detail, r.last.Origin
@@ -132,6 +144,7 @@ func (r *request) noted() (Outcome, bool) {
 		o.Word, o.Origin, o.Runs = Pushed, r.New, r.runIDs()
 	case r.last.Closed:
 		o.Word, o.Detail, o.Origin, o.Runs = r.last.Word, r.last.Detail, r.last.Origin, r.last.Runs
+		o.failed = r.last.Failed
 	default:
 		return Outcome{}, false
 	}

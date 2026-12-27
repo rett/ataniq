@@ -32,6 +32,12 @@ func (s *session) far(ctx context.Context, branches ...string) (map[string]strin
 			heads[branches[i]] = id
 		}
 	}
+	if id, asked := heads[developBranch]; asked {
+		s.p.seen = reading{}
+		if id != noneID {
+			s.p.seen = reading{id: id, at: stamp(s.p.now())}
+		}
+	}
 	return heads, nil
 }
 
@@ -119,12 +125,12 @@ func (s *session) remote(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		word, detail, err := s.verdict(ctx, f)
+		v, err := s.verdict(ctx, f)
 		if err != nil {
 			return err
 		}
-		if word != RunPassed {
-			return &refusal{word: word, detail: detail, runs: f.runIDs()}
+		if v.word != RunPassed {
+			return &refusal{word: v.word, detail: v.detail, runs: f.runIDs(), failed: v.failed}
 		}
 		// k: the review record.
 		return checkReview(s.p.s.Journal, r.Old, r.Head)

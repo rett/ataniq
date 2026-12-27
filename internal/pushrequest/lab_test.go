@@ -50,6 +50,11 @@ type lab struct {
 	// stop, when set, ends the program at the step with this name.
 	stop  string
 	steps []string
+	// results, when set, is the folder for the results. resultWrite, when set,
+	// writes them, and resultsErr is what the last start said of them.
+	results     string
+	resultWrite func(*os.File, []byte) (int, error)
+	resultsErr  error
 
 	develop string // the first commit of develop, on GitHub and in the mirror
 }
@@ -271,6 +276,12 @@ func (l *lab) run(f func(*Program) error) (out []Outcome, err error, stopped boo
 	})
 	l.must(err)
 	p.from, p.ssh, p.tmp = "file://"+l.far, l.dir+"/ssh", l.dir+"/tmp"
+	if l.results != "" {
+		l.must(p.WriteResults(l.results))
+		if l.resultWrite != nil {
+			p.results.write = l.resultWrite
+		}
+	}
 	p.now = func() time.Time { l.mu.Lock(); defer l.mu.Unlock(); return l.now }
 	p.sleep = func(ctx context.Context, d time.Duration) error { l.later(d); return ctx.Err() }
 	p.apiFor = func(a *api) {
@@ -292,6 +303,7 @@ func (l *lab) run(f func(*Program) error) (out []Outcome, err error, stopped boo
 			}
 			stopped = true
 		}
+		l.resultsErr = p.ResultsErr()
 		l.noTraces()
 	}()
 	err = f(p)
