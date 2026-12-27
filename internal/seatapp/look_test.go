@@ -140,7 +140,7 @@ func TestStyleSheet(t *testing.T) {
 		}
 		for _, k := range []string{
 			"bg", "fg", "muted", "line", "focus", "seat", "approve", "approve-ink", "approve-edge",
-			"stop", "stop-on", "warn", "ok", "field", "bubble", "bubble-ink", "bubble-line",
+			"stop", "stop-on", "warn", "ok", "field", "panel", "tint", "hair", "bubble", "bubble-ink", "bubble-line",
 		} {
 			if v[k] == "" {
 				t.Fatalf("%s scheme: no --%s", name, k)
@@ -166,10 +166,100 @@ func TestStyleSheet(t *testing.T) {
 			// the raised surface, and a flagged path's edge.
 			{"bubble-ink", "bubble", 4.5}, {"bubble-line", "bg", 3}, {"warn", "field", 4.5}, {"fg", "field", 7},
 			{"stop", "bubble", 3},
+			// The panels: values, names, a value that must not be missed
+			// and what ended, with its edges, on a panel; the danger
+			// colour's edge on the ground is above. Then the code panel's
+			// text and its label.
+			{"fg", "panel", 7}, {"muted", "panel", 4.5}, {"stop", "panel", 4.5}, {"seat", "panel", 4.5},
+			{"ok", "panel", 3}, {"warn", "panel", 3}, {"focus", "panel", 3},
+			{"fg", "tint", 7}, {"muted", "tint", 4.5}, {"seat", "tint", 4.5}, {"focus", "tint", 3},
 		} {
 			if got := contrast(v[c.a], v[c.b]); got < c.min {
 				t.Errorf("%s scheme: --%s on --%s is %.2f:1, under %.1f:1", name, c.a, c.b, got, c.min)
 			}
+		}
+	}
+}
+
+// TestStyleSheetPanels checks the look of a page of panels: the large title
+// between a short line and a quiet one; panels without an edge; the code
+// panel, tinted and centred, with the code large; a group's name in line with
+// the text of its panel, and a hairline between the rows that starts there
+// and runs to the right edge; rows that stack in a narrow panel; the buttons;
+// what ended; and no corner over 6px but a lead's words'.
+func TestStyleSheetPanels(t *testing.T) {
+	css := newRig(t).do("GET", "/static/app.css", nil, nil).Body.String()
+	for head, wants := range map[string][]string{
+		"\n.kicker {":                       {"color: var(--seat);", "font-weight: 700;"},
+		"\n.title {":                        {"font-size: 2.125rem;", "font-weight: 800;"},
+		".sub {\n  margin: 4px":             {"color: var(--muted);"},
+		"\n.panel {":                        {"background: var(--panel);", "border-radius: 6px;", "padding: 16px;"},
+		"\n.code-panel {":                   {"background: var(--tint);", "text-align: center;"},
+		".code-panel .code-value {":         {"font-size: 2.75rem;", "letter-spacing: 0.08em;"},
+		".code-panel dt,\n.code-panel dd {": {"display: inline;", "font-weight: 700;", "color: var(--fg);"},
+		".side-note {":                      {"border-left: 3px solid var(--line);"},
+		".fact-group > h2,\n.fact-group > h4,\n.decision > h2 {": {"padding: 0 16px 8px;", "color: var(--muted);", "font-weight: 700;"},
+		".fact-group .facts {":                        {"display: grid;", "grid-template-columns: minmax(0, 1fr);", "padding-left: 16px;", "border-radius: 6px;", "background: var(--panel);"},
+		".fact-group .facts dt:not(:first-of-type) {": {"border-top: 1px solid var(--hair);"},
+		"#decide button {\n  min-height":              {"min-height: 52px;", "border-radius: 6px;"},
+		".decision button {":                          {"width: 100%;"},
+		".decision .confirm-action {":                 {"font-size: 2.125rem;", "font-weight: 800;"},
+		".ended.expired {":                            {"border: 2px solid var(--stop);"},
+		".ended.expired h2 {":                         {"color: var(--stop);"},
+		".ended.approved {":                           {"border-left-color: var(--ok);"},
+		".ended.unsure {":                             {"border-left-color: var(--warn);"},
+		".loud {":                                     {"color: var(--stop);", "font-weight: 700;"},
+		".mark {":                                     {"border: 2px solid;"},
+		"\n.lead {":                                   {"border-radius: 12px;"},
+		"button.deny:disabled {":                      {"color: var(--muted);", "border-color: var(--line);"},
+	} {
+		rule := ruleOf(t, css, head)
+		for _, want := range wants {
+			if !strings.Contains(rule, want) {
+				t.Errorf("%s lacks %q", head, want)
+			}
+		}
+	}
+	// The hairline is decoration: no control and no edge that tells something
+	// takes it. A panel has no edge at all.
+	if n := strings.Count(css, "var(--hair)"); n != 2 {
+		t.Errorf("--hair is used %d times, want the two rules between rows", n)
+	}
+	for _, head := range []string{"\n.panel {", "\n.code-panel {", ".fact-group {", ".fact-group .facts {"} {
+		if strings.Contains(ruleOf(t, css, head), "border:") {
+			t.Errorf("%s has an edge", strings.TrimSpace(head))
+		}
+	}
+	// By the panel's own width: a wide screen can hold a narrow panel.
+	if !strings.Contains(ruleOf(t, css, "\n.fact-group {"), "container: facts / inline-size;") ||
+		!strings.Contains(mediaBlock(css, "@container facts (min-width: 26rem)"), "grid-template-columns: minmax(8rem, 1fr) minmax(0, 2fr);") ||
+		!strings.Contains(mediaBlock(css, "@container facts (min-width: 26rem)"), "dd:not(:first-of-type) {\n    border-top: 1px solid var(--hair);") {
+		t.Error("the rows do not go side by side by the width of their panel")
+	}
+	rounds := 0
+	for _, rule := range regexp.MustCompile(`([^{}]+)\{([^{}]*)\}`).FindAllStringSubmatch(css, -1) {
+		m := regexp.MustCompile(`border(?:-[a-z]+)*-radius:\s*([^;]+);`).FindStringSubmatch(rule[2])
+		if m == nil {
+			continue
+		}
+		rounds++
+		px, err := strconv.Atoi(strings.TrimSuffix(m[1], "px"))
+		if m[1] == "0" {
+			px, err = 0, nil
+		}
+		if strings.HasSuffix(strings.TrimSpace(rule[1]), ".lead") {
+			continue
+		}
+		if err != nil || px > 6 {
+			t.Errorf("a corner of %s on %q, over 6px", m[1], strings.TrimSpace(rule[1]))
+		}
+	}
+	if rounds < 4 {
+		t.Errorf("%d corners found: this test needs to follow", rounds)
+	}
+	for _, bad := range []string{"position: fixed", "animation", "transition"} {
+		if strings.Contains(css, bad) {
+			t.Errorf("the style sheet holds %q", bad)
 		}
 	}
 }
