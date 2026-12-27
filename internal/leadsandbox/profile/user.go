@@ -4,10 +4,13 @@ package profile
 // constants and never an input: the two sides of a managed start run under
 // different ids and must build the same plan and the same digest.
 const (
-	// UserUID and UserGID are the ids inside. Any id but 0 would do: the
-	// kernel lets no process without CAP_SETFCAP map the UID 0 of its own
-	// user namespace into a new one, so a lead that is UID 0 with every
-	// capability dropped cannot start a sandbox of its own.
+	// UserUID and UserGID are the ids inside. Any id but 0 would do. A lead in
+	// any mode can make a nested user and mount namespace by itself (unshare
+	// with no id map) and holds every capability in it; what differs is the
+	// tools a lead uses, which start bubblewrap. Bubblewrap writes an id map,
+	// and the kernel lets no process without CAP_SETFCAP map the UID 0 of its
+	// own user namespace into a new one, so bubblewrap fails under the root
+	// mode. A non-zero id maps, so this mode lets those tools run.
 	UserUID = 1000
 	UserGID = 1000
 	// UserName is the login name inside, in USER, LOGNAME and the passwd file.

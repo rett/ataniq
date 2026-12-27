@@ -678,6 +678,24 @@ read-only bind of the outer one; and the kernel release. If a nested sandbox doe
 not start, record that too: it is a fact about this host, and the plan's R17 note
 (nested sandboxes stay available) then does not describe it.
 
+Also measure the strip of a read-only cover. Inside the nested namespace, hold an
+open descriptor on a folder that contains a cover's mount point, make a fresh
+root that holds none of the outer sandbox's mounts, `pivot_root` into it, detach
+the old root, and try to unlink, rmdir or rename the covered name through the
+kept descriptor; then try to place a file of the lead's own there. Do this in
+both the root and the user mode.
+
+For the covers in a lead-writable folder, record for each whether the name was
+removed, whether the lead could then put its own file there, and whether the
+cover's mount left the lead's own sandbox: `.git/config`, `.git/hooks`,
+`.git/info`, the extra tree placeholders, `/home/lead/.claude/CLAUDE.md` and the
+skills folder, codex's counterparts, and a rename of the config folder and of the
+Qargi records folder in the home.
+
+For the covers whose mount point is on the read-only root, record that the detach
+is refused with EROFS and the name stays: `/etc/passwd`, the managed-settings
+file, `/etc/group`, `/etc/resolv.conf`, everything below `/ataniq` and `/coord`.
+
 For S8, also start qargi's member box inside the lead sandbox. Record
 the following observations.
 

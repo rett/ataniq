@@ -20,7 +20,9 @@ const (
 	// IdentityUser is a fixed ordinary user inside, UserUID and UserGID with
 	// the name UserName, mapped to the owner outside. It takes no id and no
 	// name from the caller, and the sandbox shows a passwd and a group file of
-	// its own (UserFiles). A lead in this mode can start a nested sandbox.
+	// its own (UserFiles). A lead in this mode can run the bubblewrap-based
+	// tools (its own nested sandboxes) that fail under the root mode's UID 0; a
+	// bare nested namespace starts in any mode.
 	IdentityUser IdentityMode = "user"
 )
 

@@ -1959,8 +1959,9 @@ Both agents run as the fixed ordinary user of the sandbox: the inputs hold
 `"identity": "user"`, so the lead is `lead` with the id 1000 inside and sees a
 passwd and a group file of the sandbox's own. Outside, nothing changes: the files
 of the workspace stay the workload account's. The kit writes this identity
-because a lead with the default one, UID 0 without a capability, cannot start a
-sandbox of its own. See
+because a lead with the default one, UID 0 without a capability, cannot start the
+nested bubblewrap sandboxes its tools use: bubblewrap writes an id map, which the
+kernel refuses for UID 0. A bare nested namespace starts in either mode. See
 [the sandbox guide](../../docs/lead-sandbox.md#nested-sandboxes-owner-decision-r17).
 A lead that was provisioned before this entry keeps the root identity until the
 steps of an `--update` are done. The holder, the probe and the starter must be of
