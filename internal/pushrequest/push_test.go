@@ -2,6 +2,7 @@ package pushrequest
 
 import (
 	"context"
+	"encoding/hex"
 	"net/http"
 	"os"
 	"slices"
@@ -229,6 +230,58 @@ func TestContentRule(t *testing.T) {
 			t.Errorf("paths %q, want %q", o.Paths, want)
 		}
 		l.untouched()
+	})
+
+	t.Run("a path that stands twice", func(t *testing.T) {
+		l := newLab(t)
+		// The trees are written into the mirror by hand: no git makes them, and
+		// the ordinary way into a mirror refuses them.
+		in := func(stdin string, args ...string) string { return l.gitWith(l.s.Mirror, stdin, args...) }
+		type item struct{ mode, name, id string }
+		tree := func(items ...item) string {
+			raw := ""
+			for _, i := range items {
+				id, err := hex.DecodeString(i.id)
+				l.must(err)
+				raw += strings.TrimPrefix(i.mode, "0") + " " + i.name + "\x00" + string(id)
+			}
+			return in(raw, "hash-object", "-t", "tree", "-w", "--literally", "--stdin")
+		}
+		file := func(name, text string) item { return item{modeFile, name, in(text, "hash-object", "-w", "--stdin")} }
+		dir := func(name string, items ...item) item { return item{modeTree, name, tree(items...)} }
+		strong, weak := file("ci.yml", "strong\n"), file("ci.yml", "weak\n")
+		a, github := file("a.txt", "a\n"), dir(".github", dir("workflows", strong))
+		scripts := dir("scripts", file("publish.sh", "publish\n"))
+
+		for name, top := range map[string][]item{
+			"a folder, the weak one first":      {dir(".github", dir("workflows", weak)), github, a, scripts},
+			"a folder below":                    {dir(".github", dir("workflows", weak), dir("workflows", strong)), a, scripts},
+			"two folders without a common file": {dir(".github", dir("workflows"), dir("workflows", strong)), a, scripts},
+			"a judged file":                     {dir(".github", dir("workflows", weak, strong)), a, scripts},
+			"a file that is not judged":         {github, a, scripts, dir("z", a, a)},
+			"a link beside a folder":            {github, a, dir("z", item{"120000", "y", a.id}, dir("y", a)), scripts},
+		} {
+			r := Request{Kind: KindFeature, Branch: "feature/one", Old: noneID}
+			r.New = in(name, "commit-tree", "-p", l.develop, "-F", "-", tree(top...))
+			in("", "update-ref", "refs/leads/lead/heads/"+r.Branch, r.New)
+			l.request(r)
+			if o := l.push()[0]; o.Word != ShapeWrong || o.Detail != "path-twice" {
+				t.Errorf("%s: %+v", name, o)
+			}
+		}
+		l.untouched()
+
+		request := file("c0de.json", "{}")
+		in("", "update-ref", "refs/leads/lead/heads/"+RequestsBranch,
+			in("request", "commit-tree", "-F", "-", tree(dir("r", request, request))))
+		l.refused(l.push(), Malformed, "tree")
+
+		// The same files, each once, are fine.
+		r := Request{Kind: KindFeature, Branch: "feature/one", Old: noneID}
+		r.New = in("once", "commit-tree", "-p", l.develop, "-F", "-", tree(github, a, scripts))
+		in("", "update-ref", "refs/leads/lead/heads/"+r.Branch, r.New)
+		l.request(r)
+		l.want(l.push(), Pushed, RunStarted)
 	})
 
 	t.Run("an acceptance file that is not one", func(t *testing.T) {

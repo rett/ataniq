@@ -146,7 +146,7 @@ func (s *session) remote(ctx context.Context) error {
 func (s *session) contentRule(ctx context.Context, id, develop string) error {
 	mine, err := s.judged(ctx, id)
 	if err != nil {
-		return err
+		return ofNew(err)
 	}
 	theirs, err := s.judged(ctx, develop)
 	if err != nil {

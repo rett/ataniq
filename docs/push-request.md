@@ -191,7 +191,7 @@ They run in this order, and the first that does not pass ends the push.
 | --- | --- | --- |
 | a | The request has the form above and its nonce is new | `malformed` |
 | b | The collected branch stands exactly at `new` | `tip-moved` |
-| c | `new` holds nothing of the request branch | `shape` |
+| c | `new` holds nothing of the request branch, and no path twice in one tree | `shape` |
 | d | `new` contains `old` | `not-forward` |
 | e | Neither scanner finds anything in what is new | `scan` |
 | f | `develop` only: the merge has the shape above | `shape` |

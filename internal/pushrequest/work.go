@@ -240,12 +240,19 @@ func (w *work) commit(ctx context.Context, id string) (intake.Commit, error) {
 // treeEntry is one line of git ls-tree.
 type treeEntry struct{ mode, kind, id, path string }
 
+// errPathTwice is the error of a tree in which one path stands twice. git makes
+// no such tree. A reader that keeps one entry for each path would judge one of
+// the two while a checkout can give the other.
+var errPathTwice = errors.New("a path stands twice in a tree")
+
 // tree lists the tree of a commit, or a tree. With deep set it lists every
-// file with its whole path, else the entries of the top only.
+// file with its whole path, else the entries of the top only. Every path in the
+// result is there once, or the error is errPathTwice.
 func (w *work) tree(ctx context.Context, id string, deep bool, max int64) ([]treeEntry, error) {
 	args := []string{"ls-tree", "-z"}
 	if deep {
-		args = append(args, "-r")
+		// With the folders: two folders of one name need not share a file.
+		args = append(args, "-rt")
 	}
 	out, err := w.run(ctx, nil, max, nil, append(args, "--end-of-options", id)...)
 	if err != nil {
@@ -258,11 +265,19 @@ func (w *work) tree(ctx context.Context, id string, deep bool, max int64) ([]tre
 		return nil, errOutput
 	}
 	var entries []treeEntry
+	seen := map[string]bool{}
 	for _, line := range strings.Split(string(out[:len(out)-1]), "\x00") {
 		head, path, ok := strings.Cut(line, "\t")
 		f := strings.Split(head, " ")
 		if !ok || len(f) != 3 || !gitenv.IsObjectID(f[2]) || path == "" {
 			return nil, errOutput
+		}
+		if seen[path] {
+			return nil, errPathTwice
+		}
+		seen[path] = true
+		if deep && f[0] == modeTree {
+			continue
 		}
 		entries = append(entries, treeEntry{mode: f[0], kind: f[1], id: f[2], path: path})
 	}

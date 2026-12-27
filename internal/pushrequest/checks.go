@@ -107,7 +107,7 @@ func requestFiles(entries []treeEntry) (nonce string, request, text *treeEntry, 
 func (s *session) smallTree(ctx context.Context, id string) ([]treeEntry, error) {
 	entries, err := s.w.tree(ctx, id, false, 4<<10)
 	var ge *gitError
-	if errors.As(err, &ge) && ge.exit < 0 && ctx.Err() == nil {
+	if errors.Is(err, errPathTwice) || errors.As(err, &ge) && ge.exit < 0 && ctx.Err() == nil {
 		return nil, refuse(Malformed, "tree")
 	}
 	return entries, err
@@ -187,7 +187,7 @@ func (s *session) knownList() []string {
 func (s *session) noRequestPath(ctx context.Context, known ...string) error {
 	top, err := s.w.tree(ctx, s.req.New, false, maxListing)
 	if err != nil {
-		return err
+		return ofNew(err)
 	}
 	for _, e := range top {
 		if e.path == "r" {
@@ -208,6 +208,15 @@ func (s *session) noRequestPath(ctx context.Context, known ...string) error {
 		}
 	}
 	return nil
+}
+
+// ofNew turns the error of a listing of new into its refusal, if new is at
+// fault.
+func ofNew(err error) error {
+	if errors.Is(err, errPathTwice) {
+		return refuse(ShapeWrong, "path-twice")
+	}
+	return err
 }
 
 // mergeShape is check f.
