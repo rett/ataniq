@@ -487,6 +487,13 @@ func (in Inputs) checkRecords() error {
 	if other := in.Runtime.Other(); other != "" && (ri == ConfigInside(other) || below(ri, ConfigInside(other))) {
 		return refuse("Qargi records inside path", "must not lie in the %s config folder %s", other, ConfigInside(other))
 	}
+	// The records row is read-write, so in the folder of the managed settings
+	// it would give the lead a writable place for managed policy, in every
+	// identity mode. The folder itself and the folders above it are refused by
+	// the table, as above: the row of the managed settings comes first.
+	if dir := path.Dir(in.ManagedInside()); below(ri, dir) {
+		return refuse("Qargi records inside path", "must not lie in %s, the folder of the managed settings", dir)
+	}
 	return nil
 }
 

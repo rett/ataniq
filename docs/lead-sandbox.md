@@ -707,7 +707,9 @@ lead's sandbox.
 read-write, from `<state>/leads/<role>/qargi` (`profile.Layout.QargiRecords`).
 The inside path is required and the inputs give it
 (`profile.Inputs.QargiRecordsInside`), because Qargi's layout names it and the
-profile knows no default; in the golden files it is `/home/lead/.qargi`.
+profile knows no default; in the golden files it is `/home/lead/.qargi`. The row
+is read-write, so the profile refuses, in every identity mode, a place that is
+the folder of the managed settings, or lies below or above it.
 
 **The four parent folders.** `/ataniq/requests`, `/ataniq/mailbox`,
 `/ataniq/mail` and `/coord` are in every profile and in its digest, for both
