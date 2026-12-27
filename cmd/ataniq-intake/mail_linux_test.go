@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/hex"
 	"io"
 	"net"
 	"os"
@@ -18,6 +19,12 @@ import (
 )
 
 var mailNonce = strings.Repeat("0a", 16)
+
+// markerList is a list for --markers with the one marker "sample-marker".
+func markerList(t *testing.T) string {
+	t.Helper()
+	return mailFile(t, `{"markers_hex": ["`+hex.EncodeToString([]byte("sample-marker"))+`"]}`)
+}
 
 // mailListener serves each connection on a new socket with serve.
 func mailListener(t *testing.T, serve func(f *os.File)) string {
@@ -72,7 +79,7 @@ func TestDeliverUsage(t *testing.T) {
 	dialed := make(chan struct{}, 100)
 	sock := mailListener(t, func(*os.File) { dialed <- struct{}{} })
 	path := mailFile(t, "x")
-	full := []string{"--socket", sock, "--project", testProject, "--role", testRole, "--kind", "log", "--nonce", mailNonce}
+	full := []string{"--socket", sock, "--project", testProject, "--role", testRole, "--kind", "log", "--nonce", mailNonce, "--markers", markerList(t)}
 	with := func(name, value string) []string {
 		out := slices.Clone(full)
 		out[slices.Index(out, "--"+name)+1] = value
@@ -92,7 +99,11 @@ func TestDeliverUsage(t *testing.T) {
 		"an unknown kind":     with("kind", "mail"),
 		"a short nonce":       with("nonce", mailNonce[1:]),
 		"a nonce in capitals": with("nonce", strings.ToUpper(mailNonce)),
-		"a letter escaped":    append([]string{"--escape-log"}, with("kind", "letter")...),
+		"no such option":      append([]string{"--escape-log"}, with("kind", "log")...),
+		"a result, markers":   with("kind", "result"),
+		"no list there":       with("markers", path+"-none"),
+		"a list not in form":  with("markers", path),
+		"a list without any":  with("markers", mailFile(t, `{"markers_hex": []}`)),
 	}
 	for i := 0; i < len(full); i += 2 {
 		cases["no "+full[i]] = append(slices.Delete(slices.Clone(full), i, i+2), path)
@@ -134,19 +145,21 @@ func TestDeliver(t *testing.T) {
 		}
 	}
 	raw := mailFile(t, "\x1b[1mbold\n")
+	markers := []string{"--markers", markerList(t)}
 	letter := mailFile(t, "a letter\n")
-	want(sock, "letter", letter, "delivered 00000001", exitOK)
-	want(sock, "letter", letter, "delivered 00000001", exitOK)
-	want(sock, "log", raw, "refused text", exitRefused)
-	want(sock, "log", raw, "delivered 00000002", exitOK, "--escape-log")
+	want(sock, "letter", letter, "delivered 00000001", exitOK, markers...)
+	want(sock, "letter", letter, "delivered 00000001", exitOK, markers...)
+	want(sock, "log", raw, "delivered 00000002", exitOK, markers...)
+	want(sock, "log", mailFile(t, "a sample-marker\n"), "refused secret", exitRefused, markers...)
+	want(sock, "letter", mailFile(t, "a sample-marker\n"), "refused secret", exitRefused, markers...)
 	want(sock, "result", letter, "refused result", exitRefused)
-	want(sock, "letter", filepath.Join(box, "none"), "refused file", exitRefused)
+	want(sock, "letter", filepath.Join(box, "none"), "refused file", exitRefused, markers...)
 	if b, err := os.ReadFile(filepath.Join(box, "00000002-log-"+mailNonce+".txt")); err != nil ||
 		string(b) != mailboxserve.FirstLine(mailboxwire.KindLog)+"\n"+`| \x1b[1mbold`+"\n" {
 		t.Errorf("the log is %q, %v", b, err)
 	}
 	lost := mailListener(t, func(f *os.File) { io.Copy(io.Discard, f) })
-	want(lost, "letter", letter, "unclear", exitFailed)
+	want(lost, "letter", letter, "unclear", exitFailed, markers...)
 }
 
 // TestMailServe: the usage of mail-serve, and that it refuses streams that are

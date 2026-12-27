@@ -8,6 +8,7 @@ import (
 	"ataniq/internal/exchange/mailboxconnect"
 	"ataniq/internal/exchange/mailboxserve"
 	"ataniq/internal/exchange/mailboxwire"
+	"ataniq/internal/intake/policy"
 )
 
 // cmdDeliver puts one file into the mailbox of a managed lead: it parses its
@@ -16,14 +17,13 @@ import (
 // input and needs no state root, no git and no template.
 func (e *env) cmdDeliver(args []string) int {
 	fs := flagSet("deliver")
-	var socket, project, role, kind, nonce string
-	var escape bool
+	var socket, project, role, kind, nonce, markers string
 	fs.StringVar(&socket, "socket", "", "")
 	fs.StringVar(&project, "project", "", "")
 	fs.StringVar(&role, "role", "", "")
 	fs.StringVar(&kind, "kind", "", "")
 	fs.StringVar(&nonce, "nonce", "", "")
-	fs.BoolVar(&escape, "escape-log", false, "")
+	fs.StringVar(&markers, "markers", "", "")
 	once(fs)
 	words, code, done := e.parseWords("deliver", fs, args, 1)
 	if done {
@@ -43,16 +43,32 @@ func (e *env) cmdDeliver(args []string) int {
 		return e.fail("deliver", usagef("--kind: not result, log or letter"))
 	case !mailboxwire.ValidNonce(nonce):
 		return e.fail("deliver", usagef("--nonce: not %d lower-case hex digits", mailboxwire.NonceLen))
-	case escape && mailboxwire.Kind(kind) != mailboxwire.KindLog:
-		return e.fail("deliver", usagef("--escape-log goes with --kind log only"))
+	case (markers != "") == (mailboxwire.Kind(kind) == mailboxwire.KindResult):
+		return e.fail("deliver", usagef("--markers is required with --kind log or letter, and goes with these only"))
 	case len(words) == 0 || words[0] == "":
 		return e.fail("deliver", usagef("the FILE to deliver is missing"))
 	}
-	cfg := mailboxconnect.Config{Socket: socket, Project: project, Role: role, Kind: mailboxwire.Kind(kind), Nonce: nonce, File: words[0], Escape: escape}
+	var list [][]byte
+	if markers != "" {
+		var err error
+		if list, err = readMarkers(markers); err != nil {
+			return e.fail("deliver", usagef("--markers: %v", err))
+		}
+	}
+	cfg := mailboxconnect.Config{Socket: socket, Project: project, Role: role, Kind: mailboxwire.Kind(kind), Nonce: nonce, File: words[0], Markers: list}
 	if e.deps.DeliverTestFields != nil {
 		e.deps.DeliverTestFields(&cfg)
 	}
 	return mailboxconnect.Run(cfg, e.stdout, e.stderr)
+}
+
+// readMarkers reads the list of markers that no log and no letter may hold.
+func readMarkers(path string) ([][]byte, error) {
+	data, err := readSmallFile("the list", path, policy.MaxFileBytes)
+	if err != nil {
+		return nil, err
+	}
+	return policy.ParseMarkers(data)
 }
 
 // cmdMailServe serves one connection of a mailbox delivery on the lead's side:

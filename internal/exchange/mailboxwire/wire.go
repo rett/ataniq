@@ -63,6 +63,11 @@ func ValidKind(k Kind) bool { return maxBody[k] > 0 }
 // no kind.
 func MaxBody(k Kind) int { return maxBody[k] }
 
+// LogPrefix stands before every line of a log, so that no line of it can pass
+// for one that somebody wrote to the reader. The calling side writes it and the
+// serving side takes no log without it.
+const LogPrefix = "| "
+
 // Code is a word of one of the closed lists.
 type Code string
 
@@ -91,6 +96,7 @@ const (
 // The caller codes.
 const (
 	CodeFile     Code = "file"
+	CodeSecret   Code = "secret"
 	CodeSocket   Code = "socket"
 	CodeConnect  Code = "connect"
 	CodePeer     Code = "peer"
@@ -104,7 +110,7 @@ var serveCodes = []Code{
 	CodeNonceUsed, CodeFull, CodeWrite, CodeInternal,
 }
 
-var callerCodes = []Code{CodeFile, CodeSocket, CodeConnect, CodePeer, CodeNoAnswer, CodeReply}
+var callerCodes = []Code{CodeFile, CodeSecret, CodeSocket, CodeConnect, CodePeer, CodeNoAnswer, CodeReply}
 
 // ServeCodes returns the closed list of the serving codes.
 func ServeCodes() []Code { return slices.Clone(serveCodes) }

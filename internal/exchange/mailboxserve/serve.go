@@ -1,6 +1,7 @@
 package mailboxserve
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -270,6 +271,13 @@ func (s *server) readBody() ([]byte, mailboxwire.Code) {
 	}
 	if reason, _ := command.CheckBody(string(body)); reason != "" {
 		return nil, mailboxwire.CodeText
+	}
+	if h.Kind == mailboxwire.KindLog {
+		for line := range bytes.Lines(body) {
+			if !bytes.HasPrefix(line, []byte(mailboxwire.LogPrefix)) {
+				return nil, mailboxwire.CodeText
+			}
+		}
 	}
 	if h.Kind == mailboxwire.KindResult {
 		if r, err := mailboxwire.ParseResult(body); err != nil || r.Nonce != h.Nonce {

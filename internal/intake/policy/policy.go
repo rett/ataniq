@@ -209,15 +209,9 @@ func (p *Policy) fill(f fileJSON) error {
 	}
 	p.screen = Screen{MaxCommits: f.Screen.MaxCommits, MaxBlobBytes: f.Screen.MaxBlobBytes,
 		LoginNames: append([]string(nil), f.Screen.LoginNames...)}
-	if len(f.Screen.MarkersHex) > MaxMarkers {
-		return fmt.Errorf("policy: more than %d markers", MaxMarkers)
-	}
-	for i, m := range f.Screen.MarkersHex {
-		b, err := hex.DecodeString(m)
-		if err != nil || len(b) < MinMarkerBytes || len(b) > MaxMarkerBytes {
-			return fmt.Errorf("policy: marker %d is not hex of %d to %d bytes", i+1, MinMarkerBytes, MaxMarkerBytes)
-		}
-		p.markers = append(p.markers, b)
+	var err error
+	if p.markers, err = decodeMarkers(f.Screen.MarkersHex); err != nil {
+		return err
 	}
 
 	if len(f.Ordinary) > MaxPatterns || len(f.OwnerFirst) > MaxPatterns {

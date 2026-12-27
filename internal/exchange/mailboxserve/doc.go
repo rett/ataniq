@@ -47,6 +47,7 @@
 //  9. text: the body passes command.CheckBody, the rule for the text that the
 //     desk sends to a lead: valid UTF-8, printable runes and newlines only,
 //     something besides blanks, and no marker word. This holds for every kind.
+//     Every line of a log also starts with "| " ([mailboxwire.LogPrefix]).
 //  10. result: a body of the kind result is exactly the one form of
 //     mailboxwire.Result, with the nonce of the hello.
 //  11. busy: the folder is locked (flock on the open folder). Another delivery

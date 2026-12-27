@@ -16,7 +16,7 @@ var allowedInternal = map[string]bool{
 	"ataniq/internal/intake":                        true,
 	"ataniq/internal/intake/verify":                 true,
 	"ataniq/internal/intake/execconfig":             true,
-	"ataniq/internal/intake/policy":                 true,  // fetch --remote --policy
+	"ataniq/internal/intake/policy":                 true,  // fetch --remote --policy; deliver --markers
 	"ataniq/internal/intake/screen":                 true,  // the screen of a remote fetch
 	"ataniq/internal/exchange/boundedexec":          false, // run through the packages; see allowedIn
 	"ataniq/internal/exchange/gitenv":               true,

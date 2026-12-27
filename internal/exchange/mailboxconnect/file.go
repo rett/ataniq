@@ -3,15 +3,12 @@ package mailboxconnect
 import (
 	"bytes"
 	"io"
+	"slices"
 
 	"ataniq/internal/exchange/leadtext"
 	"ataniq/internal/exchange/mailboxwire"
 	"ataniq/internal/inject/command"
 )
-
-// logPrefix stands before every line of an escaped log, so that no line of it
-// can pass for one that somebody wrote to the reader.
-const logPrefix = "| "
 
 // readFile reads the whole file, of 1 to max bytes.
 func readFile(path string, max int) ([]byte, mailboxwire.Code) {
@@ -61,6 +58,14 @@ func readLog(path string) ([]byte, mailboxwire.Code) {
 	return EscapeLog(raw)
 }
 
+// holdsMarker reports whether the body holds one of the markers, as it is or as
+// a line of a log shows it.
+func holdsMarker(body []byte, markers [][]byte) bool {
+	return slices.ContainsFunc(markers, func(m []byte) bool {
+		return bytes.Contains(body, m) || bytes.Contains(body, []byte(leadtext.Escape(string(m))))
+	})
+}
+
 // EscapeLog makes a raw log that starts at the start of a line fit for a
 // delivery of the kind log. Every line is escaped as leadtext.Escape does it,
 // so that what is not printable is seen as text, and gets "| " before it. Of
@@ -77,7 +82,7 @@ func EscapeLog(raw []byte) ([]byte, mailboxwire.Code) {
 	lines := bytes.Split(bytes.TrimSuffix(raw, []byte("\n")), []byte("\n"))
 	first, size := len(lines), 0
 	for first > 0 {
-		line := logPrefix + leadtext.Escape(string(lines[first-1])) + "\n"
+		line := mailboxwire.LogPrefix + leadtext.Escape(string(lines[first-1])) + "\n"
 		if size+len(line) > limit {
 			break
 		}

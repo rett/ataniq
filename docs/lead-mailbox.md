@@ -23,11 +23,13 @@ The coordinating lead's account runs the caller:
 
 ```text
 ataniq-intake deliver --socket PATH --project NAME --role NAME \
-    --kind result|log|letter --nonce HEX [--escape-log] FILE
+    --kind result|log|letter --nonce HEX [--markers LIST] FILE
 ```
 
 `FILE` is a plain file of that account, not a link; it is read once. The nonce is
-32 lower-case hex digits that name this delivery. The caller checks that root
+32 lower-case hex digits that name this delivery. `--markers` is required for a
+log and a letter, and a result takes none: see
+[the scan](#the-scan-for-keys-and-tokens). The caller checks that root
 owns the folder of the socket and listens on it, sends the file and prints one
 line:
 
@@ -81,11 +83,12 @@ lead, that it is information only, and that it approves nothing. For a letter it
 says too that it is not the owner's word. Whatever stands below that line is the
 caller's.
 
-**A raw log** seldom passes the rule. With `--escape-log` the caller takes the last
-lines of a log of any size that fit into the limit, writes everything that is not
-printable as visible text (an escape is shown as `\x1b`), and puts `| ` before each
-line. A log in which the marker word remains is refused with `text`; a last line
-that does not fit alone is refused with `size`.
+**A log** is always escaped, and there is no other way to deliver one. The caller
+takes the last lines of a raw log of any size that fit into the limit, writes
+everything that is not printable as visible text (an escape is shown as `\x1b`), and
+puts `| ` before each line. A log in which the marker word remains is refused with
+`text`; a last line that does not fit alone is refused with `size`. The service
+itself refuses a log in which a line lacks that `| `, with `text`.
 
 **A result** has no first line and no place for free text. Its keys are all there,
 in this order, on one line with a newline at the end:
@@ -152,6 +155,23 @@ means to the program that chose it.
 
 No word is a yes of the owner, and `run-passed` is none either.
 
+### The scan for keys and tokens
+
+`LIST` is a JSON file with what keys and tokens begin with, each marker written in
+hex as in the list `markers_hex` of
+[an intake policy](lead-intake.md#a-remote-source): 1 to 64 markers of 8 to 256 bytes.
+
+```json
+{"markers_hex": ["73616d706c652d6d61726b6572"]}
+```
+
+The caller refuses a log or a letter that holds one of them, with `secret`, before
+it opens the connection. Use the list of the project's policy, for example with
+`jq '{markers_hex: .screen.markers_hex}' POLICY`. A policy without markers gives an
+empty list, which is refused as a usage error. The scan is a plain search for those
+bytes in what would be sent: a key that is split over two lines, encoded in another
+way or of a kind that the list does not name passes. The service makes no such scan.
+
 ## The files
 
 A file is named `NUMBER-KIND-NONCE.txt`, for example
@@ -205,7 +225,7 @@ of a delivery or the word of a refusal, and never a byte of the text.
 | `view`, `network` | The view is not the one above; there is a network interface besides loopback. |
 | `size` | The text is empty or over the limit of its kind. The caller says this too. |
 | `body`, `hash` | Fewer or more bytes came than announced, or too late; their SHA-256 is another. |
-| `text` | The text does not pass the rule for a text. The caller says this of an escaped log too. |
+| `text` | The text does not pass the rule for a text, or a line of a log lacks its `| `. The caller says this of a log too. |
 | `result` | The text is not a result in the one form, or has another nonce than the delivery. |
 | `busy` | Another delivery held the folder for more than 5 seconds. |
 | `odd-folder` | The folder holds something that the service did not put there, or others may write it. Nothing was changed. Nobody inside the sandbox can write there, so look at it before you go on. |
@@ -215,7 +235,7 @@ of a delivery or the word of a refusal, and never a byte of the text.
 | `internal` | The service was started with values that are not valid. |
 
 The caller has words of its own: `file` (not a plain file of the account, or not
-readable), `socket`, `connect` and `peer` (the socket, its folder or its listener is
+readable), `secret` (a log or a letter holds a marker of the list), `socket`, `connect` and `peer` (the socket, its folder or its listener is
 not the expected one, or nobody listens), and `no-answer` and `reply` (the text did
 not go out as a whole, so nothing was delivered).
 

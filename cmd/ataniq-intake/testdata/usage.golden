@@ -180,7 +180,7 @@ A refusal prints "ataniq-intake connect: refused: CODE" and exit status 1.
 
 === ataniq-intake help deliver
 Usage: ataniq-intake deliver --socket PATH --project NAME --role NAME
-                             --kind result|log|letter --nonce HEX [--escape-log] FILE
+                             --kind result|log|letter --nonce HEX [--markers LIST] FILE
 
 Put one file into the mailbox of a managed lead. It checks that root owns the
 socket's folder and listens on it, sends the file and prints one line:
@@ -197,16 +197,21 @@ FILE: a delivery that is there already gives its number and is not made twice.
   --project NAME   the project (required)
   --role NAME      the lead's role (required)
   --kind KIND      what FILE is (required): result, one JSON object of the
-                   fixed form, at most 4 KiB; log, at most 16 KiB; letter, a
-                   text, at most 64 KiB
+                   fixed form, at most 4 KiB; log, a raw log of any size;
+                   letter, a text, at most 64 KiB
   --nonce HEX      32 lower-case hex digits that name this delivery; a new one
                    for each (required)
-  --escape-log     with --kind log: FILE is a raw log of any size. The last
-                   lines that fit are sent, each escaped and with "| " before it
+  --markers LIST   a JSON file {"markers_hex": [..]} with what keys and tokens
+                   begin with, in hex, in the form of an intake policy
+                   (required for a log and a letter, and not for a result). A
+                   FILE that holds one of them is refused (secret)
 
-FILE is a plain file of your account, not a link. Every kind holds printable
-text and newlines only, without the marker word of a message; other bytes are
-refused (text) and never repaired. The lead reads the file as information that
+Of a log the last lines that fit into 16 KiB are sent, each escaped and with
+"| " before it.
+
+FILE is a plain file of your account, not a link. A result and a letter hold
+printable text and newlines only; other bytes are refused (text) and never
+repaired, and so is the marker word of a message in any kind. The lead reads the file as information that
 came by way of your account. It is not the owner's word and approves nothing.
 
 === ataniq-intake help fetch

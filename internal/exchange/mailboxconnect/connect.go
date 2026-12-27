@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"time"
 
 	"ataniq/internal/exchange/dialcheck"
@@ -45,7 +46,7 @@ func (l Limits) withDefaults() Limits {
 	return l
 }
 
-// Config is the configuration of one Run. The fields up to Escape are the
+// Config is the configuration of one Run. The fields up to Markers are the
 // command's; the others are for tests only (see the package documentation),
 // and their zero value is the production value.
 type Config struct {
@@ -58,9 +59,10 @@ type Config struct {
 	Nonce string
 	// File is the path of the file to deliver.
 	File string
-	// Escape makes the end of the raw log File fit for a delivery. It goes
-	// with the kind log only.
-	Escape bool
+	// Markers are byte strings that no log and no letter may hold: what keys
+	// and tokens begin with. Both kinds need at least one, and a result, which
+	// has no place for free text, takes none.
+	Markers [][]byte
 
 	// WantFolderOwner is the user that must own the socket's folder. Test
 	// only; zero means root.
@@ -82,8 +84,8 @@ func Run(cfg Config, stdout, stderr io.Writer) int {
 	}
 	// The hello without its size and hash shows whether the words are in form.
 	h := mailboxwire.Hello{Project: cfg.Project, Role: cfg.Role, Kind: cfg.Kind, Nonce: cfg.Nonce, SHA256: hash(nil)}
-	if _, err := mailboxwire.FormatHello(h); err != nil || stdout == nil || cfg.Escape && cfg.Kind != mailboxwire.KindLog {
-		fmt.Fprintln(stderr, "ataniq-intake deliver: usage: the project and the role must be names, the kind and the nonce in form, and only a log is escaped")
+	if _, err := mailboxwire.FormatHello(h); err != nil || stdout == nil || !cfg.markersFit() {
+		fmt.Fprintln(stderr, "ataniq-intake deliver: usage: the project and the role must be names, the kind and the nonce in form, and a log and a letter need markers")
 		return statusUsage
 	}
 	number, code, clear := deliver(cfg, h)
@@ -101,15 +103,27 @@ func Run(cfg Config, stdout, stderr io.Writer) int {
 	return status
 }
 
+// markersFit reports whether the kind has the markers that it needs. An empty
+// one would be in every text.
+func (cfg Config) markersFit() bool {
+	if slices.ContainsFunc(cfg.Markers, func(m []byte) bool { return len(m) == 0 }) {
+		return false
+	}
+	return (len(cfg.Markers) > 0) == (cfg.Kind != mailboxwire.KindResult)
+}
+
 // deliver returns the number of the file or the code of the refusal. clear is
 // false when neither is known.
 func deliver(cfg Config, h mailboxwire.Hello) (number int, code mailboxwire.Code, clear bool) {
 	lim := cfg.Limits.withDefaults()
 	var body []byte
-	if cfg.Escape {
+	if cfg.Kind == mailboxwire.KindLog {
 		body, code = readLog(cfg.File)
 	} else {
 		body, code = readFile(cfg.File, mailboxwire.MaxBody(cfg.Kind))
+	}
+	if code == "" && holdsMarker(body, cfg.Markers) {
+		code = mailboxwire.CodeSecret
 	}
 	if code != "" {
 		return 0, code, true
