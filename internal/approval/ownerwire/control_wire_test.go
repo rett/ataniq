@@ -32,6 +32,7 @@ type (
 		Pending []struct {
 			ID        string `json:"id"`
 			Kind      string `json:"kind"`
+			Code      string `json:"code"`
 			Principal string `json:"principal"`
 			Asked     string `json:"asked"`
 			ExpiresAt string `json:"expires_at"`
@@ -143,12 +144,12 @@ func TestControlWire(t *testing.T) {
 					{Principal: "desk:owner", Account: "ataniq-desk-owner", Window: &ControlWindow{Epoch: 3, Opened: ctlTime, Leads: 2, Operations: 7}},
 					{Principal: "desk:other", Account: "ataniq_desk", Locked: true, BrakeOff: true},
 				},
-				Pending:     []ControlPending{{ID: ctlCard, Kind: "window", Principal: "desk:owner", Asked: ctlTime, ExpiresAt: ctlLater}},
+				Pending:     []ControlPending{{ID: ctlCard, Kind: "window", Code: "K7Q-4MZ", Principal: "desk:owner", Asked: ctlTime, ExpiresAt: ctlLater}},
 				Credentials: []ControlCredential{{ID: ctlCred, Kind: "passkey", Paired: ctlTime, New: true}},
 			}}, `{"credentials":[{"id":"` + ctlCred + `","kind":"passkey","new":true,"paired":"` + ctlTime + `"}],` +
 				`"desks":[{"account":"ataniq-desk-owner","brake_off":false,"locked":false,"principal":"desk:owner","window":{"epoch":3,"leads":2,"opened":"` + ctlTime + `","operations":7}},` +
 				`{"account":"ataniq_desk","brake_off":true,"locked":true,"principal":"desk:other"}],` +
-				`"pending":[{"asked":"` + ctlTime + `","expires_at":"` + ctlLater + `","id":"` + ctlCard + `","kind":"window","principal":"desk:owner"}]}`,
+				`"pending":[{"asked":"` + ctlTime + `","code":"K7Q-4MZ","expires_at":"` + ctlLater + `","id":"` + ctlCard + `","kind":"window","principal":"desk:owner"}]}`,
 				&seatCtlStateResult{}},
 			{SeatControlResult{Verb: "state", State: &SeatControlState{}}, `{"credentials":[],"desks":[],"pending":[]}`, &seatCtlStateResult{}},
 			{SeatControlResult{Verb: "show", Shown: &SeatControlShown{Card: card, SHA256: sha(card), ExpiresAt: ctlLater, State: "pending"}},
@@ -252,7 +253,7 @@ func TestControlWire(t *testing.T) {
 	})
 
 	t.Run("KeyAdd", func(t *testing.T) {
-		p := ControlPending{ID: ctlCard, Kind: "key-add", Asked: ctlTime, ExpiresAt: ctlLater}
+		p := ControlPending{ID: ctlCard, Kind: "key-add", Code: "P8A-6HJ", Asked: ctlTime, ExpiresAt: ctlLater}
 		r := SeatControlResult{Verb: "state", State: &SeatControlState{Desks: []ControlDesk{}, Credentials: []ControlCredential{}, Pending: []ControlPending{p}}}
 		b, err := EncodeSeatControlResult(r)
 		if err != nil {
@@ -272,9 +273,36 @@ func TestControlWire(t *testing.T) {
 		}
 	})
 
+	// A waiting card goes with its own short code or the state is not
+	// written, nor read: the daemon holds no card without one.
+	t.Run("PendingCode", func(t *testing.T) {
+		state := func(code string) SeatControlResult {
+			return SeatControlResult{Verb: "state", State: &SeatControlState{Pending: []ControlPending{{ID: ctlCard, Kind: "window", Code: code,
+				Principal: "desk:owner", Asked: ctlTime, ExpiresAt: ctlLater}}}}
+		}
+		good, err := EncodeSeatControlResult(state("0AZ-9YV"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := DecodeSeatControlResult("state", good); err != nil || got.State.Pending[0].Code != "0AZ-9YV" {
+			t.Fatalf("read again: %+v %v", got, err)
+		}
+		for _, code := range []string{"", "K7Q4MZ", "K7Q-4M", "K7Q-4MZ1", "K7Q4-MZ", "k7q-4mz", "I7Q-4MZ", "K7L-4MZ", "K7Q-OMZ", "K7Q-4MU", "K7Q-4M ", "K7Q-4\u00c4"} {
+			if out, err := EncodeSeatControlResult(state(code)); err == nil {
+				t.Errorf("the code %q was written: %s", code, out)
+			}
+			if _, err := DecodeSeatControlResult("state", []byte(strings.Replace(string(good), "0AZ-9YV", code, 1))); err == nil {
+				t.Errorf("the code %q was read", code)
+			}
+		}
+		if _, err := DecodeSeatControlResult("state", []byte(strings.Replace(string(good), `"code":"0AZ-9YV",`, "", 1))); err == nil {
+			t.Error("a waiting card with no code was read")
+		}
+	})
+
 	t.Run("ResultsWithinSeatCaps", func(t *testing.T) {
 		desk := ControlDesk{Principal: "desk:owner", Account: "ataniq-desk-owner"}
-		pending := ControlPending{ID: ctlCard, Kind: "window", Principal: "desk:owner", Asked: ctlTime, ExpiresAt: ctlLater}
+		pending := ControlPending{ID: ctlCard, Kind: "window", Code: "K7Q-4MZ", Principal: "desk:owner", Asked: ctlTime, ExpiresAt: ctlLater}
 		cred := ControlCredential{ID: ctlCred, Kind: "passkey", Paired: ctlTime}
 		state := func(d, p, c int) SeatControlResult {
 			return SeatControlResult{Verb: "state", State: &SeatControlState{
@@ -298,7 +326,7 @@ func TestControlWire(t *testing.T) {
 			"no line":          decided("approved", ""),
 			"a bad word":       decided("Approved", "ok"),
 			"a long word":      decided(strings.Repeat("a", 65), "ok"),
-			"a bad kind": {Verb: "state", State: &SeatControlState{Pending: []ControlPending{{ID: ctlCard, Kind: "Window",
+			"a bad kind": {Verb: "state", State: &SeatControlState{Pending: []ControlPending{{ID: ctlCard, Kind: "Window", Code: "K7Q-4MZ",
 				Principal: "desk:owner", Asked: ctlTime, ExpiresAt: ctlLater}}}},
 			"a bad principal": {Verb: "state", State: &SeatControlState{Desks: []ControlDesk{{Principal: "desk owner", Account: "a"}}}},
 			"epoch 0":         {Verb: "state", State: &SeatControlState{Desks: []ControlDesk{{Principal: "desk:owner", Account: "a", Window: &ControlWindow{Opened: ctlTime}}}}},

@@ -1272,8 +1272,8 @@ func TestSeatDecideScript(t *testing.T) {
 	for _, want := range []string{
 		`if (e && e.name === "NotSupportedError") { back(SAY.unsupported); return; }`,
 		`if (e && e.name === "SecurityError") { back(SAY.site_refused); return; }`,
-		"back(SAY.cancelled); // NotAllowedError: cancelled, timed out, or no consent\n      return;",
-		"if (!cred || !cred.response) { back(SAY.cancelled); return; }",
+		"back(held ? SAY.hold_cancelled : SAY.cancelled); // NotAllowedError: cancelled, timed out, or no consent\n      return;",
+		"if (!cred || !cred.response) { back(held ? SAY.hold_cancelled : SAY.cancelled); return; }",
 	} {
 		if !strings.Contains(sheet, want) {
 			t.Errorf("the passkey sheet's end before the decision is sent lacks %q", want)

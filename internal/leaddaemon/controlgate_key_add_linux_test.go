@@ -195,7 +195,7 @@ func testKeyAddRaise(t *testing.T, principal, other, label string) {
 		CredentialSHA256: record.Digest(a.CredentialID), KeySHA256: record.Digest(a.SPKI()), Words: st.Words,
 		Kind: st.Kind, AAGUID: seatauth.FormatAAGUID(a.AAGUID), BackupEligible: true, BackupState: true,
 		Expires: record.FormatTime(cgStart.Add(5 * time.Minute))}
-	if err != nil || card.Kind != controlcard.KindKeyAdd || card.ID != out.Card || card.Code != out.Code || card.SeatKeys != 1 ||
+	if err != nil || card.Kind != controlcard.KindKeyAdd || card.ID != out.Card || card.Code != out.Code || state.Pending[0].Code != card.Code || card.SeatKeys != 1 ||
 		card.Requested != record.FormatTime(cgStart) || !reflect.DeepEqual(card.AddKey, &want) ||
 		out.ID != want.ID || out.Words != strings.Join(st.Words, " ") || out.Kind != want.Kind {
 		t.Fatalf("card %+v, claim %+v, want %+v: %v", card, card.AddKey, want, err)

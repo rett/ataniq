@@ -656,6 +656,9 @@ func init() {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if st.Pending[0].Code != card.Code || card.Code != info.Code {
+			t.Fatalf("the state lists the code %q of the card %q", st.Pending[0].Code, card.Code)
+		}
 		if canon, err := controlcard.Encode(card); err != nil || !bytes.Equal(canon, shown.Card) {
 			t.Fatalf("the bytes are not canonical: %v", err)
 		}
@@ -1117,7 +1120,7 @@ func init() {
 		svc.Observe(deskcontrol.Event{Kind: deskcontrol.EventLocked, Principal: p, Actor: "seat", Reason: "lock", At: cgStart})
 		for i := range 16 {
 			svc.mu.Lock()
-			svc.cards["cc-"+strconv.Itoa(1000+i)] = &heldCard{card: controlcard.Card{ID: "cc-" + strconv.Itoa(1000+i), Kind: "window"},
+			svc.cards["cc-"+strconv.Itoa(1000+i)] = &heldCard{card: controlcard.Card{ID: "cc-" + strconv.Itoa(1000+i), Kind: "window", Code: "K7Q-4MZ"},
 				principal: desks[i%8].Principal, state: cgPending, asked: cgStart, expires: cgStart.Add(time.Hour), order: uint64(i)}
 			svc.mu.Unlock()
 		}

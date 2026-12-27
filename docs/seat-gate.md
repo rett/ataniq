@@ -80,17 +80,59 @@ to see that gate's Desk.
 
 The page of a card shows what is asked first, then the code in a tinted
 panel with the time this request ends, then the facts in named groups, and
-the two buttons last. The buttons name what they decide, such as **Approve
-start** and **Deny start**. On a window card the time the window would close
-is a group of its own, apart from the time the request ends. A window starts
+the two buttons last. The buttons name what they decide, such as **Hold to
+approve start** and **Deny start**. On a window card the time the window would
+close is a group of its own, apart from the time the request ends. A window starts
 nothing: each start needs its own card. A start card names its lead in the
 heading and its window right below. A launch rule that is not held is marked
 and says **ON** or **WRITABLE**. A card that ended says so at the top. It
 keeps its code, without the instruction to compare it.
 
-After you tap a button, the page asks the question again, such as "Deny this
+**A window, a renewal, a start or an unlock is approved by a hold, or by a tap
+and a second step.** What you approve and its code stand right above the button.
+Compare them first. To hold:
+
+1. Press **Hold to approve window** and keep your finger there. The button says
+   "Keep holding" and fills in a little under a second.
+2. When it says "Release to approve", let go. The phone asks for your face,
+   finger or passcode at once, and the decision is sent.
+
+To stop, slide off the button before you let go. Nothing is sent, and no
+passkey is asked, when you let go too early, move off the button, scroll, or
+touch with a second finger, when a mouse has any button pressed but the main
+one, when the page loses the screen, or when the card changed or its time ran
+out. The page then says that nothing was sent. The button never approves by
+itself: a hold that says "Release to approve" and is not let go for 10 seconds
+is dropped. If the seat is slow, the button goes on saying "Keep holding". With a
+keyboard, hold Space or Enter on the button in the same way.
+
+To approve in two steps, tap the button (a press shorter than about a third of a
+second), or press Space or Enter on it for as short a time. The page asks
+"Approve this window?". Check it and tap **Approve with your passkey**. Use this
+way when the phone refuses the passkey after a hold, or when you cannot hold the
+button. An activation as a screen reader sends it opens the same question. No
+assistive tool has been tried on a real phone.
+
+A press between a tap and a full hold sends nothing. The page says to hold longer
+or to tap. If the phone refuses the passkey at once after a hold, without asking
+you, the page says "Your phone did not ask for your passkey. Nothing was sent."
+and opens the two steps by itself. If it refuses later, or you cancel, the page
+says "Cancelled" and that you can also tap.
+
+Each tap, and each press longer than a tap, asks the desk for a new challenge.
+One passkey gets at most 10 challenges a minute; past that the page says "Too
+many tries". The seat's room at the gate is smaller, 8 calls in 80 seconds for
+challenges and decisions together, so after several in a row the page can say
+"The desk is busy" first. Wait a minute. A quick scroll that starts on the button
+asks for none.
+
+**Deny, and every card that adds or removes a passkey, have only the two steps.**
+After you tap the button, the page asks the question again, such as "Deny this
 window?", with what is asked, the target, the code, the card and its digest.
-No decision is sent until you confirm there with the passkey.
+No decision is sent until you confirm there with the passkey. The confirm
+button takes no tap for 0.7 seconds after it appears, so a quick second tap
+decides nothing. The cards of a project have the two steps for both buttons (see
+"Approve and deny").
 
 For a desk request, approve only when both the code and the scope match
 what you requested. The short code lets you compare the two screens.
@@ -111,8 +153,12 @@ desk start requires its own seat decision. See the
 [desk guide](desk-control.md#managed-start-requests).
 
 **Desk** lists the requests that wait first, under **Waiting for you**: each
-row is a link to its card and says the kind, the desk, when it was asked and
-when it ends, and its ID. **Needs attention** follows only when a desk is
+row is a link to its card and says the kind, the card's short code, the desk,
+when it was asked and when it ends. The code is the one the console shows, so
+that you can find the request in the list. The list decides nothing: open the
+card and compare the code there. A row whose code the desk did not send, or
+sent in another form, shows none and still opens its card. The card's ID is on
+its own page. **Needs attention** follows only when a desk is
 locked, a brake is off or a passkey is new. Then comes each desk with its
 window, its state and its own actions, and last the **Paired passkeys**.
 **Unlock this desk** and **Review passkey removal** each raise a card to
@@ -618,7 +664,7 @@ a card's page. Two lists stand on it, each with its own result:
 
 | List | What it holds |
 | --- | --- |
-| Desk requests | The control requests of the desk, as **Desk** lists them: the kind, the desk, when it was asked and when it ends, and the id. No lead is named: open the card. |
+| Desk requests | The control requests of the desk, as **Desk** lists them: the kind, the short code, the desk, when it was asked and when it ends. No lead is named: open the card, and compare the code there. |
 | Project cards | The waiting cards of the projects. On the scratch owner channel this part carries the STAND-IN banner. |
 
 | Beside the list's name | What it means |
@@ -686,9 +732,9 @@ decision comes last: the boxes for the flagged paths, Approve, a divider, and
 Deny below it with its reason.
 
 **Approve and deny.** A decision is made only on a card's own page, with a fresh
-passkey every time: one tap on Approve or Deny names the action and the card,
-and a second tap on the confirm button asks the phone for one assertion (face,
-finger or passcode) over a challenge the daemon drew from its own record of the
+passkey every time. A project card has no press and hold: one tap on Approve or
+Deny names the action and the card, and a second tap on the confirm button asks
+the phone for one assertion (face, finger or passcode) over a challenge the daemon drew from its own record of the
 card. The confirm button keeps the look of the button you tapped: Deny stays
 outlined in red. The focus goes to the question, never to a button that decides,
 and after Cancel back to the button you tapped. Nothing is submitted by itself, and
@@ -1494,7 +1540,7 @@ What the phone shows, by the code the seat's API answers:
 | "The browser refused this site's name for a passkey." | `site_refused` (a browser error) | The origin is not a valid relying party for the phone's browser. | Check the origin and the proxy's name and certificate. |
 | "Set a screen lock on this phone, then try again." | `user_verification_required` | The phone has no screen lock. | Set one. |
 | "Pairing failed.", "Logging in failed.", "Something went wrong." | `failed` | A refusal with no code the page knows, including a 403 from the Host, `Origin` or `Sec-Fetch-Site` rules. | Look in the proxy's log for 403, and check [the reverse proxy](#the-reverse-proxy). |
-| "This took too long, or the card changed. Look at the card and tap again." | `challenge_stale` | The challenge expired (5 minutes), was used, or the daemon was restarted. | Tap again. |
+| "This took too long, or the card changed. Look at the card and tap again.", or "... Look at the card, then try again." on a card that is approved by a hold or a tap | `challenge_stale` | The challenge expired (5 minutes), was used, or the daemon was restarted. | Tap again. |
 | "The card changed. Look at it again." | `card_changed` | The card was replaced since the page was read. | Reload the card. |
 | "The card's time ran out." | `card_expired` | The card expired; a new challenge cannot renew it. | Nothing to do on the phone; see the card at the desk. |
 | "The card cannot be decided now. Look at it again." | `cannot_decide` | Already decided, void or in another state. | Reload the card. |

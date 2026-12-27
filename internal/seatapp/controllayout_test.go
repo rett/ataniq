@@ -273,9 +273,16 @@ func TestControlCardAsks(t *testing.T) {
 		{remove.ID, "key-remove", "Remove an owner passkey", "key removal", "On tools home", []string{"Passkey to remove: " + otherDisplayID}},
 	} {
 		page := r.body(t, "/cards/"+tc.id, s)
+		// A card that only allows a desk operation is approved by a hold or a tap; one
+		// that changes the passkeys by a tap and the confirmation.
+		approve := `<button id="approve" type="button" data-offer="open" hidden disabled>Approve ` + tc.what + `</button>`
+		if tc.id != add.ID && tc.id != remove.ID {
+			approve = `<button id="approve" type="button" class="hold" data-hold="idle" data-offer="open" hidden disabled>` +
+				`<progress id="hold-fill" max="1" value="0" aria-hidden="true"></progress><span class="hold-idle">Hold to approve ` + tc.what + ` <small>or tap for two steps</small></span>`
+		}
 		// The kind above the heading, and the quiet line right below it.
 		wantAll(t, tc.id, page, "<p class=\"kicker\">Desk control · "+tc.kind+"</p>\n<h1 class=\"title\">"+tc.heading+"</h1>\n<p class=\"sub\">"+tc.sub+"</p>\n",
-			`<button id="approve" type="button" data-offer="open" hidden disabled>Approve `+tc.what+`</button>`,
+			approve,
 			`<button id="deny" type="button" class="deny" data-offer="open" hidden>Deny `+tc.what+`</button>`,
 			`data-what="`+tc.what+`"`)
 		_, box, _ := strings.Cut(page, `<div id="confirm" hidden>`)

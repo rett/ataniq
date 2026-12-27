@@ -66,7 +66,10 @@ reports are labelled as the AI host's claim where they are drawn.
 
 The seat draws a card in this order: what is asked, the short code with its
 instruction and the time the request ends, the facts in named groups, then the
-decision. Each fact is in one group. The time a window would close is in a
+decision. A `window`, `renew`, `start` or `unlock` card is approved by one press
+and hold, or by a tap and a confirmation, so what is asked, its target and the
+code are said again right above that button; `key-add` and `key-remove` have only
+a tap and a confirmation, and so has every Deny. Each fact is in one group. The time a window would close is in a
 group of its own, so that it is not taken for the time the request ends. A
 start card has one row for each of the provider and its build, the permission
 mode with its class, remote control, workspace hooks, hook settings, the
@@ -113,6 +116,32 @@ two groups of three Crockford base32 characters, such as `K7Q-4MZ`, and never on
 of the last 4096 it gave. The code is not a secret and not an authenticator. It
 ties the card the owner approves to the console the owner is looking at, so a
 competing request shows another code. It is in the digest.
+
+The daemon lists the code with each waiting card: a row of `pending` in the
+result of `seat.control`, verb `state`, has the members `id`, `kind`, `code`,
+`principal`, `asked` and `expires_at`. The code is the held card's own `code`,
+and the daemon writes no state with a code of another form. The seat never
+derives one. It shows the listed code in the rows of the Now and Desk pages, to
+find a request by. The decision and the instruction to compare the code stay on
+the card's page, which takes the code from the card's canonical bytes.
+
+The daemon and the seat are installed together. If they differ, no wrong code
+shows:
+
+- A seat that does not know `code` refuses the whole state, since it takes no
+  unknown member. Now says that the desk requests are unavailable, Desk says
+  that it could not be read, and the strip of an open window does not show. A
+  card still opens by its address.
+- A seat that knows `code` lists a card of a daemon that does not send it
+  without a code. So it does with a code that is not of the form above. The row
+  still opens the card.
+
+The listed code goes over the pinned link to the seat's memory of the state,
+which answers a page for at most about 25 seconds and is never on disk, and
+from there to the two pages behind the login, which are sent `no-store`.
+Listing a card writes its code to no log and no journal, and no notice to a
+phone has one. The seat journal holds the bytes of a card that was decided, and
+with them its code; the list changes nothing there.
 
 ## The start card and the launch record
 
