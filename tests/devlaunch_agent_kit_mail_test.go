@@ -377,7 +377,7 @@ func dlakMPlaces(t *testing.T) {
 }
 
 // dlakMNonce is the nonce of the sample's test letter.
-var dlakMNonce = dlakSha([]byte("mail-check "+dlakSample+" "+dlakMLetterText+"\n"))[:32]
+var dlakMNonce = dlakSha([]byte("mail-check " + dlakSample + " " + dlakMLetterText + "\n"))[:32]
 
 func dlakMTry(user, rest string) string {
 	return "runuser -u " + user + " -- env -i PATH=/usr/bin:/bin /usr/lib/ataniq-devlaunch/ataniq-intake deliver --socket " + dlakMSock +
