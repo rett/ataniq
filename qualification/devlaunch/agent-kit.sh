@@ -371,7 +371,7 @@ K_CLAUDE_PROFILE_DIGEST_EXCLUDE=b740dcb43f5482a6a2f32924c91acff74b00b6ca8d1edd2c
 
 # The second settings file (--settings work): the option's one word is also the
 # name of its folder in the pack. The settings' SHA-256 is part of the profile
-# digest, so this file has two digests of its own. A test of packs/claude holds
+# digest, so this file has two digests of its own. A test of sandboxstart holds
 # them to the holder's.
 K_WORK=work
 K_CLAUDE_WORK_PROFILE_DIGEST=f6b038ceeddaceda30d7619f6b2fb77182ddfc1a320c64d8849824cb60bad275

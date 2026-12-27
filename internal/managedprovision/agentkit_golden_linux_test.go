@@ -15,8 +15,8 @@ import (
 
 // agentKitGoldens are the folders of the managed inputs files the dev agent kit
 // renders for its sample project (qualification/devlaunch/agent-kit.sh), one
-// for each agent and the update mode's --start continue, whose arguments the
-// first mode's lack, with the number of skill packs of each. This package reads
+// for each agent, the second agent's with --settings work and the update mode's
+// --start continue, whose arguments the first mode's lack, with the number of skill packs of each. This package reads
 // them as the code that reads root's file on the host does: the kit's output
 // must be a version 3 file in the form this package writes.
 var agentKitGoldens = []struct {
@@ -25,6 +25,7 @@ var agentKitGoldens = []struct {
 }{
 	{"StandIn", "../../qualification/devlaunch/agent-kit-self-test/golden", 1},
 	{"Claude", "../../qualification/devlaunch/agent-kit-self-test/golden-claude", 0},
+	{"ClaudeWork", "../../qualification/devlaunch/agent-kit-self-test/golden-claude-work", 0},
 	{"UpdateContinue", "../../qualification/devlaunch/agent-kit-self-test/golden-update-continue", 0},
 }
 
