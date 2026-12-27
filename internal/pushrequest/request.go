@@ -11,8 +11,16 @@ import (
 	"ataniq/internal/intake/strictjson"
 )
 
-// RequestsBranch is the branch on which the lead puts its request.
-const RequestsBranch = "ataniq/requests"
+// The branches of the lead that are for this program. Neither name is ever one
+// on GitHub.
+const (
+	// RequestsBranch is the branch on which the lead puts its request.
+	RequestsBranch = "ataniq/requests"
+	// DevelopNextBranch is the branch on which the lead makes a merge into
+	// develop, so that its own develop can stay where it is until the push is
+	// made.
+	DevelopNextBranch = "ataniq/develop-next"
+)
 
 // The kinds of a request.
 const (
@@ -40,7 +48,8 @@ type Request struct {
 	// Nonce names the request: 32 lower-case hex digits. The file has the same name.
 	Nonce string `json:"nonce"`
 	Kind  string `json:"kind"`
-	// Branch is the branch to push: a feature branch, or develop.
+	// Branch is the branch on GitHub to push to: a feature branch, or develop.
+	// Where the lead has the commit is what collected says.
 	Branch string `json:"branch"`
 	// Old is the commit that GitHub's branch holds, or "none" for a feature
 	// branch that is not there yet. New is the commit to push.
@@ -84,6 +93,14 @@ func featureFault(s string) string {
 		return "branch-too-long"
 	}
 	return ""
+}
+
+// collected is the branch of the lead that must stand at New.
+func (r Request) collected() string {
+	if r.Kind == KindDevelop {
+		return DevelopNextBranch
+	}
+	return r.Branch
 }
 
 // isCommitID accepts a full SHA-1 id, the only kind that GitHub has.

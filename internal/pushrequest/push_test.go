@@ -53,7 +53,7 @@ func TestTheWholeWay(t *testing.T) {
 
 	r := Request{Kind: KindDevelop, Branch: "develop", Old: l.develop, Head: f.New, Feature: f.Branch, New: l.merge(l.develop, f.New),
 		Members: []string{f.New, l.develop}}
-	l.collect("develop", r.New)
+	l.collect(DevelopNextBranch, r.New)
 	r.Nonce = l.request(r)
 	l.refused(l.check(), ReviewOpen, "no-record")
 	l.record(r.Old, r.Head, 0)
@@ -83,6 +83,101 @@ func TestTheWholeWay(t *testing.T) {
 	if tags := l.gitIn(l.far, "for-each-ref", "--format=%(refname)"); tags != "refs/heads/develop\nrefs/heads/feature/one" {
 		t.Fatalf("GitHub holds other refs: %s", tags)
 	}
+}
+
+// TestDevelopNext: the merge is taken from develop-next while the lead's develop
+// is still at old, or is not there, and it goes to develop on GitHub and nowhere
+// else.
+func TestDevelopNext(t *testing.T) {
+	for _, there := range []bool{true, false} {
+		l := newLab(t)
+		r := l.tested("one")
+		if !there {
+			l.uncollect(developBranch)
+		}
+		l.gh.add(eventPush, developBranch, r.New)
+		l.write("scan-secret", "#!/bin/sh\ntee '"+l.dir+"/given' >/dev/null; echo '{\"findings\":0}'\n", 0o755)
+		l.want(l.check(), Ready)
+		out := l.push()
+		l.want(out, Pushed, RunStarted)
+		for _, o := range append(out, l.do(func(p *Program) error { return p.Status(r.New) })...) {
+			if o.Branch != developBranch {
+				t.Errorf("the outcome names the branch %q", o.Branch)
+			}
+		}
+		if refs := l.gitIn(l.far, "for-each-ref", "--format=%(refname) %(objectname)"); refs != "refs/heads/develop "+r.New+"\nrefs/heads/feature/one "+r.Head {
+			t.Errorf("GitHub holds %s", refs)
+		}
+		// The name of the lead's branch leaves this machine in no way.
+		given := l.read(l.dir + "/given")
+		for where, text := range map[string]string{"the journal": l.read(l.s.Journal + "/" + journalName),
+			"the ssh command": l.read(l.calls), "GitHub's log": l.read(l.moves), "what is scanned": given} {
+			if strings.Contains(text, DevelopNextBranch) {
+				t.Errorf("%s names %s", where, DevelopNextBranch)
+			}
+		}
+		if !strings.HasPrefix(given, "branch develop\n") {
+			t.Error("the scanner did not get the name of GitHub's branch")
+		}
+	}
+}
+
+// TestDevelopNextMovesOn: a request that is done is answered from the journal,
+// wherever the lead's branches stand by then.
+func TestDevelopNextMovesOn(t *testing.T) {
+	l := newLab(t)
+	r := l.tested("one")
+	l.gh.add(eventPush, developBranch, r.New)
+	l.want(l.push(), Pushed, RunStarted)
+	for name, move := range map[string]func(){
+		"the lead's develop came after": func() { l.collect(developBranch, r.New) },
+		"another merge is on it": func() {
+			l.collect(DevelopNextBranch, l.merge(r.New, l.commit(r.New, map[string]string{"x": "x\n"}, "x")))
+		},
+		"it is gone": func() { l.uncollect(DevelopNextBranch) },
+	} {
+		l.collect(DevelopNextBranch, r.New)
+		move()
+		out := l.push()
+		l.want(out, Pushed)
+		if !out[0].Noted || out[0].New != r.New || out[0].Branch != developBranch {
+			t.Errorf("%s: %+v", name, out)
+		}
+		l.want(l.check(), Pushed)
+	}
+	// So is a new request for the same merge.
+	l.uncollect(DevelopNextBranch)
+	nonce := l.request(r)
+	out := l.push()
+	l.want(out, Pushed, RunStarted)
+	l.repeated(out, nonce, 2, 1)
+}
+
+// TestOwnBranchesStayHere: no request takes a branch ataniq/... to GitHub, or
+// names one in the place of a branch there.
+func TestOwnBranchesStayHere(t *testing.T) {
+	l := newLab(t)
+	r := l.feature("one", map[string]string{"one.txt": "1\n"})
+	d := Request{Kind: KindDevelop, Branch: developBranch, Old: l.develop, Head: r.New, Feature: r.Branch, New: l.merge(l.develop, r.New)}
+	for _, own := range []string{DevelopNextBranch, RequestsBranch} {
+		for _, old := range []string{noneID, l.develop} {
+			f := r
+			f.Branch, f.Old = own, old
+			l.collect(own, f.New)
+			l.request(f)
+			l.refused(l.push(), Malformed, "branch")
+		}
+		m := d
+		m.Branch = own
+		l.collect(own, m.New)
+		l.request(m)
+		l.refused(l.push(), Malformed, "branch")
+		m = d
+		m.Feature = own
+		l.request(m)
+		l.refused(l.push(), Malformed, "branch")
+	}
+	l.untouched()
 }
 
 // TestOriginMoved is check g.
@@ -398,7 +493,7 @@ func TestTestedFeature(t *testing.T) {
 		head := l.commit(l.develop, map[string]string{"x": "x\n"}, "by hand")
 		l.github("feature/hand", head)
 		r := Request{Kind: KindDevelop, Branch: "develop", Old: l.develop, Head: head, Feature: "feature/hand", New: l.merge(l.develop, head)}
-		l.collect("develop", r.New)
+		l.collect(DevelopNextBranch, r.New)
 		l.record(r.Old, r.Head, 0)
 		l.request(r)
 		l.refused(l.check(), NoRun, "not-pushed")
@@ -452,7 +547,7 @@ func TestTestedFeature(t *testing.T) {
 		l.gh.end("success")
 		l.want(l.verdict(two.New), RunWaits, RunPassed)
 		d := Request{Version: 1, Kind: KindDevelop, Branch: "develop", Old: l.develop, Head: two.New, Feature: two.Branch, New: l.merge(l.develop, two.New)}
-		l.collect("develop", d.New)
+		l.collect(DevelopNextBranch, d.New)
 		l.record(d.Old, d.Head, 0)
 		l.request(d)
 		l.want(l.check(), Ready)
@@ -535,13 +630,22 @@ func TestDevelopOnItsWay(t *testing.T) {
 	carry := Request{Kind: KindFeature, Branch: "feature/two", Old: noneID, New: l.commit(d.New, map[string]string{"two": "2\n"}, "on the merge")}
 	l.collect(carry.Branch, carry.New)
 	l.request(carry)
-	l.refused(l.push(), DevelopOpen, "merge") // the merge is in the collected develop
+	l.refused(l.push(), DevelopOpen, "merge") // only develop-next holds the merge
 
-	// The lead takes its develop back, but the request is noted and open.
+	// The lead's develop holds it, and develop-next does not or is gone.
+	l.collect(developBranch, d.New)
+	l.collect(DevelopNextBranch, l.develop)
+	l.refused(l.push(), DevelopOpen, "merge")
+	l.uncollect(DevelopNextBranch)
+	l.refused(l.push(), DevelopOpen, "merge")
+
+	// Neither holds it, but the request is noted and open.
+	l.collect(DevelopNextBranch, d.New)
 	l.record(d.Old, d.Head, 1)
 	d.Nonce = l.request(d)
 	l.refused(l.push(), ReviewOpen, "high-open")
-	l.collect("develop", l.develop)
+	l.collect(developBranch, l.develop)
+	l.collect(DevelopNextBranch, l.develop)
 	l.request(carry)
 	l.refused(l.push(), DevelopOpen, "merge")
 	if l.pushes() != before {
@@ -555,11 +659,41 @@ func TestDevelopOnItsWay(t *testing.T) {
 	// When develop is on GitHub the first one goes through too.
 	l.gh.runs[0].attempts[0].status = "completed"
 	l.record(d.Old, d.Head, 0)
-	l.collect("develop", d.New)
+	l.collect(DevelopNextBranch, d.New)
 	l.request(d)
 	l.gh.add(eventPush, "develop", d.New)
 	l.want(l.push(), Pushed, RunStarted)
 	l.request(carry)
+	l.want(l.push(), Pushed, RunStarted)
+}
+
+// TestDevelopNextLeftBehind: a merge that was refused for good stays on
+// develop-next. It holds up only a feature that contains it, until the lead has
+// built the branch again.
+func TestDevelopNextLeftBehind(t *testing.T) {
+	l := newLab(t)
+	d := l.tested("one")
+	good, wrong := d.New, l.slipped(d.Old, d.Head)
+	d.New = wrong
+	l.collect(DevelopNextBranch, wrong)
+	l.request(d)
+	l.refused(l.push(), ShapeWrong, "tree")
+
+	l.feature("two", map[string]string{"two": "2\n"})
+	l.want(l.push(), Pushed, RunStarted)
+
+	carry := Request{Version: 1, Kind: KindFeature, Branch: "feature/three", Old: noneID,
+		New: l.commit(wrong, map[string]string{"three": "3\n"}, "on the wrong merge")}
+	l.collect(carry.Branch, carry.New)
+	carry.Nonce = l.request(carry)
+	l.refused(l.push(), DevelopOpen, "merge")
+
+	d.New = good
+	l.collect(DevelopNextBranch, good)
+	l.request(d)
+	l.want(l.check(), Ready)
+	// The request of the feature did not close, so the same one goes on.
+	l.ask(file{modeFile, carry.Nonce + ".json", form(carry)})
 	l.want(l.push(), Pushed, RunStarted)
 }
 

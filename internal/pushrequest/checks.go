@@ -117,7 +117,7 @@ func (s *session) smallTree(ctx context.Context, id string) ([]treeEntry, error)
 func (s *session) local(ctx context.Context) error {
 	r := s.req
 	// b: the collected branch stands exactly at new.
-	tip, err := leadRef(ctx, s.m, s.p.s.Role, r.Branch)
+	tip, err := leadRef(ctx, s.m, s.p.s.Role, r.collected())
 	if err != nil {
 		return err
 	}

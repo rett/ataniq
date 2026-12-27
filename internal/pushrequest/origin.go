@@ -204,16 +204,20 @@ func (s *session) judged(ctx context.Context, id string) (map[string]treeEntry, 
 }
 
 // developWay is check l. A merge into develop waits when a push of it is asked
-// for and not done, or when the lead's collected develop holds it and GitHub's
-// does not. A feature that contains such a merge would publish it before its
-// own checks.
+// for and not done, or when the lead's collected develop-next or develop holds
+// it and GitHub's develop does not. The lead's develop counts too, as a feature
+// can be cut from it. A feature that contains such a merge would publish it
+// before its own checks.
 func (s *session) developWay(ctx context.Context, develop string) error {
 	waiting := s.j.state.openDevelop()
-	tip, err := leadRef(ctx, s.m, s.p.s.Role, developBranch)
-	if err != nil {
-		return err
-	}
-	if tip != "" {
+	for _, branch := range []string{DevelopNextBranch, developBranch} {
+		tip, err := leadRef(ctx, s.m, s.p.s.Role, branch)
+		if err != nil {
+			return err
+		}
+		if tip == "" {
+			continue
+		}
 		merges, err := s.w.ids(ctx, "--first-parent", "--min-parents=2", "--end-of-options", tip, "^"+develop)
 		if err != nil {
 			return err
