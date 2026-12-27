@@ -100,18 +100,25 @@ an unknown, repeated or missing key is refused.
 | --- | --- |
 | `project`, `role`, `mirror` | The mirror of the project, and the lead whose collected branches are read |
 | `mirror_owner` | Optional: the number of the account that collects, when it is another one. The mirror is then opened as one of its readers |
-| `github`, `remote` | The repository, and its ssh remote. The two must name the same one |
+| `github`, `remote` | The repository, and its ssh remote. The two must name the same one. The repository must be public: its branches are read over https without a login |
 | `deploy_key`, `token_file` | Plain files of the running user with mode 0600, not links. The token needs to read and start workflow runs, nothing more |
 | `known_hosts` | The host keys of GitHub. ssh accepts no other |
 | `journal` | A folder of the running user with mode 0700, on a disk with room for what one push adds (see [the work folder](#the-work-folder)) |
 | `acceptance` | [The owner's acceptance file](#the-owners-acceptance-file). It may be missing |
-| `judged_paths` | Every file outside `.github/` that a job with a write token runs. A folder stands for all files in it |
+| `judged_paths` | Every file outside `.github/` that a job with a write token runs, and the [owner-first files](#the-judged-paths) of the project's intake policy. A folder stands for all files in it |
 | `workflow`, `jobs` | The file name of the test workflow in `.github/workflows/`, and the names of the jobs that must have passed |
 | `delete_merged` | `true` or `false`: whether [a merged feature branch is deleted](#the-branch-of-a-merged-feature) on GitHub |
 | `secret_scan`, `name_scan` | The two scanners: a command with an absolute path, and the form of its report |
 
 The workflow must allow a start by hand (`workflow_dispatch`) and must run by
 itself on a push to `develop`.
+
+### The judged paths
+
+`judged_paths` must hold every file outside `.github/` that the intake policy of the
+project names in `owner_first`. The two lists stand in two files and nothing compares
+them, so change both together. `judged_paths` takes paths only: for a pattern such as
+`*.mk`, write the files that it means.
 
 ### The work folder
 
@@ -407,6 +414,17 @@ later tool may write it. The lead whose work it is never does.
 `high_open` counts the findings of high weight that are open. The record counts
 for exactly these two commits.
 
+The program cannot judge these four things. Whoever reviews looks at them:
+
+- **The lead's own tests.** Read the changed tests first: was one weakened, skipped
+  or removed? The lead writes them, so a run that passed is evidence and no proof.
+- **Files that a job loads** and that are neither in `.github/` nor in
+  `judged_paths`, also new ones.
+- **What the code does on a runner.** It runs there with an open network, for a
+  feature even before this review.
+- **The message of the merge commit.** No check reads it but the scanners. A word
+  such as `[skip ci]` in it leaves `develop` without a run.
+
 ### The owner's acceptance file
 
 Only the owner writes it. It holds the path, the blob hash and the date of each
@@ -424,6 +442,9 @@ accepted content, and nothing else:
 of a plain file. It does not cover a file that is gone, a link, a submodule or a
 changed file mode: such a change goes to `develop` by the owner's own hand first.
 
+An acceptance has no end and holds for every branch. Remove its line when `develop`
+moves on to another content of that path, or the older one stays accepted.
+
 ## When something goes wrong
 
 - **A crash or a lost reply.** Start `push` again. It first reads GitHub. A push
@@ -432,7 +453,9 @@ changed file mode: such a change goes to `develop` by the owner's own hand first
 - **`unclear`.** `not-read` and `not-there`: try `verdict` or `push` again. When
   it stays `not-there`, GitHub refuses the push, for example by a branch rule or
   because the key may not write. `other-commit`: somebody else moved the branch.
-  Look at it by hand.
+  Look at it by hand. When a later request pushed to the branch meanwhile, the
+  earlier one stays `unclear` for good, and the branch is kept after its merge
+  (`request-open`): delete it by hand.
 - **`branch-kept`.** With `not-read`, `unclear` or `not-made` start the same `push`
   again. When it stays `not-made`, GitHub refuses the deletion, for example by a
   branch rule. Then, and for the other details, look at the branch and delete it
@@ -454,6 +477,8 @@ changed file mode: such a change goes to `develop` by the owner's own hand first
 - The key and the token bind this program, not the account that runs it. Whoever
   can start it can read both and push without it. The rules hold because that
   account keeps them, and because of the branch rules on GitHub itself.
+- A pushed feature branch and the logs of its runs are public at once, before any
+  review. The scanners are the last stop before that.
 - The checks say where a commit comes from, that it was tested and that a record
   of a review exists. They do not say that the code is good.
 - The content rule knows only `.github/` and the listed paths. A file whose path
