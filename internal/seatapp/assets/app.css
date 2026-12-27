@@ -27,8 +27,9 @@
  *                 panel an edge that says something is --muted.
  *   seat's voice  --seat #09558a, #74c7f7: the spine marker, the seat tag and
  *                 Approve (--approve #09558a, #0e4a73; --approve-ink #ffffff;
- *                 --approve-edge #09558a, #74c7f7). Links take it too. Nowhere
- *                 else: the seat colour is never a state.
+ *                 --approve-edge #09558a, #74c7f7). Links take it too, and the
+ *                 bar of the page's own section in the navigation. Nowhere
+ *                 else: the seat colour is never a state of the desk.
  *   agent's voice --bubble #e9e4da, #2b2824; --bubble-ink #4f4a42, #cdc5b8;
  *                 --bubble-line #8a8478, #857d70. Low chroma, never the seat's
  *                 hue, never filled with a state colour. Text a lead wrote
@@ -124,54 +125,56 @@ body {
   overflow-wrap: anywhere;
 }
 
-header,
+/* The header is as wide as the page, with its text in line with the content's. */
+header {
+  padding: 0 max(16px, calc(50% - 19rem));
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+}
+
 main {
   max-width: 40rem;
   margin: 0 auto;
   padding-left: 16px;
   padding-right: 16px;
-}
-
-header {
-  padding-top: 12px;
-  padding-bottom: 12px;
-  border-bottom: 2px solid var(--line);
-}
-
-main {
   padding-top: 16px;
   padding-bottom: 32px;
 }
 
 .brand {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 6px;
+  min-height: 44px;
   margin: 0;
   font-size: 1rem;
   font-weight: 700;
   color: var(--muted);
 }
 
-/*
- * The main navigation, on the pages behind a session: plain links in the
- * header. On a phone it is a compact bar at the top, beside the brand or under
- * it, in the page's flow: it never covers the content and never sits by the
- * home indicator. Each link is a 44 px target. The current section's link is
- * in the text colour, bold, without an underline and with a bar under it
- * (beside it on a wide screen), so it is told apart without colour; a screen
- * reader hears aria-current.
- */
-header {
-  display: flex;
-  flex-wrap: wrap;
+.brand a {
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 0 16px;
+  min-width: 44px;
+  min-height: 44px;
 }
 
+/*
+ * The main navigation, on the pages behind a session: plain links in a row of
+ * the header, under the brand, that wraps when it does not fit. It is in the
+ * page's flow: it never covers the content and never sits by the home
+ * indicator. Each link is a 44 px target. The current section's link is in the
+ * text colour, bold, and with a bar in the seat's colour under it (beside it
+ * on a wide screen), so it is told apart without colour; a screen reader hears
+ * aria-current. The row reaches out by a link's own padding, so the first
+ * word is in line with the brand.
+ */
 .nav {
   display: flex;
   flex-wrap: wrap;
-  gap: 0 8px;
-  margin: 0;
+  gap: 0 4px;
+  margin: 0 -10px;
   padding: 0;
   list-style: none;
 }
@@ -181,14 +184,22 @@ header {
   align-items: center;
   min-width: 44px;
   min-height: 44px;
-  padding: 0 8px;
+  padding: 0 10px;
+  color: var(--muted);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.nav a:hover {
+  color: var(--fg);
+  text-decoration: underline;
 }
 
 .nav a[aria-current="page"] {
   color: var(--fg);
   font-weight: 700;
   text-decoration: none;
-  box-shadow: inset 0 -3px 0 var(--fg);
+  box-shadow: inset 0 -3px 0 var(--seat);
 }
 
 /* The skip link: the first control of a page with the navigation, out of
@@ -385,8 +396,8 @@ a {
 
 /*
  * The seat's own acts on a desk. Each only takes something from the desk, or
- * asks for a card, so none is filled: a filled button approves. Side by side
- * where they fit, else one under the other.
+ * asks for a card, so none is filled as Approve is. Side by side where they
+ * fit, else one under the other.
  */
 .acts {
   display: flex;
@@ -1225,12 +1236,9 @@ button.stop {
     grid-row: 1 / -1;
     position: sticky;
     top: 0;
-    display: block;
-    max-width: none;
     height: 100vh;
     height: 100dvh;
     overflow-y: auto;
-    margin: 0;
     padding: 24px 16px;
     border-bottom: 0;
     border-right: 2px solid var(--line);
@@ -1239,7 +1247,7 @@ button.stop {
   .nav-page .nav {
     flex-direction: column;
     gap: 4px;
-    margin-top: 24px;
+    margin: 12px 0 0;
   }
 
   .nav-page .nav a {
@@ -1247,7 +1255,7 @@ button.stop {
   }
 
   .nav-page .nav a[aria-current="page"] {
-    box-shadow: inset 4px 0 0 var(--fg);
+    box-shadow: inset 4px 0 0 var(--seat);
   }
 
   .nav-page > main {

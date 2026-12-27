@@ -307,6 +307,15 @@ func TestStyleSheetNavigation(t *testing.T) {
 			t.Errorf("the current link lacks %q, a mark that is not a colour", want)
 		}
 	}
+	// The row wraps in the page's flow, so no link is lost in large text, and
+	// the header's one other link is as tall as the row's.
+	row := ruleOf(t, css, "\n.nav {")
+	if !strings.Contains(row, "flex-wrap: wrap;") || strings.Contains(row, "overflow") || strings.Contains(row, "position") {
+		t.Errorf("the row of links does not wrap in the page's flow:\n%s", row)
+	}
+	if brand := ruleOf(t, css, "\n.brand a {"); !strings.Contains(brand, "min-height: 44px;") || !strings.Contains(brand, "min-width: 44px;") {
+		t.Errorf("the link beside the brand lacks a 44 px target:\n%s", brand)
+	}
 }
 
 // ruleOf is the text of the first rule of the style sheet that opens with

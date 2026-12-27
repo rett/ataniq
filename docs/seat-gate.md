@@ -104,7 +104,7 @@ emergency stop. These actions need no decision card. While a control window
 is open, a strip above every page's content says since when, for how many
 leads and which desk, and offers the three actions. Two open windows are two
 blocks. Brake off is not offered once the brake is off. The buttons are
-outlined: on the seat a filled button approves. A window approval,
+outlined, not filled as Approve is. A window approval,
 an unlock or a root break-glass window cannot start a lead. Every managed
 desk start requires its own seat decision. See the
 [desk guide](desk-control.md#managed-start-requests).
