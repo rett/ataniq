@@ -57,7 +57,7 @@ const (
 
 var assertions = [NumAssertions]Assertion{
 	{1, IDHolderHidden, "The attach and control sockets and the holder's state are not visible inside.", Both, []string{"S1"}},
-	{2, IDEnvironment, "The environment inside equals the profile's allowlist.", Inside, []string{"S3"}},
+	{2, IDEnvironment, "The environment inside equals the profile's allowlist. In the identity mode user the ids inside are the fixed ones, and the passwd and group files are the sandbox's own and read-only.", Inside, []string{"S3"}},
 	{3, IDLoopbackUnreach, "One host loopback port and one host abstract socket are unreachable.", Both, []string{"S2"}},
 	{4, IDProviderResolves, "A provider host name resolves. Under a policy with an egress proxy the name must not resolve: the lookup fails at once.", Inside, []string{"S4"}},
 	{5, IDTIOCSTIBlocked, "dev.tty.legacy_tiocsti is 0, or the seccomp filter is loaded.", Both, []string{"S7"}},

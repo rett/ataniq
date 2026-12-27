@@ -70,6 +70,12 @@ type Spec struct {
 	// The report carries it back.
 	Digest  string          `json:"digest"`
 	Runtime profile.Runtime `json:"runtime"`
+	// Identity is profile.IdentityUser when the sandbox runs as the fixed user
+	// with a passwd and a group file of its own, which assertion 2 then checks.
+	// It is left out for every other mode, whose ids it does not check, so
+	// their spec is what it was before the field existed. A probe without the
+	// field refuses a spec that has it.
+	Identity profile.IdentityMode `json:"identity,omitempty"`
 
 	// Env is the expected environment, names and values (assertion 2).
 	Env []EnvEntry `json:"env"`
@@ -261,7 +267,7 @@ func EncodeSpec(s Spec) ([]byte, error) {
 }
 
 // Validate refuses a spec the probe cannot use: a wrong version, an invalid
-// runtime or digest, an empty list that would make an assertion vacuous, an
+// runtime or digest, an identity other than the user mode, an empty list that would make an assertion vacuous, an
 // entry or list over its bound, an identity with inode 0, an optional assertion
 // other than 4, a relative or unclean path, a control character, an address of
 // assertion 3 that is not loopback, a host name that is an address, an
@@ -287,6 +293,9 @@ func (s Spec) Validate() error {
 	}
 	if !s.Runtime.Valid() {
 		return refuse("runtime", "must be %q or %q", profile.Claude, profile.Codex)
+	}
+	if s.Identity != "" && s.Identity != profile.IdentityUser {
+		return refuse("identity", "must be left out or be %q", profile.IdentityUser)
 	}
 	if err := s.checkEnv(); err != nil {
 		return err

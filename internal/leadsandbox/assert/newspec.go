@@ -116,6 +116,9 @@ func NewSpec(in profile.Inputs, env []profile.EnvVar, h HostFacts) (Spec, error)
 		ConnectTimeoutMS: h.ConnectTimeoutMS,
 		ResolveTimeoutMS: h.ResolveTimeoutMS,
 	}
+	if _, _, own := in.Identity.UserFiles(); own {
+		s.Identity = in.Identity
+	}
 	for _, e := range env {
 		s.Env = append(s.Env, EnvEntry{Name: e.Name, Value: e.Value})
 	}
