@@ -13,7 +13,7 @@ import (
 func fullDeskState() ControlState {
 	st := openWindowState()
 	st.Desks = append(st.Desks, ControlDesk{Principal: "desk:second", Account: "ataniq-desk-second", Locked: true, BrakeOff: true})
-	st.Pending = append(st.Pending, ControlItem{ID: "cc-remove", Kind: "key-remove", Asked: ctlTime("11:58:00"), Expires: ctlTime("12:03:00")})
+	st.Pending = append(st.Pending, ControlItem{ID: "cc-remove", Kind: "key-remove", Code: "W4N-7TB", Asked: ctlTime("11:58:00"), Expires: ctlTime("12:03:00")})
 	st.Credentials = append(st.Credentials, ControlCredential{ID: otherDisplayID, Kind: "roaming-security-key", Paired: ctlTime("11:59:00"), New: true})
 	return st
 }
@@ -83,8 +83,8 @@ func TestDeskPageOrder(t *testing.T) {
 		"The window had changed. Nothing was done. Look at the desk again.",
 		deskCounts,
 		"# Waiting for you",
-		"start request", "Desk desk:owner", "Asked 2026-11-22 11:55 UTC", "Ends 2026-11-22 12:10 UTC, in 10 min", "cc-start-0001",
-		"key-remove request", "Asked 2026-11-22 11:58 UTC", "Ends 2026-11-22 12:03 UTC, in 3 min", "cc-remove",
+		"start request", "R2D-9XK", "Desk desk:owner", "Asked 2026-11-22 11:55 UTC", "Ends 2026-11-22 12:10 UTC, in 10 min",
+		"key-remove request", "W4N-7TB", "Asked 2026-11-22 11:58 UTC", "Ends 2026-11-22 12:03 UTC, in 3 min",
 		"# Needs attention",
 		"! Locked: Desk desk:second",
 		"! Brake off: Desk desk:second",
@@ -121,7 +121,7 @@ func TestDeskPageOrder(t *testing.T) {
 		{[]string{"remove_key_id=" + otherDisplayID}, []string{"key-remove: Review passkey removal"}},
 	})
 	// A waiting card is one link, which holds all its row says.
-	rows := regexp.MustCompile(`(?s)<li><a class="panel ask" href="([^"]*)">(.*?)</a></li>`).FindAllStringSubmatch(main, -1)
+	rows := askRowRe.FindAllStringSubmatch(main, -1)
 	if len(rows) != 2 || rows[0][1] != "/cards/cc-start-0001" || rows[1][1] != "/cards/cc-remove" {
 		t.Errorf("the waiting cards' links are %q", rows)
 	}
@@ -186,11 +186,81 @@ func TestDeskPageWaitingRow(t *testing.T) {
 	r, _, s := controlRig(t, st)
 	lines := deskLines(t, r.body(t, "/control/", s))
 	at := slices.Index(lines, "# Waiting for you")
-	wantLines(t, "the row", lines[at+1:at+6], []string{
-		"<b>window</b> request", `Desk desk:owner\u001b[2J`, "Asked unknown", "Ends unknown", ctlWindowID,
+	wantLines(t, "the row", lines[at+1:at+5], []string{
+		"<b>window</b> request", `Desk desk:owner\u001b[2J`, "Asked unknown", "Ends unknown",
 	})
-	if lines[at+6] != "# Desk desk:owner" {
-		t.Errorf("after the row stands %q", lines[at+6])
+	if lines[at+5] != "# Desk desk:owner" {
+		t.Errorf("after the row stands %q", lines[at+5])
+	}
+}
+
+// askRowRe is a row of a desk request on either page: its link and what it
+// holds.
+var askRowRe = regexp.MustCompile(`(?s)<li><a class="panel ask" href="([^"]*)">(.*?)</a></li>`)
+
+// TestDeskRequestRowCode: on both pages a row has the short code the daemon
+// listed, in the code's style and right after the words of the request, and
+// not the card's id, which its link alone holds. A row whose code is missing
+// or of another form shows no code and nothing of what came, and still opens
+// its card, where the code stands with the instruction to compare it. No row
+// offers a decision, and no list reads a card.
+func TestDeskRequestRowCode(t *testing.T) {
+	const words = `<span class="what">window request</span>`
+	for _, path := range []string{controlPath, cardsPath} {
+		row := func(code string) string {
+			t.Helper()
+			st := openWindowState()
+			st.Pending = []ControlItem{{ID: ctlWindowID, Kind: "window", Code: code, Principal: "desk:owner", Asked: ctlTime("11:50:07"), Expires: ctlTime("12:05:07")}}
+			r, f, s := controlRig(t, st)
+			rows := askRowRe.FindAllStringSubmatch(r.body(t, path, s), -1)
+			if len(rows) != 1 || rows[0][1] != "/cards/"+ctlWindowID {
+				t.Fatalf("%s, code %q: the rows are %q", path, code, rows)
+			}
+			for _, bad := range []string{ctlWindowID, "<button", "<form", "pprove", "eny"} {
+				if strings.Contains(rows[0][2], bad) {
+					t.Errorf("%s, code %q: the row holds %q: %s", path, code, bad, rows[0][2])
+				}
+			}
+			if len(f.reads) != 0 {
+				t.Errorf("%s: the list read the cards %q", path, f.reads)
+			}
+			card := codePanel(t, r.body(t, rows[0][1], s))
+			if !strings.Contains(plain(card), "K7Q-4MZ") || !strings.Contains(card, "approve only if the console shows the same code") {
+				t.Errorf("%s, code %q: the card's page has the code panel %s", path, code, card)
+			}
+			return rows[0][2]
+		}
+		if got := row("K7Q-4MZ"); !strings.Contains(got, words+"\n"+`<span class="mono code-again">K7Q-<wbr>4MZ</span>`+"\n"+`<span class="line">Desk desk:owner</span>`) {
+			t.Errorf("%s: the code does not stand after the words: %s", path, got)
+		}
+		bare := row("")
+		if !strings.Contains(bare, words+"\n"+`<span class="line">Desk desk:owner</span>`) || strings.Contains(bare, "code") {
+			t.Errorf("%s: a row without a code: %s", path, bare)
+		}
+		for _, code := range []string{"K7Q4MZ", "K7Q-4M", "K7Q-4MZ1", "k7q-4mz", "K7Q-4MO", "I7Q-4MZ", "K7Q 4MZ", "K7Q-4M\n", "<b>-/b>", "K7Q-4\u00c4"} {
+			if got := row(code); got != bare {
+				t.Errorf("%s: the code %q changes the row: %s", path, code, got)
+			}
+		}
+	}
+}
+
+// TestDeskRequestCodeIsNotLogged: the app writes no log line with a code it
+// lists.
+func TestDeskRequestCodeIsNotLogged(t *testing.T) {
+	var l lines
+	f := &fakeControl{offered: true, state: fullDeskState()}
+	r := newRig(t, withControl(f), func(c *Config) { c.Logf = l.logf })
+	s := r.login(t)
+	for _, path := range []string{controlPath, cardsPath} {
+		if page := r.body(t, path, s); !strings.Contains(page, "R2D-<wbr>9XK") || !strings.Contains(page, "W4N-<wbr>7TB") {
+			t.Errorf("%s lists no code", path)
+		}
+	}
+	for _, line := range l.all() {
+		if strings.Contains(line, "R2D") || strings.Contains(line, "W4N") {
+			t.Errorf("a log line holds a code: %q", line)
+		}
 	}
 }
 
@@ -203,6 +273,8 @@ func TestStyleSheetDeskPage(t *testing.T) {
 	for head, wants := range map[string][]string{
 		"\n.ask {":              {"display: block;", "min-height: 44px;", "color: var(--fg);"},
 		"\n.ask .what {":        {"text-decoration: underline;"},
+		"\n.ask .code-again {":  {"display: block;"},
+		"\n.code-again {":       {"font-size: 1.5rem;", "font-weight: 700;", "letter-spacing: 0.08em;"},
 		"\n.stack {":            {"gap: 12px;", "list-style: none;"},
 		"\n.fact-group .acts {": {"background: var(--panel);", "border-radius: 6px;", "margin-top: -12px;"},
 		"\n.strip .meta,\n.fact-group > p .meta {": {"display: inline;"},

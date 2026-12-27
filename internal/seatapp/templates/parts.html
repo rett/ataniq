@@ -141,11 +141,11 @@
 
 {{define "mark"}}<span class="mark" aria-hidden="true">!</span> {{end}}
 
-{{/* A control request that waits, on the Desk page and on the Now page: what the state knows of it, in one link. */}}
+{{/* A control request that waits, on the Desk page and on the Now page: what the state knows of it, in one link. The code is the console's, to find the request by; it is compared on the card's own page. */}}
 {{define "control-ask"}}<li><a class="panel ask" href="{{mount}}{{cardHref .ID}}">
 <span class="what">{{text .Kind maxName}} request</span>
-{{if .Principal}}<span class="line">Desk {{text .Principal maxName}}</span>
+{{if .Code}}<span class="mono code-again">{{range $i, $part := codeParts .Code}}{{if $i}}<wbr>{{end}}{{text $part maxControl}}{{end}}</span>
+{{end}}{{if .Principal}}<span class="line">Desk {{text .Principal maxName}}</span>
 {{end}}<span class="line">Asked {{when .Asked}}</span>
 <strong>Ends {{when .Expires}}{{if not .Expires.IsZero}}, {{until .Now .Expires}}{{end}}</strong>
-<span class="line mono">{{text .ID maxID}}</span>
 </a></li>{{end}}

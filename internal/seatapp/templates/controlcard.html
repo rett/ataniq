@@ -6,6 +6,15 @@
 {{define "asked"}}{{if eq .Kind "window"}}Open a control window{{else if eq .Kind "renew"}}Renew the control window{{else if eq .Kind "start"}}{{with .Start}}Start {{text .Project maxControl}} / {{text .Role maxControl}} once{{else}}Start a lead{{end}}{{else if eq .Kind "unlock"}}Unlock a desk{{else if eq .Kind "key-remove"}}Remove an owner passkey{{else if eq .Kind "key-add"}}Add an owner passkey{{else}}Desk control card{{end}}{{end}}
 {{/* How far off the request's end is, written after the time itself. */}}
 {{define "left"}}{{if or (eq .Card.State "deciding") (eq .Card.State "expired")}}{{else if .Card.Ended}}, ended{{else if not .Card.Expires.IsZero}}, {{until .Now .Card.Expires}}{{end}}{{end}}
+{{/* What a decision is about, in rows: said again beside the button that decides. */}}
+{{define "target"}}<dt>What</dt><dd>{{template "asked" .}}</dd>
+{{if eq .Kind "key-add"}}{{with .AddKey}}<dt>New passkey</dt><dd class="mono">{{text .ID maxControl}}</dd>
+{{end}}{{else if .RemoveKeyID}}<dt>Passkey to remove</dt><dd class="mono">{{text .RemoveKeyID maxControl}}</dd>
+{{else}}<dt>Desk</dt><dd>{{text .Principal maxControl}}</dd>
+{{with .Window}}<dt>Leads</dt><dd>{{range .Leads}}{{text .Project maxControl}} / {{text .Role maxControl}} @ {{headDigits .Authority 6}}<br>{{end}}</dd>
+{{end}}{{with .Start}}<dt>Lead</dt><dd>{{text .Project maxControl}} / {{text .Role maxControl}} @ {{headDigits .Authority 6}}</dd>
+{{end}}{{end}}<dt>Code</dt><dd class="mono code-again">{{text .Code maxControl}}</dd>
+{{end}}
 {{define "content"}}
 {{with .Card}}
 <p class="kicker">Desk control · {{text .Kind maxControl}}</p>
@@ -147,8 +156,16 @@
 {{end}}
 {{if .Decide}}<section id="decide" class="decision" aria-labelledby="decide-title" data-rp-id="{{.RPID}}" data-card="{{text .Card.ID maxID}}" data-form="{{.Form}}" data-what="{{template "askName" .Card.Kind}}">
 <h2 id="decide-title">Decide on the phone</h2>
-<p class="how">Your phone asks for your face, finger or passcode once for each decision. {{if eq .Card.Kind "key-add"}}Compare the code and all eight words in order with the root terminal.{{else if .Card.RemoveKeyID}}Approve to remove the passkey shown above.{{else}}Approve only if the code above is the one the console shows.{{end}}</p>
-{{if .Offer.Approve}}<button id="approve" type="button" data-offer="open" hidden disabled>Approve {{template "askName" .Card.Kind}}</button>
+<p class="how">Your phone asks for your face, finger or passcode once for each decision. {{if eq .Card.Kind "key-add"}}Compare the code and all eight words in order with the root terminal.{{else if .Card.RemoveKeyID}}Approve to remove the passkey shown above.{{else}}Approve only if the code above is the one the console shows.{{end}}{{if and .Offer.Approve .Card.HoldToApprove}} To approve, hold the button until it says Release to approve, then let go. Slide off it to stop. Or tap it, and confirm in a second step.{{end}}</p>
+{{if and .Offer.Approve .Card.HoldToApprove}}<section class="fact-group" id="hold-facts" hidden>
+<h3>What you approve</h3>
+<dl class="facts">
+{{template "target" .Card}}</dl>
+</section>
+<button id="approve" type="button" class="hold" data-hold="idle" data-offer="open" hidden disabled><progress id="hold-fill" max="1" value="0" aria-hidden="true"></progress><span class="hold-idle">Hold to approve {{template "askName" .Card.Kind}} <small>or tap for two steps</small></span><span class="hold-wait">Keep holding</span><span class="hold-ready">Release to approve</span></button>
+<p id="hold-say" class="unseen" role="status"></p>
+<p id="hold-note" role="status"></p>
+{{else if .Offer.Approve}}<button id="approve" type="button" data-offer="open" hidden disabled>Approve {{template "askName" .Card.Kind}}</button>
 {{else}}<p class="note">Approve is not offered: {{text .Offer.ApproveWhy maxLine}}.</p>
 {{end}}{{if .Offer.Deny}}{{if .Offer.Approve}}<p id="or" class="or" hidden>or</p>
 {{end}}<button id="deny" type="button" class="deny" data-offer="open" hidden>Deny {{template "askName" .Card.Kind}}</button>
@@ -158,14 +175,7 @@
 <section class="fact-group">
 <h4 id="confirm-doing"></h4>
 <dl class="facts">
-{{with .Card}}<dt>What</dt><dd>{{template "asked" .}}</dd>
-{{if eq .Kind "key-add"}}{{with .AddKey}}<dt>New passkey</dt><dd class="mono">{{text .ID maxControl}}</dd>
-{{end}}{{else if .RemoveKeyID}}<dt>Passkey to remove</dt><dd class="mono">{{text .RemoveKeyID maxControl}}</dd>
-{{else}}<dt>Desk</dt><dd>{{text .Principal maxControl}}</dd>
-{{with .Window}}<dt>Leads</dt><dd>{{range .Leads}}{{text .Project maxControl}} / {{text .Role maxControl}} @ {{headDigits .Authority 6}}<br>{{end}}</dd>
-{{end}}{{with .Start}}<dt>Lead</dt><dd>{{text .Project maxControl}} / {{text .Role maxControl}} @ {{headDigits .Authority 6}}</dd>
-{{end}}{{end}}{{end}}<dt>Code</dt><dd class="mono code-again">{{text .Card.Code maxControl}}</dd>
-<dt>Card</dt><dd class="mono">{{text .Card.ID maxID}}</dd>
+{{template "target" .Card}}<dt>Card</dt><dd class="mono">{{text .Card.ID maxID}}</dd>
 <dt>Digest</dt><dd class="mono">{{short .Card.BindingSHA256}}</dd>
 </dl>
 </section>

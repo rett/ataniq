@@ -244,6 +244,7 @@ p {
 
 /* What the page says about the step it is on. */
 #status,
+#hold-note,
 #decide-status,
 #watch-status {
   margin-top: 16px;
@@ -678,6 +679,7 @@ h1,
 
 .chat-directory h2,
 .chat-layout h2,
+.fact-group > h3,
 .fact-group > h2,
 .fact-group > h4,
 .decision > h2 {
@@ -780,6 +782,13 @@ h1,
 /* A project's name stands as it is written, with no letter changed. */
 .ask .name::first-letter {
   text-transform: none;
+}
+
+/* The code of a desk request, in its row: as a card's page writes it again
+   before a decision, on a line of its own. */
+.ask .code-again {
+  display: block;
+  line-height: 1.25;
 }
 
 /* A thing that needs attention: the mark's colour down its left side too. */
@@ -972,6 +981,98 @@ a[href="/login/"],
   width: 100%;
 }
 
+/*
+ * Approve by one press and hold, or by a tap and the confirmation: the second
+ * line says so, and both lines fit the height of the other buttons that decide.
+ * Its three words stand in one place and only that of the moment is seen, so the
+ * button keeps its size under the finger. A
+ * long press neither selects text nor opens the browser's menu, and a finger
+ * that moves up or down still scrolls. The fill shows how far the hold is; it
+ * only darkens the slab, so the words keep their contrast. Where less motion is
+ * asked for there is no fill, and the words alone say it.
+ */
+.decision button.hold {
+  position: relative;
+  display: grid;
+  align-items: center;
+  overflow: hidden;
+  padding: 4px 20px;
+  line-height: 1.2;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+  touch-action: pan-y pinch-zoom;
+}
+
+.hold > span {
+  grid-area: 1 / 1;
+  position: relative;
+  visibility: hidden;
+}
+
+.hold small {
+  display: block;
+  font-size: 1rem;
+  font-weight: 400;
+}
+
+.hold[data-hold="idle"] > .hold-idle,
+.hold[data-hold="wait"] > .hold-wait,
+.hold[data-hold="ready"] > .hold-ready {
+  visibility: visible;
+}
+
+.hold > progress {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+}
+
+.hold > progress::-webkit-progress-bar {
+  background: transparent;
+}
+
+.hold > progress::-webkit-progress-value {
+  background: rgb(0 0 0 / 0.4);
+}
+
+.hold > progress::-moz-progress-bar {
+  background: rgb(0 0 0 / 0.4);
+}
+
+/*
+ * The words about the hold stand right under its button, where they are seen
+ * without scrolling. While the button is held they keep their room and are not
+ * seen: a page that grew shorter at its end would move under the finger, which
+ * ends the hold. What the button says is said to a screen reader by a line of
+ * no size.
+ */
+.hold:not([data-hold="idle"]) ~ #hold-note {
+  visibility: hidden;
+}
+
+.unseen {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hold > progress {
+    display: none;
+  }
+}
+
 /* The confirmation's heading. It takes the focus when it is shown. */
 .decision .confirm-action {
   margin: 26px 0 0;
@@ -1089,6 +1190,7 @@ button.deny:disabled {
   white-space: pre-line;
 }
 
+#hold-note:empty,
 #decide-status:empty,
 #logout-status:empty,
 #watch-status:empty {
