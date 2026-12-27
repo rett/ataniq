@@ -2796,16 +2796,20 @@ func dlakDocSafeModes(t *testing.T) {
 	requirePhrases(t, string(dlakRead(t, dlakReadme)), "stand-in that `make canary-build` builds")
 }
 
-// dlakExchangeRule is the one exception to the rule that nothing below a
-// signed-in workspace's state folder is read, in full: the owner's words, with
-// what is served named as git-upload-pack hands it out.
-const dlakExchangeRule = "One more thing reaches below the state folder, and it is no agent: the exchange unit that root installs for the project. " +
-	"For each connection of the collecting account it starts, as the workload user, a view that holds only the lead's tree, read-only, and the system's programs; " +
+// dlakExchangeRule are the two exceptions to the rule that nothing below a
+// signed-in workspace's state folder is read, in full: the owner's words on the
+// exchange, with what is served named as git-upload-pack hands it out, and the
+// mail unit, which writes one folder there.
+const dlakExchangeRule = "Two more things reach below the state folder, and neither is an agent: the exchange unit and the mail unit that root installs for the project. " +
+	"For each connection of the collecting account the exchange unit starts, as the workload user, a view that holds only the lead's tree, read-only, and the system's programs; " +
 	"it has no network, no process list and no other folder of the workspace, so it cannot see the login. " +
 	"It checks the view, then serves only the tree's repository and only to the collecting account: its commits, and also refs/stash and any object of that repository whose id the asker knows, for example a file that was staged and never committed. " +
 	"The coordinating lead reads only what passed the checks and lies in the exchange mirror, outside every workspace. " +
 	"No agent opens the tree or its repository, and none reads what a fetch refused: a refusal shows kinds and counts. " +
-	"The socket is closed before the workspace is removed."
+	"The mail unit starts, for each connection of the same account and as the same user, a view that holds only the lead's mailbox folder, writable, and the system's programs; " +
+	"it has no network, no process list and no other folder of the workspace, so it reads no login. " +
+	"It checks the view and the text, then writes one new file into that folder. " +
+	"Both sockets are closed before the workspace is removed."
 
 // dlakTreeLeave matches words that let an agent look into a workspace.
 var dlakTreeLeave = regexp.MustCompile(`(?i)\b(?:agents?|leads?)\s+(?:may|can|is allowed to|are allowed to)\s+(?:\w+\s+)?(?:open|read|search|copy|archive|list|look)\b`)
@@ -2831,7 +2835,7 @@ func TestDevLaunchAgentKitRuleTexts(t *testing.T) {
 			t.Errorf("%s lets an agent look into a workspace: %q", c.what, m)
 		}
 	}
-	if want := "The steps `exchange-units`, `exchange-on`, `exchange-check` and `exchange-off` are printed by the kit; `exchange-check` shows the view only for a stand-in workspace."; !strings.Contains(guide, dlakExchangeRule+" "+want) {
+	if want := "The steps `exchange-units`, `exchange-on`, `exchange-check`, `exchange-off` and the four of the mailbox are printed by the kit; `exchange-check` and `mail-check` show the view only for a stand-in workspace."; !strings.Contains(guide, dlakExchangeRule+" "+want) {
 		t.Errorf("the dev guide does not say after the exception: %s", want)
 	}
 	for _, bad := range []string{"The coordinating lead may open the tree.", "An agent can also read the repository.", "Agents are allowed to list the config folder."} {
@@ -4308,6 +4312,9 @@ func dlakRootFaults(steps []dlakStep, sums map[string]string) (faults []string, 
 				copies, source[strings.Trim(g[2], `"`)] = append(copies, strings.Trim(g[2], `"`)), g[1]
 				continue
 			}
+			if s.id == "mail-check" && cmd == dlakMDeliver {
+				continue // the collecting account reads OUT there, not root
+			}
 			if dlakRootSource.MatchString(cmd) {
 				bad("reads or opens a source other than by a closed copy", cmd)
 				continue
@@ -4406,7 +4413,7 @@ type dlakRootOutput struct {
 	steps            []dlakStep
 	agent            dlakAgent
 	golden           func(name string) string
-	exchange, placed bool // prints the exchange steps, the agent step
+	exchange, placed bool // prints the exchange and the mail steps, the agent step
 }
 
 func dlakRootOutputs(t *testing.T) []dlakRootOutput {
@@ -4480,6 +4487,7 @@ func dlakRootSteps(t *testing.T) {
 		if o.exchange {
 			const dir = "/etc/ataniq-devlaunch/exchange/sample."
 			want[dlakXUnits+dlakXSocket], want[dlakXUnits+dlakXService], want[dir+"policy.json"], want[dir+"intake.json"] = "0644", "0644", "0644", "0644"
+			want[dlakXUnits+dlakMSocket], want[dlakXUnits+dlakMService] = "0644", "0644"
 		}
 		if !maps.Equal(modes, want) {
 			t.Errorf("%s: the installed files and modes are %v, want %v", o.what, modes, want)
@@ -8645,8 +8653,8 @@ const (
 	dlakXUnits     = "/etc/systemd/system/"
 	dlakXSock      = "/run/ataniq-devlaunch-exchange/sample/lead.sock"
 	dlakXKeep      = "The socket stays on between collections, as long as the workspace exists."
-	dlakXStamped   = " A stand-in that has its stamp gets no exchange steps from the kit (refusal provisioned): use a new project for it."
-	dlakXAlone     = " The exchange steps are the exception: while the lead runs they may be typed on their own, only these, because they change no file of the lead, stop none of its units and need nothing that comes with its end."
+	dlakXStamped   = " A stand-in that has its stamp gets no exchange steps and no mail steps from the kit (refusal provisioned): use a new project for it."
+	dlakXAlone     = " The exchange steps and the mail steps are the exception: while the lead runs they may be typed on their own, only these, because they change no file of the lead, stop none of its units and need nothing that comes with its end. They write one thing below the state folder: mail-check has the mail service put a test letter into the mailbox."
 	dlakXDiffers   = ": if a value differs, remove both installed copies and stop."
 	dlakXUnitsOff  = ": if a value differs, type no further command of this step, do exchange-off, which removes both installed copies, and report."
 	dlakXClosed    = "The copies get mode 0600 first and 0644 only when their values match, because install follows a link that was swapped in after the kit's check, and a copy with mode 0644 would show a file of root's to every account."
@@ -8655,7 +8663,7 @@ const (
 
 // dlakXOnly are the files that only --collector renders, in the order of
 // SHA256SUMS.
-var dlakXOnly = []string{dlakXSocket, dlakXService, dlakMSocket, dlakMService}
+var dlakXOnly = []string{dlakXSocket, dlakXService, dlakMSocket, dlakMService, dlakMLetter, dlakMMarkers}
 
 // dlakXClient are the options of a live write for the pinned client.
 func dlakXClient(t *testing.T) []string {
@@ -8725,12 +8733,17 @@ func dlakXOut(t *testing.T, out, name string) string {
 	return strings.ReplaceAll(string(b), out, "OUT")
 }
 
-// dlakXSteps are the exchange steps of a STEPS text.
+// dlakXSteps are the exchange steps of a STEPS text, without the mail steps that
+// follow them.
 func dlakXSteps(t *testing.T, text string) []dlakStep {
 	t.Helper()
 	_, tail, ok := strings.Cut(text, "\nstep exchange-units ")
 	if !ok {
 		t.Fatal("the text has no step exchange-units")
+	}
+	tail, _, ok = strings.Cut(tail, "\nstep mail-units ")
+	if !ok {
+		t.Fatal("no mail step follows the exchange steps")
 	}
 	return dlakSteps("step exchange-units " + tail)
 }
@@ -8811,9 +8824,9 @@ func dlakXFiles(t *testing.T) {
 		oks = append(oks, "golden-exchange "+f, "golden-update-exchange "+f)
 	}
 	for _, w := range append(oks,
-		"steps-exchange: the 21 ids of K_WHO, in order", "steps-claude-exchange: the 32 ids of K_CLAUDE_WHO, in order",
-		"steps-exchange-go: the 22 ids of K_WHO, in order", "steps-claude-exchange-go: the 33 ids of K_CLAUDE_WHO, in order",
-		"steps-exchange: the service's view is listed for a stand-in only", "steps-claude-exchange: the service's view is listed for a stand-in only") {
+		"steps-exchange: the 25 ids of K_WHO, in order", "steps-claude-exchange: the 36 ids of K_CLAUDE_WHO, in order",
+		"steps-exchange-go: the 26 ids of K_WHO, in order", "steps-claude-exchange-go: the 37 ids of K_CLAUDE_WHO, in order",
+		"steps-exchange: the two services' views are listed for a stand-in only", "steps-claude-exchange: the two services' views are listed for a stand-in only") {
 		if code != 0 || !strings.Contains(out, "self-test: ok "+w+"\n") {
 			t.Errorf("the self-test exited %d and does not say %q", code, w)
 		}
@@ -9355,7 +9368,7 @@ func dlakXGuide(t *testing.T) {
 		"It ends every collection that still runs", "The policy and the template stay installed.",
 		"Type every command, also when an earlier one says that the unit is not loaded or that its file does not exist, because the files may be gone already.",
 		"The last command, `systemctl is-active`, must not print `active`: `inactive` or `unknown` is right. If it prints `active`, stop and report.",
-		"a stand-in that has its stamp gets no exchange steps from the kit: use a new project for it.",
+		"a stand-in that has its stamp gets no exchange steps and no mail steps from the kit: use a new project for it.",
 		"They may be typed on their own while the lead runs, and then only these", "The other steps of an update wait until the lead has ended."} {
 		if !strings.Contains(flat, want) {
 			t.Errorf("the README's exchange part does not say: %s", want)

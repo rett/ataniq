@@ -2547,22 +2547,27 @@ A failed start is searched through the journals of the holder, the launcher and
 the daemon. The rule ends only when the workspace is removed. That is the owner's decision. It is done as
 root, after `remove-login`, and no kit prints a command for it yet.
 
-One more thing reaches below the state folder, and it is no agent: the exchange
-unit that root installs for the project. For each connection of the collecting
-account it starts, as the workload user, a view that holds only the lead's tree,
-read-only, and the system's programs; it has no network, no process list and no
-other folder of the workspace, so it cannot see the login. It checks the view,
-then serves only the tree's repository and only to the collecting account: its
-commits, and also refs/stash and any object of that repository whose id the
-asker knows, for example a file that was staged and never committed. The
-coordinating lead reads only what passed the checks and lies in the exchange
-mirror, outside every workspace. No agent opens the tree or its repository, and
-none reads what a fetch refused: a refusal shows kinds and counts. The socket is
+Two more things reach below the state folder, and neither is an agent: the
+exchange unit and the mail unit that root installs for the project. For each
+connection of the collecting account the exchange unit starts, as the workload
+user, a view that holds only the lead's tree, read-only, and the system's
+programs; it has no network, no process list and no other folder of the
+workspace, so it cannot see the login. It checks the view, then serves only the
+tree's repository and only to the collecting account: its commits, and also
+refs/stash and any object of that repository whose id the asker knows, for
+example a file that was staged and never committed. The coordinating lead reads
+only what passed the checks and lies in the exchange mirror, outside every
+workspace. No agent opens the tree or its repository, and none reads what a fetch
+refused: a refusal shows kinds and counts. The mail unit starts, for each
+connection of the same account and as the same user, a view that holds only the
+lead's mailbox folder, writable, and the system's programs; it has no network, no
+process list and no other folder of the workspace, so it reads no login. It checks
+the view and the text, then writes one new file into that folder. Both sockets are
 closed before the workspace is removed.
 
-The steps `exchange-units`, `exchange-on`, `exchange-check` and `exchange-off`
-are printed by the kit; `exchange-check` shows the view only for a stand-in
-workspace.
+The steps `exchange-units`, `exchange-on`, `exchange-check`, `exchange-off` and the
+four of the mailbox are printed by the kit; `exchange-check` and `mail-check` show
+the view only for a stand-in workspace.
 
 Five steps come after `prepare` and before the recording steps and `stamp`:
 
@@ -3275,8 +3280,8 @@ login, and a workspace that holds a login is looked at by no one. The kit then p
 no listing, with `--write` or `--update`, and the step says why.
 
 `--write` refuses a lead that has its stamp (`provisioned`), with these options too. So
-a stand-in that has its stamp gets no exchange steps from the kit: use a new project
-for it. For a Claude lead that has its stamp, `--update` prints the exchange steps
+a stand-in that has its stamp gets no exchange steps and no mail steps from the kit:
+use a new project for it. For a Claude lead that has its stamp, `--update` prints the exchange steps
 after its own. They may be typed on their own while the lead runs, and then only these:
 they change no file of the lead, stop none of its units and need nothing that comes
 with its end. The other steps of an update wait until the lead has ended.
@@ -3393,7 +3398,7 @@ A refusal prints `refused: CODE DETAIL` before anything was made:
   hold the agent rule on recordings, or the kit runs as the project's holder
   or workload account;
 - `exchange`: a rule of `--collector`, of `--exchange-policy` or of
-  `--exchange-template`, or the template binds the Go folder and the checkout's
+  `--exchange-template`, a policy whose list `markers_hex` is out of form, or the template binds the Go folder and the checkout's
   `.go-version` is not one released version;
 - `tree-exclude`: a rule of the `--tree-exclude` file;
 - `memory`: a rule of `--memory-dir`, of `--memory-list`, of the list or of a
