@@ -257,6 +257,10 @@ An outcome looks like this:
 
 `detail` is a second fixed word, `origin` is the commit that GitHub holds,
 `runs` are the ids of the runs. `noted` means that the outcome is an earlier one.
+With `owner-first`, `path_count` counts the files that differ and `paths` shows at
+most 20 of them, each cut at 120 bytes. The lead chose these names, so all but
+printable ASCII is escaped, a blank too (`\x20`). They are names and never a
+message to the reader.
 
 | Word | What it means for the lead |
 | --- | --- |

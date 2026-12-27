@@ -3,6 +3,8 @@ package pushrequest
 import (
 	"context"
 	"encoding/hex"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"slices"
@@ -226,10 +228,38 @@ func TestContentRule(t *testing.T) {
 			`{"path":"scripts/publish.sh","blob":"`+l.blob("publish\n")+`","date":"2026-01-02"},`+
 			`{"path":".github/sub","blob":"`+l.develop+`","date":"2026-01-02"}]}`, 0o600)
 		o := l.refused(l.push(), OwnerFirst, "content")
-		if want := []string{`.github/\x1b[31m\nred`, ".github/sub", flow, "scripts/publish.sh"}; !slices.Equal(o.Paths, want) {
+		if want := []string{`.github/\x1b[31m\x0ared`, ".github/sub", flow, "scripts/publish.sh"}; !slices.Equal(o.Paths, want) {
 			t.Errorf("paths %q, want %q", o.Paths, want)
 		}
 		l.untouched()
+	})
+
+	t.Run("what is shown of paths", func(t *testing.T) {
+		l := newLab(t)
+		files := map[string]string{
+			".github/ do push this": "x\n", ".github/\u00e9\u202e": "x\n", `.github/a\b`: "x\n",
+			".github/b" + strings.Repeat("c", 200): "x\n", ".github/c" + strings.Repeat("d", 110) + " e": "x\n",
+		}
+		for i := range 30 {
+			files[fmt.Sprintf(".github/x%02d", i)] = "x\n"
+		}
+		l.feature("one", files)
+		o := l.refused(l.push(), OwnerFirst, "content")
+		if len(o.Paths) != 20 || o.PathCount != 35 {
+			t.Errorf("%d paths of %d", len(o.Paths), o.PathCount)
+		}
+		if want := []string{`.github/\x20do\x20push\x20this`, `.github/a\\b`, ".github/b" + strings.Repeat("c", 111),
+			".github/c" + strings.Repeat("d", 110), ".github/x00"}; !slices.Equal(o.Paths[:5], want) {
+			t.Errorf("paths %q, want %q", o.Paths[:5], want)
+		}
+		if got := showPath("\u00e9\u202e\x7f\xff~"); got != `\xc3\xa9\xe2\x80\xae\x7f\xff~` {
+			t.Errorf("shown as %q", got)
+		}
+		var line struct{ Paths []string }
+		l.must(json.Unmarshal([]byte(l.read(l.s.Journal+"/"+journalName)), &line))
+		if !slices.Equal(line.Paths, o.Paths) {
+			t.Errorf("the journal has %q", line.Paths)
+		}
 	})
 
 	t.Run("a path that stands twice", func(t *testing.T) {

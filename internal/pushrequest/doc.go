@@ -61,8 +61,8 @@
 //
 // An [Outcome] is what may go back to the lead. It holds fixed words, commit
 // ids, numbers and times, the branch name in its strict form, and for the word
-// owner-first the paths, escaped with package leadtext. An error that is not an
-// outcome is for the operator. It never holds what git, a scanner or GitHub
+// owner-first some paths, in printable ASCII without blanks. The journal holds
+// the same. An error that is not an outcome is for the operator. It never holds what git, a scanner or GitHub
 // wrote, and never the content of the key or the token. The key goes to ssh as
 // the name of its file. The token goes into the header of requests to one fixed
 // host, over TLS, by a client that follows no redirect and uses no proxy.
