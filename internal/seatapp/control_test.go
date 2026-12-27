@@ -185,7 +185,7 @@ func openWindowState() ControlState {
 	return ControlState{
 		Desks: []ControlDesk{{Principal: "desk:owner", Account: "ataniq-desk-owner",
 			Window: &ControlWindow{Epoch: 3, Opened: ctlTime("10:43:00"), Leads: 2, Operations: 14}}},
-		Pending:     []ControlItem{{ID: ctlStartID, Kind: "start", Principal: "desk:owner", Asked: ctlTime("11:55:00"), Expires: ctlTime("12:10:00")}},
+		Pending:     []ControlItem{{ID: ctlStartID, Kind: "start", Code: "R2D-9XK", Principal: "desk:owner", Asked: ctlTime("11:55:00"), Expires: ctlTime("12:10:00")}},
 		Credentials: []ControlCredential{{ID: "0123456789abcdef", Kind: "platform-passkey", Paired: ctlTime("08:00:00")}},
 	}
 }

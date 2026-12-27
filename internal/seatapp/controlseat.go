@@ -275,10 +275,12 @@ type askRow struct {
 	Now time.Time
 }
 
-// askRows are the rows of the control requests a page lists.
+// askRows are the rows of the control requests a page lists, each with its
+// short code or, when the daemon gave none of that form, without.
 func askRows(items []ControlItem, now time.Time) []askRow {
 	var out []askRow
 	for _, c := range capRows(items, maxControlPending) {
+		c.Code = ListCode(c.Code)
 		out = append(out, askRow{c, now})
 	}
 	return out

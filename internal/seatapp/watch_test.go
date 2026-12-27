@@ -1064,7 +1064,7 @@ func TestSeatWatchCardPageOfACardThatIsNotPending(t *testing.T) {
 	}
 	// The mark is set where the decision is sent (the confirm tap), before
 	// any network call, and cleared only in back().
-	if strings.Index(dec, `dataset.sent = "yes"`) > strings.Index(dec, "confirm(p).catch") {
+	if strings.Index(dec, `dataset.sent = "yes"`) > strings.Index(dec, "confirm(p, held).catch") {
 		t.Error("decide.js sets the sent mark after it sends")
 	}
 }

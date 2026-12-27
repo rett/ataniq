@@ -3,6 +3,7 @@ package ownerwire
 import (
 	"encoding/json"
 	"strconv"
+	"strings"
 
 	"ataniq/internal/approval/record"
 )
@@ -118,6 +119,10 @@ const (
 	MaxControlNotices = 32
 	// MaxControlName is the longest project or role name of a notice.
 	MaxControlName = 128
+	// ControlCodeAlphabet is the alphabet of a control card's short code:
+	// Crockford's base32, which leaves out I, L, O and U, so a code read
+	// aloud or off a screen is not misread.
+	ControlCodeAlphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 	// maxControlCardID is the longest control card id: the prefix and 48.
 	maxControlCardID = len(ControlCardIDPrefix) + 48
 )
@@ -206,8 +211,12 @@ type ControlWindow struct {
 
 // ControlPending is a control card that waits for a decision.
 type ControlPending struct {
-	ID        string `json:"id"`
-	Kind      string `json:"kind"`
+	ID   string `json:"id"`
+	Kind string `json:"kind"`
+	// Code is the short code of the card itself ([ValidControlCode]), which
+	// the console shows for the same request. It is not a secret and
+	// approves nothing.
+	Code      string `json:"code"`
 	Principal string `json:"principal"`
 	Asked     string `json:"asked"`
 	ExpiresAt string `json:"expires_at"`
@@ -439,6 +448,21 @@ func ValidControlWord(s string, max int, extra byte) bool {
 	return true
 }
 
+// ValidControlCode reports whether s has the form of a control card's short
+// code: two groups of three characters of [ControlCodeAlphabet], with a dash
+// between, such as "K7Q-4MZ".
+func ValidControlCode(s string) bool {
+	if len(s) != 7 || s[3] != '-' {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if i != 3 && strings.IndexByte(ControlCodeAlphabet, s[i]) < 0 {
+			return false
+		}
+	}
+	return true
+}
+
 func (c *checker) controlWord(s string, max int, extra byte, where string) {
 	c.need(ValidControlWord(s, max, extra), where+" is not 1 to "+strconv.Itoa(max)+" lower-case letters, digits and dashes")
 }
@@ -552,6 +576,7 @@ func checkSeatControlState(r *SeatControlState) error {
 		p, at := &r.Pending[i], "control.pending["+strconv.Itoa(i)+"]"
 		c.controlCardID(p.ID, at+".id")
 		c.controlWord(p.Kind, MaxControlWord, 0, at+".kind")
+		c.need(ValidControlCode(p.Code), at+".code is not two groups of three characters of the code's alphabet")
 		if p.Kind == "key-remove" || p.Kind == "key-add" {
 			c.need(p.Principal == "", "key change names a desk")
 		} else {

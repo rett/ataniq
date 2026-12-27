@@ -5,11 +5,12 @@ import (
 	"errors"
 	"io"
 	"sync"
+
+	"ataniq/internal/approval/ownerwire"
 )
 
-// The alphabet of a short code: Crockford's base32, which leaves out I, L, O
-// and U, so a code read aloud or off a screen is not misread.
-const crockford = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+// crockford is the alphabet of a short code, the wire's own.
+const crockford = ownerwire.ControlCodeAlphabet
 
 // CodeBits is the number of random bits in a short code.
 const CodeBits = 30
@@ -26,25 +27,8 @@ var ErrNoFreshCode = errors.New("controlcard: no fresh code from the source of r
 
 // ValidCode reports whether s has the form of a short code: two groups of
 // three characters of the Crockford alphabet, in capitals, with a dash
-// between, such as "K7Q-4MZ".
-func ValidCode(s string) bool {
-	if len(s) != 7 || s[3] != '-' {
-		return false
-	}
-	for i := 0; i < 7; i++ {
-		if i == 3 {
-			continue
-		}
-		ok := false
-		for j := 0; j < len(crockford); j++ {
-			ok = ok || s[i] == crockford[j]
-		}
-		if !ok {
-			return false
-		}
-	}
-	return true
-}
+// between, such as "K7Q-4MZ". It is the wire's rule.
+func ValidCode(s string) bool { return ownerwire.ValidControlCode(s) }
 
 // Coder draws short codes. Every card gets a fresh one: a window, a renewal, a
 // start and an unlock each have their own, so that the console's frame shows
