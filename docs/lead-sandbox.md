@@ -835,7 +835,11 @@ folder.
 
 **`/var/tmp` and `/run/lock`** are each a tmpfs of its own, new and empty at each
 start. `/var` and `/run` themselves lie on the read-only root and hold nothing
-else, so no socket and no folder of the host's is there. Nothing gives these two
+else, so no socket and no folder of the host's is there. Assertion 2 lists both and
+fails the start on any other entry. The one exception is the records folder of the
+lead, when the inputs put it below `/var` or `/run`: the spec names its place
+(`qargi_records`), and the holder compares that with its own inputs. A folder that
+cannot be listed is not checked, which fails the start too. Nothing gives these two
 a size of their own, as nothing gives one to `/tmp` or to `/dev/shm` (a folder
 in bubblewrap's `/dev`, which is a tmpfs too). What bounds all four in a managed
 start is the memory limit of the workload's unit, from the launcher's projects
@@ -1587,7 +1591,7 @@ says the sandbox as a whole passed or is supported.
 | No. | What is checked | Where |
 | --- | --- | --- |
 | 1 | The attach and control sockets and the holder's state are not visible inside, and the host's recordings folder, when the commands name one. | inside and outside |
-| 2 | The environment inside equals the profile's allowlist (plus `PWD`), and in every identity mode the five capability sets (`CapInh`, `CapPrm`, `CapEff`, `CapBnd`, `CapAmb`) are zero and `NoNewPrivs` is 1. In the user mode the ids inside are the fixed ones, and `/etc/passwd` and `/etc/group` are the sandbox's own files, byte for byte, and read-only. There, too, `/etc/machine-id` has the form of an id made for a lead and is the one of the spec, and `/mnt` is empty: each is a read-only mount of its own, and the folders above it are on the read-only root. `/var/tmp` and `/run/lock` are each a tmpfs of its own, empty at the start and writable. | inside |
+| 2 | The environment inside equals the profile's allowlist (plus `PWD`), and in every identity mode the five capability sets (`CapInh`, `CapPrm`, `CapEff`, `CapBnd`, `CapAmb`) are zero and `NoNewPrivs` is 1. In the user mode the ids inside are the fixed ones, and `/etc/passwd` and `/etc/group` are the sandbox's own files, byte for byte, and read-only. There, too, `/etc/machine-id` has the form of an id made for a lead and is the one of the spec, and `/mnt` is empty: each is a read-only mount of its own, and the folders above it are on the read-only root. `/var/tmp` and `/run/lock` are each a tmpfs of its own, empty at the start and writable, and `/var` and `/run` hold nothing that the start does not put there. | inside |
 | 3 | One host loopback port and one host abstract socket are unreachable. | inside and outside |
 | 4 | A provider host name resolves. Under a policy with an egress proxy the name must not resolve: the lookup fails at once. | inside |
 | 5 | `dev.tty.legacy_tiocsti` is 0, or the seccomp filter is loaded. | inside and outside |

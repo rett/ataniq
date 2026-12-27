@@ -131,7 +131,8 @@ func TestMachineIDOverStarts(t *testing.T) {
 }
 
 // The holder refuses a starter whose spec holds another machine id than the one
-// the holder works out itself.
+// the holder works out itself, or another place of the Qargi records than its pin:
+// the probe would let something else lie in /var or /run.
 func TestCheckReadyHoldsTheMachineID(t *testing.T) {
 	r := newHRigWith(t, asUser(t))
 	pin, err := r.pin()
@@ -149,6 +150,8 @@ func TestCheckReadyHoldsTheMachineID(t *testing.T) {
 		"another id": func(s *assert.Spec) { s.MachineID = trialMachineID },
 		"none":       func(s *assert.Spec) { s.MachineID = "" },
 		"the host's": func(s *assert.Spec) { s.MachineID = fakeHostID },
+
+		"another place of the records": func(s *assert.Spec) { s.QargiRecords = "/run/other" },
 	} {
 		h.ready = r.honestReady(start)
 		editSpecUnchecked(t, edit)(&h.ready)

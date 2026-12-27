@@ -233,7 +233,9 @@
 //     id of the spec ([Spec.MachineID]), which whoever started the sandbox
 //     worked out from the host's: the probe cannot tell whether it is the
 //     host's own, only that it has the form of one made for a lead. That the
-//     two temporary folders are empty holds for the start only.
+//     two temporary folders are empty holds for the start only. It lists /var
+//     and /run and fails on an entry other than the temporary folder and, when
+//     the spec places them there ([Spec.QargiRecords]), the Qargi records.
 //   - Assertion 5 accepts the sysctl dev.tty.legacy_tiocsti reading 0 and
 //     nothing else when the profile names no seccomp filter: a filter that
 //     something else loaded is not evidence that TIOCSTI is blocked. When the
