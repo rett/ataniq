@@ -316,21 +316,6 @@ func readProblem(err error) problem {
 
 // The data of the card pages. Each has the Title the layout shows.
 type (
-	cardsData struct {
-		Title   string
-		Now     time.Time
-		Listing Listing
-		// Watch is the watcher's version taken before the page's read.
-		Watch watchPage
-		// Push says the app has a PushPort: the page then offers the
-		// notices' controls and links the web app manifest.
-		Push bool
-		// Projects is the part of the new projects, and Genesis says the
-		// page shows it: the daemon runs the interview.
-		Projects projectsPart
-		Genesis  bool
-		Nav      *navView
-	}
 	cardData struct {
 		Title string
 		Now   time.Time
@@ -388,30 +373,6 @@ func (a *app) read(w http.ResponseWriter, r *http.Request, s Session) (context.C
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), daemonTimeout)
 	return ctx, cancel, true
-}
-
-// cardList answers GET /cards/: the pending cards and the recent ones.
-func (a *app) cardList(w http.ResponseWriter, r *http.Request, s Session) {
-	ctx, cancel, ok := a.read(w, r, s)
-	if !ok {
-		return
-	}
-	defer cancel()
-	// The watcher's version first: a change after it, before the read, is
-	// then a page whose first poll says "changed".
-	wp := a.watchVersion()
-	l, err := a.cfg.Daemon.List(ctx)
-	if err != nil {
-		a.problem(w, r, readProblem(err))
-		return
-	}
-	d := cardsData{Title: pageTitles["cards"], Now: a.cfg.Now(), Listing: l, Watch: wp, Push: a.push != nil}
-	// The new projects, when the daemon runs the interview: a list that
-	// cannot be read leaves the start offered and says so.
-	d.Projects, d.Genesis = a.listProjects(ctx)
-	a.projectsOffered.Store(d.Genesis)
-	d.Nav = a.newNav(navCards, d.Genesis)
-	a.render(w, "cards", http.StatusOK, d)
 }
 
 // cardPage answers GET /cards/{id}: one card, read-only.
@@ -566,7 +527,11 @@ func (a *app) problemNav(r *http.Request) *navView {
 	return &navView{Current: section, Projects: a.projectsOffered.Load(), Leads: a.chatOffered(), Control: a.controlOffered()}
 }
 
+// retryable says the read may go well when it is asked again.
+func (p problem) retryable() bool {
+	return p == problemChanged || p == problemChatChanged || p == problemBusy || p == problemUnavailable || p.status == http.StatusTooManyRequests
+}
+
 func (p problem) view(r *http.Request) problemData {
-	retry := r.Method == http.MethodGet && (p == problemChanged || p == problemChatChanged || p == problemBusy || p == problemUnavailable || p.status == http.StatusTooManyRequests)
-	return problemData{Title: p.title, Message: p.message, Retry: retry}
+	return problemData{Title: p.title, Message: p.message, Retry: r.Method == http.MethodGet && p.retryable()}
 }

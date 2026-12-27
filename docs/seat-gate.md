@@ -64,7 +64,8 @@ owner channel.
 with an absolute folder for the journal. The seat must record the displayed
 card and decision before it can relay a control decision. Log in on the
 phone. With `--gate`, login opens **Desk** when the gate offers control.
-Desk lists the desks and pending control cards. With `--gate-entry`, login
+Desk lists the desks and pending control cards, and **Cards** lists the pending
+ones under Desk requests. With `--gate-entry`, login
 opens **Cards**, even for one named entry. Open `/g/FINGERPRINT/control/`
 to see that gate's Desk.
 
@@ -608,9 +609,29 @@ first hello is still pending, the seat waits briefly and checks again.
 If there is still no answer, it opens Desk, where availability is checked.
 With `--gate-entry`, login always opens that entry's **Cards**.
 
-**Cards.** Select **Cards** to see the waiting cards and open a card's page.
-The scratch owner-channel cards carry the STAND-IN banner. The card list and the Card page update
-by themselves, see [Live refresh](#live-refresh).
+**Cards.** Select **Cards** to see what waits, on a page headed **Now**, and open
+a card's page. Two lists stand on it, each with its own result:
+
+| List | What it holds |
+| --- | --- |
+| Desk requests | The control requests of the desk, as **Desk** lists them: the kind, the desk, when it was asked and when it ends, and the id. No lead is named: open the card. |
+| Project cards | The waiting cards of the projects. On the scratch owner channel this part carries the STAND-IN banner. |
+
+| Beside the list's name | What it means |
+| --- | --- |
+| `2 waiting` or `none waiting` | The machine answered. The count includes waiting cards that are held or not listed. |
+| `unavailable` | The list could not be read. That does not mean that nothing waits. Tap "Try this page again" when it is offered, or look at the desk. |
+| `not offered` | This machine has no such list for the phone. A managed desk offers desk requests only, and the scratch owner channel project cards only. |
+
+One list that is unavailable does not hide the other. "Nothing is waiting" shows
+only when both lists were read and are empty. **Needs attention** shows only when
+there is something: a card that is held past the day's limit, and a record whose
+outcome is unknown. **Recent activity** shows the latest records the machine
+gave. It is no complete history, and desk requests have none here.
+
+The project cards and the Card page update by themselves, see
+[Live refresh](#live-refresh). Desk requests do not: select **Cards** again to
+read them, at most about 25 seconds old.
 
 **Moving between pages.** Every page behind the login has a short row of links
 at the top. With `--gate`, the last hello determines which links
@@ -623,7 +644,8 @@ Tab reaches "Skip to content", which jumps past the links to the page. The
 status, pairing and login pages have no such row. An error page keeps the row
 while you are logged in, so you can go on to another part from it. It shows the
 links the seat already knows of: it does not ask the desk again, and it does not
-show the banner of an open control window. An error page without a live login
+show the banner of an open control window. **Now** shows itself with a list that
+is unavailable, and is not such an error page. An error page without a live login
 has no row. The row has no Log out: Log out stays at the foot of the pages that
 had it (the plan page has none, as before).
 
@@ -1229,7 +1251,7 @@ unqualified, and [Scratch only](#scratch-only) holds for the two with the gate.
 ## Scratch only
 
 The owner-channel phone path is for scratch state. The phone shows the STAND-IN banner on the
-card list, a card and its path pages: "Scratch only: the desk runs a stand-in door
+project cards of the card list, on a card and on its path pages: "Scratch only: the desk runs a stand-in door
 on scratch state. Nothing here is a real approval." The daemon prints its own
 STAND-IN banner at start. It means:
 

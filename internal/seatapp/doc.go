@@ -236,14 +236,16 @@
 // The card pages need a session: a request without a live one is sent to the
 // login page (a 303), and nothing of the page, and no call to the daemon, is
 // made for it. Every response, these included, carries Cache-Control:
-// no-store. The list shows the waiting cards and the recent ones; a card
+// no-store. The list is the Now page, below; a card
 // shows its sections in the order the card model gives them (the facts, what
 // came after, the plan, the refs, the changes and their rows, the four lists,
 // the flagged paths, the evidence, the lead's note labelled "Lead-stated, not
 // checked", and how it differs from an earlier card), and links to the pages
 // of its whole path list when its rows are cut. Each page says that the desk
 // runs a STAND-IN door on scratch state and that nothing on it is a real
-// approval; the list and the path pages say that approve and deny are on a
+// approval (the Now page says so in the part of the project cards, since the
+// desk's control requests on it are no stand-ins); the list and the path pages
+// say that approve and deny are on a
 // card's own page or at the desk. A card id or page number that is not of
 // its form is a 404 and is not asked of the daemon.
 //
@@ -251,6 +253,24 @@
 // and checks their digest (package seatlink); the app takes a [Card] of plain
 // values and never markup. Text a lead wrote is a [Lead], whose only way onto
 // a page is [Text].
+//
+// The Now page, GET /cards/, is the place "Cards" of the navigation. It lists
+// what waits from two sources, each with its own result: the desk's control
+// requests ([Control].ControlState, the read the strip of every page makes, and
+// one read for both) and the project cards ([Daemon].List). A source says how
+// many wait and lists them, or that none waits, or that it is unavailable, or
+// that this machine does not offer it. One that failed, gave no answer in the
+// time of a read or cannot be known is unavailable and never reads as empty,
+// and the other still shows; the reads run side by side, so the page waits for
+// no more than one. "Nothing is waiting" stands only over two sources that
+// answered and are empty. While no source answered the page has the status of
+// the failed read. A row says what the list knows: a control request its kind,
+// desk, times and id, and no lead and no window, which only its card names; a
+// project card all the listing has of it. Under "Needs attention", only when
+// there is one, stand the held cards, which are counted as waiting and listed
+// here alone, and the recent records whose outcome is unknown; "Recent
+// activity" has the other records the machine gave, with no total. The page
+// decides nothing: each row is a link to a card's own page.
 //
 // # Decisions
 //
@@ -415,8 +435,9 @@
 // its own acts; and the paired credentials, each with what its authenticator
 // claims (nothing is attested). What needs attention is named there and told
 // whole at its desk or credential.
-// The state the banner shows is kept 5 seconds, so the gate is not asked for
-// each page; an act drops it. The acts of one credential are limited to 12 a
+// The state the banner shows, or the failure of its read, is kept 5 seconds, so
+// the gate is not asked for each page; the Now page lists the control requests
+// from the same state; an act drops it. The acts of one credential are limited to 12 a
 // minute. A pinned gate's last hello determines the "Desk" link. Before
 // the first hello the link is shown. The banner requires a live offer.
 //

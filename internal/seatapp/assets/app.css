@@ -454,6 +454,11 @@ a {
   color: var(--muted);
 }
 
+/* What a list came to, beside its name: a count or a word. */
+.tally {
+  font-weight: 400;
+}
+
 .held {
   display: block;
   color: var(--warn);
@@ -717,8 +722,65 @@ pre {
   text-transform: uppercase;
 }
 
+/* A project's name stands as it is written, with no letter changed. */
+.ask .name::first-letter {
+  text-transform: none;
+}
+
+/* A thing that needs attention: the mark's colour down its left side too. */
+.ask.hold {
+  border-left: 5px solid var(--warn);
+}
+
 .ends {
   margin: 16px 4px 0;
+}
+
+/*
+ * The Now page: the name of a list with what it came to at the other end of
+ * the line, or under it where both do not fit; the line that says that nothing
+ * waits; and the recent records, quieter than what waits: rows of one panel.
+ */
+.fact-group > .named {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 16px;
+}
+
+.calm {
+  margin: 26px 4px 0;
+  font-size: 1.25rem;
+  font-weight: 700;
+}
+
+.fact-group > .banner {
+  margin: 0 0 12px;
+  padding: 8px 12px;
+}
+
+.fact-group .stack + p {
+  padding-top: 12px;
+}
+
+.fact-group .cards {
+  padding: 4px 16px;
+}
+
+.cards.panel li:last-child {
+  border-bottom: 0;
+}
+
+/* The page's other parts. No button of the page is filled: none decides. */
+.rest {
+  margin-top: 32px;
+}
+
+.rest button:not(:disabled) {
+  border-color: var(--muted);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fg);
 }
 
 /*

@@ -84,7 +84,7 @@ var pageTitles = map[string]string{
 	"leads": "Leads", "conversation": "Lead conversation",
 	"pair":    "Pair this phone",
 	"login":   "Log in",
-	"cards":   "Cards",
+	"cards":   "Now",
 	"card":    "Card",
 	"control": "Desk control", "controlcard": "Control card",
 	"paths": "Changed paths",
