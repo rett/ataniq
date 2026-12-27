@@ -117,24 +117,30 @@ The word tells the lead what to do next:
 | --- | --- |
 | `pushed` | `new` is on the branch. Wait for a result on its checks. |
 | `run-started` | The checks of `new` run. Wait for their result. |
-| `run-passed` | The checks of `new` passed. Go on with the next piece of work. |
-| `malformed` | The request was not in form. Correct the request and make it again. |
-| `not-supported` | The request asks for something that is not done this way. Do not repeat it; choose another way. |
-| `tip-moved` | Your branch was at another commit than the request named. Make a new request for the tip that you mean. |
-| `shape` | The commits are not of a shape that is taken. Make them anew in the right shape, then ask again. |
-| `not-forward` | `new` does not follow from the commit on the origin. Put your work on top of that one, then ask again. |
-| `scan` | The scan found something that must not leave. Take it out of every commit, not only out of the last, then ask again. |
-| `origin-moved` | The branch on the origin is not where it was expected; an empty `origin` says that it is gone. Do not repeat the request; wait for word on what is there. |
-| `owner-first` | The change touches something that the owner decides first. Wait. Which files they are does not stand here: the text about them comes later, as a letter. |
-| `no-run` | No run of the checks was found. Do not take the commit as checked; wait. |
-| `run-failed` | Checks failed; `failed` names the jobs. Read the log if one came, correct the work and ask again. |
-| `run-broken` | A run ended without a verdict. It says nothing about your work: change nothing for it and wait. |
-| `run-waits` | A run waits for something outside. Wait. |
-| `review-open` | A review is not closed. Wait for it, or for a letter with its findings. |
-| `develop-open` | Something about develop is not closed yet. Wait, and keep what builds on it back. |
-| `unclear` | Nobody can tell whether the push went through. Do not repeat the request; wait for the next result. |
-| `not-read` | Something that had to be read could not be. Nothing is said about your work; wait, then ask again. |
-| `stopped` | The work on the request was stopped before its end. Wait for word before you ask again. |
+| `run-passed` | The checks of `new` passed. A feature can now be merged, and the merge asked for. |
+| `malformed` | The request was not in form; `detail` says where. Write a new one in the right form, with a new nonce. |
+| `not-supported` | This kind of request cannot be asked for yet. Do not repeat it. |
+| `tip-moved` | Your branch moved after the request. Ask again for the commit that it holds. |
+| `shape` | The commit is not built as asked; `detail` says what is wrong. Build it again, then ask again. |
+| `not-forward` | Bring in the commit that is missing (your `old`, or develop at `origin`) and ask again. |
+| `scan` | With `secret-found` or `name-found`, take it out of the history; a later commit does not help. With `encoding`, write the commit again in UTF-8. Any other `detail` is about the scanner: wait. |
+| `origin-moved` | The branch on GitHub holds `origin`; an empty `origin` says that it is gone. The commit may not be in your sandbox: wait for a letter unless you have it. |
+| `owner-first` | Files that the owner decides on differ from GitHub's develop, which is at `origin`. Bring in develop, or wait for the owner. A result never names the files; that text comes as a letter. |
+| `no-run` | The feature was not pushed by the program at that commit, or its checks were not started. Ask for the feature's push first. |
+| `run-failed` | A test failed; `failed` names the jobs. This is final for the commit: correct the work in a new commit and ask for that one. |
+| `run-broken` | A run ended without a verdict. It says nothing about your work: change nothing for it and wait. The operator can start it again. |
+| `run-waits` | The run is at work or not listed yet. Wait. |
+| `review-open` | The review record is missing, not in its form, or has something high open. Wait for the review. |
+| `develop-open` | The feature holds a merge that is still on its way to develop. Wait for that push. |
+| `unclear` | A push was tried, and GitHub does not show it. Do not ask again; the operator looks. |
+| `not-read` | GitHub could not be read. It says nothing about your work: wait. The same request can be tried again. |
+| `stopped` | The program had to stop. Wait; the operator looks. |
+
+To ask again is to write a new request with a new nonce. After `owner-first`,
+`no-run`, `run-broken`, `run-waits`, `review-open`, `develop-open` and `not-read`
+the operator can also try the same request again, so it need not be written anew.
+[The push guide](push-request.md#the-words-for-the-lead-inside) says what each word
+means to the program that chose it.
 
 No word is a yes of the owner, and `run-passed` is none either.
 
