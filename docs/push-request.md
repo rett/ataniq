@@ -153,8 +153,9 @@ To send a feature branch:
 
 `old` is the commit that the branch has on GitHub, or `none` when it is not there
 yet. `new` is the commit to send, and the collected branch must stand at it. A
-feature branch has one name after `feature/`, of lower-case letters, digits,
-dots, dashes and underscores. A new one must contain GitHub's `develop`.
+feature branch has one name after `feature/`, of at most 63 lower-case letters,
+digits, dots, dashes and underscores. A longer one is `malformed` with the detail
+`branch-too-long`. A new branch must contain GitHub's `develop`.
 
 To send the merge of a feature to `develop`:
 
@@ -302,8 +303,6 @@ You need not deliver a new `run-waits` that says nothing new.
   A job that was skipped is named only when `jobs` of the settings names it.
 - `develop` and `develop_read_at` are GitHub's `develop` as this start read it, or
   both empty. For an outcome in the journal they are the ones of the line.
-- `branch` is empty when the name after `feature/` is longer than 63 characters.
-  The mailbox takes no longer one. `new` still says which commit it is about.
 
 A start with `--results` notes `failed` and `develop` in its journal lines, or a
 later start could not write the same file again. For a line that a start without

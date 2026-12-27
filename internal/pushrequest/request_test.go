@@ -65,7 +65,9 @@ func TestParseRequest(t *testing.T) {
 	feature := form(Request{Version: 1, Nonce: nonce, Kind: KindFeature, Branch: "feature/a.b_c-1", Old: noneID, New: b})
 	develop := form(Request{Version: 1, Nonce: nonce, Kind: KindDevelop, Branch: "develop", Old: a, New: b, Head: c, Feature: "feature/a", Members: []string{a, c}})
 	for _, text := range []string{feature, develop, strings.Replace(feature, `"none"`, `"`+a+`"`, 1),
-		strings.Replace(develop, `"members":["`+a+`","`+c+`"],`, "", 1), feature + "\n"} {
+		strings.Replace(develop, `"members":["`+a+`","`+c+`"],`, "", 1), feature + "\n",
+		strings.Replace(feature, "a.b_c-1", strings.Repeat("a", 63), 1),
+		strings.Replace(develop, "feature/a", "feature/"+strings.Repeat("a", 63), 1)} {
 		if r, err := parseRequest(nonce, []byte(text)); err != nil || r.New != b {
 			t.Errorf("%s: %v", text, err)
 		}
@@ -105,7 +107,9 @@ func TestParseRequest(t *testing.T) {
 		{feature, "feature/a.b_c-1", "feature/a:master", "branch"},
 		{feature, "feature/a.b_c-1", `feature/a\n`, "branch"},
 		{feature, "feature/a.b_c-1", "refs/heads/feature/a", "branch"},
-		{feature, "feature/a.b_c-1", "feature/" + strings.Repeat("a", 101), "branch"},
+		{feature, "feature/a.b_c-1", "feature/" + strings.Repeat("a", 64), "branch-too-long"},
+		{feature, "feature/a.b_c-1", "feature/" + strings.Repeat("a", 60) + ".lock", "branch"},
+		{develop, "feature/a", "feature/" + strings.Repeat("a", 64), "branch-too-long"},
 		{develop, `"develop"`, `"master"`, "branch"},
 		{develop, "feature/a", "develop", "branch"},
 		{develop, `"old":"` + a + `"`, `"old":"none"`, "commit"},

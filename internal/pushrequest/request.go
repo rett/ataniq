@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"ataniq/internal/exchange/gitenv"
+	"ataniq/internal/exchange/mailboxwire"
 	"ataniq/internal/intake/strictjson"
 )
 
@@ -68,11 +69,21 @@ var (
 	letterForm = regexp.MustCompile(`^` + kindLetter + `(-[a-z]+)*$`)
 	// featureForm is stricter than git: one level below feature/, lower-case
 	// letters, digits, dots, dashes and underscores.
-	featureForm = regexp.MustCompile(`^feature/[a-z0-9][a-z0-9._-]{0,99}$`)
+	featureForm = regexp.MustCompile(`^feature/([a-z0-9][a-z0-9._-]*)$`)
 )
 
-func validFeature(s string) bool {
-	return featureForm.MatchString(s) && !strings.Contains(s, "..") && !strings.HasSuffix(s, ".") && !strings.HasSuffix(s, ".lock")
+// featureFault returns the detail that says what is wrong with the name of a
+// feature branch, or "". The most bytes of a name are those of the mailbox, so
+// that every request can be answered with its branch.
+func featureFault(s string) string {
+	m := featureForm.FindStringSubmatch(s)
+	switch {
+	case m == nil || strings.Contains(s, "..") || strings.HasSuffix(s, ".") || strings.HasSuffix(s, ".lock"):
+		return "branch"
+	case len(m[1]) > mailboxwire.MaxFeatureName:
+		return "branch-too-long"
+	}
+	return ""
 }
 
 // isCommitID accepts a full SHA-1 id, the only kind that GitHub has.
@@ -119,16 +130,19 @@ func parseRequest(nonce string, data []byte) (Request, error) {
 		return bad("commit")
 	}
 	if r.Kind == KindFeature {
-		if !validFeature(r.Branch) {
-			return bad("branch")
+		if fault := featureFault(r.Branch); fault != "" {
+			return bad(fault)
 		}
 		if r.Old != noneID && !isCommitID(r.Old) {
 			return bad("commit")
 		}
 		return r, nil
 	}
-	if r.Branch != developBranch || !validFeature(r.Feature) {
+	if r.Branch != developBranch {
 		return bad("branch")
+	}
+	if fault := featureFault(r.Feature); fault != "" {
+		return bad(fault)
 	}
 	if !isCommitID(r.Old) || !isCommitID(r.Head) || r.Head == r.Old || r.Head == r.New {
 		return bad("commit")

@@ -89,10 +89,6 @@ func (o Outcome) result(seen reading) (name string, body []byte, err error) {
 	if r.Origin == noneID {
 		r.Origin = ""
 	}
-	// A request may have a longer branch name than a result.
-	if len(strings.TrimPrefix(r.Branch, "feature/")) > mailboxwire.MaxFeatureName {
-		r.Branch = ""
-	}
 	// A repeated pushed knows the runs that came later. They have results of
 	// their own, and the one of pushed stays as it was.
 	if o.Word != Pushed {

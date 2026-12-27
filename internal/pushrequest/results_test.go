@@ -435,16 +435,15 @@ func TestResultNames(t *testing.T) {
 		t.Errorf("newestRuns: %d of %d", got, runs)
 	}
 	nonce := strings.Repeat("a", 32)
-	for name, want := range map[string]string{
-		"feature/" + strings.Repeat("x", 63): "feature/" + strings.Repeat("x", 63),
-		"feature/" + strings.Repeat("x", 64): "",
-		"develop":                            "develop",
-	} {
+	for _, name := range []string{"develop", "feature/" + strings.Repeat("x", mailboxwire.MaxFeatureName)} {
+		if name != "develop" && featureFault(name) != "" {
+			t.Errorf("a request cannot name %q", name)
+		}
 		_, body, err := Outcome{Word: NotRead, Nonce: nonce, Branch: name, Origin: noneID, Time: "2026-01-02T03:04:05Z"}.result(reading{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if r, err := mailboxwire.ParseResult(body); err != nil || r.Branch != want || r.Origin != "" {
+		if r, err := mailboxwire.ParseResult(body); err != nil || r.Branch != name || r.Origin != "" {
 			t.Errorf("the branch %q: %+v %v", name, r, err)
 		}
 	}
