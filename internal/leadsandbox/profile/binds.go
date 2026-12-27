@@ -37,6 +37,7 @@ const (
 	RoleGitIdentity     = "git-identity"
 	RoleTree            = "tree"
 	RoleGitMeta         = "git-meta"
+	RoleGitInfo         = "git-info"
 	RoleMirror          = "mirror"
 	RoleQargi           = "qargi"
 	RoleRecords         = "qargi-records"
@@ -54,6 +55,11 @@ const (
 	// puts the lead's own on the read-only root.
 	RoleEmptySkills       = "empty-skills"
 	RoleEmptyInstructions = "empty-instructions"
+
+	// RoleMachineID is the file with the lead's made-up machine id and
+	// RoleEmptyMnt the empty folder shown at MntInside (UserPlaces).
+	RoleMachineID = "machine-id"
+	RoleEmptyMnt  = "empty-mnt"
 )
 
 // Bind is one row of the bind table (the lead-hosting design, section 3.3).
@@ -192,9 +198,14 @@ func (in Inputs) table(treeInside, mirrorInside string) []Bind {
 		rw(treeInside, l.Tree(), RoleTree),
 	)
 	// The three protected git paths keep their targets in the tree, but their
-	// sources are Ataniq's copies, in a folder the lead cannot write.
+	// sources are Ataniq's copies, in a folder the lead cannot write. The
+	// info folder comes from GitInfoDir when the inputs name one.
 	for _, rel := range GitReadOnlyRel() {
-		t = append(t, ro(treeInside+"/"+rel, GitMetaSource(in.GitMeta, rel), RoleGitMeta, rel != ".git/config"))
+		src, role := GitMetaSource(in.GitMeta, rel), RoleGitMeta
+		if rel == gitInfoRel && in.GitInfoDir != "" {
+			src, role = in.GitInfoDir, RoleGitInfo
+		}
+		t = append(t, ro(treeInside+"/"+rel, src, role, rel != ".git/config"))
 	}
 	for _, p := range in.ExtraPlaceholders {
 		t = append(t, ro(treeInside+"/"+p.Rel, p.Source, RoleExtra, p.Dir))
@@ -226,6 +237,17 @@ func (in Inputs) table(treeInside, mirrorInside string) []Bind {
 	if in.RenderGateDir != "" {
 		t = append(t, ro(RenderGateInside, in.RenderGateDir, RoleRenderGate, true))
 	}
+	// The places of the user mode come last, so that no row before them moves.
+	// The two tmpfs rows are like the one of /tmp. Bubblewrap makes the folders
+	// above all four on the root, which the last row makes read-only.
+	if in.Identity.UserPlaces() {
+		t = append(t,
+			ro(MachineIDInside, in.MachineIDFile, RoleMachineID, false),
+			ro(MntInside, in.EmptyMnt, RoleEmptyMnt, true),
+			Bind{Kind: KindTmpfs, Inside: VarTmpInside, IsDir: true},
+			Bind{Kind: KindTmpfs, Inside: RunLockInside, IsDir: true},
+		)
+	}
 	t = append(t, Bind{Kind: KindRemountRO, Inside: rootInsidePath, IsDir: true})
 	markWritable(t)
 	return t
@@ -252,10 +274,13 @@ func markWritable(t []Bind) {
 // with the root tmpfs and ends with the root remount, every row is well
 // formed, no inside path appears twice, a parent comes before what is bound
 // over it, a row lies only below a read-write bind or a tmpfs (never below a
-// read-only bind, /dev, /proc or a symlink), LeadWritable and Within say
-// what they must, no row has a source that is, or lies below, the source
-// of a read-write row, that is, in a host folder the lead can write, and the
-// render gate row, if there is one, is exactly what checkRenderGate allows.
+// read-only bind, /dev, /proc or a symlink), no tmpfs but the root's lies at
+// or below a read-write bind (bubblewrap would make its mount point on the
+// host, in a folder the lead writes, where nothing looked at the name first),
+// LeadWritable and Within say what they must, no row has a source that is, or
+// lies below, the source of a read-write row, that is, in a host folder the lead
+// can write, and the render gate row, if there is one, is exactly what
+// checkRenderGate allows.
 func ValidateTable(t []Bind) error {
 	n := len(t)
 	if n < 2 || t[0].Kind != KindTmpfs || t[0].Inside != rootInsidePath {
@@ -292,6 +317,9 @@ func ValidateTable(t []Bind) error {
 			}
 		}
 	}
+	if i, j, ok := tmpfsInWritable(t); ok {
+		return refuse("bind "+t[i].Inside, "a tmpfs lies in %s, a folder the lead can write", t[j].Inside)
+	}
 	want := append([]Bind(nil), t...)
 	markWritable(want)
 	for i := range t {
@@ -303,6 +331,22 @@ func ValidateTable(t []Bind) error {
 		return err
 	}
 	return checkSourcesNotWritable(t)
+}
+
+// tmpfsInWritable finds the first tmpfs row, other than the root's, that lies at
+// or below a read-write bind, and that bind.
+func tmpfsInWritable(t []Bind) (tmpfs, writable int, ok bool) {
+	for i, b := range t {
+		if b.Kind != KindTmpfs || b.Inside == rootInsidePath {
+			continue
+		}
+		for j, w := range t {
+			if w.Kind == KindRwBind && (b.Inside == w.Inside || below(b.Inside, w.Inside)) {
+				return i, j, true
+			}
+		}
+	}
+	return 0, 0, false
 }
 
 // checkRenderGate refuses a table whose render gate row is not exactly the
@@ -433,6 +477,11 @@ func HostMountPoint(t []Bind, i int) (string, bool) {
 func (in Inputs) checkTable() error {
 	t := in.table(TreeInside(in.Project), MirrorInside(in.Project))
 	if err := ValidateTable(t); err != nil {
+		// The records' place is the one read-write place the inputs choose, so
+		// the refusal names its key and not the tmpfs that would lie in it.
+		if i, j, ok := tmpfsInWritable(t); ok && t[j].SourceRole == RoleRecords {
+			return refuse("Qargi records inside path", "sources.qargi_records_inside must not be %s: the sandbox has a tmpfs at %s", t[j].Inside, t[i].Inside)
+		}
 		return err
 	}
 	never := in.neverMounted()

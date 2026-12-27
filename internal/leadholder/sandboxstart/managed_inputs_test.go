@@ -199,6 +199,23 @@ func TestManagedInputsJudge(t *testing.T) {
 	t.Run("OwnerIdentityRefused", func(t *testing.T) {
 		refused(t, editInner(t, gm, func(o map[string]any) { o["identity"] = "owner"; o["owner_user"] = "someone" }), "inputs.identity")
 	})
+	t.Run("RecordsAboveATemporaryFolderRefused", func(t *testing.T) {
+		records := func(inside string) managedprovision.Managed {
+			return editInner(t, gm, func(o map[string]any) {
+				o["identity"] = "user"
+				sub(o, "sources")["qargi_records_inside"] = inside
+			})
+		}
+		for _, inside := range []string{"/var", "/run"} {
+			refused(t, records(inside), "inputs")
+		}
+		for _, inside := range []string{"/var/lib/q", "/run/q"} {
+			m := records(inside)
+			if _, err := JudgeManaged(m, encodeManaged(t, m), tup); err != nil {
+				t.Errorf("records at %s: %v", inside, err)
+			}
+		}
+	})
 	t.Run("ErrorsCarryNoValue", func(t *testing.T) {
 		const mark = "zqmark"
 		base := editInner(t, gm, func(o map[string]any) {

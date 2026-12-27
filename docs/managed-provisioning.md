@@ -39,7 +39,7 @@ For a project `P` (a valid project name, one per host in stage 1), root writes:
 | `SandboxInputs/P/lead.json` | root, 0644 | the managed inputs file, below | the holder and the starter, each by itself, and the dev launch build's daemon |
 | `SandboxInputs/P/lead.lock` | root, the project's workload group, 0640, empty | nothing: it is the object of the workspace lock | the starter and the prepare mode open it read-only and lock it |
 | `SandboxInputs/P/lead.provisioned` | root, 0644, empty | nothing: the stamp, written when the workspace is prepared | the starter requires it; the prepare mode refuses when it exists |
-| `SandboxInputs/P/lead.d/` | root, folders 0755, files 0644 | the role's root-written sources: managed settings, skills, instruction file, git identity folder, assignment and projection folders, seccomp file | both; bound read-only |
+| `SandboxInputs/P/lead.d/` | root, folders 0755, files 0644 | the role's root-written sources: managed settings, skills, instruction file, git identity folder, git info folder (optional), assignment and projection folders, seccomp file | both; bound read-only |
 | `AgentsDir/NAME/...` | root, folders 0755, files 0555 or 0444 | agent installs and the Qargi install | the workload user (bound read-only) and the holder (hash) |
 
 Every folder on the way to these files is owned by root and not writable by

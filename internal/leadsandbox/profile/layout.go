@@ -89,6 +89,11 @@ const (
 	GitMetaConfig = "config"
 	GitMetaHooks  = "hooks"
 	GitMetaInfo   = "info"
+
+	// gitInfoRel is the info folder's place in the tree, and
+	// GitExcludeFileName the one file of the folder Inputs.GitInfoDir.
+	gitInfoRel         = ".git/info"
+	GitExcludeFileName = "exclude"
 )
 
 // GitMeta is the host folder of Ataniq's copy of the tree's protected git

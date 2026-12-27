@@ -179,6 +179,9 @@ type attempt struct {
 	// waiver is the text of the waiver modeJudge applied, or "" when none was.
 	waiver string
 
+	// machineID is the lead's machine id, "" for an identity that shows none.
+	machineID string
+
 	closed bool
 
 	// hook is the port the step hook-port opened, kept before any check of it.
@@ -257,7 +260,13 @@ func RunWith(ctx context.Context, in Inputs, sys System, launch Launcher, opts O
 	if err := modeGate(in, sys); err != nil {
 		return Started{}, err
 	}
-	a := &attempt{ctx: ctx, in: in, sys: sys, launch: launch, opts: opts}
+	// A scratch start has no workspace of its own: its state root stands for
+	// it, one for each lead's project and role.
+	id, err := in.leadMachineID(in.StateRoot, sys.Assert())
+	if err != nil {
+		return Started{}, fmt.Errorf("sandboxstart: refused before any step: %w", err)
+	}
+	a := &attempt{ctx: ctx, in: in, sys: sys, launch: launch, opts: opts, machineID: id}
 	return a.execute()
 }
 
@@ -458,12 +467,18 @@ func (in Inputs) trial(uid, gid uint32) (profile.Inputs, error) {
 			return profile.Inputs{}, err
 		}
 	}
+	// The lead's machine id is not known yet: any id of its form will do here.
+	machineID := ""
+	if pin.Identity.UserPlaces() {
+		machineID = trialMachineID
+	}
 	if _, err := assert.NewSpec(pin, []profile.EnvVar{{Name: "PWD", Value: profile.TreeInside(pin.Project)}}, assert.HostFacts{
 		HolderPaths:    in.holderPaths(pin),
 		LoopbackTCP:    "127.0.0.1:1",
 		AbstractSocket: "ataniq-start-trial",
 		ProviderHost:   in.ProviderHost,
 		ManagedMarker:  in.Sources.ManagedMarker,
+		MachineID:      machineID,
 	}); err != nil {
 		return profile.Inputs{}, err
 	}
@@ -590,7 +605,7 @@ func (a *attempt) resolv() error {
 	if err := b.WriteResolv(res.Content); err != nil {
 		return err
 	}
-	return writeIdentityFiles(b, a.pin)
+	return writeIdentityFiles(b, a.pin, a.machineID)
 }
 
 // resolveSources resolves every bind source with its links evaluated. A source
@@ -721,6 +736,7 @@ func (a *attempt) writeSpec() error {
 		HolderPaths: a.holderPaths(),
 		LoopbackTCP: a.canary.TCP, LoopbackTCP2: a.canary.TCP2, AbstractSocket: a.canary.Abstract,
 		ProviderHost: a.in.ProviderHost, ManagedMarker: a.in.Sources.ManagedMarker,
+		MachineID: a.machineID,
 	}
 	sys := a.sys.Assert()
 	// Without the identities of the owner and holder paths (and of their

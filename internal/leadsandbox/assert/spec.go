@@ -171,6 +171,17 @@ type Spec struct {
 	// existed. A probe without the fields refuses a spec that has them.
 	ManagedInstructions string `json:"managed_instructions,omitempty"`
 	ManagedSkills       string `json:"managed_skills,omitempty"`
+	// MachineID is the made-up machine id the lead must see, 32 digits without
+	// the newline of its file, in the user mode only (assertion 2, with the
+	// other places of profile.IdentityMode.UserPlaces). It is left out for
+	// every other mode, whose spec is what it was before the field existed. A
+	// probe without the field refuses a spec that has it.
+	MachineID string `json:"machine_id,omitempty"`
+	// QargiRecords is where the lead's Qargi records are bound inside, in the
+	// user mode only (SpecRecords). The inputs choose that place, and it may lie
+	// in /var or /run: assertion 2 lists the two and must know what the start
+	// puts there. It is left out for every other mode, as MachineID is.
+	QargiRecords string `json:"qargi_records,omitempty"`
 
 	// Optional lists assertions whose not-checked result does not fail the
 	// start. Only assertion 4 (OptionalAssertion, the provider host
@@ -283,7 +294,10 @@ func EncodeSpec(s Spec) ([]byte, error) {
 // tree's three, and a claude spec without a marker or with another
 // managed-settings path, and a place of the managed instruction file or of the
 // managed skills that is not the profile's for the runtime and the identity,
-// or that is left out there. Of the network policy it refuses a name that is empty
+// or that is left out there, and a machine id that is malformed, or missing in
+// the user mode, or given in another, and a place of the Qargi records that is
+// no clean path, or missing in the user mode, or given in another. Of the
+// network policy it refuses a name that is empty
 // or unknown; an address beside the policy open; for a policy that limits,
 // anything but one or more denied IPv4 addresses, one denied IPv6 address and,
 // without an egress proxy, one allowed IPv4 address that is not denied; for a
@@ -306,6 +320,12 @@ func (s Spec) Validate() error {
 	}
 	if s.Identity != "" && s.Identity != profile.IdentityUser {
 		return refuse("identity", "must be left out or be %q", profile.IdentityUser)
+	}
+	switch own := s.Identity.UserPlaces(); {
+	case !own && s.MachineID != "":
+		return refuse("machine_id", "must be left out for this identity: the profile shows none")
+	case own && !profile.ValidLeadMachineID(s.MachineID):
+		return refuse("machine_id", "must be the 32 digits of a machine id made for the lead")
 	}
 	if err := s.checkEnv(); err != nil {
 		return err
@@ -345,6 +365,13 @@ func (s Spec) Validate() error {
 	}
 	if err := s.checkManaged(); err != nil {
 		return err
+	}
+	if s.Identity.UserPlaces() {
+		if err := checkPath("qargi_records", s.QargiRecords); err != nil {
+			return err
+		}
+	} else if s.QargiRecords != "" {
+		return refuse("qargi_records", "must be left out for this identity")
 	}
 	if err := s.checkLimits(); err != nil {
 		return err

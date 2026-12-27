@@ -1,0 +1,1 @@
+refused: tree-exclude the file is empty or holds a byte that is not printable ASCII or LF (a CR or a tab, say)

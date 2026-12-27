@@ -47,6 +47,10 @@ type HostFacts struct {
 	// ManagedMarker is the text the managed-settings file must contain:
 	// required for claude.
 	ManagedMarker string
+	// MachineID is the machine id made for the lead (profile.LeadMachineID),
+	// required for the identity mode that shows one (IdentityMode.UserPlaces)
+	// and refused for every other. It is never the host's own.
+	MachineID string
 	// Optional, ConnectTimeoutMS and ResolveTimeoutMS go to the spec as they
 	// are.
 	Optional         []int
@@ -118,6 +122,8 @@ func NewSpec(in profile.Inputs, env []profile.EnvVar, h HostFacts) (Spec, error)
 
 		ManagedInstructions: instructions,
 		ManagedSkills:       skills,
+		MachineID:           h.MachineID,
+		QargiRecords:        SpecRecords(in),
 
 		Optional:         append([]int(nil), h.Optional...),
 		ConnectTimeoutMS: h.ConnectTimeoutMS,
@@ -142,6 +148,17 @@ func NewSpec(in profile.Inputs, env []profile.EnvVar, h HostFacts) (Spec, error)
 func SpecIdentity(in profile.Inputs) profile.IdentityMode {
 	if _, _, own := in.Identity.UserFiles(); own {
 		return in.Identity
+	}
+	return ""
+}
+
+// SpecRecords is the place of the Qargi records as a spec names it
+// ([Spec].QargiRecords): the inputs' for the mode whose /var and /run assertion 2
+// lists, and empty for every other. The holder compares a starter's spec with its
+// own value, as it does with SpecIdentity.
+func SpecRecords(in profile.Inputs) string {
+	if in.Identity.UserPlaces() {
+		return in.QargiRecordsInside
 	}
 	return ""
 }
