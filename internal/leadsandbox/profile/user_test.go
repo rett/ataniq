@@ -15,6 +15,8 @@ func userMode(in Inputs) Inputs {
 		in.EmptyInstruction = "/srv/owned/bound/arc-lead/empty-instructions"
 		in.EmptySkills = "/srv/owned/bound/arc-lead/empty-skills"
 	}
+	in.MachineIDFile = "/srv/owned/bound/arc-lead/machine-id"
+	in.EmptyMnt = "/srv/owned/bound/arc-lead/empty-mnt"
 	return in
 }
 
@@ -93,7 +95,8 @@ func TestUserFlags(t *testing.T) {
 // runtime with managed places it also binds the instruction file and the skills
 // there, right after the managed settings and outside every folder the lead can
 // write, and an empty file and an empty folder at their places in the config
-// folder. Nothing else of the table changes.
+// folder. The four places of UserPlaces come last, before the root is made
+// read-only. Nothing else of the table changes.
 func TestUserBinds(t *testing.T) {
 	for _, rt := range Runtimes() {
 		in := userMode(fixture(rt))
@@ -120,6 +123,17 @@ func TestUserBinds(t *testing.T) {
 				}
 			}
 		}
+		places := []Bind{
+			{Kind: KindRoBind, Inside: "/etc/machine-id", Source: "/srv/owned/bound/arc-lead/machine-id", SourceRole: "machine-id"},
+			{Kind: KindRoBind, Inside: "/mnt", Source: "/srv/owned/bound/arc-lead/empty-mnt", SourceRole: "empty-mnt", IsDir: true},
+			{Kind: KindTmpfs, Inside: "/var/tmp", IsDir: true},
+			{Kind: KindTmpfs, Inside: "/run/lock", IsDir: true},
+		}
+		last := len(user) - 1
+		if got := user[last-len(places) : last]; !slices.Equal(got, places) {
+			t.Errorf("%s: before the last row come %+v, want %+v", rt, got, places)
+		}
+		user = slices.Delete(slices.Clone(user), last-len(places), last)
 		if len(root) != len(user) {
 			t.Fatalf("%s: %d rows and %d", rt, len(root), len(user))
 		}
@@ -168,6 +182,14 @@ func TestUserRefusals(t *testing.T) {
 		{"an empty instruction file for a runtime without the places", func(in Inputs) Inputs { return userMode(fixture(firstRuntime.Other())) },
 			func(in *Inputs) { in.EmptyInstruction = "/srv/owned/none" }, "empty instruction file", "lead's own"},
 		{"a passwd file in the root mode", rootMode, func(in *Inputs) { in.PasswdFile = "/srv/owned/passwd" }, "passwd file", "host's own"},
+		{"no machine id file", userMode, func(in *Inputs) { in.MachineIDFile = "" }, "machine id file", "empty"},
+		{"no empty mnt folder", userMode, func(in *Inputs) { in.EmptyMnt = "" }, "empty mnt folder", "empty"},
+		{"a relative machine id file", userMode, func(in *Inputs) { in.MachineIDFile = "machine-id" }, "machine id file", "absolute"},
+		{"a machine id file the lead can write", userMode, func(in *Inputs) { in.MachineIDFile = in.Layout().Home() + "/id" }, "bind /etc/machine-id", "lead can write"},
+		{"an empty mnt folder the lead can write", userMode, func(in *Inputs) { in.EmptyMnt = in.Layout().Home() + "/none" }, "bind /mnt", "lead can write"},
+		{"a machine id file in the root mode", rootMode, func(in *Inputs) { in.MachineIDFile = "/srv/owned/machine-id" }, "machine id file", "does not show it"},
+		{"an empty mnt folder in the root mode", rootMode, func(in *Inputs) { in.EmptyMnt = "/srv/owned/none" }, "empty mnt folder", "does not show it"},
+		{"records in a temporary place", userMode, func(in *Inputs) { in.QargiRecordsInside = "/var/tmp/records" }, "bind /var/tmp/records", "before its parent"},
 		{"a group file in the root mode", rootMode, func(in *Inputs) { in.GroupFile = "/srv/owned/group" }, "group file", "host's own"},
 	} {
 		in := tt.mode(fixture(firstRuntime))
@@ -185,7 +207,7 @@ func place(d *definition, role string) *Bind {
 	return &d.Binds[i]
 }
 
-const goldenUser = "d44b8db9677d7a053849e2484e2a777ab270918d7018ae721233b0458b70004d"
+const goldenUser = "17d85f8f8fc7f47697f301e8206b8d34ebd76a329e495bf390a5af96d82d0588"
 
 func TestUserDigest(t *testing.T) {
 	in := userMode(fixture(firstRuntime))
@@ -200,6 +222,7 @@ func TestUserDigest(t *testing.T) {
 	moved := in
 	moved.PasswdFile, moved.GroupFile = "/run/other/passwd", "/run/other/group"
 	moved.EmptyInstruction, moved.EmptySkills = "/run/other/no-file", "/run/other/no-skills"
+	moved.MachineIDFile, moved.EmptyMnt = "/run/other/machine-id", "/run/other/no-mnt"
 	if mustDigest(t, moved) != base {
 		t.Error("the place of the files changes the digest")
 	}
@@ -213,14 +236,17 @@ func TestUserDigest(t *testing.T) {
 		t.Error("the mode does not change the digest")
 	}
 	enc := string(in.definition().encode())
-	if !strings.Contains(enc, wantPasswd) || !strings.HasSuffix(enc, wantGroup) {
-		t.Error("the encoding does not hold the two files")
+	if !strings.Contains(enc, wantPasswd) || !strings.HasSuffix(enc, wantGroup+"\x18ataniq-lead-machine-id/1") {
+		t.Error("the encoding does not hold the two files and the rule of the machine id")
 	}
 	for name, mutate := range map[string]func(*definition){
 		"uid":               func(d *definition) { d.Flags = flagSet("1001", "1000") },
 		"gid":               func(d *definition) { d.Flags = flagSet("1000", "1001") },
 		"passwd file":       func(d *definition) { d.Passwd += "x:x:1:1::/:/bin/sh\n" },
 		"group file":        func(d *definition) { d.Group += "x:x:1:\n" },
+		"machine id rule":   func(d *definition) { d.MachineIDRule = "ataniq-lead-machine-id/2" },
+		"machine id row":    func(d *definition) { place(d, RoleMachineID).SourceRole = RoleHost },
+		"mnt row":           func(d *definition) { place(d, RoleEmptyMnt).SourceRole = RoleHost },
 		"boundary":          func(d *definition) { d.Passwd, d.Group = d.Passwd+d.Group[:1], d.Group[1:] },
 		"instruction place": func(d *definition) { place(d, RoleInstructions).Inside = InstructionInside(firstRuntime) },
 		"skills place":      func(d *definition) { place(d, RoleSkills).Inside = SkillsInside(firstRuntime) },
@@ -243,7 +269,7 @@ func TestUserDigest(t *testing.T) {
 	}
 	// The other modes have no such field: their encoding ends as before.
 	d := fixture(firstRuntime).definition()
-	d.Passwd, d.Group = "x", "y"
+	d.Passwd, d.Group, d.MachineIDRule = "x", "y", "z"
 	if d.digest() != goldenFirst {
 		t.Error("the files are encoded for the root mode")
 	}

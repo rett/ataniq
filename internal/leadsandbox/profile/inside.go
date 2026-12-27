@@ -24,6 +24,14 @@ const (
 	PasswdInside     = "/etc/passwd"
 	GroupInside      = "/etc/group"
 
+	// The four places that only IdentityUser has (UserPlaces): a made-up
+	// machine id, an empty folder that nobody can write, and two temporary
+	// folders of the sandbox's own.
+	MachineIDInside = "/etc/machine-id"
+	MntInside       = "/mnt"
+	VarTmpInside    = "/var/tmp"
+	RunLockInside   = "/run/lock"
+
 	// GitIdentityDirInside is where the folder that holds the git identity
 	// file is bound, and GitIdentityFileName the fixed name of the file in
 	// it. The folder is bound, not the file: see the package documentation.

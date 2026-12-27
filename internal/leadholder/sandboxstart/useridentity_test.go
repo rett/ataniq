@@ -105,6 +105,16 @@ func TestManagedUserIdentityBothHalves(t *testing.T) {
 	if h.host.bounds[0].covers != 1 {
 		t.Errorf("the starter made the empty covers %d times", h.host.bounds[0].covers)
 	}
+	for inside, source := range map[string]string{"/etc/machine-id": bound + "/machine-id", "/mnt": bound + "/empty-mnt"} {
+		if !slices.ContainsFunc(plans[0].Mounts, func(m plan.Mount) bool {
+			return m.Inside == inside && m.Kind == profile.KindRoBind && m.FD != 0 && m.Source == source
+		}) {
+			t.Errorf("%s is not bound read-only by descriptor from %s", inside, source)
+		}
+	}
+	if id := h.machineID(); spec.MachineID != id || string(h.host.bounds[0].machineID) != id+"\n" {
+		t.Error("the starter's spec or its file does not hold the lead's machine id")
+	}
 }
 
 // The profile inputs of the identity "user" hold nothing of the caller's ids:
@@ -179,6 +189,9 @@ func TestCheckReadyHoldsTheIdentity(t *testing.T) {
 		}
 		canary := &assert.Canary{TCP: "127.0.0.1:40123", Abstract: "sample"}
 		h := &holder{cfg: r.hcfg, pin: pin, pl: r.expected(), canary: canary, holderPaths: managedHolderPaths(r.hcfg.LaunchFolder, r.hook, "", pin)}
+		if pin.Identity.UserPlaces() {
+			h.machineID = r.machineID()
+		}
 		h.ready = r.honestReady(startwire.Start{HolderFacts: startwire.HolderFacts{Canary: startwire.Canary{TCP: canary.TCP, Abstract: canary.Abstract}}})
 		if err := h.checkReady(); err != nil {
 			t.Fatalf("the honest pair: %v", err)
@@ -188,6 +201,9 @@ func TestCheckReadyHoldsTheIdentity(t *testing.T) {
 		editSpec(t, func(s *assert.Spec) {
 			s.Identity = c.id
 			s.ManagedInstructions, s.ManagedSkills, _ = profile.ManagedPlaces(s.Runtime, c.id)
+			if s.MachineID = ""; c.id.UserPlaces() {
+				s.MachineID = r.machineID()
+			}
 		})(&h.ready)
 		var re *refusal
 		if err := h.checkReady(); !errors.As(err, &re) || re.reason != wire.StartSpecRefused {
@@ -213,6 +229,7 @@ func TestCheckReadyHoldsTheManagedPlaces(t *testing.T) {
 		}
 		canary := &assert.Canary{TCP: "127.0.0.1:40123", Abstract: "sample"}
 		h := &holder{cfg: r.hcfg, pin: pin, pl: r.expected(), canary: canary, holderPaths: managedHolderPaths(r.hcfg.LaunchFolder, r.hook, "", pin)}
+		h.machineID = r.machineID()
 		h.ready = r.honestReady(startwire.Start{HolderFacts: startwire.HolderFacts{Canary: startwire.Canary{TCP: canary.TCP, Abstract: canary.Abstract}}})
 		if err := h.checkReady(); err != nil {
 			t.Fatalf("the honest pair: %v", err)
@@ -269,6 +286,13 @@ func TestRunUserIdentity(t *testing.T) {
 	if w.sys.bounds[0].covers != 1 {
 		t.Errorf("the start made the empty covers %d times", w.sys.bounds[0].covers)
 	}
+	id, err := profile.LeadMachineID([]byte(fakeHostID), w.in.Project, w.in.LayoutRole, w.in.StateRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(w.sys.bounds[0].machineID) != id+"\n" || !strings.Contains(string(w.sys.bounds[0].spec), `"machine_id": "`+id+`"`) {
+		t.Error("the file or the spec does not hold the lead's machine id")
+	}
 	if uid, gid := w.sys.IDs(); st.ProfileDigest == "" || !slices.Contains(st.Plan.Bwrap, "1000") {
 		t.Errorf("the plan for the caller %d:%d", uid, gid)
 	}
@@ -277,11 +301,11 @@ func TestRunUserIdentity(t *testing.T) {
 	if _, err := w.run_(); err != nil {
 		t.Fatal(err)
 	}
-	if calls := w.sys.callList(); slices.Contains(calls, "WriteUserFiles") || slices.Contains(calls, "MakeEmptyCovers") {
-		t.Error("a start of the root identity wrote a passwd file or made the empty covers")
+	if calls := w.sys.callList(); slices.Contains(calls, "WriteUserFiles") || slices.Contains(calls, "MakeEmptyCovers") || slices.Contains(calls, "MakeUserPlaces") {
+		t.Error("a start of the root identity wrote a passwd file, a machine id or made an empty cover")
 	}
 
-	for _, call := range []string{"WriteUserFiles", "MakeEmptyCovers"} {
+	for _, call := range []string{"WriteUserFiles", "MakeEmptyCovers", "MakeUserPlaces"} {
 		w = newWorld(t)
 		w.in.Identity = string(profile.IdentityUser)
 		w.sys.fail[call] = errors.New("no space")
@@ -301,6 +325,9 @@ func TestRealBoundUserFiles(t *testing.T) {
 	if boundPasswd(w.run, sampleRole) != dir+"/passwd" || boundGroup(w.run, sampleRole) != dir+"/group" {
 		t.Error("the profile's places are not the bound folder's")
 	}
+	if boundMachineID(w.run, sampleRole) != dir+"/machine-id" || boundEmptyMnt(w.run, sampleRole) != dir+"/empty-mnt" {
+		t.Error("the profile's machine id and empty folder are not the bound folder's")
+	}
 	if boundEmptyInstruction(w.run, sampleRole) != dir+"/empty-instructions" || boundEmptySkills(w.run, sampleRole) != dir+"/empty-skills" {
 		t.Error("the profile's empty covers are not the bound folder's")
 	}
@@ -310,13 +337,13 @@ func TestRealBoundUserFiles(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := writeIdentityFiles(b, pin); err != nil {
+		if err := writeIdentityFiles(b, pin, trialMachineID); err != nil {
 			t.Fatal(err)
 		}
 		passwd, _ := os.ReadFile(dir + "/passwd")
 		group, _ := os.ReadFile(dir + "/group")
 		wantUserFiles(t, passwd, group)
-		for p, mode := range map[string]uint32{"/passwd": 0o444, "/group": 0o444, "/empty-instructions": 0o444, "/empty-skills": 0o555} {
+		for p, mode := range map[string]uint32{"/passwd": 0o444, "/group": 0o444, "/empty-instructions": 0o444, "/empty-skills": 0o555, "/machine-id": 0o444, "/empty-mnt": 0o555} {
 			if st := statOf(t, dir+p); uint32(st.Mode)&0o7777 != mode {
 				t.Errorf("%s has mode %o", p, st.Mode&0o7777)
 			}
@@ -327,11 +354,20 @@ func TestRealBoundUserFiles(t *testing.T) {
 		if e, err := os.ReadDir(dir + "/empty-skills"); err != nil || len(e) != 0 {
 			t.Errorf("the cover of the skills holds %v (%v)", e, err)
 		}
-		if err := writeIdentityFiles(b, pin); err == nil {
+		if data, err := os.ReadFile(dir + "/machine-id"); err != nil || string(data) != trialMachineID+"\n" {
+			t.Errorf("the machine id file is not the lead's (%v)", err)
+		}
+		if e, err := os.ReadDir(dir + "/empty-mnt"); err != nil || len(e) != 0 {
+			t.Errorf("the folder for /mnt holds %v (%v)", e, err)
+		}
+		if err := writeIdentityFiles(b, pin, trialMachineID); err == nil {
 			t.Error("the files were written twice")
 		}
 		if err := b.MakeEmptyCovers(); err == nil {
 			t.Error("the covers were made twice")
+		}
+		if err := b.MakeUserPlaces(nil); err == nil {
+			t.Error("the machine id was written twice")
 		}
 		if leave {
 			continue // as a holder that was killed
@@ -343,7 +379,8 @@ func TestRealBoundUserFiles(t *testing.T) {
 	}
 }
 
-// A runtime without managed places gets the two files and no cover, the root
+// A runtime without managed places gets the two files, the machine id and the
+// folder for /mnt but no cover, the root
 // identity gets neither, and a leftover cover that holds something is not the
 // start's own: the next start refuses it.
 func TestRealBoundEmptyCovers(t *testing.T) {
@@ -354,15 +391,15 @@ func TestRealBoundEmptyCovers(t *testing.T) {
 		pin  profile.Inputs
 		want []string
 	}{
-		{profile.Inputs{Runtime: profile.Runtimes()[0], Identity: profile.IdentityUser}, []string{"empty-instructions", "empty-skills", "group", "passwd", "spec"}},
-		{profile.Inputs{Runtime: profile.Runtimes()[1], Identity: profile.IdentityUser}, []string{"group", "passwd", "spec"}},
+		{profile.Inputs{Runtime: profile.Runtimes()[0], Identity: profile.IdentityUser}, []string{"empty-instructions", "empty-mnt", "empty-skills", "group", "machine-id", "passwd", "spec"}},
+		{profile.Inputs{Runtime: profile.Runtimes()[1], Identity: profile.IdentityUser}, []string{"empty-mnt", "group", "machine-id", "passwd", "spec"}},
 		{profile.Inputs{Runtime: profile.Runtimes()[0], Identity: profile.IdentityRoot}, []string{"spec"}},
 	} {
 		b, err := s.MakeBound(w.run, sampleRole)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := writeIdentityFiles(b, c.pin); err != nil {
+		if err := writeIdentityFiles(b, c.pin, trialMachineID); err != nil {
 			t.Fatal(err)
 		}
 		entries, err := os.ReadDir(dir)

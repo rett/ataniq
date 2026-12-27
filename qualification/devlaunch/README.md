@@ -1957,7 +1957,10 @@ the definition's revision.
 
 Both agents run as the fixed ordinary user of the sandbox: the inputs hold
 `"identity": "user"`, so the lead is `lead` with the id 1000 inside and sees a
-passwd and a group file of the sandbox's own. Both have the runtime `claude` in their inputs, so the lead's
+passwd and a group file of the sandbox's own. It also has a machine id made for this
+workspace, an empty `/mnt` and a new `/var/tmp` and `/run/lock` at each start
+([the places of the user mode](../../docs/lead-sandbox.md#the-places-of-the-user-mode)).
+A host whose `/etc/machine-id` is not usable refuses the start. Both have the runtime `claude` in their inputs, so the lead's
 instructions and skills lie on the sandbox's read-only root, at
 `/etc/claude-code/CLAUDE.md` and `/etc/claude-code/.claude/skills`, and an empty file
 and an empty folder cover `CLAUDE.md` and `skills` in the config folder. Outside,

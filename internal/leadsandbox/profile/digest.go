@@ -78,6 +78,10 @@ type definition struct {
 	// before that mode existed; Identity, encoded earlier, tells them apart.
 	Passwd string
 	Group  string
+	// MachineIDRule names the rule that makes the lead's machine id, encoded
+	// for IdentityUser only, like the two files. The id itself is not here: it
+	// differs by host and by workspace, and the digest is the same for both.
+	MachineIDRule string
 }
 
 // addrText is the address as text, and "" for the zero Addr, which prints as
@@ -120,6 +124,10 @@ func (in Inputs) definition() definition {
 	// The error is Validate's to report: it has passed.
 	network, _ := in.NetworkPolicy()
 	passwd, group, _ := in.Identity.UserFiles()
+	idRule := ""
+	if in.Identity.UserPlaces() {
+		idRule = MachineIDRule
+	}
 	return definition{
 		Version:         Version,
 		Runtime:         in.Runtime,
@@ -143,6 +151,7 @@ func (in Inputs) definition() definition {
 		SentinelPort:    int(network.SentinelPort()),
 		Passwd:          passwd,
 		Group:           group,
+		MachineIDRule:   idRule,
 	}
 }
 
@@ -213,6 +222,7 @@ func (d definition) encode() []byte {
 	if d.Identity == IdentityUser {
 		str(d.Passwd)
 		str(d.Group)
+		str(d.MachineIDRule)
 	}
 	return b
 }
@@ -233,8 +243,12 @@ func (d definition) digest() string {
 // the managed-settings file, and the network policy: its pasta arguments, its
 // name, its address lists, its fixed resolver line and its sentinels with
 // their port. In the user mode the content of the sandbox's own passwd and
-// group file is in it too. An empty policy name counts as open. The card text of the policy
-// is not in it; the digest of the managed inputs file covers that. The state
+// group file is in it too, and the name of the rule that makes the lead's
+// machine id (MachineIDRule). The id itself is not in it, because it differs by
+// host and by workspace: the digest says that the file is shown and how its
+// content is made, and the assertions inside hold the content to the value the
+// starter worked out. An empty policy name counts as open. The card text of
+// the policy is not in it; the digest of the managed inputs file covers that. The state
 // root, the role, the project and every host path are not in it, nor are the
 // values the host terminal or the lead gives (TERM, COLORTERM, LANG, TZ,
 // and USER and LOGNAME in owner mode, which are in it by name

@@ -3,6 +3,7 @@
 package harness_test
 
 import (
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -74,12 +75,53 @@ func TestUserIdentityWritesAndBindsItsOwnFiles(t *testing.T) {
 	if e, err := os.ReadDir(r.out.Dir + "/bound/empty-skills"); err != nil || len(e) != 0 {
 		t.Errorf("the empty skills folder holds %v (%v)", e, err)
 	}
+	id, err := profile.LeadMachineID([]byte(harnesstest.HostMachineID), f.Config.State.Project, f.Config.State.Role, f.Config.State.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(r.out.Dir + "/bound/machine-id"); err != nil || string(got) != id+"\n" {
+		t.Errorf("the machine id file is not the lead's (%v)", err)
+	}
+	if e, err := os.ReadDir(r.out.Dir + "/bound/empty-mnt"); err != nil || len(e) != 0 {
+		t.Errorf("the folder for /mnt holds %v (%v)", e, err)
+	}
+	for inside, source := range map[string]string{"/etc/machine-id": "/bound/machine-id", "/mnt": "/bound/empty-mnt", "/var/tmp": "", "/run/lock": ""} {
+		kind := profile.KindTmpfs
+		if source != "" {
+			source, kind = r.out.Dir+source, profile.KindRoBind
+		}
+		found := false
+		for _, m := range r.out.Plan.Mounts {
+			found = found || m.Inside == inside && m.Source == source && m.Kind == string(kind)
+		}
+		if !found {
+			t.Errorf("%s is not the %s of %q", inside, kind, source)
+		}
+	}
 	if argv := strings.Join(r.out.Plan.Argv, " "); !strings.Contains(argv, "--uid 1000 --gid 1000") {
 		t.Errorf("the plan does not set the fixed ids: %s", argv)
 	}
 	spec, err := os.ReadFile(r.out.Dir + "/spec.json")
-	if err != nil || !strings.Contains(string(spec), `"identity"`) || !strings.Contains(string(spec), `"managed_instructions"`) {
-		t.Errorf("the spec does not name the identity and the managed places (%v)", err)
+	if err != nil || !strings.Contains(string(spec), `"identity"`) || !strings.Contains(string(spec), `"managed_instructions"`) || !strings.Contains(string(spec), id) {
+		t.Errorf("the spec does not name the identity, the managed places and the machine id (%v)", err)
+	}
+	if strings.Contains(string(spec), harnesstest.HostMachineID) {
+		t.Error("the spec holds the host's machine id")
+	}
+}
+
+// A host without a usable machine id refuses the run of the user identity in
+// its first step, and only that one.
+func TestUserIdentityNeedsAHostMachineID(t *testing.T) {
+	for _, identity := range []string{"user", "root"} {
+		f := harnesstest.New(t, profile.Runtimes()[0])
+		approved(f)
+		f.Config.Identity = identity
+		f.HostMachineID = "uninitialized\n"
+		r := execute(t, f, okProbe(assert.StatusOK, 0, 0), nil)
+		if got := errors.Is(r.err, profile.ErrHostMachineID); got != (identity == "user") {
+			t.Errorf("%s: error %v", identity, r.err)
+		}
 	}
 }
 

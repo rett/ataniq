@@ -257,7 +257,7 @@ K_CARD_CLASS=stand-in # the card's provider.class
 # policy, provider-only/2, with the proxy variables that the profile itself sets
 # for the agent; the kit names none. No digest is computed here: a test of
 # internal/leadholder/sandboxstart holds both to ProfileDigest.
-K_PROFILE_DIGEST=a6055c3b35f8a059b8f03f3bc0f1be8a769cd35774f9a5f82d0e8f950c8d3120
+K_PROFILE_DIGEST=21eb3ad5b1515c5afa04b26514ce0a8111ccafa1aa3cbac9afaf46b242d539da
 # The paragraph that ends the instructions of every lead, after one empty line:
 # the stand-in's sentence or the Claude lead's task comes first. It is the same
 # for every lead, and no text of a command line or a file becomes part of it.
@@ -334,7 +334,7 @@ recordings-age-off root, lead
 # The digest of golden-claude/, as K_PROFILE_DIGEST is that of golden/. It
 # covers the settings' SHA-256, the version, the identity, the environment and
 # the network policy: a change of one needs a new value here and new goldens.
-K_CLAUDE_PROFILE_DIGEST=0155d68da418a9e6c2a146fab25ba9f1f44973a4ae6d9ca10f47eb39d25ebb41
+K_CLAUDE_PROFILE_DIGEST=5773f253c01bb8fc10d03446d4977b1aee7552839d795f36da356beafb718122
 
 # The values of the update mode (--update). The prompt of --start continue is
 # this constant alone: no text of a command line or a file becomes part of it.

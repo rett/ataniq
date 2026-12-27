@@ -47,6 +47,10 @@ type HostFacts struct {
 	// ManagedMarker is the text the managed-settings file must contain:
 	// required for claude.
 	ManagedMarker string
+	// MachineID is the machine id made for the lead (profile.LeadMachineID),
+	// required for the identity mode that shows one (IdentityMode.UserPlaces)
+	// and refused for every other. It is never the host's own.
+	MachineID string
 	// Optional, ConnectTimeoutMS and ResolveTimeoutMS go to the spec as they
 	// are.
 	Optional         []int
@@ -118,6 +122,7 @@ func NewSpec(in profile.Inputs, env []profile.EnvVar, h HostFacts) (Spec, error)
 
 		ManagedInstructions: instructions,
 		ManagedSkills:       skills,
+		MachineID:           h.MachineID,
 
 		Optional:         append([]int(nil), h.Optional...),
 		ConnectTimeoutMS: h.ConnectTimeoutMS,

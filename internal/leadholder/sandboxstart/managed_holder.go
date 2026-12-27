@@ -246,11 +246,14 @@ type holder struct {
 	pl          *plan.Plan
 	opt         plan.Options
 	holderPaths []string
-	ids         []assert.FileIdentity
-	ready       startwire.Ready
-	spec        assert.Spec
-	line        []byte
-	results     []assert.Result
+	// machineID is the lead's machine id as the holder works it out itself, ""
+	// for an identity that shows none.
+	machineID string
+	ids       []assert.FileIdentity
+	ready     startwire.Ready
+	spec      assert.Spec
+	line      []byte
+	results   []assert.Result
 	// waiver is the text of the waiver the judgement applied (managedJudge,
 	// in devlaunch_linux.go and devlaunch_off_linux.go), "" when none.
 	waiver string
@@ -390,7 +393,8 @@ func (h *holder) fail(step string, err error) (HolderStarted, error) {
 }
 
 // validate is step 1 before the plan: root's file, its key and workspace, the
-// judgement, the sources the holder can see, the profile inputs.
+// judgement, the sources the holder can see, the profile inputs and the lead's
+// machine id.
 func (h *holder) validate() error {
 	inputsErr := func(err error) error {
 		return &refusal{wire.StartNotQualified, errors.Join(ErrSandboxInputs, err)}
@@ -428,6 +432,9 @@ func (h *holder) validate() error {
 	}
 	if h.pin, err = managedPin(h.mi.Inputs); err != nil {
 		return inputsErr(err)
+	}
+	if h.machineID, err = h.mi.Inputs.leadMachineID(h.cfg.Workspace, h.cfg.Host.Assert()); err != nil {
+		return &refusal{wire.StartNotQualified, err}
 	}
 	h.holderPaths = managedHolderPaths(h.cfg.LaunchFolder, h.cfg.HookFolder, h.cfg.RecordingsDir, h.pin)
 	return nil
@@ -691,7 +698,8 @@ func (h *holder) converse(starterTimer <-chan time.Time) error {
 // holder's; its spec carries the plan's digest, exactly the holder paths, the
 // identities and the canary the holder sent, and the runtime, the identity mode
 // that assertion 2 checks and the seccomp expectation of the holder's own pin (the outside checks of assertions 5 and
-// 10 read them from the spec); its spec names the pin's network policy, which
+// 10 read them from the spec), and the lead's machine id as the holder worked it
+// out itself; its spec names the pin's network policy, which
 // must be the one of managed starts, with exactly that policy's sentinels in
 // their order, and marks no assertion optional (assertion 12 is only as good as
 // the addresses the probe was given); both version lines pass the bubblewrap
@@ -705,7 +713,7 @@ func (h *holder) checkReady() error {
 	c := h.canary
 	if err != nil || spec.Digest != h.pl.Digest || !slices.Equal(spec.HolderPaths, h.holderPaths) ||
 		spec.LoopbackTCP != c.TCP || spec.LoopbackTCP2 != c.TCP2 || spec.AbstractSocket != c.Abstract ||
-		spec.Runtime != h.pin.Runtime || spec.Identity != assert.SpecIdentity(h.pin) || spec.SeccompExpected != h.pin.SeccompEnabled() {
+		spec.Runtime != h.pin.Runtime || spec.Identity != assert.SpecIdentity(h.pin) || spec.MachineID != h.machineID || spec.SeccompExpected != h.pin.SeccompEnabled() {
 		return refused(wire.StartSpecRefused, "the starter's spec is not the one the holder's facts give")
 	}
 	for _, id := range h.ids {

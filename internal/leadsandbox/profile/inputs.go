@@ -146,6 +146,13 @@ type Inputs struct {
 	EmptyInstruction string
 	EmptySkills      string
 
+	// MachineIDFile is the file the starter wrote with the lead's made-up
+	// machine id (LeadMachineID), and EmptyMnt the empty folder it made for
+	// MntInside. Both are required where IdentityMode.UserPlaces is true and
+	// refused everywhere else. The package does not look at them.
+	MachineIDFile string
+	EmptyMnt      string
+
 	// Network names the network policy of the sandbox: one that
 	// sandboxnet.LookupPolicy knows, which are sandboxnet.PolicyOpen,
 	// PolicyDropLocal (drop-local/1), PolicyProviderOnly1
@@ -385,7 +392,28 @@ func (in Inputs) checkIdentity() error {
 	if err := in.checkUserFiles(); err != nil {
 		return err
 	}
-	return in.checkEmptyCovers()
+	if err := in.checkEmptyCovers(); err != nil {
+		return err
+	}
+	return in.checkUserPlaces()
+}
+
+// checkUserPlaces holds the machine id file and the empty folder for MntInside
+// to the identity mode: both for the mode that has the places, none for a mode
+// that has not.
+func (in Inputs) checkUserPlaces() error {
+	for _, f := range []struct{ field, p string }{{"machine id file", in.MachineIDFile}, {"empty mnt folder", in.EmptyMnt}} {
+		if !in.Identity.UserPlaces() {
+			if f.p != "" {
+				return refuse(f.field, "is given for the %q mode, which does not show it", in.Identity)
+			}
+			continue
+		}
+		if err := CheckPath(f.field, f.p); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // checkEmptyCovers holds the empty file and the empty folder to ManagedPlaces:

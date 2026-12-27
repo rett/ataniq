@@ -99,8 +99,8 @@ const (
 //	                        access for group or others: it is the holder's
 //	                        runtime folder. Run makes two folders in it,
 //	                        "report" (the report FIFO's, holding nothing else)
-//	                        and "bound" (resolv.conf, the passwd and group files
-//	                        of the identity "user" and the spec, which the plan
+//	                        and "bound" (resolv.conf, the spec and the files and
+//	                        empty folders of the identity "user", which the plan
 //	                        binds read-only), removes both when the start
 //	                        ends, and clears the leftovers of an earlier holder
 //	                        that was killed, which can only be the names it made.
@@ -108,7 +108,8 @@ const (
 //	                        the epoch's runtime and its pinned version, as the
 //	                        profile takes them.
 //	identity                "root" (the default), "user" (a fixed ordinary user
-//	                        with a passwd and a group file of the sandbox's own)
+//	                        with a passwd and a group file and a machine id of
+//	                        the sandbox's own; the host needs a machine id then)
 //	                        or "owner" (the stated fallback), as
 //	                        profile.IdentityMode.
 //	owner_user              the owner's login name, for "owner" only. It is also
@@ -489,6 +490,8 @@ const (
 	groupName      = "group"
 	noSkillsName   = "empty-skills"
 	noInstrName    = "empty-instructions"
+	machineIDName  = "machine-id"
+	noMntName      = "empty-mnt"
 	specDirName    = "spec"
 )
 
@@ -534,6 +537,14 @@ func boundEmptySkills(runtimeRoot, layoutRole string) string {
 
 func boundEmptyInstruction(runtimeRoot, layoutRole string) string {
 	return path.Join(boundFolder(runtimeRoot, layoutRole), noInstrName)
+}
+
+func boundMachineID(runtimeRoot, layoutRole string) string {
+	return path.Join(boundFolder(runtimeRoot, layoutRole), machineIDName)
+}
+
+func boundEmptyMnt(runtimeRoot, layoutRole string) string {
+	return path.Join(boundFolder(runtimeRoot, layoutRole), noMntName)
 }
 
 func boundSpecDir(runtimeRoot, layoutRole string) string {
