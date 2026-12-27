@@ -3369,7 +3369,7 @@ func dlakReadmeSection(t *testing.T) {
 		"agent-kit.sh --write OUT --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH] [--standin PATH]",
 		"`--agent standin` or `--agent claude`", "--self-test write ROOT OUT [standin|claude|claude-work|claude-memory|exchange|exchange-go|claude-exchange|tree-exclude]",
 		"agent-kit.sh --write OUT --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH]",
-		"agent-kit.sh --self-test update ROOT OUT fresh|continue [work|exchange|exchange-go|tree-exclude]",
+		"agent-kit.sh --self-test update ROOT OUT fresh|continue [test|work|exchange|exchange-go|tree-exclude]",
 		"agent-kit.sh --update OUT --start fresh|continue --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --provider-host NAME [--revision N] [--pasta PATH] [--bwrap PATH]"} {
 		if !strings.Contains(section, mode) {
 			t.Errorf("the section does not name the mode %s", mode)
@@ -3819,7 +3819,7 @@ func dlakUpdateSteps(t *testing.T) {
 func dlakUpdateNoWorkspace(t *testing.T) {
 	c := dlakConstsOf(t)
 	ws := dlakSampleVals.ws
-	for _, u := range append(slices.Clone(dlakUpdates), dlakUpdate{form: "tree-exclude"}, dlakUpdate{form: "work"}) {
+	for _, u := range append(slices.Clone(dlakUpdates), dlakUpdate{form: "tree-exclude"}, dlakUpdate{form: "work"}, dlakUpdate{form: "work-kept"}, dlakUpdate{form: "test"}, dlakUpdate{form: "unknown"}) {
 		text := u.golden(t, "STEPS")
 		for i, line := range strings.Split(strings.TrimSuffix(text, "\n"), "\n") {
 			for _, bad := range []string{ws, "state/", "runuser", "lead.provisioned", ".credentials.json", ".claude.json", "config/claude", "--managed-prepare", "auth "} {
@@ -4438,6 +4438,9 @@ func dlakRootOutputs(t *testing.T) []dlakRootOutput {
 		{"golden-claude", steps("golden-claude"), dlakClaude, of(dlakClaude.golden), false, true},
 		{"golden-claude-work", steps("golden-claude-work"), dlakClaude, of(dlakWorkGoldens[0].golden), false, true},
 		{"golden-update-work", steps("golden-update-work"), dlakClaude, of(dlakWorkGoldens[1].golden), false, false},
+		{"golden-update-work-kept", steps("golden-update-work-kept"), dlakClaude, of(dlakWorkGoldens[1].golden), false, false},
+		{"golden-update-test", steps("golden-update-test"), dlakClaude, of(dlakUpdates[0].golden), false, false},
+		{"golden-update-unknown", steps("golden-update-unknown"), dlakClaude, of(dlakUpdates[0].golden), false, false},
 		{"golden-claude-capture", steps("golden-claude-capture"), dlakClaude, of(dlakClaude.golden), false, true},
 		{"golden-claude-memory", steps("golden-claude-memory"), dlakClaude, of(dlakClaude.golden), false, true},
 		{"golden-exchange", steps("golden-exchange"), dlakStandin, of(dlakStandin.golden), true, true},
