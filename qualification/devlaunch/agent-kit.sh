@@ -32,6 +32,14 @@
 # Go folder and the module folder that the view needs. Without --collector no
 # output of the kit changes.
 #
+# With --tree-exclude FILE, in either mode and for either agent, the lines of
+# FILE are the lead's .git/info/exclude. The kit checks the file and renders it as
+# OUT/tree-exclude; the step inputs installs it as root beside the other sources,
+# and lead.json names it with its SHA-256. The start binds it read-only at the
+# tree's .git/info, in place of the workspace's own empty file, so no step writes
+# or reads it below the state folder and --update can replace it. Without the
+# option no output of the kit changes.
+#
 # The agent is the stand-in (the default) or, with --agent claude, a real
 # Claude Code lead of one pinned build, with the settings and the guard hook of
 # packs/claude/sandbox/dev/.
@@ -47,8 +55,8 @@
 #   agent-kit.sh --dry [--agent standin|claude]
 #   agent-kit.sh --self-test
 #   agent-kit.sh --self-test case DIR
-#   agent-kit.sh --self-test write ROOT OUT [standin|claude|claude-memory|exchange|exchange-go|claude-exchange]
-#   agent-kit.sh --self-test update ROOT OUT fresh|continue [exchange|exchange-go]
+#   agent-kit.sh --self-test write ROOT OUT [standin|claude|claude-memory|exchange|exchange-go|claude-exchange|tree-exclude]
+#   agent-kit.sh --self-test update ROOT OUT fresh|continue [exchange|exchange-go|tree-exclude]
 #   agent-kit.sh --write OUT --projects FILE --project NAME --upstream PATH
 #                --provider-host NAME [--branch NAME] [--revision N]
 #                [--pasta PATH] [--bwrap PATH] [--standin PATH]
@@ -62,6 +70,7 @@
 #                [--revision N] [--pasta PATH] [--bwrap PATH]
 #   and with --write or --update
 #                [--collector NAME --exchange-policy FILE --exchange-template FILE]
+#                [--tree-exclude FILE]
 #
 # Who runs what. --write and --update are the lead's to run, on the scratch
 # machine only, never on the authority host or the AI host: each refuses a host
@@ -258,6 +267,12 @@ K_CARD_CLASS=stand-in # the card's provider.class
 # for the agent; the kit names none. No digest is computed here: a test of
 # internal/leadholder/sandboxstart holds both to ProfileDigest.
 K_PROFILE_DIGEST=21eb3ad5b1515c5afa04b26514ce0a8111ccafa1aa3cbac9afaf46b242d539da
+# The same with --tree-exclude: the row of the tree's .git/info has another
+# source, so the digest is another. The lines of the file are not in it.
+K_PROFILE_DIGEST_EXCLUDE=3d926651f6606f5724faae3de3bfeb46bc24d52c43bf687471b7aca57ac98099
+# The bounds of the --tree-exclude file: its bytes and its lines.
+K_EXCLUDE_BYTES=4096
+K_EXCLUDE_LINES=64
 # The paragraph that ends the instructions of every lead, after one empty line:
 # the stand-in's sentence or the Claude lead's task comes first. It is the same
 # for every lead, and no text of a command line or a file becomes part of it.
@@ -335,6 +350,8 @@ recordings-age-off root, lead
 # covers the settings' SHA-256, the version, the identity, the environment and
 # the network policy: a change of one needs a new value here and new goldens.
 K_CLAUDE_PROFILE_DIGEST=5773f253c01bb8fc10d03446d4977b1aee7552839d795f36da356beafb718122
+# The same with --tree-exclude, as K_PROFILE_DIGEST_EXCLUDE.
+K_CLAUDE_PROFILE_DIGEST_EXCLUDE=b740dcb43f5482a6a2f32924c91acff74b00b6ca8d1edd2ce433daa80dc6f49d
 
 # The values of the update mode (--update). The prompt of --start continue is
 # this constant alone: no text of a command line or a file becomes part of it.
@@ -377,6 +394,8 @@ K_ROOT_COPIES="Each file is copied with mode 0600 beside its final name, compare
 
 # K_PLACED: what place does when it stops, for the same two steps.
 K_PLACED="If one of them differs or a folder has a final name, it installs none of them. Then it renames them one after the other. A line that starts with stop: is its failure. If that line says that some of the three files may be new, a mode or a rename failed: type the step again from the first command, and if that fails too, stop and report. If one of the three copies fails, type the last command all the same: it removes the others."
+# The words of the inputs step on the --tree-exclude file.
+K_EXCLUDED="The file exclude holds the lines of --tree-exclude: the lead sees it at the .git/info/exclude of its tree, read-only, from its next start on, in place of the workspace's own empty file, which stays as it is."
 
 # K_GENERATION: how the inputs step publishes the skill generation, and what
 # becomes of the stage folder.
@@ -526,7 +545,7 @@ refuse_err() {
 }
 
 usage() {
-  refuse usage "$ME --dry [--agent standin|claude] | --self-test | --self-test case DIR | --self-test write ROOT OUT [standin|claude|claude-memory|exchange|exchange-go|claude-exchange] | --self-test update ROOT OUT fresh|continue [exchange|exchange-go] | --write OUT --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH] [--standin PATH] | --write OUT --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS and the options above but --standin [--capture-disposable PROJECT] [--memory-dir DIR --memory-list FILE] | --update OUT --start fresh|continue --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --provider-host NAME [--revision N] [--pasta PATH] [--bwrap PATH] | and with --write or --update [--collector NAME --exchange-policy FILE --exchange-template FILE]"
+  refuse usage "$ME --dry [--agent standin|claude] | --self-test | --self-test case DIR | --self-test write ROOT OUT [standin|claude|claude-memory|exchange|exchange-go|claude-exchange|tree-exclude] | --self-test update ROOT OUT fresh|continue [exchange|exchange-go|tree-exclude] | --write OUT --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH] [--standin PATH] | --write OUT --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS and the options above but --standin [--capture-disposable PROJECT] [--memory-dir DIR --memory-list FILE] | --update OUT --start fresh|continue --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --provider-host NAME [--revision N] [--pasta PATH] [--bwrap PATH] | and with --write or --update [--collector NAME --exchange-policy FILE --exchange-template FILE] [--tree-exclude FILE]"
 }
 
 # --- the host's marker judge: byte for byte deploy-root.sh's -----------------------
@@ -630,7 +649,7 @@ set_agent() {
     standin)
       V_NOUN='stand-in' V_OPTION=standin V_WHAT='the stand-in'
       V_VERSION=$K_RUNTIME_VERSION V_NAME=$K_AGENT_NAME V_DIR=$K_STANDIN_DIR V_HOOK_DIR=$K_HOOK_DIR
-      V_TERMINAL="\"term\":\"$K_TERM\"" V_DIGEST=$K_PROFILE_DIGEST
+      V_TERMINAL="\"term\":\"$K_TERM\"" V_DIGEST=$K_PROFILE_DIGEST V_DIGEST_EXCLUDE=$K_PROFILE_DIGEST_EXCLUDE
       V_CARD_NAME=$K_CARD_NAME V_CARD_MODE=$K_CARD_MODE V_CARD_CLASS=$K_CARD_CLASS
       V_PIN='' V_AFTER='build the stand-in with make canary-build before --write.' V_STAMP=''
       V_WHO=$K_WHO V_LEGEND=''
@@ -639,7 +658,7 @@ set_agent() {
     claude)
       V_NOUN=agent V_OPTION=agent-file V_WHAT="Claude Code $K_CLAUDE_VERSION"
       V_VERSION=$K_CLAUDE_VERSION V_NAME=$K_CLAUDE_AGENT_NAME V_DIR=$K_CLAUDE_DIR V_HOOK_DIR=$K_CLAUDE_HOOK_DIR
-      V_TERMINAL="\"term\":\"$K_TERM\",\"colorterm\":\"$K_CLAUDE_COLORTERM\",\"lang\":\"$K_CLAUDE_LANG\"" V_DIGEST=$K_CLAUDE_PROFILE_DIGEST
+      V_TERMINAL="\"term\":\"$K_TERM\",\"colorterm\":\"$K_CLAUDE_COLORTERM\",\"lang\":\"$K_CLAUDE_LANG\"" V_DIGEST=$K_CLAUDE_PROFILE_DIGEST V_DIGEST_EXCLUDE=$K_CLAUDE_PROFILE_DIGEST_EXCLUDE
       V_CARD_NAME=$K_RUNTIME V_CARD_MODE=$K_CLAUDE_MODE V_CARD_CLASS=$K_CLAUDE_CLASS
       V_PIN=$K_CLAUDE_SHA256
       if [ "$ST_MODE" = 1 ]; then V_PIN=$K_CLAUDE_SAMPLE_SHA256; fi
@@ -699,6 +718,7 @@ reset_args() {
   A_PROJECTS_SET='' A_STANDIN_SET=''
   A_AGENT='' A_AGENT_FILE='' A_MODEL='' A_TASK='' A_BUDGET='' A_START='' A_CAPTURE=''
   A_MEMORY_DIR='' A_MEMORY_LIST='' A_COLLECTOR='' A_XPOLICY='' A_XTEMPLATE='' X_GO=0
+  A_EXCLUDE='' T_EXCLUDE=''
   S_PROJECT='' S_WS='' S_WU='' S_WUID='' S_WGID='' S_HUID='' S_HU=''
 }
 
@@ -707,7 +727,7 @@ parse_opts() {
   while [ $# -gt 0 ]; do
     _o=$1
     case $_o in
-      --projects | --standin | --agent-file | --task | --memory-dir | --memory-list | --exchange-policy | --exchange-template)
+      --projects | --standin | --agent-file | --task | --memory-dir | --memory-list | --exchange-policy | --exchange-template | --tree-exclude)
         if [ "$ST_MODE" = 1 ]; then
           ERR="refused: usage $_o is the self-test's own: the sample files stand in for it"
           return 1
@@ -750,6 +770,7 @@ parse_opts() {
       --collector) [ -z "$A_COLLECTOR" ] || { ERR="refused: usage $_o is given twice"; return 1; }; A_COLLECTOR=$_v ;;
       --exchange-policy) [ -z "$A_XPOLICY" ] || { ERR="refused: usage $_o is given twice"; return 1; }; A_XPOLICY=$_v ;;
       --exchange-template) [ -z "$A_XTEMPLATE" ] || { ERR="refused: usage $_o is given twice"; return 1; }; A_XTEMPLATE=$_v ;;
+      --tree-exclude) [ -z "$A_EXCLUDE" ] || { ERR="refused: usage $_o is given twice"; return 1; }; A_EXCLUDE=$_v ;;
     esac
     shift 2
   done
@@ -958,7 +979,7 @@ judge_all() {
   S_PROJECT=$A_PROJECT
   if [ "$ST_MODE" = 0 ]; then
     [ -n "$A_PROJECTS_SET" ] || { ERR='refused: usage --projects is required'; return 1; }
-    PROJECTS_FILE=$A_PROJECTS_SET MEMORY_DIR=$A_MEMORY_DIR MEMORY_LIST=$A_MEMORY_LIST
+    PROJECTS_FILE=$A_PROJECTS_SET MEMORY_DIR=$A_MEMORY_DIR MEMORY_LIST=$A_MEMORY_LIST EXCLUDE_FILE=$A_EXCLUDE
   fi
   [ -n "$A_PROJECT" ] || { ERR='refused: usage --project is required'; return 1; }
   if [ "$KIT_MODE" = write ]; then
@@ -980,6 +1001,7 @@ judge_all() {
   judge_capture || return 1
   judge_workspace || return 1
   judge_exchange || return 1
+  judge_exclude || return 1
   if [ "$KIT_MODE" = write ]; then
     judge_upstream || return 1
     judge_branch || return 1
@@ -995,6 +1017,48 @@ judge_all() {
     load_pack || return 1
   fi
   return 0
+}
+
+# judge_exclude: the --tree-exclude file, whose lines git takes as the lead's own
+# ignore rules. Its text is T_EXCLUDE; an empty T_EXCLUDE is a run without the
+# option. A line that starts with ! would make git track what another rule leaves
+# out, so none may be there.
+judge_exclude() {
+  T_EXCLUDE=''
+  [ -n "$EXCLUDE_FILE" ] || return 0
+  if [ -L "$EXCLUDE_FILE" ] || [ ! -f "$EXCLUDE_FILE" ] || [ ! -r "$EXCLUDE_FILE" ]; then
+    ERR='refused: tree-exclude the file is not a readable regular file (a link is refused)'
+    return 1
+  fi
+  _esz=$(($(wc -c < "$EXCLUDE_FILE")))
+  if [ "$_esz" -gt "$K_EXCLUDE_BYTES" ]; then
+    ERR='refused: tree-exclude the file is over 4 KiB'
+    return 1
+  fi
+  if ! plain_text "$EXCLUDE_FILE"; then
+    ERR='refused: tree-exclude the file is empty or holds a byte that is not printable ASCII or LF (a CR or a tab, say)'
+    return 1
+  fi
+  _etext=$(cat < "$EXCLUDE_FILE")
+  if [ "$_esz" -eq "${#_etext}" ]; then
+    ERR='refused: tree-exclude the last line has no LF'
+    return 1
+  fi
+  if [ "$_esz" -ne $((${#_etext} + 1)) ]; then
+    ERR='refused: tree-exclude the last line is empty'
+    return 1
+  fi
+  if [ "$(($(printf '%s\n' "$_etext" | wc -l)))" -gt "$K_EXCLUDE_LINES" ]; then
+    ERR="refused: tree-exclude the file has more than $K_EXCLUDE_LINES lines"
+    return 1
+  fi
+  case $NL$_etext in
+    *"$NL!"*)
+      ERR='refused: tree-exclude a line starts with !, which takes back another rule'
+      return 1
+      ;;
+  esac
+  T_EXCLUDE=$_etext
 }
 
 # judge_capture: --capture-disposable names the --project value a second time.
@@ -1582,6 +1646,8 @@ set_dests() {
   D_MS=$D_SRC/managed-settings.json
   D_GIDIR=$D_SRC/git-identity
   D_GI=$D_GIDIR/config
+  D_EXCLDIR=$D_SRC/git-info
+  D_EXCL=$D_EXCLDIR/exclude
   D_SETS=$D_SRC/skills/$S_INS_SHA/sets
   D_GEN=$D_SETS/$S_MANIFEST_SHA
   D_INS=$D_GEN/instructions.md
@@ -1721,13 +1787,19 @@ render() {
   R_INNER=$(printf '{"version":1,"canary":false,"project":"%s","layout_role":"%s","state_root":"%s/state","runtime_root":"%s/run","runtime":"%s","runtime_version":"%s","identity":"%s",' \
     "$S_PROJECT" "$K_LAYOUT_ROLE" "$S_WS" "$S_WS" "$K_RUNTIME" "$V_VERSION" "$K_IDENTITY")
   R_INNER=$R_INNER$(printf '"executables":{"pasta":"%s","bwrap":"%s","probe":"%s"},' "$D_PASTA" "$A_BWRAP" "$D_PROBE")
-  R_INNER=$R_INNER$(printf '"sources":{"agent_install":"%s","managed_settings":"%s","managed_settings_sha256":"%s","managed_marker":"%s","lead_skills":"%s","instruction_file":"%s","git_identity_dir":"%s","qargi_install":"%s","qargi_records_inside":"%s","assignment_dir":"%s","projection_dir":"%s"},' \
-    "$D_AGENT_DIR" "$D_MS" "$_msh" "$K_MARKER" "$D_SKILLS" "$D_INS" "$D_GIDIR" "$D_HOOK_DIR" "$K_RECORDS_INSIDE" "$D_ASSIGN" "$D_PROJ")
+  _digest=$V_DIGEST _xsrc=''
+  if [ -n "$T_EXCLUDE" ]; then
+    R_EXCLUDE=$T_EXCLUDE _digest=$V_DIGEST_EXCLUDE
+    S_EXCL_SHA=$(sha_text "$R_EXCLUDE") || return 1
+    _xsrc=$(printf ',"git_info_dir":"%s","git_exclude_sha256":"%s"' "$D_EXCLDIR" "$S_EXCL_SHA")
+  fi
+  R_INNER=$R_INNER$(printf '"sources":{"agent_install":"%s","managed_settings":"%s","managed_settings_sha256":"%s","managed_marker":"%s","lead_skills":"%s","instruction_file":"%s","git_identity_dir":"%s","qargi_install":"%s","qargi_records_inside":"%s","assignment_dir":"%s","projection_dir":"%s"%s},' \
+    "$D_AGENT_DIR" "$D_MS" "$_msh" "$K_MARKER" "$D_SKILLS" "$D_INS" "$D_GIDIR" "$D_HOOK_DIR" "$K_RECORDS_INSIDE" "$D_ASSIGN" "$D_PROJ" "$_xsrc")
   R_INNER=$R_INNER$(printf '"never_mounted":["%s","%s"],"provider_host":"%s","terminal":{%s},"time_limit_seconds":%s}' \
     "$K_NEVER_1" "$K_NEVER_2" "$A_PROVIDER" "$V_TERMINAL" "$K_TIME_LIMIT")
   R_LEAD=$(printf '{"version":3,"project":"%s","layout_role":"%s","workspace":"%s","inputs":%s,' "$S_PROJECT" "$K_LAYOUT_ROLE" "$S_WS" "$R_INNER")
   R_LEAD=$R_LEAD$(printf '"agent":{"argv":[%s],"host_path":"%s","sha256":"%s","env":[%s]},"profile_digest":"%s",' \
-    "$_argv" "$D_AGENT" "$R_AHASH" "$_env" "$V_DIGEST")
+    "$_argv" "$D_AGENT" "$R_AHASH" "$_env" "$_digest")
   R_LEAD=$R_LEAD$(printf '"card":{"definition":{"revision":"%s"},"provider":{"name":"%s","build":"%s","permission_mode":"%s","class":"%s","remote_control_off":true,"workspace_hooks_off":true,"hook_settings_read_only":true},' \
     "$A_REVISION" "$V_CARD_NAME" "$_build" "$V_CARD_MODE" "$V_CARD_CLASS")
   R_LEAD=$R_LEAD$(printf '"sandbox":{"profile":"%s","revision":"%s","egress":"%s","egress_revision":"%s"},"budget":"%s"},' \
@@ -1737,6 +1809,7 @@ render() {
   R_FILES='lead.json:R_LEAD managed-settings.json:R_MS instructions.md:R_INS lead.skills.json:R_MANIFEST'
   [ "$AGENT" = claude ] || R_FILES="$R_FILES $SKILL_REL:R_SKILL"
   R_FILES="$R_FILES git-identity.config:R_GI guard-hook:R_GH"
+  [ -z "$T_EXCLUDE" ] || R_FILES="$R_FILES tree-exclude:R_EXCLUDE"
   if [ -n "$A_COLLECTOR" ]; then
     render_exchange || return 1
     R_FILES="$R_FILES $X_SOCKET:R_XSOCKET $X_SERVICE:R_XSERVICE"
@@ -1777,7 +1850,7 @@ set_placeholders() {
   S_MEM_SHA=MEMORY_SHA256
   S_AGENT_SHA=AGENT_SHA256 S_HOOK_SHA=HOOK_SHA256 S_PASTA_SHA=PASTA_SHA256
   S_LEAD_SHA=LEAD_SHA256 S_MS_SHA=SETTINGS_SHA256 S_GI_SHA=IDENTITY_SHA256
-  S_HU=HOLDER S_COLLECTOR=COLLECTOR S_BWRAP=BWRAP S_XPOLICY=POLICY S_XTEMPLATE=TEMPLATE S_REPO=CHECKOUT S_GO=GO_VERSION
+  T_EXCLUDE='' S_HU=HOLDER S_COLLECTOR=COLLECTOR S_BWRAP=BWRAP S_XPOLICY=POLICY S_XTEMPLATE=TEMPLATE S_REPO=CHECKOUT S_GO=GO_VERSION
   X_POLICY_SHA=POLICY_SHA256 X_TEMPLATE_SHA=TEMPLATE_SHA256 X_SOCKET_SHA=SOCKET_SHA256 X_SERVICE_SHA=SERVICE_SHA256
 }
 
@@ -1810,21 +1883,24 @@ sum_lines() {
   printf '%s' "$_sl"
 }
 
-# place MODE HEX PATH HEX PATH HEX PATH: the one command that gives the three copies
+# place MODE HEX PATH HEX PATH HEX PATH [HEX PATH]: the one command that gives the
+# three copies, or the four of an inputs step with --tree-exclude, called
 # PATH.new their names. It compares all of them first and looks for a folder in the
 # place of a final name, onto which mv renames no file. Up to there a stop leaves the
 # installed files as they were. A rename replaces a file in use at once and whole,
-# but the three are three renames: when a later one fails, an earlier one stays. Every
+# but each is a rename of its own: when a later one fails, an earlier one stays. Every
 # stop removes the copies that are left.
 place() {
   _mode=$1
   shift
+  _cnt=three
+  [ $# -eq 6 ] || _cnt=four
   _lines='' _new='' _dirs='' _mv=''
   while [ $# -gt 0 ]; do
     _lines="$_lines$(sum_lines "$1" "$2.new")" _new="$_new $2.new" _dirs="$_dirs && test ! -d $2" _mv="$_mv && mv -f -T -- $2.new $2"
     shift 2
   done
-  cmd "(stop() { rm -f --$_new; echo \"stop: \$1\" >&2; exit 1; }; printf '%s\n'$_lines | sha256sum --check --strict --quiet || stop 'a copy is not the file named here, the three installed files are as they were'; ${_dirs# && } || stop 'a folder has the name of one of the three files, which are as they were'; chmod $_mode --$_new$_mv || stop 'a mode or a rename failed, so some of the three files may be new: type the step again')"
+  cmd "(stop() { rm -f --$_new; echo \"stop: \$1\" >&2; exit 1; }; printf '%s\n'$_lines | sha256sum --check --strict --quiet || stop 'a copy is not the file named here, the $_cnt installed files are as they were'; ${_dirs# && } || stop 'a folder has the name of one of the $_cnt files, which are as they were'; chmod $_mode --$_new$_mv || stop 'a mode or a rename failed, so some of the $_cnt files may be new: type the step again')"
 }
 
 # agent_step, inputs_step and check_step: three steps that both modes print.
@@ -1850,12 +1926,17 @@ agent_step() {
 # lead.json is the last to be placed.
 inputs_step() {
   _tail=" $K_ROOT_COPIES $K_GENERATION The last command compares the last three copies, and lead.json is the last to get its name. $K_PLACED"
+  _excl=''
+  if [ -n "$T_EXCLUDE" ]; then
+    _excl=" $D_EXCLDIR"
+    _tail="$(printf '%s' "$_tail" | sed 's/three/four/g') $K_EXCLUDED"
+  fi
   if [ "$KIT_MODE" = update ]; then
     step inputs "install the role's sources and, last, root's managed inputs file in $L_SANDBOX_INPUTS. Stop on any failed command. The lock and the stamp stay as they are: no command here names either.$_tail"
   else
     step inputs "install the role's sources, the lock and, last, root's managed inputs file in $L_SANDBOX_INPUTS. Stop on any failed command. The lock is root's with the workload group, mode 0640, and empty.$_tail"
   fi
-  cmd "install -d -o root -g root -m 0755 $L_SANDBOX_INPUTS $D_DIR $D_SRC $D_GIDIR $D_ASSIGN $D_PROJ"
+  cmd "install -d -o root -g root -m 0755 $L_SANDBOX_INPUTS $D_DIR $D_SRC $D_GIDIR$_excl $D_ASSIGN $D_PROJ"
   cmd "test ! -L $D_SRC/skills && test ! -L $D_SRC/skills/$S_INS_SHA && test ! -L $D_SETS && install -d -o root -g root -m 0555 $D_SRC/skills $D_SRC/skills/$S_INS_SHA $D_SETS"
   cmd "stage=\$(mktemp -d -- $D_SETS/.new.XXXXXXXX)"
   _staged=$(sum_lines "$S_MANIFEST_SHA" lead.skills.json "$S_INS_SHA" instructions.md)
@@ -1878,16 +1959,23 @@ inputs_step() {
   [ "$KIT_MODE" = update ] || cmd "install -o root -g $S_WGID -m 0640 /dev/null $D_LOCK"
   cmd "install -T -o root -g root -m 0600 $S_OUT/managed-settings.json $D_MS.new"
   cmd "install -T -o root -g root -m 0600 $S_OUT/git-identity.config $D_GI.new"
+  if [ -n "$T_EXCLUDE" ]; then
+    cmd "install -T -o root -g root -m 0600 $S_OUT/tree-exclude $D_EXCL.new"
+    cmd "install -T -o root -g root -m 0600 $S_OUT/lead.json $D_JSON.new"
+    place 0644 "$S_MS_SHA" "$D_MS" "$S_GI_SHA" "$D_GI" "$S_EXCL_SHA" "$D_EXCL" "$S_LEAD_SHA" "$D_JSON"
+    return
+  fi
   cmd "install -T -o root -g root -m 0600 $S_OUT/lead.json $D_JSON.new"
   place 0644 "$S_MS_SHA" "$D_MS" "$S_GI_SHA" "$D_GI" "$S_LEAD_SHA" "$D_JSON"
 }
 
 check_step() {
-  _skill='' _skillsum=''
+  _skill='' _skillsum='' _xcl='' _xclsum=''
+  if [ -n "$T_EXCLUDE" ]; then _xcl=" $D_EXCL" _xclsum=$(sum_lines "$S_EXCL_SHA" "$D_EXCL"); fi
   if [ "$AGENT" != claude ]; then _skill=" $D_SKILLS/standin/SKILL.md" _skillsum=$(sum_lines "$S_FILE_SHA" "$D_SKILLS/standin/SKILL.md"); fi
   step check "read back what was installed, as the lead's own account. The first command holds each file that it names to its SHA-256, which stands in the command, and must print only the words each of these files is the one named here, the copy of pasta is not among them. The second prints the owners and modes: they are the table's of the README. Neither command names the copy tools/pasta: the agent step compared it when it installed it, and an update without an agent step leaves it as it is, while the host's own pasta, whose hash the kit takes, may have changed since."
-  cmd "printf '%s\n'$(sum_lines "$S_LEAD_SHA" "$D_JSON" "$S_MS_SHA" "$D_MS" "$S_INS_SHA" "$D_INS" "$S_MANIFEST_SHA" "$D_MANIFEST")$_skillsum$(sum_lines "$S_GI_SHA" "$D_GI" "$S_HOOK_SHA" "$D_HOOK" "$S_AGENT_SHA" "$D_AGENT") | sha256sum --check --strict --quiet && echo each of these files is the one named here, the copy of pasta is not among them"
-  cmd "stat -c '%U:%G %a %n' -- $D_JSON $D_MS $D_INS $D_MANIFEST$_skill $D_GI $D_HOOK $D_AGENT $D_LOCK"
+  cmd "printf '%s\n'$(sum_lines "$S_LEAD_SHA" "$D_JSON" "$S_MS_SHA" "$D_MS" "$S_INS_SHA" "$D_INS" "$S_MANIFEST_SHA" "$D_MANIFEST")$_skillsum$_xclsum$(sum_lines "$S_GI_SHA" "$D_GI" "$S_HOOK_SHA" "$D_HOOK" "$S_AGENT_SHA" "$D_AGENT") | sha256sum --check --strict --quiet && echo each of these files is the one named here, the copy of pasta is not among them"
+  cmd "stat -c '%U:%G %a %n' -- $D_JSON $D_MS $D_INS $D_MANIFEST$_skill$_xcl $D_GI $D_HOOK $D_AGENT $D_LOCK"
 }
 
 # update_steps: the steps of the update mode. Each command installs into the
@@ -2565,10 +2653,11 @@ ST_XTEMPLATE=''
 # sample_of SAMPLE: the suffix of a sample's sample and golden folders: an agent,
 # or claude-memory, the Claude lead with the two memory options. exchange and
 # claude-exchange are the two agents' samples with --collector, and exchange-go is
-# the stand-in's with the template that binds the Go folder.
+# the stand-in's with the template that binds the Go folder. tree-exclude is the
+# stand-in's with --tree-exclude.
 sample_of() {
   case $1 in
-    standin | exchange | exchange-go) SFX='' ;;
+    standin | exchange | exchange-go | tree-exclude) SFX='' ;;
     claude | claude-exchange) SFX=-claude ;;
     claude-memory) SFX=-claude-memory ;;
     *) usage ;;
@@ -2580,7 +2669,7 @@ sample_of() {
 sample_files() {
   PROJECTS_FILE=$ST/sample/projects TASK_FILE=$ST/sample-claude/task
   MEMORY_DIR='' MEMORY_LIST='' S_PASTA_SHA=$K_PASTA_SAMPLE_SHA256
-  ST_XTEMPLATE=$ST/sample-exchange/template.json
+  ST_XTEMPLATE=$ST/sample-exchange/template.json EXCLUDE_FILE=''
 }
 
 # sample_memory DIR: DIR/memory.list and DIR/memory stand in for the two memory
@@ -2618,13 +2707,17 @@ sample_write() {
       ST_XTEMPLATE=$ST/sample-exchange-go/template.json
       set -- --collector "$ST_COLLECTOR"
       ;;
+    tree-exclude)
+      EXCLUDE_FILE=$ST/sample-tree-exclude/tree-exclude
+      set --
+      ;;
     *) set -- ;;
   esac
   judge_file "$ST/sample$SFX/args" "$@" || refuse_err
   do_write
 }
 
-# sample_update ROOT OUT START [exchange|exchange-go]: the update path over a sample tree,
+# sample_update ROOT OUT START [exchange|exchange-go|tree-exclude]: the update path over a sample tree,
 # which must hold the stamp and an installed lead.json.
 sample_update() {
   case $3 in
@@ -2640,6 +2733,10 @@ sample_update() {
     exchange-go)
       ST_XTEMPLATE=$ST/sample-exchange-go/template.json
       set -- --start "$3" --collector "$ST_COLLECTOR"
+      ;;
+    tree-exclude)
+      EXCLUDE_FILE=$ST/sample-tree-exclude/tree-exclude
+      set -- --start "$3"
       ;;
     *) usage ;;
   esac
@@ -2876,6 +2973,48 @@ st_golden_exchange_go() {
   A_COLLECTOR='' X_GO=0
 }
 
+# st_golden_exclude GOLDEN BASE: a sample with --tree-exclude: the stand-in's write
+# for golden-tree-exclude, over golden/, and the update with --start fresh for
+# golden-update-tree-exclude, over golden-update-fresh/. The golden folder holds
+# the file, lead.json, SHA256SUMS and STEPS; every other rendered file is that of
+# the base.
+st_golden_exclude() {
+  ROOT=/ SAMPLE=1 LIVE=0 ST_MODE=1 KIT_MODE=write
+  _eg=$1 _eb=$2 _eargs=$ST/sample/args
+  set --
+  case $_eg in
+    -update-*) KIT_MODE=update _eargs=$ST/sample-update/args; set -- --start fresh ;;
+  esac
+  sample_files
+  EXCLUDE_FILE=$ST/sample-tree-exclude/tree-exclude
+  if ! judge_file "$_eargs" "$@"; then
+    st_bad "golden$_eg: the sample is refused: ${ERR#refused: }"
+  elif ! render "$AGENT_SRC"; then
+    st_bad 'could not hash the sample'
+  else
+    S_OUT=OUT S_LUID=LEAD_UID S_LGID=LEAD_GID
+    set_step_values
+    _steps=$(all_steps)
+    _names=' '
+    for _f in $R_FILES; do
+      _nm=${_f%%:*}
+      eval "_ct=\$${_f#*:}"
+      SFX=$_eb
+      case $_nm in lead.json | tree-exclude) SFX=$_eg ;; esac
+      st_cmp "$_nm" "$_ct"
+    done
+    SFX=$_eg
+    st_cmp SHA256SUMS "$R_SUMS"
+    st_cmp STEPS "$_steps"
+    if [ "$(($(find "$ST/golden$SFX" ! -type d -print | wc -l)))" = 4 ]; then
+      st_ok "golden$SFX holds tree-exclude, lead.json, SHA256SUMS and STEPS only"
+    else
+      st_bad "golden$SFX holds another file than tree-exclude, lead.json, SHA256SUMS and STEPS"
+    fi
+  fi
+  KIT_MODE=write EXCLUDE_FILE='' T_EXCLUDE=''
+}
+
 # st_golden_update FORM START INSTALLED NEW: the update mode's sample with
 # --start START, over the installed lead.json INSTALLED, against the golden
 # golden-update-FORM; NEW is the U_NEWVERSION that INSTALLED must give.
@@ -2932,8 +3071,8 @@ $_entries
 EOF
 }
 
-# st_bad_one DIR: one case folder: args, optionally projects, task and
-# memory.list, which turns the memory options on, with its folder memory, and
+# st_bad_one DIR: one case folder: args, optionally projects, task, tree-exclude
+# and memory.list, which turns the memory options on, with its folder memory, and
 # expected.txt, the one refusal line.
 st_bad_one() {
   _d=${1%/}
@@ -2942,6 +3081,7 @@ st_bad_one() {
   sample_files
   [ ! -f "$_d/projects" ] || PROJECTS_FILE=$_d/projects
   [ ! -f "$_d/task" ] || TASK_FILE=$_d/task
+  [ ! -f "$_d/tree-exclude" ] || EXCLUDE_FILE=$_d/tree-exclude
   [ ! -f "$_d/memory.list" ] || sample_memory "$_d"
   if [ ! -f "$_d/args" ] || [ ! -f "$_d/expected.txt" ]; then
     st_bad "bad $_c: no args or no expected.txt"
@@ -3065,6 +3205,8 @@ self_test() {
   st_steps_update
   st_digest K_PROFILE_DIGEST "$K_PROFILE_DIGEST"
   st_digest K_CLAUDE_PROFILE_DIGEST "$K_CLAUDE_PROFILE_DIGEST"
+  st_digest K_PROFILE_DIGEST_EXCLUDE "$K_PROFILE_DIGEST_EXCLUDE"
+  st_digest K_CLAUDE_PROFILE_DIGEST_EXCLUDE "$K_CLAUDE_PROFILE_DIGEST_EXCLUDE"
   st_digest K_CLAUDE_SHA256 "$K_CLAUDE_SHA256"
   st_golden standin
   st_golden claude
@@ -3078,6 +3220,8 @@ self_test() {
   st_golden_exchange -exchange ''
   st_golden_exchange -update-exchange -update-fresh
   st_golden_exchange_go
+  st_golden_exclude -tree-exclude ''
+  st_golden_exclude -update-tree-exclude -update-fresh
   st_bad_cases
   if [ "$ST_FAIL" -ne 0 ]; then
     say "$ME self-test: $ST_FAIL of $ST_N checks failed"

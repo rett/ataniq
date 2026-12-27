@@ -20,13 +20,16 @@ import (
 // digest, and whether it opts in to the render gate where the managed policy
 // takes one: a policy with an egress proxy binds no gate. The code that reads
 // root's file on the host judges them here, and the profile digest the kit pins
-// is the one the holder computes.
+// is the one the holder computes. The last two are the same two with the kit's
+// --tree-exclude, whose row of .git/info has another source.
 var agentKitGoldens = []struct {
 	name, file, version, constant string
 	gate                          bool
 }{
 	{"StandIn", "../../../qualification/devlaunch/agent-kit-self-test/golden/lead.json", "2.1.325", "K_PROFILE_DIGEST", true},
 	{"Claude", "../../../qualification/devlaunch/agent-kit-self-test/golden-claude/lead.json", "2.1.351", "K_CLAUDE_PROFILE_DIGEST", false},
+	{"StandInExclude", "../../../qualification/devlaunch/agent-kit-self-test/golden-tree-exclude/lead.json", "2.1.325", "K_PROFILE_DIGEST_EXCLUDE", true},
+	{"ClaudeExclude", "../../../qualification/devlaunch/agent-kit-self-test/golden-update-tree-exclude/lead.json", "2.1.351", "K_CLAUDE_PROFILE_DIGEST_EXCLUDE", false},
 }
 
 func TestAgentKitGolden(t *testing.T) {

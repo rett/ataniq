@@ -5,4 +5,8 @@
   `/var/tmp` and at `/run/lock`. A host without a usable machine id refuses the
   start. The profile digest of this identity changes, so render root's inputs
   file again with the current kit before the next start. The other identities
-  are as they were.
+  are as they were. The dev agent kit takes `--tree-exclude FILE`: lines for the
+  lead's `.git/info/exclude`, which the lead cannot write. Root installs the
+  checked file beside the lead's other sources and pins its SHA-256, and the
+  start shows it read-only. A later `--update` can replace it, with no write in
+  the workspace. The holder, the probe and the starter must be of this build.
