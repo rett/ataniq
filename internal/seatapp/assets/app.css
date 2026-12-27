@@ -1105,15 +1105,28 @@ button.stop {
  * layout gives their body the class nav-page) change; the public pages keep
  * their one centred column. The markup and its order are the same at every
  * width, and below this one every page keeps the phone's layout.
+ *
+ * What stands between the header and the content (the notice of an open
+ * control window, the one of a new passkey) is in the content's column, above
+ * it: the rail has the left column in every row, and the last of the three
+ * rows takes what the rail is taller by, so no notice is stretched.
  */
 @media (min-width: 60rem) {
   .nav-page {
     display: grid;
     grid-template-columns: 14rem minmax(0, 1fr);
+    grid-template-rows: auto auto 1fr;
     align-items: start;
   }
 
+  .nav-page > section,
+  .nav-page > main {
+    grid-column: 2;
+  }
+
   .nav-page > header {
+    grid-column: 1;
+    grid-row: 1 / -1;
     position: sticky;
     top: 0;
     display: block;

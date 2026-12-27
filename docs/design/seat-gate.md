@@ -1392,6 +1392,8 @@ and scrolls vertically when the links need more room. The content is a column be
 most 44rem wide for reading (a card, a project page, the plan) and 60rem for a
 list (the card list, the project list: a page whose content holds a list of
 cards, by `:has(.cards)`; a browser without `:has` keeps it at 44rem). The
+notices between the header and the content (an open control window, a new
+passkey) stand in the content's column, above it, at the column's width. The
 layout is CSS only: a page is the same markup in the same order at every
 width, so the order of reading and of Tab does not change, and below 60rem
 every page keeps the phone's layout. The public pages keep their one centred

@@ -360,6 +360,43 @@ func TestStyleSheetWideScreen(t *testing.T) {
 	}
 }
 
+// TestStyleSheetWideNotices checks where the wide screen puts the notices
+// between the header and the content: in the content's column, above it, and
+// never in the rail's, in a grid with a row for each of them and one for the
+// content. Then that a page holds nothing there but such sections, at most
+// two, so the rule reaches all of it.
+func TestStyleSheetWideNotices(t *testing.T) {
+	state := openWindowState()
+	state.Desks = append(state.Desks, ControlDesk{Principal: "desk:second", Account: "ataniq-desk-second",
+		Window: &ControlWindow{Epoch: 1, Opened: ctlTime("11:43:00"), Leads: 1}})
+	state.Credentials[0].New = true
+	r, _, s := controlRig(t, state)
+	wide := mediaBlock(r.do("GET", "/static/app.css", nil, nil).Body.String(), "@media (min-width: 60rem)")
+	for head, wants := range map[string][]string{
+		".nav-page {":          {"grid-template-columns: 14rem minmax(0, 1fr);", "grid-template-rows: auto auto 1fr;", "align-items: start;"},
+		".nav-page > header {": {"grid-column: 1;", "grid-row: 1 / -1;"},
+		".nav-page > section,\n  .nav-page > main {": {"grid-column: 2;"},
+	} {
+		rule := ruleOf(t, wide, head)
+		for _, want := range wants {
+			if !strings.Contains(rule, want) {
+				t.Errorf("%s lacks %q", head, want)
+			}
+		}
+	}
+	sections := regexp.MustCompile(`(?s)<section [^>]*>.*?</section>`)
+	for _, path := range []string{"/cards/", "/cards/" + ctlWindowID, "/control/"} {
+		_, between, _ := strings.Cut(r.body(t, path, s), "</header>")
+		between, _, _ = strings.Cut(between, "<main")
+		if n := len(sections.FindAllString(between, -1)); n != 2 {
+			t.Errorf("%s: %d notices before the content, want the window's and the passkey's", path, n)
+		}
+		if rest := strings.TrimSpace(sections.ReplaceAllString(between, "")); rest != "" {
+			t.Errorf("%s: before the content, and in no section: %s", path, rest)
+		}
+	}
+}
+
 func TestChatCockpitWidths(t *testing.T) {
 	css := newRig(t).do("GET", "/static/app.css", nil, nil).Body.String()
 	wide := mediaBlock(css, "@media (min-width: 60rem)")
