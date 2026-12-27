@@ -84,7 +84,8 @@ type Inputs struct {
 
 	// LeadSkills is the Ataniq-owned folder bound over the skills folder of
 	// the config folder; InstructionFile is the Ataniq-owned instruction file
-	// bound over its place in the config folder.
+	// bound over its place in the config folder. Where ManagedPlaces gives
+	// other places, on the read-only root, they are bound there.
 	LeadSkills      string
 	InstructionFile string
 
@@ -136,6 +137,14 @@ type Inputs struct {
 	// own two files. The package does not read them.
 	PasswdFile string
 	GroupFile  string
+
+	// EmptyInstruction and EmptySkills are the empty file and the empty folder
+	// the starter made, which cover the places in the config folder when the
+	// lead's own instruction file and skills lie on the read-only root. They are
+	// required where ManagedPlaces is ok and refused everywhere else. The
+	// package does not look at them: the starter makes them empty.
+	EmptyInstruction string
+	EmptySkills      string
 
 	// Network names the network policy of the sandbox: one that
 	// sandboxnet.LookupPolicy knows, which are sandboxnet.PolicyOpen,
@@ -373,7 +382,29 @@ func (in Inputs) checkIdentity() error {
 	default:
 		return refuse("identity", "must be %q, %q or %q", IdentityRoot, IdentityUser, IdentityOwner)
 	}
-	return in.checkUserFiles()
+	if err := in.checkUserFiles(); err != nil {
+		return err
+	}
+	return in.checkEmptyCovers()
+}
+
+// checkEmptyCovers holds the empty file and the empty folder to ManagedPlaces:
+// both where the lead's instruction file and skills lie on the read-only root,
+// none where they lie in the config folder.
+func (in Inputs) checkEmptyCovers() error {
+	_, _, onRoot := ManagedPlaces(in.Runtime, in.Identity)
+	for _, f := range []struct{ field, p string }{{"empty instruction file", in.EmptyInstruction}, {"empty skills folder", in.EmptySkills}} {
+		if !onRoot {
+			if f.p != "" {
+				return refuse(f.field, "is given for the %q mode of %s, in which the lead's own covers the place in the config folder", in.Identity, in.Runtime)
+			}
+			continue
+		}
+		if err := CheckPath(f.field, f.p); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // checkUserFiles holds the passwd and group files to the identity mode: both

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"ataniq/internal/leadsandbox/profile"
 	"ataniq/internal/leadsandbox/sandboxnet"
 )
 
@@ -377,13 +378,24 @@ func goodSystem(s Spec) *fakeSys {
 			f.setMount(p, true)
 		}
 	}
-	f.setMount("/", false)
+	// The root is read-only where the spec puts something of the lead on it.
+	f.setMount("/", s.ManagedInstructions != "")
 	f.setMount("/home/lead", false)
 	f.setMount(s.Tree, false)
 	for _, p := range s.GitReadOnly {
 		f.setMount(p, true)
 	}
 	f.setMount(s.ManagedSettings, true)
+	if s.ManagedInstructions != "" {
+		f.setFile(s.ManagedInstructions, "Do the work.\n")
+		f.setDir(s.ManagedSkills)
+		f.setFile(s.ManagedSkills+"/sample/SKILL.md", "sample\n")
+		f.setFile(profile.InstructionInside(s.Runtime), "")
+		f.setDir(profile.SkillsInside(s.Runtime))
+		for _, p := range []string{s.ManagedInstructions, s.ManagedSkills, profile.InstructionInside(s.Runtime), profile.SkillsInside(s.Runtime)} {
+			f.setMount(p, true)
+		}
+	}
 	// The four parent folders, each a bind of its own: the requests and the
 	// mail folder read-write, the mailbox and the published folder read-only.
 	for _, pf := range parentFolders() {

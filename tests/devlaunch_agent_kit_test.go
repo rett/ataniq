@@ -1475,7 +1475,7 @@ func dlakClaudeInputs(t *testing.T) {
 	}
 
 	if want := []string{"/ataniq/agent/claude", "--model=" + args["--model"], "--effort=medium", "--permission-mode=" + settings.Permissions.DefaultMode, "--strict-mcp-config",
-		"Do the task in your user instructions now. Commit the result on this branch, show the commit and the check result, then stop."}; !slices.Equal(lead.Agent.Argv, want) {
+		"Do the task in your instructions now. Commit the result on this branch, show the commit and the check result, then stop."}; !slices.Equal(lead.Agent.Argv, want) {
 		t.Errorf("the arguments are %q, want %q", lead.Agent.Argv, want)
 	}
 	if want := []string{"DISABLE_UPDATES=1", "DISABLE_INSTALLATION_CHECKS=1", "DISABLE_TELEMETRY=1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",

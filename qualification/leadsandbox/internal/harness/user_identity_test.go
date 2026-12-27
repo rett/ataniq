@@ -45,12 +45,41 @@ func TestUserIdentityWritesAndBindsItsOwnFiles(t *testing.T) {
 			t.Errorf("/etc/%s is not the read-only bind of %s", name, p)
 		}
 	}
+	instruction, skills, ok := profile.ManagedPlaces(profile.Runtimes()[0], profile.IdentityUser)
+	if !ok {
+		t.Fatal("the runtime has no managed places")
+	}
+	for inside, source := range map[string]string{
+		instruction: f.Config.Sources.InstructionFile,
+		skills:      f.Config.Sources.LeadSkills,
+		profile.InstructionInside(profile.Runtimes()[0]): r.out.Dir + "/bound/empty-instructions",
+		profile.SkillsInside(profile.Runtimes()[0]):      r.out.Dir + "/bound/empty-skills",
+	} {
+		n := 0
+		for _, m := range r.out.Plan.Mounts {
+			if m.Inside == inside && m.Source == source && m.Kind == string(profile.KindRoBind) {
+				n++
+			}
+		}
+		if n != 1 {
+			t.Errorf("%s is %d times the read-only bind of %s", inside, n, source)
+		}
+	}
+	if st, err := os.Lstat(r.out.Dir + "/bound/empty-instructions"); err != nil || st.Mode() != 0o444 || st.Size() != 0 {
+		t.Errorf("the empty instruction file: %v, %v", st, err)
+	}
+	if st, err := os.Lstat(r.out.Dir + "/bound/empty-skills"); err != nil || st.Mode() != os.ModeDir|0o555 {
+		t.Errorf("the empty skills folder: %v, %v", st, err)
+	}
+	if e, err := os.ReadDir(r.out.Dir + "/bound/empty-skills"); err != nil || len(e) != 0 {
+		t.Errorf("the empty skills folder holds %v (%v)", e, err)
+	}
 	if argv := strings.Join(r.out.Plan.Argv, " "); !strings.Contains(argv, "--uid 1000 --gid 1000") {
 		t.Errorf("the plan does not set the fixed ids: %s", argv)
 	}
 	spec, err := os.ReadFile(r.out.Dir + "/spec.json")
-	if err != nil || !strings.Contains(string(spec), `"identity"`) {
-		t.Errorf("the spec does not name the identity (%v)", err)
+	if err != nil || !strings.Contains(string(spec), `"identity"`) || !strings.Contains(string(spec), `"managed_instructions"`) {
+		t.Errorf("the spec does not name the identity and the managed places (%v)", err)
 	}
 }
 

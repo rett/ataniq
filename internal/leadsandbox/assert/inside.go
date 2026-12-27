@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path"
 	"strconv"
 	"strings"
 	"syscall"
@@ -782,19 +783,42 @@ func (c *checker) treeGit() Result {
 // to a setting that disables hooks) passes, and the detail says only that the
 // file contains the text. That the hook runs is for the qualification case
 // that exercises it (S18).
+//
+// When the spec names the places of a managed instruction file and managed
+// skills, both are there too, on the read-only root, and empty ones cover their
+// places in the config folder (onRoot, emptyCovers).
 func (c *checker) managed() Result {
 	var t tally
+	c.managedSettings(&t)
+	p, onRoot := c.spec.ManagedSettings, ""
+	if c.spec.ManagedInstructions != "" {
+		c.onRoot(&t)
+		c.emptyCovers(&t)
+		onRoot = fmt.Sprintf("; %q, which is not empty, and %q are read-only mounts on the read-only root, and empty ones cover their places in the config folder",
+			c.spec.ManagedInstructions, c.spec.ManagedSkills)
+	}
+	if c.spec.ManagedMarker == "" {
+		return t.result(8, fmt.Sprintf("%q is a regular file and read-only; no marker is required for %s%s", p, c.spec.Runtime, onRoot))
+	}
+	return t.result(8, fmt.Sprintf("%q is a regular file, read-only, and contains the marker text%s", p, onRoot))
+}
+
+// managedSettings is the part of assertion 8 about the managed-settings file.
+func (c *checker) managedSettings(t *tally) {
 	p := c.spec.ManagedSettings
 	info, err := c.sys.Lstat(p)
 	switch {
 	case absent(err):
-		return result(8, StatusFailed, "%q does not exist", p)
+		t.fail("%q does not exist", p)
+		return
 	case err != nil:
-		return result(8, StatusNotChecked, "%q: %v", p, err)
+		t.skip("%q: %v", p, err)
+		return
 	case !info.IsRegular():
-		return result(8, StatusFailed, "%q is %s, not a regular file", p, info.Describe())
+		t.fail("%q is %s, not a regular file", p, info.Describe())
+		return
 	}
-	c.readOnly(&t, "managed settings", p)
+	c.readOnly(t, "managed settings", p)
 	data, err := c.sys.ReadFile(p, MaxManagedSettingsBytes)
 	switch {
 	case errors.Is(err, ErrTooLarge):
@@ -806,10 +830,111 @@ func (c *checker) managed() Result {
 	case c.spec.ManagedMarker != "" && !bytes.Contains(data, []byte(c.spec.ManagedMarker)):
 		t.fail("%q does not contain the marker text %q", p, c.spec.ManagedMarker)
 	}
-	if c.spec.ManagedMarker == "" {
-		return t.result(8, fmt.Sprintf("%q is a regular file and read-only; no marker is required for %s", p, c.spec.Runtime))
+}
+
+// onRoot is the part of assertion 8 about the managed instruction file, which
+// is not empty, and the managed skills: each is a read-only mount of its own,
+// and every folder above it lies on the root's own mount, which is read-only.
+// The last is what keeps the mount where it is: in a folder the lead can write
+// it could be removed from another mount namespace.
+func (c *checker) onRoot(t *tally) {
+	const file, folder = "managed instruction file", "managed skills folder"
+	if c.cover(t, file, c.spec.ManagedInstructions, false) {
+		if empty, ok := c.emptyFile(t, file, c.spec.ManagedInstructions); ok && empty {
+			t.fail("%s %q is empty", file, c.spec.ManagedInstructions)
+		}
 	}
-	return t.result(8, fmt.Sprintf("%q is a regular file, read-only, and contains the marker text", p))
+	c.cover(t, folder, c.spec.ManagedSkills, true)
+	seen := map[string]bool{}
+	for _, p := range []string{c.spec.ManagedInstructions, c.spec.ManagedSkills} {
+		for dir := path.Dir(p); !seen[dir]; dir = path.Dir(dir) {
+			seen[dir] = true
+			c.rootFolder(t, dir)
+		}
+	}
+}
+
+// rootFolder records whether the folder lies on the mount at "/", that mount is
+// read-only and the kernel says the folder is not writable. It is not readOnly:
+// a folder above a managed place may hold writable mounts, as "/" does.
+func (c *checker) rootFolder(t *tally, dir string) {
+	const what = "folder above a managed place"
+	mounts, err := c.mountTable()
+	if err != nil {
+		t.skip("%s %q: no mount table: %v", what, dir, err)
+	} else if id, err := c.sys.MountID(dir); err != nil {
+		t.skip("%s %q: no mount ID (statx): %v", what, dir, err)
+	} else if m, ok := mountByID(mounts, id); !ok {
+		t.skip("%s %q: mount ID %d is not in the mount table", what, dir, id)
+	} else if m.Point != "/" {
+		t.fail("%s %q is not on the root's mount but on the one at %q", what, dir, m.Point)
+	} else if !m.ReadOnly() {
+		t.fail("%s %q is on a writable root", what, dir)
+	}
+	switch w, err := c.sys.Writable(dir); {
+	case err != nil:
+		t.skip("%s %q: access(W_OK): %v", what, dir, err)
+	case w:
+		t.fail("%s %q is writable by access(W_OK)", what, dir)
+	}
+}
+
+// emptyCovers is the part of assertion 8 about the places in the config folder:
+// an empty file and an empty folder, each a read-only mount of its own, so that
+// nothing is loaded from there at the start.
+func (c *checker) emptyCovers(t *tally) {
+	const file, folder = "cover of the instruction file", "cover of the skills folder"
+	if p := profile.InstructionInside(c.spec.Runtime); c.cover(t, file, p, false) {
+		if empty, ok := c.emptyFile(t, file, p); ok && !empty {
+			t.fail("%s %q is not empty", file, p)
+		}
+	}
+	if p := profile.SkillsInside(c.spec.Runtime); c.cover(t, folder, p, true) {
+		switch empty, err := c.sys.DirEmpty(p); {
+		case err != nil:
+			t.skip("%s %q: cannot tell whether it is empty: %v", folder, p, err)
+		case !empty:
+			t.fail("%s %q is not empty", folder, p)
+		}
+	}
+}
+
+// cover records whether the path is a folder, or a regular file, that is a
+// read-only mount of its own. It is false when there is no such node to ask
+// further questions about.
+func (c *checker) cover(t *tally, what, p string, dir bool) bool {
+	info, err := c.sys.Lstat(p)
+	switch {
+	case absent(err):
+		t.fail("%s %q does not exist", what, p)
+		return false
+	case err != nil:
+		t.skip("%s %q: %v", what, p, err)
+		return false
+	case dir && !info.IsDir():
+		t.fail("%s %q is %s, not a folder", what, p, info.Describe())
+		return false
+	case !dir && !info.IsRegular():
+		t.fail("%s %q is %s, not a regular file", what, p, info.Describe())
+		return false
+	}
+	c.ownMount(t, what, p)
+	c.readOnly(t, what, p)
+	return true
+}
+
+// emptyFile says whether the regular file holds no byte. It is not ok when the
+// file cannot be read, which it records.
+func (c *checker) emptyFile(t *tally, what, p string) (empty, ok bool) {
+	data, err := c.sys.ReadFile(p, 1)
+	switch {
+	case errors.Is(err, ErrTooLarge):
+		return false, true
+	case err != nil:
+		t.skip("%s %q cannot be read: %v", what, p, err)
+		return false, false
+	}
+	return len(data) == 0, true
 }
 
 // MaxCoordEntries is the most entries of the published folder (/coord, one per

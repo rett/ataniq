@@ -487,6 +487,8 @@ const (
 	resolvName     = "resolv.conf"
 	passwdName     = "passwd"
 	groupName      = "group"
+	noSkillsName   = "empty-skills"
+	noInstrName    = "empty-instructions"
 	specDirName    = "spec"
 )
 
@@ -524,6 +526,14 @@ func boundPasswd(runtimeRoot, layoutRole string) string {
 
 func boundGroup(runtimeRoot, layoutRole string) string {
 	return path.Join(boundFolder(runtimeRoot, layoutRole), groupName)
+}
+
+func boundEmptySkills(runtimeRoot, layoutRole string) string {
+	return path.Join(boundFolder(runtimeRoot, layoutRole), noSkillsName)
+}
+
+func boundEmptyInstruction(runtimeRoot, layoutRole string) string {
+	return path.Join(boundFolder(runtimeRoot, layoutRole), noInstrName)
 }
 
 func boundSpecDir(runtimeRoot, layoutRole string) string {

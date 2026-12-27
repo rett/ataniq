@@ -69,6 +69,9 @@ func ownerMode(in profile.Inputs) profile.Inputs {
 func userMode(in profile.Inputs) profile.Inputs {
 	in.Identity = profile.IdentityUser
 	in.PasswdFile, in.GroupFile = "/opt/ataniq/bound/arc-lead/passwd", "/opt/ataniq/bound/arc-lead/group"
+	if _, _, ok := profile.ManagedPlaces(in.Runtime, in.Identity); ok {
+		in.EmptyInstruction, in.EmptySkills = "/opt/ataniq/bound/arc-lead/empty-instructions", "/opt/ataniq/bound/arc-lead/empty-skills"
+	}
 	return in
 }
 

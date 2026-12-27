@@ -105,14 +105,20 @@ type System interface {
 }
 
 // Bound is the folder of the files the plan binds read-only into the sandbox:
-// resolv.conf, the passwd and the group file of the identity mode "user", and the
-// folder with the spec. Close removes what was made.
+// resolv.conf, the passwd and the group file of the identity mode "user", the
+// empty covers of the config folder's places, and the folder with the spec. Close
+// removes what was made.
 type Bound interface {
 	// WriteResolv creates resolv.conf (mode 0644), exclusively.
 	WriteResolv(content []byte) error
 	// WriteUserFiles creates passwd and group (mode 0444), exclusively: the
 	// sandbox's own two files of the identity mode "user", and of no other.
 	WriteUserFiles(passwd, group []byte) error
+	// MakeEmptyCovers creates the empty file empty-instructions (mode 0444) and
+	// the empty folder empty-skills (mode 0555), exclusively: the covers of the
+	// config folder's places when the lead's own instruction file and skills lie
+	// on the read-only root (profile.ManagedPlaces), and in no other start.
+	MakeEmptyCovers() error
 	// WriteSpec creates spec.json in the spec folder (mode 0600), exclusively.
 	WriteSpec(content []byte) error
 	// Close removes the files and the folders. It is safe to call twice.

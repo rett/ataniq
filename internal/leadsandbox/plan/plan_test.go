@@ -225,6 +225,13 @@ func TestVerifyHoldsTheUserMode(t *testing.T) {
 			i := findBind(t, p, in.PasswdFile)
 			p.Bwrap[i], p.Bwrap[i+1] = "--ro-bind", "/etc/passwd"
 		}},
+		{"the instruction file and its empty cover changed places", ProbMountDiffers, func(p *Plan) {
+			i, j := findBind(t, p, in.InstructionFile), findBind(t, p, in.EmptyInstruction)
+			p.Bwrap[i+1], p.Bwrap[j+1] = p.Bwrap[j+1], p.Bwrap[i+1]
+		}},
+		{"the skills writable on the root", ProbMountDiffers, func(p *Plan) {
+			p.Bwrap[findBind(t, p, in.LeadSkills)] = "--bind-fd"
+		}},
 	} {
 		p := mustBuild(t, in, o)
 		if probs := Verify(p, in, o); len(probs) != 0 {

@@ -257,7 +257,7 @@ K_CARD_CLASS=stand-in # the card's provider.class
 # policy, provider-only/2, with the proxy variables that the profile itself sets
 # for the agent; the kit names none. No digest is computed here: a test of
 # internal/leadholder/sandboxstart holds both to ProfileDigest.
-K_PROFILE_DIGEST=47c5118067c8f90d0c930b91d9afe47426a29bcda386ce6714a013c4f5bce9dc
+K_PROFILE_DIGEST=a6055c3b35f8a059b8f03f3bc0f1be8a769cd35774f9a5f82d0e8f950c8d3120
 # The paragraph that ends the instructions of every lead, after one empty line:
 # the stand-in's sentence or the Claude lead's task comes first. It is the same
 # for every lead, and no text of a command line or a file becomes part of it.
@@ -278,7 +278,7 @@ K_CLAUDE_HOOK_DIR=qargi-claude-$K_CLAUDE_VERSION # its guard hook's own folder, 
 K_CLAUDE_EFFORT=medium # agent.argv
 K_CLAUDE_MODE=acceptEdits # agent.argv, the card's provider.permission_mode and the settings' defaultMode
 K_CLAUDE_CLASS=accept-edits # the card's provider.class: the launch policy's class of that mode
-K_CLAUDE_PROMPT='Do the task in your user instructions now. Commit the result on this branch, show the commit and the check result, then stop.' # agent.argv, last
+K_CLAUDE_PROMPT='Do the task in your instructions now. Commit the result on this branch, show the commit and the check result, then stop.' # agent.argv, last
 # Three of the switches below turn off the automatic plugin marketplace of the
 # client, its error reports and the crash uploads of its runtime. The last of
 # the three is an enable switch, so it is 0. They bind the client, not a
@@ -334,7 +334,7 @@ recordings-age-off root, lead
 # The digest of golden-claude/, as K_PROFILE_DIGEST is that of golden/. It
 # covers the settings' SHA-256, the version, the identity, the environment and
 # the network policy: a change of one needs a new value here and new goldens.
-K_CLAUDE_PROFILE_DIGEST=b11eda7e8b2b8b56c0ee03c7a41b14b0fba87b27a3cf4c040eb53f1d709399ed
+K_CLAUDE_PROFILE_DIGEST=0155d68da418a9e6c2a146fab25ba9f1f44973a4ae6d9ca10f47eb39d25ebb41
 
 # The values of the update mode (--update). The prompt of --start continue is
 # this constant alone: no text of a command line or a file becomes part of it.
