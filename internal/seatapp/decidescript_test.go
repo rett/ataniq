@@ -301,7 +301,16 @@ func TestSeatApproveHoldAsksInTheRelease(t *testing.T) {
 			}
 		}
 	}
-	wantAll(t, "decide.js", js, "var HOLD_MS = 800;", "var TAP_MS = 300;")
+	wantAll(t, "decide.js", js, "var HOLD_MS = 800;", "var TAP_MS = 300;", "var READY_MS = 10000;")
+	// The one place that says why a press can no longer approve is asked in every
+	// frame, and first of all at the release.
+	const why = "var why = ended(p);\n    if (why) { drop(why); return; }"
+	if i := strings.Index(release, why); i < 0 || i > ready || !strings.Contains(funcBody(t, js, "show"), why) {
+		t.Error("a press that ended is not dropped in a frame or at the release")
+	}
+	wantAll(t, "ended()", funcBody(t, js, "ended"), "if (stale()) { return SAY.hold_stale; }", "if (!over(p)) { return SAY.hold_off; }",
+		"if (p.got && Date.now() >= p.got.deadline) { return SAY.hold_late; }",
+		"if (p.ready && performance.now() - p.readySince >= READY_MS) { return SAY.hold_long; }")
 }
 
 // TestSeatApproveHoldFallsBack: a passkey call that a hold began and that is

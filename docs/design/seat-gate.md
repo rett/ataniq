@@ -1251,7 +1251,8 @@ How it is built (G9), where the points above left a choice:
   plain tap; on a page whose card changed it does not. A later refusal, or one of
   the confirm button's own, is a cancel.
   Any other end of the press, such as a mouse whose pressed buttons are no longer
-  exactly the main one, sends nothing and forgets the challenge in the page;
+  exactly the main one, or a hold that has been ready for 10 seconds, sends
+  nothing and forgets the challenge in the page;
   the seat drops it when the next one is asked or when it expires. The page asks
   its challenges one after the other, so that the one the seat keeps is the last
   one asked. A click without a press (a screen reader, a switch control) opens

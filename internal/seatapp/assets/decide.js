@@ -69,6 +69,7 @@
     hold_button: "The mouse button changed. Nothing was sent.",
     hold_away:"The hold was interrupted. Nothing was sent.",
     hold_stale: "The card changed. Nothing was sent.",
+    hold_long: "This was held for too long. Nothing was sent. Hold the button again.",
     hold_late: "This took too long. Nothing was sent. Hold the button again.",
     unasked: "Your phone did not ask for your passkey. Nothing was sent. Check the card, then confirm with the button."
   };
@@ -92,13 +93,15 @@
   // which asks the seat for nothing.
   var HOLD_MS = 800;
   var TAP_MS = 300;
+  // A hold that says it may be released waits READY_MS for that, and no longer.
+  var READY_MS = 10000;
   // A passkey call refused sooner than UNASKED_MS was not answered by the owner:
   // the phone never asked.
   var UNASKED_MS = 700;
   // hold is the one press that goes on: its pointer and where that is, or its
   // key; when it began; whether its challenge was asked; that challenge, once it
-  // is there; and whether the button says that it may be released. Its challenge
-  // ends with it.
+  // is there; and whether, and since when, the button says that it may be
+  // released. Its challenge ends with it.
   var hold = null;
   var frame = 0;
   // touched says that the next click is the end of a finger's or a mouse's own
@@ -364,6 +367,15 @@
     return p.x >= r.left && p.x <= r.right && p.y >= r.top && p.y <= r.bottom;
   }
 
+  // ended says why a press can no longer approve, or "" while it can.
+  function ended(p) {
+    if (stale()) { return SAY.hold_stale; }
+    if (!over(p)) { return SAY.hold_off; }
+    if (p.got && Date.now() >= p.got.deadline) { return SAY.hold_late; }
+    if (p.ready && performance.now() - p.readySince >= READY_MS) { return SAY.hold_long; }
+    return "";
+  }
+
   // question asks for the challenge of a press, once.
   function question(p) {
     p.asked = true;
@@ -395,18 +407,18 @@
   // show is one frame of the hold. It draws, and it asks for the press's
   // challenge, once, when the press has lasted longer than a tap. It never asks
   // the passkey and never sends: a complete hold with its challenge says that it
-  // may be released, and waits for that.
+  // may be released, and waits for that, for READY_MS.
   function show() {
     var p = hold;
     if (!p) { return; }
-    if (stale()) { drop(SAY.hold_stale); return; }
-    if (!over(p)) { drop(SAY.hold_off); return; }
-    if (p.got && Date.now() >= p.got.deadline) { drop(SAY.hold_late); return; }
+    var why = ended(p);
+    if (why) { drop(why); return; }
     var held = performance.now() - p.since;
     holdFill.value = Math.min(1, held / HOLD_MS);
     if (!p.asked && held >= TAP_MS) { question(p); }
     if (!p.ready && p.got && held >= HOLD_MS) {
       p.ready = true;
+      p.readySince = performance.now();
       approveBtn.dataset.hold = "ready";
       holdSay.textContent = SAY.hold_release;
     }
@@ -417,10 +429,9 @@
   // may be released goes on, with its own challenge, within this same event.
   function release() {
     var p = hold;
+    var why = ended(p);
+    if (why) { drop(why); return; }
     if (!p.ready) { drop(performance.now() - p.since < TAP_MS ? SAY.hold_tap : SAY.hold_early); return; }
-    if (stale()) { drop(SAY.hold_stale); return; }
-    if (!over(p)) { drop(SAY.hold_off); return; }
-    if (Date.now() >= p.got.deadline) { drop(SAY.hold_late); return; }
     letGo();
     decide(p.got, true);
   }

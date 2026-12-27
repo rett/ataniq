@@ -47,7 +47,7 @@ const doc = new Node("document"), win = new Node("window");
 doc.documentElement = new Node("html");
 doc.getElementById = (id) => el[id] || null;
 doc.hidden = false;
-const seat = { delay: 20, answer: null, refuse: null, refusal: "NotAllowedError" };
+const seat = { delay: 20, expires: 60, answer: null, refuse: null, refusal: "NotAllowedError" };
 const after = (ms, f) => later.push({ at: now + ms, f });
 const answer = (ok, body) => ({ ok, json: async () => body });
 const box = {
@@ -70,13 +70,14 @@ const box = {
     after(seat.delay, () => {
       if (given === "network") { no(new Error("no answer")); return; }
       if (given) { yes(answer(false, given)); return; }
-      yes(answer(true, { challenge_id: id, challenge: "AAAA", allow: ["AAAA"], action: body.action, expires_in: 60 }));
+      yes(answer(true, { challenge_id: id, challenge: "AAAA", allow: ["AAAA"], action: body.action, expires_in: seat.expires }));
     });
   }),
 };
 win.PublicKeyCredential = function () {};
 vm.createContext(box);
 vm.runInContext(fs.readFileSync(input.script, "utf8"), box);
+seat.sleep = (ms) => { now += ms; };
 const settle = async () => { for (let i = 0; i < 30; i++) { await null; } };
 // fire gives an event to its target as a browser does; a disabled control
 // hears none.
@@ -153,6 +154,7 @@ func TestSeatHoldScriptRuns(t *testing.T) {
 		off       = "You moved off the button. Nothing was sent."
 		second    = "Another finger or key stopped the hold. Nothing was sent."
 		away      = "The hold was interrupted. Nothing was sent."
+		long      = "This was held for too long. Nothing was sent. Hold the button again."
 		button    = "The mouse button changed. Nothing was sent."
 		mouse     = `const m = { pointerType: "mouse", buttons: 1 }; await down(m); await wait(900); `
 		done      = "Sent.\nDone."
@@ -177,7 +179,14 @@ func TestSeatHoldScriptRuns(t *testing.T) {
 		{name: "scrolled at 200 ms", steps: `await down(); await wait(200); await fire(el.approve, "pointercancel", { pointerId: 1 }); await wait(2000);`, want: holdPage{Says: away, Asks: none}},
 		{name: "a hold of 250 ms has not asked", steps: `await down(); await wait(250);`, want: holdPage{Says: notYet, Button: "wait", Asks: none}},
 		{name: "a hold of 350 ms has asked once", steps: `await down(); await wait(350);`, want: holdPage{Says: notYet, Button: "wait", Asks: one}},
-		{name: "never released", steps: `await down(); await wait(20000);`, want: holdPage{Says: notYet, Button: "ready", Asks: one}},
+		{name: "not released for 10 s", steps: `await down(); await wait(10700);`, want: holdPage{Says: notYet, Button: "ready", Asks: one}},
+		{name: "never released", steps: `await down(); await wait(20000);`, want: holdPage{Says: long, Asks: one}},
+		{name: "released after it was dropped", steps: `await down(); await wait(10900); await lift(); await click(1); await wait(2000);`, want: holdPage{Says: long, Asks: one}},
+		{name: "released late, with no frame since", steps: held + `seat.sleep(10000); await lift(); await click(1); await wait(2000);`, want: holdPage{Says: long, Asks: one}},
+		{name: "a key never released", steps: `await key("keydown", " "); await wait(10900); await key("keydown", " ", { repeat: true }); await wait(2000); await key("keyup", " ");`,
+			want: holdPage{Says: long, Asks: one}},
+		{name: "ready late, not released for 10 s", steps: `seat.delay = 5000; await down(); await wait(14900);`, want: holdPage{Says: notYet, Button: "ready", Asks: one}},
+		{name: "ready late and never released", steps: `seat.delay = 5000; await down(); await wait(15700);`, want: holdPage{Says: long, Asks: one}},
 		{name: "moved off", steps: held + `await move({ clientY: 200 }); await move({}); await lift(); await click(1);`, want: holdPage{Says: off, Asks: one}},
 		{name: "released off the button", steps: held + `await lift({ clientX: 400 });`, want: holdPage{Says: off, Asks: one}},
 		{name: "the page scrolled", steps: held + `await fire(doc, "scroll"); await lift();`, want: holdPage{Says: "The page moved. Nothing was sent.", Asks: one}},
@@ -203,7 +212,7 @@ func TestSeatHoldScriptRuns(t *testing.T) {
 			want: holdPage{Says: "The card changed. Nothing was sent.", Asks: one}},
 		{name: "stale at the release", steps: held + `doc.documentElement.dataset.stale = "yes"; await lift();`, want: holdPage{Says: "The card changed. Nothing was sent.", Asks: one}},
 		{name: "a press on a stale page", steps: `doc.documentElement.dataset.stale = "yes"; ` + held + `await lift();`, want: holdPage{Says: notYet, Asks: none}},
-		{name: "the challenge ran out", steps: `await down(); await wait(61000); await lift();`, want: holdPage{Says: "This took too long. Nothing was sent. Hold the button again.", Asks: one}},
+		{name: "the challenge ran out", steps: `seat.expires = 5; await down(); await wait(6000); await lift();`, want: holdPage{Says: "This took too long. Nothing was sent. Hold the button again.", Asks: one}},
 		{name: "the card expired", steps: `seat.answer = { error: "card_expired", say: "The card's time ran out." }; ` + held + `await lift(); await click(1);`,
 			want: holdPage{Says: "The card's time ran out. Nothing was sent.", Asks: one}},
 		{name: "the session ended", steps: `seat.answer = { error: "session_ended", say: "The session ended. Log in again." }; ` + held + `await lift();`,

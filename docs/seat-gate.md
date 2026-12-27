@@ -102,8 +102,9 @@ touch with a second finger, when a mouse has any button pressed but the main
 one, when the page loses the screen, or when the card changed or its time ran
 out. The page then says that nothing was sent. A short
 tap only says "Hold the button to approve." The button never approves by
-itself, however long you hold it. If the seat is slow it goes on saying "Keep
-holding". Each hold longer than a short tap (about a third of a second) asks the
+itself: a hold that says "Release to approve" and is not let go within 10
+seconds is dropped, and nothing is sent. If the seat is slow the button goes on
+saying "Keep holding". Each hold longer than a short tap (about a third of a second) asks the
 desk for a new challenge, so after several holds in a row the page can say "The
 desk is busy" or "Too many taps". Wait a minute. A short tap, or a scroll that
 starts on the button, asks for none.
