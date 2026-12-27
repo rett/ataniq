@@ -173,14 +173,14 @@
 <button id="confirm-cancel" type="button" class="quiet">Cancel</button>
 </div>
 <p id="decide-status" role="status"></p>
-<p><a id="look" href="{{mount}}{{cardHref .Card.ID}}" hidden>Look again</a></p>
+<p class="ends"><a id="look" href="{{mount}}{{cardHref .Card.ID}}" hidden>Look again</a></p>
 <noscript><p>Deciding on the phone needs script. Turn script on for this site, or decide at the desk.</p></noscript>
 </section>
 <script src="/static/decide.js"></script>
 {{else if .Offer.Inhibited}}<p class="readonly" id="decisions-paused">Decisions are paused on this host.</p>
-{{else if .Unsettled}}<p class="held">The decision was sent. Its outcome is still unknown.</p><p><a id="look" href="{{mount}}{{cardHref .Card.ID}}">Look again</a></p>
+{{else if .Unsettled}}<p class="panel ended unsure held">The decision was sent. Its outcome is still unknown.</p><p class="ends"><a id="look" href="{{mount}}{{cardHref .Card.ID}}">Look again</a></p>
 {{else if not .Card.Ended}}<p class="readonly">This card cannot be decided now{{if .Offer.DenyWhy}}: {{text .Offer.DenyWhy maxLine}}{{end}}. Look at it at the desk.</p>
-{{end}}<p><a id="back" href="{{mount}}/control/">Back to the desk</a></p>
+{{end}}<p class="ends"><a id="back" href="{{mount}}/control/">Back to the desk</a></p>
 {{template "watch" .Watch}}
 {{template "leave"}}
 {{end}}

@@ -165,7 +165,7 @@ func TestStyleSheet(t *testing.T) {
 			// ground it stands on, the STAND-IN banner's word and text on
 			// the raised surface, and a flagged path's edge.
 			{"bubble-ink", "bubble", 4.5}, {"bubble-line", "bg", 3}, {"warn", "field", 4.5}, {"fg", "field", 7},
-			{"stop", "bubble", 3},
+			{"stop", "bubble", 3}, {"bubble-line", "panel", 3},
 			// The panels: values, names, a value that must not be missed
 			// and what ended, with its edges, on a panel; the danger
 			// colour's edge on the ground is above. Then the code panel's
@@ -186,7 +186,8 @@ func TestStyleSheet(t *testing.T) {
 // panel, tinted and centred, with the code large; a group's name in line with
 // the text of its panel, and a hairline between the rows that starts there
 // and runs to the right edge; rows that stack in a narrow panel; the buttons;
-// what ended; and no corner over 6px but a lead's words'.
+// what ended; a lead's words, warm and strongly rounded, with an edge that
+// stands apart from them; and no corner over 6px but theirs.
 func TestStyleSheetPanels(t *testing.T) {
 	css := newRig(t).do("GET", "/static/app.css", nil, nil).Body.String()
 	for head, wants := range map[string][]string{
@@ -210,7 +211,9 @@ func TestStyleSheetPanels(t *testing.T) {
 		".ended.unsure {":                             {"border-left-color: var(--warn);"},
 		".loud {":                                     {"color: var(--stop);", "font-weight: 700;"},
 		".mark {":                                     {"border: 2px solid;"},
-		"\n.lead {":                                   {"border-radius: 12px;"},
+		"\n.lead {":                                   {"border-radius: 18px;", "background: var(--bubble);", "color: var(--bubble-ink);", "margin: 0 0 4px 12px;"},
+		"\n.lead::before {":                           {"left: -13px;", "width: 4px;", "background: var(--bubble-line);"},
+		"\n.readonly {":                               {"color: var(--fg);"},
 		"button.deny:disabled {":                      {"color: var(--muted);", "border-color: var(--line);"},
 	} {
 		rule := ruleOf(t, css, head)

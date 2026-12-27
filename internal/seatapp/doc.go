@@ -458,14 +458,21 @@
 // Phone first, operate mode: calm, plain, high contrast, one column. One
 // style sheet (assets/app.css), light and dark by prefers-color-scheme, 16 px
 // side gutters, no horizontal scroll at 320 px, 44 px touch targets, a visible
-// focus, text of at least 16 px, system fonts only, no framework. The control
-// card has the look of soft panels, whose classes the other pages can use: a
-// large title between a kicker and a sub line, and on the ground, without an
-// edge, the panel, the tinted code-panel and the fact-group, whose name stands
-// above its panel and whose rows have a hairline between them. Corners are 6 px
-// at most; only a lead's words are strongly rounded. Tests check the rules a
-// test can: the viewport, the language, a title and the landmarks
-// of each page, and the style sheet's sizes and contrast.
+// focus, text of at least 16 px, system fonts only, no framework. The pages
+// have the look of soft panels, with one set of classes: a large title between
+// a kicker and a sub line, and on the ground, without an edge, the panel, the
+// tinted code-panel and the fact-group, whose name stands above its panel and
+// whose rows have a hairline between them. Tests check the rules a test can:
+// the viewport, the language, a title and the landmarks of each page, and the
+// style sheet's sizes and contrast.
+//
+// Two voices say who speaks, by shape as well as by colour. What the seat says
+// itself or takes from the host stands in cool ink, on the ground or on a
+// panel, with corners of 6 px at most. What a lead or an agent wrote stands in
+// a warm, strongly rounded block, the class lead, and nothing else does. The
+// block's edge, on its left, and its source, above it in the seat's plain
+// text, are outside the block. What the owner wrote is quoted and marked as the
+// owner's (a q element, "your own words"). voice_test.go holds the pages to it.
 //
 // Every page behind a session has the main navigation: a "Skip to content"
 // link first, then, in the header, <nav aria-label="Main"> of plain links
