@@ -110,6 +110,15 @@ type Inputs struct {
 	// path.
 	GitMeta string
 
+	// GitInfoDir is optional, for IdentityUser only: a folder of the system's
+	// that holds the file GitExcludeFileName ("exclude") and nothing else. When
+	// it is set, the tree's .git/info is bound read-only from it (the role
+	// RoleGitInfo) and not from the entry of GitMeta, so the lines can be
+	// changed without a write below the state root. It lies outside the state
+	// root, and it is refused together with extra placeholders, whose lines are
+	// kept and checked in the entry of GitMeta.
+	GitInfoDir string
+
 	// QargiInstall is the Qargi install, bound at QargiInside.
 	QargiInstall string
 
@@ -313,6 +322,9 @@ func (in Inputs) check() error {
 		return err
 	}
 	if err := in.checkGitMeta(); err != nil {
+		return err
+	}
+	if err := in.checkGitInfo(); err != nil {
 		return err
 	}
 	if err := in.checkRenderGate(); err != nil {
@@ -537,6 +549,32 @@ func (in Inputs) checkRecords() error {
 func (in Inputs) checkGitMeta() error {
 	if want := in.Layout().GitMeta(); in.GitMeta != want {
 		return refuse("git metadata folder", "must be %s (Layout.GitMeta): a folder elsewhere could lie in, above or beside a folder the lead can write, or have a link above it that nothing looks for", want)
+	}
+	return nil
+}
+
+// checkGitInfo checks the folder shown at the tree's .git/info in place of the
+// entry of GitMeta, when one is named: the user mode only, an absolute, clean
+// path that is neither the root nor related to the state root, and no extra
+// placeholders beside it.
+func (in Inputs) checkGitInfo() error {
+	if in.GitInfoDir == "" {
+		return nil
+	}
+	const field = "git info folder"
+	if in.Identity != IdentityUser {
+		return refuse(field, "is given for the %q mode; only %q takes one", in.Identity, IdentityUser)
+	}
+	if err := CheckPath(field, in.GitInfoDir); err != nil {
+		return err
+	}
+	switch {
+	case in.GitInfoDir == "/":
+		return refuse(field, "must not be the file system root")
+	case related(in.GitInfoDir, in.StateRoot):
+		return refuse(field, "must lie outside the state root, and not above it")
+	case len(in.ExtraPlaceholders) > 0:
+		return refuse(field, "is given with extra placeholders, whose exclude lines are kept in the git metadata folder")
 	}
 	return nil
 }

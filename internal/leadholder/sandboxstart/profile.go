@@ -65,6 +65,7 @@ func (in Inputs) profileInputs(uid, gid uint32) (profile.Inputs, error) {
 	// The render gate folder, which only a managed start names: Run refuses
 	// it for a scratch start and the holder pins it to the layout's.
 	pin.RenderGateDir = in.Sources.RenderGateDir
+	pin.GitInfoDir = in.Sources.GitInfoDir
 	for _, p := range in.Sources.ExtraPlaceholders {
 		pin.ExtraPlaceholders = append(pin.ExtraPlaceholders, profile.Placeholder{Rel: p.Rel, Source: p.Source, Dir: p.Dir})
 	}

@@ -102,6 +102,10 @@ func (h holderHost) CheckSources(in Inputs, agentPath, agentSHA256 string) ([]Ex
 	} {
 		list = append(list, hostSource{field: d.field, path: d.p, dir: true})
 	}
+	if d := s.GitInfoDir; d != "" {
+		list = append(list, hostSource{field: "sources.git_info_dir", path: d, dir: true},
+			hostSource{field: "sources.git_exclude_sha256", path: filepath.Join(d, profile.GitExcludeFileName), hash: true, sha: s.GitExcludeSHA256, max: maxExcludeBytes})
+	}
 	if sc := s.Seccomp; sc != nil {
 		list = append(list, hostSource{field: "sources.seccomp", path: sc.File, hash: true, sha: sc.SHA256, max: maxSeccompBytes})
 	}

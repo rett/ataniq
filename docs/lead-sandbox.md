@@ -553,7 +553,7 @@ in the user mode `/var/tmp` and `/run/lock` too.
 | the instruction file in that config folder (`CLAUDE.md` or `AGENTS.md`) | the instruction file Ataniq owns; in the user mode of claude the empty file the start made | read-only |
 | `/ataniq/git` | the folder Ataniq owns that holds the git identity file, `config` | read-only |
 | `/work/<project>` | `<state>/leads/<role>/tree`, the lead's own clone | read-write |
-| `/work/<project>/.git/config`, `.git/hooks`, `.git/info` | Ataniq's copy, `<state>/leads/<role>/gitmeta` | read-only |
+| `/work/<project>/.git/config`, `.git/hooks`, `.git/info` | Ataniq's copy, `<state>/leads/<role>/gitmeta`; in the user mode `.git/info` may come from root's folder in `sources.git_info_dir` | read-only |
 | extra placeholders in the tree, if the inputs name any | a host path Ataniq owns | read-only |
 | `/ataniq/mirror/<project>.git` | `<state>/mirrors/<project>.git` | read-only |
 | `/ataniq/qargi` | the Qargi install | read-only |
@@ -899,6 +899,20 @@ partly written, and nothing is replaced. A `Prepare` that fails or is interrupte
 before the move leaves the sibling and no folder in the place: `Check` then
 refuses the start, and the next `Prepare` refuses the leftover with a reason that
 names it, until it is removed by hand.
+
+In the user mode the inputs may name another source for `.git/info` alone:
+`sources.git_info_dir`, a folder of root's outside the workspace that holds the file
+`exclude` and nothing else, with `sources.git_exclude_sha256`, the SHA-256 of that
+file. The row then has the source role `git-info`. Its place and its read-only flag are
+the same, and assertion 7 asks the same of it. The holder and the starter each look at
+the folder before every start and refuse a file of more than 4 KiB, a link, a file
+that its group or others can write and another SHA-256. The starter, which checks as
+the workload user, also refuses a second entry in the folder. So root can change the
+lead's exclude lines for the next start without a write in the workspace. The rest of the copy stays the source of the other two rows, and it must be
+whole as before. The two keys are refused in the other modes, for a folder in the
+workspace, and beside extra placeholders, whose lines stand in the copy. The profile
+digest tells such a profile from one without the folder. It does not hold the lines: the
+inputs file does, by their SHA-256.
 
 This is a stated difference from the design's text. Revision 4 has the clone's
 `.git/config`, `.git/hooks` and `.git/info` bound from "the same paths, walked

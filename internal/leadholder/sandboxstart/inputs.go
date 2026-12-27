@@ -243,6 +243,17 @@ type Executables struct {
 //	instruction_file        the instruction file bound over its place there.
 //	git_identity_dir        the folder that holds the git identity file, named
 //	                        "config", and nothing else (it is bound whole).
+//	git_info_dir            optional, the "user" identity only: a folder of the
+//	                        system's, outside the workspace, that holds the file
+//	                        "exclude" and nothing else. It is bound read-only at
+//	                        the tree's .git/info in place of Ataniq's copy there,
+//	                        so the lines can change with root's inputs and with
+//	                        no write in the workspace. Absent: the copy, and the
+//	                        profile digest is the one it was before the key
+//	                        existed.
+//	git_exclude_sha256      the SHA-256 of that file, 64 lower-case hex digits;
+//	                        given exactly when git_info_dir is. A start whose
+//	                        file differs is refused.
 //	qargi_install           the Qargi install folder.
 //	qargi_records_inside    where the lead's working Qargi records appear inside.
 //	                        The host folder is the layout's own,
@@ -283,6 +294,8 @@ type Sources struct {
 	Seccomp           *Seccomp      `json:"seccomp,omitempty"`
 	ExtraPlaceholders []Placeholder `json:"extra_placeholders,omitempty"`
 	RenderGateDir     string        `json:"render_gate_dir,omitempty"`
+	GitInfoDir        string        `json:"git_info_dir,omitempty"`
+	GitExcludeSHA256  string        `json:"git_exclude_sha256,omitempty"`
 }
 
 // Seccomp names a reviewed BPF file: "file" (absolute), "sha256" (the file's
@@ -459,6 +472,14 @@ func (in Inputs) checkFields() error {
 	if s := in.Sources.Seccomp; s != nil && !s.ReviewedBPF {
 		return inputsErr("sources.seccomp", "a seccomp file is refused unless the file states \"reviewed_bpf\": true; nothing here reviews a filter")
 	}
+	if d, sum := in.Sources.GitInfoDir, in.Sources.GitExcludeSHA256; d != "" || sum != "" {
+		if !lowerHexSHA256(sum) {
+			return inputsErr("sources.git_exclude_sha256", "must be 64 lower-case hex digits, given together with sources.git_info_dir")
+		}
+		if err := profile.CheckPath("sources.git_info_dir", d); err != nil {
+			return fromProfile(err)
+		}
+	}
 	if d := in.Sources.RenderGateDir; d != "" {
 		if in.Canary {
 			return inputsErr("sources.render_gate_dir", "is given in canary mode; only a managed start binds the render gate")
@@ -549,4 +570,9 @@ func boundEmptyMnt(runtimeRoot, layoutRole string) string {
 
 func boundSpecDir(runtimeRoot, layoutRole string) string {
 	return path.Join(boundFolder(runtimeRoot, layoutRole), specDirName)
+}
+
+// lowerHexSHA256 says that s is 64 lower-case hex digits.
+func lowerHexSHA256(s string) bool {
+	return len(s) == 64 && strings.Trim(s, "0123456789abcdef") == ""
 }

@@ -47,6 +47,13 @@
 // mountpoints package: a copy of the clone's config and of the regular files
 // of .git/info, and an empty hooks folder).
 //
+// In the user mode the inputs may name another source for the info folder
+// ([Inputs.GitInfoDir], the source role [RoleGitInfo]): a folder of the
+// system's, outside the state root, that holds the file exclude and nothing
+// else. The row stays where it is and stays read-only. The digest covers the
+// role, so it tells such a profile from one without the folder, and not the
+// lines of the file: the inputs of the start pin those.
+//
 // What this changes for the lead: the copies of config and info are read-only
 // binds of files the lead cannot write, so the lead cannot change the files
 // that are bound; a hook of the clone is not there, so a managed lead's tree

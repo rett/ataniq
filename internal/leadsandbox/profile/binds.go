@@ -37,6 +37,7 @@ const (
 	RoleGitIdentity     = "git-identity"
 	RoleTree            = "tree"
 	RoleGitMeta         = "git-meta"
+	RoleGitInfo         = "git-info"
 	RoleMirror          = "mirror"
 	RoleQargi           = "qargi"
 	RoleRecords         = "qargi-records"
@@ -197,9 +198,14 @@ func (in Inputs) table(treeInside, mirrorInside string) []Bind {
 		rw(treeInside, l.Tree(), RoleTree),
 	)
 	// The three protected git paths keep their targets in the tree, but their
-	// sources are Ataniq's copies, in a folder the lead cannot write.
+	// sources are Ataniq's copies, in a folder the lead cannot write. The
+	// info folder comes from GitInfoDir when the inputs name one.
 	for _, rel := range GitReadOnlyRel() {
-		t = append(t, ro(treeInside+"/"+rel, GitMetaSource(in.GitMeta, rel), RoleGitMeta, rel != ".git/config"))
+		src, role := GitMetaSource(in.GitMeta, rel), RoleGitMeta
+		if rel == gitInfoRel && in.GitInfoDir != "" {
+			src, role = in.GitInfoDir, RoleGitInfo
+		}
+		t = append(t, ro(treeInside+"/"+rel, src, role, rel != ".git/config"))
 	}
 	for _, p := range in.ExtraPlaceholders {
 		t = append(t, ro(treeInside+"/"+p.Rel, p.Source, RoleExtra, p.Dir))
