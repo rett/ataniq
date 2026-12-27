@@ -1374,10 +1374,10 @@ rate-limited) also offers
 "Try this page again", a fresh read of the same address. The page inventory and `nav_test.go` hold every page to
 this.
 
-On a phone the navigation is a compact bar at the top, in the header above its
-rule and in the page's flow: the brand and the links on one row, or the links
-on a row of their own on a narrow screen. Each link is a 44 px target; the current
-one is in the text colour, bold, not underlined and with a bar under it, so it
+On a phone the navigation is a compact row at the top, in the header above its
+rule and in the page's flow: the links stand under the brand, on a panel as
+wide as the page, and wrap when they do not fit. Each link is a 44 px target; the
+current one is in the text colour, bold and with a bar under it, so it
 is told apart without colour. Nothing is fixed to the screen, so the bar never
 covers the content, the keyboard or the home indicator, and needs no safe-area
 inset.
@@ -1392,6 +1392,8 @@ and scrolls vertically when the links need more room. The content is a column be
 most 44rem wide for reading (a card, a project page, the plan) and 60rem for a
 list (the card list, the project list: a page whose content holds a list of
 cards, by `:has(.cards)`; a browser without `:has` keeps it at 44rem). The
+notices between the header and the content (an open control window, a new
+passkey) stand in the content's column, above it, at the column's width. The
 layout is CSS only: a page is the same markup in the same order at every
 width, so the order of reading and of Tab does not change, and below 60rem
 every page keeps the phone's layout. The public pages keep their one centred

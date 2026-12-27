@@ -189,7 +189,8 @@ func TestSeatCardWithHostileLeadText(t *testing.T) {
 // writes a value writes it through text or lead (both Text), or through a
 // function that formats the app's own values, or is one of the few fields
 // the app itself fills: no template writes a daemon's or a lead's string any
-// other way.
+// other way. And no attribute of a tag starts right at the quote that ends
+// the one before it, which a browser reads and a validator does not.
 func TestSeatTemplatesShowOnlyThroughText(t *testing.T) {
 	control := map[string]bool{"if": true, "else": true, "end": true, "range": true, "with": true, "define": true, "template": true, "block": true}
 	formatters := map[string]bool{"text": true, "lead": true, "when": true, "until": true, "num": true, "short": true, "bindingTag": true, "cardHref": true, "pathsHref": true,
@@ -228,6 +229,17 @@ func TestSeatTemplatesShowOnlyThroughText(t *testing.T) {
 			}
 			t.Errorf("%s: {{%s}} writes a value that is not through Text", f, a)
 		}
+		for _, tag := range unspaced(string(b)) {
+			t.Errorf("%s: no space between two attributes: %s", f, tag)
+		}
+	}
+	for tag, bad := range map[string]bool{
+		`<p class="a"id="b">`: true, `<p class="{{if .A}}a{{end}}"id="b">`: true, `<p class="a"{{if .A}}hidden{{end}}>`: true,
+		`<p class="a" id="b">`: false, `<p id="{{qid .I "a"}}"{{if .A}} hidden{{end}}>"a"b</p>`: false,
+	} {
+		if got := len(unspaced(tag)) != 0; got != bad {
+			t.Errorf("%s: no space between two attributes is %t, want %t", tag, got, bad)
+		}
 	}
 	// The rule sees what it looks for.
 	for _, a := range []string{".Project", "printf \"%s\" .Line", "."} {
@@ -236,6 +248,23 @@ func TestSeatTemplatesShowOnlyThroughText(t *testing.T) {
 			t.Errorf("the rule takes {{%s}}", a)
 		}
 	}
+}
+
+var (
+	actionRe   = regexp.MustCompile(`(?s)\{\{.*?\}\}`)
+	unspacedRe = regexp.MustCompile(`="[^"]*"[A-Za-z]`)
+)
+
+// unspaced are the tags of a template in which a letter follows the quote
+// that ends an attribute, once the template's actions are taken out.
+func unspaced(tpl string) []string {
+	var out []string
+	for _, tag := range regexp.MustCompile(`<[a-zA-Z][^>]*>`).FindAllString(actionRe.ReplaceAllString(tpl, ""), -1) {
+		if unspacedRe.MatchString(tag) {
+			out = append(out, tag)
+		}
+	}
+	return out
 }
 
 // TestSeatLeadPrintsThroughText: a Lead printed by fmt, as a template prints

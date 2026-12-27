@@ -102,9 +102,12 @@
 {{end}}
 
 {{/* The banner every page behind a session but a problem page shows while a control window is open: the seat's own acts, which only reduce what the desk can do. */}}
-{{define "control-banner"}}{{if .Windows}}<section id="control-banner" class="banner flag" aria-labelledby="control-banner-h">
-<h2 id="control-banner-h">Desk control is open</h2>
-{{range .Windows}}<p>Desk control open since {{when .Opened}} for {{num .Leads}} {{if eq .Leads 1}}lead{{else}}leads{{end}} · {{num .Operations}} {{if eq .Operations 1}}operation{{else}}operations{{end}} <span class="meta">(reported by the AI host)</span>. Desk {{text .Principal maxName}}.</p>
+{{define "control-banner"}}{{if .Windows}}<section id="control-banner" class="strip" aria-labelledby="control-banner-h">
+<div class="strip-head">
+<h2 id="control-banner-h"><span class="ring" aria-hidden="true"></span>Desk control is open</h2>
+<p><a id="banner-desk" href="{{mount}}/control/">The desk page</a></p>
+</div>
+{{range .Windows}}<p>Desk control open since {{when .Opened}} for {{num .Leads}} {{if eq .Leads 1}}lead{{else}}leads{{end}} · {{num .Operations}} {{if eq .Operations 1}}operation{{else}}operations{{end}} <span class="meta">(reported by the AI host)</span>. <strong>Desk {{text .Principal maxName}}</strong>.</p>
 <form method="post" action="{{mount}}/control/act" class="acts">
 <input type="hidden" name="principal" value="{{.Principal}}">
 <input type="hidden" name="epoch" value="{{num .Epoch}}">
@@ -112,9 +115,8 @@
 <button type="submit" name="act" value="lock">Lock this desk</button>
 {{if not .BrakeOff}}<button type="submit" name="act" value="brake-off">Brake off for this desk</button>
 {{end}}</form>
-{{end}}<p><a id="banner-desk" href="{{mount}}/control/">The desk page</a></p>
-</section>
-{{end}}{{if .NewKeys}}<section id="new-keys-notice" class="banner flag" aria-labelledby="new-keys-h">
+{{end}}</section>
+{{end}}{{if .NewKeys}}<section id="new-keys-notice" class="strip flag" aria-labelledby="new-keys-h">
 <h2 id="new-keys-h">New passkey</h2>
 <p>{{num .NewKeys}} {{if eq .NewKeys 1}}passkey was{{else}}passkeys were{{end}} paired since you last looked. If you did not pair {{if eq .NewKeys 1}}it{{else}}them{{end}}, review {{if eq .NewKeys 1}}it{{else}}them{{end}} for removal. The Desk page lists the paired passkeys.</p>
 </section>

@@ -27,8 +27,9 @@
  *                 panel an edge that says something is --muted.
  *   seat's voice  --seat #09558a, #74c7f7: the spine marker, the seat tag and
  *                 Approve (--approve #09558a, #0e4a73; --approve-ink #ffffff;
- *                 --approve-edge #09558a, #74c7f7). Links take it too. Nowhere
- *                 else: the seat colour is never a state.
+ *                 --approve-edge #09558a, #74c7f7). Links take it too, and the
+ *                 bar of the page's own section in the navigation. Nowhere
+ *                 else: the seat colour is never a state of the desk.
  *   agent's voice --bubble #e9e4da, #2b2824; --bubble-ink #4f4a42, #cdc5b8;
  *                 --bubble-line #8a8478, #857d70. Low chroma, never the seat's
  *                 hue, never filled with a state colour. Text a lead wrote
@@ -124,54 +125,56 @@ body {
   overflow-wrap: anywhere;
 }
 
-header,
+/* The header is as wide as the page, with its text in line with the content's. */
+header {
+  padding: 0 max(16px, calc(50% - 19rem));
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+}
+
 main {
   max-width: 40rem;
   margin: 0 auto;
   padding-left: 16px;
   padding-right: 16px;
-}
-
-header {
-  padding-top: 12px;
-  padding-bottom: 12px;
-  border-bottom: 2px solid var(--line);
-}
-
-main {
   padding-top: 16px;
   padding-bottom: 32px;
 }
 
 .brand {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 6px;
+  min-height: 44px;
   margin: 0;
   font-size: 1rem;
   font-weight: 700;
   color: var(--muted);
 }
 
-/*
- * The main navigation, on the pages behind a session: plain links in the
- * header. On a phone it is a compact bar at the top, beside the brand or under
- * it, in the page's flow: it never covers the content and never sits by the
- * home indicator. Each link is a 44 px target. The current section's link is
- * in the text colour, bold, without an underline and with a bar under it
- * (beside it on a wide screen), so it is told apart without colour; a screen
- * reader hears aria-current.
- */
-header {
-  display: flex;
-  flex-wrap: wrap;
+.brand a {
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 0 16px;
+  min-width: 44px;
+  min-height: 44px;
 }
 
+/*
+ * The main navigation, on the pages behind a session: plain links in a row of
+ * the header, under the brand, that wraps when it does not fit. It is in the
+ * page's flow: it never covers the content and never sits by the home
+ * indicator. Each link is a 44 px target. The current section's link is in the
+ * text colour, bold, and with a bar in the seat's colour under it (beside it
+ * on a wide screen), so it is told apart without colour; a screen reader hears
+ * aria-current. The row reaches out by a link's own padding, so the first
+ * word is in line with the brand.
+ */
 .nav {
   display: flex;
   flex-wrap: wrap;
-  gap: 0 8px;
-  margin: 0;
+  gap: 0 4px;
+  margin: 0 -10px;
   padding: 0;
   list-style: none;
 }
@@ -181,14 +184,22 @@ header {
   align-items: center;
   min-width: 44px;
   min-height: 44px;
-  padding: 0 8px;
+  padding: 0 10px;
+  color: var(--muted);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.nav a:hover {
+  color: var(--fg);
+  text-decoration: underline;
 }
 
 .nav a[aria-current="page"] {
   color: var(--fg);
   font-weight: 700;
   text-decoration: none;
-  box-shadow: inset 0 -3px 0 var(--fg);
+  box-shadow: inset 0 -3px 0 var(--seat);
 }
 
 /* The skip link: the first control of a page with the navigation, out of
@@ -313,6 +324,98 @@ a {
 .banner strong {
   color: var(--warn);
   letter-spacing: 0.04em;
+}
+
+/*
+ * The strip between the header and the content, as wide as the page, while a
+ * control window is open: a ring and a word say the state, beside the colour of
+ * a warning; then each window's facts, and its acts. It is in the page's flow,
+ * so it covers nothing, and all of it is always there. The notice of a new
+ * passkey stands in the same place, in the danger colour.
+ */
+.strip {
+  padding: 4px max(16px, calc(50% - 19rem)) 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+  box-shadow: inset 5px 0 0 var(--warn);
+}
+
+.strip.flag {
+  padding-top: 12px;
+  box-shadow: inset 5px 0 0 var(--stop);
+}
+
+.strip h2 {
+  margin: 0;
+  font-size: 1rem;
+  line-height: 1.5;
+}
+
+.strip p {
+  margin: 0;
+}
+
+.strip form + p {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.strip-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0 16px;
+}
+
+.strip-head h2 {
+  color: var(--warn);
+}
+
+.strip-head a {
+  display: flex;
+  align-items: center;
+  min-width: 44px;
+  min-height: 44px;
+}
+
+.ring {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  margin-right: 8px;
+  border: 2px solid;
+  border-radius: 6px;
+}
+
+/* Who reported a count, inside a sentence: the sentence goes on in its line. */
+.strip .meta,
+.fact-group > p .meta {
+  display: inline;
+}
+
+/*
+ * The seat's own acts on a desk. Each only takes something from the desk, or
+ * asks for a card, so none is filled as Approve is. Side by side where they
+ * fit, else one under the other.
+ */
+.acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.acts button {
+  width: auto;
+  min-width: 44px;
+  max-width: 100%;
+  padding: 8px 12px;
+  border-color: var(--muted);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fg);
 }
 
 .cards,
@@ -564,6 +667,58 @@ pre {
   .fact-group .facts dd:not(:first-of-type) {
     border-top: 1px solid var(--hair);
   }
+}
+
+/*
+ * The Desk page's groups: panels one under the other, a sentence between a
+ * group's name and its panels, the seat's acts at the foot of the panel they
+ * belong to, and a waiting card, whose whole panel is its link.
+ */
+.stack {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.fact-group > p {
+  margin: 0;
+  padding: 0 16px 12px;
+}
+
+.fact-group .panel {
+  margin: 0;
+  padding: 16px;
+}
+
+/* Two corners deep under the facts' panel, so the two are one. */
+.fact-group .acts {
+  margin-top: -12px;
+  padding: 16px;
+  border-radius: 6px;
+  background: var(--panel);
+}
+
+.ask {
+  display: block;
+  min-height: 44px;
+  color: var(--fg);
+  text-decoration: none;
+}
+
+.ask .what {
+  font-size: 1.25rem;
+  line-height: 1.25;
+  text-decoration: underline;
+}
+
+.ask .what::first-letter {
+  text-transform: uppercase;
+}
+
+.ends {
+  margin: 16px 4px 0;
 }
 
 /*
@@ -1105,23 +1260,38 @@ button.stop {
  * layout gives their body the class nav-page) change; the public pages keep
  * their one centred column. The markup and its order are the same at every
  * width, and below this one every page keeps the phone's layout.
+ *
+ * What stands between the header and the content (the notice of an open
+ * control window, the one of a new passkey) is in the content's column, above
+ * it: the rail has the left column in every row, and the last of the three
+ * rows takes what the rail is taller by, so no notice is stretched.
  */
 @media (min-width: 60rem) {
   .nav-page {
     display: grid;
     grid-template-columns: 14rem minmax(0, 1fr);
+    grid-template-rows: auto auto 1fr;
     align-items: start;
   }
 
+  .nav-page > section,
+  .nav-page > main {
+    grid-column: 2;
+  }
+
+  .nav-page > section {
+    padding-left: 32px;
+    padding-right: 32px;
+  }
+
   .nav-page > header {
+    grid-column: 1;
+    grid-row: 1 / -1;
     position: sticky;
     top: 0;
-    display: block;
-    max-width: none;
     height: 100vh;
     height: 100dvh;
     overflow-y: auto;
-    margin: 0;
     padding: 24px 16px;
     border-bottom: 0;
     border-right: 2px solid var(--line);
@@ -1130,7 +1300,7 @@ button.stop {
   .nav-page .nav {
     flex-direction: column;
     gap: 4px;
-    margin-top: 24px;
+    margin: 12px 0 0;
   }
 
   .nav-page .nav a {
@@ -1138,7 +1308,7 @@ button.stop {
   }
 
   .nav-page .nav a[aria-current="page"] {
-    box-shadow: inset 4px 0 0 var(--fg);
+    box-shadow: inset 4px 0 0 var(--seat);
   }
 
   .nav-page > main {

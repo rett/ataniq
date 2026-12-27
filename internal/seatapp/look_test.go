@@ -171,7 +171,7 @@ func TestStyleSheet(t *testing.T) {
 			// colour's edge on the ground is above. Then the code panel's
 			// text and its label.
 			{"fg", "panel", 7}, {"muted", "panel", 4.5}, {"stop", "panel", 4.5}, {"seat", "panel", 4.5},
-			{"ok", "panel", 3}, {"warn", "panel", 3}, {"focus", "panel", 3},
+			{"ok", "panel", 3}, {"warn", "panel", 4.5}, {"focus", "panel", 3},
 			{"fg", "tint", 7}, {"muted", "tint", 4.5}, {"seat", "tint", 4.5}, {"focus", "tint", 3},
 		} {
 			if got := contrast(v[c.a], v[c.b]); got < c.min {
@@ -307,6 +307,15 @@ func TestStyleSheetNavigation(t *testing.T) {
 			t.Errorf("the current link lacks %q, a mark that is not a colour", want)
 		}
 	}
+	// The row wraps in the page's flow, so no link is lost in large text, and
+	// the header's one other link is as tall as the row's.
+	row := ruleOf(t, css, "\n.nav {")
+	if !strings.Contains(row, "flex-wrap: wrap;") || strings.Contains(row, "overflow") || strings.Contains(row, "position") {
+		t.Errorf("the row of links does not wrap in the page's flow:\n%s", row)
+	}
+	if brand := ruleOf(t, css, "\n.brand a {"); !strings.Contains(brand, "min-height: 44px;") || !strings.Contains(brand, "min-width: 44px;") {
+		t.Errorf("the link beside the brand lacks a 44 px target:\n%s", brand)
+	}
 }
 
 // ruleOf is the text of the first rule of the style sheet that opens with
@@ -357,6 +366,41 @@ func TestStyleSheetWideScreen(t *testing.T) {
 	}
 	if n, in := strings.Count(css, ".nav-page"), strings.Count(wide, ".nav-page"); n != in {
 		t.Errorf("%d of %d rules of .nav-page outside the wide block", n-in, n)
+	}
+}
+
+// TestStyleSheetWideNotices checks where the wide screen puts the notices
+// between the header and the content: in the content's column, above it, and
+// never in the rail's, in a grid with a row for each of them and one for the
+// content. Then that a page holds nothing there but such sections, at most
+// two, so the rule reaches all of it.
+func TestStyleSheetWideNotices(t *testing.T) {
+	state := twoWindowState()
+	state.Credentials[0].New = true
+	r, _, s := controlRig(t, state)
+	wide := mediaBlock(r.do("GET", "/static/app.css", nil, nil).Body.String(), "@media (min-width: 60rem)")
+	for head, wants := range map[string][]string{
+		".nav-page {":          {"grid-template-columns: 14rem minmax(0, 1fr);", "grid-template-rows: auto auto 1fr;", "align-items: start;"},
+		".nav-page > header {": {"grid-column: 1;", "grid-row: 1 / -1;"},
+		".nav-page > section,\n  .nav-page > main {": {"grid-column: 2;"},
+	} {
+		rule := ruleOf(t, wide, head)
+		for _, want := range wants {
+			if !strings.Contains(rule, want) {
+				t.Errorf("%s lacks %q", head, want)
+			}
+		}
+	}
+	sections := regexp.MustCompile(`(?s)<section [^>]*>.*?</section>`)
+	for _, path := range []string{"/cards/", "/cards/" + ctlWindowID, "/control/"} {
+		_, between, _ := strings.Cut(r.body(t, path, s), "</header>")
+		between, _, _ = strings.Cut(between, "<main")
+		if n := len(sections.FindAllString(between, -1)); n != 2 {
+			t.Errorf("%s: %d notices before the content, want the window's and the passkey's", path, n)
+		}
+		if rest := strings.TrimSpace(sections.ReplaceAllString(between, "")); rest != "" {
+			t.Errorf("%s: before the content, and in no section: %s", path, rest)
+		}
 	}
 }
 
