@@ -107,7 +107,8 @@ func (a *app) controlStateNow(c Control) (ControlState, error) {
 	return st, err
 }
 
-// controlForget drops the banner's state: the next page asks again.
+// controlForget drops the state kept for the banner and the Now page, after an
+// act or the decision of a control card: the next page asks again.
 func (a *app) controlForget() {
 	a.ctl.mu.Lock()
 	a.ctl.have = false

@@ -353,6 +353,47 @@ func TestNowPageReadsTheStateOnce(t *testing.T) {
 	}
 }
 
+// TestNowPageAfterADecision: once a control card was decided on the phone, the
+// next page reads the state again and does not list the card, although the state
+// kept from before is still fresh; so too when the answer to the decision was an
+// error, which can leave it taken. The decision of a project card drops nothing.
+func TestNowPageAfterADecision(t *testing.T) {
+	for _, tc := range []struct {
+		name, card string
+		err        error
+		reads      int
+	}{
+		{"a control card", ctlStartID, nil, 2},
+		{"a control card, no answer", ctlStartID, ErrOutcomeUnknown, 2},
+		{"a project card", testCardID, nil, 1},
+	} {
+		r, f, s := controlRig(t, openWindowState())
+		r.daemon.card = sampleCard()
+		if lines := deskLines(t, r.body(t, cardsPath, s)); !slices.Contains(lines, ctlStartID) {
+			t.Fatalf("%s: the request does not wait: %q", tc.name, lines)
+		}
+		r.body(t, "/cards/"+tc.card, s)
+		id := r.challengeOf(t, s, `{"card":"`+tc.card+`","action":"deny","signed_off":[],"reason":""}`)
+		r.daemon.mu.Lock()
+		r.daemon.decideErr = tc.err
+		r.daemon.mu.Unlock()
+		r.postWith("/api/decide", decideBodyOf(id, testCredentialID), s)
+		if _, sent := r.daemon.decideCounts(); sent != 1 {
+			t.Fatalf("%s: %d decisions sent", tc.name, sent)
+		}
+		f.mu.Lock()
+		f.state.Pending = nil
+		f.mu.Unlock()
+		lines := deskLines(t, r.body(t, cardsPath, s))
+		if waits := slices.Contains(lines, ctlStartID); waits != (tc.reads == 1) || slices.Contains(lines, "# Desk requests none waiting") == waits {
+			t.Errorf("%s: the page after it: %q", tc.name, lines)
+		}
+		if n := f.stateReads(); n != tc.reads {
+			t.Errorf("%s: the state was read %d times, want %d", tc.name, n, tc.reads)
+		}
+	}
+}
+
 // TestNowPageNeedsAttention: a held card and a record whose outcome is not
 // known stand under "Needs attention", between what waits and what is recent,
 // with every fact of their rows, and nowhere else. The held card is still
