@@ -1997,7 +1997,7 @@ and the sandbox and egress words, is the same.
 | Skills | none: an empty pack list |
 | Git identity | `Ataniq lead (PROJECT)`, `PROJECT-lead@invalid` |
 | Start card | the name `claude`, the build `2.1.351`, the permission mode `acceptEdits`, the class `accept-edits` and the budget of `--budget` |
-| Profile digest | its own constant, held to the holder's by the same test. The work settings have another one, held by a test of `packs/claude` |
+| Profile digest | its own constant, held to the holder's by the same test. The work settings have another one, held in the same way by the tests of `internal/leadholder/sandboxstart` |
 
 The switches in the environment bind the client's own features and are no
 control on a program the lead runs. `CLAUDE_CODE_ACCESSIBILITY` keeps the
@@ -3621,5 +3621,6 @@ The targeted check of the kit is `sh scripts/go-tool.sh test ./tests/ -run
 DevLaunchAgentKit` after doctor, with the golden's own tests in
 `internal/managedprovision` and `internal/leadholder/sandboxstart` (`-run
 TestAgentKitGolden`) holding it to the code that reads root's file on the host, and
-`./packs/claude/ -run Settings` for the two settings files and the profile digests of
-the work settings.
+`./packs/claude/ -run Settings` for the two settings files. `-run TestAgentKit` in
+`internal/leadholder/sandboxstart` also holds the two profile digests of the work
+settings.
