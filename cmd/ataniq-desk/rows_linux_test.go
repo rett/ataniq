@@ -244,3 +244,65 @@ func TestDeskRuleText(t *testing.T) {
 		t.Errorf("the marks take %s cells", w)
 	}
 }
+
+// The keys stand in groups. A narrow footer drops whole keys, the least important
+// first, in the order that the footer had before it had groups. So it names each
+// key that the ungrouped one named in full at the same width.
+func TestDeskFooterKeys(t *testing.T) {
+	now := time.Now()
+	s := openViewScreen(t, nil, now)
+	launch := s.row().Launch.ID()
+	for i := range 2 {
+		p := pendingCommand{target: s.row().Target, result: "unknown"}
+		p.Op, p.Command.CommandID, p.Command.Launch = clientapi.OpLeadSend, strings.Repeat("0a", 15)+fmt.Sprintf("%02d", i), launch
+		s.pending.add(p)
+	}
+	for cols, want := range map[int]string{
+		160: "r receipt  n next 2/2  j/k select  v view │ s request start  x stop  m message  b brake-stop  i interrupt │ c close window │ q quit  L lock desk",
+		80:  "r receipt  n next 2/2  j/k select  v view │ s request start  x stop │ q quit",
+		60:  "r receipt  n next 2/2  j/k select  v view │ q quit",
+		24:  "r receipt  n next 2/2",
+	} {
+		if got := s.paintedAt(testRows, cols, now)[testRows-1]; got != want {
+			t.Errorf("%d columns: %q, want %q", cols, got, want)
+		}
+	}
+
+	// Every set of offered keys at every width.
+	order := []string{"r receipt", "n next 1/8", "j/k select", quitHint, "v view", "w request window", "s request start", "s start", "x stop",
+		"m message", "b brake-stop", "i interrupt", "c close window", "L lock desk", playHint}
+	groups := []keyGroup{keysLook, keysLook, keysLook, keysDesk, keysLook, keysWindow, keysLead, keysLead, keysLead,
+		keysLead, keysLead, keysLead, keysWindow, keysDesk, keysLook}
+	for set := range 1 << len(order) {
+		if set%7 != 0 && set != 1<<len(order)-1 {
+			continue // enough, and quick
+		}
+		var hints []keyHint
+		var texts []string
+		for i, text := range order {
+			if set&(1<<i) != 0 {
+				hints, texts = append(hints, keyHint{groups[i], text}), append(texts, text)
+			}
+		}
+		for _, cols := range []int{24, 40, 53, 80, 100, 160} {
+			got := footerKeys(hints, cols)
+			if deskgrid.TextWidth(got) > cols {
+				t.Fatalf("%d columns: %q", cols, got)
+			}
+			var named []string
+			if got != "" {
+				named = strings.Split(strings.ReplaceAll(got, groupSpace, keySpace), keySpace)
+			}
+			width := 0
+			for i, text := range texts {
+				width += len(text)
+				if inOld, inNew := width <= cols, i < len(named); inOld && !inNew {
+					t.Fatalf("%d columns: %q lost %q", cols, got, text)
+				} else if inNew && !strings.Contains(keySpace+strings.Join(named, keySpace)+keySpace, keySpace+text+keySpace) {
+					t.Fatalf("%d columns: %q kept a less important key than %q", cols, got, text)
+				}
+				width += len(footerSpace)
+			}
+		}
+	}
+}

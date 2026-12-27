@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"strings"
 
 	"ataniq/internal/terminalconsole/deskgrid"
@@ -63,4 +64,82 @@ func shortInstance(name string) string {
 		return ""
 	}
 	return name[:8] + "…"
+}
+
+// keyGroup is the group of the footer that a key stands in.
+type keyGroup uint8
+
+const (
+	keysLook   keyGroup = iota // what the desk shows
+	keysLead                   // what acts on the selected lead
+	keysWindow                 // the control window
+	keysDesk                   // the desk itself
+	keyGroups
+)
+
+type keyHint struct {
+	group keyGroup
+	text  string
+}
+
+const (
+	quitHint = "q quit"
+	// footerSpace is between a note on a key and the keys. A gap between two
+	// groups is as wide.
+	footerSpace = "   "
+	groupSpace  = " │ "
+	keySpace    = "  "
+)
+
+// keyHints are the footer's keys that v offers, in the order of their priority:
+// a narrow footer drops them from the end.
+func (s *deskScreen) keyHints(v deskView) []keyHint {
+	var hints []keyHint
+	add := func(group keyGroup, text string) { hints = append(hints, keyHint{group, text}) }
+	if s.waiting == "" && s.pending.count > 0 {
+		if s.pending.current().Op == "" {
+			add(keysLook, "n pending")
+		} else {
+			add(keysLook, "r receipt")
+			if s.pending.canCycle() {
+				add(keysLook, fmt.Sprintf("n next %d/%d", s.pending.cursor+1, s.pending.count))
+			}
+		}
+	}
+	if v.Select {
+		add(keysLook, "j/k select")
+	}
+	add(keysDesk, quitHint)
+	for _, b := range bindings {
+		if v.Ops.has(b.op) {
+			add(b.group, string(b.key)+" "+b.label)
+		}
+	}
+	if v.Play {
+		add(keysLook, playHint) // last: it takes no room from a key that acts
+	}
+	return hints
+}
+
+// footerKeys lays out the first of the hints that fit together on cols columns, by
+// group. A hint is whole or not there.
+func footerKeys(hints []keyHint, cols int) string {
+	for ; len(hints) > 0; hints = hints[:len(hints)-1] {
+		var groups []string
+		for group := range keyGroups {
+			var keys []string
+			for _, h := range hints {
+				if h.group == group {
+					keys = append(keys, h.text)
+				}
+			}
+			if keys != nil {
+				groups = append(groups, strings.Join(keys, keySpace))
+			}
+		}
+		if text := strings.Join(groups, groupSpace); deskgrid.TextWidth(text) <= cols {
+			return text
+		}
+	}
+	return ""
 }

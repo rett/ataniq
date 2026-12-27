@@ -796,9 +796,10 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 	if s.promptLive() && v.Ops.has(s.confirm.Op) {
 		line, lineStyle = s.confirmationLine(), deskgrid.Reverse
 	}
-	help := "q quit"
-	if v.Select {
-		help = "j/k select   " + help
+	var help string
+	noteWidth := 0 // of a note on a key, with the space after it
+	if s.missed != noKeyNote {
+		noteWidth = len(s.missed.words()) + len(footerSpace)
 	}
 	if line != "" {
 		if s.fitsAt(rows, cols, now) {
@@ -816,34 +817,17 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 			// Another result has the row above.
 			line = strings.Join(s.resultRows(unsentNote, s.unsent.lead, cols), "  ")
 		}
-		if s.waiting == "" && s.pending.count > 0 {
-			if pending.Op == "" {
-				help = "n pending   " + help
-			} else if s.pending.canCycle() {
-				help = fmt.Sprintf("r receipt  n next %d/%d   ", s.pending.cursor+1, s.pending.count) + help
-			} else {
-				help = "r receipt   " + help
-			}
-		}
-		var hints []string
-		for _, b := range bindings {
-			if v.Ops.has(b.op) {
-				hints = append(hints, string(b.key)+" "+b.label)
-			}
-		}
-		if v.Play {
-			hints = append(hints, playHint) // last: it takes no room from a key that acts
-		}
-		if len(hints) > 0 {
-			help += "   " + strings.Join(hints, "   ")
-		}
+		help = footerKeys(s.keyHints(v), cols-noteWidth)
 	}
 	if s.submitting != nil {
-		help = "q quit"
+		help = quitHint
 	}
 	if s.missed != noKeyNote && s.compose == nil {
 		// In the footer it hides no receipt, code or confirmation.
-		withNote := s.missed.words() + "   " + help
+		withNote := s.missed.words()
+		if help != "" {
+			withNote += footerSpace + help
+		}
 		switch {
 		case s.promptLive() && len(withNote) > cols:
 			help = s.missed.atPrompt() // the way to cancel stays visible
@@ -908,16 +892,19 @@ func confirmationFits(rows, cols, width int) bool {
 	return deskFrameFits(rows, cols) && width <= min(cols, deskgrid.MaxCols)
 }
 
+// bindings are in the order in which a narrow footer keeps them.
 var bindings = []struct {
 	key       byte
 	label, op string
+	group     keyGroup
 }{
-	{'v', "view", viewwire.OpViewOpen}, {'w', "request window", clientapi.OpWindowRequest},
-	{'s', "request start", clientapi.OpStartRequest}, {'s', "start", clientapi.OpLeadStart},
-	{'x', "stop", clientapi.OpLeadStop}, {'m', "message", clientapi.OpLeadSend}, {'b', "brake-stop", clientapi.OpBrakeStop},
-	// After the stops, whose hints a narrow footer then cuts no sooner.
-	{'i', "interrupt", clientapi.OpLeadInterrupt},
-	{'c', "close window", clientapi.OpWindowClose}, {'L', "lock desk", clientapi.OpDeskLock},
+	{'v', "view", viewwire.OpViewOpen, keysLook}, {'w', "request window", clientapi.OpWindowRequest, keysWindow},
+	{'s', "request start", clientapi.OpStartRequest, keysLead}, {'s', "start", clientapi.OpLeadStart, keysLead},
+	{'x', "stop", clientapi.OpLeadStop, keysLead}, {'m', "message", clientapi.OpLeadSend, keysLead},
+	{'b', "brake-stop", clientapi.OpBrakeStop, keysLead},
+	// After the stops, whose hints a narrow footer then drops no sooner.
+	{'i', "interrupt", clientapi.OpLeadInterrupt, keysLead},
+	{'c', "close window", clientapi.OpWindowClose, keysWindow}, {'L', "lock desk", clientapi.OpDeskLock, keysDesk},
 }
 
 // playHint is the footer's word on p, which is no binding: it asks the daemon for

@@ -231,7 +231,7 @@ func TestPlaybackHeader(t *testing.T) {
 			pane := playPane(rows, cols)
 			words := []string{
 				"ataniq-desk   control window open   epoch 7", "live output   1/1   tools/lead", "Brake-stop tools/lead? y",
-				"y confirm   any other key cancels", "j/k select   q quit   v view   x stop",
+				"y confirm   any other key cancels", "j/k select  v view │ x stop │ q quit",
 				strings.Repeat(" ", cols), "\x1b[1;1H\x1b[2K", "waiting for screen", " LIVE   ",
 			}
 			hostile := &deskgrid.Grid{}
@@ -317,8 +317,8 @@ func TestPlaybackPaintOwnRows(t *testing.T) {
 		s.play = shownPlayback(d)
 		lines := s.paintedAt(testRows, testCols, now)
 		frame := strings.Join(lines, "\n")
-		for _, text := range append([]string{"ataniq-desk", "q quit   v view"}, tc.texts...) {
-			if name == "prompt" && strings.HasSuffix(text, "v view") {
+		for _, text := range append([]string{"ataniq-desk", "v view │ q quit"}, tc.texts...) {
+			if name == "prompt" && strings.HasPrefix(text, "v view") {
 				continue // the prompt's keys take its place
 			}
 			if !strings.Contains(ordinary, text) {

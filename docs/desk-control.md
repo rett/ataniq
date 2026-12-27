@@ -221,6 +221,17 @@ top:
    result.
 8. The keys, plain.
 
+The keys stand in four groups with a `│` between them: look (`r`, `n`, `j/k`, `v`,
+`p`), lead (`s`, `x`, `m`, `b`, `i`), window (`w`, `c`) and desk (`q`, `L`). The
+footer names only keys that the desk offers now. Where they do not all fit, it
+drops whole keys and keeps the others in their groups. It keeps them in this
+order: `r`, `n`, `j/k`, `q`, `v`, `w`, `s`, `x`, `m`, `b`, `i`, `c`, `L`, `p`. A key
+that the footer has no room for works all the same.
+
+```text
+v view │ s request start  x stop  m message  b brake-stop │ c close window │ q quit  L lock desk
+```
+
 The rules stand on rows that the desk keeps anyway, so the pane has the size it
 would have without them.
 
@@ -415,8 +426,8 @@ phone card and leaves no trace in any journal, so with playback on anyone at the
 desk can play what the folder still holds of a lead's screens.
 
 With playback on, press `p` to play the recording of the
-selected lead. The footer shows `p recording` as its last hint. On a narrow
-terminal the end of the footer is cut, and `p` works all the same. An open view
+selected lead. The footer shows `p recording` after the hint of `v`. A narrow
+terminal drops this hint first, and `p` works all the same. An open view
 is closed first and does not open again by itself. The recording starts at the
 newest segment that the desk can read, whatever launch the row shows.
 
