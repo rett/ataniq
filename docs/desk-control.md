@@ -205,6 +205,31 @@ A project that root removed with the remove kit shows `Removed project`. Such
 rows come last in the selection. Every key works on them as on any row, and the
 row stays because the project's registration at the home is kept.
 
+The desk's own rows are told apart by weight, by a rule and by reverse video.
+None of them has a colour, so a terminal without colours shows all of it. From the
+top:
+
+1. The status of the connection and of the control window, in bold.
+2. The selected lead, plain.
+3. A rule, or the code to compare with the phone. That row is bold and reversed
+   over its whole width, and no other row is both. While the code waits, only a
+   confirmation that you open is reversed too.
+4. The lead's pane. A lead draws only there.
+5. The launch details. Their first row stands in a rule and ends the pane.
+6. The last result, in bold, or a plain hint. The row can be empty.
+7. An open confirmation, reversed. Otherwise the row is empty or holds a second
+   result.
+8. The keys, plain.
+
+The rules stand on rows that the desk keeps anyway, so the pane has the size it
+would have without them.
+
+The selection row ends with the lead's instance, the name of its home. Where a
+long hexadecimal instance does not fit, the row shows its first eight digits and
+`…`, and row 6 shows the whole of it after `Instance`. While that row holds
+something else, or the terminal has no room for the whole, the selection row shows
+as many digits as fit.
+
 The selection row shows `waiting for screen`, `live output` or a view error
 before the lead role. See [the screen of a view](#the-screen-of-a-view).
 The `stale` warning stays first even when the role is long.

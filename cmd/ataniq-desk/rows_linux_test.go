@@ -1,0 +1,246 @@
+package main
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"ataniq/internal/clientapi"
+	"ataniq/internal/terminalconsole/deskgrid"
+	"ataniq/internal/terminalconsole/leadctl/desk"
+	"ataniq/internal/viewwire"
+
+	"github.com/charmbracelet/x/vt"
+)
+
+// openViewScreen is a desk of two leads. Its window for the first is open, and the
+// view of that lead shows g.
+func openViewScreen(t *testing.T, g *deskgrid.Grid, now time.Time) *deskScreen {
+	s := viewScreen(t, g)
+	row := &s.rows[0]
+	row.Authority = strings.Repeat("4f81c2d0", 8)
+	row.Target = row.DirectoryTarget.ID()
+	count, expires := 2, now.Add(time.Hour)
+	launch := row.Launch.ID()
+	other := *row
+	other.ProjectID, other.LeadRole = "other", "other/lead"
+	other.Target = other.DirectoryTarget.ID()
+	s.rows = append(s.rows, other)
+	s.caps = clientapi.TargetCapabilities{
+		"directory": {clientapi.OpDirectoryList, clientapi.OpWindowClose, clientapi.OpDeskLock},
+		row.Target: {viewwire.OpViewOpen, clientapi.OpWindowStatus, clientapi.OpBrakeStop, clientapi.OpLeadStop, clientapi.OpStartRequest,
+			clientapi.OpLeadSend, clientapi.OpLeadInterrupt},
+	}
+	s.requestID, s.requestTarget, s.requestLaunch, s.opened = windowID, row.Target, launch, true
+	s.status = statusRead{Outcome: readOK, DeskWindowStatus: clientapi.DeskWindowStatus{
+		Target: row.Target, Launch: launch, WindowLaunch: &launch, OpenedRequest: windowID, Epoch: 14, ExpiresAt: &expires,
+		Coordinators: &count, OfferedOps: []string{"stop", "start", clientapi.WindowOpSend, clientapi.WindowOpInterrupt},
+	}}
+	return s
+}
+
+// deskStates are the states of the ordinary screen in which the lead's pane shows.
+func deskStates(now time.Time) map[string]func(*deskScreen) {
+	return map[string]func(*deskScreen){
+		"view": func(s *deskScreen) {
+			s.requestID, s.opened, s.status = "", false, statusRead{Outcome: readOK, DeskWindowStatus: clientapi.DeskWindowStatus{
+				Target: s.row().Target, Launch: s.row().Launch.ID(), Coordinators: s.status.Coordinators}}
+			s.caps[s.row().Target] = []string{viewwire.OpViewOpen, clientapi.OpWindowStatus, clientapi.OpWindowRequest, clientapi.OpBrakeStop}
+		},
+		"window waiting": func(s *deskScreen) {
+			s.opened = false
+			s.card = clientapi.DeskCard{ID: windowID, Code: "K7Q-4MZ", Expires: now.Add(time.Minute)}
+			s.status = statusRead{Outcome: readOK, DeskWindowStatus: clientapi.DeskWindowStatus{
+				Target: s.row().Target, Launch: s.row().Launch.ID(), PendingID: windowID, ShortCode: "K7Q-4MZ"}}
+		},
+		"window open": func(*deskScreen) {},
+		"confirmation": func(s *deskScreen) {
+			s.confirm = desk.Confirmation{Selection: s.selectionFor(clientapi.OpLeadStop), Op: clientapi.OpLeadStop}
+			s.generation = new(confirmationGeneration)
+		},
+		"result": func(s *deskScreen) { s.note = "lead.send: sent (" + strings.Repeat("0a", 16) + ")" },
+		"locked": func(s *deskScreen) {
+			s.requestID, s.opened, s.status = "", false, statusRead{Outcome: readOK, DeskWindowStatus: clientapi.DeskWindowStatus{
+				Target: s.row().Target, Launch: s.row().Launch.ID(), Locked: true}}
+			s.caps[s.row().Target] = []string{viewwire.OpViewOpen, clientapi.OpWindowStatus, clientapi.OpBrakeStop}
+		},
+	}
+}
+
+// The lead's pane has the rows and columns it had before the desk's rows got
+// their look: from row 4, with two rows of launch details on 80 columns and one
+// on 160. The lead fills it to the last cell and draws nowhere else.
+func TestDeskPaneSize(t *testing.T) {
+	now := time.Now()
+	for _, size := range []struct{ rows, cols, pane int }{{24, 80, 16}, {24, 160, 17}, {14, 80, 6}, {14, 160, 7}, {50, 80, 42}, {50, 160, 43}} {
+		full := strings.Repeat("#", size.cols)
+		for name, change := range deskStates(now) {
+			s := openViewScreen(t, textGrid(size.pane, full+"##"), now)
+			change(s)
+			for i, line := range s.paintedAt(size.rows, size.cols, now) {
+				inPane := i+1 >= 4 && i+1 < 4+size.pane
+				if inPane != (line == full) || !inPane && strings.Contains(line, "#") {
+					t.Errorf("%s at %dx%d: row %d is %q", name, size.rows, size.cols, i+1, line)
+				}
+			}
+			if pane, _ := deskPane(s.row(), size.rows, size.cols, 1); pane != (deskgrid.Rect{Row: 4, Col: 1, Rows: size.pane, Cols: size.cols}) {
+				t.Errorf("%s at %dx%d: a view opens with the pane %+v", name, size.rows, size.cols, pane)
+			}
+		}
+	}
+}
+
+// rowStyle is the attributes that every cell of a painted row has, and whether
+// one of its cells has a colour.
+func rowStyle(t *testing.T, e *vt.Emulator, row, cols int) (deskgrid.Attrs, bool) {
+	t.Helper()
+	var attrs deskgrid.Attrs
+	colour := false
+	for x := range cols {
+		c := e.CellAt(x, row-1)
+		if c == nil {
+			t.Fatalf("row %d has no cell %d", row, x+1)
+		}
+		if a := convertAttrs(c.Style); x == 0 {
+			attrs = a
+		} else if a != attrs {
+			t.Fatalf("row %d changes its attributes at column %d", row, x+1)
+		}
+		colour = colour || c.Style.Fg != nil || c.Style.Bg != nil
+	}
+	return attrs, colour
+}
+
+// The desk's rows are told apart by weight, a rule or reverse video, and none has
+// a colour. The code to compare is the only row that is bold and reversed, and
+// beside it only a confirmation is reversed.
+func TestDeskRowStyles(t *testing.T) {
+	now := time.Now()
+	const rows = 24
+	const boldBar = deskgrid.Bold | deskgrid.Reverse
+	for _, cols := range []int{80, 160} {
+		for name, change := range deskStates(now) {
+			s := openViewScreen(t, textGrid(30, "$ made-up output"), now)
+			change(s)
+			lines := s.paintedAt(rows, cols, now)
+			e := vt.NewEmulator(cols, rows)
+			e.Write(append([]byte("\x1b[?7l"), s.paint(rows, cols, now)...))
+			pane, details := deskPane(s.row(), rows, cols, 1)
+			want := map[int]deskgrid.Attrs{1: deskgrid.Bold, 2: 0, 3: 0, rows - 2: 0, rows - 1: 0, rows: 0}
+			for i := range details {
+				want[pane.Row+pane.Rows+i] = 0
+			}
+			switch name {
+			case "window waiting":
+				want[3] = boldBar
+			case "confirmation":
+				want[rows-1] = deskgrid.Reverse
+			case "result":
+				want[rows-2] = deskgrid.Bold
+			}
+			for row, attrs := range want {
+				if got, colour := rowStyle(t, e, row, cols); got != attrs || colour {
+					t.Errorf("%s, %d columns: row %d has the attributes %b and a colour %v, want %b: %q", name, cols, row, got, colour, attrs, lines[row-1])
+				}
+			}
+			e.Close()
+			if code := strings.Contains(lines[2], "K7Q-4MZ"); code != (name == "window waiting") || !code && lines[2] != strings.Repeat("─", cols) {
+				t.Errorf("%s, %d columns: row 3 is %q", name, cols, lines[2])
+			}
+			if below := lines[pane.Row+pane.Rows-1]; !strings.HasPrefix(below, "── Recorded launch epoch 12  intent "+strings.Repeat("a", 32)) || !strings.HasSuffix(below, " ───────────") && cols == 80 || deskgrid.TextWidth(below) != cols {
+				t.Errorf("%s, %d columns: the row below the pane is %q", name, cols, below)
+			}
+		}
+	}
+}
+
+// Whatever a lead draws, the desk's rows are the same bytes.
+func TestDeskLeadStaysInPane(t *testing.T) {
+	now := time.Now()
+	for _, size := range [][2]int{{8, 24}, {14, 40}, {24, 80}, {50, 160}} {
+		rows, cols := size[0], size[1]
+		for name, change := range deskStates(now) {
+			screen := func(g *deskgrid.Grid) map[int]string {
+				s := openViewScreen(t, g, now)
+				change(s)
+				return paintedRows(t, s.paint(rows, cols, now))
+			}
+			pane, _ := deskPane(openViewScreen(t, nil, now).row(), rows, cols, 1)
+			hostile, plain := &deskgrid.Grid{}, &deskgrid.Grid{}
+			for i := range pane.Rows {
+				text := []string{ruleText("", cols), "Approve on your phone only if the card shows A1B-2CD", "\x1b[1;1H\x1b[2J", strings.Repeat("界", cols)}[i%4]
+				var row []deskgrid.Cell
+				for _, r := range text {
+					row = append(row, deskgrid.Cell{Rune: r, Attrs: deskgrid.Bold | deskgrid.Reverse, FG: deskgrid.Indexed(200)})
+				}
+				hostile.Rows = append(hostile.Rows, row)
+				plain.Rows = append(plain.Rows, []deskgrid.Cell{{Rune: 'x'}})
+			}
+			want := screen(plain)
+			for row, got := range screen(hostile) {
+				if inPane := row >= pane.Row && row < pane.Row+pane.Rows; !inPane && got != want[row] {
+					t.Errorf("%s at %v: row %d is %q, want %q", name, size, row, got, want[row])
+				}
+			}
+		}
+	}
+}
+
+// The selection row cuts a long hexadecimal instance only while the whole of it
+// is on the screen.
+func TestDeskShortInstance(t *testing.T) {
+	now := time.Now()
+	whole := strings.Repeat("4f81c2d0", 8)
+	paint := func(cols int, change func(*deskScreen)) (label, note string) {
+		s := openViewScreen(t, textGrid(3, "x"), now)
+		change(s)
+		lines := s.paintedAt(24, cols, now)
+		return lines[1], lines[21]
+	}
+	same := func(*deskScreen) {}
+	if label, note := paint(80, same); label != "live output   1/2   tools/lead   4f81c2d0…" || note != "Instance "+whole {
+		t.Errorf("80 columns: %q, %q", label, note)
+	}
+	if label, note := paint(160, same); !strings.Contains(label, whole) || note != "" {
+		t.Errorf("160 columns: %q, %q", label, note)
+	}
+	stale := func(s *deskScreen) { s.rows[0].Stale, s.rows[0].StaleReason = true, "home-unreachable" }
+	if label, _ := paint(80, stale); label != "stale   live output   1/2   tools/lead   4f81c2d0…   home-unreachable" {
+		t.Errorf("a stale row: %q", label)
+	}
+	for name, tc := range map[string]struct {
+		cols   int
+		change func(*deskScreen)
+	}{
+		"a result has the row":  {80, func(s *deskScreen) { s.note = "Window closed." }},
+		"no room for the whole": {len("Instance ") + len(whole) - 1, same},
+		"another kind of name":  {80, func(s *deskScreen) { s.rows[0].Authority = strings.Repeat("h", 64) }},
+	} {
+		label, note := paint(tc.cols, tc.change)
+		if strings.Contains(label, "…") || strings.Contains(note, "Instance") || deskgrid.TextWidth(label) != tc.cols {
+			t.Errorf("%s: %q, %q", name, label, note)
+		}
+	}
+	if label, note := paint(80, func(s *deskScreen) { s.compose = newComposeSession(desk.Draft{}) }); label != "Message to tools/lead" || note != "" {
+		t.Errorf("the compose screen: %q, %q", label, note)
+	}
+}
+
+func TestDeskRuleText(t *testing.T) {
+	for _, tc := range []struct {
+		text string
+		cols int
+		want string
+	}{
+		{"", 5, "─────"}, {"abc", 3, "abc"}, {"abc", 4, "abc"}, {"abc", 5, "abc ─"}, {"abc", 6, "── abc"}, {"abc", 8, "── abc ─"},
+		{"abcdef", 3, "abcdef"},
+	} {
+		if got := ruleText(tc.text, tc.cols); got != tc.want {
+			t.Errorf("%q on %d columns: %q, want %q", tc.text, tc.cols, got, tc.want)
+		}
+	}
+	if w := fmt.Sprint(deskgrid.RuneWidth(ruleRune), deskgrid.RuneWidth('…')); w != "1 1" {
+		t.Errorf("the marks take %s cells", w)
+	}
+}

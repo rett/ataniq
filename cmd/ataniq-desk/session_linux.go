@@ -425,18 +425,6 @@ func isQuit(b []byte) bool {
 	return len(b) == 1 && (b[0] == 'q' || b[0] == 3 || b[0] == 4)
 }
 
-// bar draws a reversed row of text across the screen.
-func bar(dst []byte, row, cols int, text string) []byte {
-	var cells []deskgrid.Cell
-	for _, r := range deskgrid.FilterText(text) {
-		cells = append(cells, deskgrid.Cell{Rune: r, Attrs: deskgrid.Reverse})
-	}
-	for len(cells) < cols {
-		cells = append(cells, deskgrid.Cell{Rune: ' ', Attrs: deskgrid.Reverse})
-	}
-	return deskgrid.Draw(dst, deskgrid.Rect{Row: row, Col: 1, Rows: 1, Cols: cols}, &deskgrid.Grid{Rows: [][]deskgrid.Cell{cells}})
-}
-
 // Each published screen belongs to one reading of one connection, and to the
 // later ones that changed nothing (see unchanged). A key for a superseded
 // screen cannot act on a new selection or survive a reconnect.
@@ -685,16 +673,16 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 	}
 	rows, cols = min(rows, deskgrid.MaxRows), min(cols, deskgrid.MaxCols)
 	v := s.viewAt(now)
-	header := " ataniq-desk   view tier"
+	header := "ataniq-desk   view tier"
 	switch v.Header {
 	case headerLocked:
 		header += "   desk locked; unlock on the seat"
 	case headerWaiting:
 		header += "   " + s.waiting
 	case headerOpen:
-		header = fmt.Sprintf(" ataniq-desk   control window open   epoch %d", v.Epoch)
+		header = fmt.Sprintf("ataniq-desk   control window open   epoch %d", v.Epoch)
 	case headerRootStop:
-		header = fmt.Sprintf(" ROOT stop-only   emergency window   epoch %d", v.Epoch)
+		header = fmt.Sprintf("ROOT stop-only   emergency window   epoch %d", v.Epoch)
 	case headerForeign:
 		header += "   control window unavailable"
 	case headerPending:
@@ -710,16 +698,21 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 		header += "   window status unavailable"
 	}
 	pending := s.pending.current()
-	notes := s.notes(v, cols)
+	notes, result := s.notes(v, cols)
 	firstNote := rows - 1 - len(notes)
 	pane, details := deskPane(s.row(), rows, cols, len(notes))
 	// Lead cells occupy rows 4 through the row before the launch details.
 	// Every other row is broker-owned and is painted after the pane.
 	var grid *deskgrid.Grid
+	// The compose screen and a send's confirmation take the pane, and the
+	// lead's output stays hidden while they show. The confirmation shows the
+	// whole text, or the footer asks for a larger terminal.
+	sending := s.promptLive() && s.confirm.Op == clientapi.OpLeadSend && v.Ops.has(s.confirm.Op)
 	label := "No lead selected"
 	r := s.row()
 	if r.Target != "" {
-		label = fmt.Sprintf("%d/%d   %s   %s", s.index+1, len(s.rows), r.LeadRole, r.Authority)
+		lead := fmt.Sprintf("%d/%d   %s   ", s.index+1, len(s.rows), r.LeadRole)
+		label = lead + r.Authority
 		// The recording state goes after the whole view status and ahead of
 		// the row's identity, whose authority alone can fill the row.
 		if recording := s.recordingText(); recording != "" {
@@ -754,14 +747,17 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 		if r.Stale {
 			label = "stale   " + label + "   " + r.StaleReason
 		}
+		// A long instance is cut where it does not fit, while the free row for
+		// notes shows the whole of it.
+		if short, whole := shortInstance(r.Authority), "Instance "+r.Authority; short != "" && notes[0] == "" &&
+			s.compose == nil && !sending && deskgrid.TextWidth(label) > cols && len(whole) <= cols {
+			label = strings.Replace(label, lead+r.Authority, lead+short, 1)
+			notes[0] = whole
+		}
 		if greeting != "" && deskgrid.TextWidth(label)+len(greeting) <= cols {
 			label += greeting
 		}
 	}
-	// The compose screen and a send's confirmation take the pane, and the
-	// lead's output stays hidden while they show. The confirmation shows the
-	// whole text, or the footer asks for a larger terminal.
-	sending := s.promptLive() && s.confirm.Op == clientapi.OpLeadSend && v.Ops.has(s.confirm.Op)
 	switch {
 	case s.compose != nil:
 		grid, label = s.compose.grid(pane.Rows, cols), "Message to "+r.LeadRole
@@ -769,7 +765,7 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 		grid, label = s.send.grid(cols), "Review the message to "+r.LeadRole
 	}
 	out := deskgrid.Draw(nil, pane, grid)
-	out = bar(out, 1, cols, header)
+	out = styled(out, 1, cols, deskgrid.Bold, header)
 	out = deskgrid.Text(out, 2, 1, cols, label)
 	cardLine := ""
 	if v.Code {
@@ -778,16 +774,27 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 			cardLine = "Seat card code: " + s.card.Code
 		}
 	}
-	out = bar(out, 3, cols, cardLine)
+	if cardLine != "" {
+		out = styled(out, 3, cols, deskgrid.Bold|deskgrid.Reverse, cardLine)
+	} else {
+		out = deskgrid.Text(out, 3, 1, cols, ruleText("", cols))
+	}
 	for i, detail := range details {
-		out = bar(out, firstNote-len(details)+i, cols, detail)
+		if i == 0 {
+			detail = ruleText(detail, cols) // it ends the pane
+		}
+		out = deskgrid.Text(out, firstNote-len(details)+i, 1, cols, detail)
+	}
+	weight := deskgrid.Attrs(0)
+	if result {
+		weight = deskgrid.Bold
 	}
 	for i, note := range notes {
-		out = deskgrid.Text(out, firstNote+i, 1, cols, note)
+		out = styled(out, firstNote+i, cols, weight, note)
 	}
-	line := ""
+	line, lineStyle := "", deskgrid.Bold
 	if s.promptLive() && v.Ops.has(s.confirm.Op) {
-		line = s.confirmationLine()
+		line, lineStyle = s.confirmationLine(), deskgrid.Reverse
 	}
 	help := "q quit"
 	if v.Select {
@@ -844,8 +851,11 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 			help = withNote
 		}
 	}
-	out = bar(out, rows-1, cols, line)
-	return bar(out, rows, cols, help)
+	if line == "" {
+		lineStyle = 0
+	}
+	out = styled(out, rows-1, cols, lineStyle, line)
+	return deskgrid.Text(out, rows, 1, cols, help)
 }
 
 // viewAt is deskState.viewAt for the screen, which also knows whether the
@@ -868,19 +878,22 @@ func (s *deskScreen) fitsAt(rows, cols int, now time.Time) bool {
 		return true
 	}
 	rows, cols = min(rows, deskgrid.MaxRows), min(cols, deskgrid.MaxCols)
-	pane, _ := deskPane(s.row(), rows, cols, len(s.notes(s.viewAt(now), cols)))
+	notes, _ := s.notes(s.viewAt(now), cols)
+	pane, _ := deskPane(s.row(), rows, cols, len(notes))
 	return len(s.send.grid(cols).Rows) <= pane.Rows
 }
 
-// notes are the rows above the confirmation line. A result names its lead where
+// notes are the rows above the confirmation line, and whether they are a result or
+// another word on what was done, not a standing hint. A result names its lead where
 // another one is selected.
-func (s *deskScreen) notes(v deskView, cols int) []string {
+func (s *deskScreen) notes(v deskView, cols int) (rows []string, result bool) {
 	info, lead := s.note, s.noteLead()
+	result = info != ""
 	switch pending := s.pending.current(); {
 	case pending.Op != "":
-		info, lead = pending.message(), pending.lead()
+		info, lead, result = pending.message(), pending.lead(), true
 	case info == "" && s.unsent.open:
-		info, lead = unsentNote, s.unsent.lead
+		info, lead, result = unsentNote, s.unsent.lead, true
 	case info == "" && v.NoteDialogWaiting:
 		info = "Waiting on a dialog nobody can answer here."
 	case info == "" && v.NoteStopCountUnknown:
@@ -888,7 +901,7 @@ func (s *deskScreen) notes(v deskView, cols int) []string {
 	case info == "" && v.NoteCountUnknown:
 		info = "Brake-stop unavailable: coordinator count unknown."
 	}
-	return s.resultRows(info, lead, cols)
+	return s.resultRows(info, lead, cols), result
 }
 
 func confirmationFits(rows, cols, width int) bool {

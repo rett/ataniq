@@ -4,3 +4,6 @@
   settled result that `j` or `k` took off the screen does not come back.
   When the connection is lost while a confirmation is open, the desk now says
   that nothing was sent.
+  The desk's rows are now told apart by weight, a rule line and reverse video,
+  never by colour. The code to compare with the phone is the most visible row
+  while it waits, and the lead's pane keeps its size.

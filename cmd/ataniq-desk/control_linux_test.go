@@ -1958,7 +1958,7 @@ func TestDeskLiveRefusalShowsSubmittedCommandID(t *testing.T) {
 	const cols = 60
 	page := w.screen.paint(testRows, cols, time.Now())
 	if !bytes.Contains(page, []byte("command-conflict")) ||
-		!bytes.Contains(page, deskgrid.Text(nil, testRows-2, 1, cols, cmd.CommandID)) {
+		!bytes.Contains(page, styled(nil, testRows-2, cols, deskgrid.Bold, cmd.CommandID)) {
 		t.Fatalf("live refusal did not show command %s: note %q", cmd.CommandID, w.screen.note)
 	}
 }
@@ -1984,7 +1984,7 @@ func TestDeskPaintRefusalReceipt(t *testing.T) {
 		out := s.paint(rows, tc.cols, time.Now())
 		for i, want := range tc.want {
 			row := rows - 1 - len(tc.want) + i
-			if !bytes.Contains(out, deskgrid.Text(nil, row, 1, tc.cols, want)) {
+			if !bytes.Contains(out, styled(nil, row, tc.cols, deskgrid.Bold, want)) {
 				t.Errorf("%d columns: want %q on row %d", tc.cols, want, row)
 			}
 		}
