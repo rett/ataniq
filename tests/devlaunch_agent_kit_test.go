@@ -4424,6 +4424,7 @@ func dlakRootOutputs(t *testing.T) []dlakRootOutput {
 		{"golden-update-exchange", steps("golden-update-exchange"), dlakClaude, of(dlakUpdates[0].golden), true, false},
 		{"golden-tree-exclude", steps("golden-tree-exclude"), dlakStandin, of(dlakExclGoldens[0].golden), false, true},
 		{"golden-update-tree-exclude", steps("golden-update-tree-exclude"), dlakClaude, of(dlakExclGoldens[1].golden), false, false},
+		{"golden-update-exclude-ends", steps("golden-update-exclude-ends"), dlakClaude, of(dlakUpdates[0].golden), false, false},
 	}
 	for _, u := range dlakUpdates {
 		outs = append(outs, dlakRootOutput{"golden-update-" + u.form, steps("golden-update-" + u.form), dlakClaude, of(u.golden), false, u.newVersion})

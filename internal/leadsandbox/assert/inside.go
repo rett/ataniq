@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -413,7 +414,8 @@ func (c *checker) environment() Result {
 	c.checkCaps(&t)
 	if own {
 		return t.result(2, fmt.Sprintf("%s; %s; uid %d and gid %d; %s and %s are the sandbox's own and read-only; "+
-			"%s is the lead's made-up one and %s an empty folder, each a read-only mount on the read-only root; %s and %s are empty, writable tmpfs mounts",
+			"%s is the lead's made-up one and %s an empty folder, each a read-only mount on the read-only root; %s and %s are empty, writable tmpfs mounts, "+
+			"and the folders above them hold nothing that the start does not put there",
 			env, caps, profile.UserUID, profile.UserGID, profile.PasswdInside, profile.GroupInside,
 			profile.MachineIDInside, profile.MntInside, profile.VarTmpInside, profile.RunLockInside))
 	}
@@ -426,7 +428,8 @@ func (c *checker) environment() Result {
 // folder above it lies on the read-only root, so that the lead cannot take the
 // mount away. /var/tmp and /run/lock are each a tmpfs of its own, writable and,
 // at the start, empty; the folders above them lie on the read-only root too, so
-// nothing else can appear in /var or /run. No detail names a machine id.
+// nothing else can appear in /var or /run, and onlyThePlans lists the two for
+// what is there already. No detail names a machine id.
 func (c *checker) userPlaces(t *tally) {
 	const id, mnt, temp = "machine id file", "empty folder", "temporary folder"
 	if c.cover(t, id, profile.MachineIDInside, false) {
@@ -449,6 +452,57 @@ func (c *checker) userPlaces(t *tally) {
 	}
 	c.foldersAbove(t, "folder above a place of the user mode",
 		profile.MachineIDInside, profile.MntInside, profile.VarTmpInside, profile.RunLockInside)
+	c.onlyThePlans(t)
+}
+
+// maxPlanEntries is the most entries that are read of a folder of which the start
+// puts at most three there: enough to name some of what does not belong.
+const maxPlanEntries = 64
+
+// onlyThePlans lists the folder above each of the two temporary folders, /var and
+// /run, and fails on every entry that the start does not put there. It puts the
+// temporary folder there and, when the inputs chose a place below /var or /run
+// for the lead's Qargi records, the records. The folders on the way to the records
+// lie on the read-only root and hold nothing else either. Nothing else of the
+// plan has a place in the two. What the records hold is the lead's.
+func (c *checker) onlyThePlans(t *tally) {
+	records := c.spec.QargiRecords
+	for _, place := range []string{profile.VarTmpInside, profile.RunLockInside} {
+		top := path.Dir(place)
+		names := map[string][]string{top: {path.Base(place)}}
+		dirs := []string{top}
+		if records != top && within(records, top) {
+			c.foldersAbove(t, "folder above the Qargi records", records)
+			for p := records; p != top; p = path.Dir(p) {
+				dir := path.Dir(p)
+				if dir != top {
+					dirs = append(dirs, dir)
+				}
+				names[dir] = append(names[dir], path.Base(p))
+			}
+		}
+		for _, dir := range dirs {
+			c.holdsOnly(t, dir, names[dir])
+		}
+	}
+}
+
+// holdsOnly records whether every entry of the folder is one of the names.
+func (c *checker) holdsOnly(t *tally, dir string, names []string) {
+	entries, err := c.sys.DirNames(dir, maxPlanEntries)
+	switch {
+	case errors.Is(err, ErrTooLarge):
+		t.fail("folder %q holds more than %d entries: the start puts %d there", dir, maxPlanEntries, len(names))
+		return
+	case err != nil:
+		t.skip("folder %q: cannot tell what it holds: %v", dir, err)
+		return
+	}
+	for _, e := range entries {
+		if !slices.Contains(names, e) {
+			t.fail("folder %q holds %q, which the start does not put there", dir, clipPath(e))
+		}
+	}
 }
 
 // tmpfs records whether the path is a folder that is a tmpfs mount of its own,

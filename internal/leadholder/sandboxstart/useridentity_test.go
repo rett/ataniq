@@ -204,6 +204,9 @@ func TestCheckReadyHoldsTheIdentity(t *testing.T) {
 			if s.MachineID = ""; c.id.UserPlaces() {
 				s.MachineID = r.machineID()
 			}
+			if s.QargiRecords = ""; c.id.UserPlaces() {
+				s.QargiRecords = pin.QargiRecordsInside
+			}
 		})(&h.ready)
 		var re *refusal
 		if err := h.checkReady(); !errors.As(err, &re) || re.reason != wire.StartSpecRefused {

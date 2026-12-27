@@ -362,6 +362,14 @@ func TestValidateTableRefusals(t *testing.T) {
 			c[index("/ataniq/probe")].Optional = true
 			return c
 		}(), "optional"},
+		{"a tmpfs below a read-write bind", func() []Bind {
+			c := clone()
+			return append(c[:len(c)-1], Bind{Kind: KindTmpfs, Inside: "/ataniq/mail/tmp", IsDir: true}, c[len(c)-1])
+		}(), "a tmpfs lies in /ataniq/mail, a folder the lead can write"},
+		{"a tmpfs at a read-write bind", func() []Bind {
+			c := clone()
+			return append(c[:len(c)-1], Bind{Kind: KindTmpfs, Inside: "/ataniq/mail", IsDir: true}, c[len(c)-1])
+		}(), "already used"},
 		{"remount in the middle", func() []Bind {
 			c := clone()
 			c[index("/ataniq/qargi")] = Bind{Kind: KindRemountRO, Inside: "/"}

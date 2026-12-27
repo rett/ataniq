@@ -396,6 +396,8 @@ K_ROOT_COPIES="Each file is copied with mode 0600 beside its final name, compare
 K_PLACED="If one of them differs or a folder has a final name, it installs none of them. Then it renames them one after the other. A line that starts with stop: is its failure. If that line says that some of the three files may be new, a mode or a rename failed: type the step again from the first command, and if that fails too, stop and report. If one of the three copies fails, type the last command all the same: it removes the others."
 # The words of the inputs step on the --tree-exclude file.
 K_EXCLUDED="The file exclude holds the lines of --tree-exclude: the lead sees it at the .git/info/exclude of its tree, read-only, from its next start on, in place of the workspace's own empty file, which stays as it is."
+# The words of the inputs step of an update that takes such lines away.
+K_EXCLUDE_ENDS='The installed lead.json names a --tree-exclude file and this update was given none, so from its next start on the lead has no exclude lines, and the old file stays installed and unused:'
 
 # K_GENERATION: how the inputs step publishes the skill generation, and what
 # becomes of the stage folder.
@@ -524,9 +526,11 @@ S_REPO=''
 # The account that ran --write, to which capture-hand-over gives the export.
 MY_GID=''
 # write (--write and --dry) or update (--update); U_NEWVERSION is 1 when the
-# update's installed lead.json names another client version than K_CLAUDE_VERSION.
+# update's installed lead.json names another client version than K_CLAUDE_VERSION,
+# and U_EXCLUDE is 1 when it names a --tree-exclude file (git_info_dir).
 KIT_MODE=write
 U_NEWVERSION=0
+U_EXCLUDE=0
 
 # --- messages -----------------------------------------------------------------
 
@@ -1930,6 +1934,8 @@ inputs_step() {
   if [ -n "$T_EXCLUDE" ]; then
     _excl=" $D_EXCLDIR"
     _tail="$(printf '%s' "$_tail" | sed 's/three/four/g') $K_EXCLUDED"
+  elif [ "$KIT_MODE" = update ] && [ "$U_EXCLUDE" = 1 ]; then
+    _tail="$_tail $K_EXCLUDE_ENDS $D_EXCL."
   fi
   if [ "$KIT_MODE" = update ]; then
     step inputs "install the role's sources and, last, root's managed inputs file in $L_SANDBOX_INPUTS. Stop on any failed command. The lock and the stamp stay as they are: no command here names either.$_tail"
@@ -2433,7 +2439,8 @@ judge_stamp() {
 # The installed lead.json in the form render writes it: one line, the members
 # in the kit's order, and no backslash, so that each string ends at the next
 # quote. It prints "ERR refused: ..." for the first refusal, else "OK VERSION",
-# the inputs' runtime_version.
+# the inputs' runtime_version, and " exclude" after it when the inputs name
+# git_info_dir.
 AWK_INSTALLED='
 function bad(r) { print "ERR refused: installed lead.json " r; done = 1; exit 0 }
 function lit(l) { if (substr(s, 1, length(l)) != l) bad(form); s = substr(s, length(l) + 1) }
@@ -2455,6 +2462,7 @@ NR > 1 { bad(form) }
   if (length(v) > 64 || v !~ /^[0-9A-Za-z][0-9A-Za-z.+-]*$/) bad(form)
   i = index(s, ",\"card\":{\"definition\":{\"revision\":\"")
   if (i == 0) bad(form)
+  if (index(substr(s, 1, i - 1), ",\"git_info_dir\":\"/") != 0) x = " exclude"
   s = substr(s, i)
   lit(",\"card\":{\"definition\":{\"revision\":\""); val()
   lit("\"},\"provider\":{\"name\":\""); n = val()
@@ -2463,12 +2471,12 @@ NR > 1 { bad(form) }
   if (w != ws) bad("names another workspace than the line of --project in the projects file")
   if (n != "claude") bad("is not a Claude lead: its card names another provider, and a stand-in is never updated")
 }
-END { if (!done) print "OK " v }
+END { if (!done) print "OK " v x }
 '
 
 # judge_installed FILE: root's lead.json that is installed for the project. It
-# sets U_NEWVERSION. Nothing of the file but its version is kept, and nothing of
-# it is printed or rendered.
+# sets U_NEWVERSION and U_EXCLUDE. Nothing of the file but its version and that it
+# names git_info_dir is kept, and nothing of it is printed or rendered.
 judge_installed() {
   _lj=$1
   if [ -L "$_lj" ] || [ ! -f "$_lj" ] || [ ! -r "$_lj" ]; then
@@ -2494,7 +2502,9 @@ judge_installed() {
       return 1
       ;;
   esac
-  U_NEWVERSION=0
+  U_NEWVERSION=0 U_EXCLUDE=0
+  case $_res in *' exclude') U_EXCLUDE=1 ;; esac
+  _res=${_res% exclude}
   [ "${_res#OK }" = "$K_CLAUDE_VERSION" ] || U_NEWVERSION=1
   return 0
 }
@@ -2977,7 +2987,9 @@ st_golden_exchange_go() {
 # for golden-tree-exclude, over golden/, and the update with --start fresh for
 # golden-update-tree-exclude, over golden-update-fresh/. The golden folder holds
 # the file, lead.json, SHA256SUMS and STEPS; every other rendered file is that of
-# the base.
+# the base. golden-update-exclude-ends is the update without the option over the
+# installed lead.json of the one with it, and holds STEPS only: its step inputs says
+# that the lines go.
 st_golden_exclude() {
   ROOT=/ SAMPLE=1 LIVE=0 ST_MODE=1 KIT_MODE=write
   _eg=$1 _eb=$2 _eargs=$ST/sample/args
@@ -2986,9 +2998,12 @@ st_golden_exclude() {
     -update-*) KIT_MODE=update _eargs=$ST/sample-update/args; set -- --start fresh ;;
   esac
   sample_files
-  EXCLUDE_FILE=$ST/sample-tree-exclude/tree-exclude
+  EXCLUDE_FILE=$ST/sample-tree-exclude/tree-exclude _eown=' tree-exclude lead.json SHA256SUMS STEPS '
+  if [ "$_eg" = -update-exclude-ends ]; then EXCLUDE_FILE='' _eown=' STEPS '; fi
   if ! judge_file "$_eargs" "$@"; then
     st_bad "golden$_eg: the sample is refused: ${ERR#refused: }"
+  elif [ -z "$EXCLUDE_FILE" ] && ! judge_installed "$ST/golden-update-tree-exclude/lead.json"; then
+    st_bad "golden$_eg: the installed lead.json is refused: ${ERR#refused: }"
   elif ! render "$AGENT_SRC"; then
     st_bad 'could not hash the sample'
   else
@@ -2996,23 +3011,22 @@ st_golden_exclude() {
     set_step_values
     _steps=$(all_steps)
     _names=' '
-    for _f in $R_FILES; do
+    for _f in $R_FILES SHA256SUMS:R_SUMS STEPS:_steps; do
       _nm=${_f%%:*}
       eval "_ct=\$${_f#*:}"
       SFX=$_eb
-      case $_nm in lead.json | tree-exclude) SFX=$_eg ;; esac
+      case $_eown in *" $_nm "*) SFX=$_eg ;; esac
       st_cmp "$_nm" "$_ct"
     done
     SFX=$_eg
-    st_cmp SHA256SUMS "$R_SUMS"
-    st_cmp STEPS "$_steps"
-    if [ "$(($(find "$ST/golden$SFX" ! -type d -print | wc -l)))" = 4 ]; then
-      st_ok "golden$SFX holds tree-exclude, lead.json, SHA256SUMS and STEPS only"
+    set -- $_eown
+    if [ "$(($(find "$ST/golden$SFX" ! -type d -print | wc -l)))" = $# ]; then
+      st_ok "golden$SFX holds${_eown}only"
     else
-      st_bad "golden$SFX holds another file than tree-exclude, lead.json, SHA256SUMS and STEPS"
+      st_bad "golden$SFX holds another file than$_eown"
     fi
   fi
-  KIT_MODE=write EXCLUDE_FILE='' T_EXCLUDE=''
+  KIT_MODE=write EXCLUDE_FILE='' T_EXCLUDE='' U_NEWVERSION=0 U_EXCLUDE=0
 }
 
 # st_golden_update FORM START INSTALLED NEW: the update mode's sample with
@@ -3030,7 +3044,7 @@ st_golden_update() {
   else
     st_render "golden$SFX"
   fi
-  KIT_MODE=write U_NEWVERSION=0
+  KIT_MODE=write U_NEWVERSION=0 U_EXCLUDE=0
 }
 
 # st_render WHAT: render the judged sample and compare every file with its
@@ -3222,6 +3236,7 @@ self_test() {
   st_golden_exchange_go
   st_golden_exclude -tree-exclude ''
   st_golden_exclude -update-tree-exclude -update-fresh
+  st_golden_exclude -update-exclude-ends -update-fresh
   st_bad_cases
   if [ "$ST_FAIL" -ne 0 ]; then
     say "$ME self-test: $ST_FAIL of $ST_N checks failed"

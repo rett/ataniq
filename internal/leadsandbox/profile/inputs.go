@@ -523,7 +523,8 @@ func (in Inputs) checkRecords() error {
 		return refuse("Qargi records inside path", "must not hold '<' or '>' (the digest uses them for tokens)")
 	}
 	// An ancestor of that folder is refused by the table (a parent comes
-	// before what is bound over it, and no inside path is used twice).
+	// before what is bound over it, and no inside path is used twice). So is a
+	// folder at or above a tmpfs, such as /var in the user mode (checkTable).
 	if other := in.Runtime.Other(); other != "" && (ri == ConfigInside(other) || below(ri, ConfigInside(other))) {
 		return refuse("Qargi records inside path", "must not lie in the %s config folder %s", other, ConfigInside(other))
 	}

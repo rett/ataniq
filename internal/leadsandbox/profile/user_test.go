@@ -201,6 +201,50 @@ func TestUserRefusals(t *testing.T) {
 	}
 }
 
+// The records are the one read-write place the inputs choose. In the user mode
+// it may not hold one of the two temporary folders: bubblewrap would make the
+// mount point on the host, in the records folder. A folder beside them is as good
+// as any other. In the other direction, the records never lie below a place of the
+// mode. A mode without the two folders takes /var and /run as before.
+func TestRecordsAndTheTemporaryFolders(t *testing.T) {
+	records := func(mode func(Inputs) Inputs, rt Runtime, inside string) error {
+		in := mode(fixture(rt))
+		in.QargiRecordsInside = inside
+		_, err := in.Binds()
+		return err
+	}
+	rootMode := func(in Inputs) Inputs { return in }
+	for _, rt := range Runtimes() {
+		for _, tt := range []struct{ inside, field, reason string }{
+			{"/var", "Qargi records inside path", "sources.qargi_records_inside must not be /var: the sandbox has a tmpfs at /var/tmp"},
+			{"/run", "Qargi records inside path", "sources.qargi_records_inside must not be /run: the sandbox has a tmpfs at /run/lock"},
+			{"/var/tmp", "Qargi records inside path", "sources.qargi_records_inside must not be /var/tmp: the sandbox has a tmpfs at /var/tmp"},
+			{"/var/tmp/q", "bind /var/tmp/q", "is bound before its parent /var/tmp"},
+			{"/run/lock/q", "bind /run/lock/q", "is bound before its parent /run/lock"},
+			{"/mnt/q", "bind /mnt/q", "is bound before its parent /mnt"},
+		} {
+			err := records(userMode, rt, tt.inside)
+			if err == nil {
+				t.Errorf("%s: the records at %s are accepted", rt, tt.inside)
+				continue
+			}
+			if ref := refusalOf(t, err); ref.Field != tt.field || ref.Reason != tt.reason {
+				t.Errorf("%s, records at %s: refusal = {%q, %q}, want {%q, %q}", rt, tt.inside, ref.Field, ref.Reason, tt.field, tt.reason)
+			}
+		}
+		for _, inside := range []string{"/var/lib/q", "/run/q", "/var/tmpq"} {
+			if err := records(userMode, rt, inside); err != nil {
+				t.Errorf("%s, records at %s: %v", rt, inside, err)
+			}
+		}
+		for _, inside := range []string{"/var", "/run"} {
+			if err := records(rootMode, rt, inside); err != nil {
+				t.Errorf("%s, root mode, records at %s: %v", rt, inside, err)
+			}
+		}
+	}
+}
+
 // place is the row of the definition with the source role.
 func place(d *definition, role string) *Bind {
 	i := slices.IndexFunc(d.Binds, func(b Bind) bool { return b.SourceRole == role })

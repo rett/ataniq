@@ -401,6 +401,8 @@ func goodSystem(s Spec) *fakeSys {
 		f.setDir("/mnt")
 		f.setMount("/etc/machine-id", true)
 		f.setMount("/mnt", true)
+		f.setDir("/var")
+		f.setDir("/run")
 		for _, p := range []string{"/var/tmp", "/run/lock"} {
 			f.setDir(p)
 			f.setMount(p, false)

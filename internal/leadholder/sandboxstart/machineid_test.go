@@ -23,6 +23,7 @@ var badHostIDs = map[string]struct {
 }{
 	"missing":       {err: fs.ErrNotExist},
 	"a link":        {err: assert.ErrNotRegular},
+	"unreadable":    {err: fs.ErrPermission},
 	"too long":      {err: assert.ErrTooLarge},
 	"empty":         {},
 	"not set yet":   {content: "uninitialized\n"},
@@ -58,6 +59,9 @@ func TestRunRefusesABadHostMachineID(t *testing.T) {
 			continue
 		}
 		noHostID(t, err.Error())
+		if !strings.Contains(err.Error(), "(/etc/machine-id) is missing, a link, unreadable, malformed, all zero or not yet set") {
+			t.Errorf("%s: the refusal %q does not name every cause", name, err)
+		}
 		if calls := w.sys.callList(); len(calls) != 0 || w.lch.launches() != 0 {
 			t.Errorf("%s: the refused start did %q", name, calls)
 		}
@@ -131,7 +135,8 @@ func TestMachineIDOverStarts(t *testing.T) {
 }
 
 // The holder refuses a starter whose spec holds another machine id than the one
-// the holder works out itself.
+// the holder works out itself, or another place of the Qargi records than its pin:
+// the probe would let something else lie in /var or /run.
 func TestCheckReadyHoldsTheMachineID(t *testing.T) {
 	r := newHRigWith(t, asUser(t))
 	pin, err := r.pin()
@@ -149,6 +154,8 @@ func TestCheckReadyHoldsTheMachineID(t *testing.T) {
 		"another id": func(s *assert.Spec) { s.MachineID = trialMachineID },
 		"none":       func(s *assert.Spec) { s.MachineID = "" },
 		"the host's": func(s *assert.Spec) { s.MachineID = fakeHostID },
+
+		"another place of the records": func(s *assert.Spec) { s.QargiRecords = "/run/other" },
 	} {
 		h.ready = r.honestReady(start)
 		editSpecUnchecked(t, edit)(&h.ready)

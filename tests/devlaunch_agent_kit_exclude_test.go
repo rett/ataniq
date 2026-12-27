@@ -52,6 +52,7 @@ func TestDevLaunchAgentKitExclude(t *testing.T) {
 		{"SampleRunsAreTheGoldens", dlakExclRuns},
 		{"LeadJSONDiffersInThreeValues", dlakExclLead},
 		{"InstalledAsRootsFile", dlakExclInstalled},
+		{"UpdateWithoutTheOptionSaysSo", dlakExclEnds},
 		{"Refusals", dlakExclRefusals},
 		{"Guide", dlakExclGuide},
 	} {
@@ -113,6 +114,38 @@ func dlakExclLead(t *testing.T) {
 		if string(a) != string(b) {
 			t.Errorf("%s: lead.json differs elsewhere:\n%s\n%s", g.dir, a, b)
 		}
+	}
+}
+
+// dlakExclEnds: over an installed lead.json that names the file, an update without
+// the option says in its inputs step, and nowhere else, that the lines go and the
+// old file stays. One with the option says nothing of it, nor does an update over
+// a lead.json without the file (its goldens).
+func dlakExclEnds(t *testing.T) {
+	dlakUnprivileged(t)
+	const ends = "golden-update-exclude-ends"
+	sentence := " " + dlakQuoted(t, string(dlakRead(t, dlakScript)), "K_EXCLUDE_ENDS") + " " +
+		dlakConstsOf(t).inputs + "/" + dlakSample + "/lead.d/git-info/exclude."
+	for _, c := range []struct {
+		golden string
+		words  []string
+	}{{ends, []string{"fresh"}}, {"golden-update-tree-exclude", []string{"fresh", "tree-exclude"}}} {
+		r, _ := dlakUpdateRoot(t, dlakRootOpts{}, dlakRead(t, dlakSamples+"/golden-update-tree-exclude/lead.json"))
+		out := filepath.Join(r, "out")
+		text, code := dlakRun(t, dlakRunOpts{plain: dlakQuiet(t)}, append([]string{"--self-test", "update", r, out}, c.words...)...)
+		if code != 0 {
+			t.Fatalf("%s: the sample update exited %d:\n%s", c.golden, code, text)
+		}
+		if dlakXOut(t, out, "STEPS") != string(dlakRead(t, dlakSamples+"/"+c.golden+"/STEPS")) {
+			t.Errorf("OUT/STEPS is not that of %s", c.golden)
+		}
+	}
+	with, base := string(dlakRead(t, dlakSamples+"/"+ends+"/STEPS")), string(dlakRead(t, dlakSamples+"/golden-update-fresh/STEPS"))
+	if strings.Count(with, sentence) != 1 || strings.Replace(with, sentence, "", 1) != base {
+		t.Errorf("%s is not golden-update-fresh with the one sentence %q", ends, sentence)
+	}
+	if _, inputs, ok := strings.Cut(with, "\nstep inputs "); !ok || !strings.Contains(strings.SplitN(inputs, "\n", 2)[0], sentence) {
+		t.Error("the sentence is not in the step inputs")
 	}
 }
 
@@ -187,6 +220,8 @@ func dlakExclGuide(t *testing.T) {
 		"`--tree-exclude FILE`", "at most 4 KiB and 64 lines", "no line that starts with `!`",
 		"No step writes or reads it below the state folder", "An `--update` without the option takes the lines away",
 		"### Plain git inside the sandbox", "judge such a command by its effect, not by its exit code alone",
+		"The step `inputs` then says that the lines go and that the old file stays installed and unused.",
+		"The kit holds these rules on the lines.", "only to its SHA-256, its size, its owner and its mode",
 		"from one pid namespace at a time", "Reading it is harmless.",
 	} {
 		if !strings.Contains(flat, want) {

@@ -726,7 +726,11 @@ The inside path is required and the inputs give it
 (`profile.Inputs.QargiRecordsInside`), because Qargi's layout names it and the
 profile knows no default; in the golden files it is `/home/lead/.qargi`. The row
 is read-write, so the profile refuses, in every identity mode, a place that is
-the folder of the managed settings, or lies below or above it.
+the folder of the managed settings, or lies below or above it. It also refuses a
+place at or above a tmpfs of the sandbox, such as `/var` or `/run` in the user mode:
+bubblewrap would make the mount point of that tmpfs on the host, in the records
+folder. `profile.ValidateTable` holds every table to this: no tmpfs but the root's
+lies at or below a read-write row.
 
 **The four parent folders.** `/ataniq/requests`, `/ataniq/mailbox`,
 `/ataniq/mail` and `/coord` are in every profile and in its digest, for both
@@ -814,7 +818,7 @@ for it.
 
 - The start writes the id into its bound folder, exclusively and with mode 0444,
   as it writes the passwd and the group file, and removes it with them.
-- A host whose own id is missing, a link, malformed, all zero or still
+- A host whose own id is missing, a link, unreadable, malformed, all zero or still
   `uninitialized` refuses the start: a scratch start before any step, a managed
   one at the holder's first step, before any connection. The starter checks it
   too. The refusal says that the host's id is not usable and never what the file
@@ -831,13 +835,18 @@ folder.
 
 **`/var/tmp` and `/run/lock`** are each a tmpfs of its own, new and empty at each
 start. `/var` and `/run` themselves lie on the read-only root and hold nothing
-else, so no socket and no folder of the host's is there. Nothing gives these two
+else, so no socket and no folder of the host's is there. Assertion 2 lists both and
+fails the start on any other entry. The one exception is the records folder of the
+lead, when the inputs put it below `/var` or `/run`: the spec names its place
+(`qargi_records`), and the holder compares that with its own inputs. A folder that
+cannot be listed is not checked, which fails the start too. Nothing gives these two
 a size of their own, as nothing gives one to `/tmp` or to `/dev/shm` (a folder
 in bubblewrap's `/dev`, which is a tmpfs too). What bounds all four in a managed
 start is the memory limit of the workload's unit, from the launcher's projects
 file: the kernel counts the pages of a tmpfs against the unit that wrote them.
 A scratch start makes no unit, so there only the kernel's own default holds,
-half of the host's memory for each tmpfs.
+half of the host's memory for each tmpfs. The four have no common limit there, so
+together they can ask for more memory than the host has.
 
 What is not promised:
 
@@ -846,6 +855,9 @@ What is not promised:
 - The id follows the path, so a workspace that is built again at the same path
   has the id of the one before, and a new machine id of the host gives every
   lead a new one.
+- Two hosts give different ids only when their own ids differ. Machines cloned from
+  one image with the same machine id, and with the same project, role and workspace
+  path, give a lead the same id.
 - `/var/tmp` does not outlive the lead, though on a usual host a file there
   outlives a restart. What must last belongs in the home or the tree.
 - A lead can cover any of the four in a mount namespace of its own. That holds
@@ -907,7 +919,8 @@ file. The row then has the source role `git-info`. Its place and its read-only f
 the same, and assertion 7 asks the same of it. The holder and the starter each look at
 the folder before every start and refuse a file of more than 4 KiB, a link, a file
 that its group or others can write and another SHA-256. The starter, which checks as
-the workload user, also refuses a second entry in the folder. So root can change the
+the workload user, also refuses a second entry in the folder. Neither looks at the
+lines: the rules on those are the dev agent kit's (`--tree-exclude`). So root can change the
 lead's exclude lines for the next start without a write in the workspace. The rest of the copy stays the source of the other two rows, and it must be
 whole as before. The two keys are refused in the other modes, for a folder in the
 workspace, and beside extra placeholders, whose lines stand in the copy. The profile
@@ -1583,7 +1596,7 @@ says the sandbox as a whole passed or is supported.
 | No. | What is checked | Where |
 | --- | --- | --- |
 | 1 | The attach and control sockets and the holder's state are not visible inside, and the host's recordings folder, when the commands name one. | inside and outside |
-| 2 | The environment inside equals the profile's allowlist (plus `PWD`), and in every identity mode the five capability sets (`CapInh`, `CapPrm`, `CapEff`, `CapBnd`, `CapAmb`) are zero and `NoNewPrivs` is 1. In the user mode the ids inside are the fixed ones, and `/etc/passwd` and `/etc/group` are the sandbox's own files, byte for byte, and read-only. There, too, `/etc/machine-id` has the form of an id made for a lead and is the one of the spec, and `/mnt` is empty: each is a read-only mount of its own, and the folders above it are on the read-only root. `/var/tmp` and `/run/lock` are each a tmpfs of its own, empty at the start and writable. | inside |
+| 2 | The environment inside equals the profile's allowlist (plus `PWD`), and in every identity mode the five capability sets (`CapInh`, `CapPrm`, `CapEff`, `CapBnd`, `CapAmb`) are zero and `NoNewPrivs` is 1. In the user mode the ids inside are the fixed ones, and `/etc/passwd` and `/etc/group` are the sandbox's own files, byte for byte, and read-only. There, too, `/etc/machine-id` has the form of an id made for a lead and is the one of the spec, and `/mnt` is empty: each is a read-only mount of its own, and the folders above it are on the read-only root. `/var/tmp` and `/run/lock` are each a tmpfs of its own, empty at the start and writable, and `/var` and `/run` hold nothing that the start does not put there. | inside |
 | 3 | One host loopback port and one host abstract socket are unreachable. | inside and outside |
 | 4 | A provider host name resolves. Under a policy with an egress proxy the name must not resolve: the lookup fails at once. | inside |
 | 5 | `dev.tty.legacy_tiocsti` is 0, or the seccomp filter is loaded. | inside and outside |

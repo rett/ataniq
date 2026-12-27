@@ -2247,7 +2247,10 @@ stays empty. `--dry` does not take it. Without it no output of the kit changes.
   printable ASCII and LF (no tab, no CR). The last line is not empty and ends in LF.
   There is no line that starts with `!`: such a line takes back another rule, so git
   would show a file that the project leaves out. A comment (`#`) and an empty line
-  between others pass.
+  between others pass. The kit holds these rules on the lines. The start does not
+  know them: it holds the installed file only to its SHA-256, its size, its owner and
+  its mode. So a file that root installs by hand, with its own SHA-256 in `lead.json`,
+  may break them.
 - It holds no secret: every account of the host can read the installed file.
 - It is one more source of root's. The kit renders it as `OUT/tree-exclude`, the step
   `inputs` installs it with its SHA-256 beside the others, and `lead.json` names its
@@ -2257,7 +2260,9 @@ stays empty. `--dry` does not take it. Without it no output of the kit changes.
   workspace stays as the step `clone` made it, empty. No step writes or reads it below
   the state folder.
 - So the lines can change later: give the new file to `--update`, for the next start.
-  An `--update` without the option takes the lines away, so give it each time.
+  An `--update` without the option takes the lines away, so give it each time. The
+  step `inputs` then says that the lines go and that the old file stays installed and
+  unused.
 - With the option the lead sees nothing else in `.git/info`, such as an `attributes` file.
   A workspace of this kit has none there.
 - The profile digest is another one with the option, because the row has another
@@ -2268,7 +2273,8 @@ stays empty. `--dry` does not take it. Without it no output of the kit changes.
 The rules are the refusal code `tree-exclude`. The self-test's two samples with the
 option render `golden-tree-exclude` and `golden-update-tree-exclude`. Each folder
 holds `tree-exclude`, `lead.json`, `SHA256SUMS` and `STEPS`; every other file is
-that of `golden` or `golden-update-fresh`.
+that of `golden` or `golden-update-fresh`. `golden-update-exclude-ends` holds `STEPS`
+alone: the update without the option, over an installed `lead.json` that names the file.
 
 ### The files
 
@@ -3084,8 +3090,8 @@ workspace:
 - the installed `lead.json`, which must be one line in the form this kit writes,
   for the project of `--project`, the layout role `lead` and the workspace of
   the project's line in the projects file, with a card for the provider
-  `claude`. The kit keeps only its `inputs.runtime_version`, and prints none of
-  it.
+  `claude`. The kit keeps only its `inputs.runtime_version` and whether its sources
+  name a `--tree-exclude` file, and prints none of it.
 
 `OUT` gets the same files as with `--write`. The steps are these, in order:
 
@@ -3133,8 +3139,9 @@ most commands do more than that one write. Measured in a sandbox of this form:
 | `branch -d`, `branch -D` | delete the branch, and print an error about the configuration beside it |
 | `branch -m` | renames the branch, and exits 128 |
 | `remote add`, `config` | fail, and change nothing |
-| `checkout -b X origin/Y`, `push -u` | do their work, but store no tracking |
-| a push to the mirror | is refused: the mirror is read-only |
+| `checkout -b X origin/Y` | makes the branch, but stores no tracking |
+| a push to the mirror, with `-u` or without | is refused: the mirror is read-only |
+| `push -u` where the push itself is allowed | pushes, but stores no tracking |
 
 So a lead must judge such a command by its effect, not by its exit code alone: look at
 the branches after it with `git branch` or `git rev-parse`. A second try of a rename that
