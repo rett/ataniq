@@ -782,6 +782,13 @@ h1,
   text-transform: none;
 }
 
+/* The code of a desk request, in its row: as a card's page writes it again
+   before a decision, on a line of its own. */
+.ask .code-again {
+  display: block;
+  line-height: 1.25;
+}
+
 /* A thing that needs attention: the mark's colour down its left side too. */
 .ask.hold {
   border-left: 5px solid var(--warn);

@@ -1093,7 +1093,7 @@ func (s *ControlCards) state(principal string) (ownerwire.SeatControlState, erro
 	sort.Slice(waiting, func(i, j int) bool { return waiting[i].order < waiting[j].order })
 	elapsed, wallNow := s.replyTime()
 	for _, h := range waiting[:min(len(waiting), ownerwire.MaxControlPending)] {
-		out.Pending = append(out.Pending, ownerwire.ControlPending{ID: h.card.ID, Kind: h.card.Kind, Principal: h.principal.ClientID,
+		out.Pending = append(out.Pending, ownerwire.ControlPending{ID: h.card.ID, Kind: h.card.Kind, Code: h.card.Code, Principal: h.principal.ClientID,
 			Asked: record.FormatTime(h.asked), ExpiresAt: h.replyExpiry(elapsed, wallNow)})
 	}
 	s.mu.Unlock()

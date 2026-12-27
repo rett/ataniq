@@ -118,6 +118,7 @@ type (
 	ctlPending struct {
 		ID        string `json:"id"`
 		Kind      string `json:"kind"`
+		Code      string `json:"code"`
 		Principal string `json:"principal"`
 		Asked     string `json:"asked"`
 		ExpiresAt string `json:"expires_at"`
@@ -278,7 +279,9 @@ func (d *Daemon) forgetControlState() {
 }
 
 // controlStateOf maps the gate's state to the app's, checking each count,
-// each time and each name again.
+// each time and each name again. A waiting card whose short code is missing or
+// of another form is listed without one: the card's own page has the code that
+// is compared, and the list must still lead there.
 func controlStateOf(r ctlStateResult) (seatapp.ControlState, error) {
 	if len(r.Desks) > maxCtlDesks || len(r.Pending) > maxCtlPending || len(r.Credentials) > maxCtlKeys {
 		return seatapp.ControlState{}, errControlAnswer
@@ -306,7 +309,11 @@ func controlStateOf(r ctlStateResult) (seatapp.ControlState, error) {
 			(keyChange && p.Principal != "") || (!keyChange && !validCtlWord(p.Principal, 64, ':')) {
 			return seatapp.ControlState{}, errControlAnswer
 		}
-		out.Pending = append(out.Pending, seatapp.ControlItem{ID: p.ID, Kind: p.Kind, Principal: p.Principal, Asked: asked, Expires: expires})
+		code := p.Code
+		if !controlcard.ValidCode(code) {
+			code = ""
+		}
+		out.Pending = append(out.Pending, seatapp.ControlItem{ID: p.ID, Kind: p.Kind, Code: code, Principal: p.Principal, Asked: asked, Expires: expires})
 	}
 	for _, k := range r.Credentials {
 		paired, err := record.ParseTime(k.Paired)

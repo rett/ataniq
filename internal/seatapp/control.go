@@ -114,10 +114,12 @@ type ControlWindow struct {
 	Leads, Operations int
 }
 
-// ControlItem is one control card waiting in the list.
+// ControlItem is one control card waiting in the list. Code is the card's own
+// short code as the daemon lists it, or empty when it gave none: the app never
+// makes one, and a row does without.
 type ControlItem struct {
-	ID, Kind, Principal string
-	Asked, Expires      time.Time
+	ID, Kind, Code, Principal string
+	Asked, Expires            time.Time
 }
 
 // ControlCredential is one paired credential of the seat. Kind is what the
@@ -545,6 +547,22 @@ func codeParts(code string) []string {
 		return []string{code[:i+1], code[i+1:]}
 	}
 	return []string{code}
+}
+
+// listCode is the short code a list shows for a card: the daemon's when it has
+// the form of one, two groups of three capitals and digits with a dash between
+// and none of I, L, O and U, or else none.
+func listCode(code string) string {
+	if len(code) != 7 || code[3] != '-' {
+		return ""
+	}
+	for i := 0; i < len(code); i++ {
+		c := code[i]
+		if i != 3 && (!(c >= '0' && c <= '9' || c >= 'A' && c <= 'Z') || strings.IndexByte("ILOU", c) >= 0) {
+			return ""
+		}
+	}
+	return code
 }
 
 // span writes a number of seconds as the card draws a limit: "30 min", "8 h".

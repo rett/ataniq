@@ -111,8 +111,12 @@ desk start requires its own seat decision. See the
 [desk guide](desk-control.md#managed-start-requests).
 
 **Desk** lists the requests that wait first, under **Waiting for you**: each
-row is a link to its card and says the kind, the desk, when it was asked and
-when it ends, and its ID. **Needs attention** follows only when a desk is
+row is a link to its card and says the kind, the card's short code, the desk,
+when it was asked and when it ends. The code is the one the console shows, so
+that you can find the request in the list. The list decides nothing: open the
+card and compare the code there. A row whose code the desk did not send, or
+sent in another form, shows none and still opens its card. The card's ID is on
+its own page. **Needs attention** follows only when a desk is
 locked, a brake is off or a passkey is new. Then comes each desk with its
 window, its state and its own actions, and last the **Paired passkeys**.
 **Unlock this desk** and **Review passkey removal** each raise a card to
@@ -618,7 +622,7 @@ a card's page. Two lists stand on it, each with its own result:
 
 | List | What it holds |
 | --- | --- |
-| Desk requests | The control requests of the desk, as **Desk** lists them: the kind, the desk, when it was asked and when it ends, and the id. No lead is named: open the card. |
+| Desk requests | The control requests of the desk, as **Desk** lists them: the kind, the short code, the desk, when it was asked and when it ends. No lead is named: open the card, and compare the code there. |
 | Project cards | The waiting cards of the projects. On the scratch owner channel this part carries the STAND-IN banner. |
 
 | Beside the list's name | What it means |

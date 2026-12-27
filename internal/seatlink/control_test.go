@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"ataniq/internal/approval/controlcard"
+	"ataniq/internal/approval/ownerwire"
 	"ataniq/internal/approval/record"
 	"ataniq/internal/seatapp"
 	"ataniq/internal/seatgate"
@@ -44,6 +45,8 @@ type controlDesk struct {
 	actCode    string
 	actCard    string
 	tamperShow func(*ctlShowResult)
+	// rawState, when set, is the state's answer as it goes on the wire.
+	rawState json.RawMessage
 	// verb answers a verb the desk does not know, with the desk's lock held,
 	// and other an operation that is not seat.control.
 	verb  func(verb string, params json.RawMessage) (json.RawMessage, error)
@@ -78,6 +81,9 @@ func (d *controlDesk) handle(_ context.Context, _ seatgate.Peer, op string, para
 		var q ctlState
 		if seatgate.DecodeStrict(params, &q) != nil {
 			return nil, seatgate.NewCodedError("bad-params")
+		}
+		if d.rawState != nil {
+			return d.rawState, nil
 		}
 		return json.Marshal(d.state)
 	case ctlVerbShow:
@@ -331,7 +337,7 @@ func TestN4(t *testing.T) {
 		r := newCtlRig(t)
 		r.desk.state = ctlStateResult{
 			Desks:       []ctlDesk{{Principal: "desk:owner", Account: "ataniq-desk-owner", Window: &ctlWindow{Epoch: 3, Opened: "2026-11-22T10:43:00Z", Leads: 2, Operations: 14}}},
-			Pending:     []ctlPending{{ID: "cc-start-0001", Kind: "start", Principal: "desk:owner", Asked: "2026-11-22T11:55:00Z", ExpiresAt: "2026-11-22T12:10:00Z"}},
+			Pending:     []ctlPending{{ID: "cc-start-0001", Kind: "start", Code: "R2D-9XK", Principal: "desk:owner", Asked: "2026-11-22T11:55:00Z", ExpiresAt: "2026-11-22T12:10:00Z"}},
 			Credentials: []ctlKey{{ID: testDisplayID, Kind: "platform-passkey", Paired: "2026-11-22T08:00:00Z", New: true}},
 		}
 		if !r.link.ControlOffered() {
@@ -345,7 +351,7 @@ func TestN4(t *testing.T) {
 		want := seatapp.ControlState{
 			Desks: []seatapp.ControlDesk{{Principal: "desk:owner", Account: "ataniq-desk-owner",
 				Window: &seatapp.ControlWindow{Epoch: 3, Opened: mustTime("2026-11-22T10:43:00Z"), Leads: 2, Operations: 14}}},
-			Pending:     []seatapp.ControlItem{{ID: "cc-start-0001", Kind: "start", Principal: "desk:owner", Asked: mustTime("2026-11-22T11:55:00Z"), Expires: mustTime("2026-11-22T12:10:00Z")}},
+			Pending:     []seatapp.ControlItem{{ID: "cc-start-0001", Kind: "start", Code: "R2D-9XK", Principal: "desk:owner", Asked: mustTime("2026-11-22T11:55:00Z"), Expires: mustTime("2026-11-22T12:10:00Z")}},
 			Credentials: []seatapp.ControlCredential{{ID: testDisplayID, Kind: "platform-passkey", Paired: mustTime("2026-11-22T08:00:00Z"), New: true}},
 		}
 		if !reflect.DeepEqual(st, want) {
@@ -560,6 +566,93 @@ func TestN4(t *testing.T) {
 			}
 		}
 	})
+}
+
+// ctlStateWire is the state a daemon writes for one waiting window card of the
+// code.
+func ctlStateWire(t *testing.T, code string) string {
+	t.Helper()
+	b, err := ownerwire.EncodeSeatControlResult(ownerwire.SeatControlResult{Verb: ownerwire.ControlVerbState, State: &ownerwire.SeatControlState{
+		Pending: []ownerwire.ControlPending{{ID: "cc-win-0001", Kind: "window", Code: code, Principal: "desk:owner",
+			Asked: "2026-11-22T11:50:07Z", ExpiresAt: "2026-11-22T12:05:07Z"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// TestControlStateCode: a waiting card is listed with the code of the wire. One
+// whose code is missing, as from a daemon that does not know the field, or of
+// another form is listed without a code, all else as it was, and its card still
+// opens with the code of its bytes. A code that is no text, or that is given
+// twice or under another name, is an answer the link does not take.
+func TestControlStateCode(t *testing.T) {
+	const field = `"code":"K7Q-4MZ",`
+	good := ctlStateWire(t, "K7Q-4MZ")
+	if strings.Count(good, field) != 1 {
+		t.Fatalf("the state has no code: %s", good)
+	}
+	with := func(s string) json.RawMessage { return json.RawMessage(strings.Replace(good, field, s, 1)) }
+	for name, tc := range map[string]struct{ field, code string }{
+		"a code":         {field, "K7Q-4MZ"},
+		"missing":        {"", ""},
+		"empty":          {`"code":"",`, ""},
+		"null":           {`"code":null,`, ""},
+		"no dash":        {`"code":"K7Q4MZ",`, ""},
+		"small letters":  {`"code":"k7q-4mz",`, ""},
+		"a letter O":     {`"code":"K7Q-4MO",`, ""},
+		"too long":       {`"code":"K7Q-4MZ-8",`, ""},
+		"a control byte": {`"code":"K7Q-4M\u001b",`, ""},
+		"markup":         {`"code":"<b>K7Q-4MZ</b>",`, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newCtlRig(t)
+			r.hold(t, mkWindow(r.desk.gate), "pending")
+			r.desk.rawState = with(tc.field)
+			st, err := r.link.ControlState(context.Background())
+			want := []seatapp.ControlItem{{ID: "cc-win-0001", Kind: "window", Code: tc.code, Principal: "desk:owner",
+				Asked: mustTime("2026-11-22T11:50:07Z"), Expires: mustTime("2026-11-22T12:05:07Z")}}
+			if err != nil || !reflect.DeepEqual(st.Pending, want) {
+				t.Fatalf("listed %+v (%v), want %+v", st.Pending, err, want)
+			}
+			if c := r.show(t, st.Pending[0].ID); c.Code != "K7Q-4MZ" {
+				t.Errorf("the card's page has the code %q", c.Code)
+			}
+		})
+	}
+	for _, f := range []string{`"code":7,`, `"code":["K7Q-4MZ"],`, `"Code":"K7Q-4MZ",`, field + field} {
+		r := newCtlRig(t)
+		r.desk.rawState = with(f)
+		if st, err := r.link.ControlState(context.Background()); err == nil || len(st.Pending) != 0 {
+			t.Errorf("%s: listed %+v", f, st.Pending)
+		}
+	}
+}
+
+// TestControlStateCodeOlderSeat: a seat that does not know the code reads the
+// answer of a daemon that sends it with the same strict decoder, and refuses
+// it whole: it lists nothing rather than something it did not understand.
+func TestControlStateCodeOlderSeat(t *testing.T) {
+	type olderPending struct {
+		ID        string `json:"id"`
+		Kind      string `json:"kind"`
+		Principal string `json:"principal"`
+		Asked     string `json:"asked"`
+		ExpiresAt string `json:"expires_at"`
+	}
+	type olderState struct {
+		Desks       []ctlDesk      `json:"desks"`
+		Pending     []olderPending `json:"pending"`
+		Credentials []ctlKey       `json:"credentials"`
+	}
+	wire := ctlStateWire(t, "K7Q-4MZ")
+	var newer, older olderState
+	if err := seatgate.DecodeStrict(json.RawMessage(wire), &newer); err == nil {
+		t.Errorf("an older seat read %+v", newer)
+	}
+	if err := seatgate.DecodeStrict(json.RawMessage(strings.Replace(wire, `"code":"K7Q-4MZ",`, "", 1)), &older); err != nil || len(older.Pending) != 1 {
+		t.Errorf("an older seat does not read an older daemon: %+v %v", older, err)
+	}
 }
 
 // TestControlCardIsBuiltOnlyFromWhatItChecks: the card the phone shows is

@@ -71,8 +71,8 @@ func TestNowPageSources(t *testing.T) {
 		want []string
 	}{
 		{"rows", func(f *fakeControl) { f.state = fullDeskState() }, []string{"# Desk requests 2 waiting", sayDeskAge,
-			"start request", "Desk desk:owner", "Asked 2026-11-22 11:55 UTC", "Ends 2026-11-22 12:10 UTC, in 10 min", "cc-start-0001",
-			"key-remove request", "Asked 2026-11-22 11:58 UTC", "Ends 2026-11-22 12:03 UTC, in 3 min", "cc-remove"}},
+			"start request", "R2D-9XK", "Desk desk:owner", "Asked 2026-11-22 11:55 UTC", "Ends 2026-11-22 12:10 UTC, in 10 min",
+			"key-remove request", "W4N-7TB", "Asked 2026-11-22 11:58 UTC", "Ends 2026-11-22 12:03 UTC, in 3 min"}},
 		{"none", func(f *fakeControl) { f.state = ControlState{} }, []string{"# Desk requests none waiting", sayDeskAge}},
 		{"unavailable", func(f *fakeControl) { f.stateErr = ErrDaemonUnavailable }, []string{"# Desk requests unavailable", cannotReach + sayNoDesk}},
 		{"not offered", func(f *fakeControl) { f.stateErr = ErrNotOffered }, []string{"# Desk requests not offered", sayNotDesk}},
@@ -157,7 +157,7 @@ func TestNowPageUnavailable(t *testing.T) {
 		r.daemon.readErr = tc.err
 		page := r.body(t, cardsPath, s)
 		lines := nowLines(t, page)
-		if !slices.Contains(lines, "# Desk requests 1 waiting") || !slices.Contains(lines, ctlStartID) || !slices.Contains(lines, tc.words+sayNoCards) {
+		if !slices.Contains(lines, "# Desk requests 1 waiting") || !slices.Contains(lines, "R2D-9XK") || !slices.Contains(lines, tc.words+sayNoCards) {
 			t.Errorf("%v on the cards: %q", tc.err, lines)
 		}
 		if strings.Contains(page, waitingItem().ID) || slices.Contains(lines, sayRetry) != tc.retry {
@@ -171,7 +171,7 @@ func TestNowPageUnavailable(t *testing.T) {
 		if !slices.Contains(lines, "# Project cards 1 waiting") || !slices.Contains(lines, waitingItem().ID) || !slices.Contains(lines, tc.words+sayNoDesk) {
 			t.Errorf("%v on the desk: %q", tc.err, lines)
 		}
-		if strings.Contains(page, ctlStartID) || strings.Contains(page, `id="control-banner"`) || slices.Contains(lines, sayRetry) != tc.retry {
+		if strings.Contains(page, ctlStartID) || strings.Contains(page, "R2D") || strings.Contains(page, `id="control-banner"`) || slices.Contains(lines, sayRetry) != tc.retry {
 			t.Errorf("%v on the desk: a row or the strip of a state that failed, or the offer to try again is not %t", tc.err, tc.retry)
 		}
 		if strings.Contains(page, "of the daemon") {
@@ -372,7 +372,7 @@ func TestNowPageAfterADecision(t *testing.T) {
 	} {
 		r, f, s := controlRig(t, openWindowState())
 		r.daemon.card = sampleCard()
-		if lines := deskLines(t, r.body(t, cardsPath, s)); !slices.Contains(lines, ctlStartID) {
+		if lines := deskLines(t, r.body(t, cardsPath, s)); !slices.Contains(lines, "R2D-9XK") {
 			t.Fatalf("%s: the request does not wait: %q", tc.name, lines)
 		}
 		r.body(t, "/cards/"+tc.card, s)
@@ -388,7 +388,7 @@ func TestNowPageAfterADecision(t *testing.T) {
 		f.state.Pending = nil
 		f.mu.Unlock()
 		lines := deskLines(t, r.body(t, cardsPath, s))
-		if waits := slices.Contains(lines, ctlStartID); waits != (tc.reads == 1) || slices.Contains(lines, "# Desk requests none waiting") == waits {
+		if waits := slices.Contains(lines, "R2D-9XK"); waits != (tc.reads == 1) || slices.Contains(lines, "# Desk requests none waiting") == waits {
 			t.Errorf("%s: the page after it: %q", tc.name, lines)
 		}
 		if n := f.stateReads(); n != tc.reads {
@@ -446,9 +446,9 @@ func TestNowPageDeskRow(t *testing.T) {
 	r.daemon.listing = Listing{}
 	page := r.body(t, cardsPath, s)
 	lines := nowLines(t, page)
-	wantLines(t, "the rows", lines[:12], []string{"# Desk requests 2 waiting", sayDeskAge,
-		"start request", "Desk desk:owner", "Asked 2026-11-22 11:55 UTC", "Ends 2026-11-22 12:10 UTC, in 10 min", ctlStartID,
-		"<b>window</b> request", `Desk desk:owner\u001b[2J`, "Asked unknown", "Ends unknown", ctlWindowID})
+	wantLines(t, "the rows", lines[:11], []string{"# Desk requests 2 waiting", sayDeskAge,
+		"start request", "R2D-9XK", "Desk desk:owner", "Asked 2026-11-22 11:55 UTC", "Ends 2026-11-22 12:10 UTC, in 10 min",
+		"<b>window</b> request", `Desk desk:owner\u001b[2J`, "Asked unknown", "Ends unknown"})
 	card := f.cards[ctlStartID].Start
 	_, main, _ := strings.Cut(page, mainOpen)
 	for _, bad := range []string{card.Project, card.Role + " ", card.Authority, card.Supersedes, "epoch", "10:43"} {
