@@ -433,8 +433,21 @@ type fakeBound struct {
 	s      *fakeSystem
 	real   Bound
 	resolv []byte
+	passwd []byte
+	group  []byte
 	spec   []byte
 	closes int
+}
+
+func (b *fakeBound) WriteUserFiles(passwd, group []byte) error {
+	if err := b.s.hit("WriteUserFiles"); err != nil {
+		return err
+	}
+	b.passwd, b.group = passwd, group
+	if b.real != nil {
+		return b.real.WriteUserFiles(passwd, group)
+	}
+	return nil
 }
 
 func (b *fakeBound) WriteResolv(c []byte) error {

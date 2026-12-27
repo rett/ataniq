@@ -105,10 +105,14 @@ type System interface {
 }
 
 // Bound is the folder of the files the plan binds read-only into the sandbox:
-// resolv.conf and the folder with the spec. Close removes what was made.
+// resolv.conf, the passwd and the group file of the identity mode "user", and the
+// folder with the spec. Close removes what was made.
 type Bound interface {
 	// WriteResolv creates resolv.conf (mode 0644), exclusively.
 	WriteResolv(content []byte) error
+	// WriteUserFiles creates passwd and group (mode 0444), exclusively: the
+	// sandbox's own two files of the identity mode "user", and of no other.
+	WriteUserFiles(passwd, group []byte) error
 	// WriteSpec creates spec.json in the spec folder (mode 0600), exclusively.
 	WriteSpec(content []byte) error
 	// Close removes the files and the folders. It is safe to call twice.

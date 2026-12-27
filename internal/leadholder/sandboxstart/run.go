@@ -575,7 +575,7 @@ func (a *attempt) recordWalk(step string, rep mountpoints.Report, err error) {
 }
 
 // resolv derives the resolv.conf from the host's and writes it into the bound
-// folder. A derivation that is refused (only loopback servers) ends the start.
+// folder, with the passwd and the group file of the identity mode "user". A derivation that is refused (only loopback servers) ends the start.
 func (a *attempt) resolv() error {
 	res, err := a.sys.DeriveResolv()
 	if err != nil {
@@ -586,7 +586,10 @@ func (a *attempt) resolv() error {
 		return err
 	}
 	a.bound = b
-	return b.WriteResolv(res.Content)
+	if err := b.WriteResolv(res.Content); err != nil {
+		return err
+	}
+	return writeUserFiles(b, a.pin.Identity)
 }
 
 // resolveSources resolves every bind source with its links evaluated. A source

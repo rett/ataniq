@@ -99,18 +99,21 @@ const (
 //	                        access for group or others: it is the holder's
 //	                        runtime folder. Run makes two folders in it,
 //	                        "report" (the report FIFO's, holding nothing else)
-//	                        and "bound" (resolv.conf and the spec, which the
-//	                        plan binds read-only), removes both when the start
+//	                        and "bound" (resolv.conf, the passwd and group files
+//	                        of the identity "user" and the spec, which the plan
+//	                        binds read-only), removes both when the start
 //	                        ends, and clears the leftovers of an earlier holder
 //	                        that was killed, which can only be the names it made.
 //	runtime, runtime_version
 //	                        the epoch's runtime and its pinned version, as the
 //	                        profile takes them.
-//	identity                "root" (the default) or "owner" (the stated
-//	                        fallback), as profile.IdentityMode.
+//	identity                "root" (the default), "user" (a fixed ordinary user
+//	                        with a passwd and a group file of the sandbox's own)
+//	                        or "owner" (the stated fallback), as
+//	                        profile.IdentityMode.
 //	owner_user              the owner's login name, for "owner" only. It is also
 //	                        the user lingering is asked about for assertion 9;
-//	                        when it is empty (the "root" identity) the user is
+//	                        when it is empty (the other identities) the user is
 //	                        System.Username.
 //	executables             "pasta", "bwrap" and "probe": absolute paths of three
 //	                        different regular files that group and others cannot
@@ -438,13 +441,13 @@ func (in Inputs) checkFields() error {
 		return fromProfile(err)
 	}
 	switch in.Identity {
-	case "", string(profile.IdentityRoot):
+	case "", string(profile.IdentityRoot), string(profile.IdentityUser):
 		if in.OwnerUser != "" {
 			return inputsErr("owner_user", "is given for the %q identity only", profile.IdentityOwner)
 		}
 	case string(profile.IdentityOwner):
 	default:
-		return inputsErr("identity", "must be %q or %q", profile.IdentityRoot, profile.IdentityOwner)
+		return inputsErr("identity", "must be %q, %q or %q", profile.IdentityRoot, profile.IdentityUser, profile.IdentityOwner)
 	}
 	if in.TimeLimitSeconds < MinTimeLimitSeconds || in.TimeLimitSeconds > MaxTimeLimitSeconds {
 		return inputsErr("time_limit_seconds", "must be %d to %d", MinTimeLimitSeconds, MaxTimeLimitSeconds)
@@ -482,6 +485,8 @@ const (
 	reportFIFOName = "probe.fifo"
 	boundDirName   = "bound"
 	resolvName     = "resolv.conf"
+	passwdName     = "passwd"
+	groupName      = "group"
 	specDirName    = "spec"
 )
 
@@ -508,9 +513,17 @@ func boundFolder(runtimeRoot, layoutRole string) string {
 	return path.Join(RuntimeFolder(runtimeRoot, layoutRole), boundDirName)
 }
 
-// paths of the two files the plan binds from the bound folder.
+// paths of what the plan binds from the bound folder.
 func boundResolv(runtimeRoot, layoutRole string) string {
 	return path.Join(boundFolder(runtimeRoot, layoutRole), resolvName)
+}
+
+func boundPasswd(runtimeRoot, layoutRole string) string {
+	return path.Join(boundFolder(runtimeRoot, layoutRole), passwdName)
+}
+
+func boundGroup(runtimeRoot, layoutRole string) string {
+	return path.Join(boundFolder(runtimeRoot, layoutRole), groupName)
 }
 
 func boundSpecDir(runtimeRoot, layoutRole string) string {

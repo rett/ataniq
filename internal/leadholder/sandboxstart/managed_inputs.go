@@ -130,8 +130,8 @@ func judgeManaged(m managedprovision.Managed, raw []byte, role string) (ManagedI
 		return ManagedInputs{}, managedErr("inputs.layout_role", "is not the file's layout role")
 	case m.Project+"/"+m.LayoutRole != role:
 		return ManagedInputs{}, managedErr("project", "the file's key is not the launch's role")
-	case in.Identity != "" && in.Identity != string(profile.IdentityRoot):
-		return ManagedInputs{}, managedErr("inputs.identity", "is not root; the owner identity takes the caller's ids, which differ on the two sides")
+	case in.Identity != "" && in.Identity != string(profile.IdentityRoot) && in.Identity != string(profile.IdentityUser):
+		return ManagedInputs{}, managedErr("inputs.identity", "is neither root nor user; the owner identity takes the caller's ids, which differ on the two sides")
 	case in.OwnerUser != "":
 		return ManagedInputs{}, managedErr("inputs.owner_user", "is given")
 	case in.StateRoot != path.Join(ws, "state"):
@@ -186,7 +186,8 @@ func judgeManaged(m managedprovision.Managed, raw []byte, role string) (ManagedI
 	in.NoLeadHasRun, in.PreviousInstanceStopped = false, false
 	// The profile's own check of the environment (reserved and repeated
 	// names) and of every other value, as a scratch start's validate step
-	// makes it. It reads no file; the ids do not count for the root identity.
+	// makes it. It reads no file; the ids do not count for the two identities
+	// of a managed start.
 	if _, err := in.checkedProfileInputs(0, 0); err != nil {
 		member := "inputs"
 		var r *profile.Refusal

@@ -10,11 +10,13 @@ import (
 	"sync"
 
 	"golang.org/x/sys/unix"
+
+	"ataniq/internal/leadsandbox/profile"
 )
 
 // This file makes and removes the two folders of the sequence in the runtime
-// folder of the role: "report" (the report FIFO's) and "bound" (resolv.conf and
-// the spec folder). Every step is beneath a descriptor: the runtime folder is
+// folder of the role: "report" (the report FIFO's) and "bound" (resolv.conf, the
+// passwd and the group file of the identity mode "user", and the spec folder). Every step is beneath a descriptor: the runtime folder is
 // opened once, without a link on any component of its path, and each folder
 // and file is then made, opened and removed relative to the descriptor of its
 // parent, with no link followed at its name. A folder is made 0700 by handle
@@ -219,6 +221,8 @@ func (*realSystem) MakeBound(runtimeRoot, layoutRole string) (Bound, error) {
 	}
 	dir, err := freshFolder(base, boundDirName, map[string]node{
 		resolvName:  {typ: unix.S_IFREG},
+		passwdName:  {typ: unix.S_IFREG},
+		groupName:   {typ: unix.S_IFREG},
 		specDirName: {typ: unix.S_IFDIR, kids: map[string]node{specFileName: {typ: unix.S_IFREG}}},
 	})
 	if err != nil {
@@ -252,6 +256,26 @@ func (b *boundDir) WriteResolv(content []byte) error {
 	return b.write(b.dir, resolvName, content, 0o644)
 }
 
+// WriteUserFiles implements Bound.
+func (b *boundDir) WriteUserFiles(passwd, group []byte) error {
+	if err := b.write(b.dir, passwdName, passwd, 0o444); err != nil {
+		return err
+	}
+	return b.write(b.dir, groupName, group, 0o444)
+}
+
+// writeUserFiles writes the passwd and the group file of the profile into the
+// bound folder, when its identity mode has files of its own. The bytes are the
+// profile's constants, so both starts, and both halves of a managed one, mean
+// the same files; the probe compares them inside (assertion 2).
+func writeUserFiles(b Bound, m profile.IdentityMode) error {
+	passwd, group, own := m.UserFiles()
+	if !own {
+		return nil
+	}
+	return b.WriteUserFiles([]byte(passwd), []byte(group))
+}
+
 // WriteSpec implements Bound.
 func (b *boundDir) WriteSpec(content []byte) error {
 	return b.write(b.spec, specFileName, content, 0o600)
@@ -269,6 +293,8 @@ func (b *boundDir) Close() error {
 		unlink(b.spec, specFileName, false),
 		unlink(b.dir, specDirName, true),
 		unlink(b.dir, resolvName, false),
+		unlink(b.dir, passwdName, false),
+		unlink(b.dir, groupName, false),
 		unlink(b.base, boundDirName, true),
 	}
 	for _, fd := range []int{b.spec, b.dir, b.base} {

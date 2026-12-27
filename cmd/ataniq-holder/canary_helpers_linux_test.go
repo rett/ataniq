@@ -764,6 +764,8 @@ type fakeBound struct{ s *fakeSystem }
 
 func (b *fakeBound) WriteResolv([]byte) error { return b.s.hit("WriteResolv") }
 
+func (b *fakeBound) WriteUserFiles(_, _ []byte) error { return b.s.hit("WriteUserFiles") }
+
 func (b *fakeBound) WriteSpec(c []byte) error {
 	if err := b.s.hit("WriteSpec"); err != nil {
 		return err

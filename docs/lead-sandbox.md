@@ -283,14 +283,40 @@ plan carries this as a note.
 **Identity.** The default mode passes `--uid 0 --gid 0` with `--unshare-user`:
 inside, the lead is UID 0 and GID 0, mapped to the owner's own ids outside. The
 sandbox is not given the owner's ids as such. `USER` and `LOGNAME` are `root`.
-Tools that run as UID 0 are untested (an open point below). The fallback is the
-owner mode: `--uid` and `--gid` are the owner's own ids, which the inputs give
-(non-zero), and `USER` and `LOGNAME` are the owner's login name. Two golden
-files use that mode: `claude-owner-seccomp.golden` and
-`codex-owner-optional-absent.golden`.
+Tools that run as UID 0 are untested (an open point below), and a lead in this
+mode cannot start a sandbox of its own (see
+[Nested sandboxes](#nested-sandboxes-owner-decision-r17)).
 
-**Capability drop.** `--cap-drop ALL`. What the lead can still do inside its user
-namespace is a question for qualification, not something this guide states.
+The user mode (`"identity": "user"`) is a fixed ordinary user: `--uid 1000
+--gid 1000`, also mapped to the owner's own ids outside, with `lead` in `USER`
+and `LOGNAME`. It takes no id and no name from anyone, so the holder and the
+workload account, whose ids differ, build the same plan and the same digest. In
+this mode the sandbox shows a passwd and a group file of its own, because the
+host's would give the id 1000 to a person of the host, or to nobody, and a
+program that looks itself up (`ssh-keygen` is one) stops without an entry. The
+files are fixed and hold three names: `lead`, with the home `/home/lead` and the
+shell `/bin/bash`, `root` and `nobody`. No line comes from the host. The start
+writes them into its bound folder beside `resolv.conf`, and they are bound
+read-only from there; their content is in the profile digest, and assertion 2
+compares them inside. The golden file is `claude-user-drop-local.golden`.
+
+The fallback is the owner mode: `--uid` and `--gid` are the owner's own ids,
+which the inputs give (non-zero), and `USER` and `LOGNAME` are the owner's login
+name. Two golden files use that mode: `claude-owner-seccomp.golden` and
+`codex-owner-optional-absent.golden`. A managed start takes the root mode, which
+is the default, or the user mode. It refuses the owner mode, whose ids differ on
+its two sides.
+
+A file that the workload account owns belongs to the lead inside in every mode,
+and any other file of the host, root's included, shows as the id 65534. So the
+lead's own clone is its own to git, and no `safe.directory` setting is needed.
+The host's `nsswitch.conf` stays bound. A name lookup asks the files first where
+that file says so. Another source it names, such as `systemd`, finds no service
+of the host behind it in the sandbox.
+
+**Capability drop.** `--cap-drop ALL`, in every mode. What the lead can still do
+inside its user namespace is a question for qualification, not something this
+guide states.
 
 **Cleared environment.** `--clearenv`, then one `--setenv` per entry of the
 allowlist (see [The environment allowlist](#the-environment-allowlist)).
@@ -321,7 +347,8 @@ what bubblewrap, pasta or the kernel will do with it.
 
 **The source walks and the descriptors.** There is one walk per bind row Ataniq
 supplies and none for anything else, so the walks match the table row for row:
-23 rows in the table today, and one more for each extra tree placeholder. The
+23 rows in the table today, 25 in the user mode, which supplies the passwd and
+the group file too, and one more for each extra tree placeholder. The
 caller gives them as data (`plan.Options.SourceWalks`, from
 `mountpoints.PlanWalks`), because the plan reads no file system. `Build` refuses
 a row without a walk, a walk for a row of the host or for no row, two walks for
@@ -336,10 +363,11 @@ of 3 and 4, which the probe refuses as a target when its Go runtime holds them
 (see [The probe](#the-probe)). The step places at most 128 descriptors in all
 (the walks, the seccomp file and the report channel together). The cap is hard:
 the probe refuses more, and the plan refuses to emit one. The number has a
-reason: a plan needs one per supplied row (23 today), one per extra placeholder
-(the profile allows 64), the seccomp file and the report channel, which is 89 at
-most, and 128 leaves room for rows the table gains. `Plan.Walks` lists the walks
-with their numbers and `Mount.FD` says which number a row is bound from.
+reason: a plan needs one per supplied row (25 at most today), one per extra
+placeholder (the profile allows 64), the seccomp file and the report channel,
+which is 91 at most, and 128 leaves room for rows the table gains. `Plan.Walks`
+lists the walks with their numbers and `Mount.FD` says which number a row is
+bound from.
 
 `Verify` reads `--bind-fd` and `--ro-bind-fd` back and pairs each with the walk
 of the pass-through step that places its descriptor, which it reads back from
@@ -359,6 +387,21 @@ passes neither `--disable-userns` nor `--assert-userns-disabled`, and none of
 the twelve start-up assertions is about them. The reason is that members, Codex
 included, start their own sandboxes inside the lead's, which they cannot do
 where user namespaces are disabled.
+
+**The identity mode decides whether a nested sandbox starts.** In the root mode
+it does not: the lead is UID 0 with every capability dropped, and the kernel
+lets nobody map the UID 0 of the parent user namespace into a new one without
+`CAP_SETFCAP` in the parent. Bubblewrap then ends with "setting up uid map:
+Operation not permitted". In the user mode the lead's id is not 0 and the rule
+does not apply. The dev agent kit writes the user mode for that reason.
+
+A process that makes a user namespace has every capability in the new one, in
+any mode, and none in the lead's. The kernel's rule for the mounts is in
+`mount_namespaces(7)`: a mount namespace of a less privileged user namespace gets
+the mounts it inherits locked. It cannot take the read-only flag off one, and it
+cannot unmount one alone to show what lies below it. It can mount over them, for
+itself and its children only. That is the kernel's documented behaviour and not a
+measurement: case S8 is where a host shows it.
 
 The cost, stated plainly: user namespaces stay available inside the lead's
 sandbox. Code in the sandbox can create them, and through them reach kernel code
@@ -401,7 +444,8 @@ mounts keep their own access, so the read-write rows and `/tmp` stay writable.
 | `/bin`, `/lib` | symbolic links to `usr/bin` and `usr/lib` | link |
 | `/lib64`, `/sbin` | symbolic links to `usr/lib64` and `usr/sbin`, only if the host has such a path | link, optional |
 | `/etc/ssl`, `/etc/ca-certificates`, `/etc/nsswitch.conf`, `/etc/localtime` | the host's own, only if present | read-only, optional |
-| `/etc/hosts`, `/etc/passwd`, `/etc/group` | the host's own | read-only |
+| `/etc/hosts` | the host's own | read-only |
+| `/etc/passwd`, `/etc/group` | the host's own; in the user mode the fixed files the start wrote (see [The launch plan](#the-launch-plan)) | read-only |
 | `/etc/resolv.conf` | the file the start wrote: derived from the host's, or the fixed content of the managed policy (see [Network and DNS](#network-and-dns)) | read-only |
 | `/dev`, `/proc` | bubblewrap's own `--dev` and `--proc` | as bubblewrap makes them |
 | `/tmp` | a new tmpfs | read-write |
@@ -885,7 +929,7 @@ Names, with their values where the profile fixes them:
 | `GOCACHE`, `GOMODCACHE` | `/home/lead/.cache/go-build`, `/home/lead/go/pkg/mod` |
 | `PATH` | the inputs' value, else `/ataniq/qargi/bin:/ataniq/agent/bin:/usr/local/bin:/usr/bin:/bin:/home/lead/.local/bin` |
 | `SHELL` | the inputs' value, else `/bin/bash` |
-| `USER`, `LOGNAME` | `root` in the default mode, the owner's login name in the owner mode |
+| `USER`, `LOGNAME` | `root` in the default mode, `lead` in the user mode, the owner's login name in the owner mode |
 | `QARGI_LEAD` | `<project>-lead-<tag>` for a managed lead, where the tag is the first 16 hex digits of the instance authority |
 | `QARGI_ACTOR` | when a coordinator label is declared, its parent is the qualified `QARGI_LEAD`, followed by the declared epoch (if present), feature and instance suffix |
 | `HTTPS_PROXY`, `https_proxy`, `NO_PROXY`, `no_proxy` | only under a network policy with an egress proxy: `http://127.0.0.1:21443` for the two proxy names, and `127.0.0.1,localhost,::1` for the two others |
@@ -1657,7 +1701,9 @@ content of the folders and files bound from the host except the two whose
 SHA-256 the caller gives (the lead skills, the instruction file, the agent and
 Qargi installs, the probe, the spec, the git identity file and the records).
 The content of a `resolv.conf` derived from the host's is not covered; the fixed
-content of a managed policy's `resolv.conf` is. The package does not compare the two given
+content of a managed policy's `resolv.conf` is, and so are the passwd and the
+group file of the user mode. The digests of the other two modes hold nothing of
+them. The package does not compare the two given
 digests with the files. It does not cover what the host really is, or what the
 sandbox then allows: the network policy is covered as it is asked for, not what
 the network reaches.
@@ -1673,9 +1719,13 @@ For the owner (O) and for qualification (Q). Each is stated in the package named
    the profile (Q1).
 2. **Nested sandboxes and the kernel surface (O, Q).** R17 leaves user namespaces
    available inside, a larger kernel surface than with them disabled. Case S8
-   measures it.
-3. **Tools as UID 0 (O, Q).** The default identity is UID 0 inside; tools that
-   run as UID 0 are untested. The owner mode is the fallback.
+   measures it, and what a nested namespace can do to the lead's mounts.
+3. **The identity inside (O, Q).** The default identity is UID 0 inside; tools
+   that run as UID 0 are untested, and a nested sandbox does not start. The user
+   mode is for a lead that starts one. A program may treat an ordinary user
+   differently from root: an agent that refuses its bypass mode as root does not
+   refuse it for that reason here, so the managed settings must keep it off.
+   Which mode is the default is the owner's to decide.
 4. **The network policy `open` (O, Q).** Outbound traffic is not narrowed, and the
    host's non-loopback addresses and the LAN are reachable (cases S2, S14).
 5. **The DNS policy bypass (O).** The derived `resolv.conf` of `open` skips the host
