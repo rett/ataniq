@@ -555,13 +555,14 @@ establish their origin or freshness on a host.
 No offline result grants activation, policy approval or release. Codex
 0.178.0 needs its own declaration, managed policy and recordings. Claude
 Code 2.1.351 needs its own declaration and release policy. Its
-[recordings](lead-injection.md#claude-21351) come from a managed lead with a
-hidden cursor and from offline sessions with no login. They still lack a
-permission dialog, a survey, the notices of a signed-in session and an idle
-screen of a managed lead with the visible cursor. The historical previews
-cannot establish any of these. Managed tests on a host require support for the complete
-inventory and independent holder verification first. The following checks
-are for the owner alone during attended qualification of each exact build.
+[recordings](lead-injection.md#claude-21351) come from managed leads, with a
+hidden and with a visible cursor, and from offline sessions with no login. The
+idle screen of a managed lead with the visible cursor is recorded. They still
+lack a permission dialog, a survey and the notices of a signed-in session. The
+historical previews cannot establish any of these. Managed tests on a host
+require support for the complete inventory and independent holder verification
+first. The following checks are for the owner alone during attended
+qualification of each exact build.
 
 1. Verify the installed executable and exact version, capture and hash its
    help (both main and exec for Codex), and resolve the pending vectors

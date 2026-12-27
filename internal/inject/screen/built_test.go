@@ -2,9 +2,12 @@ package screen
 
 import (
 	"reflect"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"unicode"
 )
 
 // fixtureNamed returns the fixture of a runtime by name.
@@ -681,9 +684,10 @@ func TestClaude325ReadingsUnchanged(t *testing.T) {
 }
 
 // TestAcceptEditsFixtures: the screens of claude 2.1.351 that were recorded from
-// a managed lead are these eight, each a blank composer with a hidden cursor
-// under an accept-edits footer. The cursor keeps every one of them from reading
-// as empty. The ones recorded offline are in TestOfflineFixtures351.
+// a managed lead with a hidden cursor are these nine, each a blank composer under
+// an accept-edits footer. The cursor keeps every one of them from reading as
+// empty. The ones with a visible cursor are in TestVisibleFixtures351, the ones
+// recorded offline in TestOfflineFixtures351.
 func TestAcceptEditsFixtures(t *testing.T) {
 	base := Reading{Known: true, Composer: true, Mode: "acceptEdits"}
 	working, background := base, base
@@ -692,6 +696,7 @@ func TestAcceptEditsFixtures(t *testing.T) {
 	want := map[string]Reading{
 		"accept-start":              working,
 		"accept-idle-after-turn":    base,
+		"accept-rest-minutes":       base,
 		"accept-working":            working,
 		"accept-background-running": background,
 		"accept-refused-tool":       working,
@@ -700,17 +705,62 @@ func TestAcceptEditsFixtures(t *testing.T) {
 		"accept-continue-start":     working,
 	}
 	for _, l := range loadAll(t) {
-		if l.runtime != "claude" || l.version != "2.1.351" || strings.HasPrefix(l.name, "offline-") {
+		if l.runtime != "claude" || l.version != "2.1.351" || strings.HasPrefix(l.name, "offline-") || strings.HasPrefix(l.name, "visible-") {
 			continue
 		}
 		w, ok := want[l.name]
 		if !ok {
-			t.Errorf("%s: not one of the eight recorded screens", l.name)
+			t.Errorf("%s: not one of the nine recorded screens", l.name)
 			continue
 		}
 		delete(want, l.name)
 		if !l.fix.CursorHidden {
 			t.Errorf("%s: recorded with a visible cursor", l.name)
+		}
+		if got := withoutEnd(recogniserFor(t, l).Read(l.snap())); !reflect.DeepEqual(got, w) {
+			t.Errorf("%s:\n got  %+v\n want %+v", l.name, got, w)
+		}
+	}
+	for name := range want {
+		t.Errorf("no fixture %s", name)
+	}
+}
+
+// TestVisibleFixtures351: the screens of claude 2.1.351 that were recorded from a
+// managed lead with a visible cursor are these eleven, each an empty composer under
+// an accept-edits footer. Two of them are at rest. Only a shell count in the footer
+// says that a background task runs: the footer that names /tasks is there after the
+// agent has ended too.
+func TestVisibleFixtures351(t *testing.T) {
+	rest := Reading{Known: true, Composer: true, ComposerEmpty: true, CursorInComposer: true, Mode: "acceptEdits"}
+	working, background := rest, rest
+	working.Working = true
+	background.Working, background.BackgroundTask = true, true
+	want := map[string]Reading{
+		"visible-rest-long-turn":       rest,
+		"visible-rest-interrupted":     rest,
+		"visible-shell-open":           background,
+		"visible-working-long":         working,
+		"visible-working-old-finished": working,
+		"visible-working-star":         working,
+		"visible-shell-closed":         working,
+		"visible-agent-started":        working,
+		"visible-agent-ended":          working,
+		"visible-agent-gone":           working,
+		"visible-refused-command":      working,
+	}
+	for _, l := range loadAll(t) {
+		if !strings.HasPrefix(l.name, "visible-") {
+			continue
+		}
+		w, ok := want[l.name]
+		if !ok || l.runtime != "claude" || l.version != "2.1.351" {
+			t.Errorf("%s %s %s: not one of the eleven recorded screens", l.runtime, l.version, l.name)
+			continue
+		}
+		delete(want, l.name)
+		if l.fix.CursorHidden {
+			t.Errorf("%s: recorded with a hidden cursor", l.name)
 		}
 		if got := withoutEnd(recogniserFor(t, l).Read(l.snap())); !reflect.DeepEqual(got, w) {
 			t.Errorf("%s:\n got  %+v\n want %+v", l.name, got, w)
@@ -791,6 +841,9 @@ func TestFootersArePerVersion(t *testing.T) {
 		"  ⏵⏵ accept edits on (shift+tab to cycle) · ← for agents · esc to interrupt",
 		"  ⏵⏵ accept edits on · esc to interrupt · 1 shell · ↓ to manage",
 		"  ⏵⏵ accept edits on · 1 shell · ↓ to manage · esc to interrupt",
+		"  ⏵⏵ accept edits on · 1 shell · ← for agents · esc to interrupt · ↓ to manage",
+		"  ⏵⏵ accept edits on · esc to interrupt · 1 shell · ← for agents · ↓ to manage",
+		"  ⏵⏵ accept edits on · esc to interrupt · /tasks to see subagents",
 		"  esc to interrupt · ⏵⏵ accept edits on (shift+tab to cycle)",
 		// Another number of blanks.
 		"   ⏵⏵ accept edits on (shift+tab to cycle)",
@@ -806,9 +859,13 @@ func TestFootersArePerVersion(t *testing.T) {
 		"  ⏵⏵ accept edits on · 1 shell",
 		"  ⏵⏵ accept edits on · 1 shell · ↓ to manage",
 		"  ⏵⏵ accept edits on · 1 shell · esc to interrupt",
+		"  ⏵⏵ accept edits on · 1 shell · ← for agents · ↓ to manage",
+		"  ⏵⏵ accept edits on · /tasks to see subagents",
 		"  ⏵⏵ accept edits on · esc to interrupt · ↓ to manage",
 		// Another count.
 		"  ⏵⏵ accept edits on · 2 shells · esc to interrupt · ↓ to manage",
+		"  ⏵⏵ accept edits on · 2 shells · esc to interrupt · ← for agents · ↓ to manage",
+		"  ⏵⏵ accept edits on · 2 shells · /tasks to see subagents · esc to interrupt",
 		"  ⏵⏵ accept edits on · 0 shells · esc to interrupt · ↓ to manage",
 		"  ⏵⏵ accept edits on · 1 shells · esc to interrupt · ↓ to manage",
 		// Other words.
@@ -1002,7 +1059,9 @@ func TestHoldsOnly(t *testing.T) {
 
 // TestWorkingLine351: the last block above the composer that starts at the first
 // column with a turning sign means that the client works, whatever the composer
-// holds and the footer says. Only the recorded finished line does not.
+// holds and the footer says. Only the finished line in its two recorded forms does
+// not: after seconds, and after minutes and seconds. A sign further up counts only
+// over a composer that holds something (TestWorkingLineAnywhere351).
 func TestWorkingLine351(t *testing.T) {
 	l := fixtureNamed(t, "claude", "accept-idle-after-turn")
 	rec := recogniserFor(t, l)
@@ -1054,12 +1113,25 @@ func TestWorkingLine351(t *testing.T) {
 		"finished, another sign":   {[]string{"✽ Baked for 31s · done 11:17 AM", ""}, true},
 		"finished, no time":        {[]string{"✻ Baked for 31s", ""}, true},
 		"finished, two verbs":      {[]string{"✻ Baked it for 31s · done 11:17 AM", ""}, true},
-		"finished, minutes":        {[]string{"✻ Baked for 1m 3s · done 11:17 AM", ""}, true},
+		"finished, minutes":        {[]string{"✻ Baked for 1m 3s · done 11:17 AM", ""}, false},
+		"finished, 59 minutes":     {[]string{"✻ Baked for 59m 59s · done 2:32 PM", ""}, false},
+		"finished, 0 minutes":      {[]string{"✻ Baked for 0m 31s · done 11:17 AM", ""}, true},
+		"finished, a leading zero": {[]string{"✻ Baked for 01m 3s · done 11:17 AM", ""}, true},
+		"finished, 60 minutes":     {[]string{"✻ Baked for 60m 3s · done 11:17 AM", ""}, true},
+		"finished, minutes alone":  {[]string{"✻ Baked for 2m · done 11:17 AM", ""}, true},
+		"finished, two blanks":     {[]string{"✻ Baked for 1m  3s · done 11:17 AM", ""}, true},
+		"finished, no blank":       {[]string{"✻ Baked for 1m3s · done 11:17 AM", ""}, true},
+		"finished, an hour":        {[]string{"✻ Baked for 1h 2m 3s · done 11:17 AM", ""}, true},
+		"finished, a weekday":      {[]string{"✻ Sautéed for 1m 47s · done Thursday 11:43 AM", ""}, true},
+		"minutes, another sign":    {[]string{"✽ Baked for 1m 3s · done 11:17 AM", ""}, true},
+		"minutes, the sign *":      {[]string{"* Baked for 1m 3s · done 11:17 AM", ""}, true},
+		"minutes, more behind it":  {[]string{"✻ Baked for 1m 3s · done 11:17 AM · more", ""}, true},
 		"finished, 24 hours":       {[]string{"✻ Baked for 31s · done 23:17", ""}, true},
+		"minutes, 24 hours":        {[]string{"✻ Baked for 1m 3s · done 23:17", ""}, true},
 		"finished, more behind it": {[]string{finished + " · more", ""}, true},
 		"finished, a row below":    {[]string{finished, tip, ""}, true},
 
-		// The last block is read and no other.
+		// Over an empty composer the last block is read and no other.
 		"nothing above":             {[]string{"", "", ""}, false},
 		"text":                      {[]string{"● Some text.", ""}, false},
 		"text after a sign":         {[]string{"✽" + verb, "", "● Some text.", ""}, false},
@@ -1070,7 +1142,7 @@ func TestWorkingLine351(t *testing.T) {
 		"an error line":             {[]string{"∷ API Error: Connection refused", ""}, false},
 		"a menu under text":         {append([]string{"● Some text.", ""}, menu...), false},
 		"a menu, a sign further up": {append([]string{"✽" + verb, "", "● Some text.", ""}, menu...), false},
-		"a sign that is not known":  {[]string{"*" + verb, ""}, false},
+		"a sign that is not known":  {[]string{"+" + verb, ""}, false},
 		"a sign after one blank":    {[]string{" ✻" + verb, ""}, false},
 		// What remains: such a list as the last block reads as working, until
 		// anything is printed below it.
@@ -1080,11 +1152,13 @@ func TestWorkingLine351(t *testing.T) {
 		cases["the sign "+string(sign)] = test{[]string{string(sign) + verb, ""}, true}
 		cases["the sign alone "+string(sign)] = test{[]string{string(sign), ""}, true}
 	}
+	further := map[string]bool{"text after a sign": true, "text after a list": true, "a menu, a sign further up": true}
 	for name, c := range cases {
 		for _, composer := range []string{"❯ ", "❯ hello", "❯    "} {
 			got := rec.Read(build(composer, c.block...))
-			if !got.Known || got.Working != c.working || got.ComposerEmpty != (composer == "❯ ") || got.StateHidden == got.ComposerEmpty {
-				t.Errorf("%s, composer %q: %+v, want Working %v", name, composer, got, c.working)
+			want := c.working || further[name] && composer != "❯ "
+			if !got.Known || got.Working != want || got.ComposerEmpty != (composer == "❯ ") || got.StateHidden == got.ComposerEmpty {
+				t.Errorf("%s, composer %q: %+v, want Working %v", name, composer, got, want)
 			}
 		}
 	}
@@ -1107,6 +1181,7 @@ func TestWorkingLine351(t *testing.T) {
 	// Every recorded screen of the version, with the footer that says nothing:
 	// the line alone tells the working ones from the others.
 	const rest = "  ⏵⏵ accept edits on (shift+tab to cycle)"
+	lines := []string{"Marinating…", "Hullaballooing…", "Manifesting…", "Working…", "retrying in"}
 	seen := 0
 	for _, l := range loadAll(t) {
 		if l.runtime != "claude" || l.version != "2.1.351" {
@@ -1118,7 +1193,7 @@ func TestWorkingLine351(t *testing.T) {
 			continue
 		}
 		r := rows(l.text)
-		if strings.Contains(l.text, "Marinating…") || strings.Contains(l.text, "Hullaballooing…") || strings.Contains(l.text, "retrying in") {
+		if slices.ContainsFunc(lines, func(line string) bool { return strings.Contains(l.text, line) }) {
 			seen++
 			if !before.Working {
 				t.Errorf("%s: a client that works: %+v", l.name, before)
@@ -1136,8 +1211,8 @@ func TestWorkingLine351(t *testing.T) {
 			t.Errorf("%s with the resting footer: %+v, want Working %v", l.name, got, before.Working)
 		}
 	}
-	if seen != 14 {
-		t.Errorf("%d recorded screens of a client that works, want 14", seen)
+	if seen != 23 {
+		t.Errorf("%d recorded screens of a client that works, want 23", seen)
 	}
 
 	// 2.1.325 does not read the line: its footer shows the state.
@@ -1153,6 +1228,259 @@ func TestWorkingLine351(t *testing.T) {
 		t.Error("idle-after-turn has no finished line")
 	} else if s.Text = join(r); recogniserFor(t, old).Read(s).Working {
 		t.Error("2.1.325 reads the line above the composer")
+	}
+}
+
+// lastBlockWorks is the reading of the working line as it was before a sign further
+// up counted: the last block above the composer and nothing else, whatever the
+// composer holds. It is kept apart from the code on purpose, so that a change
+// there cannot change what the code is compared with.
+func lastBlockWorks(r []string, upper, cols int) bool {
+	finished := regexp.MustCompile(`^✻ \pL+ for (?:(?:[1-9]|[1-5][0-9])m )?[0-9]+s · done [0-9]{1,2}:[0-9]{2} [AP]M$`)
+	indent := func(i int) int { return len(r[i]) - len(strings.TrimLeft(r[i], " ")) }
+	gap := func(i int) bool { return strings.TrimSpace(r[i]) == "" || indent(i) >= cols/2 }
+	top := func(i int) int {
+		for i > 0 && indent(i) > 0 && !gap(i-1) {
+			i--
+		}
+		return i
+	}
+	i := upper - 1
+	if i >= 0 && !gap(i) && indent(top(i)) > 0 {
+		i = top(i) - 1
+	}
+	for i >= 0 && gap(i) {
+		i--
+	}
+	if i < 0 {
+		return false
+	}
+	first := strings.TrimRightFunc(r[top(i)], unicode.IsSpace)
+	return strings.ContainsAny(first[:1], "*") || slices.ContainsFunc([]string{"·", "✢", "✳", "✶", "✻", "✽"}, func(s string) bool {
+		return strings.HasPrefix(first, s)
+	}) && (top(i) != i || !finished.MatchString(first))
+}
+
+// upperRule returns the row of the composer's upper rule.
+func upperRule(t *testing.T, r []string) int {
+	t.Helper()
+	for i := len(r) - 3; i >= 0; i-- {
+		if r[i] != "" && strings.Trim(r[i], "─") == "" {
+			return i
+		}
+	}
+	t.Fatal("no upper rule")
+	return 0
+}
+
+// TestWorkingLineAnywhere351: over a composer that holds something, a row of the
+// bottom window that starts at the first column with a turning sign means that the
+// client works, also with other rows printed below it. The footer hides the state
+// there, and an Enter may follow. A finished line is no such row, with a weekday
+// before the clock neither. Over an empty composer the last block alone is read.
+func TestWorkingLineAnywhere351(t *testing.T) {
+	const (
+		verb    = " Manifesting… (12s · ↓ 775 tokens)"
+		tip     = "  ⎿  Tip: a hint below the line"
+		weekday = "✻ Sautéed for 1m 47s · done Thursday 11:43 AM"
+	)
+	if !strings.Contains(fixtureNamed(t, "claude", "visible-working-old-finished").text, "\n"+weekday+"\n") {
+		t.Fatal("the line with a weekday is not the recorded one")
+	}
+	tool := []string{"", "● Running ./check.sh", ""}
+	indented := []string{"", "  Checking the tree", "  ⎿  three files", ""}
+	below := func(rows []string, line ...string) []string { return append(line, rows...) }
+
+	l := fixtureNamed(t, "claude", "visible-rest-interrupted")
+	rec := recogniserFor(t, l)
+	base := rows(l.text)
+	upper := upperRule(t, base)
+	for i := range base[:upper] {
+		base[i] = ""
+	}
+	type composer struct{ row, footer string }
+	const rest = "  ⏵⏵ accept edits on (shift+tab to cycle)"
+	empty := composer{"❯ ", rest}
+	filled := []composer{{"❯ hello", rest}, {"❯    ", rest}, {"❯ [Pasted text #1 +5 lines]", "  paste again to expand"}}
+	// build puts the rows directly above the upper rule, over an empty transcript.
+	build := func(c composer, above []string) Snapshot {
+		r := append([]string(nil), base...)
+		copy(r[upper-len(above):], above)
+		r[upper+1], r[len(r)-1] = c.row, c.footer
+		s := l.snap()
+		s.Text, s.CursorHidden, s.CursorY, s.CursorX = join(r), false, upper+1, len([]rune(c.row))
+		return s
+	}
+	check := func(name string, above []string, overEmpty, overFilled bool) {
+		t.Helper()
+		if got := rec.Read(build(empty, above)); !got.Known || !got.ComposerEmpty || got.Working != overEmpty {
+			t.Errorf("%s, empty composer: %+v, want Working %v", name, got, overEmpty)
+		}
+		for _, c := range filled {
+			if got := rec.Read(build(c, above)); !got.Known || !got.StateHidden || got.Working != overFilled {
+				t.Errorf("%s, composer %q: %+v, want Working %v", name, c.row, got, overFilled)
+			}
+		}
+	}
+
+	layouts := map[string][]string{"a tool line below": tool, "an indented block below": indented}
+	for layout, rows := range layouts {
+		for _, sign := range claudeSigns {
+			name := layout + ", the sign " + string(sign)
+			for form, line := range map[string][]string{
+				"":            {string(sign) + verb},
+				", a tip":     {string(sign) + verb, tip},
+				", alone":     {string(sign)},
+				", no clock":  {string(sign) + " Baked for 31s"},
+				", hours":     {string(sign) + " Baked for 1h 2m 3s · done 11:17 AM"},
+				", more":      {string(sign) + " Baked for 31s · done 11:17 AM · 1 shell still running"},
+				", 24 hours":  {string(sign) + " Baked for 31s · done Thursday 23:17"},
+				", other day": {string(sign) + " Baked for 31s · done Thu 11:17 AM"},
+				", a date":    {string(sign) + " Baked for 31s · done Yesterday 11:17 AM"},
+			} {
+				check(name+form, below(rows, line...), false, true)
+			}
+			// Finished, but behind another sign.
+			for _, line := range []string{" Baked for 31s · done 11:17 AM", " Baked for 31s · done Thursday 11:17 AM"} {
+				check(name+line, below(rows, string(sign)+line), false, sign != '✻')
+			}
+		}
+		for _, line := range []string{
+			"✻ Baked for 31s · done 11:17 AM", "✻ Cogitated for 10m 53s · done 2:32 PM", weekday,
+			"✻ Baked for 31s · done Monday 11:17 AM", "✻ Baked for 31s · done Tuesday 11:17 AM",
+			"✻ Baked for 31s · done Wednesday 11:17 AM", "✻ Baked for 31s · done Friday 11:17 AM",
+			"✻ Baked for 31s · done Saturday 11:17 AM", "✻ Baked for 31s · done Sunday 11:17 AM",
+		} {
+			check(layout+", "+line, below(rows, line), false, false)
+			check(layout+", a row below, "+line, below(rows, line, tip), false, true)
+			// A finished line hides no working one, above it or below it.
+			check(layout+", two lines, "+line, below(rows, "*"+verb, "", line), false, true)
+			check(layout+", two lines, "+line, below(rows, line, "", "*"+verb), false, true)
+		}
+		check(layout+", a sign after a blank", below(rows, " ✽"+verb), false, false)
+		check(layout+", a sign in a list", below(rows, "● Some text:", "  · one", "  ✻ two"), false, false)
+		check(layout+", a sign in a row", below(rows, "● one · two ✻ three"), false, false)
+	}
+	// As the last block the line with a weekday goes on to count as working.
+	check("a weekday, last", []string{weekday, ""}, true, true)
+
+	// The bottom window: its first row counts, the row above it does not.
+	first := len(base) - bottomRows
+	for i, want := range map[int]bool{first: true, first - 1: false} {
+		above := append(make([]string, i), "✽"+verb)
+		above = append(above, make([]string, upper-len(above))...)
+		above[upper-2] = "● Some text."
+		check("the line on row "+strconv.Itoa(i), above, false, want)
+	}
+
+	// 2.1.325 does not look for it: its footer shows the state, and no recorded
+	// screen of it works over a filled composer.
+	old := fixtureNamed(t, "claude", "typed-one-row")
+	r := rows(old.text)
+	u := upperRule(t, r)
+	copy(r[u-4:], below(tool, "✽"+verb))
+	s := old.snap()
+	s.Text = join(r)
+	if got := recogniserFor(t, old).Read(s); !got.Known || got.ComposerText == "" || got.Working {
+		t.Errorf("2.1.325 with a sign further up: %+v", got)
+	}
+}
+
+// TestWorkingLineOnlyBusier compares the reading of claude with the one from before
+// a sign further up counted, over every recorded screen of every tested version: as
+// recorded, with the cursor flag flipped, with a text in the blank composer, and
+// with a tool line below the last block. No screen goes from working to idle. The
+// recorded screens read as before. Only with a tool line below it, and only over a
+// filled composer, does the line of a client that works count now and not before.
+// No other field changes. codex has a reader of its own; its recorded screens are
+// held to their written readings here.
+func TestWorkingLineOnlyBusier(t *testing.T) {
+	const rest = "  ⏵⏵ accept edits on (shift+tab to cycle)"
+	screens, busier := 0, map[string][]string{}
+	compare := func(l loaded, variant string, s Snapshot) {
+		t.Helper()
+		got := recogniserFor(t, l).Read(s)
+		// The old reading: the footer's, and the last block of the version that
+		// has a working line.
+		footer := claudeGrammars[l.version]
+		reads := !footer.lineUnread
+		footer.lineUnread = true
+		old := claude{footer}.Read(s)
+		if r := rows(s.Text); old.Known && old.Composer && reads {
+			old.Working = old.Working || lastBlockWorks(r, upperRule(t, r), s.Cols)
+		}
+		switch {
+		case old.Working && !got.Working:
+			t.Errorf("%s %s, %s: working before, idle now: %+v", l.version, l.name, variant, got)
+		case got.Working && !old.Working:
+			busier[variant] = append(busier[variant], l.name)
+		}
+		got.Working, got.Notes, old.Working, old.Notes = false, nil, false, nil
+		if !reflect.DeepEqual(got, old) {
+			t.Errorf("%s %s, %s: more than Working changed:\n now    %+v\n before %+v", l.version, l.name, variant, got, old)
+		}
+	}
+	var works []string
+	for _, l := range loadAll(t) {
+		screens++
+		recorded := recogniserFor(t, l).Read(l.snap())
+		if recorded.Working != l.fix.Want.Working {
+			t.Errorf("%s %s %s: Working %v, written down as %v", l.runtime, l.version, l.name, recorded.Working, l.fix.Want.Working)
+		}
+		if l.runtime != "claude" {
+			continue
+		}
+		s := l.snap()
+		compare(l, "as recorded", s)
+		s.CursorHidden = !s.CursorHidden
+		compare(l, "cursor flag flipped", s)
+		if !recorded.Composer {
+			continue
+		}
+
+		r := rows(l.text)
+		upper := upperRule(t, r)
+		pushed := append(append([]string(nil), r[3:upper]...), "", "● Running ./check.sh", "")
+		pushed = append(pushed, r[upper:]...)
+		s = l.snap()
+		s.Text = join(pushed)
+		compare(l, "a tool line below", s)
+		if l.version != "2.1.351" {
+			continue
+		}
+		if recorded.Working {
+			works = append(works, l.name)
+		}
+		if recorded.ComposerText != "" {
+			continue
+		}
+		// The blank composer, or its hint, filled.
+		for variant, r := range map[string][]string{"filled": r, "filled, a tool line below": pushed} {
+			r = append([]string(nil), r...)
+			r[upper+1], r[len(r)-1] = "❯ hello", rest
+			s = l.snap()
+			s.Text, s.Faint, s.CursorHidden, s.CursorX, s.CursorY = join(r), nil, false, len("> hello"), upper+1
+			compare(l, variant, s)
+		}
+	}
+	for variant, names := range busier {
+		t.Logf("%s: %d screens read as working now and not before: %q", variant, len(names), names)
+	}
+	for _, variant := range []string{"as recorded", "cursor flag flipped", "filled"} {
+		if len(busier[variant]) != 0 {
+			t.Errorf("%s: %q read as working now and not before, want none", variant, busier[variant])
+		}
+	}
+	// These are the working screens of 2.1.351, every one: with what its composer
+	// held, or with a text put there.
+	got := append(append([]string(nil), busier["a tool line below"]...), busier["filled, a tool line below"]...)
+	slices.Sort(got)
+	slices.Sort(works)
+	if got = slices.Compact(got); !slices.Equal(got, works) || len(works) != 23 {
+		t.Errorf("with a tool line below, busier:\n got  %q\n want %q", got, works)
+	}
+	if screens == 0 {
+		t.Error("no recorded screen")
 	}
 }
 

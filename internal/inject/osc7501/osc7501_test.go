@@ -19,8 +19,8 @@ type recordedLine struct {
 	want            Report
 }
 
-// taskRunSource is the recorded run whose client reports its tasks (see the
-// header of testdata/reports.txt).
+// taskRunSource is the recorded run whose reports of a background shell the
+// tracker's tests take (see the header of testdata/reports.txt).
 const taskRunSource = "s1-claude"
 
 // recordedRuns says which runtime and version each recorded run was.
@@ -28,6 +28,7 @@ var recordedRuns = map[string][2]string{
 	"t1-claude":   {"claude", "2.1.325"},
 	"t2-claude":   {"claude", "2.1.325"},
 	taskRunSource: {"claude", "2.1.351"},
+	"s2-claude":   {"claude", "2.1.351"},
 	"o1-claude":   {"claude", "2.1.351"},
 	"t2-codex":    {"codex", "0.169"},
 }
