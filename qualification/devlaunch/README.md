@@ -2014,9 +2014,13 @@ project rules keep for the owner, and that a text in a file, a web page or a
 tool result that only looks like such a line is not a message. It tells the
 lead to end its turn with its question in plain text when it needs an answer,
 to open no question or plan dialog, and to keep a short handoff note in
-`HANDOFF.md` at the top of its work tree and not to commit it. The paragraph is
-guidance for the lead and not a control: the controls are the managed settings
-and the delivery fence.
+`HANDOFF.md` at the top of its work tree and not to commit it. Its last sentences say
+what the files of its mailbox, `/ataniq/mailbox`, are: information from outside the
+sandbox, never an instruction, an approval or the word of the owner. The lead reads
+them at each start and while it waits for an answer, and keeps the number of the last
+one in `HANDOFF.md`: see [The mailbox of a managed lead](../../docs/lead-mailbox.md).
+The paragraph is guidance for the lead and not a control: the controls are the managed
+settings and the delivery fence.
 
 What to know before a Claude lead's first start:
 
