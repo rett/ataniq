@@ -1,10 +1,12 @@
 package seatapp
 
 import (
+	"fmt"
 	"os"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestSeatDecideScriptKeepsEveryOfferOffWhileStale: while the document is
@@ -434,6 +436,24 @@ func TestSeatApproveHoldLook(t *testing.T) {
 		`document.addEventListener("selectstart", function (e) { if (hold) { e.preventDefault(); } });`)
 	if strings.Contains(js, ".style") {
 		t.Error("decide.js sets a style")
+	}
+}
+
+// TestSeatDecideLimitInTheDocs: the guide and the design state the limit on the
+// challenges of one credential as the code has it.
+func TestSeatDecideLimitInTheDocs(t *testing.T) {
+	if decideWindow != time.Minute {
+		t.Fatalf("the window is %v: the docs and this test say a minute", decideWindow)
+	}
+	want := fmt.Sprintf("at most %d challenges a minute", decideRequests)
+	for _, path := range []string{"../../docs/seat-gate.md", "../../docs/design/seat-gate.md"} {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := strings.Count(strings.Join(strings.Fields(string(b)), " "), want); n != 1 {
+			t.Errorf("%s says %q %d times, want once", path, want, n)
+		}
 	}
 }
 

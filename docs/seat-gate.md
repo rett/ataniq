@@ -119,9 +119,12 @@ you, the page says "Your phone did not ask for your passkey. Nothing was sent."
 and opens the two steps by itself. If it refuses later, or you cancel, the page
 says "Cancelled" and that you can also tap.
 
-Each tap, and each press longer than a tap, asks the desk for a new challenge, so
-after several in a row the page can say "The desk is busy" or "Too many tries".
-Wait a minute. A quick scroll that starts on the button asks for none.
+Each tap, and each press longer than a tap, asks the desk for a new challenge.
+One passkey gets at most 10 challenges a minute; past that the page says "Too
+many tries". The seat's room at the gate is smaller, 8 calls in 80 seconds for
+challenges and decisions together, so after several in a row the page can say
+"The desk is busy" first. Wait a minute. A quick scroll that starts on the button
+asks for none.
 
 **Deny, and every card that adds or removes a passkey, have only the two steps.**
 After you tap the button, the page asks the question again, such as "Deny this

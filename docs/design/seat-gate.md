@@ -1298,7 +1298,7 @@ How it is built (G9), where the points above left a choice:
   `record-too-large` before its challenge is drawn (or, on `seat.decide`,
   before anything is journaled); the seat link takes that code as a certain
   refusal, and the phone says the same, "This is too large to send.".
-- Decision challenges are limited to 10 a minute per credential, and the
+- One credential gets at most 10 challenges a minute for decisions, and the
   seat link asks one only when the room of decisions at the gate (8 calls
   in 80 seconds, see [login](#login-seatlogin-challenge-and-seatlogin)) holds
   it and its decision: a decision the phone signed is never refused for the
