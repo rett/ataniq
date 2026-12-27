@@ -672,7 +672,8 @@ back.
 **A project card.** Its page reads from top to bottom as a desk card's does.
 First comes what is asked, for which project and by whom. Then, large, the
 binding: the digits and the words to compare with the desk, and when the card
-ends. Then come the lead's note and the facts in named groups: the request, the
+ends. An expired card says when it expired, and a card that ended in another way
+until when it could be decided. Then come the lead's note and the facts in named groups: the request, the
 plan, the refs it moves, the changes, the flagged paths, how it differs from an
 earlier card, and the evidence. A group that shows paths or refs says that a
 lead may have chosen the names, and each name stands in the lead's block. The

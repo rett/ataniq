@@ -14,7 +14,7 @@
 {{end}}<section class="panel code-panel tag-panel" aria-label="Binding and end">
 <dl class="facts">
 <dt>Binding</dt><dd class="mono">{{short .BindingSHA256}} · {{bindingTag .BindingTag}}</dd>
-<dt>This card {{if eq .State "expired"}}expired{{else}}ends{{end}}</dt><dd>{{when .Expires}}{{if eq .State "expired"}}{{else if .Ended}}, ended{{else if not .Expires.IsZero}}, {{until $.Now .Expires}}{{end}}</dd>
+<dt>{{if eq .State "expired"}}This card expired{{else if .Ended}}It could be decided until{{else}}This card ends{{end}}</dt><dd>{{when .Expires}}{{if and (ne .State "expired") (not .Ended) (not .Expires.IsZero)}}, {{until $.Now .Expires}}{{end}}</dd>
 </dl>
 </section>
 {{with .Note}}<section class="fact-group" aria-labelledby="note">

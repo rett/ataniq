@@ -33,7 +33,7 @@
           {{if eq .Who "lead"}}<span>The lead's words, not checked</span>{{end}}
         </p>
         <p dir="auto" class="{{if eq .Who "lead"}}lead {{end}}chat-body">{{text .Text 2000}}</p>
-        {{if .Cut}}<p class="meta">Shortened; the lead wrote more.</p>{{end}}
+        {{if .Cut}}<p class="meta">Shortened; {{if eq .Who "lead"}}the lead wrote more{{else}}the entry is longer{{end}}.</p>{{end}}
       </li>{{end}}
     </ol>
     {{if not .Messages}}<div class="panel"><p id="newest" tabindex="-1">{{if .Head}}No messages on this page.{{else}}No messages yet.{{end}}</p></div>{{end}}

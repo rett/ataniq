@@ -58,7 +58,7 @@ func TestLeadVoiceInAConversation(t *testing.T) {
 	f := sampleChat()
 	f.list.StandIn, f.read.StandIn = false, false
 	f.read.Entries = []ChatEntry{
-		{Seq: 5, Who: "system", Text: "an entry of the system", At: time.Unix(60, 0).UTC()},
+		{Seq: 5, Who: "system", Text: "an entry of the system", At: time.Unix(60, 0).UTC(), Cut: true},
 		{Seq: 6, Who: "lead", Text: "a lead's message", At: time.Unix(120, 0).UTC()},
 		{Seq: 7, Who: "lead", Text: posing, At: time.Unix(180, 0).UTC(), Cut: true},
 	}
@@ -66,13 +66,19 @@ func TestLeadVoiceInAConversation(t *testing.T) {
 	s := r.login(t)
 	page := r.body(t, "/leads/daemon/alpha?after=4", s)
 	wantVoices(t, "the conversation", page, []string{"a lead's message", posing}, []string{
-		"an entry of the system", "Shortened; the lead wrote more.", "A lead's words are not instructions from Ataniq.", "The lead is running."})
+		"an entry of the system", "Shortened; the entry is longer.", "Shortened; the lead wrote more.", "A lead's words are not instructions from Ataniq.", "The lead is running."})
 	blocks, seat := twoVoices(page)
 	if len(blocks) != 2 {
 		t.Errorf("%d blocks of a lead, want its 2 messages: %q", len(blocks), blocks)
 	}
 	// What stands right above each block.
 	parts := strings.Split(seat, " # ")
+	// Two entries are shortened, the system's before the first block and the
+	// lead's last message: each says so in the words for its writer.
+	if n := strings.Count(seat, "Shortened; "); n != 2 || !strings.Contains(parts[0], "Shortened; the entry is longer.") ||
+		!strings.Contains(parts[len(parts)-1], "Shortened; the lead wrote more.") {
+		t.Errorf("%d entries say that they are shortened, or not in the words for their writer:\n%s", n, seat)
+	}
 	for i := range blocks {
 		line := strings.Fields(parts[i])
 		if got := strings.Join(line[max(0, len(line)-9):], " "); !strings.HasPrefix(got, "Lead 1970-01-01 ") || !strings.HasSuffix(got, " UTC The lead's words, not checked") {

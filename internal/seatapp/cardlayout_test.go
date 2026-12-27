@@ -141,12 +141,39 @@ func TestProjectCardOrder(t *testing.T) {
 	if want := "2026-11-22 15:00 UTC, in "; strings.Count(page, want) != 1 {
 		t.Errorf("the card does not say once when it ends")
 	}
-	if page := r.body(t, "/cards/"+testCardID, s); strings.Contains(page, "<dt>This card expired</dt>") {
-		t.Error("a card that waits has expired")
-	}
 	r.daemon.card.State, r.daemon.card.Ended = "expired", true
 	page = r.body(t, "/cards/"+testCardID, s)
-	wantAll(t, "an expired card", page, `<section class="panel ended expired" aria-labelledby="after">`, "<p>expired: HOST line</p>", "<dt>This card expired</dt><dd>2026-11-22 15:00 UTC</dd>")
+	wantAll(t, "an expired card", page, `<section class="panel ended expired" aria-labelledby="after">`, "<p>expired: HOST line</p>")
+}
+
+// TestProjectCardSaysItsEnd: a card that waits says when it ends and how long
+// that is; an expired one when it expired; and one that ended in any other way
+// until when it could be decided, which is not when it ended.
+func TestProjectCardSaysItsEnd(t *testing.T) {
+	r := newRig(t)
+	s := r.login(t)
+	const at = "2026-11-22 15:00 UTC"
+	for _, tc := range []struct {
+		state string
+		ended bool
+		want  string
+	}{
+		{"", false, "<dt>This card ends</dt><dd>" + at + ", in 3 h</dd>"},
+		{"expired", true, "<dt>This card expired</dt><dd>" + at + "</dd>"},
+		{"approved", true, "<dt>It could be decided until</dt><dd>" + at + "</dd>"},
+		{"applied", true, "<dt>It could be decided until</dt><dd>" + at + "</dd>"},
+		{"denied", true, "<dt>It could be decided until</dt><dd>" + at + "</dd>"},
+		{"unknown", true, "<dt>It could be decided until</dt><dd>" + at + "</dd>"},
+	} {
+		r.daemon.card.State, r.daemon.card.Ended = tc.state, tc.ended
+		page := r.body(t, "/cards/"+testCardID, s)
+		if !strings.Contains(page, tc.want) || strings.Count(page, at) != 1 {
+			t.Errorf("state %q: the card lacks %q, or says its end more than once", tc.state, tc.want)
+		}
+		if strings.Contains(page, ", ended") {
+			t.Errorf("state %q: the card says that it ends and ended", tc.state)
+		}
+	}
 }
 
 // TestProjectCardApartDecisions: approve is the filled button and stands
