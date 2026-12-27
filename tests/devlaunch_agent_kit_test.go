@@ -4006,7 +4006,7 @@ func dlakUpdateStampOwner(t *testing.T) {
 		t.Error("the live write and update do not run with SAMPLE=0")
 	}
 	var sets []string
-	for _, f := range []string{"sample_root", "st_golden", "st_golden_capture", "st_golden_memory", "st_golden_exchange", "st_golden_exchange_go", "st_golden_exclude", "st_golden_update", "st_bad_one"} {
+	for _, f := range []string{"sample_root", "st_golden", "st_golden_capture", "st_golden_memory", "st_golden_exchange", "st_golden_exchange_go", "st_golden_exclude", "st_golden_update", "st_golden_kind", "st_bad_one"} {
 		sets = append(sets, regexp.MustCompile(`SAMPLE=1`).FindAllString(dlakFunc(script, f), -1)...)
 	}
 	if n := strings.Count(script, "SAMPLE=1"); n != len(sets) || n == 0 {
