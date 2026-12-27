@@ -1,0 +1,549 @@
+package pushrequest
+
+import (
+	"context"
+	"errors"
+	"math"
+	"slices"
+	"time"
+)
+
+const (
+	// A run shows up in GitHub's list some seconds after its start.
+	findTries = 24
+	findPause = 5 * time.Second
+	// lostAfter is how long a start may stay without a run before it counts as
+	// lost and the operator may start again.
+	lostAfter = 10 * time.Minute
+	// readTries is how often a push that git calls done is looked for.
+	readTries = 3
+	readPause = 2 * time.Second
+)
+
+// Push makes every check on the open request and then the push. For a request
+// that is done it gives the noted outcome, and finishes only what a start that
+// ended early left open: the search for the result of a push, and the start of
+// the test workflow.
+func (p *Program) Push(ctx context.Context) error {
+	unlock, err := p.lock()
+	if err != nil {
+		return p.finish(Outcome{}, err)
+	}
+	defer unlock()
+	s, err := p.open(ctx, true)
+	if err != nil {
+		return p.finish(Outcome{}, err)
+	}
+	defer s.w.remove()
+	if err := s.readRequest(ctx); err != nil {
+		return p.finish(Outcome{}, err)
+	}
+	o := about(s.req)
+	if known := s.j.state.byNonce[s.req.Nonce]; known != nil {
+		if known.blob != s.blob {
+			return p.finish(o, refuse(Malformed, "nonce-used"))
+		}
+		noted := !known.open
+		if known.open {
+			if err := s.settle(ctx, known); err != nil {
+				return p.finish(o, err)
+			}
+		}
+		if known.pushed {
+			return s.after(ctx, known, noted)
+		}
+		if o, ok := known.noted(); ok {
+			return p.say(o)
+		}
+	}
+	err = s.local(ctx)
+	if err == nil {
+		// The files of the key and the token are looked at before anything is
+		// asked of GitHub, so that a push never stops half way for them.
+		err = s.p.checkFiles()
+	}
+	if err == nil {
+		err = s.remote(ctx)
+	}
+	if err != nil {
+		return p.finish(o, s.noteRefusal(err))
+	}
+	return s.push(ctx)
+}
+
+// checkFiles looks at the files that a push needs.
+func (p *Program) checkFiles() error {
+	if err := checkSecret(p.s.DeployKey); err != nil {
+		return errors.Join(errors.New("the deploy key file"), err)
+	}
+	if _, err := readOwn(p.s.KnownHosts, 1<<20); err != nil {
+		return errors.Join(errors.New("the known_hosts file"), err)
+	}
+	_, err := p.api()
+	return err
+}
+
+func (p *Program) api() (*api, error) {
+	token, err := readToken(p.s.TokenFile)
+	if err != nil {
+		return nil, errors.Join(errors.New("the token file"), err)
+	}
+	a := newAPI(&p.s, token)
+	if p.apiFor != nil {
+		p.apiFor(a)
+	}
+	return a, nil
+}
+
+// line returns a journal line with the fields of the request.
+func (s *session) line(event string) entry {
+	r := s.req
+	return entry{Event: event, Nonce: r.Nonce, Blob: s.blob, Kind: r.Kind, Branch: r.Branch, Old: r.Old, New: r.New,
+		Head: r.Head, Feature: r.Feature, Members: r.Members}
+}
+
+// noteRefusal writes a refusal of a check to the journal, unless it only says
+// what the last line says, or that GitHub could not be read. It returns err, or
+// the error of the journal.
+func (s *session) noteRefusal(err error) error {
+	var r *refusal
+	if !errors.As(err, &r) || r.word == NotRead {
+		return err
+	}
+	var o Outcome
+	r.into(&o)
+	if known := s.j.state.byNonce[s.req.Nonce]; known != nil && known.last.Event == evRefused &&
+		known.last.Word == o.Word && known.last.Detail == o.Detail && known.last.Origin == o.Origin &&
+		slices.Equal(known.last.Paths, o.Paths) {
+		return err
+	}
+	e := s.line(evRefused)
+	e.Word, e.Detail, e.Origin, e.Paths, e.Runs, e.Closed = o.Word, o.Detail, o.Origin, o.Paths, o.Runs, r.closes()
+	if nerr := s.j.note(e); nerr != nil {
+		return nerr
+	}
+	return err
+}
+
+// push is step m.
+func (s *session) push(ctx context.Context) error {
+	r, p := s.req, s.p
+	old := r.Old
+	if old == noneID {
+		old = ""
+	}
+	cmd, err := s.w.git.PushCommit(s.w.gitDir, p.s.Remote, p.s.sshCommand(p.ssh), "refs/heads/"+r.Branch, old, r.New)
+	if err != nil {
+		return p.finish(about(r), err)
+	}
+	if err := s.j.note(s.line(evPushIntent)); err != nil {
+		return p.finish(about(r), err)
+	}
+	p.step("push-noted")
+	_, pushErr := s.w.remote(ctx, "push", cmd, nil)
+	p.step("push-made")
+	// How git ended says nothing for sure. Only what GitHub shows now counts.
+	origin := ""
+	for try := range readTries {
+		if try > 0 {
+			if err := p.sleep(ctx, readPause); err != nil {
+				break
+			}
+		}
+		if heads, err := s.far(ctx, r.Branch); err == nil {
+			origin = heads[r.Branch]
+		}
+		if origin == r.New || (pushErr != nil && origin != "") {
+			break
+		}
+	}
+	p.step("push-read")
+	known := s.j.state.byNonce[r.Nonce]
+	if origin == r.New {
+		if err := s.j.note(entry{Event: evPushed, Nonce: r.Nonce, Origin: origin}); err != nil {
+			return p.finish(about(r), err)
+		}
+		p.step("pushed-noted")
+		return s.after(ctx, known, false)
+	}
+	return p.finish(about(r), s.unclear(known, origin))
+}
+
+// unclear notes that the end of a push is not known and returns the refusal.
+// origin is what GitHub holds, or "" when it was not read.
+func (s *session) unclear(r *request, origin string) error {
+	detail := "other-commit"
+	switch origin {
+	case "":
+		detail = "not-read"
+	case r.Old:
+		detail = "not-there"
+	}
+	if r.last.Event != evUnclear || r.last.Detail != detail || r.last.Origin != origin {
+		if err := s.j.note(entry{Event: evUnclear, Nonce: r.Nonce, Detail: detail, Origin: origin}); err != nil {
+			return err
+		}
+	}
+	return &refusal{word: Unclear, detail: detail, origin: origin}
+}
+
+// settle finds out how a push ended that an earlier start announced. GitHub is
+// read; nothing is pushed. After it the request is pushed, or was not made and
+// is checked from the start again.
+func (s *session) settle(ctx context.Context, r *request) error {
+	heads, err := s.far(ctx, r.Branch)
+	if err != nil {
+		return err
+	}
+	switch origin := heads[r.Branch]; origin {
+	case r.New:
+		return s.j.note(entry{Event: evPushed, Nonce: r.Nonce, Origin: origin})
+	case r.Old:
+		return s.j.note(entry{Event: evNotPushed, Nonce: r.Nonce, Origin: origin})
+	default:
+		return s.unclear(r, origin)
+	}
+}
+
+// after gives out that the request is pushed, and starts or finds its run when
+// that is still to be done.
+func (s *session) after(ctx context.Context, r *request, noted bool) error {
+	p := s.p
+	o := about(r.Request)
+	o.Word, o.Origin, o.Runs, o.Noted = Pushed, r.New, r.runIDs(), noted
+	if err := p.say(o); err != nil {
+		return err
+	}
+	o = about(r.Request)
+	if len(r.starts) == 0 && r.Kind == KindFeature {
+		return p.finish(o, s.start(ctx, r))
+	}
+	if n := len(r.starts); n > 0 && (r.starts[n-1].found() || r.starts[n-1].many || r.starts[n-1].refused) {
+		return nil
+	}
+	return p.finish(o, s.await(ctx, r))
+}
+
+// start starts the test workflow on the pushed branch, once, and looks for its
+// run.
+func (s *session) start(ctx context.Context, r *request) error {
+	a, err := s.p.api()
+	if err != nil {
+		return err
+	}
+	heads, err := s.far(ctx, r.Branch)
+	if err != nil {
+		return err
+	}
+	if heads[r.Branch] != r.New {
+		return &refusal{word: RunBroken, detail: "branch-moved", origin: heads[r.Branch], runs: r.runIDs()}
+	}
+	before, err := a.runs(ctx, eventStart, r.Branch, "")
+	if err != nil {
+		return notRead(ctx, "runs")
+	}
+	e := entry{Event: evStart, Nonce: r.Nonce}
+	for _, run := range before {
+		e.After = max(e.After, run.ID)
+	}
+	if err := s.j.note(e); err != nil {
+		return err
+	}
+	s.p.step("start-noted")
+	err = a.start(ctx, r.Branch)
+	s.p.step("start-made")
+	var ae *apiError
+	if errors.As(err, &ae) && ae.status < 500 {
+		// A clear no. Any other failure can hide a start that was made.
+		if err := s.j.note(entry{Event: evStartNot, Nonce: r.Nonce}); err != nil {
+			return err
+		}
+		return &refusal{word: RunBroken, detail: "start-refused", runs: r.runIDs()}
+	}
+	return s.await(ctx, r)
+}
+
+// await looks for the run of the newest start for some time and gives it out.
+func (s *session) await(ctx context.Context, r *request) error {
+	a, err := s.p.api()
+	if err != nil {
+		return err
+	}
+	for try := range findTries {
+		if try > 0 {
+			if err := s.p.sleep(ctx, findPause); err != nil {
+				return err
+			}
+		}
+		// A listing that fails is tried again like one that is empty.
+		found, err := s.find(ctx, a, r, max(len(r.starts)-1, 0))
+		var ne *noteError
+		if errors.As(err, &ne) {
+			return err
+		}
+		if err != nil || !found {
+			continue
+		}
+		st := r.starts[len(r.starts)-1]
+		if st.many || st.word == RunBroken {
+			word, detail := st.broken()
+			return &refusal{word: word, detail: detail, runs: r.runIDs()}
+		}
+		o := about(r.Request)
+		o.Word, o.Runs = RunStarted, r.runIDs()
+		return s.p.say(o)
+	}
+	return &refusal{word: RunWaits, detail: "not-found", runs: r.runIDs()}
+}
+
+// noteError is an error of the journal inside a search.
+type noteError struct{ error }
+
+func (e *noteError) Unwrap() error { return e.error }
+
+// broken names why a start has no run that can be judged.
+func (s *start) broken() (Word, string) {
+	switch {
+	case s.refused:
+		return RunBroken, "start-refused"
+	case s.many:
+		return RunBroken, "more-than-one"
+	}
+	return RunBroken, "other-commit"
+}
+
+// find looks once for the run of the start number n of the request and notes
+// it. For a feature it is the one run that a start by hand made on the branch
+// after the runs that were there before, and before the next start. If there
+// is more than one, nobody can say which one this program started, and none
+// counts. For develop it is the run that the push of the commit made.
+func (s *session) find(ctx context.Context, a *api, r *request, n int) (bool, error) {
+	event, commit := eventStart, ""
+	after, until := int64(0), int64(math.MaxInt64)
+	if r.Kind == KindDevelop {
+		event, commit = eventPush, r.New
+	} else {
+		after = r.starts[n].after
+		if n+1 < len(r.starts) {
+			until = r.starts[n+1].after
+		}
+	}
+	runs, err := a.runs(ctx, event, r.Branch, commit)
+	if err != nil {
+		return false, err
+	}
+	var ids []int64
+	other := false
+	for _, run := range runs {
+		if run.ID > after && run.ID <= until {
+			ids = append(ids, run.ID)
+			other = other || run.HeadSHA != r.New
+		}
+	}
+	if len(ids) == 0 {
+		return false, nil
+	}
+	slices.Sort(ids)
+	e := entry{Event: evRun, Nonce: r.Nonce, Runs: ids, Start: n}
+	if len(ids) > 1 {
+		e.Event = evStartMany
+	}
+	s.p.step("run-seen")
+	if err := s.j.note(e); err != nil {
+		return false, &noteError{err}
+	}
+	if len(ids) == 1 && other {
+		// The branch moved between the push and the start.
+		if err := s.j.note(entry{Event: evVerdict, Nonce: r.Nonce, Runs: ids, Word: RunBroken, Detail: "other-commit"}); err != nil {
+			return false, &noteError{err}
+		}
+	}
+	return true, nil
+}
+
+// verdict asks GitHub how the runs of a pushed request stand, and notes what is
+// final. One failed run decides, however many runs there are; else the newest
+// start does.
+func (s *session) verdict(ctx context.Context, r *request) (Word, string, error) {
+	if r.failed() {
+		return RunFailed, "test", nil
+	}
+	a, err := s.p.api()
+	if err != nil {
+		return "", "", err
+	}
+	if len(r.starts) == 0 {
+		if r.Kind == KindFeature {
+			return NoRun, "not-started", nil
+		}
+		// The run of a push to develop is looked for by its commit.
+		found, err := s.find(ctx, a, r, 0)
+		if err != nil {
+			return "", "", s.findFailed(ctx, err)
+		}
+		if !found {
+			word, detail := s.missing(r.last.Time)
+			return word, detail, nil
+		}
+	}
+	var word Word
+	var detail string
+	for n := 0; n < len(r.starts); n++ {
+		st := r.starts[n]
+		if !st.refused && !st.many && len(st.runs) == 0 {
+			if _, err := s.find(ctx, a, r, n); err != nil {
+				return "", "", s.findFailed(ctx, err)
+			}
+		}
+		switch {
+		case st.refused || st.many:
+			word, detail = st.broken()
+		case len(st.runs) == 0:
+			word, detail = s.missing(st.at)
+		default:
+			if word, detail, err = a.judge(ctx, st.runs[0], r.event(), r.Branch, r.New, s.p.s.Jobs); err != nil {
+				return "", "", notRead(ctx, "runs")
+			}
+			if word != RunWaits && word != st.word {
+				if err := s.j.note(entry{Event: evVerdict, Nonce: r.Nonce, Runs: st.runs, Word: word, Detail: detail}); err != nil {
+					return "", "", err
+				}
+			}
+			if word == RunFailed {
+				return word, detail, nil
+			}
+		}
+	}
+	return word, detail, nil
+}
+
+func (r *request) event() string {
+	if r.Kind == KindDevelop {
+		return eventPush
+	}
+	return eventStart
+}
+
+// findFailed keeps an error of the journal and turns any other into not-read.
+func (s *session) findFailed(ctx context.Context, err error) error {
+	var ne *noteError
+	if errors.As(err, &ne) {
+		return err
+	}
+	return notRead(ctx, "runs")
+}
+
+// missing judges a start without a run by its age.
+func (s *session) missing(since string) (Word, string) {
+	at, err := time.Parse(time.RFC3339, since)
+	if err == nil && s.p.now().Sub(at) < lostAfter {
+		return RunWaits, "not-found"
+	}
+	return RunBroken, "start-lost"
+}
+
+// Again starts the test workflow once more for a pushed feature commit whose
+// runs all gave no verdict. The operator asks for it by hand.
+func (p *Program) Again(ctx context.Context, commit string) error {
+	unlock, err := p.lock()
+	if err != nil {
+		return p.finish(Outcome{New: commit}, err)
+	}
+	defer unlock()
+	s, err := p.open(ctx, true)
+	if err != nil {
+		return p.finish(Outcome{New: commit}, err)
+	}
+	defer s.w.remove()
+	r := s.j.state.feature("", commit)
+	if r == nil {
+		return p.finish(Outcome{New: commit}, refuse(NoRun, "not-pushed"))
+	}
+	o := about(r.Request)
+	word, detail, err := s.verdict(ctx, r)
+	if err != nil {
+		return p.finish(o, err)
+	}
+	if word == RunBroken || word == NoRun {
+		return p.finish(o, s.start(ctx, r))
+	}
+	return s.sayVerdict(r, word, detail)
+}
+
+func (s *session) sayVerdict(r *request, word Word, detail string) error {
+	o := about(r.Request)
+	o.Word, o.Detail, o.Runs = word, detail, r.runIDs()
+	return s.p.say(o)
+}
+
+// Verdict asks GitHub for the state of the runs that the journal notes, and
+// how a push ended that is not clear. It pushes and starts nothing. With a
+// commit it looks at the pushes of that commit, else at all that have no final
+// word yet.
+func (p *Program) Verdict(ctx context.Context, commit string) error {
+	unlock, err := p.lock()
+	if err != nil {
+		return p.finish(Outcome{New: commit}, err)
+	}
+	defer unlock()
+	s, err := p.open(ctx, true)
+	if err != nil {
+		return p.finish(Outcome{New: commit}, err)
+	}
+	defer s.w.remove()
+	any := false
+	for _, r := range s.j.state.order {
+		if commit != "" && r.New != commit {
+			continue
+		}
+		if !r.open && (!r.pushed || (commit == "" && r.final())) {
+			continue
+		}
+		any = true
+		o := about(r.Request)
+		if r.open {
+			if err := s.settle(ctx, r); err != nil {
+				if err := p.finish(o, err); err != nil {
+					return err
+				}
+				continue
+			}
+			o.Word, o.Origin = Pushed, r.New
+			if !r.pushed {
+				o.Word, o.Detail, o.Origin = Unclear, "not-there", r.Old
+			}
+			if err := p.say(o); err != nil {
+				return err
+			}
+			if !r.pushed {
+				continue
+			}
+		}
+		word, detail, err := s.verdict(ctx, r)
+		if err != nil {
+			if err := p.finish(about(r.Request), err); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := s.sayVerdict(r, word, detail); err != nil {
+			return err
+		}
+	}
+	if !any {
+		return p.finish(Outcome{New: commit}, refuse(NoRun, "nothing-noted"))
+	}
+	return nil
+}
+
+// final reports whether the runs of the request have a word that stays.
+func (r *request) final() bool {
+	n := len(r.starts)
+	return n > 0 && (r.starts[n-1].word == RunPassed || r.failed())
+}
+
+// failed reports whether a run of the request failed. That is final for the
+// commit.
+func (r *request) failed() bool {
+	return slices.ContainsFunc(r.starts, func(s *start) bool { return s.word == RunFailed })
+}
