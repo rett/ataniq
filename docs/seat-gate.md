@@ -612,7 +612,8 @@ back.
 passkey every time: one tap on Approve or Deny names the action and the card,
 and a second tap on the confirm button asks the phone for one assertion (face,
 finger or passcode) over a challenge the daemon drew from its own record of the
-card. Nothing is submitted by itself, and one assertion decides one card once.
+card. The confirm button keeps the look of the button you tapped: Deny stays
+outlined in red. The focus goes to the question, never to a button that decides. Nothing is submitted by itself, and one assertion decides one card once.
 
 - Approve is offered when the card may be approved, with one box to tick for
   each flagged path. A card the phone could not show whole (a path or ref too

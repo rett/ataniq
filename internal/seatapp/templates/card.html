@@ -91,7 +91,7 @@
 <textarea id="reason" rows="3" maxlength="500" data-offer="open" hidden></textarea>
 <button id="deny" type="button" class="deny" data-offer="open" hidden>Deny</button>
 {{end}}<div id="confirm" hidden>
-<p id="confirm-action" class="confirm-action"></p>
+<h3 id="confirm-action" class="confirm-action" tabindex="-1"></h3>
 <dl class="facts">
 <dt>Card</dt><dd>{{text .Card.ID maxID}}</dd>
 <dt>Project</dt><dd>{{text .Card.Project maxName}}</dd>

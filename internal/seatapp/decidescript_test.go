@@ -48,3 +48,102 @@ func TestSeatDecideScriptKeepsEveryOfferOffWhileStale(t *testing.T) {
 		t.Errorf("the cancel button is missing, or carries data-offer: %q", cancel)
 	}
 }
+
+// TestSeatDecideScriptFocusesTheHeading: once the challenge is there the
+// script moves the focus to the heading of the confirmation, and that is the
+// one focus call it makes: no button, and so no button that decides, is ever
+// focused by script. The heading can take the focus on both pages that load
+// the script, and no element of either asks for it by itself.
+func TestSeatDecideScriptFocusesTheHeading(t *testing.T) {
+	r := newRig(t)
+	dec := r.do("GET", "/static/decide.js", nil, nil).Body.String()
+	calls := regexp.MustCompile(`([\w.]+)\.focus\(`).FindAllStringSubmatch(dec, -1)
+	if len(calls) != 1 || calls[0][1] != "confirmAction" || strings.Count(dec, "focus(") != 1 {
+		t.Errorf("decide.js moves the focus to %q, want the confirmation's heading alone", calls)
+	}
+	ask := funcBody(t, dec, "ask")
+	shown, focused := strings.Index(ask, "confirmEl.hidden = false;"), strings.Index(ask, "confirmAction.focus();")
+	if shown < 0 || focused < shown {
+		t.Error("ask() does not focus the heading after it shows the confirmation")
+	}
+	for name, page := range decidePages(t) {
+		if n := strings.Count(page, ` id="confirm-action" class="confirm-action" tabindex="-1"></h3>`); n != 1 {
+			t.Errorf("%s: %d confirmation headings that can take the focus, want 1", name, n)
+		}
+		if strings.Contains(page, "autofocus") {
+			t.Errorf("%s: an element takes the focus by itself", name)
+		}
+	}
+}
+
+// TestSeatDecideScriptKeepsTheDenyLook: Deny is the one outlined button of
+// the page, and the confirm button takes its class for a deny and loses it for
+// an approve, before the confirmation is shown. The class changes nowhere
+// else.
+func TestSeatDecideScriptKeepsTheDenyLook(t *testing.T) {
+	r := newRig(t)
+	dec := r.do("GET", "/static/decide.js", nil, nil).Body.String()
+	const toggle = `goBtn.classList.toggle("deny", action === "deny");`
+	ask := funcBody(t, dec, "ask")
+	if i := strings.Index(ask, toggle); i < 0 || i > strings.Index(ask, "confirmEl.hidden = false;") {
+		t.Error("ask() does not give the confirm button the look of the action before it is shown")
+	}
+	if n := strings.Count(dec, "classList") + strings.Count(dec, "className"); n != 1 {
+		t.Errorf("decide.js touches a class %d times, want once", n)
+	}
+	for name, page := range decidePages(t) {
+		deny := regexp.MustCompile(`<button id="deny"[^>]*>`).FindString(page)
+		if !strings.Contains(deny, `class="deny"`) || strings.Count(page, `class="deny"`) != 1 {
+			t.Errorf("%s: Deny %q is not the one button with its class", name, deny)
+		}
+		if cancel := regexp.MustCompile(`<button id="confirm-cancel"[^>]*>`).FindString(page); !strings.Contains(cancel, `class="quiet"`) {
+			t.Errorf("%s: Cancel is not plain: %q", name, cancel)
+		}
+	}
+	css := r.do("GET", "/static/app.css", nil, nil).Body.String()
+	for _, want := range []string{"background: transparent;", "color: var(--stop);", "border-color: var(--stop);"} {
+		if !strings.Contains(ruleOf(t, css, "button.deny {"), want) {
+			t.Errorf("the rule of Deny lacks %q", want)
+		}
+	}
+}
+
+// TestSeatDecideScriptPointsNowhere: the script's status line stands under the
+// buttons and the confirmation, so none of its words says that they are below.
+func TestSeatDecideScriptPointsNowhere(t *testing.T) {
+	dec := newRig(t).do("GET", "/static/decide.js", nil, nil).Body.String()
+	for _, want := range []string{
+		`ready: "Approve or deny. Nothing is sent until you confirm with your passkey.",`,
+		`check: "Check the card, then confirm with your passkey.",`,
+	} {
+		if !strings.Contains(dec, want) {
+			t.Errorf("decide.js lacks %q", want)
+		}
+	}
+	if s := regexp.MustCompile(`"[^"\n]*\bbelow\b[^"\n]*"`).FindString(dec); s != "" {
+		t.Errorf("decide.js says that something is below its status line: %s", s)
+	}
+	for name, page := range decidePages(t) {
+		if strings.Index(page, `id="decide-status"`) < strings.Index(page, `id="confirm-cancel"`) {
+			t.Errorf("%s: the status line is not under the confirmation: its words may need to follow", name)
+		}
+	}
+}
+
+// decidePages are the pages that load decide.js, by name: the Card page of a
+// Qargi card, and of each kind of control card.
+func decidePages(t *testing.T) map[string]string {
+	t.Helper()
+	r, f, s := controlRig(t, openWindowState())
+	f.cards["cc-add"] = keyAddCard()
+	r.daemon.card = sampleCard()
+	pages := map[string]string{}
+	for _, id := range []string{testCardID, ctlWindowID, ctlRenewID, ctlStartID, ctlUnlockID, "cc-add"} {
+		page := r.body(t, "/cards/"+id, s)
+		if !strings.Contains(page, `<script src="/static/decide.js"></script>`) {
+			t.Fatalf("%s: the page does not load decide.js", id)
+		}
+		pages[id] = page
+	}
+	return pages
+}

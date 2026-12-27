@@ -491,9 +491,18 @@ button.deny {
   border-color: var(--stop);
 }
 
+/* A Deny that is off looks off, as every other button does. */
+button.deny:disabled {
+  color: var(--muted);
+  border-color: var(--line);
+}
+
+/* The confirmation's heading. It takes the focus when it is shown. */
 .confirm-action {
+  margin: 0 0 16px;
   font-size: 1.25rem;
   font-weight: 700;
+  line-height: 1.5;
 }
 
 .note {

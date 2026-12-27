@@ -67,7 +67,7 @@
 {{else}}<p class="note">Approve is not offered: {{text .Offer.ApproveWhy maxLine}}.</p>
 {{end}}{{if .Offer.Deny}}<button id="deny" type="button" class="deny" data-offer="open" hidden>Deny</button>
 {{end}}<div id="confirm" hidden>
-<p id="confirm-action" class="confirm-action"></p>
+<h3 id="confirm-action" class="confirm-action" tabindex="-1"></h3>
 <dl class="facts">
 <dt>Card</dt><dd>{{text .Card.ID maxID}}</dd>
 <dt>Code</dt><dd class="mono">{{text .Card.Code maxControl}}</dd>

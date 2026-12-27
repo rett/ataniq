@@ -288,7 +288,9 @@
 // a time (a new tap replaces the old), and answers the challenge with the
 // session's one credential as the allow-list. The page then names the
 // action, the card, its project, what it does, its target and its revision
-// (the binding's first 12 digits), and only a second tap, on the confirm
+// (the binding's first 12 digits). The heading of that part takes the focus,
+// never a button that decides, and the confirm button has the look of the
+// button tapped (Deny its red outline). Only a second tap, on the confirm
 // button, asks navigator.credentials.get for one assertion, with user
 // verification "required". A cancel or a failed prompt sends nothing and
 // leaves the card as it was. POST /api/decide carries the challenge's id
