@@ -52,6 +52,8 @@ arguments that are typed.
   with a template of its own (see [the canary slice guide](canary-slice.md)).
 - Qualification of a sandbox is separate. See
   [the lead mirror qualification manual](qualification-lead-mirror.md).
+- This command sends nothing to GitHub. Another program can send a collected
+  commit there after its own checks: see [the push guide](push-request.md).
 
 The code is in `cmd/ataniq-intake` and in these packages: `internal/mirror`
 (the mirror and the fetch), `internal/intake` (review, sign-off, records and
