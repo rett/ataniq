@@ -80,17 +80,40 @@ to see that gate's Desk.
 
 The page of a card shows what is asked first, then the code in a tinted
 panel with the time this request ends, then the facts in named groups, and
-the two buttons last. The buttons name what they decide, such as **Approve
-start** and **Deny start**. On a window card the time the window would close
-is a group of its own, apart from the time the request ends. A window starts
+the two buttons last. The buttons name what they decide, such as **Hold to
+approve start** and **Deny start**. On a window card the time the window would
+close is a group of its own, apart from the time the request ends. A window starts
 nothing: each start needs its own card. A start card names its lead in the
 heading and its window right below. A launch rule that is not held is marked
 and says **ON** or **WRITABLE**. A card that ended says so at the top. It
 keeps its code, without the instruction to compare it.
 
-After you tap a button, the page asks the question again, such as "Deny this
+**To approve a window, a renewal, a start or an unlock, press and hold.** What
+you approve and its code stand right above the button. Compare them first.
+
+1. Press **Hold to approve window** and keep your finger there. The button says
+   "Keep holding" and fills in a little under a second.
+2. When it says "Release to approve", let go. The phone asks for your face,
+   finger or passcode at once, and the decision is sent.
+
+To stop, slide off the button before you let go. Nothing is sent, and no
+passkey is asked, when you let go too early, move off the button, scroll, or
+touch with a second finger, when the page loses the screen, or when the card
+changed or its time ran out. The page then says that nothing was sent. A short
+tap only says "Hold the button to approve." The button never approves by
+itself, however long you hold it. If the seat is slow it goes on saying "Keep
+holding". Each press asks the desk for a new challenge, so after several presses
+in a row the page can say "The desk is busy" or "Too many taps". Wait a minute.
+
+With a keyboard, hold Space or Enter on the button in the same way. With a
+screen reader or switch control, activate the button: the page then asks
+"Approve this window?" and you confirm there with the passkey.
+
+**Deny, and every card that adds or removes a passkey, keep two steps.** After
+you tap the button, the page asks the question again, such as "Deny this
 window?", with what is asked, the target, the code, the card and its digest.
-No decision is sent until you confirm there with the passkey.
+No decision is sent until you confirm there with the passkey. The cards of a
+project keep two steps for both buttons (see "Approve and deny").
 
 For a desk request, approve only when both the code and the scope match
 what you requested. The short code lets you compare the two screens.
@@ -686,9 +709,9 @@ decision comes last: the boxes for the flagged paths, Approve, a divider, and
 Deny below it with its reason.
 
 **Approve and deny.** A decision is made only on a card's own page, with a fresh
-passkey every time: one tap on Approve or Deny names the action and the card,
-and a second tap on the confirm button asks the phone for one assertion (face,
-finger or passcode) over a challenge the daemon drew from its own record of the
+passkey every time. A project card has no press and hold: one tap on Approve or
+Deny names the action and the card, and a second tap on the confirm button asks
+the phone for one assertion (face, finger or passcode) over a challenge the daemon drew from its own record of the
 card. The confirm button keeps the look of the button you tapped: Deny stays
 outlined in red. The focus goes to the question, never to a button that decides,
 and after Cancel back to the button you tapped. Nothing is submitted by itself, and

@@ -66,7 +66,10 @@ reports are labelled as the AI host's claim where they are drawn.
 
 The seat draws a card in this order: what is asked, the short code with its
 instruction and the time the request ends, the facts in named groups, then the
-decision. Each fact is in one group. The time a window would close is in a
+decision. A `window`, `renew`, `start` or `unlock` card is approved by one press
+and hold, so what is asked, its target and the code are said again right above
+that button; `key-add` and `key-remove` keep a tap and a confirmation, and so
+does every Deny. Each fact is in one group. The time a window would close is in a
 group of its own, so that it is not taken for the time the request ends. A
 start card has one row for each of the provider and its build, the permission
 mode with its class, remote control, workspace hooks, hook settings, the

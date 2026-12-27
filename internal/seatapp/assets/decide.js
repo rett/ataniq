@@ -7,6 +7,12 @@
 // is told to look again, before any challenge is asked. Nothing is sent by itself, nothing is sent twice, and
 // nothing is kept to send later. No dependency; every text put on the page
 // is set with textContent, never as markup.
+//
+// Approve and Deny are two steps: a tap, and the confirmation. On a page whose
+// Approve has data-hold (a card that only allows a desk operation) Approve is
+// one press and hold instead. The press asks the challenge, the frames of the
+// hold only draw it, and letting go of a hold that says it is ready asks the
+// passkey. Any other end of a press sends nothing and drops its challenge.
 "use strict";
 (function () {
   var mount = document.documentElement.dataset.mount || "";
@@ -26,6 +32,12 @@
   var cancelBtn = document.getElementById("confirm-cancel");
   var orEl = document.getElementById("or");
   var look = document.getElementById("look");
+  // The hold's own parts, on a page that has them.
+  var holds = !!approveBtn && !!approveBtn.dataset.hold;
+  var holdFacts = document.getElementById("hold-facts");
+  var holdFill = document.getElementById("hold-fill");
+  var holdSay = document.getElementById("hold-say");
+  var holdNote = document.getElementById("hold-note");
   var card = root.dataset.card;
   var form = root.dataset.form;
 
@@ -44,7 +56,18 @@
     unsupported: "This browser cannot use a passkey. Decide at the desk.",
     site_refused: "The browser refused this site's name for a passkey. Nothing was sent.",
     reason_long: "The reason is longer than 500 bytes. Shorten it, then tap Deny again.",
-    failed: "Something went wrong. Look at the card again."
+    failed: "Something went wrong. Look at the card again.",
+    hold_ready: "Hold the button to approve. Nothing is sent before your passkey check.",
+    hold_wait: "Keep holding.",
+    hold_release: "Release to approve.",
+    hold_tap: "Hold the button to approve.",
+    hold_early: "Released too early. Nothing was sent. Hold the button until it says Release to approve.",
+    hold_off: "You moved off the button. Nothing was sent.",
+    hold_scrolled: "The page moved. Nothing was sent.",
+    hold_second: "Another finger or key stopped the hold. Nothing was sent.",
+    hold_away: "The hold was interrupted. Nothing was sent.",
+    hold_stale: "The card changed. Nothing was sent.",
+    hold_late: "This took too long. Nothing was sent. Hold the button again."
   };
   // What the page asks for, in its own fixed words: "start", or "card" on a
   // page that names nothing.
@@ -62,7 +85,25 @@
   // it, so one challenge is signed at most once.
   var pending = null;
 
-  function say(text) { statusEl.textContent = text; }
+  // A hold is complete after HOLD_MS; one shorter than TAP_MS was a plain tap.
+  var HOLD_MS = 800;
+  var TAP_MS = 300;
+  // hold is the one press that goes on: its pointer and where that is, or its
+  // key; when it began; its own challenge, once it is there; and whether the
+  // button says that it may be released. Its challenge ends with it.
+  var hold = null;
+  var frame = 0;
+  // touched says that the next click is the end of a finger's or a mouse's own
+  // press, which the hold has answered.
+  var touched = false;
+
+  // say puts the page's words on its one status line. While a button to hold is
+  // shown that line is the one right under it, which the finger has in view.
+  function say(text) {
+    var near = holds && !approveBtn.hidden;
+    if (holds) { holdNote.textContent = near ? text : ""; }
+    statusEl.textContent = near ? "" : text;
+  }
 
   function allSigned() {
     return boxes.every(function (b) { return b.checked; });
@@ -81,6 +122,7 @@
 
   function showForm(on) {
     [approveBtn, orEl, denyBtn, reasonEl, reasonLabel, signoffs].forEach(function (el) { if (el) { el.hidden = !on; } });
+    if (holdFacts) { holdFacts.hidden = !on; }
   }
 
   // back leaves the card as it was: the form again, nothing pending.
@@ -148,9 +190,18 @@
     return !!(window.PublicKeyCredential && navigator.credentials && navigator.credentials.get);
   }
 
-  // ask asks the seat for the challenge of one decision, and shows what it
-  // is for before the passkey is asked.
-  async function ask(action) {
+  // inTurn runs one question for a challenge after the last one was answered:
+  // the seat keeps the challenge it drew last, so the answer to a press that
+  // was dropped must not come after a newer one's.
+  var last = Promise.resolve();
+  function inTurn(question) {
+    var next = last.then(question);
+    last = next.then(function () {}, function () {});
+    return next;
+  }
+
+  // challenge asks the seat for the challenge of one decision.
+  async function challenge(action) {
     var body = { card: card, form: form, action: action, signed_off: [], reason: "" };
     if (action === "approve") {
       body.signed_off = boxes.filter(function (b) { return b.checked; }).map(function (b) { return Number(b.value); });
@@ -163,10 +214,16 @@
         !Array.isArray(ch.allow) || ch.allow.length !== 1 || typeof ch.expires_in !== "number") {
       throw { code: "failed" };
     }
-    pending = {
+    return {
       id: ch.challenge_id, challenge: b64d(ch.challenge), allow: b64d(ch.allow[0]), action: action,
       deadline: Date.now() + ch.expires_in * 1000
     };
+  }
+
+  // ask asks for the challenge, and shows what it is for before the passkey is
+  // asked.
+  async function ask(action) {
+    pending = await inTurn(function () { return challenge(action); });
     showForm(false);
     confirmAction.textContent = ACTIONS[action][0];
     goBtn.textContent = ACTIONS[action][1];
@@ -180,20 +237,25 @@
     confirmAction.focus();
   }
 
+  // refused says why no challenge came. Of a hold it also says that nothing
+  // was sent, unless an earlier decision of the card may have been.
+  function refused(e, held) {
+    e = e || {};
+    var text = e.code === "network" ? SAY.unreachable : e.say || SAY.failed;
+    if (held && e.code !== "sent_unknown" && text.indexOf("Nothing was sent.") < 0) { text += " Nothing was sent."; }
+    if (e.code === "key_revoked" || e.code === "session_ended" || e.code === "sent_unknown" || e.code === "look_again" || e.code === "card_changed") {
+      onlyLook(text);
+      return;
+    }
+    back(text);
+  }
+
   function start(action) {
-    if (busy || stale()) { return; }
+    if (busy || hold || stale()) { return; }
     busy = true;
     refresh();
     say(SAY.asking);
-    ask(action).then(function () { busy = false; }, function (e) {
-      e = e || {};
-      if (e.code === "network") { back(SAY.unreachable); return; }
-      if (e.code === "key_revoked" || e.code === "session_ended" || e.code === "sent_unknown" || e.code === "look_again" || e.code === "card_changed") {
-        onlyLook(e.say || SAY.failed);
-        return;
-      }
-      back(e.say || SAY.failed);
-    });
+    ask(action).then(function () { busy = false; }, function (e) { refused(e, false); });
   }
 
   // confirm asks the phone for one assertion over the pending challenge,
@@ -242,8 +304,165 @@
     onlyLook(out.held ? line + "\n" + words : words + "\n" + line);
   }
 
+  // decide takes one challenge to the passkey, at once: it is called inside the
+  // tap or the release, and nothing is awaited before the phone is asked.
+  function decide(p) {
+    busy = true;
+    // From here the card may be decided by this page: the live refresh
+    // script, which finds it gone, does not say it was decided elsewhere.
+    document.documentElement.dataset.sent = "yes";
+    goBtn.disabled = true;
+    cancelBtn.disabled = true;
+    refresh();
+    confirm(p).catch(function () { onlyLook(SAY.unknown); });
+  }
+
+  // letGo ends the press: its challenge goes with it, and the button is as it
+  // was before.
+  function letGo() {
+    hold = null;
+    cancelAnimationFrame(frame);
+    approveBtn.dataset.hold = "idle";
+    holdFill.value = 0;
+    holdSay.textContent = "";
+  }
+
+  // drop ends a press that approves nothing, and says why.
+  function drop(text) {
+    letGo();
+    refresh();
+    say(text);
+  }
+
+  // over says whether the press is still on the button. A key has no place.
+  function over(p) {
+    if (p.key) { return true; }
+    var r = approveBtn.getBoundingClientRect();
+    return p.x >= r.left && p.x <= r.right && p.y >= r.top && p.y <= r.bottom;
+  }
+
+  // press begins a hold and asks for its challenge.
+  function press(p) {
+    if (busy || hold || stale()) { return; }
+    p.since = performance.now();
+    p.got = null;
+    p.ready = false;
+    hold = p;
+    approveBtn.dataset.hold = "wait";
+    holdSay.textContent = SAY.hold_wait;
+    inTurn(function () {
+      if (hold !== p) { throw { code: "dropped" }; }
+      return challenge("approve");
+    }).then(function (got) {
+      if (hold === p) { p.got = got; }
+    }, function (e) {
+      if (hold !== p) { return; }
+      letGo();
+      refused(e, true);
+    });
+    frame = requestAnimationFrame(show);
+  }
+
+  // show draws one frame of the hold. It decides nothing: a complete hold with
+  // its challenge says that it may be released, and waits for that.
+  function show() {
+    var p = hold;
+    if (!p) { return; }
+    if (stale()) { drop(SAY.hold_stale); return; }
+    if (!over(p)) { drop(SAY.hold_off); return; }
+    if (p.got && Date.now() >= p.got.deadline) { drop(SAY.hold_late); return; }
+    var held = performance.now() - p.since;
+    holdFill.value = Math.min(1, held / HOLD_MS);
+    if (!p.ready && p.got && held >= HOLD_MS) {
+      p.ready = true;
+      approveBtn.dataset.hold = "ready";
+      holdSay.textContent = SAY.hold_release;
+    }
+    frame = requestAnimationFrame(show);
+  }
+
+  // release is the end of a press on the button. Only one that the button said
+  // may be released goes on, with its own challenge, within this same event.
+  function release() {
+    var p = hold;
+    if (!p.ready) { drop(performance.now() - p.since < TAP_MS ? SAY.hold_tap : SAY.hold_early); return; }
+    if (stale()) { drop(SAY.hold_stale); return; }
+    if (!over(p)) { drop(SAY.hold_off); return; }
+    if (Date.now() >= p.got.deadline) { drop(SAY.hold_late); return; }
+    letGo();
+    decide(p.got);
+  }
+
+  // assisted says that a press looks like the one a screen reader makes up for
+  // an activation: it has no size, or that of a point without any pressure.
+  function assisted(e) {
+    return (e.width === 0 && e.height === 0) ||
+      (e.width === 1 && e.height === 1 && e.pressure === 0 && e.pointerType === "mouse");
+  }
+
+  function holdKey(e) { return e.key === " " || e.key === "Enter"; }
+
+  function setUpHold() {
+    function away() { if (hold) { drop(SAY.hold_away); } }
+    // A second finger, button or key ends the hold, wherever it lands. These
+    // two see an event before the button does.
+    document.addEventListener("pointerdown", function () { if (hold) { drop(SAY.hold_second); } }, true);
+    document.addEventListener("keydown", function (e) {
+      if (hold && !(e.repeat && e.key === hold.key)) { drop(SAY.hold_second); }
+    }, true);
+    approveBtn.addEventListener("pointerdown", function (e) {
+      touched = !assisted(e);
+      if (!e.isPrimary || e.button !== 0) { return; }
+      press({ pointer: e.pointerId, x: e.clientX, y: e.clientY });
+    });
+    document.addEventListener("pointermove", function (e) {
+      if (!hold || e.pointerId !== hold.pointer) { return; }
+      hold.x = e.clientX;
+      hold.y = e.clientY;
+      if (!over(hold)) { drop(SAY.hold_off); }
+    });
+    document.addEventListener("pointerup", function (e) {
+      if (!hold || e.pointerId !== hold.pointer) { return; }
+      hold.x = e.clientX;
+      hold.y = e.clientY;
+      release();
+    });
+    document.addEventListener("pointercancel", function (e) {
+      if (!hold || e.pointerId !== hold.pointer) { return; }
+      touched = false; // no click follows
+      drop(SAY.hold_away);
+    });
+    // The browser's own click of a key is not taken: the hold is.
+    approveBtn.addEventListener("keydown", function (e) {
+      if (!holdKey(e) || e.ctrlKey || e.altKey || e.metaKey) { return; }
+      e.preventDefault();
+      if (!e.repeat) { press({ key: e.key }); }
+    });
+    approveBtn.addEventListener("keyup", function (e) { if (holdKey(e)) { e.preventDefault(); } });
+    document.addEventListener("keyup", function (e) { if (hold && hold.key && e.key === hold.key) { release(); } });
+    approveBtn.addEventListener("blur", function () { if (hold && hold.key) { drop(SAY.hold_away); } });
+    document.addEventListener("scroll", function () { if (hold) { drop(SAY.hold_scrolled); } }, true);
+    document.addEventListener("visibilitychange", function () { if (document.hidden) { away(); } });
+    window.addEventListener("blur", away);
+    window.addEventListener("pagehide", away);
+    // A long press opens no menu and selects nothing.
+    approveBtn.addEventListener("contextmenu", function (e) { e.preventDefault(); });
+    document.addEventListener("selectstart", function (e) { if (hold) { e.preventDefault(); } });
+    // A click without a press is a screen reader's or a switch control's
+    // activation: it opens the confirmation, as a tap does on the other pages.
+    approveBtn.addEventListener("click", function (e) {
+      var own = touched && e.detail !== 0;
+      touched = false;
+      if (!own) { start("approve"); }
+    });
+  }
+
   boxes.forEach(function (b) { b.addEventListener("change", refresh); });
-  if (approveBtn) { approveBtn.addEventListener("click", function () { start("approve"); }); }
+  if (holds) {
+    setUpHold();
+  } else if (approveBtn) {
+    approveBtn.addEventListener("click", function () { start("approve"); });
+  }
   if (denyBtn) { denyBtn.addEventListener("click", function () { start("deny"); }); }
   cancelBtn.addEventListener("click", function () {
     if (!pending || busy) { return; }
@@ -255,13 +474,7 @@
     if (busy || stale() || !pending) { return; }
     var p = pending;
     pending = null;
-    busy = true;
-    // From here the card may be decided by this page: the live refresh
-    // script, which finds it gone, does not say it was decided elsewhere.
-    document.documentElement.dataset.sent = "yes";
-    goBtn.disabled = true;
-    cancelBtn.disabled = true;
-    confirm(p).catch(function () { onlyLook(SAY.unknown); });
+    decide(p);
   });
 
   if (!supported()) {
@@ -270,5 +483,5 @@
   }
   showForm(true);
   refresh();
-  say(SAY.ready);
+  say(holds ? SAY.hold_ready : SAY.ready);
 })();

@@ -180,6 +180,21 @@ type ControlCard struct {
 	Cut bool
 }
 
+// HoldToApprove reports whether the card's page takes Approve as one press and
+// hold: the cards that only allow a desk operation, which are a window, its
+// renewal, a start and an unlock. A card that adds or removes a passkey, and one
+// of a kind the app does not know, is approved in two steps.
+func (c ControlCard) HoldToApprove() bool {
+	if c.AddKey != nil || c.RemoveKeyID != "" {
+		return false
+	}
+	switch c.Kind {
+	case ControlKindWindow, ControlKindRenew, ControlKindStart, ControlKindUnlock:
+		return true
+	}
+	return false
+}
+
 // ControlAddKeyCard is the proposed passkey. Model labels the claimed
 // AAGUID. Expires is the deadline covered by the assertion.
 type ControlAddKeyCard struct {
