@@ -277,7 +277,7 @@ func TestDoctorMissingFlock(t *testing.T) {
 	if err == nil || !strings.Contains(out, "\nmissing: flock\n") || !strings.Contains(out, "\nok: go version go"+pin+" ") || !strings.Contains(out, "\nok: module dependencies available") {
 		t.Fatalf("doctor without flock: %s %v", out, err)
 	}
-	if !strings.Contains(agentInstructions(t), " grep, flock and a Go bootstrap driver ") {
+	if !strings.Contains(agentInstructions(t), " grep, flock and a Go driver") {
 		t.Error("the prerequisite list does not name flock")
 	}
 }

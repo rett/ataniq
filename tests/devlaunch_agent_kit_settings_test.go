@@ -4,6 +4,7 @@ package tests
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -12,23 +13,38 @@ import (
 	"testing"
 )
 
-// The option --settings work of the agent kit: the pack's second settings file,
-// for a Claude lead that may run every shell command, in either mode.
+// The option --settings of the agent kit: test, the default, or work, the pack's
+// second settings file, for a Claude lead that may run every shell command, in
+// either mode. An update never changes the kind without the option.
 
 // dlakWorkSettings is that file. The test settings are dlakPack's own.
 const dlakWorkSettings = dlakPack + "work/managed-settings.json"
 
 // What the step after says of the settings. dlakWorkWords comes with every run
-// that has the option, and one of the others only when an update changes the kind
-// or cannot tell.
+// that has --settings work, and one of the others only when an update changes the
+// kind or cannot tell. dlakKindOpen is for --settings test.
 const (
 	dlakWorkWords = " The lead has the work settings (--settings work): it may run every shell command without asking, and the sandbox, its own account and the network limit are the walls." +
 		" It takes no message from the desk yet: the send table has no row for this settings file, and a row needs an attended check of its own."
 	dlakKindRule = " A change of kind needs no define and no --start fresh: define compares the provider, the version and the permission mode, and each start reads the installed settings anew."
-	dlakKindWork = " The installed lead.json names the test settings, so these steps change the kind of the lead's settings." + dlakKindRule
-	dlakKindTest = " The installed lead.json names the work settings and this update was given no --settings, so from its next start on the lead has the test settings again, with their short list of commands." + dlakKindRule
-	dlakKindOpen = " The installed lead.json names neither settings file of this kit, so the kit cannot tell whether the kind changes." + dlakKindRule
+	dlakKindWork = " The installed lead.json names the test settings, so these steps change the kind of the lead's settings from test to work." + dlakKindRule
+	dlakKindTest = " The installed lead.json names the work settings and this update was given --settings test, so these steps change the kind of the lead's settings from work to test: from its next start on the lead has the test settings, with their short list of commands." + dlakKindRule
+	dlakKindOpen = " The installed lead.json names neither settings file of this kit, so its kind is unknown and the kit cannot tell whether the kind changes: from its next start on the lead has the test settings." + dlakKindRule
 )
+
+// The refusals of an update without --settings, by the installed settings.
+const (
+	dlakKeepWork = "refused: settings the installed lead.json names the work settings, and without --settings this update would install the test settings: give --settings work to keep the kind or --settings test to change it\n"
+	dlakKeepOpen = "refused: settings the installed lead.json names neither the test settings nor the work settings of this kit, so its kind is unknown: give --settings test or --settings work\n"
+)
+
+// dlakKindGoldens are the update goldens that hold STEPS only: the folder, that of
+// the other files, and what the step after says beyond golden-update-fresh's.
+var dlakKindGoldens = []struct{ dir, base, says string }{
+	{"golden-update-work-kept", "golden-update-work", dlakWorkWords},
+	{"golden-update-test", "golden-update-fresh", dlakKindTest},
+	{"golden-update-unknown", "golden-update-fresh", dlakKindOpen},
+}
 
 // dlakWorkGolden is a golden of the option: its folder, that of the run without
 // it, the words of its sample run and what its step after says beyond the base's.
@@ -76,6 +92,8 @@ func TestDevLaunchAgentKitSettings(t *testing.T) {
 		{"StepsDifferInTheSettingsOnly", dlakSetSteps},
 		{"CheckingStepsServeBothKinds", dlakSetChecks},
 		{"UpdateSaysTheKind", dlakSetKind},
+		{"KindGoldens", dlakSetKindGoldens},
+		{"TestIsTheDefault", dlakSetTest},
 		{"DigestWithTreeExclude", dlakSetExclude},
 		{"PackFilePinned", dlakSetPack},
 		{"Refusals", dlakSetRefusals},
@@ -225,10 +243,10 @@ func dlakSetChecks(t *testing.T) {
 	}
 }
 
-// dlakSetKind: an update says when the kind changes, in either form of --start, and
-// says nothing of the kind when it stays. An installed file whose settings are
-// neither of the two is named only with the option: without it the kit prints what
-// it printed before.
+// dlakSetKind: an update with the option says when the kind changes, in either form
+// of --start, and says nothing of the kind when it stays. Without the option it
+// goes on only over the test settings: over any others it prints one refusal and
+// writes nothing.
 func dlakSetKind(t *testing.T) {
 	dlakUnprivileged(t)
 	test := string(dlakRead(t, dlakSamples+"/golden-claude/lead.json"))
@@ -240,34 +258,56 @@ func dlakSetKind(t *testing.T) {
 	if other == test || !strings.Contains(exclude, workSum) || !strings.Contains(version, workSum) {
 		t.Fatal("an installed sample was not changed")
 	}
+	if string(dlakRead(t, dlakSamples+"/bad/update-settings-work/lead.json")) != work || string(dlakRead(t, dlakSamples+"/bad/update-settings-unknown/lead.json")) != other {
+		t.Error("an installed lead.json of bad/ is not the golden's, or not that with settings of neither kind")
+	}
 	const newVersion = " The installed lead.json names another client version: "
+	openWork := strings.Replace(dlakKindOpen, "has the test settings.", "has the work settings.", 1)
 	for _, c := range []struct {
 		name, installed string
-		work            bool
+		word            string // --settings' value, or no option
 		says            string
 		version         bool
+		refused         string
 	}{
-		{"test stays", test, false, "", false},
-		{"test to work", test, true, dlakWorkWords + dlakKindWork, false},
-		{"work stays", work, true, dlakWorkWords, false},
-		{"work to test", work, false, dlakKindTest, false},
-		{"work with an exclude file to test", exclude, false, dlakKindTest, false},
-		{"work of another version to test", version, false, dlakKindTest, true},
-		{"unknown to test", other, false, "", false},
-		{"unknown to work", other, true, dlakWorkWords + dlakKindOpen, false},
+		{"test stays", test, "", "", false, ""},
+		{"test stays, named", test, "test", "", false, ""},
+		{"test to work", test, "work", dlakWorkWords + dlakKindWork, false, ""},
+		{"work stays", work, "work", dlakWorkWords, false, ""},
+		{"work to test", work, "test", dlakKindTest, false, ""},
+		{"work without the option", work, "", "", false, dlakKeepWork},
+		{"work with an exclude file to test", exclude, "test", dlakKindTest, false, ""},
+		{"work with an exclude file without the option", exclude, "", "", false, dlakKeepWork},
+		{"work of another version to test", version, "test", dlakKindTest, true, ""},
+		{"work of another version without the option", version, "", "", false, dlakKeepWork},
+		{"unknown to test", other, "test", dlakKindOpen, false, ""},
+		{"unknown to work", other, "work", dlakWorkWords + openWork, false, ""},
+		{"unknown without the option", other, "", "", false, dlakKeepOpen},
 	} {
-		for _, start := range []string{"fresh", "continue"} {
+		for _, u := range dlakUpdates[:2] {
+			start := u.start
 			r, _ := dlakUpdateRoot(t, dlakRootOpts{}, []byte(c.installed))
+			before := dlakSnapshot(t, r)
 			out := filepath.Join(r, "out")
 			args := []string{"--self-test", "update", r, out, start}
-			if c.work {
-				args = append(args, "work")
+			if c.word != "" {
+				args = append(args, c.word)
 			}
 			text, code := dlakRun(t, dlakRunOpts{plain: dlakQuiet(t)}, args...)
+			if c.refused != "" {
+				if code != 2 || text != c.refused {
+					t.Errorf("%s, %s: exit %d with %q, want %q", c.name, start, code, text, c.refused)
+				}
+				if !maps.Equal(dlakSnapshot(t, r), before) {
+					t.Errorf("%s, %s: the refused update wrote something", c.name, start)
+				}
+				continue
+			}
 			if code != 0 {
 				t.Fatalf("%s, %s: exit %d:\n%s", c.name, start, code, text)
 			}
-			after := dlakSteps(dlakXOut(t, out, "STEPS"))[0].text
+			steps := dlakXOut(t, out, "STEPS")
+			after := dlakSteps(steps)[0].text
 			want := "SHA-256 " + dlakClaudeSHA256 + "." + c.says + " Each step below "
 			if c.version {
 				want = "SHA-256 " + dlakClaudeSHA256 + "." + c.says + newVersion
@@ -275,8 +315,11 @@ func dlakSetKind(t *testing.T) {
 			if !strings.Contains(after, want) {
 				t.Errorf("%s, %s: the step after does not hold %q: %s", c.name, start, want, after)
 			}
+			if c.says == "" && steps != u.golden(t, "STEPS") {
+				t.Errorf("%s, %s: STEPS is not golden-update-%s's", c.name, start, u.form)
+			}
 			sum := testSum
-			if c.work {
+			if c.word == "work" {
 				sum = workSum
 			}
 			if dlakSha([]byte(dlakXOut(t, out, "managed-settings.json"))) != sum || !strings.Contains(dlakXOut(t, out, "lead.json"), `"managed_settings_sha256":"`+sum+`"`) {
@@ -286,6 +329,50 @@ func dlakSetKind(t *testing.T) {
 			if none := "\nNo define: the installed lead.json names Claude Code 2.1.351 already.\n"; strings.Contains(text, none) == c.version {
 				t.Errorf("%s, %s: the words on define are wrong:\n%s", c.name, start, text)
 			}
+		}
+	}
+}
+
+// dlakSetKindGoldens: each golden of STEPS alone is that of its base but for the
+// words on the kind, and the self-test compares it.
+func dlakSetKindGoldens(t *testing.T) {
+	dlakUnprivileged(t)
+	text, code := dlakRun(t, dlakRunOpts{plain: dlakQuiet(t)}, "--self-test")
+	if code != 0 {
+		t.Fatalf("--self-test exited %d:\n%s", code, text)
+	}
+	for _, g := range dlakKindGoldens {
+		steps, base := string(dlakRead(t, dlakSamples+"/"+g.dir+"/STEPS")), string(dlakRead(t, dlakSamples+"/"+g.base+"/STEPS"))
+		if g.base == "golden-update-work" {
+			base = strings.Replace(base, dlakKindWork, "", 1)
+		} else {
+			steps = strings.Replace(steps, g.says, "", 1)
+		}
+		if steps != base || !strings.Contains(dlakSteps(string(dlakRead(t, dlakSamples+"/"+g.dir+"/STEPS")))[0].text, g.says) {
+			t.Errorf("%s/STEPS is not that of %s with the words %q in the step after", g.dir, g.base, g.says)
+		}
+		for _, w := range []string{g.dir + " STEPS", g.dir + " holds STEPS only"} {
+			if !strings.Contains(text, "self-test: ok "+w+"\n") {
+				t.Errorf("the self-test does not say ok %s", w)
+			}
+		}
+	}
+	for _, w := range []string{"bad update-settings-work", "bad update-settings-unknown"} {
+		if !strings.Contains(text, "self-test: ok "+w+"\n") {
+			t.Errorf("the self-test does not say ok %s", w)
+		}
+	}
+}
+
+// dlakSetTest: --write with --settings test writes what it writes without the option.
+func dlakSetTest(t *testing.T) {
+	dlakUnprivileged(t)
+	tree := dlakTree(t)
+	dlakWrite(t, filepath.Join(tree, dlakSamples, "sample-claude/args"), string(dlakRead(t, dlakSamples+"/sample-claude/args"))+"--settings\ntest\n")
+	out, _ := dlakXRun{name: "write with --settings test", words: []string{"claude"}}.run(t, tree)
+	for _, f := range append(dlakClaude.goldenFiles(t), "SHA256SUMS", "STEPS") {
+		if f != dlakClaude.exe && dlakXOut(t, out, f) != dlakClaude.golden(t, f) {
+			t.Errorf("OUT/%s is not that of golden-claude", f)
 		}
 	}
 }
@@ -364,34 +451,38 @@ func dlakSetPack(t *testing.T) {
 func dlakSetRefusals(t *testing.T) {
 	dlakUnprivileged(t)
 	const (
-		word    = "refused: settings --settings is not work"
+		word    = "refused: settings --settings is not test or work"
 		standin = "refused: settings --settings is for --agent claude only"
 		twice   = "refused: usage --settings is given twice"
 	)
 	live := func(extra ...string) []string {
 		return dlakLiveArgs(t, append([]string{"--provider-host", "host.sample"}, extra...)...)
 	}
-	for _, w := range []string{"test", "Work", "work ", "WORK", "work/", "../work", "*"} {
+	for _, w := range []string{"Test", "TEST", "test ", "tests", "test/", "Work", "work ", "WORK", "work/", "../work", "*"} {
 		dlakWriteRefused(t, word, live("--agent", "claude", "--settings", w)...)
 		dlakWriteRefused(t, word, live("--agent", "standin", "--settings", w)...)
 		dlakWriteRefused(t, word, live("--settings", w)...)
 		dlakUpdateRefused(t, word+"\n", dlakUpdateLive(t, "--agent", "claude", "--start", "fresh", "--settings", w)...)
 	}
-	dlakWriteRefused(t, standin, live("--agent", "standin", "--settings", "work")...)
-	dlakWriteRefused(t, standin, live("--settings", "work")...)
+	for _, w := range []string{"test", "work"} {
+		dlakWriteRefused(t, standin, live("--agent", "standin", "--settings", w)...)
+		dlakWriteRefused(t, standin, live("--settings", w)...)
+	}
 	dlakWriteRefused(t, twice, live("--agent", "claude", "--settings", "work", "--settings", "work")...)
 	dlakWriteRefused(t, "refused: usage --settings has an empty value", live("--agent", "claude", "--settings", "")...)
 	dlakUpdateRefused(t, twice+"\n", dlakUpdateLive(t, "--agent", "claude", "--start", "fresh", "--settings", "work", "--settings", "test")...)
-	for _, d := range []string{"claude-settings-twice", "claude-settings-unknown", "standin-settings", "standin-settings-unknown"} {
+	for _, d := range []string{"claude-settings-twice", "claude-settings-unknown", "standin-settings", "standin-settings-test", "standin-settings-unknown"} {
 		if _, err := os.Stat(filepath.Join(root(t), dlakSamples, "bad", d, "args")); err != nil {
 			t.Error(err)
 		}
 	}
-	// The word reaches a live run past the option's own rules: the refusal is a
+	// Each word reaches a live run past the option's own rules: the refusal is a
 	// later one.
-	dlakWriteRefused(t, "refused: usage --agent-file is required with --agent claude", live("--agent", "claude", "--settings", "work")...)
-	if text, code := dlakRun(t, dlakRunOpts{plain: dlakQuiet(t)}, "--dry", "--settings", "work"); code != 2 || !strings.HasPrefix(text, "refused: usage ") {
-		t.Errorf("--dry --settings work: exit %d, %q", code, text)
+	for _, w := range []string{"test", "work"} {
+		dlakWriteRefused(t, "refused: usage --agent-file is required with --agent claude", live("--agent", "claude", "--settings", w)...)
+		if text, code := dlakRun(t, dlakRunOpts{plain: dlakQuiet(t)}, "--dry", "--settings", w); code != 2 || !strings.HasPrefix(text, "refused: usage ") {
+			t.Errorf("--dry --settings %s: exit %d, %q", w, code, text)
+		}
 	}
 }
 
@@ -408,13 +499,13 @@ func dlakSetGuide(t *testing.T) {
 		"A shell can read the login file.", "The network limit is what keeps the login in",
 		"Hooks in the files of the lead's own agents are perhaps not run, because `allowManagedHooksOnly` is set. The provider's guide does not say, and it is to be tried.",
 		"The lead takes no message from the desk yet.", "has no row for this settings file, and a row needs an attended check of its own.",
-		"An `--update` keeps the kind only when it is named again.", "A change of kind needs no define and no `--start fresh`.",
+		"An `--update` never changes the kind silently.", "A refusal names the kinds and the words to give, and nothing is written.", "A change of kind needs no define and no `--start fresh`.",
 		"Nobody has tried a change of kind with `--start continue` yet.")
 	requirePhrases(t, flat(dlakPack+"README.md"), "`permissions.allow` is `[\"Bash\"]` and nothing else.", "**A shell can read the login file.**",
 		"stops only the provider's own tools", "**Hooks in the files of the lead's own agents are perhaps not run.**", "**Such a lead takes no message from the desk yet.**",
 		"The guard hook is the same file. There is no copy of it in `work/`.")
 	requirePhrases(t, flat("docs/lead-injection.md"), "has no row, so a lead with it takes no message yet.")
-	requirePhrases(t, flat("changelog.d/added-agent-kit-work-settings.md"), "`--settings work`", "takes no message from the desk yet")
-	requirePhrases(t, flat(dlakReadme), "With `--agent claude` both take `[--settings work]`")
-	requirePhrases(t, dlakFunc(string(dlakRead(t, dlakScript)), "usage"), "and with --agent claude [--settings work]")
+	requirePhrases(t, flat("changelog.d/added-agent-kit-work-settings.md"), "`--settings work`", "takes no message from the desk yet", "An update never changes the kind of settings silently")
+	requirePhrases(t, flat(dlakReadme), "With `--agent claude` both take `[--settings test|work]`")
+	requirePhrases(t, dlakFunc(string(dlakRead(t, dlakScript)), "usage"), "and with --agent claude [--settings test|work]")
 }

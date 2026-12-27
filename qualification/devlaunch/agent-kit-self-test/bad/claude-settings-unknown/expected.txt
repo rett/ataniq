@@ -1,1 +1,1 @@
-refused: settings --settings is not work
+refused: settings --settings is not test or work

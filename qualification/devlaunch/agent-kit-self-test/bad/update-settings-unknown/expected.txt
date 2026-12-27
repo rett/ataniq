@@ -1,0 +1,1 @@
+refused: settings the installed lead.json names neither the test settings nor the work settings of this kit, so its kind is unknown: give --settings test or --settings work

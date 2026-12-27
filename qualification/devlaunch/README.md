@@ -1997,7 +1997,7 @@ and the sandbox and egress words, is the same.
 | Skills | none: an empty pack list |
 | Git identity | `Ataniq lead (PROJECT)`, `PROJECT-lead@invalid` |
 | Start card | the name `claude`, the build `2.1.351`, the permission mode `acceptEdits`, the class `accept-edits` and the budget of `--budget` |
-| Profile digest | its own constant, held to the holder's by the same test. The work settings have another one, held by a test of `packs/claude` |
+| Profile digest | its own constant, held to the holder's by the same test. The work settings have another one, held in the same way by the tests of `internal/leadholder/sandboxstart` |
 
 The switches in the environment bind the client's own features and are no
 control on a program the lead runs. `CLAUDE_CODE_ACCESSIBILITY` keeps the
@@ -2058,7 +2058,7 @@ agent-kit.sh --dry
 agent-kit.sh --self-test
 agent-kit.sh --self-test case DIR
 agent-kit.sh --self-test write ROOT OUT [standin|claude|claude-work|claude-memory|exchange|exchange-go|claude-exchange|tree-exclude]
-agent-kit.sh --self-test update ROOT OUT fresh|continue [work|exchange|exchange-go|tree-exclude]
+agent-kit.sh --self-test update ROOT OUT fresh|continue [test|work|exchange|exchange-go|tree-exclude]
 agent-kit.sh --write OUT --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH] [--standin PATH]
 agent-kit.sh --write OUT --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH] [--capture-disposable PROJECT] [--memory-dir DIR --memory-list FILE]
 agent-kit.sh --update OUT --start fresh|continue --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --provider-host NAME [--revision N] [--pasta PATH] [--bwrap PATH]
@@ -2069,7 +2069,7 @@ agent-kit.sh --update OUT --start fresh|continue --agent claude --agent-file PAT
 [The exchange units](#the-exchange-units) and
 [The mailbox units](#the-mailbox-units). Both take `[--tree-exclude FILE]` too:
 see [The arguments](#the-arguments). With `--agent claude` both take
-`[--settings work]`: see [The work settings](#the-work-settings).
+`[--settings test|work]`: see [The work settings](#the-work-settings).
 
 - `--write` and `--update` are the lead's to run, on the scratch machine only,
   never on the authority host or the AI host (owner ruling O4 (a)). Each refuses
@@ -2097,14 +2097,18 @@ see [The arguments](#the-arguments). With `--agent claude` both take
   lies below it. `--self-test update ROOT OUT fresh|continue` is the code of
   `--update` in the same way, with the arguments of `sample-update/args`, over a
   `ROOT` that also holds the stamp and an installed `lead.json`; a last word
-  `work` adds `--settings work`, `exchange` adds the sample `--collector`, `exchange-go` that template too, and
+  `test` or `work` adds `--settings` with that word, `exchange` adds the sample `--collector`, `exchange-go` that template too, and
   `tree-exclude` the sample's `--tree-exclude` file.
   The Go tests
-  reach the write code only these ways. The self-test also renders the four
+  reach the write code only these ways. The self-test also renders the
   update goldens: `golden-update-fresh`, `golden-update-continue` and
   `golden-update-work` over the
   first mode's `golden-claude/lead.json`, and `golden-update-version` over
-  `sample-update/lead.json`, which names another client version.
+  `sample-update/lead.json`, which names another client version. Three more hold
+  `STEPS` alone: `golden-update-work-kept` and `golden-update-test` over
+  `golden-claude-work/lead.json`, with `--settings work` and `--settings test`, and
+  `golden-update-unknown` over a `lead.json` whose settings are of neither kind. A
+  case of `bad/` that holds a `lead.json` is an update over that file.
 - With `--write`, in order and with nothing made before the last check passed:
   the arguments, the projects file, the task, the memory list with its files and
   the pack's files are judged first (a refusal there reads nothing else of the
@@ -2184,14 +2188,14 @@ default, because root states them. `--standin` is refused there.
 `--agent claude` is required too, and `--upstream` and `--branch` are refused:
 see [The update mode](#the-update-mode).
 
-`--settings work` is for `--write` and `--update` with `--agent claude` only. It
-gives the lead [the work settings](#the-work-settings) in place of the test
-settings. `work` is its one word: any other is refused (`settings`), and the
-stand-in refuses the option. `--dry` takes no such option. Without it no output of
-the kit changes, but for one sentence: an `--update` of a lead that has the work
-settings says that they go. The self-test's samples with it render `golden-claude-work`
-and `golden-update-work`, which like `golden-claude` leave out the two files of the
-pack.
+`--settings test|work` is for `--write` and `--update` with `--agent claude` only.
+`work` gives the lead [the work settings](#the-work-settings), and `test` the test
+settings. Any other word is refused (`settings`), and the stand-in refuses the
+option. `--dry` takes no such option. Without it `--write` gives the test settings.
+So does `--update`, but only to a lead that has them already: over any other settings
+it refuses until the option is given. The self-test's samples with `work` render
+`golden-claude-work` and `golden-update-work`, which like `golden-claude` leave out the
+two files of the pack.
 
 `--capture-disposable PROJECT` is for `--write` with `--agent claude` only,
 and only for a project that the owner has named a disposable project. Its
@@ -2311,7 +2315,7 @@ A Claude lead gets one of two settings files of
 
 | Kind | Option | What the lead may run without asking |
 |---|---|---|
-| test settings | none | six `git` commands and `./check.sh` |
+| test settings | `--settings test`, or none | six `git` commands and `./check.sh` |
 | work settings | `--settings work` | every shell command |
 
 A lead that works on a real repository needs its build tools and tests. The owner
@@ -2338,12 +2342,18 @@ What to know before a lead gets them:
   same for both, and only the digest of `lead.json` differs. So say it in the words
   of `--budget`, for example, and raise `--revision`.
 
-An `--update` keeps the kind only when it is named again. When it changes, the step
-`after` says so: with `--settings work` over the test settings, and without the option
-over the work settings, which then go. The kit knows the kind by the settings'
-SHA-256 in the installed `lead.json`. When that is neither file of this kit, as after
-a change of the pack, it cannot tell the kind. With the option the step says that.
-Without it the step says nothing, and the lead gets the test settings.
+An `--update` never changes the kind silently. The kit knows the kind by the
+settings' SHA-256 in the installed `lead.json`:
+
+| Installed settings | No option | `--settings test` | `--settings work` |
+|---|---|---|---|
+| test settings | stay | stay | change, and the step `after` says so |
+| work settings | refused (`settings`) | change, and the step `after` says so | stay |
+| neither file of this kit | refused (`settings`) | test settings, and the step `after` says that the kind was unknown | work settings, and the step `after` says that the kind was unknown |
+
+A refusal names the kinds and the words to give, and nothing is written. The last row
+is also that of a lead whose settings file has changed in the pack since its last
+`inputs` step: its next update needs the option, whichever kind it has.
 
 A change of kind needs no define and no `--start fresh`. Define compares the
 provider, the version and the permission mode, and none of them changes. Each start
@@ -3164,9 +3174,10 @@ With `--tree-exclude` the update also replaces the lines of the lead's
 `.git/info/exclude`, and without it takes them away: see
 [The arguments](#the-arguments).
 
-With `--settings work` the lead has the work settings from its next start on, and
-without it the test settings, whatever it had before. The step `after` says when the
-kind changes: see [The work settings](#the-work-settings).
+With `--settings test` or `--settings work` the lead has the settings of that kind
+from its next start on, and the step `after` says when the kind changes. Without the
+option the update refuses a lead that does not have the test settings: see
+[The work settings](#the-work-settings).
 
 The other options are those of `--write OUT --agent claude`, judged the same
 way, with a new `--revision` to show the change on the start card. The stand-in
@@ -3580,7 +3591,9 @@ A refusal prints `refused: CODE DETAIL` before anything was made:
   file;
 - `agent-file`: the rule of that argument, or the file could not be read or is
   not the pinned executable;
-- `settings`: `--settings` is not `work`, or is given for the stand-in;
+- `settings`: `--settings` is not `test` or `work`, or is given for the stand-in; or
+  `--update` without it, when the installed `lead.json` names the work settings, or
+  settings of neither kind;
 - `pack`: the pack's `managed-settings.json`, or `work/managed-settings.json` with
   `--settings work`, or `guard-hook` in the checkout is
   missing, is a link or is empty, holds a byte that is not printable ASCII or
@@ -3621,5 +3634,6 @@ The targeted check of the kit is `sh scripts/go-tool.sh test ./tests/ -run
 DevLaunchAgentKit` after doctor, with the golden's own tests in
 `internal/managedprovision` and `internal/leadholder/sandboxstart` (`-run
 TestAgentKitGolden`) holding it to the code that reads root's file on the host, and
-`./packs/claude/ -run Settings` for the two settings files and the profile digests of
-the work settings.
+`./packs/claude/ -run Settings` for the two settings files. `-run TestAgentKit` in
+`internal/leadholder/sandboxstart` also holds the two profile digests of the work
+settings.
