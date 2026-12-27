@@ -374,9 +374,11 @@ func clipPath(p string) string {
 	return p
 }
 
-// 2. The environment equals the allowlist. When the spec names the user mode,
-// the process also has the fixed ids, and the passwd and the group file are the
-// fixed ones and read-only.
+// 2. The environment equals the allowlist. In every identity mode the five
+// capability sets and no-new-privs show no privilege: CapInh, CapPrm, CapEff,
+// CapBnd and CapAmb are zero and NoNewPrivs is 1. When the spec names the user
+// mode, the process also has the fixed ids, and the passwd and the group file
+// are the fixed ones and read-only.
 func (c *checker) environment() Result {
 	want := make([]profile.EnvVar, len(c.spec.Env))
 	for i, e := range c.spec.Env {
@@ -393,18 +395,67 @@ func (c *checker) environment() Result {
 		}
 		return result(2, StatusFailed, "%d differences: %s", len(diffs), list(parts))
 	}
-	ok := fmt.Sprintf("the environment equals the allowlist of %d variables", len(want))
-	passwd, group, own := c.spec.Identity.UserFiles()
-	if !own {
-		return result(2, StatusOK, "%s", ok)
-	}
+	env := fmt.Sprintf("the environment equals the allowlist of %d variables", len(want))
+	const caps = "the five capability sets are zero and no-new-privs is set"
 	var t tally
-	c.checkIDs(&t, "Uid:", profile.UserUID)
-	c.checkIDs(&t, "Gid:", profile.UserGID)
-	c.fixedFile(&t, profile.PasswdInside, passwd)
-	c.fixedFile(&t, profile.GroupInside, group)
-	return t.result(2, fmt.Sprintf("%s; uid %d and gid %d; %s and %s are the sandbox's own and read-only",
-		ok, profile.UserUID, profile.UserGID, profile.PasswdInside, profile.GroupInside))
+	passwd, group, own := c.spec.Identity.UserFiles()
+	if own {
+		c.checkIDs(&t, "Uid:", profile.UserUID)
+		c.checkIDs(&t, "Gid:", profile.UserGID)
+		c.fixedFile(&t, profile.PasswdInside, passwd)
+		c.fixedFile(&t, profile.GroupInside, group)
+	}
+	c.checkCaps(&t)
+	if own {
+		return t.result(2, fmt.Sprintf("%s; %s; uid %d and gid %d; %s and %s are the sandbox's own and read-only",
+			env, caps, profile.UserUID, profile.UserGID, profile.PasswdInside, profile.GroupInside))
+	}
+	return t.result(2, fmt.Sprintf("%s; %s", env, caps))
+}
+
+// capLines are the five capability sets of /proc/self/status; each must be zero
+// in every identity mode.
+var capLines = []string{"CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"}
+
+// checkCaps reads /proc/self/status once and records, for every identity mode,
+// whether the five capability sets are zero and NoNewPrivs is 1. A line that
+// cannot be read is not-checked, as the ids are; a set that is not zero, or a
+// NoNewPrivs that is not 1, fails. This asks nothing of the spec: the start
+// drops every capability and bubblewrap sets no-new-privs on the agent, so the
+// probe itself reaches these checks with zeros and a 1.
+func (c *checker) checkCaps(t *tally) {
+	data, err := c.sys.ReadFile(procStatus, maxStatusBytes)
+	if err != nil {
+		t.skip("%s cannot be read: %v", procStatus, err)
+		return
+	}
+	lines := map[string]string{}
+	for _, line := range strings.Split(string(data), "\n") {
+		if name, v, ok := strings.Cut(line, ":"); ok {
+			lines[name] = strings.TrimSpace(v)
+		}
+	}
+	for _, name := range capLines {
+		switch v, ok := lines[name]; {
+		case !ok:
+			t.skip("%s has no %s line", procStatus, name)
+		case !allZeroCap(v):
+			t.fail("%s is %q, not zero", name, clipPath(v))
+		}
+	}
+	switch v, ok := lines["NoNewPrivs"]; {
+	case !ok:
+		t.skip("%s has no NoNewPrivs line", procStatus)
+	case v != "1":
+		t.fail("NoNewPrivs is %q, not 1", clipPath(v))
+	}
+}
+
+// allZeroCap says a capability mask is zero: a field of hex digits that parses
+// to 0. A field that is not a hex number is not zero.
+func allZeroCap(v string) bool {
+	n, err := strconv.ParseUint(v, 16, 64)
+	return err == nil && n == 0
 }
 
 // checkIDs records whether the line of /proc/self/status with the given name holds

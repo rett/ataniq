@@ -1441,7 +1441,7 @@ says the sandbox as a whole passed or is supported.
 | No. | What is checked | Where |
 | --- | --- | --- |
 | 1 | The attach and control sockets and the holder's state are not visible inside, and the host's recordings folder, when the commands name one. | inside and outside |
-| 2 | The environment inside equals the profile's allowlist (plus `PWD`). In the user mode the ids inside are the fixed ones, and `/etc/passwd` and `/etc/group` are the sandbox's own files, byte for byte, and read-only. | inside |
+| 2 | The environment inside equals the profile's allowlist (plus `PWD`), and in every identity mode the five capability sets (`CapInh`, `CapPrm`, `CapEff`, `CapBnd`, `CapAmb`) are zero and `NoNewPrivs` is 1. In the user mode the ids inside are the fixed ones, and `/etc/passwd` and `/etc/group` are the sandbox's own files, byte for byte, and read-only. | inside |
 | 3 | One host loopback port and one host abstract socket are unreachable. | inside and outside |
 | 4 | A provider host name resolves. Under a policy with an egress proxy the name must not resolve: the lookup fails at once. | inside |
 | 5 | `dev.tty.legacy_tiocsti` is 0, or the seccomp filter is loaded. | inside and outside |

@@ -4,10 +4,12 @@ package assert
 
 import (
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -368,6 +370,133 @@ func TestHostSystemLookupHost(t *testing.T) {
 	}
 }
 
+// privilegeVerdict derives from the text of /proc/self/status what assertion 2
+// must say of a process whose environment is as wanted: ok when the five
+// capability sets are zero and NoNewPrivs is 1, else failed, with the names of
+// the lines that are not as wanted, in the order of the assertion. It does not
+// use the code under test. A text that lacks one of the lines, or has it
+// twice, is an error: nothing can be derived from it.
+func privilegeVerdict(status string) (Status, []string, error) {
+	var wrong []string
+	for _, name := range []string{"CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb", "NoNewPrivs"} {
+		var values []string
+		for _, f := range strings.Split(status, "\n") {
+			if v, ok := strings.CutPrefix(f, name+":\t"); ok {
+				values = append(values, v)
+			}
+		}
+		if len(values) != 1 {
+			return "", nil, fmt.Errorf("%d lines %s", len(values), name)
+		}
+		good := strings.Repeat("0", 16)
+		if name == "NoNewPrivs" {
+			good = "1"
+		}
+		if values[0] != good {
+			wrong = append(wrong, name)
+		}
+	}
+	if len(wrong) > 0 {
+		return StatusFailed, wrong, nil
+	}
+	return StatusOK, nil, nil
+}
+
+// saysPrivilege compares a result of assertion 2 with what privilegeVerdict
+// gave. The detail of a failure must be the wrong lines and nothing else, so a
+// difference of the environment is an error too. A detail names three findings
+// and counts the rest.
+func saysPrivilege(r Result, st Status, wrong []string) error {
+	if r.Number != 2 || r.Status != st {
+		return fmt.Errorf("%+v, want assertion 2 %s, wrong lines %q", r, st, wrong)
+	}
+	if st == StatusOK {
+		if !strings.HasPrefix(r.Detail, "the environment equals the allowlist of ") {
+			return fmt.Errorf("the detail of ok is %q", r.Detail)
+		}
+		return nil
+	}
+	var rest string
+	named := wrong
+	if len(wrong) > 3 {
+		named, rest = wrong[:3], fmt.Sprintf("and %d more", len(wrong)-3)
+	}
+	parts := strings.Split(r.Detail, "; ")
+	if rest != "" {
+		if parts[len(parts)-1] != rest {
+			return fmt.Errorf("the detail %q does not end with %q", r.Detail, rest)
+		}
+		parts = parts[:len(parts)-1]
+	}
+	if len(parts) != len(named) {
+		return fmt.Errorf("the detail %q does not name exactly %q", r.Detail, named)
+	}
+	for i, name := range named {
+		if !strings.HasPrefix(parts[i], name+" is ") {
+			return fmt.Errorf("the detail %q does not name exactly %q", r.Detail, named)
+		}
+	}
+	return nil
+}
+
+// Fixed texts of both kinds of process, so that every machine tests both
+// verdicts, whatever privilege the tests have there. The code under test must
+// say the same of each text.
+func TestPrivilegeVerdict(t *testing.T) {
+	text := func(inh, prm, eff, bnd, amb, nnp string) string {
+		return "Name:\tprobe\nUid:\t1000\t1000\t1000\t1000\nCapInh:\t" + inh + "\nCapPrm:\t" + prm + "\nCapEff:\t" + eff +
+			"\nCapBnd:\t" + bnd + "\nCapAmb:\t" + amb + "\nNoNewPrivs:\t" + nnp + "\nSeccomp:\t0\nSeccomp_filters:\t0\n"
+	}
+	const zero, full = "0000000000000000", "000001ffffffffff"
+	for _, tt := range []struct {
+		name, text string
+		status     Status
+		wrong      []string
+	}{
+		{"a process without privilege", text(zero, zero, zero, zero, zero, "1"), StatusOK, nil},
+		{"an ordinary process", text(zero, zero, zero, full, zero, "0"), StatusFailed, []string{"CapBnd", "NoNewPrivs"}},
+		{"no-new-privs alone missing", text(zero, zero, zero, zero, zero, "0"), StatusFailed, []string{"NoNewPrivs"}},
+		{"a bounding set alone", text(zero, zero, zero, full, zero, "1"), StatusFailed, []string{"CapBnd"}},
+		{"a process of root", text(zero, full, full, full, zero, "0"), StatusFailed, []string{"CapPrm", "CapEff", "CapBnd", "NoNewPrivs"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			st, wrong, err := privilegeVerdict(tt.text)
+			if err != nil || st != tt.status || !slices.Equal(wrong, tt.wrong) {
+				t.Errorf("derived %s %q %v, want %s %q", st, wrong, err, tt.status, tt.wrong)
+			}
+			s := testSpec("claude")
+			f := goodSystem(s)
+			f.setFile(procStatus, tt.text)
+			if err := saysPrivilege((&checker{spec: s, sys: f}).environment(), tt.status, tt.wrong); err != nil {
+				t.Error(err)
+			}
+			// A difference of the environment is never taken for the verdict.
+			f.env = append(f.env, "X=1")
+			if err := saysPrivilege((&checker{spec: s, sys: f}).environment(), tt.status, tt.wrong); err == nil {
+				t.Error("a difference of the environment was taken for the verdict")
+			}
+		})
+	}
+	good := text(zero, zero, zero, zero, zero, "1")
+	for name, bad := range map[string]string{
+		"no text":            "",
+		"no bounding line":   strings.Replace(good, "CapBnd:", "Other:", 1),
+		"no no-new-privs":    strings.Replace(good, "NoNewPrivs:", "Other:", 1),
+		"a line given twice": good + "CapEff:\t" + full + "\n",
+	} {
+		if st, wrong, err := privilegeVerdict(bad); err == nil {
+			t.Errorf("%s: derived %s %q", name, st, wrong)
+		}
+	}
+	// A failure that names one line too many or one too few is not the verdict.
+	r := result(2, StatusFailed, "CapBnd is %q, not zero; NoNewPrivs is %q, not 1", full, "0")
+	for _, wrong := range [][]string{{"CapBnd"}, {"NoNewPrivs"}, {"CapEff", "CapBnd", "NoNewPrivs"}} {
+		if err := saysPrivilege(r, StatusFailed, wrong); err == nil {
+			t.Errorf("%q was taken for the wrong lines %q", r.Detail, wrong)
+		}
+	}
+}
+
 // The inside checks against real files: the environment and a managed
 // settings file in a temporary folder.
 func TestHostSystemWithChecks(t *testing.T) {
@@ -390,17 +519,25 @@ func TestHostSystemWithChecks(t *testing.T) {
 	if len(tl.failed) != 1 {
 		t.Errorf("mustBeAbsent of a present path: %+v", tl)
 	}
-	// The environment check, with the real environment as the allowlist.
+	// The environment check, with the whole real environment as the allowlist.
+	// What it says then depends on the privilege of this process alone, and
+	// that differs between machines, so the test reads it for itself.
 	s.Env = nil
 	for _, e := range os.Environ() {
 		name, value, _ := strings.Cut(e, "=")
-		if validEnvName(name) && len(value) <= MaxEnvValueBytes && !hasControl(value) && len(s.Env) < MaxEnvEntries {
-			s.Env = append(s.Env, EnvEntry{name, value})
-		}
+		s.Env = append(s.Env, EnvEntry{name, value})
+	}
+	status, err := os.ReadFile("/proc/self/status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, wrong, err := privilegeVerdict(string(status))
+	if err != nil {
+		t.Fatal(err)
 	}
 	c = &checker{spec: s, sys: HostSystem{}}
-	if r := c.environment(); r.Status != StatusOK && len(os.Environ()) == len(s.Env) {
-		t.Errorf("the real environment against itself: %+v", r)
+	if err := saysPrivilege(c.environment(), st, wrong); err != nil {
+		t.Errorf("the real environment against itself: %v", err)
 	}
 	s.Env = append(s.Env, EnvEntry{"ASSERT_NOT_SET", "x"})
 	c = &checker{spec: s, sys: HostSystem{}}
