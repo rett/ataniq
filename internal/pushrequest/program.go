@@ -190,7 +190,8 @@ func (p *Program) Check(ctx context.Context) error {
 	return p.say(o)
 }
 
-// Status gives out how each noted request stands, from the journal alone. With
+// Status gives out how each noted request stands, and for a pushed merge what
+// became of the branch of its feature, from the journal alone. With
 // a commit it gives only the requests that name it as the commit to push.
 func (p *Program) Status(commit string) error {
 	j, err := openJournal(p.s.Journal, false, p.now)
@@ -223,6 +224,13 @@ func (p *Program) Status(commit string) error {
 		}
 		if err := p.say(o); err != nil {
 			return err
+		}
+		if r.drop != nil {
+			o = r.dropOutcome(true)
+			o.Nonce = r.Nonce
+			if err := p.say(o); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

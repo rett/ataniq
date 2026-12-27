@@ -84,7 +84,7 @@ func bench(t *testing.T) (dir, text string, write func(name, text string) string
 	text = strings.ReplaceAll(`{"version":1,"project":"demo","role":"lead","mirror":"DIR/mirrors/demo.git",
 "github":{"owner":"example","name":"demo"},"remote":"git@github.com:example/demo.git","deploy_key":"DIR/key",
 "known_hosts":"DIR/known_hosts","token_file":"DIR/token","journal":"DIR/journal","acceptance":"DIR/acceptance.json",
-"judged_paths":[],"workflow":"ci.yml","jobs":["suite"],"secret_scan":{"command":["/bin/false"],"report":"list"},
+"judged_paths":[],"workflow":"ci.yml","jobs":["suite"],"delete_merged":true,"secret_scan":{"command":["/bin/false"],"report":"list"},
 "name_scan":{"command":["/bin/false"],"report":"list"}}`, "DIR", dir)
 	return dir, text, write
 }

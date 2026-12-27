@@ -241,6 +241,19 @@ func TestResults(t *testing.T) {
 			l.write("ssh", "#!/bin/sh\ngit --git-dir='"+l.far+"' update-ref refs/heads/"+r.Branch+" "+l.develop+"\nexec git-receive-pack '"+l.far+"'\n", 0o755)
 			return r.Nonce
 		}, act: push, words: []Word{Unclear}, detail: "other-commit", noted: true, develop: true},
+		"a merged branch that goes": {prepare: func(l *lab) string {
+			l.s.DeleteMerged = true
+			r := l.tested("one")
+			l.gh.add(eventPush, "develop", r.New)
+			return r.Nonce
+		}, act: push, words: []Word{Pushed, BranchDeleted, RunStarted}, noted: true, develop: true},
+		"a merged branch that stays": {prepare: func(l *lab) string {
+			l.s.DeleteMerged = true
+			r := l.tested("one")
+			l.gh.add(eventPush, "develop", r.New)
+			l.github(r.Feature, l.commit(r.Head, map[string]string{"x": "x\n"}, "somebody else"))
+			return r.Nonce
+		}, act: push, words: []Word{Pushed, BranchKept, RunStarted}, detail: "other-commit", noted: true, develop: true},
 		"GitHub is away": {prepare: func(l *lab) string {
 			r := l.feature("one", oneFile)
 			l.must(os.Rename(l.far, l.far+".away"))
@@ -293,7 +306,11 @@ func TestResults(t *testing.T) {
 				if origin == noneID {
 					origin = ""
 				}
-				if r.Detail != o.Detail || r.Detail != tc.detail || r.Branch != o.Branch || r.New != o.New || r.Origin != origin ||
+				detail := tc.detail
+				if o.Word == Pushed || o.Word == RunStarted {
+					detail = "" // it belongs to the word beside them
+				}
+				if r.Detail != o.Detail || r.Detail != detail || r.Branch != o.Branch || r.New != o.New || r.Origin != origin ||
 					!slices.Equal(r.Failed, tc.failed) || (o.Word != Pushed && !slices.Equal(r.Runs, o.Runs)) {
 					t.Errorf("result %+v of the outcome %+v", r, o)
 				}

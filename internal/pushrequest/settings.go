@@ -50,9 +50,13 @@ type Settings struct {
 	// Workflow is the file name of the test workflow in .github/workflows.
 	Workflow string `json:"workflow"`
 	// Jobs are the names of the jobs that must have passed in it.
-	Jobs       []string `json:"jobs"`
-	SecretScan Scanner  `json:"secret_scan"`
-	NameScan   Scanner  `json:"name_scan"`
+	Jobs []string `json:"jobs"`
+	// DeleteMerged says whether the branch of a feature is deleted on GitHub
+	// after the push of its merge to develop.
+	DeleteMerged bool `json:"delete_merged"`
+
+	SecretScan Scanner `json:"secret_scan"`
+	NameScan   Scanner `json:"name_scan"`
 }
 
 // Scanner is one command that reads the new content on standard input.
@@ -66,7 +70,7 @@ type Scanner struct {
 var settingsShape = strictjson.Shape{
 	Keys: map[string][]string{
 		"": {"version", "project", "role", "mirror", "mirror_owner?", "github", "remote", "deploy_key", "known_hosts", "token_file",
-			"journal", "acceptance", "judged_paths", "workflow", "jobs", "secret_scan", "name_scan"},
+			"journal", "acceptance", "judged_paths", "workflow", "jobs", "delete_merged", "secret_scan", "name_scan"},
 		"github":      {"owner", "name"},
 		"secret_scan": {"command", "report"},
 		"name_scan":   {"command", "report"},

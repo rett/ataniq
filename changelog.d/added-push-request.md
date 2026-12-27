@@ -7,9 +7,11 @@
   merge goes to `develop`. It pushes one commit id with git's lease, reads
   GitHub back, starts the test workflow once, also when a new request asks for
   the same commit again, and gives each outcome as one line of JSON with a fixed
-  word. The commands are `check`, `push`, `push again COMMIT`, `verdict` and
-  `status`. With `--results DIR`, for all but `check` and `status`, it also
-  writes each outcome of a request as a file that `ataniq-intake deliver --kind
-  result` takes, with the nonce of the request in it, and delivers nothing
-  itself. Nothing starts it yet and it is in no release: the coordinating lead
-  or the owner builds and runs it by hand.
+  word. When its settings say so, it deletes a feature branch on GitHub once the
+  merge is in `develop` there and nothing more was asked for or pushed to it.
+  The commands are `check`, `push`, `push again COMMIT`, `verdict` and `status`.
+  With `--results DIR`, for all but `check` and `status`, it also writes each
+  outcome of a request as a file that `ataniq-intake deliver --kind result`
+  takes, with the nonce of the request in it, and delivers nothing itself.
+  Nothing starts it yet and it is in no release: the coordinating lead or the
+  owner builds and runs it by hand.

@@ -50,11 +50,12 @@ ataniq-push-request --settings FILE status [COMMIT]
 - `check` makes the checks that need this machine only. It opens no key and no
   token, uses no network and writes nothing to the journal. The scanners run.
 - `push` makes all checks and then the push. For a request that is done it gives
-  the noted outcome and does nothing.
+  the noted outcome and does nothing, but for a merged branch that is still there
+  (see [below](#the-branch-of-a-merged-feature)).
 - `push again` starts the test workflow once more for a pushed feature commit
   whose run gave no verdict. It pushes nothing.
-- `verdict` asks GitHub how the noted runs stand, and how a push ended that is
-  not clear. It pushes and starts nothing.
+- `verdict` asks GitHub how the noted runs stand, and how a push or a deletion
+  ended that is not clear. It pushes, deletes and starts nothing.
 - `status` shows what the journal holds and asks nobody.
 
 A command takes these words and full commit ids, nothing else. There is no
@@ -63,9 +64,9 @@ option for a remote, for a branch or for force. `--results DIR` also writes
 stands before the command, and `check` and `status` do not take it.
 
 Each outcome is one line of JSON on standard output. The exit status is 0 when
-every outcome is a success, 1 when one is not, 2 for a wrong call, settings file
-or results folder, and 3 when the program had to stop or could not write a
-result. For 2 and 3 standard error says why.
+every outcome is a success or `branch-kept`, 1 when one is not, 2 for a wrong
+call, settings file or results folder, and 3 when the program had to stop or
+could not write a result. For 2 and 3 standard error says why.
 
 ## The settings
 
@@ -89,6 +90,7 @@ an unknown, repeated or missing key is refused.
   "judged_paths": ["scripts/publish.sh"],
   "workflow": "ci.yml",
   "jobs": ["suite", "tags"],
+  "delete_merged": true,
   "secret_scan": {"command": ["/usr/local/bin/scan-secrets"], "report": "list"},
   "name_scan": {"command": ["/usr/local/bin/scan-names"], "report": "findings"}
 }
@@ -105,6 +107,7 @@ an unknown, repeated or missing key is refused.
 | `acceptance` | [The owner's acceptance file](#the-owners-acceptance-file). It may be missing |
 | `judged_paths` | Every file outside `.github/` that a job with a write token runs. A folder stands for all files in it |
 | `workflow`, `jobs` | The file name of the test workflow in `.github/workflows/`, and the names of the jobs that must have passed |
+| `delete_merged` | `true` or `false`: whether [a merged feature branch is deleted](#the-branch-of-a-merged-feature) on GitHub |
 | `secret_scan`, `name_scan` | The two scanners: a command with an absolute path, and the form of its report |
 
 The workflow must allow a start by hand (`workflow_dispatch`) and must run by
@@ -206,6 +209,43 @@ After `develop` the run that starts by itself is looked for.
 For check l a merge is on its way when a request for it is open, or when the
 lead's collected `develop` holds it and GitHub's does not.
 
+### The branch of a merged feature
+
+With `delete_merged` the program deletes the branch of the request's `feature` on
+GitHub, after the push to `develop` is noted as made. It does so only when all of
+this holds:
+
+- this program pushed that branch, and pushed nothing more to it after `head`;
+- GitHub's `develop`, read at that moment, contains the merge;
+- GitHub's branch stands exactly at `head`;
+- no request for that branch is open. A request that was refused and can be tried
+  again is open, unless `head` already contains its commit.
+
+The deletion names one branch `feature/NAME` and uses git's lease on `head`, so a
+branch that somebody moves meanwhile stays. Then GitHub is read again. The outcome
+is a line of its own, `branch-deleted` or `branch-kept`, whose `branch` is the
+feature branch and whose `new` is `head`. It never changes the outcome of the push
+to `develop`, and `branch-kept` is no failure. The branch in the lead's sandbox and
+in the mirror stays.
+
+| `detail` | Meaning |
+| --- | --- |
+| none | The program deleted it |
+| `already-gone` | It was gone before the program sent anything |
+| `not-read` | GitHub could not be read. Nothing was sent |
+| `unclear` | The deletion was sent, and GitHub could not be read after it |
+| `not-made` | The branch still stands at `head`: the deletion did not arrive, or GitHub refused it |
+| `other-commit` | The branch stands at `origin`, which is not `head` |
+| `later-push` | This program pushed more to it after `head` |
+| `not-pushed` | This program did not push it |
+| `request-open` | A request for the branch is open |
+| `not-in-develop` | GitHub's `develop` does not hold the merge any more |
+
+After `branch-kept` the same `push` looks at everything again and deletes the
+branch when it now may. `verdict` only finds out how a deletion ended that is
+`unclear`, and `status` shows what is noted. The deploy key must be allowed to
+delete the branch.
+
 ## The words, for the lead inside
 
 An outcome looks like this:
@@ -238,6 +278,8 @@ An outcome looks like this:
 | `review-open` | The review record is missing, not in its form, or has something high open |
 | `develop-open` | The feature holds a merge that is on its way to `develop`. Wait for that push |
 | `unclear` | A push was tried, and GitHub does not show it. Do not ask again. The operator looks |
+| `branch-deleted` | The merge was pushed to `develop`, and the feature branch is gone on GitHub. Nothing to do. A later push of that name is one of a new branch, with `old` as `none` |
+| `branch-kept` | The merge was pushed to `develop`, and the feature branch may still be on GitHub. Nothing to do. The operator looks after it |
 | `no-request` | There is no branch `ataniq/requests` |
 | `busy` | Another start of the program is at work |
 | `not-read` | GitHub could not be read. Nothing was sent |
@@ -296,6 +338,7 @@ Without a line it is the time of the start, so each start gives a new file:
 | --- | --- |
 | `malformed`, `not-supported`, `not-read`, `stopped` | Never |
 | `run-waits`, `no-run` | Only when it refuses a merge into `develop` |
+| `branch-kept` | Always, but for the detail `not-read` |
 | `run-broken` | As the two above for the details `start-lost` and `branch-moved`, else always |
 | All others | Always |
 
@@ -375,6 +418,10 @@ changed file mode: such a change goes to `develop` by the owner's own hand first
   it stays `not-there`, GitHub refuses the push, for example by a branch rule or
   because the key may not write. `other-commit`: somebody else moved the branch.
   Look at it by hand.
+- **`branch-kept`.** With `not-read`, `unclear` or `not-made` start the same `push`
+  again. When it stays `not-made`, GitHub refuses the deletion, for example by a
+  branch rule. Then, and for the other details, look at the branch and delete it
+  by hand if it should go.
 - **`run-broken`.** Look at the run, then `push again COMMIT`. All run ids stay
   noted. If any of them failed a test, the commit stays failed.
 - **A start without a run.** GitHub gives a start no number that the program

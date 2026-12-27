@@ -38,12 +38,16 @@ const (
 	WordUnclear      Word = "unclear"
 	WordNotRead      Word = "not-read"
 	WordStopped      Word = "stopped"
+	// These two are about the branch of a feature whose merge was pushed.
+	WordBranchDeleted Word = "branch-deleted"
+	WordBranchKept    Word = "branch-kept"
 )
 
 var words = []Word{
 	WordPushed, WordRunStarted, WordRunPassed, WordMalformed, WordNotSupported, WordTipMoved, WordShape,
 	WordNotForward, WordScan, WordOriginMoved, WordOwnerFirst, WordNoRun, WordRunFailed, WordRunBroken,
 	WordRunWaits, WordReviewOpen, WordDevelopOpen, WordUnclear, WordNotRead, WordStopped,
+	WordBranchDeleted, WordBranchKept,
 }
 
 // Words returns the closed list of the words of a result.
@@ -84,7 +88,8 @@ type Result struct {
 	// Branch is empty, "develop" or "feature/NAME".
 	Branch string `json:"branch"`
 	// New is the commit that was pushed or meant to be. [WordPushed],
-	// [WordRunStarted] and [WordRunPassed] have one.
+	// [WordRunStarted] and [WordRunPassed] have one. With [WordBranchDeleted] and
+	// [WordBranchKept] it is the commit that the branch was pushed at.
 	New string `json:"new"`
 	// Origin is the commit that the branch was at on the origin. With
 	// [WordOriginMoved] an empty one says that the branch is gone.

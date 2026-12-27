@@ -41,6 +41,11 @@ const (
 	// Unclear: a push was tried and GitHub does not show its result.
 	Unclear Word = "unclear"
 
+	// The words about the branch of a feature whose merge was pushed. Neither
+	// says anything about that push, which stays pushed.
+	BranchDeleted Word = "branch-deleted"
+	BranchKept    Word = "branch-kept"
+
 	// The words about the program itself. Nothing was sent.
 	NoRequest Word = "no-request"
 	Busy      Word = "busy"
@@ -90,9 +95,10 @@ const (
 	maxShownPath  = 300
 )
 
-// OK reports whether the outcome is one of success.
+// OK reports whether the outcome is one of success. A merged branch that stays
+// is no failure of anything that was asked for.
 func (o Outcome) OK() bool {
-	return slices.Contains([]Word{Ready, Pushed, RunStarted, RunPassed}, o.Word)
+	return slices.Contains([]Word{Ready, Pushed, RunStarted, RunPassed, BranchDeleted, BranchKept}, o.Word)
 }
 
 // refusal is the error of a check that did not pass.

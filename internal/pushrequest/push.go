@@ -176,21 +176,7 @@ func (s *session) push(ctx context.Context) error {
 	p.step("push-noted")
 	_, pushErr := s.w.remote(ctx, "push", cmd, nil)
 	p.step("push-made")
-	// How git ended says nothing for sure. Only what GitHub shows now counts.
-	origin := ""
-	for try := range readTries {
-		if try > 0 {
-			if err := p.sleep(ctx, readPause); err != nil {
-				break
-			}
-		}
-		if heads, err := s.far(ctx, r.Branch); err == nil {
-			origin = heads[r.Branch]
-		}
-		if origin == r.New || (pushErr != nil && origin != "") {
-			break
-		}
-	}
+	origin := s.readBack(ctx, r.Branch, r.New, pushErr)
 	p.step("push-read")
 	known := s.j.state.byNonce[r.Nonce]
 	if origin == r.New {
@@ -201,6 +187,28 @@ func (s *session) push(ctx context.Context) error {
 		return s.after(ctx, known, false)
 	}
 	return p.finish(about(r), s.unclear(known, origin))
+}
+
+// readBack reads where GitHub's branch stands after git was started to bring it
+// to want, "none" for a deletion. How git ended says nothing for sure: only what
+// GitHub shows now counts, and sent, git's error, only says that waiting longer
+// is of no use. The answer is "" when GitHub was not read.
+func (s *session) readBack(ctx context.Context, branch, want string, sent error) string {
+	origin := ""
+	for try := range readTries {
+		if try > 0 {
+			if err := s.p.sleep(ctx, readPause); err != nil {
+				break
+			}
+		}
+		if heads, err := s.far(ctx, branch); err == nil {
+			origin = heads[branch]
+		}
+		if origin == want || (sent != nil && origin != "") {
+			break
+		}
+	}
+	return origin
 }
 
 // unclear notes that the end of a push is not known and returns the refusal.
@@ -240,7 +248,8 @@ func (s *session) settle(ctx context.Context, r *request) error {
 }
 
 // after gives out that the request asked is pushed, by itself or by an earlier
-// one, and starts or finds the run when that is still to be done. The lead has no
+// one, deletes the branch of a merged feature when the settings say so, and
+// starts or finds the run when that is still to be done. The lead has no
 // word about the run under the nonce of a request that an earlier one had
 // pushed, so what the journal knows of it is given out too.
 func (s *session) after(ctx context.Context, asked *request, noted bool) error {
@@ -255,6 +264,9 @@ func (s *session) after(ctx context.Context, asked *request, noted bool) error {
 		return err
 	}
 	o = r.about()
+	if err := s.dropMerged(ctx, r, p.s.DeleteMerged); err != nil {
+		return p.finish(o, err)
+	}
 	if len(r.starts) == 0 && r.Kind == KindFeature {
 		return p.finish(o, s.start(ctx, r))
 	}
@@ -550,9 +562,9 @@ func (r *request) knownRun() judged {
 }
 
 // Verdict asks GitHub for the state of the runs that the journal notes, and
-// how a push ended that is not clear. It pushes and starts nothing. With a
-// commit it looks at the pushes of that commit, else at all that have no final
-// word yet.
+// how a push or a deletion ended that is not clear. It pushes, deletes and starts
+// nothing. With a commit it looks at the pushes of that commit, else at all that
+// have no final word yet.
 func (p *Program) Verdict(ctx context.Context, commit string) error {
 	unlock, err := p.lock()
 	if err != nil {
@@ -569,7 +581,8 @@ func (p *Program) Verdict(ctx context.Context, commit string) error {
 		if commit != "" && r.New != commit {
 			continue
 		}
-		if !r.open && (!r.pushed || (commit == "" && r.final())) {
+		done := commit == "" && r.final()
+		if !r.open && !r.dropping() && (!r.pushed || done) {
 			continue
 		}
 		any = true
@@ -589,6 +602,14 @@ func (p *Program) Verdict(ctx context.Context, commit string) error {
 				return err
 			}
 			if !r.pushed {
+				continue
+			}
+		}
+		if r.dropping() {
+			if err := s.dropMerged(ctx, r, false); err != nil {
+				return p.finish(o, err)
+			}
+			if done {
 				continue
 			}
 		}

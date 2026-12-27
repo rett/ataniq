@@ -29,7 +29,8 @@
 //
 // # Effects and the journal
 //
-// There are two effects: the push, and the start of the test workflow. Each has
+// There are three effects: the push, the start of the test workflow, and the
+// deletion of a feature branch whose merge is in GitHub's develop. Each has
 // a line in the journal that is written and synced before it, and one after it.
 // One lock covers the whole command. So after a crash or a lost reply:
 //
@@ -45,6 +46,10 @@
 //     the one run that a start by hand made on the branch after the runs that were
 //     listed before. When there is none for ten minutes the start counts as lost,
 //     and the operator can start again with [Program.Again].
+//   - A deletion that was announced is looked for on GitHub. If the branch is
+//     gone, it counts as made. If it still stands at the tested commit, Push reads
+//     every condition anew and tries again with the same lease. Whatever becomes
+//     of it, the push of the merge stays what it is.
 //
 // A run is judged by all its attempts and by its jobs. A step that failed is a
 // failed test and is final for the commit. A run that ended in any other way

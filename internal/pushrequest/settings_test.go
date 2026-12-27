@@ -68,6 +68,10 @@ func TestSettings(t *testing.T) {
 		{`["suite","tags"]`, `["suite","suite"]`},
 		{`["scripts/publish.sh"]`, `["../x"]`},
 		{`["scripts/publish.sh"]`, `["/x"]`},
+		{`"delete_merged":false,`, ``},
+		{`"delete_merged":false`, `"delete_merged":null`},
+		{`"delete_merged":false`, `"delete_merged":"true"`},
+		{`"delete_merged":false`, `"delete_merged":1`},
 		{`"report":"list"`, `"report":"text"`},
 		{dir + `/scan-name`, `scan-name`},
 		{`"acceptance"`, `"Acceptance"`},
@@ -191,6 +195,7 @@ func TestJournal(t *testing.T) {
 	if j := open(false); j.state.byNonce[otherNonce].same != j.state.byNonce[nonce] || len(j.state.openDevelop()) != 0 {
 		t.Error("a repeat of a push is not taken as one")
 	}
+	merge := strings.Replace(strings.Replace(lines[0], KindFeature, KindDevelop, 1), "feature/a", "develop", 1)
 	for what, text := range map[string]string{
 		"a line in the middle that is no line": lines[0] + "x\n" + lines[1],
 		"an empty line":                        lines[0] + "\n" + lines[1],
@@ -200,6 +205,8 @@ func TestJournal(t *testing.T) {
 		"a nonce of another form":              strings.ReplaceAll(whole, nonce, nonce[1:]),
 		"an unknown field":                     strings.Replace(whole, `{`, `{"x":1,`, 1),
 		"a run of no start":                    whole + strings.Replace(lines[1], `"pushed"`, `"run"`, 1),
+		"a deletion after a feature's push":    whole + strings.Replace(lines[1], `"pushed"`, `"delete-intent"`, 1),
+		"a deletion before the merge's push":   merge + strings.Replace(lines[1], `"pushed"`, `"delete-intent"`, 1),
 		"a repeat of nothing":                  whole + again,
 		"a repeat of an unknown request":       whole + strings.Replace(again, `"b1"`, `"b1","earlier":"`+strings.Repeat("e", 32)+`"`, 1),
 		"a repeat of itself":                   whole + strings.Replace(earlier, otherNonce, nonce, 1),

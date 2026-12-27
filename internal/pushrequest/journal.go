@@ -32,6 +32,9 @@ const (
 	evRun        = "run"           // the run of the commit was found
 	evStartMany  = "start-unknown" // more than one run can be the one started
 	evVerdict    = "verdict"       // GitHub gave a final state of a run
+	evDrop       = "delete-intent" // the branch of a merged feature is about to be deleted
+	evDropped    = "deleted"       // GitHub was read and the branch is gone
+	evKept       = "not-deleted"   // the branch stays, for the reason in detail
 )
 
 // entry is one line of the journal. Each event uses some of the fields.
@@ -234,6 +237,9 @@ type request struct {
 	// answer is the nonce that the outcomes about the push and its runs name:
 	// the one of the newest request that asked for the commit.
 	answer string
+	// drop is the newest line about the deletion of the branch whose merge this
+	// request pushed, or nil.
+	drop *entry
 }
 
 // about returns an outcome with the fields of the request, for the one that
@@ -269,9 +275,11 @@ func (s *start) found() bool { return !s.many && len(s.runs) == 1 }
 type state struct {
 	byNonce map[string]*request
 	order   []*request
+	// tips holds for each branch the commit that was pushed to it last.
+	tips map[string]string
 }
 
-func newState() state { return state{byNonce: map[string]*request{}} }
+func newState() state { return state{byNonce: map[string]*request{}, tips: map[string]string{}} }
 
 var errBadNonce = errors.New("a nonce that is not 32 lower-case hex digits")
 
@@ -305,6 +313,12 @@ func (s *state) add(e entry) error {
 		r.open, r.last = false, e
 	case evPushed:
 		r.open, r.pushed, r.last = false, true, e
+		s.tips[r.Branch] = r.New
+	case evDrop, evDropped, evKept:
+		if r.Kind != KindDevelop || !r.pushed {
+			return errors.New("a deletion without a pushed merge")
+		}
+		r.drop = &e
 	case evSame:
 		first := s.byNonce[e.Earlier]
 		if r.open || r.pushed || first == nil || !first.pushed || first.Kind != r.Kind || first.Branch != r.Branch || first.New != r.New {

@@ -143,7 +143,8 @@ func TestResultValues(t *testing.T) {
 // new commit and whether it may name failed jobs.
 func TestResultWords(t *testing.T) {
 	list := strings.Fields(`pushed run-started run-passed malformed not-supported tip-moved shape not-forward scan
-		origin-moved owner-first no-run run-failed run-broken run-waits review-open develop-open unclear not-read stopped`)
+		origin-moved owner-first no-run run-failed run-broken run-waits review-open develop-open unclear not-read stopped
+		branch-deleted branch-kept`)
 	if got := Words(); len(got) != len(list) {
 		t.Fatalf("the list has %d words, want %d", len(got), len(list))
 	}
