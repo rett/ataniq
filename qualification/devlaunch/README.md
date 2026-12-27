@@ -799,7 +799,7 @@ It removes, for the one project that `--project` names:
 
 It never touches another project's inputs, line, workspace, recordings or
 accounts, the installed agents, the exported captures, the exchange's files or
-the dev executable folder. It never deletes below the daemon's runtime folder,
+the dev executable folder. The project's mailbox goes with its workspace. It never deletes below the daemon's runtime folder,
 `/run/ataniq-devlaunch-instance`: it only looks there. It stops, starts and
 restarts nothing, asks no daemon and runs no git and no file of the workspace. It
 prints no name from below the workspace it removes, and it opens no recording and
@@ -843,8 +843,8 @@ Each call is `remove-kit.sh`, a mode and the mode's arguments, in this order:
   [What the lead may type on the scratch machine](#what-the-lead-may-type-on-the-scratch-machine).
   Every other word file is the owner's, and no other agent types one.
 - Any other agent runs only `--dry` and `--self-test`, never as root.
-- `--dry` prints the order below, the commands of `exchange-off`, the form of the
-  word and the form of the plan. It reads no host file and runs nothing it prints.
+- `--dry` prints the order below, the commands of `exchange-off` and `mail-off`, the
+  form of the word and the form of the plan. It reads no host file and runs nothing it prints.
 - `--self-test` alone judges the cases of `remove-kit-self-test/` in place and
   writes nothing. The other three forms write only below `ROOT`, a folder that the
   caller made: `tree` builds a sample host in an empty `ROOT`, `run` plans and
@@ -865,22 +865,23 @@ as root: on the scratch machine they are the lead's, each logged.
 | `compare` | collector | `ataniq-intake branches`: compare the lead's ref in the exchange mirror with the hash the lead last showed, and show the owner. A difference that the owner gives up is named in the word file. |
 | `word` | root, owner | The owner types the word file, or the lead for [some throwaway projects](#what-the-lead-may-type-on-the-scratch-machine). No step marked `root` is typed before it. |
 | `exchange-off` | root, lead | The agent kit's step of that name, all six commands: see [The exchange units](#the-exchange-units). |
+| `mail-off` | root, lead | The agent kit's step of that name, all six commands, also for a project that never had the mail units. |
 | `retire` | root, lead | `ataniqd-devlaunch admin retire --project NAME`, which removes the runtime folders of the project's launches: see [Runtime files and the admin retire](#runtime-files-and-the-admin-retire). |
 | `plan` | root, lead | `remove-kit.sh --run` with `--project NAME`: read the plan. |
 | `apply` | root, lead | The same command with `--confirm DIGEST`. |
 | `tell-daemon` | root, lead | `admin retire` once more, after the apply: the daemon reads the mark of the removal. The last line must be `NAME: removed yes`. |
 
 The word comes right after `compare`: no step marked `root` is typed before the word
-file exists. `exchange-off`, `retire`, the plan and the apply follow it within its 24
-hours. Nothing has to be waited for between them, so the time is enough. The last
+file exists. `exchange-off`, `mail-off`, `retire`, the plan and the apply follow it
+within its 24 hours. Nothing has to be waited for between them, so the time is enough. The last
 `admin retire`, `tell-daemon`, follows the apply and needs no word.
 
 `exchange-off` comes after the last fetch, because nothing can be collected
-without the socket, and before every other root step that follows the word. While the
-socket is on, systemd starts a process as the workload account at each connection,
-also in the middle of a removal. The kit refuses such a process (`processes`), and it
-refuses while the service's unit file names the account or the socket is still loaded
-(`units`).
+without the socket, and `mail-off` comes right after it, both before every other root
+step that follows the word. While one of the two sockets is on, systemd starts a
+process as the workload account at each connection, also in the middle of a removal.
+The kit refuses such a process (`processes`), and it refuses while a service's unit
+file names the account or one of the sockets is still loaded (`units`).
 
 ### The owner's word
 
@@ -914,8 +915,8 @@ than one of these:
   stopped between step 1 and step 2 still is, because a lead can start until the stamp
   is gone.
 
-`exchange-off` and `admin retire` change neither the stamp nor the recordings folder,
-so they do not spend the word. If the stamp or the folder is dated in the future,
+`exchange-off`, `mail-off` and `admin retire` change neither the stamp nor the
+recordings folder, so they do not spend the word. If the stamp or the folder is dated in the future,
 because the host's clock was wrong, type the word after that time has passed.
 
 These are the word's lines, in any order, each once:
@@ -1063,7 +1064,7 @@ A refusal prints `refused: CODE DETAIL` before anything was changed:
 | `recordings-links` | "recordings keep" and a recording that has a second name |
 | `desk-group` | "recordings keep" and no desk group |
 | `processes` | a process of the two accounts runs |
-| `units` | a managed unit of the two accounts is loaded, a unit file names one of them, or the project's exchange socket or a collection of it is loaded, also when its unit file is gone |
+| `units` | a managed unit of the two accounts is loaded, a unit file names one of them, or the project's exchange socket, its mail socket, a collection or a delivery is loaded, also when its unit file is gone |
 | `runtime-files` | files of the two accounts are left below the runtime folder: see the next part |
 | `references` | a file of root's still names one of the accounts: sudoers, cron (`/etc/crontab`, `/etc/anacrontab`, `/etc/cron.d`, the hourly, daily, weekly, monthly and yearly folders, the two lists of accounts and the accounts' own tables), at, tmpfiles, subuid, subgid, linger or the render gate peers file. Or a link in a cron folder leads to no regular file of root's |
 | `foreign-files` | a file, a terminal or a System V object of the two accounts lies outside the temporary folders, a mount lies at or below the project's inputs folder, the workspace, the upstream or the recordings folder, a line of the mount table is out of form, or a search did not finish |
@@ -1078,10 +1079,13 @@ Exit codes:
 - 3: a plan was printed without `--confirm`, and nothing changed.
 
 `units` for a unit `ataniq-dev-exchange-NAME.socket` or `ataniq-dev-exchange-NAME@...`:
-type all six commands of `exchange-off` again. systemd keeps a unit that failed, also
-when its file is gone, until root types
-`systemctl reset-failed ataniq-dev-exchange-NAME.socket 'ataniq-dev-exchange-NAME@*'`.
-If the socket is still listed, look for the enable link that
+type all six commands of `exchange-off` again. For a unit `ataniq-dev-mail-NAME.socket`
+or `ataniq-dev-mail-NAME@...` type those of `mail-off`. systemd keeps a unit that
+failed, also when its file is gone, until root types
+`systemctl reset-failed ataniq-dev-exchange-NAME.socket 'ataniq-dev-exchange-NAME@*'`
+or, for the mailbox,
+`systemctl reset-failed ataniq-dev-mail-NAME.socket 'ataniq-dev-mail-NAME@*'`.
+If a socket is still listed, look for the enable link that
 [What stays behind](#what-stays-behind) names: root removes it and types
 `systemctl daemon-reload`.
 
@@ -1152,12 +1156,12 @@ project at rest, as the verb itself requires.
   removes them.
 - The two Go folders that `exchange-go` made. They are the machine's, for every
   project: see [The Go folders of the machine](#the-go-folders-of-the-machine).
-- An enable link of the exchange socket in
+- An enable link of the exchange socket or of the mail socket in
   `/etc/systemd/system/sockets.target.wants`, when the unit files were gone before
-  `exchange-off` disabled the socket. The kit reads unit files and looks at no such
+  `exchange-off` or `mail-off` disabled the socket. The kit reads unit files and looks at no such
   link, so look there by hand, and root removes a link that is left. Otherwise the
   socket of a new project with the same name would start at boot without its
-  `exchange-on`.
+  `exchange-on` or `mail-on`.
 - Kept recordings until their age.
 - The age rule of the recordings, which is for every project. When no project's
   folder is left, the agent kit's `recordings-age-off` removes it.
