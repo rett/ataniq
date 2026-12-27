@@ -48,13 +48,16 @@
 // [Result] is what the coordinating side says of one request to push, for the
 // kind "result". Its key "word" is a word of a closed list ([Words]) and says
 // how far the request came or which check refused it. Its key "request" is the
-// nonce of that request; the key "nonce" is the one of the delivery. The other
-// values are one more fixed word, a branch and job names of small alphabets, hex commits,
+// nonce of that request; the key "nonce" is the one of the delivery. "project" and
+// "role" name the lead that asked, and both halves refuse a result for another
+// one with [CodeProject]. The other values are one more fixed word, a branch and job names of small alphabets, hex commits,
 // numbers and UTC times; there is no key for free text.
 // [FormatResult] writes its one form and [ParseResult] accepts exactly the
 // bytes that FormatResult writes, so an unknown, doubled, missing or
 // differently written key is refused, and so is any other order or spacing.
-// The program that makes a result uses the same type.
+// The program that makes a result uses the same type. How the form may grow is in
+// the guide, docs/lead-mailbox.md: this strict reader and the writer change
+// together.
 //
 // The package does no I/O but the reading of a line.
 package mailboxwire

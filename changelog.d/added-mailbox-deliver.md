@@ -10,5 +10,6 @@
   log is always sent escaped, with a bar before each line, and the service
   refuses one without. A log or a letter that holds a marker of the required
   list, the beginning of a key or a token, is refused. A result is one JSON
-  object without a place for free text, and its key `request` names the request
-  that it answers.
+  object without a place for free text. Its key `request` names the request
+  that it answers, and `project` and `role` the lead that asked: a result for
+  another lead is refused before anything is written.

@@ -250,6 +250,38 @@ func TestMarkers(t *testing.T) {
 	}
 }
 
+// TestResultOfAnotherLead: a result that names another project or role opens no
+// connection. One that is no result is left to the service.
+func TestResultOfAnotherLead(t *testing.T) {
+	dialed := make(chan struct{}, 100)
+	socket := listen(t, func(c *net.UnixConn) {
+		dialed <- struct{}{}
+		answer("ataniq-mail 1 delivered 00000001\n")(c)
+	})
+	for name, tc := range map[string]struct{ project, role, line string }{
+		"another project":   {"q", "r", "refused project"},
+		"another role":      {"p", "s", "refused project"},
+		"the two exchanged": {"r", "p", "refused project"},
+		"this lead":         {"p", "r", "delivered 00000001"},
+	} {
+		body, err := mailboxwire.FormatResult(mailboxwire.Result{V: 1, Nonce: nonce, Project: tc.project, Role: tc.role,
+			Word: mailboxwire.WordUnclear, At: "2030-01-02T03:04:05Z"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := letterConfig(socket, file(t, string(body)))
+		cfg.Kind, cfg.Markers = mailboxwire.KindResult, nil
+		status := 1
+		if tc.project == "p" && tc.role == "r" {
+			status = 0
+		}
+		check(t, name, cfg, tc.line, status)
+	}
+	if len(dialed) != 1 {
+		t.Errorf("%d connections, want 1", len(dialed))
+	}
+}
+
 // TestSocketAndPeer: the socket, its folder and its listener are checked
 // before a byte is sent. The rows of the socket check itself are held by the
 // tests of exchangeconnect, which calls the same function.
@@ -414,7 +446,7 @@ func TestThroughBothHalves(t *testing.T) {
 			Interfaces: func() ([]net.Interface, error) { return nil, nil },
 		}, f, f, &journal)
 	})
-	result, err := mailboxwire.FormatResult(mailboxwire.Result{V: 1, Nonce: nonce, Word: mailboxwire.WordUnclear,
+	result, err := mailboxwire.FormatResult(mailboxwire.Result{V: 1, Nonce: nonce, Project: "p", Role: "r", Word: mailboxwire.WordUnclear,
 		At: "2030-01-02T03:04:05Z"})
 	if err != nil {
 		t.Fatal(err)

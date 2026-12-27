@@ -49,7 +49,9 @@
 //     something besides blanks, and no marker word. This holds for every kind.
 //     Every line of a log also starts with "| " ([mailboxwire.LogPrefix]).
 //  10. result: a body of the kind result is exactly the one form of
-//     mailboxwire.Result, with the nonce of the hello.
+//     mailboxwire.Result, with the nonce of the hello. One that names another
+//     project or role than the configured one is refused with project: the
+//     hello says where the caller sends it, the result whose it is.
 //  11. busy: the folder is locked (flock on the open folder). Another delivery
 //     that holds the lock is waited for, at most 5 seconds.
 //  12. odd-folder: the folder is not writable by group or others and holds

@@ -299,6 +299,9 @@ func TestResults(t *testing.T) {
 				if r.Nonce != deliveryNonce(r) {
 					t.Errorf("%s: another nonce than the rule gives", o.Word)
 				}
+				if r.Project != l.s.Project || r.Role != l.s.Role || r.Project == "" {
+					t.Errorf("%s: the result is for %s %s", o.Word, r.Project, r.Role)
+				}
 				if r.Request != nonce {
 					t.Errorf("%s: the result is for the request %q, want %q", o.Word, r.Request, nonce)
 				}
@@ -418,7 +421,7 @@ func TestResultsOfTwoRequests(t *testing.T) {
 	names := map[string]bool{}
 	for _, nonce := range []string{strings.Repeat("a", 32), strings.Repeat("b", 32)} {
 		o.Nonce = nonce
-		name, body, err := o.result(reading{})
+		name, body, err := o.result("demo", "lead", reading{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -456,7 +459,7 @@ func TestResultNames(t *testing.T) {
 		if name != "develop" && featureFault(name) != "" {
 			t.Errorf("a request cannot name %q", name)
 		}
-		_, body, err := Outcome{Word: NotRead, Nonce: nonce, Branch: name, Origin: noneID, Time: "2026-01-02T03:04:05Z"}.result(reading{})
+		_, body, err := Outcome{Word: NotRead, Nonce: nonce, Branch: name, Origin: noneID, Time: "2026-01-02T03:04:05Z"}.result("demo", "lead", reading{})
 		if err != nil {
 			t.Fatal(err)
 		}

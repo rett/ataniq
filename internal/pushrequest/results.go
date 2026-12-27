@@ -60,7 +60,7 @@ func (p *Program) ResultsErr() error {
 // delivery.
 func (p *Program) writeResult(o Outcome) {
 	r := p.results
-	name, body, err := o.result(p.seen)
+	name, body, err := o.result(p.s.Project, p.s.Role, p.seen)
 	delivery := strings.TrimSuffix(name, ".json")
 	switch {
 	case err != nil:
@@ -104,8 +104,9 @@ func (s *session) writeMissing() {
 // request with a well-formed nonce.
 //
 // What the journal holds of the outcome is taken from there, so that a repeated
-// start gives the same bytes. seen is for an outcome without a line.
-func (o Outcome) result(seen reading) (name string, body []byte, err error) {
+// start gives the same bytes. seen is for an outcome without a line. project and
+// role are the ones of the settings: they say whose result it is.
+func (o Outcome) result(project, role string, seen reading) (name string, body []byte, err error) {
 	word, asked := mailboxwire.Word(o.Word), o.Nonce
 	if asked == "" {
 		asked = o.asked
@@ -114,7 +115,7 @@ func (o Outcome) result(seen reading) (name string, body []byte, err error) {
 		return "", nil, nil
 	}
 	r := mailboxwire.Result{
-		V: mailboxwire.ResultVersion, Nonce: strings.Repeat("0", 32), Request: asked, Word: word, Detail: o.Detail,
+		V: mailboxwire.ResultVersion, Nonce: strings.Repeat("0", 32), Project: project, Role: role, Request: asked, Word: word, Detail: o.Detail,
 		Branch: o.Branch, New: o.New, Origin: o.Origin,
 		Develop: seen.id, DevelopReadAt: seen.at, At: o.Time,
 	}

@@ -477,6 +477,9 @@ You need not deliver a new `run-waits` that says nothing new.
 
 **What differs from the printed outcome:**
 
+- `project` and `role` are the ones of the settings. They say whose result it is, and
+  the mailbox of another lead refuses it (see
+  [the kinds](lead-mailbox.md#the-kinds-and-their-limits)).
 - `paths` of `owner-first` are never in a result. Tell the lead in a letter.
 - `runs` has the newest 8. The result of `pushed` has none: they come with the
   words about the run.

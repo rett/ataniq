@@ -13,7 +13,7 @@ const asked = "00112233445566778899aabbccddeeff"
 
 func sample() Result {
 	return Result{
-		V: 1, Nonce: nonce, Request: asked, Word: WordRunFailed, Detail: "second-try", Branch: "feature/a.b_c-1",
+		V: 1, Nonce: nonce, Project: "sample", Role: "lead", Request: asked, Word: WordRunFailed, Detail: "second-try", Branch: "feature/a.b_c-1",
 		New: strings.Repeat("a1", 20), Origin: strings.Repeat("c3", 20), Runs: []int64{1234, 1240},
 		Failed: []string{"test", "test-canary"}, Develop: strings.Repeat("b2", 20),
 		DevelopReadAt: "2030-01-02T03:04:05Z", At: ResultTime(time.Date(2030, 1, 2, 4, 4, 6, 9, time.FixedZone("x", 3600))),
@@ -21,7 +21,7 @@ func sample() Result {
 }
 
 func TestResultHasOneForm(t *testing.T) {
-	want := `{"v":1,"nonce":"` + nonce + `","request":"` + asked + `","word":"run-failed","detail":"second-try","branch":"feature/a.b_c-1","new":"` +
+	want := `{"v":1,"nonce":"` + nonce + `","project":"sample","role":"lead","request":"` + asked + `","word":"run-failed","detail":"second-try","branch":"feature/a.b_c-1","new":"` +
 		strings.Repeat("a1", 20) + `","origin":"` + strings.Repeat("c3", 20) +
 		`","runs":[1234,1240],"failed":["test","test-canary"],"develop":"` + strings.Repeat("b2", 20) +
 		`","develop_read_at":"2030-01-02T03:04:05Z","at":"2030-01-02T03:04:06Z"}` + "\n"
@@ -33,7 +33,7 @@ func TestResultHasOneForm(t *testing.T) {
 		t.Errorf("it parsed to %+v, %v", r, err)
 	}
 	// The least a result can say.
-	none, err := FormatResult(Result{V: 1, Nonce: nonce, Word: WordMalformed, At: "2030-01-02T03:04:05Z"})
+	none, err := FormatResult(Result{V: 1, Nonce: nonce, Project: "p", Role: "r", Word: WordMalformed, At: "2030-01-02T03:04:05Z"})
 	if err != nil || !strings.Contains(string(none), `"request":"","word":"malformed","detail":"","branch":"","new":"","origin":"","runs":[],"failed":[],"develop":"","develop_read_at":"",`) {
 		t.Errorf("an empty result: %q, %v", none, err)
 	}
@@ -54,6 +54,10 @@ func TestResultHasOneForm(t *testing.T) {
 		"a doubled key":           strings.Replace(want, `"v":1`, `"v":1,"v":1`, 1),
 		"a missing key":           strings.Replace(want, `"runs":[1234,1240],`, "", 1),
 		"no request":              strings.Replace(want, `"request":"`+asked+`",`, "", 1),
+		"no project":              strings.Replace(want, `"project":"sample",`, "", 1),
+		"no role":                 strings.Replace(want, `"role":"lead",`, "", 1),
+		"an empty project":        strings.Replace(want, `"sample"`, `""`, 1),
+		"another version":         strings.Replace(want, `"v":1`, `"v":2`, 1),
 		"a key in other letters":  strings.Replace(want, `"runs":`, `"Runs":`, 1),
 		"another order":           strings.Replace(want, `"v":1,"nonce":"`+nonce+`"`, `"nonce":"`+nonce+`","v":1`, 1),
 		"null":                    strings.Replace(want, `["test","test-canary"]`, "null", 1),
@@ -80,6 +84,13 @@ func TestResultValues(t *testing.T) {
 		"a bad request":                func(r *Result) { r.Request = "x" },
 		"a request in capitals":        func(r *Result) { r.Request = strings.ToUpper(asked) },
 		"a long request":               func(r *Result) { r.Request = asked + "0" },
+		"no project":                   func(r *Result) { r.Project = "" },
+		"a project in capitals":        func(r *Result) { r.Project = "Sample" },
+		"a project with a slash":       func(r *Result) { r.Project = "../sample" },
+		"a long project":               func(r *Result) { r.Project = strings.Repeat("a", 64) },
+		"no role":                      func(r *Result) { r.Role = "" },
+		"a role with a blank":          func(r *Result) { r.Role = "the lead" },
+		"a role that starts with -":    func(r *Result) { r.Role = "-lead" },
 		"no word":                      func(r *Result) { r.Word = "" },
 		"an unknown word":              func(r *Result) { r.Word = "merged" },
 		"a sentence as detail":         func(r *Result) { r.Detail = "see the log" },
@@ -132,6 +143,7 @@ func TestResultValues(t *testing.T) {
 	r := sample()
 	r.Word, r.Detail, r.Branch = WordRunBroken, strings.Repeat("a", MaxDetail), "feature/"+strings.Repeat("a", MaxFeatureName)
 	r.New, r.Origin, r.Develop = strings.Repeat("a1", 32), strings.Repeat("c3", 32), strings.Repeat("b2", 32)
+	r.Project, r.Role = strings.Repeat("a", 63), strings.Repeat("a", 63)
 	r.Runs = []int64{maxRun - 7, maxRun - 6, maxRun - 5, maxRun - 4, maxRun - 3, maxRun - 2, maxRun - 1, maxRun}
 	r.Failed = slices.Repeat([]string{strings.Repeat("a", MaxJobName)}, MaxFailed)
 	if b, err := FormatResult(r); err != nil || len(b) > MaxBody(KindResult) {
@@ -153,7 +165,7 @@ func TestResultWords(t *testing.T) {
 			t.Errorf("word %d is %s, want %s", i, w, list[i])
 		}
 		accepted := func(newCommit string, failed ...string) bool {
-			_, err := FormatResult(Result{V: 1, Nonce: nonce, Word: w, New: newCommit, Failed: failed, At: "2030-01-02T03:04:05Z"})
+			_, err := FormatResult(Result{V: 1, Nonce: nonce, Project: "p", Role: "r", Word: w, New: newCommit, Failed: failed, At: "2030-01-02T03:04:05Z"})
 			return err == nil
 		}
 		if !accepted(strings.Repeat("a1", 20)) {

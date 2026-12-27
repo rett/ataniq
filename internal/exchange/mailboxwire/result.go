@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"ataniq/internal/exchange/sandboxplan"
 )
 
 // ResultVersion is the value of the key "v".
@@ -76,6 +78,10 @@ type Result struct {
 	V int `json:"v"`
 	// Nonce is the nonce of the delivery.
 	Nonce string `json:"nonce"`
+	// Project and Role name the lead whose request this is, as
+	// [sandboxplan.ValidName] has it. The delivering side takes no other one.
+	Project string `json:"project"`
+	Role    string `json:"role"`
 	// Request is the nonce of the lead's request that the result answers, in
 	// the same form, or empty when it answers none. The lead finds its answer
 	// by it.
@@ -118,6 +124,7 @@ func ResultTime(t time.Time) string { return t.UTC().Format(timeForm) }
 func (r Result) valid() bool {
 	switch {
 	case r.V != ResultVersion, !ValidNonce(r.Nonce), r.Request != "" && !ValidNonce(r.Request),
+		!sandboxplan.ValidName(r.Project), !sandboxplan.ValidName(r.Role),
 		!slices.Contains(words, r.Word),
 		r.Detail != "" && !isDetail(r.Detail), r.Branch != "" && !isBranch(r.Branch),
 		r.New != "" && !isCommit(r.New), r.Origin != "" && !isCommit(r.Origin),
