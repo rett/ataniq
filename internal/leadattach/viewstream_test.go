@@ -11,6 +11,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -44,6 +45,10 @@ type vsTokens struct {
 	queue []string
 	given []string
 	calls int
+	// rest, when not empty, is given at every ask once the queue is empty;
+	// repeats counts those asks.
+	rest    string
+	repeats int
 }
 
 func newToken() string {
@@ -61,11 +66,22 @@ func (s *vsTokens) give(tokens ...string) {
 	s.given = append(s.given, tokens...)
 }
 
+// goOn makes the source go on giving token once the queue is empty.
+func (s *vsTokens) goOn(token string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.rest = token
+}
+
 func (s *vsTokens) ViewerTicket(context.Context) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.calls++
 	if len(s.queue) == 0 {
+		if s.rest != "" {
+			s.repeats++
+			return s.rest, nil
+		}
 		return "", leadattach.ErrNoTicket
 	}
 	t := s.queue[0]
@@ -358,14 +374,16 @@ func testStreamOpenFrameExact(t *testing.T) {
 		t.Fatalf("the open line %s", st.open)
 	}
 	st.answer("forbidden")
-	// A malformed token from the source is not sent: no stream opens.
-	ve.tokens.give(strings.Repeat("ab", 32), strings.ToUpper(newToken()))
-	ve.until("the malformed tokens", func(terminalconsole.LiveStatus) bool {
+	// A malformed token from the source is not sent: no stream opens. The
+	// client says why only until its next ask, so the source goes on giving
+	// the second form. A second ask for it shows the first was refused.
+	ve.tokens.give(strings.Repeat("ab", 32))
+	ve.tokens.goOn(strings.ToUpper(newToken()))
+	ve.until("the reason", func(s terminalconsole.LiveStatus) bool {
 		ve.tokens.mu.Lock()
 		defer ve.tokens.mu.Unlock()
-		return len(ve.tokens.queue) == 0
+		return len(ve.tokens.queue) == 0 && ve.tokens.repeats >= 2 && strings.Contains(s.Reason, "malformed")
 	})
-	ve.until("the reason", func(s terminalconsole.LiveStatus) bool { return strings.Contains(s.Reason, "malformed") })
 	select {
 	case st := <-ve.relay.streams:
 		t.Fatalf("a malformed token opened a stream: %s", st.open)
@@ -373,10 +391,38 @@ func testStreamOpenFrameExact(t *testing.T) {
 	}
 }
 
+// armedClock is the scaled clock, except that the first wait asked after it
+// is armed ends only when the test ends it: until then the client stays where
+// it is, and so does its status.
+type armedClock struct {
+	*scaledClock
+	armed atomic.Bool
+	held  chan chan time.Time
+}
+
+func (c *armedClock) NewTimer(d time.Duration) leadattach.Timer {
+	if !c.armed.CompareAndSwap(true, false) {
+		return c.scaledClock.NewTimer(d)
+	}
+	c.mu.Lock()
+	c.durs = append(c.durs, d)
+	c.mu.Unlock()
+	ch := make(chan time.Time, 1)
+	c.held <- ch
+	return heldTimer{ch}
+}
+
 func testStreamOpenRefusedWaits(t *testing.T) {
-	ve := newStreamEnv(t, nil)
+	var clock *armedClock
+	ve := newStreamEnv(t, func(c *leadattach.Config) {
+		clock = &armedClock{scaledClock: c.Clock.(*scaledClock), held: make(chan chan time.Time, 1)}
+		c.Clock = clock
+	})
 	ve.tokens.give(newToken(), newToken())
 	st := ve.relay.accept()
+	// The next token is there already, so the next attempt takes the reason
+	// away: hold the wait that follows the refusal.
+	clock.armed.Store(true)
 	st.answer("forbidden")
 	ve.until("the refusal", func(s terminalconsole.LiveStatus) bool {
 		return strings.Contains(s.Reason, "the daemon refused the view")
@@ -385,16 +431,18 @@ func testStreamOpenRefusedWaits(t *testing.T) {
 	if after := st.afterOpen(); len(after) != 0 {
 		t.Fatalf("the client wrote %q", after)
 	}
+	select {
+	case end := <-clock.held:
+		if waits := ve.clock.asked(); waits[len(waits)-1] != leadattach.TicketPoll {
+			t.Fatalf("the client did not wait a poll before the next attempt: %v", waits)
+		}
+		end <- time.Now()
+	case <-time.After(wait):
+		t.Fatal("the client did not wait before the next attempt")
+	}
 	st2 := ve.relay.accept()
 	if st2.token() == st.token() {
 		t.Fatal("the next attempt used the same token")
-	}
-	waited := false
-	for _, d := range ve.clock.asked() {
-		waited = waited || d == leadattach.TicketPoll
-	}
-	if !waited {
-		t.Fatalf("the client did not wait a poll before the next attempt: %v", ve.clock.asked())
 	}
 }
 
