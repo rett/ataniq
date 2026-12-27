@@ -105,8 +105,9 @@ var replayWant = map[string]replayCase{
 	"claude/accept-rest-minutes":       {osc7501.StateDone, "acceptEdits", StateUnknown},
 	"claude/accept-start":              {osc7501.StateWorking, "acceptEdits", StateWorking},
 	"claude/accept-working":            {osc7501.StateWorking, "acceptEdits", StateWorking},
-	// claude 2.1.351 as a managed lead with a visible cursor, each with the report
-	// the session had sent last. An interrupted turn ends in idle, not in done.
+	// claude 2.1.351 as a managed lead with a visible cursor. The reports were not
+	// recorded with these screens: which one the session had sent last was worked out
+	// from elapsed seconds. An interrupted turn ends in idle, not in done.
 	"claude/visible-agent-ended":          {osc7501.StateWorking, "acceptEdits", StateWorking},
 	"claude/visible-agent-gone":           {osc7501.StateWorking, "acceptEdits", StateWorking},
 	"claude/visible-agent-started":        {osc7501.StateWorking, "acceptEdits", StateWorking},

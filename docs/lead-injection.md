@@ -239,7 +239,10 @@ is equal to it in all five parts of its key:
 The environment is in the key because it decides what the client draws: without
 `CLAUDE_CODE_ACCESSIBILITY=1` the cursor is hidden and the lead never reads idle.
 `TZ` is not in it, since it differs by machine and only moves the text of a clock.
-The variables that the sandbox profile itself sets are not in it either.
+The variables that the sandbox profile itself sets are not in it either. The key
+does not cover the client's own settings in the lead's home (its editor mode, status
+line or theme, for example) or the values of the model and effort arguments, which
+may also change what is drawn.
 
 A row is `qualified` or a `candidate`. A candidate is on trial and counts only in
 a dev launch build. The table has one row, a candidate: the managed Claude lead
@@ -247,6 +250,13 @@ of the dev agent kit, claude 2.1.351 in the mode `acceptEdits`, with the
 [dev profile's settings file](../packs/claude/sandbox/dev/2.1.351/README.md) and
 the environment the kit writes. A change of that file or of that environment
 needs a new row.
+
+The row is per profile, not per project: under a phase 2 waiver every lead that
+matches the key counts, the lead of a project the owner keeps included. No code
+holds sending to an attended sitting or to a disposable project. The owner's
+approval of a control window that allows sending is the only gate. Until the
+attended message sitting has passed, no such window is approved for a project the
+owner keeps.
 
 What stays refused:
 
@@ -261,7 +271,8 @@ What stays refused:
 
 One limit is not a refusal. A survey, a notice of a signed-in session or an
 indented question above a blank composer is not recorded and reads idle. Until
-such a screen is recorded, sending stays in attended sittings (see
+such a screen is recorded, messages are to be sent in attended sittings only, a rule
+for the owner that no code enforces (see
 [What must be checked live before use](#what-must-be-checked-live-before-use)).
 The removal of the caller's own text stays off, and a message approves nothing.
 
@@ -396,7 +407,9 @@ proves little. Its reading is therefore stricter:
   before the seconds, `✻ Cogitated for 10m 53s · done 2:32 PM`. Every other form
   counts as working, so the line can only make a screen less idle: also one with
   hours, and one with a weekday before the clock, which was recorded only further
-  up, over an older turn. The recorded interrupted turn left no such line.
+  up, over an older turn. The recorded interrupted turn left no such line. The fence
+  of the canary build takes the finished line with minutes for rest too, and that
+  build does not ask the send table.
 
   Over a composer that holds something, this line and the report are all that stop
   the Enter. So there every row of the bottom window (20 rows) counts, not the last
