@@ -564,10 +564,12 @@ func codeParts(code string) []string {
 	return []string{code}
 }
 
-// listCode is the short code a list shows for a card: the daemon's when it has
+// ListCode is the short code a list shows for a card: the daemon's when it has
 // the form of one, two groups of three capitals and digits with a dash between
-// and none of I, L, O and U, or else none.
-func listCode(code string) string {
+// and none of I, L, O and U, or else none. The app imports only the standard
+// library, so the form is written again here, and the tests package holds it to
+// the wire's (ownerwire.ValidControlCode).
+func ListCode(code string) string {
 	if len(code) != 7 || code[3] != '-' {
 		return ""
 	}

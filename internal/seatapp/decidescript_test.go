@@ -1,9 +1,12 @@
 package seatapp
 
 import (
+	"fmt"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestSeatDecideScriptKeepsEveryOfferOffWhileStale: while the document is
@@ -76,6 +79,9 @@ func TestSeatDecideScriptFocusesTheHeading(t *testing.T) {
 	if shown < 0 || focused < shown {
 		t.Error("ask() does not focus the heading after it shows the confirmation")
 	}
+	// Nor does the confirm button take a click right after it appears.
+	wantAll(t, "decide.js", dec, "var SETTLE_MS = 700;", "confirmEl.hidden = false;\n    shown = performance.now();",
+		"if (busy || stale() || !pending || performance.now() - shown < SETTLE_MS) { return; }")
 	for name, page := range decidePages(t) {
 		if n := strings.Count(page, ` id="confirm-action" class="confirm-action" tabindex="-1"></h3>`); n != 1 {
 			t.Errorf("%s: %d confirmation headings that can take the focus, want 1", name, n)
@@ -174,9 +180,9 @@ func TestSeatDecideScriptPointsNowhere(t *testing.T) {
 	}
 }
 
-// TestSeatApproveHoldPages: Approve is one press and hold on the cards that
-// only allow a desk operation (a window, its renewal, a start and an unlock),
-// and says so. A card that adds or removes a passkey, one of a kind the app does
+// TestSeatApproveHoldPages: Approve is one press and hold, or a tap and the
+// confirmation, on the cards that only allow a desk operation (a window, its
+// renewal, a start and an unlock), and its own words say both. A card that adds or removes a passkey, one of a kind the app does
 // not know, and a project card keep their two steps; and Deny keeps them on
 // every page. What is approved and its code stand right above the button.
 func TestSeatApproveHoldPages(t *testing.T) {
@@ -201,7 +207,7 @@ func TestSeatApproveHoldPages(t *testing.T) {
 		}
 		what, hold := holds[id]
 		if !hold {
-			for _, bad := range []string{"data-hold", "hold-facts", "hold-note", "hold the button", "Hold to approve"} {
+			for _, bad := range []string{"data-hold", "hold-facts", "hold-note", "hold the button", "Hold to approve", "Or tap it", "two steps"} {
 				if strings.Contains(page, bad) {
 					t.Errorf("%s: a card of two steps holds %q", id, bad)
 				}
@@ -211,8 +217,8 @@ func TestSeatApproveHoldPages(t *testing.T) {
 			}
 			continue
 		}
-		wantAll(t, id, page, `<span class="hold-idle">Hold to approve `+what+`</span><span class="hold-wait">Keep holding</span><span class="hold-ready">Release to approve</span></button>`,
-			"To approve, hold the button until it says Release to approve, then let go.",
+		wantAll(t, id, page, `<span class="hold-idle">Hold to approve `+what+` <small>or tap for two steps</small></span><span class="hold-wait">Keep holding</span><span class="hold-ready">Release to approve</span></button>`,
+			"To approve, hold the button until it says Release to approve, then let go. Slide off it to stop. Or tap it, and confirm in a second step.</p>",
 			"</dl>\n</section>\n<button id=\"approve\"", `<p id="hold-say" class="unseen" role="status"></p>`, `<p id="hold-note" role="status"></p>`)
 		_, facts, _ := strings.Cut(page, `<section class="fact-group" id="hold-facts" hidden>`)
 		facts, _, _ = strings.Cut(facts, "</section>")
@@ -246,17 +252,44 @@ func TestSeatApproveHoldSendsNothing(t *testing.T) {
 	}
 	for _, m := range regexp.MustCompile(`hold_(\w+): "([^"]+)"`).FindAllStringSubmatch(js, -1) {
 		switch m[1] {
-		case "ready", "wait", "release", "tap":
+		case "ready", "wait", "release":
 		default:
 			if !strings.Contains(m[2], "Nothing was sent.") {
 				t.Errorf("the words of %s do not say that nothing was sent: %q", m[1], m[2])
 			}
 		}
 	}
-	wantAll(t, "decide.js", js, `hold_tap: "Hold the button to approve.",`,
+	wantAll(t, "decide.js", js,
 		`document.addEventListener("pointercancel",`, `document.addEventListener("pointermove",`, `document.addEventListener("scroll",`,
 		`document.addEventListener("visibilitychange",`, `window.addEventListener("blur", away);`, `window.addEventListener("pagehide", away);`,
-		`document.addEventListener("pointerdown", function () { if (hold) { drop(SAY.hold_second); } }, true);`)
+		`document.addEventListener("pointerdown", second, true);`,
+		`document.addEventListener("keydown", function (e) { if (hold && !(e.repeat && e.key === hold.key)) { second(e); } }, true);`)
+	wantAll(t, "second()", funcBody(t, js, "second"), "if (!hold) { return; }", "stopper = e;", "drop(SAY.hold_second);")
+	if n := strings.Count(js, "e !== stopper"); n != 2 || !strings.Contains(js, "e.button !== 0 || e === stopper) { return; }") {
+		t.Error("a finger or key that ended a hold can begin a press")
+	}
+}
+
+// TestSeatApproveTapOpensTheTwoSteps: a press as short as a tap opens the
+// confirmation through the path of every other tap, and so with a challenge of its
+// own, and does not come near the passkey. Nothing opens it while a request, a
+// hold or a confirmation goes on.
+func TestSeatApproveTapOpensTheTwoSteps(t *testing.T) {
+	js := newRig(t).do("GET", "/static/decide.js", nil, nil).Body.String()
+	release := funcBody(t, js, "release")
+	const tap = `if (performance.now() - p.since < TAP_MS) { letGo(); start("approve"); return; }`
+	why, taps, early := strings.Index(release, "if (why) { drop(why); return; }"), strings.Index(release, tap), strings.Index(release, "if (!p.ready) { drop(SAY.hold_early); return; }")
+	if why < 0 || taps < why || early < taps || strings.Count(release, "start(") != 1 {
+		t.Error("release() does not open the two steps for a tap that was not dropped, and for nothing else")
+	}
+	for _, name := range []string{"start", "press"} {
+		wantAll(t, name+"()", funcBody(t, js, name), "if (busy || hold || pending || stale()) { return; }")
+	}
+	for _, bad := range []string{"confirm(", "decide(", "credentials", "/api/decide"} {
+		if strings.Contains(funcBody(t, js, "start"), bad) {
+			t.Errorf("start() holds %q", bad)
+		}
+	}
 }
 
 // TestSeatApproveHoldAsksInTheRelease: the passkey is asked within the event
@@ -301,25 +334,82 @@ func TestSeatApproveHoldAsksInTheRelease(t *testing.T) {
 			}
 		}
 	}
-	wantAll(t, "decide.js", js, "var HOLD_MS = 800;", "var TAP_MS = 300;")
+	wantAll(t, "decide.js", js, "var HOLD_MS = 800;", "var TAP_MS = 300;", "var READY_MS = 10000;")
+	// The one place that says why a press can no longer approve is asked in every
+	// frame, and first of all at the release.
+	const why = "var why = ended(p);\n    if (why) { drop(why); return; }"
+	if i := strings.Index(release, why); i < 0 || i > ready || !strings.Contains(funcBody(t, js, "show"), why) {
+		t.Error("a press that ended is not dropped in a frame or at the release")
+	}
+	wantAll(t, "ended()", funcBody(t, js, "ended"), "if (stale()) { return SAY.hold_stale; }", "if (!over(p)) { return SAY.hold_off; }",
+		"if (p.got && Date.now() >= p.got.deadline) { return SAY.hold_late; }",
+		"if (p.ready && performance.now() - p.readySince >= READY_MS) { return SAY.hold_long; }")
 }
 
 // TestSeatApproveHoldFallsBack: a passkey call that a hold began and that is
 // refused before the owner can have answered opens the two-step confirmation,
-// through the path of a tap and so with a challenge of its own. A later refusal,
-// and any refusal of the confirmation's button, is a cancel. It does not open on
-// a stale card.
+// through the path of a tap and so with a challenge of its own. A later refusal is
+// a cancel, whose words name the tap as the other way, and any refusal of the
+// confirmation's button is a cancel. It does not open on a stale card.
 func TestSeatApproveHoldFallsBack(t *testing.T) {
 	js := newRig(t).do("GET", "/static/decide.js", nil, nil).Body.String()
 	wantAll(t, "decide.js", js, "var UNASKED_MS = 700;", "decide(p.got, true);", "decide(p, false);")
 	wantAll(t, "confirm()", funcBody(t, js, "confirm"),
-		`if (held && e && e.name === "NotAllowedError" && performance.now() - began < UNASKED_MS) { unasked(); return; }`)
+		`if (held && e && e.name === "NotAllowedError" && performance.now() - began < UNASKED_MS) { unasked(); return; }`,
+		"back(held ? SAY.hold_cancelled : SAY.cancelled); // NotAllowedError",
+		"if (!cred || !cred.response) { back(held ? SAY.hold_cancelled : SAY.cancelled); return; }")
 	body := funcBody(t, js, "unasked")
 	wantAll(t, "unasked()", body, "if (stale()) { back(SAY.hold_stale); return; }", "back(SAY.unasked);", `start("approve", SAY.unasked);`)
 	if strings.Index(body, "back(SAY.unasked);") > strings.Index(body, "start(") {
 		t.Error("the confirmation is asked for before the card is as it was, without the sent mark")
 	}
-	wantAll(t, "ask()", funcBody(t, js, "ask"), `if (words && stale()) { throw { code: "stale", say: SAY.hold_stale }; }`)
+	wantAll(t, "ask()", funcBody(t, js, "ask"), `if (unusual && stale()) { throw { code: "stale", say: SAY.hold_stale }; }`)
+}
+
+// TestSeatApproveHoldWords: on a page with a button to hold, the script has words
+// of its own for each refusal of the seat whose words speak of a tap, and they do
+// not. The refusals are read from decide.go, so a new one is not forgotten.
+func TestSeatApproveHoldWords(t *testing.T) {
+	js := newRig(t).do("GET", "/static/decide.js", nil, nil).Body.String()
+	_, try, _ := strings.Cut(js, "  var TRY = {\n")
+	try, _, ok := strings.Cut(try, "\n  };")
+	if !ok {
+		t.Fatal("decide.js has no words of its own")
+	}
+	src, err := os.ReadFile("decide.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	says := map[string]string{}
+	for _, m := range regexp.MustCompile(`(?m)^\t(say\w+)\s+= "([^"]+)"$`).FindAllStringSubmatch(string(src), -1) {
+		says[m[1]] = m[2]
+	}
+	speaksOfTap := regexp.MustCompile(`(?i)\btaps?\b`)
+	own := map[string]string{}
+	for _, m := range regexp.MustCompile(`(?m)^    (\w+): "([^"]+)",?$`).FindAllStringSubmatch(try, -1) {
+		own[m[1]] = m[2]
+		if speaksOfTap.MatchString(m[2]) {
+			t.Errorf("the page's own words of %s speak of a tap: %q", m[1], m[2])
+		}
+	}
+	found := 0
+	for _, m := range regexp.MustCompile(`= decideError\{http\.\w+, "(\w+)", (say\w+)\}`).FindAllStringSubmatch(string(src), -1) {
+		if says[m[2]] == "" {
+			t.Errorf("%s has no words in decide.go that this test reads", m[1])
+		}
+		if !speaksOfTap.MatchString(says[m[2]]) {
+			continue
+		}
+		found++
+		if own[m[1]] == "" {
+			t.Errorf("%s says %q on a page with a button to hold", m[1], says[m[2]])
+		}
+	}
+	if found != len(own) || found == 0 {
+		t.Errorf("%d refusals speak of a tap, and the page has %d words of its own", found, len(own))
+	}
+	wantAll(t, "decide.js", js, `function words(e) { return (holds && TRY[e.code]) || e.say || ""; }`,
+		"SAY.unreachable : words(e) || SAY.failed;", "back(words(e) || SAY.failed);", "back(holds ? TRY.challenge_expired : SAY.expired);")
 }
 
 // TestSeatApproveHoldLook: a long press on the button selects no text and opens
@@ -330,7 +420,10 @@ func TestSeatApproveHoldLook(t *testing.T) {
 	r := newRig(t)
 	css := r.do("GET", "/static/app.css", nil, nil).Body.String()
 	wantAll(t, "the button to hold", ruleOf(t, css, ".decision button.hold {"),
-		"-webkit-touch-callout: none;", "-webkit-user-select: none;", "\n  user-select: none;", "touch-action: pan-y pinch-zoom;")
+		"padding: 4px 20px;", "line-height: 1.2;", "-webkit-touch-callout: none;", "-webkit-user-select: none;", "\n  user-select: none;", "touch-action: pan-y pinch-zoom;")
+	// Two lines of 16px at 1.2, the padding and the edge are 50.4px of the 52px that
+	// every button that decides has at least.
+	wantAll(t, "its second line", ruleOf(t, css, ".hold small {"), "display: block;", "font-size: 1rem;", "font-weight: 400;")
 	wantAll(t, "its words", ruleOf(t, css, ".hold > span {"), "visibility: hidden;", "grid-area: 1 / 1;")
 	wantAll(t, "the words of the moment", css, `.hold[data-hold="idle"] > .hold-idle,
 .hold[data-hold="wait"] > .hold-wait,
@@ -343,6 +436,24 @@ func TestSeatApproveHoldLook(t *testing.T) {
 		`document.addEventListener("selectstart", function (e) { if (hold) { e.preventDefault(); } });`)
 	if strings.Contains(js, ".style") {
 		t.Error("decide.js sets a style")
+	}
+}
+
+// TestSeatDecideLimitInTheDocs: the guide and the design state the limit on the
+// challenges of one credential as the code has it.
+func TestSeatDecideLimitInTheDocs(t *testing.T) {
+	if decideWindow != time.Minute {
+		t.Fatalf("the window is %v: the docs and this test say a minute", decideWindow)
+	}
+	want := fmt.Sprintf("at most %d challenges a minute", decideRequests)
+	for _, path := range []string{"../../docs/seat-gate.md", "../../docs/design/seat-gate.md"} {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := strings.Count(strings.Join(strings.Fields(string(b)), " "), want); n != 1 {
+			t.Errorf("%s says %q %d times, want once", path, want, n)
+		}
 	}
 }
 

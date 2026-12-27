@@ -280,7 +280,7 @@ type askRow struct {
 func askRows(items []ControlItem, now time.Time) []askRow {
 	var out []askRow
 	for _, c := range capRows(items, maxControlPending) {
-		c.Code = listCode(c.Code)
+		c.Code = ListCode(c.Code)
 		out = append(out, askRow{c, now})
 	}
 	return out

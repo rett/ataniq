@@ -10,9 +10,10 @@
 //
 // Approve and Deny are two steps: a tap, and the confirmation. On a page whose
 // Approve has data-hold (a card that only allows a desk operation) Approve is
-// one press and hold instead. A press that lasts longer than a tap asks the
+// also one press and hold. A press that lasts longer than a tap asks the
 // challenge once, and letting go of a hold that says it is ready asks the
-// passkey. Any other end of a press sends nothing and drops its challenge. A
+// passkey. A tap, of a finger or a key, opens the two steps, with a challenge of
+// its own. Any other end of a press sends nothing and drops its challenge. A
 // phone that refuses the passkey at once, before it asked, gets the two steps.
 "use strict";
 (function () {
@@ -58,18 +59,28 @@
     site_refused: "The browser refused this site's name for a passkey. Nothing was sent.",
     reason_long: "The reason is longer than 500 bytes. Shorten it, then tap Deny again.",
     failed: "Something went wrong. Look at the card again.",
-    hold_ready: "Hold the button to approve. Nothing is sent before your passkey check.",
+    hold_ready: "Hold the button to approve, or tap it for two steps. Nothing is sent before your passkey check.",
     hold_wait: "Keep holding.",
     hold_release: "Release to approve.",
-    hold_tap: "Hold the button to approve.",
-    hold_early: "Released too early. Nothing was sent. Hold the button until it says Release to approve.",
+    hold_early: "Released too early. Nothing was sent. Hold longer, until the button says Release to approve, or tap it for two steps.",
+    hold_cancelled: "Cancelled. Nothing was sent. You can also tap the button to approve in two steps.",
     hold_off: "You moved off the button. Nothing was sent.",
     hold_scrolled: "The page moved. Nothing was sent.",
     hold_second: "Another finger or key stopped the hold. Nothing was sent.",
-    hold_away: "The hold was interrupted. Nothing was sent.",
+    hold_button: "The mouse button changed. Nothing was sent.",
+    hold_away:"The hold was interrupted. Nothing was sent.",
     hold_stale: "The card changed. Nothing was sent.",
-    hold_late: "This took too long. Nothing was sent. Hold the button again.",
+    hold_long: "This was held for too long. Nothing was sent. Hold the button again, or tap it.",
+    hold_late: "This took too long. Nothing was sent. Hold the button again, or tap it.",
     unasked: "Your phone did not ask for your passkey. Nothing was sent. Check the card, then confirm with the button."
+  };
+  // The seat's own words for these say to tap, or that there were too many taps.
+  // On a page with a button to hold these stand in their place, by the seat's
+  // code: they fit a hold, a tap and Deny.
+  var TRY = {
+    challenge_expired: "This took too long. Try again.",
+    challenge_stale: "This took too long, or the card changed. Look at the card, then try again.",
+    rate_limited: "Too many tries. Wait a minute, then try again."
   };
   // What the page asks for, in its own fixed words: "start", or "card" on a
   // page that names nothing.
@@ -88,21 +99,30 @@
   var pending = null;
 
   // A hold is complete after HOLD_MS; one shorter than TAP_MS was a plain tap,
-  // which asks the seat for nothing.
+  // which opens the confirmation.
   var HOLD_MS = 800;
   var TAP_MS = 300;
+  // A hold that says it may be released waits READY_MS for that, and no longer.
+  var READY_MS = 10000;
   // A passkey call refused sooner than UNASKED_MS was not answered by the owner:
   // the phone never asked.
   var UNASKED_MS = 700;
+  // The confirm button takes no click for SETTLE_MS after it appears: a second
+  // quick tap, or a click that comes late, was not made for it. shown is when it
+  // appeared last.
+  var SETTLE_MS = 700;
+  var shown = 0;
   // hold is the one press that goes on: its pointer and where that is, or its
   // key; when it began; whether its challenge was asked; that challenge, once it
-  // is there; and whether the button says that it may be released. Its challenge
-  // ends with it.
+  // is there; and whether, and since when, the button says that it may be
+  // released. Its challenge ends with it.
   var hold = null;
   var frame = 0;
-  // touched says that the next click is the end of a finger's or a mouse's own
-  // press, which the hold has answered.
-  var touched = false;
+  // clickBy is until when a click is the end of a finger's or a mouse's own
+  // press, which was answered as it ended: without a limit while the press goes
+  // on, for CLICK_MS after it, and not at all when no such press was there.
+  var CLICK_MS = 500;
+  var clickBy = 0;
 
   // say puts the page's words on its one status line. While a button to hold is
   // shown that line is the one right under it, which the finger has in view.
@@ -228,12 +248,12 @@
   }
 
   // ask asks for the challenge, and shows what it is for before the passkey is
-  // asked. words, when given, are those of a hold whose passkey the phone did not
+  // asked. unusual, when given, are the words of a hold whose passkey the phone did not
   // ask: they stand in place of the usual ones, and a card that changed since
   // gets no confirmation.
-  async function ask(action, words) {
+  async function ask(action, unusual) {
     pending = await inTurn(function () { return challenge(action); });
-    if (words && stale()) { throw { code: "stale", say: SAY.hold_stale }; }
+    if (unusual && stale()) { throw { code: "stale", say: SAY.hold_stale }; }
     showForm(false);
     confirmAction.textContent = ACTIONS[action][0];
     goBtn.textContent = ACTIONS[action][1];
@@ -241,17 +261,21 @@
     // The last button keeps the look of the button tapped: Deny its outline.
     goBtn.classList.toggle("deny", action === "deny");
     confirmEl.hidden = false;
-    say(words || SAY.check);
+    shown = performance.now();
+    say(unusual || SAY.check);
     // The heading takes the focus, so that it is read first and no key press
     // or second tap lands on a button that decides.
     confirmAction.focus();
   }
 
+  // words are those of a refusal of the seat, or "" when it gave none.
+  function words(e) { return (holds && TRY[e.code]) || e.say || ""; }
+
   // refused says why no challenge came. Of a hold it also says that nothing
   // was sent, unless an earlier decision of the card may have been.
   function refused(e, held) {
     e = e || {};
-    var text = e.code === "network" ? SAY.unreachable : e.say || SAY.failed;
+    var text = e.code === "network" ? SAY.unreachable : words(e) || SAY.failed;
     if (held && e.code !== "sent_unknown" && text.indexOf("Nothing was sent.") < 0) { text += " Nothing was sent."; }
     if (e.code === "key_revoked" || e.code === "session_ended" || e.code === "sent_unknown" || e.code === "look_again" || e.code === "card_changed") {
       onlyLook(text);
@@ -260,12 +284,14 @@
     back(text);
   }
 
-  function start(action, words) {
-    if (busy || hold || stale()) { return; }
+  // start opens the two steps. While a request, a hold or a confirmation goes on
+  // it does nothing.
+  function start(action, unusual) {
+    if (busy || hold || pending || stale()) { return; }
     busy = true;
     refresh();
     say(SAY.asking);
-    ask(action, words).then(function () { busy = false; }, function (e) { refused(e, !!words); });
+    ask(action, unusual).then(function () { busy = false; }, function (e) { refused(e, !!unusual); });
   }
 
   // unasked opens the confirmation after a hold whose passkey call was refused
@@ -282,7 +308,7 @@
   // with user verification required and the session's one credential
   // allowed, and sends it once. held says that the release of a hold asks.
   async function confirm(p, held) {
-    if (Date.now() >= p.deadline) { back(SAY.expired); return; }
+    if (Date.now() >= p.deadline) { back(holds ? TRY.challenge_expired : SAY.expired); return; }
     say(SAY.waiting);
     var cred;
     var began = performance.now();
@@ -298,10 +324,10 @@
       if (e && e.name === "NotSupportedError") { back(SAY.unsupported); return; }
       if (e && e.name === "SecurityError") { back(SAY.site_refused); return; }
       if (held && e && e.name === "NotAllowedError" && performance.now() - began < UNASKED_MS) { unasked(); return; }
-      back(SAY.cancelled); // NotAllowedError: cancelled, timed out, or no consent
+      back(held ? SAY.hold_cancelled : SAY.cancelled); // NotAllowedError: cancelled, timed out, or no consent
       return;
     }
-    if (!cred || !cred.response) { back(SAY.cancelled); return; }
+    if (!cred || !cred.response) { back(held ? SAY.hold_cancelled : SAY.cancelled); return; }
     var r = cred.response;
     say(SAY.sending);
     var out;
@@ -318,12 +344,12 @@
       // No answer, or one that leaves the outcome open: the decision may
       // have been taken. It is never sent again; the card is read again.
       if (e.code === "network" || !AGAIN[e.code]) { onlyLook(e.say || SAY.unknown); return; }
-      back(e.say || SAY.failed);
+      back(words(e) || SAY.failed);
       return;
     }
     var line = typeof out.line === "string" ? out.line : "";
-    var words = typeof out.say === "string" ? out.say : "";
-    onlyLook(out.held ? line + "\n" + words : words + "\n" + line);
+    var done = typeof out.say === "string" ? out.say : "";
+    onlyLook(out.held ? line + "\n" + done : done + "\n" + line);
   }
 
   // decide takes one challenge to the passkey, at once: it is called inside the
@@ -363,6 +389,15 @@
     return p.x >= r.left && p.x <= r.right && p.y >= r.top && p.y <= r.bottom;
   }
 
+  // ended says why a press can no longer approve, or "" while it can.
+  function ended(p) {
+    if (stale()) { return SAY.hold_stale; }
+    if (!over(p)) { return SAY.hold_off; }
+    if (p.got && Date.now() >= p.got.deadline) { return SAY.hold_late; }
+    if (p.ready && performance.now() - p.readySince >= READY_MS) { return SAY.hold_long; }
+    return "";
+  }
+
   // question asks for the challenge of a press, once.
   function question(p) {
     p.asked = true;
@@ -380,7 +415,7 @@
 
   // press begins a hold.
   function press(p) {
-    if (busy || hold || stale()) { return; }
+    if (busy || hold || pending || stale()) { return; }
     p.since = performance.now();
     p.asked = false;
     p.got = null;
@@ -394,34 +429,44 @@
   // show is one frame of the hold. It draws, and it asks for the press's
   // challenge, once, when the press has lasted longer than a tap. It never asks
   // the passkey and never sends: a complete hold with its challenge says that it
-  // may be released, and waits for that.
+  // may be released, and waits for that, for READY_MS.
   function show() {
     var p = hold;
     if (!p) { return; }
-    if (stale()) { drop(SAY.hold_stale); return; }
-    if (!over(p)) { drop(SAY.hold_off); return; }
-    if (p.got && Date.now() >= p.got.deadline) { drop(SAY.hold_late); return; }
+    var why = ended(p);
+    if (why) { drop(why); return; }
     var held = performance.now() - p.since;
     holdFill.value = Math.min(1, held / HOLD_MS);
     if (!p.asked && held >= TAP_MS) { question(p); }
     if (!p.ready && p.got && held >= HOLD_MS) {
       p.ready = true;
+      p.readySince = performance.now();
       approveBtn.dataset.hold = "ready";
       holdSay.textContent = SAY.hold_release;
     }
     frame = requestAnimationFrame(show);
   }
 
-  // release is the end of a press on the button. Only one that the button said
-  // may be released goes on, with its own challenge, within this same event.
+  // release is the end of a press on the button. One that the button said may be
+  // released goes on, with its own challenge, within this same event. One as short
+  // as a tap, which has asked for nothing yet, opens the two steps.
   function release() {
     var p = hold;
-    if (!p.ready) { drop(performance.now() - p.since < TAP_MS ? SAY.hold_tap : SAY.hold_early); return; }
-    if (stale()) { drop(SAY.hold_stale); return; }
-    if (!over(p)) { drop(SAY.hold_off); return; }
-    if (Date.now() >= p.got.deadline) { drop(SAY.hold_late); return; }
+    var why = ended(p);
+    if (why) { drop(why); return; }
+    if (performance.now() - p.since < TAP_MS) { letGo(); start("approve"); return; }
+    if (!p.ready) { drop(SAY.hold_early); return; }
     letGo();
     decide(p.got, true);
+  }
+
+  // second ends the hold for another finger, button or key, wherever that lands.
+  // stopper is that event: it begins no press of its own on the button.
+  var stopper = null;
+  function second(e) {
+    if (!hold) { return; }
+    stopper = e;
+    drop(SAY.hold_second);
   }
 
   // assisted says that a press looks like the one a screen reader makes up for
@@ -435,24 +480,25 @@
 
   function setUpHold() {
     function away() { if (hold) { drop(SAY.hold_away); } }
-    // A second finger, button or key ends the hold, wherever it lands. These
-    // two see an event before the button does.
-    document.addEventListener("pointerdown", function () { if (hold) { drop(SAY.hold_second); } }, true);
-    document.addEventListener("keydown", function (e) {
-      if (hold && !(e.repeat && e.key === hold.key)) { drop(SAY.hold_second); }
-    }, true);
+    // These two see an event before the button does.
+    document.addEventListener("pointerdown", second, true);
+    document.addEventListener("keydown", function (e) { if (hold && !(e.repeat && e.key === hold.key)) { second(e); } }, true);
     approveBtn.addEventListener("pointerdown", function (e) {
-      touched = !assisted(e);
-      if (!e.isPrimary || e.button !== 0) { return; }
+      clickBy = assisted(e) && e !== stopper ? 0 : Infinity;
+      if (!e.isPrimary || e.button !== 0 || e === stopper) { return; }
       press({ pointer: e.pointerId, x: e.clientX, y: e.clientY });
     });
     document.addEventListener("pointermove", function (e) {
       if (!hold || e.pointerId !== hold.pointer) { return; }
+      // Another button of a mouse is no new press but a move, and so is the
+      // return of a mouse whose button was let go outside the page.
+      if (e.pointerType === "mouse" && e.buttons !== 1) { drop(SAY.hold_button); return; }
       hold.x = e.clientX;
       hold.y = e.clientY;
       if (!over(hold)) { drop(SAY.hold_off); }
     });
     document.addEventListener("pointerup", function (e) {
+      if (clickBy) { clickBy = performance.now() + CLICK_MS; }
       if (!hold || e.pointerId !== hold.pointer) { return; }
       hold.x = e.clientX;
       hold.y = e.clientY;
@@ -460,14 +506,14 @@
     });
     document.addEventListener("pointercancel", function (e) {
       if (!hold || e.pointerId !== hold.pointer) { return; }
-      touched = false; // no click follows
+      clickBy = 0; // no click follows
       drop(SAY.hold_away);
     });
     // The browser's own click of a key is not taken: the hold is.
     approveBtn.addEventListener("keydown", function (e) {
       if (!holdKey(e) || e.ctrlKey || e.altKey || e.metaKey) { return; }
       e.preventDefault();
-      if (!e.repeat) { press({ key: e.key }); }
+      if (!e.repeat && e !== stopper) { press({ key: e.key }); }
     });
     approveBtn.addEventListener("keyup", function (e) { if (holdKey(e)) { e.preventDefault(); } });
     document.addEventListener("keyup", function (e) { if (hold && hold.key && e.key === hold.key) { release(); } });
@@ -482,8 +528,8 @@
     // A click without a press is a screen reader's or a switch control's
     // activation: it opens the confirmation, as a tap does on the other pages.
     approveBtn.addEventListener("click", function (e) {
-      var own = touched && e.detail !== 0;
-      touched = false;
+      var own = e.detail !== 0 && performance.now() < clickBy;
+      clickBy = 0;
       if (!own) { start("approve"); }
     });
   }
@@ -502,7 +548,7 @@
     tapped.focus(); // the button that opened the confirmation, shown again
   });
   goBtn.addEventListener("click", function () {
-    if (busy || stale() || !pending) { return; }
+    if (busy || stale() || !pending || performance.now() - shown < SETTLE_MS) { return; }
     var p = pending;
     pending = null;
     decide(p, false);
