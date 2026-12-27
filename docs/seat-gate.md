@@ -88,8 +88,9 @@ heading and its window right below. A launch rule that is not held is marked
 and says **ON** or **WRITABLE**. A card that ended says so at the top. It
 keeps its code, without the instruction to compare it.
 
-**To approve a window, a renewal, a start or an unlock, press and hold.** What
-you approve and its code stand right above the button. Compare them first.
+**A window, a renewal, a start or an unlock is approved by a hold, or by a tap
+and a second step.** What you approve and its code stand right above the button.
+Compare them first. To hold:
 
 1. Press **Hold to approve window** and keep your finger there. The button says
    "Keep holding" and fills in a little under a second.
@@ -100,29 +101,35 @@ To stop, slide off the button before you let go. Nothing is sent, and no
 passkey is asked, when you let go too early, move off the button, scroll, or
 touch with a second finger, when a mouse has any button pressed but the main
 one, when the page loses the screen, or when the card changed or its time ran
-out. The page then says that nothing was sent. A short
-tap only says "Hold the button to approve." The button never approves by
-itself: a hold that says "Release to approve" and is not let go within 10
-seconds is dropped, and nothing is sent. If the seat is slow the button goes on
-saying "Keep holding". Each hold longer than a short tap (about a third of a second) asks the
-desk for a new challenge, so after several holds in a row the page can say "The
-desk is busy" or "Too many taps". Wait a minute. A short tap, or a scroll that
-starts on the button, asks for none.
+out. The page then says that nothing was sent. The button never approves by
+itself: a hold that says "Release to approve" and is not let go for 10 seconds
+is dropped. If the seat is slow, the button goes on saying "Keep holding". With a
+keyboard, hold Space or Enter on the button in the same way.
 
-If the phone refuses the passkey at once, without asking you, the page says
-"Your phone did not ask for your passkey. Nothing was sent." and opens the
-question "Approve this window?". Check it and tap **Approve with your passkey**.
+To approve in two steps, tap the button (a press shorter than about a third of a
+second), or press Space or Enter on it for as short a time. The page asks
+"Approve this window?". Check it and tap **Approve with your passkey**. Use this
+way when the phone refuses the passkey after a hold, or when you cannot hold the
+button. An activation as a screen reader sends it opens the same question. No
+assistive tool has been tried on a real phone.
 
-With a keyboard, hold Space or Enter on the button in the same way. With a
-screen reader or switch control, activate the button: the page then asks
-"Approve this window?" and you confirm there with the passkey.
+A press between a tap and a full hold sends nothing. The page says to hold longer
+or to tap. If the phone refuses the passkey at once after a hold, without asking
+you, the page says "Your phone did not ask for your passkey. Nothing was sent."
+and opens the two steps by itself. If it refuses later, or you cancel, the page
+says "Cancelled" and that you can also tap.
 
-**Deny, and every card that adds or removes a passkey, keep two steps.** After
-you tap the button, the page asks the question again, such as "Deny this
+Each tap, and each press longer than a tap, asks the desk for a new challenge, so
+after several in a row the page can say "The desk is busy" or "Too many taps".
+Wait a minute. A quick scroll that starts on the button asks for none.
+
+**Deny, and every card that adds or removes a passkey, have only the two steps.**
+After you tap the button, the page asks the question again, such as "Deny this
 window?", with what is asked, the target, the code, the card and its digest.
 No decision is sent until you confirm there with the passkey. The confirm
 button takes no tap for 0.7 seconds after it appears, so a quick second tap
-decides nothing. The cards of a project keep two steps for both buttons (see "Approve and deny").
+decides nothing. The cards of a project have the two steps for both buttons (see
+"Approve and deny").
 
 For a desk request, approve only when both the code and the scope match
 what you requested. The short code lets you compare the two screens.

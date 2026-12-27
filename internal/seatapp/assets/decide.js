@@ -10,9 +10,10 @@
 //
 // Approve and Deny are two steps: a tap, and the confirmation. On a page whose
 // Approve has data-hold (a card that only allows a desk operation) Approve is
-// one press and hold instead. A press that lasts longer than a tap asks the
+// also one press and hold. A press that lasts longer than a tap asks the
 // challenge once, and letting go of a hold that says it is ready asks the
-// passkey. Any other end of a press sends nothing and drops its challenge. A
+// passkey. A tap, of a finger or a key, opens the two steps, with a challenge of
+// its own. Any other end of a press sends nothing and drops its challenge. A
 // phone that refuses the passkey at once, before it asked, gets the two steps.
 "use strict";
 (function () {
@@ -58,11 +59,11 @@
     site_refused: "The browser refused this site's name for a passkey. Nothing was sent.",
     reason_long: "The reason is longer than 500 bytes. Shorten it, then tap Deny again.",
     failed: "Something went wrong. Look at the card again.",
-    hold_ready: "Hold the button to approve. Nothing is sent before your passkey check.",
+    hold_ready: "Hold the button to approve, or tap it for two steps. Nothing is sent before your passkey check.",
     hold_wait: "Keep holding.",
     hold_release: "Release to approve.",
-    hold_tap: "Hold the button to approve.",
-    hold_early: "Released too early. Nothing was sent. Hold the button until it says Release to approve.",
+    hold_early: "Released too early. Nothing was sent. Hold longer, until the button says Release to approve, or tap it for two steps.",
+    hold_cancelled: "Cancelled. Nothing was sent. You can also tap the button to approve in two steps.",
     hold_off: "You moved off the button. Nothing was sent.",
     hold_scrolled: "The page moved. Nothing was sent.",
     hold_second: "Another finger or key stopped the hold. Nothing was sent.",
@@ -90,7 +91,7 @@
   var pending = null;
 
   // A hold is complete after HOLD_MS; one shorter than TAP_MS was a plain tap,
-  // which asks the seat for nothing.
+  // which opens the confirmation.
   var HOLD_MS = 800;
   var TAP_MS = 300;
   // A hold that says it may be released waits READY_MS for that, and no longer.
@@ -109,9 +110,11 @@
   // released. Its challenge ends with it.
   var hold = null;
   var frame = 0;
-  // touched says that the next click is the end of a finger's or a mouse's own
-  // press, which the hold has answered.
-  var touched = false;
+  // clickBy is until when a click is the end of a finger's or a mouse's own
+  // press, which was answered as it ended: without a limit while the press goes
+  // on, for CLICK_MS after it, and not at all when no such press was there.
+  var CLICK_MS = 500;
+  var clickBy = 0;
 
   // say puts the page's words on its one status line. While a button to hold is
   // shown that line is the one right under it, which the finger has in view.
@@ -270,8 +273,10 @@
     back(text);
   }
 
+  // start opens the two steps. While a request, a hold or a confirmation goes on
+  // it does nothing.
   function start(action, words) {
-    if (busy || hold || stale()) { return; }
+    if (busy || hold || pending || stale()) { return; }
     busy = true;
     refresh();
     say(SAY.asking);
@@ -308,10 +313,10 @@
       if (e && e.name === "NotSupportedError") { back(SAY.unsupported); return; }
       if (e && e.name === "SecurityError") { back(SAY.site_refused); return; }
       if (held && e && e.name === "NotAllowedError" && performance.now() - began < UNASKED_MS) { unasked(); return; }
-      back(SAY.cancelled); // NotAllowedError: cancelled, timed out, or no consent
+      back(held ? SAY.hold_cancelled : SAY.cancelled); // NotAllowedError: cancelled, timed out, or no consent
       return;
     }
-    if (!cred || !cred.response) { back(SAY.cancelled); return; }
+    if (!cred || !cred.response) { back(held ? SAY.hold_cancelled : SAY.cancelled); return; }
     var r = cred.response;
     say(SAY.sending);
     var out;
@@ -399,7 +404,7 @@
 
   // press begins a hold.
   function press(p) {
-    if (busy || hold || stale()) { return; }
+    if (busy || hold || pending || stale()) { return; }
     p.since = performance.now();
     p.asked = false;
     p.got = null;
@@ -431,15 +436,26 @@
     frame = requestAnimationFrame(show);
   }
 
-  // release is the end of a press on the button. Only one that the button said
-  // may be released goes on, with its own challenge, within this same event.
+  // release is the end of a press on the button. One that the button said may be
+  // released goes on, with its own challenge, within this same event. One as short
+  // as a tap, which has asked for nothing yet, opens the two steps.
   function release() {
     var p = hold;
     var why = ended(p);
     if (why) { drop(why); return; }
-    if (!p.ready) { drop(performance.now() - p.since < TAP_MS ? SAY.hold_tap : SAY.hold_early); return; }
+    if (performance.now() - p.since < TAP_MS) { letGo(); start("approve"); return; }
+    if (!p.ready) { drop(SAY.hold_early); return; }
     letGo();
     decide(p.got, true);
+  }
+
+  // second ends the hold for another finger, button or key, wherever that lands.
+  // stopper is that event: it begins no press of its own on the button.
+  var stopper = null;
+  function second(e) {
+    if (!hold) { return; }
+    stopper = e;
+    drop(SAY.hold_second);
   }
 
   // assisted says that a press looks like the one a screen reader makes up for
@@ -453,15 +469,12 @@
 
   function setUpHold() {
     function away() { if (hold) { drop(SAY.hold_away); } }
-    // A second finger, button or key ends the hold, wherever it lands. These
-    // two see an event before the button does.
-    document.addEventListener("pointerdown", function () { if (hold) { drop(SAY.hold_second); } }, true);
-    document.addEventListener("keydown", function (e) {
-      if (hold && !(e.repeat && e.key === hold.key)) { drop(SAY.hold_second); }
-    }, true);
+    // These two see an event before the button does.
+    document.addEventListener("pointerdown", second, true);
+    document.addEventListener("keydown", function (e) { if (hold && !(e.repeat && e.key === hold.key)) { second(e); } }, true);
     approveBtn.addEventListener("pointerdown", function (e) {
-      touched = !assisted(e);
-      if (!e.isPrimary || e.button !== 0) { return; }
+      clickBy = assisted(e) && e !== stopper ? 0 : Infinity;
+      if (!e.isPrimary || e.button !== 0 || e === stopper) { return; }
       press({ pointer: e.pointerId, x: e.clientX, y: e.clientY });
     });
     document.addEventListener("pointermove", function (e) {
@@ -474,6 +487,7 @@
       if (!over(hold)) { drop(SAY.hold_off); }
     });
     document.addEventListener("pointerup", function (e) {
+      if (clickBy) { clickBy = performance.now() + CLICK_MS; }
       if (!hold || e.pointerId !== hold.pointer) { return; }
       hold.x = e.clientX;
       hold.y = e.clientY;
@@ -481,14 +495,14 @@
     });
     document.addEventListener("pointercancel", function (e) {
       if (!hold || e.pointerId !== hold.pointer) { return; }
-      touched = false; // no click follows
+      clickBy = 0; // no click follows
       drop(SAY.hold_away);
     });
     // The browser's own click of a key is not taken: the hold is.
     approveBtn.addEventListener("keydown", function (e) {
       if (!holdKey(e) || e.ctrlKey || e.altKey || e.metaKey) { return; }
       e.preventDefault();
-      if (!e.repeat) { press({ key: e.key }); }
+      if (!e.repeat && e !== stopper) { press({ key: e.key }); }
     });
     approveBtn.addEventListener("keyup", function (e) { if (holdKey(e)) { e.preventDefault(); } });
     document.addEventListener("keyup", function (e) { if (hold && hold.key && e.key === hold.key) { release(); } });
@@ -503,8 +517,8 @@
     // A click without a press is a screen reader's or a switch control's
     // activation: it opens the confirmation, as a tap does on the other pages.
     approveBtn.addEventListener("click", function (e) {
-      var own = touched && e.detail !== 0;
-      touched = false;
+      var own = e.detail !== 0 && performance.now() < clickBy;
+      clickBy = 0;
       if (!own) { start("approve"); }
     });
   }

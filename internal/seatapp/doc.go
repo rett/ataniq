@@ -403,7 +403,9 @@
 // last 2 digits of the fingerprint) and the card itself; and the decision
 // last. The buttons and the confirmation name what is asked ("Approve start",
 // "Deny this window?"), and the confirmation its target, code, card and
-// digest. A card that ended says so at the top, that nothing was approved only
+// digest. A card that only allows a desk operation (HoldToApprove) is approved by
+// one press and hold, whose release asks for the assertion, or by a tap and the
+// confirmation. A card that ended says so at the top, that nothing was approved only
 // when it expired or was denied, and shows its code without the instruction to
 // compare it. Approve is not offered, and a tap that approves is not taken, when
 // a part of the card is not shown whole (a text longer than 128 characters,

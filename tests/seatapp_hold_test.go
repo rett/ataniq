@@ -132,13 +132,17 @@ type holdPage struct {
 	Says, Button     string
 	Gets, Asks, Sent []string
 	Confirms, Marked bool
+	// Waits says that the phone still asks: the mark is there, and nothing is sent.
+	Waits bool `json:"-"`
 }
 
 // TestSeatHoldScriptRuns runs the decide script under node (when node is
 // installed; the text of the script is checked in internal/seatapp) through the
-// ends a hold can have. First those that approve nothing: no passkey is asked,
+// ends a press can have. First those that approve nothing: no passkey is asked,
 // nothing is sent, the page says so, and the challenge is not used again. Then
-// the hold that approves, the key held, and the activation without a press.
+// the hold that approves, the key held, the plain tap and the activation without a
+// press. Each case counts the challenges asked, the passkeys asked and the
+// decisions sent.
 func TestSeatHoldScriptRuns(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -149,8 +153,7 @@ func TestSeatHoldScriptRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 	const (
-		early     = "Released too early. Nothing was sent. Hold the button until it says Release to approve."
-		tap       = "Hold the button to approve."
+		early     = "Released too early. Nothing was sent. Hold longer, until the button says Release to approve, or tap it for two steps."
 		off       = "You moved off the button. Nothing was sent."
 		second    = "Another finger or key stopped the hold. Nothing was sent."
 		away      = "The hold was interrupted. Nothing was sent."
@@ -159,11 +162,15 @@ func TestSeatHoldScriptRuns(t *testing.T) {
 		mouse     = `const m = { pointerType: "mouse", buttons: 1 }; await down(m); await wait(900); `
 		done      = "Sent.\nDone."
 		goOn      = `await fire(el["confirm-go"], "click", { detail: 1 }); `
+		asking    = "Asking the desk for this decision's challenge."
 		check     = "Check the card, then confirm with your passkey."
 		held      = `await down(); await wait(900); `
 		uv        = "pointerup required"
-		notYet    = "Hold the button to approve. Nothing is sent before your passkey check."
+		notYet    = "Hold the button to approve, or tap it for two steps. Nothing is sent before your passkey check."
 		cancelled = "Cancelled. Nothing was sent."
+		cancelTap = "Cancelled. Nothing was sent. You can also tap the button to approve in two steps."
+		tap       = `await down(); await wait(80); await lift(); await click(1); `
+		moreTaps  = `for (let i = 0; i < 3; i++) { await down(); await wait(50); await lift(); await click(1); await key("keydown", " "); await key("keyup", " "); await wait(10); } `
 		unasked   = "Your phone did not ask for your passkey. Nothing was sent. Check the card, then confirm with the button."
 		stale     = "The card changed. Nothing was sent."
 	)
@@ -175,8 +182,8 @@ func TestSeatHoldScriptRuns(t *testing.T) {
 	}{
 		// Nothing is sent.
 		{name: "released early", steps: `await down(); await wait(600); await lift(); await click(1); await wait(2000);`, want: holdPage{Says: early, Asks: one}},
-		{name: "a plain tap", steps: `await down(); await wait(80); await lift(); await click(1); await wait(2000);`, want: holdPage{Says: tap, Asks: none}},
-		{name: "released at 200 ms", steps: `await down(); await wait(200); await lift(); await click(1); await wait(2000);`, want: holdPage{Says: tap, Asks: none}},
+		{name: "released at 304 ms", steps: `await down(); await wait(304); await lift(); await click(1); await wait(2000);`, want: holdPage{Says: early, Asks: one}},
+		{name: "a key released at 600 ms", steps: `await key("keydown", "Enter"); await wait(600); await key("keyup", "Enter"); await wait(2000);`, want: holdPage{Says: early, Asks: one}},
 		{name: "scrolled at 200 ms", steps: `await down(); await wait(200); await fire(el.approve, "pointercancel", { pointerId: 1 }); await wait(2000);`, want: holdPage{Says: away, Asks: none}},
 		{name: "a hold of 250 ms has not asked", steps: `await down(); await wait(250);`, want: holdPage{Says: notYet, Button: "wait", Asks: none}},
 		{name: "a hold of 350 ms has asked once", steps: `await down(); await wait(350);`, want: holdPage{Says: notYet, Button: "wait", Asks: one}},
@@ -220,7 +227,6 @@ func TestSeatHoldScriptRuns(t *testing.T) {
 			want: holdPage{Says: "The session ended. Log in again. Nothing was sent.", Asks: one}},
 		{name: "an earlier decision is open", steps: `seat.answer = { error: "sent_unknown", say: "Look first." }; ` + held + `await lift();`, want: holdPage{Says: "Look first.", Asks: one}},
 		{name: "no answer", steps: `seat.answer = "network"; ` + held + `await lift();`, want: holdPage{Says: "The seat cannot be reached. Nothing was sent.", Asks: one}},
-		{name: "a key pressed shortly", steps: `await key("keydown", " "); await wait(50); await key("keyup", " "); await wait(2000);`, want: holdPage{Says: tap, Asks: none}},
 		{name: "another key", steps: `await key("keydown", " "); await wait(900); await key("keydown", "Escape"); await key("keyup", " ");`, want: holdPage{Says: second, Asks: one}},
 		{name: "a key held off the button", steps: `await key("keydown", "Enter"); await wait(900); await fire(el.approve, "blur"); await fire(doc, "keyup", { key: "Enter" });`,
 			want: holdPage{Says: away, Asks: one}},
@@ -244,8 +250,8 @@ func TestSeatHoldScriptRuns(t *testing.T) {
 
 		// Approved.
 		{name: "held and released", steps: held + `await lift(); await click(1);`, want: holdPage{Says: done, Gets: []string{uv}, Asks: one, Sent: []string{"challenge 1"}}},
-		{name: "the passkey was cancelled at 5 s", steps: `seat.refuse = 5000; ` + held + `await lift(); await click(1); await wait(6000);`, want: holdPage{Says: cancelled, Gets: []string{uv}, Asks: one}},
-		{name: "the passkey was cancelled at 750 ms", steps: `seat.refuse = 750; ` + held + `await lift(); await click(1); await wait(2000);`, want: holdPage{Says: cancelled, Gets: []string{uv}, Asks: one}},
+		{name: "the passkey was cancelled at 5 s", steps: `seat.refuse = 5000; ` + held + `await lift(); await click(1); await wait(6000);`, want: holdPage{Says: cancelTap, Gets: []string{uv}, Asks: one}},
+		{name: "the passkey was cancelled at 750 ms", steps: `seat.refuse = 750; ` + held + `await lift(); await click(1); await wait(2000);`, want: holdPage{Says: cancelTap, Gets: []string{uv}, Asks: one}},
 		{name: "again after a cancel", steps: `seat.refuse = 5000; ` + held + `await lift(); await wait(6000); seat.refuse = null; ` + held + `await lift();`,
 			want: holdPage{Says: done, Gets: []string{uv, uv}, Asks: []string{"approve", "approve"}, Sent: []string{"challenge 2"}}},
 		{name: "held with the mouse", steps: mouse + `await move(m); await lift(Object.assign({}, m, { buttons: 0 })); await click(1);`,
@@ -280,7 +286,67 @@ func TestSeatHoldScriptRuns(t *testing.T) {
 		{name: "the browser refused the site", steps: `seat.refuse = 0; seat.refusal = "SecurityError"; ` + held + `await lift(); await wait(1000);`,
 			want: holdPage{Says: "The browser refused this site's name for a passkey. Nothing was sent.", Gets: []string{uv}, Asks: one}},
 		{name: "another refusal at once", steps: `seat.refuse = 0; seat.refusal = "AbortError"; ` + held + `await lift(); await wait(1000);`,
-			want: holdPage{Says: cancelled, Gets: []string{uv}, Asks: one}},
+			want: holdPage{Says: cancelTap, Gets: []string{uv}, Asks: one}},
+
+		// A plain tap, of a finger or of a key, opens the confirmation, with one
+		// challenge of its own, and its button decides. The browser's click after
+		// it opens nothing more.
+		{name: "a plain tap", steps: tap + `await wait(2000); if (doc.activeElement !== el["confirm-action"]) { throw new Error("the heading has no focus"); }`,
+			want: holdPage{Says: check, Asks: one, Confirms: true}},
+		{name: "released at 200 ms", steps: `await down(); await wait(200); await lift(); await click(1); await wait(2000);`, want: holdPage{Says: check, Asks: one, Confirms: true}},
+		{name: "released at 288 ms", steps: `await down(); await wait(288); await lift(); await click(1); await wait(2000);`, want: holdPage{Says: check, Asks: one, Confirms: true}},
+		{name: "a tap with the mouse", steps: `const m = { pointerType: "mouse", buttons: 1 }; await down(m); await wait(80); await move(m); await lift(Object.assign({}, m, { buttons: 0 })); await click(1); await wait(2000);`,
+			want: holdPage{Says: check, Asks: one, Confirms: true}},
+		{name: "a key pressed shortly", steps: `await key("keydown", " "); await wait(50); await key("keyup", " "); await wait(2000);`, want: holdPage{Says: check, Asks: one, Confirms: true}},
+		{name: "enter pressed shortly", steps: `await key("keydown", "Enter"); await wait(50); await key("keyup", "Enter"); await wait(2000);`, want: holdPage{Says: check, Asks: one, Confirms: true}},
+		{name: "a tap confirmed", steps: tap + `await wait(1000); ` + goOn, want: holdPage{Says: done, Gets: []string{"click required"}, Asks: one, Sent: []string{"challenge 1"}}},
+		{name: "a key pressed shortly and confirmed", steps: `await key("keydown", " "); await wait(50); await key("keyup", " "); await wait(1000); ` + goOn,
+			want: holdPage{Says: done, Gets: []string{"click required"}, Asks: one, Sent: []string{"challenge 1"}}},
+		{name: "a tap after a dropped hold", steps: held + `await fire(win, "blur"); await lift(); await click(1); ` + tap + `await wait(1000); ` + goOn,
+			want: holdPage{Says: done, Gets: []string{"click required"}, Asks: two, Sent: []string{"challenge 2"}}},
+		{name: "a tap after a refused passkey", steps: `seat.refuse = 5000; ` + held + `await lift(); await click(1); await wait(6000); seat.refuse = null; ` + tap + `await wait(1000); ` + goOn,
+			want: holdPage{Says: done, Gets: []string{uv, "click required"}, Asks: two, Sent: []string{"challenge 2"}}},
+		{name: "a refusal after a tap", steps: `seat.refuse = 100; ` + tap + `await wait(1000); ` + goOn + `await wait(1000);`,
+			want: holdPage{Says: cancelled, Gets: []string{"click required"}, Asks: one}},
+		{name: "a tap cancelled, and again", steps: tap + `await wait(100); await fire(el["confirm-cancel"], "click", { detail: 1 }); ` + tap + `await wait(100);`,
+			want: holdPage{Says: check, Asks: two, Confirms: true}},
+		{name: "a hold after a tap was cancelled", steps: tap + `await wait(100); await fire(el["confirm-cancel"], "click", { detail: 1 }); ` + held + `await lift(); await click(1);`,
+			want: holdPage{Says: done, Gets: []string{uv}, Asks: two, Sent: []string{"challenge 2"}}},
+
+		// The click after a tap, however late, and further taps open nothing.
+		{name: "a late click", steps: `await down(); await wait(80); await lift(); await wait(300); el.approve.disabled = false; await click(1); await click(0); await wait(100);`,
+			want: holdPage{Says: check, Asks: one, Confirms: true}},
+		{name: "a click after a tap was refused at once", steps: `seat.delay = 0; seat.answer = { error: "desk_busy", say: "The desk is busy." }; await down(); await wait(80); await lift(); await wait(16); seat.answer = null; await click(1); await wait(2000);`,
+			want: holdPage{Says: "The desk is busy.", Asks: one}},
+		{name: "a second quick tap on the same place", steps: tap + `await wait(100); ` + tap + goOn, want: holdPage{Says: check, Asks: one, Confirms: true}},
+		{name: "taps while the challenge is asked", steps: `seat.delay = 1000; ` + tap + moreTaps, want: holdPage{Says: asking, Asks: one}},
+		{name: "taps while a confirmation is open", steps: tap + `await wait(100); el.approve.disabled = false; ` + moreTaps, want: holdPage{Says: check, Asks: one, Confirms: true}},
+		{name: "taps while the passkey is asked", steps: `seat.refuse = 60000; ` + held + `await lift(); await click(1); ` + moreTaps,
+			want: holdPage{Says: "Waiting for your phone to ask for your face, finger or passcode.", Gets: []string{uv}, Asks: one, Waits: true}},
+		{name: "a tap of a key while a finger holds", steps: held + `await key("keydown", " "); await wait(50); await key("keyup", " "); await lift(); await click(1); await wait(2000);`,
+			want: holdPage{Says: second, Asks: one}},
+		{name: "a tap of a finger while a key holds", steps: `await key("keydown", " "); await wait(900); ` + tap + `await key("keyup", " "); await wait(2000);`,
+			want: holdPage{Says: second, Asks: one}},
+		{name: "a click while a finger holds", steps: held + `await click(0); await wait(100);`, want: holdPage{Says: notYet, Button: "ready", Asks: one}},
+
+		// A short press that was dropped is no tap.
+		{name: "a tap moved off", steps: `await down(); await wait(50); await move({ clientY: 200 }); await move({}); await lift(); await click(1); await wait(2000);`, want: holdPage{Says: off, Asks: none}},
+		{name: "a tap let go off the button", steps: `await down(); await wait(50); await lift({ clientX: 400 }); await wait(2000);`, want: holdPage{Says: off, Asks: none}},
+		{name: "a tap while the page scrolled", steps: `await down(); await wait(50); await fire(doc, "scroll"); await lift(); await click(1); await wait(2000);`, want: holdPage{Says: "The page moved. Nothing was sent.", Asks: none}},
+		{name: "a tap of two fingers", steps: `await down(); await wait(50); await down({ pointerId: 2, isPrimary: false }); await lift({ pointerId: 2, isPrimary: false }); await lift(); await click(1); await wait(2000);`,
+			want: holdPage{Says: second, Asks: none}},
+		{name: "a tap with another key", steps: `await key("keydown", " "); await wait(50); await key("keydown", "Enter"); await key("keyup", "Enter"); await key("keyup", " "); await wait(2000);`,
+			want: holdPage{Says: second, Asks: none}},
+		{name: "a tap while the page was hidden", steps: `await down(); await wait(50); doc.hidden = true; await fire(doc, "visibilitychange"); await lift(); await click(1); await wait(2000);`, want: holdPage{Says: away, Asks: none}},
+		{name: "a tap while the card went stale", steps: `await down(); await wait(50); doc.documentElement.dataset.stale = "yes"; await lift(); await click(1); await wait(2000);`, want: holdPage{Says: stale, Asks: none}},
+		{name: "a tap on a stale page", steps: `doc.documentElement.dataset.stale = "yes"; ` + tap + `await wait(2000);`, want: holdPage{Says: notYet, Asks: none}},
+
+		// A tap whose challenge is refused opens nothing, and the next tap asks again.
+		{name: "a tap without an answer", steps: `seat.answer = "network"; ` + tap + `await wait(2000);`, want: holdPage{Says: "The seat cannot be reached. Nothing was sent.", Asks: one}},
+		{name: "a tap refused, and again", steps: `seat.answer = { error: "desk_busy", say: "The desk is busy." }; ` + tap + `await wait(100); seat.answer = null; ` + tap + `await wait(100);`,
+			want: holdPage{Says: check, Asks: two, Confirms: true}},
+		{name: "a tap in an ended session", steps: `seat.answer = { error: "session_ended", say: "The session ended. Log in again." }; ` + tap + `await wait(100); el.approve.disabled = false; ` + tap + `await wait(100);`,
+			want: holdPage{Says: "The session ended. Log in again.", Asks: one}},
 
 		// A click without a press opens the confirmation, whose button decides.
 		{name: "an activation", steps: `await click(0); await wait(100);`, want: holdPage{Says: check, Asks: one, Confirms: true}},
@@ -288,6 +354,8 @@ func TestSeatHoldScriptRuns(t *testing.T) {
 			want: holdPage{Says: check, Asks: one, Confirms: true}},
 		{name: "an activation after a finger", steps: held + `await lift({ clientX: 400 }); await click(0); await wait(100);`,
 			want: holdPage{Says: check, Asks: []string{"approve", "approve"}, Confirms: true}},
+		{name: "an activation with a click of its own, after a tap", steps: tap + `await wait(100); await fire(el["confirm-cancel"], "click", { detail: 1 }); await wait(500); await click(1); await wait(100);`,
+			want: holdPage{Says: check, Asks: two, Confirms: true}},
 		{name: "an activation confirmed", steps: `await click(0); await wait(1000); await fire(el["confirm-go"], "click", { detail: 0 });`,
 			want: holdPage{Says: done, Gets: []string{"click required"}, Asks: one, Sent: []string{"challenge 1"}}},
 
@@ -327,7 +395,7 @@ func TestSeatHoldScriptRuns(t *testing.T) {
 			if want.Button == "" && !tc.twoSteps {
 				want.Button = "idle"
 			}
-			want.Marked = len(want.Sent) > 0
+			want.Marked = len(want.Sent) > 0 || want.Waits
 			if got.Marked != want.Marked || got.Says != want.Says || got.Button != want.Button || got.Confirms != want.Confirms ||
 				!slices.Equal(got.Gets, want.Gets) || !slices.Equal(got.Asks, want.Asks) || !slices.Equal(got.Sent, want.Sent) {
 				t.Errorf("the page came to\n%+v, want\n%+v", got, want)

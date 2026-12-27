@@ -1241,24 +1241,33 @@ How it is built (G9), where the points above left a choice:
   confirm button, asks one assertion with `allowCredentials` holding only the
   session's credential. The script takes no click of the confirm button for
   700 ms after it appears, so that a second quick tap, or a click that comes
-  late, decides nothing wherever it lands. On a control card that only allows a desk operation
-  (`window`, `renew`, `start`, `unlock`) Approve is one press and hold instead:
-  the press asks the challenge once it has lasted 300 ms, so that a tap or a
-  scroll takes none of the room at the gate, and the release of a hold of 800 ms
-  that has its challenge asks the assertion within that same event, as phone
-  browsers require. It is not proven that every phone browser takes the end of a
-  long press for a gesture of the user. So an assertion that a hold asked and
-  that is refused (`NotAllowedError`) within 700 ms, before the owner can have
-  answered, opens the two steps with a new challenge, whose confirm button is a
-  plain tap; on a page whose card changed it does not. A later refusal, or one of
-  the confirm button's own, is a cancel.
-  Any other end of the press, such as a mouse whose pressed buttons are no longer
-  exactly the main one, or a hold that has been ready for 10 seconds, sends
-  nothing and forgets the challenge in the page;
-  the seat drops it when the next one is asked or when it expires. The page asks
-  its challenges one after the other, so that the one the seat keeps is the last
-  one asked. A click without a press (a screen reader, a switch control) opens
-  the two steps. The routes and what they check are the same for both.
+  late, decides nothing. At 390 and 320 px the button also starts below the
+  place where Approve was, but it can stand where Deny was.
+  On a control card that only allows a desk operation (`window`, `renew`,
+  `start`, `unlock`) Approve is one press and hold, or a tap and the two steps.
+  The press asks the challenge once it has lasted 300 ms, so that a quick scroll
+  takes none of the room at the gate, and the release of a hold of 800 ms that
+  has its challenge asks the assertion within that same event, as phone browsers
+  require. A press of a finger, a mouse, Space or Enter that ends on the button
+  within 300 ms is a tap: it opens the two steps with a challenge of its own, and
+  the browser's click after it is not taken again. A click without a press, as a
+  screen reader may send, opens them too. So a phone that refuses the passkey
+  late, and a tool that sends a short tap, have a way to approve. No assistive
+  tool has been tried on a real phone. While a request, a hold or a confirmation
+  goes on, a tap opens nothing.
+  It is not proven that every phone browser takes the end of a long press for a
+  gesture of the user. So an assertion that a hold asked and that is refused
+  (`NotAllowedError`) within 700 ms, before the owner can have answered, opens
+  the two steps with a new challenge, whose confirm button is a plain tap; on a
+  page whose card changed it does not. A later refusal is a cancel whose words
+  name the tap, and a refusal of the confirm button's own is a cancel.
+  Any other end of the press sends nothing and forgets the challenge in the page:
+  a release between a tap and the hold, a move off the button, a scroll, a second
+  finger or key, a mouse whose pressed buttons are no longer exactly the main
+  one, and a hold that has been ready for 10 seconds. The seat drops the
+  challenge when the next one is asked or when it expires. The page asks its
+  challenges one after the other, so that the one the seat keeps is the last one
+  asked. The routes and what they check are the same for both ways.
   `POST /api/decide` burns the kept decision first,
   takes the assertion only for its id and the session's credential, and
   sends the kept frame.

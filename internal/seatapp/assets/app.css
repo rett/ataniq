@@ -982,8 +982,10 @@ a[href="/login/"],
 }
 
 /*
- * Approve by one press and hold. Its three words stand in one place and only
- * that of the moment is seen, so the button keeps its size under the finger. A
+ * Approve by one press and hold, or by a tap and the confirmation: the second
+ * line says so, and both lines fit the height of the other buttons that decide.
+ * Its three words stand in one place and only that of the moment is seen, so the
+ * button keeps its size under the finger. A
  * long press neither selects text nor opens the browser's menu, and a finger
  * that moves up or down still scrolls. The fill shows how far the hold is; it
  * only darkens the slab, so the words keep their contrast. Where less motion is
@@ -994,6 +996,8 @@ a[href="/login/"],
   display: grid;
   align-items: center;
   overflow: hidden;
+  padding: 4px 20px;
+  line-height: 1.2;
   -webkit-touch-callout: none;
   -webkit-user-select: none;
   user-select: none;
@@ -1004,6 +1008,12 @@ a[href="/login/"],
   grid-area: 1 / 1;
   position: relative;
   visibility: hidden;
+}
+
+.hold small {
+  display: block;
+  font-size: 1rem;
+  font-weight: 400;
 }
 
 .hold[data-hold="idle"] > .hold-idle,
