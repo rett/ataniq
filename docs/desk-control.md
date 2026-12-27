@@ -1509,7 +1509,9 @@ each:
 - `submitted` means that the whole message was sent.
 - It delivers at most one message for one message ID.
 - Its status says it takes messages only when the lead's runtime, version,
-  permission mode and settings digest match a row of its send table.
+  permission mode, settings digest and environment digest match a row of its
+  send table. The table has one row, a candidate for the Claude lead of the dev
+  agent kit (see [the send table](lead-injection.md#the-send-table)).
 
 ### Departures from the send design
 
@@ -1524,8 +1526,8 @@ whole design:
 2. No turn rule. The expected turn is recorded as zero.
 3. Permission prompts are not routed to the seat. Send is offered only for a
    lead whose client denies instead of prompting and whose settings deny the
-   three dialog tools, matched by runtime, version, permission mode and
-   settings digest in the holder's send table. The check that no permission
+   three dialog tools, matched by runtime, version, permission mode, settings
+   digest and environment digest in the holder's send table. The check that no permission
    request is outstanding has no source. The fence's own recognizer of a
    dialog is the only guard.
 4. A candidate row in a dev build stands in for the full qualification of a

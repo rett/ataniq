@@ -64,9 +64,9 @@ in a release build.
   In canary mode with `--inject` and a deliverer, the holder delivers one
   message at a time through that library's fence and answers with a result.
   The managed holder of a dev launch build does too, but only for a start
-  whose runtime, version, permission mode and settings file the send table
-  takes (see [In a dev launch build](#in-a-dev-launch-build)). The table has
-  no row yet;
+  whose runtime, version, permission mode, settings file and environment the
+  send table takes (see [In a dev launch build](#in-a-dev-launch-build)). The
+  table has one row, a candidate;
 - idle classification: the holder always reports `unknown`, and does not use
   that library's classifier. This holds in canary mode too: the fence reads the
   screen itself, inside a delivery, and the reported fact stays `unknown`;
@@ -693,10 +693,18 @@ two may run for one project.
 The inject part gives the holder's `inject` handler a deliverer, so that the
 daemon's send reaches the lead, only when the send table
 (`internal/inject/sendtable`) takes the start's runtime, version, permission
-mode and managed settings SHA-256. Each comes from what the start itself
-verified, never from a field a lead could write: the runtime and the version
-of root's inputs, the settings digest the start checked against the file it
-hashed, and the permission mode of the start card. The mode counts only when
+mode, managed settings SHA-256 and environment SHA-256. Each comes from what
+the start itself verified, never from a field a lead could write: the runtime
+and the version of root's inputs, the settings digest the start checked
+against the file it hashed, the permission mode of the start card, and the
+environment of root's inputs file. The environment is every entry of
+`agent.env`, name and value, and the terminal's `TERM`, `COLORTERM` and `LANG`,
+an empty one included. `TZ` is left out, because it differs by machine and only
+moves the text of a clock, and so are the variables that the profile itself
+sets. The agent gets these and the profile's own variables, nothing else. The
+pinned profile digest covers the names and values of `agent.env` and only the
+names of the terminal's variables; the approved SHA-256 of the inputs file
+covers their values. The mode counts only when
 the agent's arguments are exactly the agent kit's form: after the agent's
 path, `--model=`, `--effort=` and `--permission-mode=` with a value that is
 not empty and the flags `--strict-mcp-config` and `--continue`, in any order
@@ -715,7 +723,10 @@ judged late writes it too, and only the holder's event log, with the line
 (it never turned on, or it stopped at that judgement). The line says nothing
 else, and a
 refused start writes none, so it appears for a started lead only. The send
-table has no row yet, so no holder takes messages yet.
+table has one row, a candidate, which counts only in this build: the Claude
+lead as the dev agent kit starts it. A lead that differs from it in one of the
+five parts takes no messages, a lead started before the kit set the visible
+cursor included (see [the send table](lead-injection.md#the-send-table)).
 
 With a match, the part turns sending on once the start was released. The
 status says `takes_messages` exactly while sending is on, the start has not

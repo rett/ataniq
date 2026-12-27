@@ -6,8 +6,9 @@ package main
 // of managed_seam_linux.go). It is never in a release build. It gives the
 // holder's inject handler a deliverer for the managed session, so that the
 // daemon's lead.send reaches the lead, but only when the send table
-// (sendtable.Sendable) accepts the start's runtime, version, permission mode
-// and managed settings file:
+// (sendtable.Sendable) accepts the start's runtime, version, permission mode,
+// managed settings file and environment. The table has one row, a candidate:
+// the provider lead of the dev agent kit. The parts of the key:
 //
 //   - the runtime and the version are those of the inputs that the managed
 //     start judged;
@@ -19,7 +20,10 @@ package main
 //     (modeInArgv). This rule is stricter than the daemon's dev define,
 //     which only judges whether a definition's card and arguments agree and
 //     sends nothing: the holder decides what may be sent, and a word that
-//     merely equals the mode may be the value of another option.
+//     merely equals the mode may be the value of another option;
+//   - the environment is the agent's own entries of the managed file and the
+//     terminal's TERM, COLORTERM and LANG, as one SHA-256 (injectKey says what
+//     the start checks of them).
 //
 // None of them is a field a lead could write. A missing card, an empty mode,
 // arguments that are not in the kit's form or do not carry the card's mode
@@ -226,10 +230,30 @@ func statusHooks(hooks []session.OSCHook) int {
 }
 
 // injectKey is the send key of the start, from what the start verified: the
-// inputs' runtime, version and managed settings SHA-256, and the permission
-// mode of the managed file's card when the agent's arguments carry it. It
-// returns the key and "", or the code word of the check that refused it:
-// injectNoCard or injectBadArgv.
+// inputs' runtime, version and managed settings SHA-256, the permission mode of
+// the managed file's card when the agent's arguments carry it, and the SHA-256
+// of the environment. It returns the key and "", or the code word of the check
+// that refused it: injectNoCard or injectBadArgv.
+//
+// The environment is the agent's own entries (agent.env of root's file) and
+// TERM, COLORTERM and LANG of the terminal, an empty value included, because
+// they decide what the lead draws. TZ stays out: it differs by machine and only
+// moves the text of a clock. What the start checks of them:
+//
+//   - JudgeManaged takes agent.env of root's file into Inputs.AgentEnv, and the
+//     profile refuses a repeated name and a reserved one, TERM, COLORTERM and
+//     LANG among them;
+//   - the agent gets the profile's own variables and these, nothing else,
+//     because the plan clears the environment (ExtraEnv);
+//   - the names and values of agent.env are part of the profile digest, and the
+//     start refuses a plan whose digest is not the pinned one. Of the terminal's
+//     variables that digest holds the names only. Their values are in root's
+//     file, and the start refuses a file whose SHA-256 is not the approved one.
+//
+// So the key names what the agent really got, and no field a lead could write.
+// The variables that the profile itself sets are not in the key. Nor does it cover
+// the client's own settings in the lead's home or the values of the model and
+// effort arguments, which may also change what the lead draws.
 func injectKey(mi sandboxstart.ManagedInputs) (sendtable.SendKey, string) {
 	m, err := managedprovision.Decode(mi.Raw)
 	if err != nil || m.Card == nil {
@@ -243,9 +267,14 @@ func injectKey(mi sandboxstart.ManagedInputs) (sendtable.SendKey, string) {
 		return sendtable.SendKey{}, injectBadArgv
 	}
 	in := mi.Inputs
+	env := make([]string, 0, len(in.AgentEnv)+3)
+	for _, e := range in.AgentEnv {
+		env = append(env, e.Name+"="+e.Value)
+	}
+	env = append(env, "TERM="+in.Terminal.Term, "COLORTERM="+in.Terminal.ColorTerm, "LANG="+in.Terminal.Lang)
 	return sendtable.SendKey{
 		Runtime: in.Runtime, Version: in.RuntimeVersion, PermissionMode: mode,
-		SettingsSHA256: in.Sources.ManagedSettingsSHA256,
+		SettingsSHA256: in.Sources.ManagedSettingsSHA256, AgentEnvSHA256: sendtable.EnvSHA256(env),
 	}, ""
 }
 
