@@ -520,8 +520,22 @@ func TestResultsFolder(t *testing.T) {
 	l.must(p.WriteResults(l.results))
 }
 
+// lines returns the journal: what is noted of results that were written, or all
+// the rest.
+func (l *lab) lines(written bool) string {
+	l.t.Helper()
+	var b strings.Builder
+	for line := range strings.Lines(l.read(l.s.Journal + "/" + journalName)) {
+		if strings.Contains(line, `"event":"`+evWritten+`"`) == written {
+			b.WriteString(line)
+		}
+	}
+	return b.String()
+}
+
 // TestResultNotWritten: whatever keeps a result from being written, GitHub, the
-// journal and the outcomes are as in a start that wrote it. Nothing that is
+// journal and the outcomes are as in a start that wrote it, but for the line that
+// says that a result was written. Nothing that is
 // there is changed, no part of a file is left, and the same command writes the
 // result once that is possible.
 func TestResultNotWritten(t *testing.T) {
@@ -532,7 +546,7 @@ func TestResultNotWritten(t *testing.T) {
 		if l.pushes() != 1 || l.gh.starts != 1 {
 			t.Errorf("%d pushes, %d starts", l.pushes(), l.gh.starts)
 		}
-		return shownAs(t, out), l.read(l.s.Journal + "/" + journalName)
+		return shownAs(t, out), l.lines(false)
 	}
 	good := withResults(t)
 	outcomes, journal := push(good)

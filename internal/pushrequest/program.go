@@ -23,6 +23,8 @@ type Program struct {
 	emit func(Outcome) error
 	// results is nil unless WriteResults was called.
 	results *results
+	// journal is the open journal of this start, for the notes about results.
+	journal *journal
 	// seen is what this start last read of GitHub's develop.
 	seen reading
 	// rules are set by protect.
@@ -78,7 +80,7 @@ func (p *Program) say(o Outcome) error {
 	o.ForReview, p.forReview = p.forReview, nil
 	err := p.emit(o)
 	if p.results != nil {
-		p.results.add(o, p.seen)
+		p.writeResult(o)
 	}
 	return err
 }
@@ -99,6 +101,7 @@ func (p *Program) open(ctx context.Context, writable bool) (*session, error) {
 	if p.results != nil {
 		j.seen = &p.seen
 	}
+	p.journal = j
 	var opts []mirror.Option
 	if p.s.MirrorOwner != nil {
 		opts = append(opts, mirror.OwnedBy(*p.s.MirrorOwner))

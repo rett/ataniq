@@ -454,7 +454,7 @@ the content alone: the first 32 hex digits of the SHA-256 of the file as it is
 with 32 zeros for its own `nonce`. So the same outcome always gives the same file,
 and any other outcome, or the same one of another request, gives another file. A
 second delivery of the same file does no harm. After its delivery you can remove
-a file.
+a file: the journal notes that it was written, and no start writes it again.
 
 **No file** comes from `ready`, `no-request` and `busy`, and from an outcome that
 belongs to no request: a commit that no request names, a stop before the request
@@ -490,14 +490,28 @@ You need not deliver a new `run-waits` that says nothing new.
 
 A start with `--results` notes `failed` and `develop` in its journal lines, or a
 later start could not write the same file again. For a line that a start without
-the option wrote, `develop` stays empty, and so does `failed` of `run-failed`.
+the option wrote, `develop` stays empty, and so does `failed` of `run-failed`. The
+line also names the request that the result answers (`result_for`). After the file is
+whole on the disk, a line `result-written` notes it with the nonce of the delivery.
 
-**When a result cannot be written**, for example on a full disk, the push, the
-journal and the printed outcomes are the same as ever. Standard error says which
-word it was, and the exit status is 3. No part of a file is left, and a file of
-the same name with another content is not replaced. Make room and start the same
-command again. `run-started` is said only once: use `verdict` for the state of
-the run.
+**When a result cannot be written**, for example on a full disk, the push, what the
+journal says of it and the printed outcomes are the same as ever. Standard error says
+which word it was, and the exit status is 3. No part of a file is left, and a file of
+the same name with another content is not replaced. Make room, then start `push` or
+`verdict` with `--results` again, without a commit. It first writes each missing file
+with a final word: `pushed`, `run-passed`, `run-failed`, `branch-deleted` and every
+refusal that ends its request. You need not know which commit it was.
+
+- It is the same file with the same `NONCE`, also when a crash came between the file
+  and its note in the journal.
+- It writes only what a start with `--results` was to give out. What a start without
+  the option noted is not made up for.
+- A `run-passed` is left out when another run of that commit failed since.
+- Any other word is not final. Start the same command again for it. `run-started` is
+  said only once: use `verdict` for the state of the run.
+
+When the file is there and only its note failed, standard error says that too, and the
+start makes no further effect, because the journal took no line.
 
 ## What people write
 
@@ -606,7 +620,11 @@ moves on to another content of that path, or the older one stays accepted.
   skip the runs of a push. The word becomes `run-broken` (`start-lost`).
 - **`stopped` with an error about the journal.** The journal is never repaired
   by guessing. Only a last line that a crash cut off is removed. Do not delete the
-  journal: it is what makes a push happen once.
+  journal, and do not move it away: it is what makes a push happen once.
+- **`stopped` because the journal is full.** It holds at most 64 MiB. In the last 1 MiB
+  `push` and `push again` stop before they do anything. Keep the journal, stop pushing,
+  and settle what is open with `verdict`. `status` and `check` work as before. There is
+  no command yet that starts a new journal: that needs a change of this program.
 
 ## Limits
 

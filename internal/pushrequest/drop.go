@@ -160,7 +160,7 @@ func (s *session) drop(ctx context.Context, r *request) error {
 func (s *session) noteDrop(r *request, event, detail, origin string) error {
 	same := r.drop != nil && r.drop.Event == event && r.drop.Detail == detail && r.drop.Origin == origin
 	if !same {
-		if err := s.j.note(entry{Event: event, Nonce: r.Nonce, Branch: r.Feature, Detail: detail, Origin: origin}); err != nil {
+		if err := s.j.note(entry{Event: event, Nonce: r.Nonce, Branch: r.Feature, Detail: detail, Origin: origin, For: r.answer}); err != nil {
 			return err
 		}
 		s.p.step("delete-told")

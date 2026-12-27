@@ -18,6 +18,9 @@
   `push again COMMIT`, `verdict` and `status`.
   With `--results DIR`, for all but `check` and `status`, it also writes each
   outcome of a request as a file that `ataniq-intake deliver --kind result`
-  takes, with the nonce of the request in it, and delivers nothing itself.
+  takes, with the nonce of the request in it, and delivers nothing itself. A file
+  with a final word that could not be written is written by the next start of
+  `push` or `verdict` with that option, and one that was written never comes back.
+  A full journal stops new pushes and is kept: what is open can still be settled.
   Nothing starts it yet and it is in no release: the coordinating lead or the
   owner builds and runs it by hand.

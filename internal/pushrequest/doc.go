@@ -83,7 +83,10 @@
 // request. The time in it is the one of the journal line that the outcome comes
 // from. Such a start notes in its journal lines what else a result needs: the
 // fitted names of the jobs that did not pass, and GitHub's develop as it was
-// read. So a later start writes the same file again. The names of the jobs come
+// read. It notes too for which request a result is wanted, and each file once it
+// is whole on the disk. So a later start writes the same file when a final word has
+// none yet, and never again one that was written: somebody may have taken it away
+// for its delivery. The names of the jobs come
 // from the workflow file of the commit and leave this package only in the small
 // alphabet of a result. A result that cannot be written changes nothing: the
 // error waits in [Program.ResultsErr] until the command is done. Nothing here
