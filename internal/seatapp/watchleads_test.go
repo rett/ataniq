@@ -494,6 +494,10 @@ func TestSeatLeadsStreamSharesTheLimits(t *testing.T) {
 		r.streamAsync(ctx, streamOK, s), r.streamAsync(ctx, leadsOK, s), r.streamAsync(ctx, leadsOK, s2),
 	}
 	r.waitStreams(t, 3)
+	// Each gives back its handshake only once its first write has returned.
+	// Until then a fourth is refused at the handshake, in the same words,
+	// and does not count among the minute's opens.
+	r.waitHandshakes(t, 0)
 	r.daemon.mu.Lock()
 	credential := r.daemon.loginRes.Credential
 	r.daemon.mu.Unlock()

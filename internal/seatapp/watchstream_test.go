@@ -937,9 +937,13 @@ func TestSeatStreamPerCredentialAndGlobalLimits(t *testing.T) {
 	defer cancel()
 	s1, s2 := r.login(t), r.login(t)
 	var outs []<-chan *httptest.ResponseRecorder
+	// A stream counts as open before it gives back its handshake, which it
+	// does once its first write has returned. Each is waited for, so that the
+	// refusals below are the open streams' and not the handshakes'.
 	for i, c := range []*http.Cookie{s1, s2, s1} {
 		outs = append(outs, r.streamAsync(ctx, streamOK, c))
 		r.waitStreams(t, i+1)
+		r.waitHandshakes(t, 0)
 	}
 	w := r.streamDo(context.Background(), streamOK, nil, s2)
 	if w.Code != 429 || w.Body.String() != streamTextLimited || w.Header().Get("Retry-After") != "25" {
@@ -958,6 +962,7 @@ func TestSeatStreamPerCredentialAndGlobalLimits(t *testing.T) {
 			outs = append(outs, r.streamAsync(ctx, streamOK, c))
 			n++
 			r.waitStreams(t, n)
+			r.waitHandshakes(t, 0)
 		}
 	}
 	r.daemon.mu.Lock()
@@ -1659,12 +1664,14 @@ func TestSeatStreamDeadlines(t *testing.T) {
 	// for it but the cutoff, and the heartbeat goes out.
 	ft.advance(streamBeat)
 	<-dw.wrote
+	// The heartbeat's timer is armed again only once its write has returned,
+	// with the cutoff set back.
+	waitTimers(t, ft, 3)
 	set, wrote = dw.last()
 	if !wrote.Equal(entry.Add(3*time.Second+streamBeat+streamWrite)) || !set.Equal(cutoff) {
 		t.Errorf("a heartbeat after a quiet gap: write %v, then %v", wrote.Sub(entry), set.Sub(entry))
 	}
 	// A write that begins 3 seconds before the cutoff has those 3 seconds.
-	waitTimers(t, ft, 3)
 	r.clock.Advance(cutoff.Add(-3 * time.Second).Sub(r.clock.Now()))
 	wd.set(func(st *WatchState) { st.Version = "bb" })
 	<-dw.wrote
