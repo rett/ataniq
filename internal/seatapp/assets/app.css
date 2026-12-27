@@ -822,6 +822,15 @@ h1,
   padding-top: 12px;
 }
 
+.fact-group > .panel + div.panel {
+  margin-top: 12px;
+}
+
+.fact-group > .readonly {
+  margin: 12px 4px 0;
+  padding: 0 0 0 12px;
+}
+
 .fact-group .cards {
   padding: 4px 16px;
 }
@@ -920,6 +929,7 @@ a[href="/login/"],
 #watch-status a,
 #words + p a,
 #retry,
+.facts dd a,
 .panel > a,
 .ends a {
   display: inline-block;
@@ -1009,7 +1019,7 @@ legend {
   font-weight: 700;
 }
 
-legend + * {
+legend ~ * {
   clear: both;
 }
 
@@ -1023,8 +1033,9 @@ legend + * {
   cursor: pointer;
 }
 
-.check:not(:last-child) {
-  border-bottom: 1px solid var(--line);
+.check + .check,
+.options > li + li {
+  border-top: 1px solid var(--line);
 }
 
 .check > :not(input) {
@@ -1032,7 +1043,6 @@ legend + * {
 }
 
 .check input {
-  flex: none;
   width: 24px;
   height: 24px;
   margin: 0;
@@ -1058,6 +1068,7 @@ textarea {
   font: inherit;
 }
 
+button.stop,
 button.deny {
   background: transparent;
   color: var(--stop);
@@ -1093,26 +1104,22 @@ button.quiet {
   border-color: var(--muted);
 }
 
+button + button.quiet {
+  margin-top: 8px;
+}
+
 .leave {
   margin-top: 32px;
 }
 
 /*
- * The new-project pages: one question block per question, each choice a
- * row of at least 44 px with a real radio or checkbox, its label and its
- * one-line example. The owner's own words are quoted, in the text colour.
+ * The new-project pages: a panel for each question, each choice a row of it
+ * with a real radio or checkbox, its label and its one-line example, as a
+ * sign-off on a card has. The owner's own words are quoted, in the text colour.
  */
-.note-line {
-  padding: 8px 12px;
-  border-left: 4px solid var(--line);
-}
-
-.progress {
-  font-weight: 700;
-}
-
-.question {
-  margin: 0 0 24px;
+.question legend {
+  font-size: 1.25rem;
+  line-height: 1.25;
 }
 
 .options {
@@ -1121,33 +1128,8 @@ button.quiet {
   list-style: none;
 }
 
-.option {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 12px;
-  align-items: flex-start;
-  min-height: 44px;
-  padding: 10px 0;
-  border-bottom: 1px solid var(--line);
-  cursor: pointer;
-}
-
-.option input {
-  flex: none;
-  width: 24px;
-  height: 24px;
-  margin: 0;
-  accent-color: var(--seat);
-}
-
 .choice {
   font-weight: 700;
-}
-
-.example {
-  flex-basis: 100%;
-  padding-left: 36px;
-  color: var(--muted);
 }
 
 input[type="text"] {
@@ -1168,15 +1150,9 @@ q.owners {
   font-style: italic;
 }
 
-#keep,
-#discard-link,
-#project-list,
-#project-page,
-#see-plan,
-.facts dd a {
-  display: inline-block;
-  min-height: 44px;
-  padding: 10px 0;
+/* A line that is a block already needs no line break after it. */
+.meta + br {
+  display: none;
 }
 
 /* The plan page: a milestone is a native details element, its tasks an
@@ -1184,15 +1160,15 @@ q.owners {
    the words, never a colour. */
 details.milestone {
   margin: 0 0 12px;
-  border: 1px solid var(--line);
-  background: var(--field);
+  border-radius: 6px;
+  background: var(--panel);
 }
 
 details.milestone > summary {
   min-height: 44px;
-  padding: 10px 12px;
+  padding: 12px 16px;
   cursor: pointer;
-  font-weight: 600;
+  font-weight: 700;
 }
 
 details.milestone > summary:focus-visible {
@@ -1200,9 +1176,9 @@ details.milestone > summary:focus-visible {
   outline-offset: 2px;
 }
 
-details.milestone .goal,
-details.milestone .tasks {
-  margin: 0 12px 12px;
+details.milestone > :not(summary) {
+  margin: 0 16px;
+  padding-bottom: 16px;
 }
 
 .tasks li {
@@ -1210,24 +1186,26 @@ details.milestone .tasks {
 }
 
 ul.plain {
+  margin: 0 0 16px;
   padding-left: 1.25rem;
 }
 
-.binds,
-.always {
-  font-weight: 600;
+.fact-group ul.panel.plain {
+  padding-left: 2.25rem;
 }
 
-button.stop {
-  background: transparent;
-  color: var(--stop);
-  border-color: var(--stop);
+/* What gives no permission. */
+.binds {
+  font-weight: 700;
 }
 
 #send,
-#finish-go,
-#start-project-go,
 #discard-go {
+  margin: 16px 0;
+}
+
+/* A warning inside a form, between its sentence and its button. */
+form > p.panel {
   margin: 0 0 16px;
 }
 
