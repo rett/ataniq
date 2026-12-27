@@ -187,6 +187,27 @@ func TestLauncherClient(t *testing.T) {
 	recLine := strings.TrimSuffix(line, "\n")
 	ctx := context.Background()
 
+	t.Run("HolderBootLimit", func(t *testing.T) {
+		const limit = 123456789012345
+		s := newScript(t, func(kind byte, req brokerwire.Request) (*brokerwire.OK, *brokerwire.Refused, bool) {
+			return &brokerwire.OK{State: stateBody(holder, true)}, nil, false
+		})
+		c, err := client.New(client.Config{Dial: s.dial, Peers: &peercred.Fake{Cred: s.peer}, BootLimitNS: limit})
+		if err != nil {
+			t.Fatal(err)
+		}
+		l, err := c.LaunchWithSecret([]byte(line), testSecret(), testDefinition())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := l.Start(ctx, leadunit.Spec{Unit: holder}); err != nil {
+			t.Fatal(err)
+		}
+		if got := s.last().req.(*brokerwire.StartHolderRequest).BootLimitNS; got != limit {
+			t.Fatalf("got boot limit %d, want %d", got, limit)
+		}
+	})
+
 	t.Run("OpsOverPipe", func(t *testing.T) {
 		s := newScript(t, func(kind byte, req brokerwire.Request) (*brokerwire.OK, *brokerwire.Refused, bool) {
 			switch kind {

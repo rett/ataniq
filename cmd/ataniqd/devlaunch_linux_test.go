@@ -410,7 +410,7 @@ func TestDevLaunchLeadHandoverCommand(t *testing.T) {
 	if code := a.run([]string{"lead-handover"}); code != leaddaemon.ExitOK || stderr.Len() != 0 {
 		t.Fatalf("exit %d, standard error %q", code, stderr.String())
 	}
-	if want := "lead-handover format=1 auth=3-3\n"; out.String() != want {
+	if want := "lead-handover format=2 auth=3-3\n"; out.String() != want {
 		t.Fatalf("printed %q, want %q", out.String(), want)
 	}
 	for _, args := range [][]string{{"extra"}, {""}, {"--help"}, {"--managed", "/etc/managed.json"}} {
@@ -429,7 +429,7 @@ func TestDevLaunchLeadHandoverCommand(t *testing.T) {
 // which leads it can take back, beside each repeated banner line, so that a
 // journal that was cut still has it.
 func TestDevLaunchHandoverLineRepeats(t *testing.T) {
-	const line = "ataniqd: managed-handover format=1 auth=3-3\n"
+	const line = "ataniqd: managed-handover format=2 auth=3-3\n"
 	cfg, clock, log := startRig(t)
 	stop, err := devLaunchBegin(cfg, fixtureState(t))
 	if err != nil {

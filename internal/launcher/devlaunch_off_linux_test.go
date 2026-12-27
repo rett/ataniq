@@ -12,6 +12,18 @@ import (
 	"ataniq/internal/launcher/brokerwire"
 )
 
+func TestReleaseRefusesHolderBootLimit(t *testing.T) {
+	rg := newRig(t)
+	line, _ := testRecord(t, recOpts{})
+	ok, ref := rg.call(brokerwire.KindStartHolder, &brokerwire.StartHolderRequest{
+		Seq: rg.next(), Line: line, HolderSecret: rigSecret, Definition: rigDefinition(), BootLimitNS: 1,
+	})
+	rg.mustRefuse(ok, ref, brokerwire.CodeMalformed)
+	if rg.starts() != 0 {
+		t.Fatal("release launcher accepted a dev start")
+	}
+}
+
 // The release half of the profile seam. A release build's record is signed, so
 // the fixture is the record the tests have always used, and the seam returns
 // exactly what they used before it existed. The dev half is
