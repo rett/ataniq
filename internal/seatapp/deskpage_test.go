@@ -204,7 +204,7 @@ func TestStyleSheetDeskPage(t *testing.T) {
 		"\n.ask {":              {"display: block;", "min-height: 44px;", "color: var(--fg);"},
 		"\n.ask .what {":        {"text-decoration: underline;"},
 		"\n.stack {":            {"gap: 12px;", "list-style: none;"},
-		"\n.fact-group .acts {": {"background: var(--panel);", "border-radius: 6px;"},
+		"\n.fact-group .acts {": {"background: var(--panel);", "border-radius: 6px;", "margin-top: -12px;"},
 		"\n.strip .meta,\n.fact-group > p .meta {": {"display: inline;"},
 	} {
 		rule := ruleOf(t, css, head)

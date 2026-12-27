@@ -692,9 +692,10 @@ pre {
   padding: 16px;
 }
 
+/* Two corners deep under the facts' panel, so the two are one. */
 .fact-group .acts {
-  margin-top: -6px;
-  padding: 10px 16px 16px;
+  margin-top: -12px;
+  padding: 16px;
   border-radius: 6px;
   background: var(--panel);
 }
