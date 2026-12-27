@@ -6,10 +6,11 @@
 // Git and GitHub, and the files that the operator and the owner wrote. The
 // request is a claim. Everything it says is compared with the bare mirror that
 // ataniq-intake collects into, or with what GitHub answers at that moment. The
-// mirror is only read. The program runs git in a temporary bare repository that
-// borrows the mirror's objects, so what it fetches from GitHub never enters the
-// mirror, and no configuration, hook, graft or replaced object of anybody is
-// used (see package gitenv).
+// mirror is only read. The program runs git in a bare repository that it makes
+// for one start, in a folder beside the journal. It borrows the mirror's
+// objects, so what it fetches from GitHub never enters the mirror, and no
+// configuration, hook, graft or replaced object of anybody is used (see package
+// gitenv). A start that takes the lock removes what killed ones left there.
 //
 // # The order
 //

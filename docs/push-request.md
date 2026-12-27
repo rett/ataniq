@@ -48,7 +48,7 @@ ataniq-push-request --settings FILE status [COMMIT]
 ```
 
 - `check` makes the checks that need this machine only. It opens no key and no
-  token, uses no network and writes nothing to the journal. The scanners run.
+  token, uses no network and adds no line to the journal. The scanners run.
 - `push` makes all checks and then the push. For a request that is done it gives
   the noted outcome and does nothing, but for a merged branch that is still there
   (see [below](#the-branch-of-a-merged-feature)).
@@ -103,7 +103,7 @@ an unknown, repeated or missing key is refused.
 | `github`, `remote` | The repository, and its ssh remote. The two must name the same one |
 | `deploy_key`, `token_file` | Plain files of the running user with mode 0600, not links. The token needs to read and start workflow runs, nothing more |
 | `known_hosts` | The host keys of GitHub. ssh accepts no other |
-| `journal` | A folder of the running user with mode 0700 |
+| `journal` | A folder of the running user with mode 0700, on a disk with room for what one push adds (see [the work folder](#the-work-folder)) |
 | `acceptance` | [The owner's acceptance file](#the-owners-acceptance-file). It may be missing |
 | `judged_paths` | Every file outside `.github/` that a job with a write token runs. A folder stands for all files in it |
 | `workflow`, `jobs` | The file name of the test workflow in `.github/workflows/`, and the names of the jobs that must have passed |
@@ -112,6 +112,16 @@ an unknown, repeated or missing key is refused.
 
 The workflow must allow a start by hand (`workflow_dispatch`) and must run by
 itself on a push to `develop`.
+
+### The work folder
+
+Each start but `status` works in a new folder below `work` in the journal folder. It
+holds what is new for the scanners, so commits that are not public yet, and is
+removed at the end. A start that is killed leaves it there. The next `push`,
+`push again` or `verdict` removes it at its start, under its lock: only a real folder
+of that place with a name of the form `ataniq-push-NUMBER`, the running user as its
+owner and mode 0700, and never one that a `check` still uses. `check` removes only its
+own.
 
 ### The scanners
 

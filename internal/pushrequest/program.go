@@ -28,7 +28,6 @@ type Program struct {
 	sleep func(context.Context, time.Duration) error
 	from  string // the URL that refs and develop are read from
 	ssh   string
-	tmp   string
 	step  func(name string)
 	// apiFor, when set, changes the GitHub client after it is made.
 	apiFor func(*api)
@@ -74,11 +73,18 @@ func (p *Program) say(o Outcome) error {
 	return err
 }
 
-// open starts a session: the journal, the mirror and the work repository.
+// open starts a session: the journal, the mirror and the work repository. With
+// writable set the caller holds the lock, and what killed starts left is
+// removed.
 func (p *Program) open(ctx context.Context, writable bool) (*session, error) {
 	j, err := openJournal(p.s.Journal, writable, p.now)
 	if err != nil {
 		return nil, err
+	}
+	if writable {
+		if err := removeLeft(p.s.Journal); err != nil {
+			return nil, err
+		}
 	}
 	if p.results != nil {
 		j.seen = &p.seen
@@ -91,7 +97,7 @@ func (p *Program) open(ctx context.Context, writable bool) (*session, error) {
 	if err != nil {
 		return nil, err
 	}
-	w, err := newWork(ctx, p.git, p.tmp, p.s.Mirror)
+	w, err := newWork(ctx, p.git, p.s.Journal, p.s.Mirror)
 	if err != nil {
 		return nil, err
 	}

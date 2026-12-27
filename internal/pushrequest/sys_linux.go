@@ -20,6 +20,49 @@ func ownerUID(fi fs.FileInfo) (uint32, bool) {
 	return st.Uid, true
 }
 
+// lockWorkDir takes the lock of the folder at path without waiting and returns
+// the function that gives it back. The kernel gives it back when the process
+// ends in any way. errBusy means that a start that lives holds it, and
+// fs.ErrNotExist that another start removed the folder meanwhile.
+func lockWorkDir(path string) (func(), error) {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	fail := func(err error) (func(), error) {
+		unix.Close(fd)
+		return nil, err
+	}
+	if err := flock(fd); err != nil {
+		return fail(err)
+	}
+	var open, there unix.Stat_t
+	if err := unix.Fstat(fd, &open); err != nil {
+		return fail(err)
+	}
+	if err := unix.Lstat(path, &there); err != nil {
+		return fail(err)
+	}
+	if open.Dev != there.Dev || open.Ino != there.Ino {
+		return fail(fs.ErrNotExist)
+	}
+	return func() { unix.Close(fd) }, nil
+}
+
+// flock locks an open file without waiting. errBusy means that somebody else
+// holds the lock.
+func flock(fd int) error {
+	for {
+		switch err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err {
+		case unix.EINTR:
+		case unix.EWOULDBLOCK:
+			return errBusy
+		default:
+			return err
+		}
+	}
+}
+
 // lockFile takes the lock of the file at path without waiting and returns the
 // function that gives it back. The file is made when it is missing and never
 // removed. The kernel gives the lock back when the process ends in any way.
@@ -38,17 +81,8 @@ func lockFile(path string) (func(), error) {
 		unix.Close(fd)
 		return nil, errors.New("the lock is not a plain file of the running user")
 	}
-	for {
-		err = unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB)
-		if err != unix.EINTR {
-			break
-		}
-	}
-	if err != nil {
+	if err := flock(fd); err != nil {
 		unix.Close(fd)
-		if err == unix.EWOULDBLOCK {
-			return nil, errBusy
-		}
 		return nil, err
 	}
 	return func() { unix.Close(fd) }, nil

@@ -40,7 +40,7 @@ const (
 	modeTree = "040000"
 )
 
-// work is a bare repository of its own in a new temporary folder. It borrows
+// work is a bare repository of its own in a new work folder. It borrows
 // the objects of the mirror and holds what is fetched from GitHub, so that the
 // mirror is only read. All commands but the reading of the mirror's refs run
 // here, where no configuration, hook, graft or replacement of anybody is.
@@ -48,16 +48,17 @@ type work struct {
 	git    gitenv.Git
 	dir    string
 	gitDir string
+	// unlock gives back the lock of dir.
+	unlock func()
 }
 
-// newWork makes the repository below the folder parent, or below the usual
-// folder for temporary files when parent is empty.
-func newWork(ctx context.Context, git gitenv.Git, parent, mirrorPath string) (*work, error) {
-	dir, err := os.MkdirTemp(parent, "ataniq-push-")
+// newWork makes the repository in a new work folder of the journal folder.
+func newWork(ctx context.Context, git gitenv.Git, journal, mirrorPath string) (*work, error) {
+	dir, unlock, err := makeWorkDir(journal)
 	if err != nil {
-		return nil, fmt.Errorf("the temporary folder: %w", err)
+		return nil, err
 	}
-	w := &work{git: git, dir: dir, gitDir: filepath.Join(dir, "work.git")}
+	w := &work{git: git, dir: dir, gitDir: filepath.Join(dir, "work.git"), unlock: unlock}
 	fail := func(err error) (*work, error) {
 		w.remove()
 		return nil, err
@@ -84,7 +85,11 @@ func newWork(ctx context.Context, git gitenv.Git, parent, mirrorPath string) (*w
 	return w, nil
 }
 
-func (w *work) remove() { _ = os.RemoveAll(w.dir) }
+// remove removes the folder. What cannot be removed is left for removeLeft.
+func (w *work) remove() {
+	_ = os.RemoveAll(w.dir)
+	w.unlock()
+}
 
 // gitError is the error of a git run. It says which command and how it ended,
 // and nothing that git wrote, because git repeats names that a lead chose.

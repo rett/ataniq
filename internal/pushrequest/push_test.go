@@ -860,7 +860,7 @@ func TestTwoAtOnce(t *testing.T) {
 		var out []Outcome
 		p, err := New(l.s, func(o Outcome) error { out = append(out, o); return nil })
 		if err == nil {
-			p.from, p.ssh, p.tmp = "file://"+l.far, l.dir+"/ssh", l.dir
+			p.from, p.ssh = "file://"+l.far, l.dir+"/ssh"
 			p.sleep = func(context.Context, time.Duration) error { return nil }
 			p.apiFor = func(a *api) { a.base, a.client.Transport = l.gh.server.URL, l.gh.server.Client().Transport }
 			_ = p.Push(context.Background())
@@ -868,6 +868,10 @@ func TestTwoAtOnce(t *testing.T) {
 		done <- out
 	}()
 	<-at
+	// The work folder of the first start stays while it is at work.
+	if l.left = l.inWork(); len(l.left) != 1 {
+		t.Errorf("work folders %q", l.left)
+	}
 	l.want(l.push(), Busy)
 	l.want(l.verdict(""), Busy)
 	l.want(l.again(r.New), Busy)
@@ -875,6 +879,9 @@ func TestTwoAtOnce(t *testing.T) {
 	l.want(<-done, Pushed, RunStarted)
 	if l.pushes() != 1 || l.gh.starts != 1 {
 		t.Fatalf("%d pushes, %d starts", l.pushes(), l.gh.starts)
+	}
+	if left := l.inWork(); len(left) != 0 {
+		t.Errorf("left %q", left)
 	}
 }
 
