@@ -179,10 +179,10 @@ Its format is package `internal/intake/policy`'s. This folder holds three.
   `ordinary` list of `ataniq.policy.json` and holds that no pattern can match
   a path below one of the folders in `confinementFolders` (`policy_test.go`):
   the folders of the limits, the approval, the keys, the gates, the witnesses,
-  the host layout, a lead's environment and records, the intake and the
-  commands that run them, the proxy of the network limit, and the console with
-  its client and its views of approvals, leads and pairing, plus the folders
-  planned for the request channel. The list errs on the side of the owner's
+  the host layout, a lead's environment and records, the intake, the program
+  that pushes to GitHub, the commands that run them, the proxy of the network
+  limit, and the console with its client and its views of approvals, leads and
+  pairing, plus the folders planned for the request channel. The list errs on the side of the owner's
   sign-off. An `owner_first` rule does not excuse a pattern, since it could be
   taken back. Each folder must exist, and a new package of this kind is added
   to the list in the change that makes it. `TestConfinementReach` tests the function
@@ -208,7 +208,8 @@ Its format is package `internal/intake/policy`'s. This folder holds three.
   files, the toolchain and module files, unit, names and template files, the
   instruction files, the folders `deploy`, `qualification`, `packs`,
   `third_party`, `scripts`, `tests` and `.github`, the import guards and the
-  intake's own packages and command are owner-first patterns too.
+  packages and commands of the intake and of the program that pushes to GitHub
+  are owner-first patterns too.
 - **The gates:** with `ataniq-intake.json` the gates of
   `ataniq.policy.json` build the branch's code. Whether they pass in the
   verify view is shown only on the dev server.
