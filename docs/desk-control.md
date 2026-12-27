@@ -225,8 +225,10 @@ The keys stand in four groups with a `│` between them: look (`r`, `n`, `j/k`, 
 `p`), lead (`s`, `x`, `m`, `b`, `i`), window (`w`, `c`) and desk (`q`, `L`). The
 footer names only keys that the desk offers now. Where they do not all fit, it
 drops whole keys and keeps the others in their groups. It keeps them in this
-order: `r`, `n`, `j/k`, `q`, `v`, `w`, `s`, `x`, `m`, `b`, `i`, `c`, `L`, `p`. A key
-that the footer has no room for works all the same.
+order: `r`, `n`, `j/k`, `q`, `v`, `c`, `L`, `x`, `b`, `w`, `s`, `m`, `i`, `p`. So `p`
+goes first, and the keys that only take power away (`q`, `c`, `L`, `x`, `b`) stay
+longer than those that ask for something or act on a lead's work. A key that the
+footer has no room for works all the same.
 
 ```text
 v view │ s request start  x stop  m message  b brake-stop │ c close window │ q quit  L lock desk

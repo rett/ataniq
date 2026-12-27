@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"ataniq/internal/terminalconsole/deskgrid"
@@ -91,8 +92,17 @@ const (
 	keySpace    = "  "
 )
 
-// keyHints are the footer's keys that v offers, in the order of their priority:
-// a narrow footer drops them from the end.
+// keptKeys are the keys of the footer in the order in which a narrow one keeps
+// them: it drops the last first. The keys that only take power away (q, c, L, x
+// and b) stay longer than those that ask for something or act on the work of a
+// lead. p is the first to go, since it takes no room from a key that acts.
+const keptKeys = "rnjqvcLxbwsmip"
+
+// rank is the place in keptKeys of the hint's key, which is its first character.
+func (h keyHint) rank() int { return strings.IndexByte(keptKeys, h.text[0]) }
+
+// keyHints are the footer's keys that v offers, in the order in which each group
+// shows them.
 func (s *deskScreen) keyHints(v deskView) []keyHint {
 	var hints []keyHint
 	add := func(group keyGroup, text string) { hints = append(hints, keyHint{group, text}) }
@@ -116,15 +126,16 @@ func (s *deskScreen) keyHints(v deskView) []keyHint {
 		}
 	}
 	if v.Play {
-		add(keysLook, playHint) // last: it takes no room from a key that acts
+		add(keysLook, playHint)
 	}
 	return hints
 }
 
-// footerKeys lays out the first of the hints that fit together on cols columns, by
-// group. A hint is whole or not there.
+// footerKeys lays out the hints on cols columns, by group. Where they do not fit
+// together it drops them one by one, in the reverse order of keptKeys. A hint is
+// whole or not there.
 func footerKeys(hints []keyHint, cols int) string {
-	for ; len(hints) > 0; hints = hints[:len(hints)-1] {
+	for ; len(hints) > 0; hints = withoutLast(hints) {
 		var groups []string
 		for group := range keyGroups {
 			var keys []string
@@ -142,4 +153,15 @@ func footerKeys(hints []keyHint, cols int) string {
 		}
 	}
 	return ""
+}
+
+// withoutLast is hints without the one that a narrow footer drops first.
+func withoutLast(hints []keyHint) []keyHint {
+	last := 0
+	for i, h := range hints {
+		if h.rank() >= hints[last].rank() {
+			last = i
+		}
+	}
+	return slices.Delete(slices.Clone(hints), last, last+1)
 }

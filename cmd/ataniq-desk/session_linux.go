@@ -892,7 +892,8 @@ func confirmationFits(rows, cols, width int) bool {
 	return deskFrameFits(rows, cols) && width <= min(cols, deskgrid.MaxCols)
 }
 
-// bindings are in the order in which a narrow footer keeps them.
+// bindings are in the order in which the footer shows them, within their groups.
+// keptKeys has the order in which a narrow footer keeps them.
 var bindings = []struct {
 	key       byte
 	label, op string
@@ -902,7 +903,6 @@ var bindings = []struct {
 	{'s', "request start", clientapi.OpStartRequest, keysLead}, {'s', "start", clientapi.OpLeadStart, keysLead},
 	{'x', "stop", clientapi.OpLeadStop, keysLead}, {'m', "message", clientapi.OpLeadSend, keysLead},
 	{'b', "brake-stop", clientapi.OpBrakeStop, keysLead},
-	// After the stops, whose hints a narrow footer then drops no sooner.
 	{'i', "interrupt", clientapi.OpLeadInterrupt, keysLead},
 	{'c', "close window", clientapi.OpWindowClose, keysWindow}, {'L', "lock desk", clientapi.OpDeskLock, keysDesk},
 }

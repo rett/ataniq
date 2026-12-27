@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -246,8 +247,7 @@ func TestDeskRuleText(t *testing.T) {
 }
 
 // The keys stand in groups. A narrow footer drops whole keys, the least important
-// first, in the order that the footer had before it had groups. So it names each
-// key that the ungrouped one named in full at the same width.
+// first, and names each key that fits before the groups' marks are counted.
 func TestDeskFooterKeys(t *testing.T) {
 	now := time.Now()
 	s := openViewScreen(t, nil, now)
@@ -259,7 +259,7 @@ func TestDeskFooterKeys(t *testing.T) {
 	}
 	for cols, want := range map[int]string{
 		160: "r receipt  n next 2/2  j/k select  v view │ s request start  x stop  m message  b brake-stop  i interrupt │ c close window │ q quit  L lock desk",
-		80:  "r receipt  n next 2/2  j/k select  v view │ s request start  x stop │ q quit",
+		80:  "r receipt  n next 2/2  j/k select  v view │ c close window │ q quit  L lock desk",
 		60:  "r receipt  n next 2/2  j/k select  v view │ q quit",
 		24:  "r receipt  n next 2/2",
 	} {
@@ -269,10 +269,10 @@ func TestDeskFooterKeys(t *testing.T) {
 	}
 
 	// Every set of offered keys at every width.
-	order := []string{"r receipt", "n next 1/8", "j/k select", quitHint, "v view", "w request window", "s request start", "s start", "x stop",
-		"m message", "b brake-stop", "i interrupt", "c close window", "L lock desk", playHint}
-	groups := []keyGroup{keysLook, keysLook, keysLook, keysDesk, keysLook, keysWindow, keysLead, keysLead, keysLead,
-		keysLead, keysLead, keysLead, keysWindow, keysDesk, keysLook}
+	order := []string{"r receipt", "n next 1/8", "j/k select", quitHint, "v view", "c close window", "L lock desk", "x stop", "b brake-stop",
+		"w request window", "s request start", "s start", "m message", "i interrupt", playHint}
+	groups := []keyGroup{keysLook, keysLook, keysLook, keysDesk, keysLook, keysWindow, keysDesk, keysLead, keysLead,
+		keysWindow, keysLead, keysLead, keysLead, keysLead, keysLook}
 	for set := range 1 << len(order) {
 		if set%7 != 0 && set != 1<<len(order)-1 {
 			continue // enough, and quick
@@ -303,6 +303,63 @@ func TestDeskFooterKeys(t *testing.T) {
 				}
 				width += len(footerSpace)
 			}
+		}
+	}
+}
+
+// The whole order in which a footer that gets narrower drops its keys, on real
+// screens. No one screen offers every key.
+func TestDeskFooterDropOrder(t *testing.T) {
+	now := time.Now()
+	keys := func(s *deskScreen, cols int) []string {
+		line := s.paintedAt(testRows, cols, now)[testRows-1]
+		if line == "" {
+			return nil
+		}
+		return strings.Split(strings.ReplaceAll(line, groupSpace, keySpace), keySpace)
+	}
+	pending := func(s *deskScreen) {
+		for i := range 2 {
+			p := pendingCommand{target: s.row().Target, result: "unknown"}
+			p.Op, p.Command.CommandID, p.Command.Launch = clientapi.OpLeadSend, strings.Repeat("0a", 15)+fmt.Sprintf("%02d", i), s.row().Launch.ID()
+			s.pending.add(p)
+		}
+	}
+	for name, tc := range map[string]struct {
+		change func(*deskScreen)
+		want   []string // the first to go first
+	}{
+		"window open": {func(*deskScreen) {}, []string{playHint, "i interrupt", "m message", "s request start",
+			"b brake-stop", "x stop", "L lock desk", "c close window", "v view"}},
+		"unresolved sends": {pending, []string{"i interrupt", "m message", "s request start",
+			"b brake-stop", "x stop", "L lock desk", "c close window", "v view", quitHint, "j/k select"}},
+		"no window": {deskStates(now)["view"], []string{playHint, "w request window", "b brake-stop", "L lock desk", "v view"}},
+	} {
+		s := openViewScreen(t, nil, now)
+		tc.change(s)
+		s.playback = true
+		var got []string
+		shown := keys(s, 200)
+		for cols := 199; cols >= 24; cols-- {
+			left := keys(s, cols)
+			for _, key := range shown {
+				if !slices.Contains(left, key) {
+					got = append(got, key)
+				}
+			}
+			if len(left) > len(shown) {
+				t.Errorf("%s: %d columns name more keys than %d: %q", name, cols, cols+1, left)
+			}
+			shown = left
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: a narrower footer drops %q, want %q", name, got, tc.want)
+		}
+	}
+	// A key that lacks there would be the last to go.
+	for _, b := range bindings {
+		if !strings.Contains(keptKeys, string(b.key)) {
+			t.Errorf("%c has no place in the order", b.key)
 		}
 	}
 }

@@ -9,4 +9,6 @@
   never by colour. The code to compare with the phone is the most visible row
   while it waits, and the lead's pane keeps its size.
   The keys stand in groups for looking, the lead, the window and the desk, and
-  a narrow terminal drops whole keys instead of cutting one.
+  a narrow terminal drops whole keys instead of cutting one. `c close window`,
+  `L lock desk` and the two stops stay longer than the keys that ask for
+  something or write to a lead.
