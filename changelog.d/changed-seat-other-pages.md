@@ -8,4 +8,8 @@
   project card has the order of a desk card: what is asked, the binding and the
   end of the card, the lead's note, the facts in named groups, and then the
   decision, with Deny below Approve and a divider between them. The rule that
-  flagged a path now stands in a block of its own, not in the seat's words.
+  flagged a path now stands in a block of its own, not in the seat's words. On the
+  pairing page the words are larger, a row for each, below the sentence that says
+  to compare them, and a mismatch stands in a red frame above them. The login page
+  says who can log in before its button. The directory of several gates marks the
+  list you are in.

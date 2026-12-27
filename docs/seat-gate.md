@@ -560,7 +560,9 @@ The owner sets each gate's address in the unit's `IPAddressAllow=` drop-in
 and allows its TCP port in the host firewall before switching the release.
 See [the deployment template](../deploy/authority-host/seat.env.example).
 
-Open `/` for the directory and log in to each instance separately. Cards,
+Open `/` for the directory and log in to each instance separately. The link of
+the list you are in, Cards, Projects or Leads, is marked in the row at the top,
+and each gate has a group under its name. Cards,
 projects and leads link to their own gate under `/g/FINGERPRINT/`, where
 `FINGERPRINT` identifies the pinned gate. When one gate goes offline, its
 last rows for this session stay visible as stale, with their links disabled.
@@ -578,7 +580,8 @@ daemon's key list from the console.
    See [Pair a phone](terminal-console.md#pair-a-phone-when-pairing-is-configured).
 2. Scan it with the phone's own browser and tap "Make a passkey". The phone
    asks for its screen lock, face or finger (user verification is required).
-3. The phone shows eight numbered words. The console shows eight words too, and
+3. The phone shows eight numbered words, large, a row for each, and above them
+   what to do with them. The console shows eight words too, and
    the line "Compare with your phone. Confirm only if they match." Compare every
    word, in order, on the desk. The words are 64 bits of the key's fingerprint.
    When they match what the phone worked out, the phone also shows the fixed
@@ -588,7 +591,8 @@ daemon's key list from the console.
    the desk has confirmed (step 4).
 4. On a match press `c`, then `y` a moment later. `x` rejects. The credential is
    trusted only after this confirm; until then it can neither log in nor decide.
-   If the phone says the words the seat sent do not match its own, do not
+   If the phone says, in a red frame above its words, that the words the seat
+   sent do not match its own, do not
    confirm: cancel the pairing at the desk and start a new one.
 
 The code expires by itself. The daemon burns it after five wrong tries, and the

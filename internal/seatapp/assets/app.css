@@ -12,8 +12,8 @@
  * or of the host does, and who speaks is written outside it.
  *
  * COLOUR ROLES
- *   ground        --bg #eef1f6, #11131b. Raised surface (the words box, inputs)
- *                 --field #fbfcfe, #0a0c12. A panel of facts --panel #ffffff,
+ *   ground        --bg #eef1f6, #11131b. Raised surface (inputs, the
+ *                 skip link) --field #fbfcfe, #0a0c12. A panel of facts --panel #ffffff,
  *                 #1d202c: lighter than the ground in both, and without an
  *                 edge. The panel of a card's code --tint #dbe9f5, #13283a: the
  *                 seat's colour, soft. Every fact on a panel has its name, so
@@ -290,25 +290,40 @@ a {
   color: var(--sel-ink);
 }
 
-/* The words, to be compared with the desk console. */
-#result {
-  margin-top: 24px;
-  padding: 16px;
-  border: 2px solid var(--line);
-  border-radius: 0;
-  background: var(--field);
+/*
+ * The pairing words, to be compared with the desk console one by one: a row
+ * for each, with its number, as large as leaves the longest word whole on a
+ * 320 px screen in the largest text. What to do with them stands above them.
+ */
+#compare {
+  font-weight: 700;
 }
 
 #words {
-  margin: 0 0 16px;
-  padding-left: 2rem;
-  font-size: 1.5rem;
+  padding: 4px 16px 4px 2.5em;
+  font-size: min(1.75rem, 14vw);
   font-weight: 700;
-  line-height: 1.5;
+  line-height: 1.25;
 }
 
 #words li {
-  padding-left: 4px;
+  padding: 10px 0 10px 4px;
+}
+
+#words li:not(:last-child) {
+  border-bottom: 1px solid var(--line);
+}
+
+#words li::marker {
+  color: var(--muted);
+}
+
+#mismatch {
+  margin-bottom: 12px;
+}
+
+#words + p {
+  padding-top: 12px;
 }
 
 /* The cards. One column; every row is a link of at least 44 px. */
@@ -815,6 +830,11 @@ h1,
   border-bottom: 0;
 }
 
+.cards li > p {
+  margin: 0;
+  padding: 10px 0;
+}
+
 /* The page's other parts. No button of the page is filled: none decides. */
 .rest {
   margin-top: 32px;
@@ -898,7 +918,9 @@ h1,
 /* The links that move between pages: as tall as a touch target. */
 a[href="/login/"],
 #watch-status a,
+#words + p a,
 #retry,
+.panel > a,
 .ends a {
   display: inline-block;
   min-width: 44px;
