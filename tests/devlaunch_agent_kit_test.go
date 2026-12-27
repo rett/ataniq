@@ -643,10 +643,11 @@ func dlakSourceSums(t *testing.T, a dlakAgent, golden func(name string) string) 
 	sums := map[string]string{
 		dlakSampleVals.pasta:     dlakSha(nil),
 		"OUT/" + a.exe:           dlakSha(dlakRead(t, dlakSamples+"/"+a.sample)),
-		"OUT/" + dlakXSocket:     dlakSha(dlakRead(t, dlakXGolden+"/"+dlakXSocket)),
-		"OUT/" + dlakXService:    dlakSha(dlakRead(t, dlakXGolden+"/"+dlakXService)),
 		"CHECKOUT/policy.json":   dlakSha(dlakRead(t, dlakSamples+"/sample-exchange/policy.json")),
 		"CHECKOUT/template.json": dlakSha(dlakRead(t, dlakSamples+"/sample-exchange/template.json")),
+	}
+	for _, f := range dlakXOnly {
+		sums["OUT/"+f] = dlakSha(dlakRead(t, dlakXGolden+"/"+f))
 	}
 	for _, f := range a.goldenFiles(t) {
 		if f != a.exe {
@@ -8652,6 +8653,10 @@ const (
 	dlakXCompare   = ": compare with the files at develop."
 )
 
+// dlakXOnly are the files that only --collector renders, in the order of
+// SHA256SUMS.
+var dlakXOnly = []string{dlakXSocket, dlakXService, dlakMSocket, dlakMService}
+
 // dlakXClient are the options of a live write for the pinned client.
 func dlakXClient(t *testing.T) []string {
 	t.Helper()
@@ -8746,14 +8751,15 @@ func TestDevLaunchAgentKitExchangeUnits(t *testing.T) {
 	}
 }
 
-// dlakXFiles: each sample run writes the two units of its golden and, beside them
-// and their lines in SHA256SUMS, the files of the run without the option.
+// dlakXFiles: each sample run writes the files of its golden that only the option
+// renders and, beside them and their lines in SHA256SUMS, the files of the run
+// without the option.
 func dlakXFiles(t *testing.T) {
 	dlakUnprivileged(t)
 	for _, x := range dlakXRuns() {
 		out, text := x.run(t, "")
 		var lines string
-		for _, f := range []string{dlakXSocket, dlakXService} {
+		for _, f := range dlakXOnly {
 			got := dlakXOut(t, out, f)
 			if got != string(dlakRead(t, x.units+"/"+f)) || got != string(dlakRead(t, dlakXGolden+"/"+f)) {
 				t.Errorf("%s: OUT/%s is not the golden:\n%s", x.name, f, got)
@@ -8780,7 +8786,7 @@ func dlakXFiles(t *testing.T) {
 		if got := dlakXOut(t, out, "SHA256SUMS"); got != sums[:at]+lines+sums[at:] {
 			t.Errorf("%s: SHA256SUMS is\n%s", x.name, got)
 		}
-		files = append(files, dlakXSocket, dlakXService, "SHA256SUMS", "STEPS")
+		files = append(append(files, dlakXOnly...), "SHA256SUMS", "STEPS")
 		for rel, v := range dlakSnapshot(t, out) {
 			if !strings.HasPrefix(v, "d") && !slices.Contains(files, rel) {
 				t.Errorf("%s: OUT holds %s", x.name, rel)
@@ -8793,17 +8799,21 @@ func dlakXFiles(t *testing.T) {
 		for _, e := range ents {
 			names = append(names, e.Name())
 		}
-		if want := []string{"SHA256SUMS", "STEPS", dlakXSocket, dlakXService}; err != nil || !slices.Equal(names, want) {
+		if want := append([]string{"SHA256SUMS", "STEPS"}, slices.Sorted(slices.Values(dlakXOnly))...); err != nil || !slices.Equal(names, want) {
 			t.Errorf("%s holds %v (%v), want %v", dir, names, err, want)
 		}
 	}
 	// The self-test compares them, and sees a stray file and a changed unit.
 	out, code := dlakRun(t, dlakRunOpts{plain: dlakQuiet(t)}, "--self-test")
-	for _, w := range []string{"golden-exchange " + dlakXSocket, "golden-exchange " + dlakXService, "golden-exchange STEPS", "golden-exchange SHA256SUMS",
-		"golden-update-exchange " + dlakXSocket, "golden-update-exchange " + dlakXService, "golden-update-exchange STEPS", "golden-update-exchange SHA256SUMS",
+	oks := []string{"golden-exchange STEPS", "golden-exchange SHA256SUMS", "golden-exchange holds the files of --collector, SHA256SUMS and STEPS only",
+		"golden-update-exchange STEPS", "golden-update-exchange SHA256SUMS", "golden-update-exchange holds the files of --collector, SHA256SUMS and STEPS only"}
+	for _, f := range dlakXOnly {
+		oks = append(oks, "golden-exchange "+f, "golden-update-exchange "+f)
+	}
+	for _, w := range append(oks,
 		"steps-exchange: the 21 ids of K_WHO, in order", "steps-claude-exchange: the 32 ids of K_CLAUDE_WHO, in order",
 		"steps-exchange-go: the 22 ids of K_WHO, in order", "steps-claude-exchange-go: the 33 ids of K_CLAUDE_WHO, in order",
-		"steps-exchange: the service's view is listed for a stand-in only", "steps-claude-exchange: the service's view is listed for a stand-in only"} {
+		"steps-exchange: the service's view is listed for a stand-in only", "steps-claude-exchange: the service's view is listed for a stand-in only") {
 		if code != 0 || !strings.Contains(out, "self-test: ok "+w+"\n") {
 			t.Errorf("the self-test exited %d and does not say %q", code, w)
 		}
@@ -8813,7 +8823,7 @@ func dlakXFiles(t *testing.T) {
 	unit := filepath.Join(tree, dlakXGolden, dlakXService)
 	dlakWrite(t, unit, strings.Replace(string(dlakRead(t, dlakXGolden+"/"+dlakXService)), "RuntimeMaxSec=660\n", "", 1))
 	out, code = dlakRun(t, dlakRunOpts{script: filepath.Join(tree, dlakScript), plain: dlakQuiet(t)}, "--self-test")
-	for _, w := range []string{"golden-exchange " + dlakXService + ": differs from its golden", "golden-update-exchange holds another file than the two units, SHA256SUMS and STEPS"} {
+	for _, w := range []string{"golden-exchange " + dlakXService + ": differs from its golden", "golden-update-exchange holds another file than those of --collector, SHA256SUMS and STEPS"} {
 		if code != 1 || !strings.Contains(out, "\nFAIL "+w+"\n") {
 			t.Errorf("the self-test of the changed tree exited %d and does not say %q", code, w)
 		}
@@ -8898,7 +8908,7 @@ var dlakXSecond = []string{
 	"KillMode=control-group",
 }
 
-// dlakXSections are the options of the two units and the section in which systemd
+// dlakXSections are the options of the exchange's two units and the section in which systemd
 // reads each. In another section systemd ignores the line and starts the unit
 // without it.
 var dlakXSections = map[string]map[string][]string{
@@ -8914,11 +8924,14 @@ var dlakXSections = map[string]map[string][]string{
 	},
 }
 
-// dlakXInSections: every option of both units stands once, in its own section, and
+// dlakXInSections: every option of the units stands once, in its own section, and
 // no section holds another line.
-func dlakXInSections(t *testing.T) {
+func dlakXInSections(t *testing.T) { dlakInSections(t, dlakXSections) }
+
+func dlakInSections(t *testing.T, sections map[string]map[string][]string) {
+	t.Helper()
 	for _, dir := range []string{dlakXGolden, dlakXUpdate} {
-		for name, want := range dlakXSections {
+		for name, want := range sections {
 			got, section := map[string][]string{}, ""
 			for _, line := range strings.Split(strings.TrimSuffix(string(dlakRead(t, dir+"/"+name)), "\n"), "\n") {
 				key, _, option := strings.Cut(line, "=")

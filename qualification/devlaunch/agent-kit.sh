@@ -22,7 +22,9 @@
 #
 # With --collector NAME, in either mode and for either agent, it also renders the
 # two unit files of the project's exchange, a socket that only the account NAME
-# may open and the service that serves the lead's tree on it, read-only, and
+# may open and the service that serves the lead's tree on it, read-only. It renders
+# the two of the project's mailbox too, a socket for the same account and the
+# service that puts one file at a time into the lead's mailbox folder. And it
 # prints five more steps after all others: exchange-units, exchange-policy,
 # exchange-on, exchange-check and exchange-off. NAME is the account that the
 # coordinating lead collects under. --exchange-policy and --exchange-template
@@ -440,6 +442,14 @@ exchange-on root, lead
 exchange-check root, lead
 exchange-off root, lead
 '
+
+# The mailbox of a project (--collector): the socket and the service through which
+# the same account puts one file at a time into the lead's mailbox folder. The unit
+# folder, the executable and the collecting account are the exchange's.
+K_MAIL_UNIT=ataniq-dev-mail- # the units are UNITPROJECT.socket and UNITPROJECT@.service: no prefix of K_EXCHANGE_UNIT or of the managed unit prefix, nor they of it
+K_MAIL_RUN=/run/ataniq-devlaunch-mail # the socket is RUN/PROJECT/lead.sock
+K_MAIL_INSIDE=/ataniq/mail-in # the folder above the mailbox in the view: the only one that ataniq-intake mail-serve takes
+K_MAIL_SECONDS=60 # the service's RuntimeMaxSec: its own limits are 20 s together (hello 5, body 10, lock 5 in internal/exchange/mailboxserve), and the rest is for a slow disk, whose writes and syncs only this line bounds
 
 # The two folders of the machine that a template's verify view may bind, as
 # qualification/exchange/ataniq-intake.json does, and the step that makes them.
@@ -1670,11 +1680,14 @@ set_dests() {
   [ -z "$A_COLLECTOR" ] || set_exchange
 }
 
-# set_exchange: the names and places of the exchange, and X_VIEW, the
-# configured bubblewrap with the words of the view that the service serves from:
-# canary-intake.json's serve words up to --chdir /, with a host name of its own,
-# without the two --setenv pairs, and with the managed lead's tree. A test holds
-# them to that file. Every word is plain, so the unit and the shell read the same.
+# set_exchange: the names and places of the exchange and of the mailbox, and the
+# views of the two services. X_VIEW is the configured bubblewrap with the words of
+# the view that the exchange serves from: canary-intake.json's serve words up to
+# --chdir /, with a host name of its own, without the two --setenv pairs, and with
+# the managed lead's tree. A test holds them to that file. M_VIEW has the same words
+# with another host name and, in the place of the tree, the lead's mailbox folder,
+# writable: mail-serve refuses a view that holds anything else. Every word is plain,
+# so the unit and the shell read the same.
 set_exchange() {
   X_SOCKET=$K_EXCHANGE_UNIT$S_PROJECT.socket
   X_SERVICE=$K_EXCHANGE_UNIT$S_PROJECT@.service
@@ -1686,7 +1699,16 @@ set_exchange() {
   D_XTEMPLATE=$D_XDIR/$S_PROJECT.intake.json
   D_XEXE=$N_LIB_DIR/$K_EXCHANGE_EXE
   X_TREE=$S_WS/state/leads/$K_LAYOUT_ROLE/tree
-  X_VIEW="$S_BWRAP --die-with-parent --new-session --clearenv --unshare-user --unshare-ipc --unshare-pid --unshare-net --unshare-uts --unshare-cgroup --disable-userns --assert-userns-disabled --cap-drop ALL --hostname ataniq-exchange --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 --dev /dev --ro-bind $X_TREE $K_EXCHANGE_INSIDE/$S_PROJECT --chdir /"
+  M_SOCKET=$K_MAIL_UNIT$S_PROJECT.socket
+  M_SERVICE=$K_MAIL_UNIT$S_PROJECT@.service
+  D_MSOCKET=$K_EXCHANGE_UNITS/$M_SOCKET
+  D_MSERVICE=$K_EXCHANGE_UNITS/$M_SERVICE
+  D_MSOCK=$K_MAIL_RUN/$S_PROJECT/$K_LAYOUT_ROLE.sock
+  M_BOX=$S_WS/state/mailbox/$K_LAYOUT_ROLE
+  _fence="$S_BWRAP --die-with-parent --new-session --clearenv --unshare-user --unshare-ipc --unshare-pid --unshare-net --unshare-uts --unshare-cgroup --disable-userns --assert-userns-disabled --cap-drop ALL"
+  _system='--ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 --dev /dev'
+  X_VIEW="$_fence --hostname ataniq-exchange $_system --ro-bind $X_TREE $K_EXCHANGE_INSIDE/$S_PROJECT --chdir /"
+  M_VIEW="$_fence --hostname ataniq-mail $_system --bind $M_BOX $K_MAIL_INSIDE/$S_PROJECT --chdir /"
 }
 
 # render_exchange: the socket unit and the service unit, one instance of it for
@@ -1737,6 +1759,58 @@ TasksMax=64
 KillMode=control-group
 # The end of the second layer: never loosened by hand."
   X_SOCKET_SHA=$(sha_text "$R_XSOCKET") && X_SERVICE_SHA=$(sha_text "$R_XSERVICE")
+}
+
+# render_mail: the socket unit and the service unit of the mailbox, in the form of
+# render_exchange and with every option of its fence. The second layer hides the
+# workspace too and binds back the mailbox folder alone, writable. BindPaths= brings
+# it back, and ReadWritePaths= is what systemd names to leave a folder out of
+# ProtectSystem=strict. Only that folder and the instance's own private /tmp and
+# /var/tmp, which the view does not hold, can be written.
+render_mail() {
+  R_MSOCKET="# Made by agent-kit.sh --collector: the mail socket of the project $S_PROJECT.
+[Socket]
+ListenStream=$D_MSOCK
+SocketUser=$S_COLLECTOR
+SocketGroup=root
+SocketMode=0600
+DirectoryMode=0755
+Accept=yes
+MaxConnections=2
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target"
+  R_MSERVICE="# Made by agent-kit.sh --collector: puts the file of one connection into the mailbox of the project $S_PROJECT.
+[Unit]
+CollectMode=inactive-or-failed
+
+[Service]
+User=$S_WU
+Group=$S_WGID
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+ExecStart=$M_VIEW $D_XEXE mail-serve --project $S_PROJECT --role $K_LAYOUT_ROLE
+# The second layer: never loosened by hand.
+TemporaryFileSystem=$S_WS:ro
+BindPaths=$M_BOX
+ReadWritePaths=$M_BOX
+PrivateNetwork=yes
+IPAddressDeny=any
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=yes
+KeyringMode=private
+UMask=0077
+RuntimeMaxSec=$K_MAIL_SECONDS
+MemoryMax=128M
+MemorySwapMax=0
+TasksMax=64
+KillMode=control-group
+# The end of the second layer: never loosened by hand."
+  M_SOCKET_SHA=$(sha_text "$R_MSOCKET") && M_SERVICE_SHA=$(sha_text "$R_MSERVICE")
 }
 
 # render_standin: the stand-in's own part of what render joins: its sources,
@@ -1816,7 +1890,9 @@ render() {
   [ -z "$T_EXCLUDE" ] || R_FILES="$R_FILES tree-exclude:R_EXCLUDE"
   if [ -n "$A_COLLECTOR" ]; then
     render_exchange || return 1
-    R_FILES="$R_FILES $X_SOCKET:R_XSOCKET $X_SERVICE:R_XSERVICE"
+    render_mail || return 1
+    X_FILES="$X_SOCKET:R_XSOCKET $X_SERVICE:R_XSERVICE $M_SOCKET:R_MSOCKET $M_SERVICE:R_MSERVICE"
+    R_FILES="$R_FILES $X_FILES"
   fi
   R_SUMS=''
   for _f in $R_FILES; do
@@ -2903,11 +2979,21 @@ EOF
   SFX=-claude MEMORY_DIR='' MEMORY_LIST=''
 }
 
+# st_cmp_exchange: every file of X_FILES is its golden in golden$SFX. It adds their
+# number to _xn.
+st_cmp_exchange() {
+  for _f in $X_FILES; do
+    eval "_ct=\$${_f#*:}"
+    st_cmp "${_f%%:*}" "$_ct"
+    _xn=$((_xn + 1))
+  done
+}
+
 # st_golden_exchange GOLDEN BASE: a sample with --collector: the stand-in's write
 # for the golden folder golden-exchange, over golden/, and the update with --start
 # fresh for golden-update-exchange, over golden-update-fresh/. The golden folder
-# holds the two unit files, SHA256SUMS and STEPS; every other rendered file is
-# that of the base.
+# holds the files that only --collector renders (X_FILES), SHA256SUMS and STEPS;
+# every other rendered file is that of the base.
 st_golden_exchange() {
   ROOT=/ SAMPLE=1 LIVE=0 ST_MODE=1 KIT_MODE=write
   case $1 in
@@ -2934,28 +3020,27 @@ st_golden_exchange() {
   for _f in $R_FILES; do
     _nm=${_f%%:*}
     eval "_ct=\$${_f#*:}"
-    case $_nm in "$X_SOCKET" | "$X_SERVICE") continue ;; esac
+    case " $X_FILES " in *" $_f "*) continue ;; esac
     SFX=$_xb
     st_cmp "$_nm" "$_ct"
   done
-  SFX=$_xg _names=' '
-  st_cmp "$X_SOCKET" "$R_XSOCKET"
-  st_cmp "$X_SERVICE" "$R_XSERVICE"
+  SFX=$_xg _names=' ' _xn=2
+  st_cmp_exchange
   st_cmp SHA256SUMS "$R_SUMS"
   st_cmp STEPS "$_steps"
   _entries=$(find "$ST/golden$SFX" ! -type d -print | wc -l | tr -d ' ')
-  if [ "$_entries" = 4 ]; then
-    st_ok "golden$SFX holds the two units, SHA256SUMS and STEPS only"
+  if [ "$_entries" = "$_xn" ]; then
+    st_ok "golden$SFX holds the files of --collector, SHA256SUMS and STEPS only"
   else
-    st_bad "golden$SFX holds another file than the two units, SHA256SUMS and STEPS"
+    st_bad "golden$SFX holds another file than those of --collector, SHA256SUMS and STEPS"
   fi
   KIT_MODE=write A_COLLECTOR=''
 }
 
 # st_golden_exchange_go: the stand-in's sample with --collector and the template
 # that binds the Go folder. Its STEPS, with the step exchange-go, is the one file
-# of golden-exchange-go. The two units and SHA256SUMS are those of
-# golden-exchange, which st_golden_exchange compares with the rest.
+# of golden-exchange-go. The files that only --collector renders and SHA256SUMS are
+# those of golden-exchange, which st_golden_exchange compares with the rest.
 st_golden_exchange_go() {
   ROOT=/ SAMPLE=1 LIVE=0 ST_MODE=1 KIT_MODE=write
   sample_files
@@ -2968,9 +3053,8 @@ st_golden_exchange_go() {
     S_OUT=OUT S_LUID=LEAD_UID S_LGID=LEAD_GID
     set_step_values
     _steps=$(all_steps)
-    SFX=-exchange _names=' '
-    st_cmp "$X_SOCKET" "$R_XSOCKET"
-    st_cmp "$X_SERVICE" "$R_XSERVICE"
+    SFX=-exchange _names=' ' _xn=0
+    st_cmp_exchange
     st_cmp SHA256SUMS "$R_SUMS"
     SFX=-exchange-go
     st_cmp STEPS "$_steps"
