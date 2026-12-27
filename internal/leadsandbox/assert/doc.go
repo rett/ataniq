@@ -228,6 +228,12 @@
 //     hashes of the two sources are the holder's. The two empty covers lie in a
 //     folder the lead can write, so what it shows of them holds for the start
 //     only.
+//   - In the user mode assertion 2 also looks at the places of that mode
+//     (profile.IdentityMode.UserPlaces). It compares /etc/machine-id with the
+//     id of the spec ([Spec.MachineID]), which whoever started the sandbox
+//     worked out from the host's: the probe cannot tell whether it is the
+//     host's own, only that it has the form of one made for a lead. That the
+//     two temporary folders are empty holds for the start only.
 //   - Assertion 5 accepts the sysctl dev.tty.legacy_tiocsti reading 0 and
 //     nothing else when the profile names no seccomp filter: a filter that
 //     something else loaded is not evidence that TIOCSTI is blocked. When the

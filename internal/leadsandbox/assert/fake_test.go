@@ -379,7 +379,7 @@ func goodSystem(s Spec) *fakeSys {
 		}
 	}
 	// The root is read-only where the spec puts something of the lead on it.
-	f.setMount("/", s.ManagedInstructions != "")
+	f.setMount("/", s.Identity.UserPlaces())
 	f.setMount("/home/lead", false)
 	f.setMount(s.Tree, false)
 	for _, p := range s.GitReadOnly {
@@ -394,6 +394,17 @@ func goodSystem(s Spec) *fakeSys {
 		f.setDir(profile.SkillsInside(s.Runtime))
 		for _, p := range []string{s.ManagedInstructions, s.ManagedSkills, profile.InstructionInside(s.Runtime), profile.SkillsInside(s.Runtime)} {
 			f.setMount(p, true)
+		}
+	}
+	if s.Identity.UserPlaces() {
+		f.setFile("/etc/machine-id", s.MachineID+"\n")
+		f.setDir("/mnt")
+		f.setMount("/etc/machine-id", true)
+		f.setMount("/mnt", true)
+		for _, p := range []string{"/var/tmp", "/run/lock"} {
+			f.setDir(p)
+			f.setMount(p, false)
+			f.writable[p] = true
 		}
 	}
 	// The four parent folders, each a bind of its own: the requests and the
