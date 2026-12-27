@@ -99,12 +99,12 @@ func TestBoundDeskViewReceiptAcrossFailures(t *testing.T) {
 			t.Fatalf("small frame lost %q or exposed pane text over the receipt", status)
 		}
 		for i, line := range []string{result, id[:24], id[24:]} {
-			if !bytes.Contains(small, deskgrid.Text(nil, 4+i, 1, 24, line)) {
+			if !bytes.Contains(small, styled(nil, 4+i, 24, deskgrid.Bold, line)) {
 				t.Fatalf("%q displaced receipt row %d", status, 4+i)
 			}
 		}
 		if s.promptLive() && (!bytes.Contains(small, bar(nil, 7, 24, s.confirm.Line())) ||
-			!bytes.Contains(small, bar(nil, 8, 24, "Enlarge terminal to confirm"))) {
+			!bytes.Contains(small, deskgrid.Text(nil, 8, 1, 24, "Enlarge terminal to confirm"))) {
 			t.Fatalf("%q displaced the confirmation", status)
 		}
 	}
@@ -247,7 +247,7 @@ func TestDeskIdentityStaleReplacement(t *testing.T) {
 	f.mu.Unlock()
 	f.key("w")
 	f.sees(testRows-3, "Stale launch epoch 12  intent "+next.Intent+"  Provider unverified")
-	if strings.Contains(f.line(4), paneText) || strings.Contains(f.line(2), "live output") || f.line(3) != "" {
+	if strings.Contains(f.line(4), paneText) || strings.Contains(f.line(2), "live output") || f.line(3) != ruleText("", testCols) {
 		t.Fatal("replacement inherited the old pane or seat code")
 	}
 	select {
@@ -280,7 +280,7 @@ func TestDeskIdentityDirectoryEvidence(t *testing.T) {
 	r.LeadRole = strings.Repeat("a", testCols)
 	check := func(want string) {
 		t.Helper()
-		if !bytes.Contains(s.paint(testRows, testCols, time.Now()), bar(nil, testRows-3, testCols, want+"  Provider unverified")) {
+		if !bytes.Contains(s.paint(testRows, testCols, time.Now()), deskgrid.Text(nil, testRows-3, 1, testCols, ruleText(want+"  Provider unverified", testCols))) {
 			t.Fatalf("missing trusted details for %q", want)
 		}
 	}
@@ -321,7 +321,7 @@ func TestDeskIdentityResize(t *testing.T) {
 	}
 	w.press('b')
 	s = *w.screen
-	if page := s.paint(8, 80, time.Now()); !bytes.Contains(page, bar(nil, 5, 80, "Launch epoch 12  intent "+intent+"  Provider unverified")) {
+	if page := s.paint(8, 80, time.Now()); !bytes.Contains(page, deskgrid.Text(nil, 5, 1, 80, ruleText("Launch epoch 12  intent "+intent+"  Provider unverified", 80))) {
 		t.Fatal("short screen lost the full intent during confirmation")
 	}
 	for _, cols := range []int{testCols, 24, testCols} {
@@ -335,7 +335,7 @@ func TestDeskIdentityResize(t *testing.T) {
 	s.note = "refused (" + id + ")"
 	page := s.paint(8, 24, time.Now())
 	for i, line := range []string{"refused", id[:24], id[24:]} {
-		if !bytes.Contains(page, deskgrid.Text(nil, 4+i, 1, 24, line)) {
+		if !bytes.Contains(page, styled(nil, 4+i, 24, deskgrid.Bold, line)) {
 			t.Fatalf("launch details displaced receipt line %d", i)
 		}
 	}
@@ -367,7 +367,7 @@ func TestDeskIdentityBounds(t *testing.T) {
 		}
 	}
 	page := s.paint(deskgrid.MaxRows+1, deskgrid.MaxCols+1, time.Now())
-	if !bytes.Contains(page, bar(nil, deskgrid.MaxRows-3, deskgrid.MaxCols, "Recorded launch epoch "+epoch+"  intent "+r.Launch.Intent+"  Provider unverified")) {
+	if !bytes.Contains(page, deskgrid.Text(nil, deskgrid.MaxRows-3, 1, deskgrid.MaxCols, ruleText("Recorded launch epoch "+epoch+"  intent "+r.Launch.Intent+"  Provider unverified", deskgrid.MaxCols))) {
 		t.Fatal("oversized frame lost the full launch")
 	}
 }

@@ -154,8 +154,8 @@ func TestPlaybackOpens(t *testing.T) {
 	t.Run("over a live view", func(t *testing.T) {
 		d := newPlaybackDesk(t)
 		w := d.worker()
-		if last := w.screen.painted(testRows, testCols)[testRows-1]; !strings.HasSuffix(last, "   "+playHint) {
-			t.Fatalf("the help %q does not end with the recording", last)
+		if keys := w.screen.painted(testRows, testCols)[testRows-1]; !strings.HasPrefix(keys, "v view  "+playHint+" │ ") {
+			t.Fatalf("the help %q does not have the recording after the view", keys)
 		}
 		live := w.view()
 		before := d.requestIndex()
@@ -335,7 +335,7 @@ func TestPlaybackOff(t *testing.T) {
 			if folder {
 				state = recordedAt(d.rig.now.Add(-time.Hour + time.Second))
 			}
-			const help = "q quit   v view   w request window   b brake-stop   L lock desk"
+			const view, others = "v view", " │ b brake-stop │ w request window │ q quit  L lock desk"
 			now := time.Now()
 			check := func(when string) {
 				t.Helper()
@@ -347,11 +347,11 @@ func TestPlaybackOff(t *testing.T) {
 					if strings.Contains(got, playHint) || strings.Contains(got, "RECORDING") || !folder && strings.Contains(got, "recording") {
 						t.Errorf("%s, at %v the screen has a word on playing: %q", when, size, got)
 					}
-					// The switch adds the hint at the end, and nothing else.
+					// The switch adds the hint after the view, and nothing else.
 					with := *w.screen
 					with.playback = true
 					lines, more := w.screen.paintedAt(size[0], testCols, now), with.paintedAt(size[0], testCols, now)
-					if lines[size[0]-1] != help || more[size[0]-1] != help+"   "+playHint {
+					if lines[size[0]-1] != view+others || more[size[0]-1] != view+"  "+playHint+others {
 						t.Errorf("%s: help %q, with playback %q", when, lines[size[0]-1], more[size[0]-1])
 					}
 					if strings.Join(lines[:size[0]-1], "\n") != strings.Join(more[:size[0]-1], "\n") {

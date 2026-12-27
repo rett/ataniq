@@ -165,7 +165,7 @@ func TestDeskInterruptFooter(t *testing.T) {
 			t.Errorf("a stop is cut from the footer %q", footer)
 		}
 		wide := w.screen.painted(testRows, testCols)[testRows-1]
-		if !strings.Contains(wide, "m message   b brake-stop   i interrupt   c close window") {
+		if !strings.Contains(wide, "m message  b brake-stop  i interrupt │ c close window") {
 			t.Errorf("footer %q", wide)
 		}
 	})
@@ -618,7 +618,7 @@ func TestDeskInterruptAbsent(t *testing.T) {
 			f.approveWorkerWindow(w)
 			see()
 			if footer := w.screen.painted(testRows, testCols)[testRows-1]; strings.TrimSpace(footer) !=
-				"q quit   v view   s request start   x stop   b brake-stop   c close window   L lock desk" {
+				"v view │ s request start  x stop  b brake-stop │ c close window │ q quit  L lock desk" {
 				t.Errorf("footer %q", footer)
 			}
 			for _, key := range "iyxyijb" {
