@@ -541,14 +541,25 @@ func deskFrameFits(rows, cols int) bool { return rows >= 8 && cols >= 24 }
 // A receipt ends with the broker's hexadecimal command ID. Keep the ID
 // together when it fits on a row, including after a terminal resize.
 func noteRows(note string, cols int) []string {
+	if deskgrid.TextWidth(note) > cols {
+		if rows := splitNote(note, cols); rows != nil {
+			return rows
+		}
+	}
+	return []string{note}
+}
+
+// splitNote puts the command ID that ends note on rows of its own. It is nil for
+// a note without one.
+func splitNote(note string, cols int) []string {
 	split := strings.LastIndex(note, " (")
 	if split < 0 {
-		return []string{note}
+		return nil
 	}
 	result := note[:split]
 	id, closed := strings.CutSuffix(note[split+2:], ")")
-	if !closed || len(id) != 32 || strings.Trim(id, "0123456789abcdef") != "" || deskgrid.TextWidth(note) <= cols {
-		return []string{note}
+	if !closed || len(id) != 32 || strings.Trim(id, "0123456789abcdef") != "" {
+		return nil
 	}
 	if len(result) > cols {
 		result = strings.TrimPrefix(result, "lead.")
@@ -699,7 +710,7 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 		header += "   window status unavailable"
 	}
 	pending := s.pending.current()
-	notes := noteRows(s.info(v), cols)
+	notes := s.notes(v, cols)
 	firstNote := rows - 1 - len(notes)
 	pane, details := deskPane(s.row(), rows, cols, len(notes))
 	// Lead cells occupy rows 4 through the row before the launch details.
@@ -853,16 +864,17 @@ func (s *deskScreen) fitsAt(rows, cols int, now time.Time) bool {
 		return true
 	}
 	rows, cols = min(rows, deskgrid.MaxRows), min(cols, deskgrid.MaxCols)
-	pane, _ := deskPane(s.row(), rows, cols, len(noteRows(s.info(s.viewAt(now)), cols)))
+	pane, _ := deskPane(s.row(), rows, cols, len(s.notes(s.viewAt(now), cols)))
 	return len(s.send.grid(cols).Rows) <= pane.Rows
 }
 
-// info is the note the screen shows above the confirmation line.
-func (s *deskScreen) info(v deskView) string {
-	info := s.note
+// notes are the rows above the confirmation line. A result names its lead where
+// another one is selected.
+func (s *deskScreen) notes(v deskView, cols int) []string {
+	info, lead := s.note, s.noteLead()
 	switch pending := s.pending.current(); {
 	case pending.Op != "":
-		info = pending.message()
+		info, lead = pending.message(), pending.lead()
 	case info == "" && v.NoteDialogWaiting:
 		info = "Waiting on a dialog nobody can answer here."
 	case info == "" && v.NoteStopCountUnknown:
@@ -870,7 +882,7 @@ func (s *deskScreen) info(v deskView) string {
 	case info == "" && v.NoteCountUnknown:
 		info = "Brake-stop unavailable: coordinator count unknown."
 	}
-	return info
+	return s.resultRows(info, lead, cols)
 }
 
 func confirmationFits(rows, cols, width int) bool {

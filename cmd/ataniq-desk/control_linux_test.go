@@ -2103,6 +2103,7 @@ func TestDeskRefreshComparesEveryField(t *testing.T) {
 		"confirm":        func(s *deskScreen) { s.confirm.CardID = "x" },
 		"generation":     func(s *deskScreen) { s.generation = &confirmationGeneration{rootExpires: base} }, // another prompt
 		"note":           func(s *deskScreen) { s.note = "x" },
+		"result":         func(s *deskScreen) { s.result.lead.target = "x" },
 		"pending":        func(s *deskScreen) { s.pending.items[7].result = "x" },
 		"requestTarget":  func(s *deskScreen) { s.requestTarget = "x" },
 		"requestLaunch":  func(s *deskScreen) { s.requestLaunch = "x" },

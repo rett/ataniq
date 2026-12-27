@@ -1,0 +1,144 @@
+package main
+
+import (
+	"strconv"
+	"strings"
+
+	"ataniq/internal/clientapi"
+	"ataniq/internal/terminalconsole/deskgrid"
+)
+
+// commandLead is the lead of a command and the launch the command was for. The
+// launch is empty where a new launch does not make the result another one's: a
+// start makes one itself.
+type commandLead struct{ target, launch string }
+
+func (p pendingCommand) lead() commandLead {
+	if p.Op == clientapi.OpLeadStart {
+		return commandLead{target: p.target}
+	}
+	return commandLead{p.target, p.Command.Launch}
+}
+
+// commandResult is the last result of a command that became the note, with the
+// lead it belongs to. It counts only while the note still is its text, so any
+// other note belongs to no lead.
+type commandResult struct {
+	text string
+	lead commandLead
+	// uncertain: the result does not say what happened, so it comes back after
+	// a reconnect even when j or k took it off the screen.
+	uncertain bool
+}
+
+// setResult makes text the note, also for the screens after a reconnect.
+func (s *deskState) setResult(outcome *string, text string, lead commandLead, uncertain bool) {
+	s.note, *outcome = text, text
+	s.result = commandResult{text, lead, uncertain}
+}
+
+// noteLead is the lead that the note belongs to, if any.
+func (s *deskState) noteLead() commandLead {
+	if s.note == "" || s.note != s.result.text {
+		return commandLead{}
+	}
+	return s.result.lead
+}
+
+// forgetResult is for a move of the selection, which ends the note: a certain
+// result then does not come back after a reconnect.
+func (s *deskState) forgetResult(outcome *string) {
+	if *outcome == s.result.text && !s.result.uncertain {
+		*outcome = ""
+	}
+}
+
+// otherLead names lead where the selected row is not it, and is empty where it
+// is or where there is no lead.
+func (s *deskState) otherLead(lead commandLead) string {
+	row := s.row()
+	switch {
+	case lead.target == "":
+		return ""
+	case lead.target != row.Target:
+		name := s.leadName(lead.target)
+		switch name {
+		case "":
+			return "another lead"
+		case row.LeadRole: // of another project or home
+			return "another " + name
+		}
+		return name
+	case lead.launch == "" || row.Launch != nil && row.Launch.ID() == lead.launch:
+		return ""
+	}
+	if l, ok := clientapi.ParseDirectoryLaunchID(lead.launch); ok {
+		return "launch " + strconv.FormatUint(l.Epoch, 10)
+	}
+	return "another launch"
+}
+
+// leadName is the role of target, from the directory or, while its row is
+// missing, from the target itself (see clientapi.DirectoryTarget.ID).
+func (s *deskState) leadName(target string) string {
+	for _, row := range s.rows {
+		if row.Target == target {
+			return row.LeadRole
+		}
+	}
+	rest, ok := strings.CutPrefix(target, "lead2/")
+	field := ""
+	for range 3 { // authority, project, role
+		size, after, found := strings.Cut(rest, ":")
+		n, err := strconv.Atoi(size)
+		if !ok || !found || err != nil || n < 0 || n > len(after) {
+			return ""
+		}
+		field, rest = after[:n], after[n:]
+	}
+	return field
+}
+
+// nameRoom is the least room beside a command ID in which a long name is cut
+// rather than put on a row of its own.
+const nameRoom = 20
+
+// resultRows are the rows of note on a screen of cols columns, with the name of
+// its lead where another one is selected. The words and the command ID stay
+// whole where they are without the name, and there are at most three rows.
+func (s *deskState) resultRows(note string, lead commandLead, cols int) []string {
+	rows := noteRows(note, cols)
+	name := s.otherLead(lead)
+	if name == "" {
+		return rows
+	}
+	name = "for " + name
+	room := func() int { return cols - deskgrid.TextWidth(rows[len(rows)-1]) - 2 }
+	if len(rows) == 1 && deskgrid.TextWidth(name) > room() {
+		// On a row of its own the ID leaves room for most names.
+		if split := splitNote(note, cols); split != nil {
+			rows = split
+		}
+	}
+	if left := room(); deskgrid.TextWidth(name) > left && left < nameRoom && len(rows) < 3 {
+		return append(rows, cutText(name, cols))
+	}
+	rows[len(rows)-1] += "  " + cutText(name, room())
+	return rows
+}
+
+// cutText is s on at most cols cells, with a mark where it is cut.
+func cutText(s string, cols int) string {
+	if deskgrid.TextWidth(s) <= cols {
+		return s
+	}
+	var b strings.Builder
+	used := 1 // the mark
+	for _, r := range deskgrid.FilterText(s) {
+		if used += deskgrid.RuneWidth(r); used > cols {
+			break
+		}
+		b.WriteRune(r)
+	}
+	return b.String() + "…"
+}

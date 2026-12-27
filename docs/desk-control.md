@@ -734,6 +734,15 @@ cannot rule out an effect. If the outcome stays unresolved, have the
 operator check the control journal and launch evidence before deciding
 what to do.
 
+A result line belongs to one lead. While another lead is selected, as can happen
+after a reconnect, the line ends with the name of its own lead, for example
+`lead.send: sent (ID)  for tools/lead`. At a newer launch of the same lead it ends
+with the launch that the command was for, as in `for launch 12`. The result of a
+start does not, because the start makes the new launch itself. Where the name does
+not fit beside the ID, the ID and the name take the next row, and a very long name
+is cut. `j` and `k` end the line of a settled command for good. A line that says
+`uncertain`, or that an arrival is unknown, comes back after a reconnect.
+
 While a start, stop or brake-stop ID remains unresolved, the broker
 withholds both uses of `s`, ordinary stop (`x`), `m` and `i`. An unresolved send
 or interrupt withholds no key by itself. `m` and `i` are withheld once six sends

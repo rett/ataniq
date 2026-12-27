@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"errors"
 	"net"
 	"os"
@@ -11,15 +10,15 @@ import (
 	"time"
 
 	"ataniq/internal/clientapi"
-	"ataniq/internal/terminalconsole/deskgrid"
 	"ataniq/internal/terminalconsole/leadctl/desk"
 )
 
+// checkLostReplyID checks that the smallest screen shows the whole ID on the two
+// rows above the confirmation line. Only the name of another lead may follow it.
 func checkLostReplyID(t *testing.T, s *deskScreen, id string) {
 	t.Helper()
-	page := s.paint(8, 24, time.Now())
-	if len(id) != 32 || !bytes.Contains(page, deskgrid.Text(nil, 5, 1, 24, id[:24])) ||
-		!bytes.Contains(page, deskgrid.Text(nil, 6, 1, 24, id[24:])) {
+	page := s.painted(8, 24)
+	if len(id) != 32 || page[4] != id[:24] || page[5] != id[24:] && !strings.HasPrefix(page[5], id[24:]+"  for ") {
 		t.Fatalf("missing command ID %q at minimum size: %q", id, page)
 	}
 }

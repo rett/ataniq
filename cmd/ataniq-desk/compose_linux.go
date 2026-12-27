@@ -428,7 +428,8 @@ func (s *deskState) submitSend(ctx context.Context, c deskRPC, shown desk.Confir
 	if named.target == shown.Target && named.launch == shown.Launch {
 		s.pending.named = namedSend{}
 	}
-	s.pending.add(pendingCommand{shown.Target, clientapi.ReceiptLookup{Op: clientapi.OpLeadSend, Command: req.Command()}, "unknown"})
+	item := pendingCommand{shown.Target, clientapi.ReceiptLookup{Op: clientapi.OpLeadSend, Command: req.Command()}, "unknown"}
+	s.pending.add(item)
 	s.note, *outcome = "", ""
 	var raw json.RawMessage
 	if err := c.Call(ctx, shown.Target, clientapi.OpLeadSend, req, &raw); err != nil {
@@ -439,8 +440,7 @@ func (s *deskState) submitSend(ctx context.Context, c deskRPC, shown desk.Confir
 			// gets a new command ID.
 			s.pending.settle()
 			s.pending.named = named
-			*outcome = sendRefusedWords(reason)
-			s.note = *outcome
+			s.setResult(outcome, sendRefusedWords(reason), item.lead(), false)
 			return nil
 		}
 		var refused *clientapi.Error
@@ -448,8 +448,7 @@ func (s *deskState) submitSend(ctx context.Context, c deskRPC, shown desk.Confir
 			// Nothing was admitted: the draft stays for another try.
 			s.pending.settle()
 			s.pending.named = named
-			*outcome = refused.Error() + " (" + req.CommandID + ")"
-			s.note = *outcome
+			s.setResult(outcome, refused.Error()+" ("+req.CommandID+")", item.lead(), false)
 			return nil
 		}
 		return err
@@ -611,9 +610,10 @@ func (s *deskState) dropEndedSends(o *deskOutcome) {
 	}
 	kept := pendingCommands{named: s.pending.named}
 	var dropped []string
+	var lead commandLead // of the newest; the note itself says that the launch ended
 	for _, it := range s.pending.items[:s.pending.count] {
 		if it.Op == clientapi.OpLeadSend && s.launchEnded(it.target, it.Command.Launch) {
-			dropped = append(dropped, it.Command.CommandID)
+			dropped, lead = append(dropped, it.Command.CommandID), commandLead{target: it.target}
 			continue
 		}
 		kept.add(it)
@@ -623,11 +623,12 @@ func (s *deskState) dropEndedSends(o *deskOutcome) {
 	}
 	kept.cursor = kept.count
 	s.pending = kept
-	s.note = droppedSend(dropped[len(dropped)-1])
+	note := droppedSend(dropped[len(dropped)-1])
 	if len(dropped) > 1 {
-		s.note = fmt.Sprintf("lead.send: arrival of %d unknown, launch ended (%s)", len(dropped), dropped[len(dropped)-1])
+		note = fmt.Sprintf("lead.send: arrival of %d unknown, launch ended (%s)", len(dropped), dropped[len(dropped)-1])
 	}
-	o.note, o.dropNote = s.note, s.note
+	s.setResult(&o.note, note, lead, true)
+	o.dropNote = note
 	o.dropped = append(o.dropped, dropped...)
 	o.dropped = o.dropped[max(0, len(o.dropped)-maxDropped):]
 }

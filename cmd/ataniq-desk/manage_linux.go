@@ -28,13 +28,14 @@ func publish(ctx context.Context, updates chan<- *deskScreen, s *deskScreen) boo
 // grants, confirmations or keyboard input across it.
 type deskOutcome struct {
 	note     string
+	result   commandResult // the lead of note, as in deskState
 	pending  pendingCommands
 	dropNote string   // the last note of dropEndedSends
 	dropped  []string // command IDs of its sends, oldest first, at most maxDropped
 }
 
 func (o deskOutcome) viewer() deskState {
-	return deskState{note: o.note, pending: o.pending}
+	return deskState{note: o.note, result: o.result, pending: o.pending}
 }
 
 // Read only after the worker stops, including when the terminal failed
@@ -126,7 +127,7 @@ const (
 func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (net.Conn, error), views *Views, updates chan<- *deskScreen, keys <-chan deskKey, outcome *deskOutcome) error {
 	s := deskScreen{deskState: outcome.viewer()}
 	s.playback = views.recordings.mayPlay()
-	defer func() { outcome.pending = s.pending }()
+	defer func() { outcome.pending, outcome.result = s.pending, s.result }()
 	var closeView func()
 	endView := func() {
 		if closeView != nil {
@@ -183,7 +184,7 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 			s.confirm = desk.Confirmation{}
 			endView()
 			shown = nil
-			if !publish(read, updates, &deskScreen{deskState: deskState{note: s.note, pending: s.pending}, waiting: "refreshing directory"}) {
+			if !publish(read, updates, &deskScreen{deskState: deskState{note: s.note, result: s.result, pending: s.pending}, waiting: "refreshing directory"}) {
 				return read.Err()
 			}
 			err = readOnce(read)
@@ -356,6 +357,7 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 				if !s.moveSelection(k.key) {
 					continue
 				}
+				s.forgetResult(&outcome.note)
 				endView()
 				if err := refresh(nil); err != nil {
 					return refreshError(err)
