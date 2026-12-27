@@ -20,8 +20,9 @@ import (
 // digest, and whether it opts in to the render gate where the managed policy
 // takes one: a policy with an egress proxy binds no gate. The code that reads
 // root's file on the host judges them here, and the profile digest the kit pins
-// is the one the holder computes. The last two are the same two with the kit's
-// --tree-exclude, whose row of .git/info has another source.
+// is the one the holder computes. The next two are the same two with the kit's
+// --tree-exclude, whose row of .git/info has another source, and the last is the
+// second agent with --settings work.
 var agentKitGoldens = []struct {
 	name, file, version, constant string
 	gate                          bool
@@ -30,11 +31,65 @@ var agentKitGoldens = []struct {
 	{"Claude", "../../../qualification/devlaunch/agent-kit-self-test/golden-claude/lead.json", "2.1.351", "K_CLAUDE_PROFILE_DIGEST", false},
 	{"StandInExclude", "../../../qualification/devlaunch/agent-kit-self-test/golden-tree-exclude/lead.json", "2.1.325", "K_PROFILE_DIGEST_EXCLUDE", true},
 	{"ClaudeExclude", "../../../qualification/devlaunch/agent-kit-self-test/golden-update-tree-exclude/lead.json", "2.1.351", "K_CLAUDE_PROFILE_DIGEST_EXCLUDE", false},
+	{"ClaudeWork", "../../../qualification/devlaunch/agent-kit-self-test/golden-claude-work/lead.json", "2.1.351", "K_CLAUDE_WORK_PROFILE_DIGEST", false},
 }
 
 func TestAgentKitGolden(t *testing.T) {
 	for _, g := range agentKitGoldens {
 		t.Run(g.name, func(t *testing.T) { testAgentKitGolden(t, g.file, g.version, g.constant, g.gate) })
+	}
+}
+
+// TestAgentKitWorkExcludeDigest holds the digest that the kit pins for both options
+// together, for which there is no golden: it is that of the golden of --tree-exclude
+// with the SHA-256 of the work settings in the place of the test settings'.
+func TestAgentKitWorkExcludeDigest(t *testing.T) {
+	const kit = "../../../qualification/devlaunch/agent-kit"
+	read := func(file string) (managedprovision.Managed, []byte) {
+		t.Helper()
+		raw, err := os.ReadFile(kit + "-self-test/" + file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := managedprovision.Decode(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return withPolicyHost(t, m, raw)
+	}
+	settings := func(m managedprovision.Managed) string {
+		t.Helper()
+		in, err := parseInputs(m.Inputs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return `"managed_settings_sha256":"` + in.Sources.ManagedSettingsSHA256 + `"`
+	}
+	work, _ := read("golden-claude-work/lead.json")
+	m, _ := read("golden-update-tree-exclude/lead.json")
+	from, to := settings(m), settings(work)
+	if from == to || strings.Count(string(m.Inputs), from) != 1 {
+		t.Fatalf("the golden's inputs do not hold %s once, or it is that of the work settings", from)
+	}
+	m.Inputs = []byte(strings.Replace(string(m.Inputs), from, to, 1))
+	raw, err := managedprovision.Encode(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mi, err := JudgeManaged(m, raw, sampleTuple(m.Project))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := ProfileDigest(mi.Inputs, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	script, err := os.ReadFile(kit + ".sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(script), "\nK_CLAUDE_WORK_PROFILE_DIGEST_EXCLUDE="+want+"\n"); n != 1 {
+		t.Errorf("the kit does not set K_CLAUDE_WORK_PROFILE_DIGEST_EXCLUDE to %s, which the holder computes", want)
 	}
 }
 

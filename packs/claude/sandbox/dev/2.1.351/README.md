@@ -4,7 +4,9 @@ These are the fixed managed settings and the guard hook of the first real
 provider lead on a scratch machine. The
 [dev agent kit](../../../../../qualification/devlaunch/README.md#the-agent-kit)
 copies both files as they are and prints the steps that install them. Nothing
-embeds them.
+embeds them. A second settings file, `work/managed-settings.json`, is for a lead
+that does real work: see [The work settings](#the-work-settings). The rest of this
+page is about both files, except where it speaks of the `allow` list.
 
 | File | Path in the lead's sandbox |
 | --- | --- |
@@ -35,6 +37,42 @@ network rule.
 Artifacts are off (`enableArtifact`). Publishing one is a way out of the sandbox
 through the account. From 2.1.337 the built-in `claude-artifacts` server loads
 without an allow entry, so the empty `allowedMcpServers` list does not stop it.
+
+## The work settings
+
+A lead that works on a real repository needs its build tools and tests, and no
+short list of commands holds them. So
+[`work/managed-settings.json`](work/managed-settings.json) lets the lead run every
+shell command. It is `managed-settings.json` with two differences, and
+`TestDevWorkSettings` holds that there is no other:
+
+- `permissions.allow` is `["Bash"]` and nothing else. The `deny` list, the mode
+  `acceptEdits` and every switch are the same.
+- `env` also holds `CLAUDE_CODE_DISABLE_CLAUDE_MDS` and
+  `CLAUDE_CODE_DISABLE_POLICY_SKILLS`, both `"0"`, so that no setting of the lead's
+  own project can switch off the managed instructions or skills with them.
+
+The guard hook is the same file. There is no copy of it in `work/`. The agent kit
+installs these settings with `--settings work`, and the test lead's without it.
+
+What this means:
+
+- **The walls are the sandbox, the lead's own account and the network limit.** The
+  owner decided this. They are the test lead's walls too, which can run any program
+  through `./check.sh`.
+- **A shell can read the login file.** The `deny` rule for
+  `.credentials.json` stops only the provider's own tools and the shell commands
+  that the client recognizes as reading that file. Any other program reads it. What
+  keeps the login in is the network limit: a program reaches only the provider's
+  listed hosts. It does not stop a misled lead from passing the login to one of
+  those hosts.
+- **Hooks in the files of the lead's own agents are perhaps not run.** The switch
+  `allowManagedHooksOnly` is set. The provider's guide does not say whether it also
+  turns off the hooks that an agent's own file names. This is to be tried. Until
+  then do not rely on such a hook.
+- **Such a lead takes no message from the desk yet.** The
+  [send table](../../../../../docs/lead-injection.md#the-send-table) has no row for
+  this file. A row needs an attended check of its own.
 
 ## No question and no plan approval
 
