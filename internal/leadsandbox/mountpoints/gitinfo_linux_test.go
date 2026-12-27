@@ -13,7 +13,7 @@ import (
 // its row is bound from. Prepare still makes the whole of Ataniq's copy, and
 // Check still wants the copy and the mount point.
 func TestGitInfoFolder(t *testing.T) {
-	f := newFixture(t, profile.Claude)
+	f := newFixture(t, profile.Runtimes()[0])
 	own := f.owned + "/user"
 	f.in.Identity = profile.IdentityUser
 	f.in.PasswdFile, f.in.GroupFile, f.in.MachineIDFile = own+"/passwd", own+"/group", own+"/machine-id"

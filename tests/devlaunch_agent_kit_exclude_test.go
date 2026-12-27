@@ -16,7 +16,8 @@ import (
 // read-only by the start, in either mode.
 
 // dlakExclGolden is a golden of the option: its folder, that of the run without
-// the option, and the words of its sample run.
+// the option, and the words of its sample run. The second agent of dlakAgents is
+// the one that --update takes.
 type dlakExclGolden struct {
 	dir, base string
 	update    bool
@@ -26,7 +27,7 @@ type dlakExclGolden struct {
 
 var dlakExclGoldens = []dlakExclGolden{
 	{"golden-tree-exclude", "golden", false, []string{"tree-exclude"}, dlakStandin},
-	{"golden-update-tree-exclude", "golden-update-fresh", true, []string{"fresh", "tree-exclude"}, dlakClaude},
+	{"golden-update-tree-exclude", "golden-update-fresh", true, []string{"fresh", "tree-exclude"}, dlakAgents[1]},
 }
 
 // dlakExclFiles are the files of such a golden; the others are the base's.
@@ -172,7 +173,7 @@ func dlakExclRefusals(t *testing.T) {
 		dlakWriteRefused(t, want, dlakLiveArgs(t, "--provider-host", "host.sample", "--tree-exclude", c.path)...)
 	}
 	dlakUpdateRefused(t, "refused: tree-exclude a line starts with !, which takes back another rule\n",
-		dlakUpdateLive(t, "--agent", "claude", "--start", "fresh", "--tree-exclude", filepath.Join(dir, "bang"))...)
+		dlakUpdateLive(t, "--agent", dlakAgents[1].name, "--start", "fresh", "--tree-exclude", filepath.Join(dir, "bang"))...)
 	dlakWriteRefused(t, "refused: usage --tree-exclude is given twice", dlakLiveArgs(t, "--provider-host", "host.sample", "--tree-exclude", good, "--tree-exclude", good)...)
 	// The largest file that passes: the refusal is a later one.
 	edge := file("edge", strings.Repeat(strings.Repeat("x", 63)+"\n", 64))
