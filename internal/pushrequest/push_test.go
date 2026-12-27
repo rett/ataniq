@@ -2,6 +2,9 @@ package pushrequest
 
 import (
 	"context"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"slices"
@@ -225,10 +228,90 @@ func TestContentRule(t *testing.T) {
 			`{"path":"scripts/publish.sh","blob":"`+l.blob("publish\n")+`","date":"2026-01-02"},`+
 			`{"path":".github/sub","blob":"`+l.develop+`","date":"2026-01-02"}]}`, 0o600)
 		o := l.refused(l.push(), OwnerFirst, "content")
-		if want := []string{`.github/\x1b[31m\nred`, ".github/sub", flow, "scripts/publish.sh"}; !slices.Equal(o.Paths, want) {
+		if want := []string{`.github/\x1b[31m\x0ared`, ".github/sub", flow, "scripts/publish.sh"}; !slices.Equal(o.Paths, want) {
 			t.Errorf("paths %q, want %q", o.Paths, want)
 		}
 		l.untouched()
+	})
+
+	t.Run("what is shown of paths", func(t *testing.T) {
+		l := newLab(t)
+		files := map[string]string{
+			".github/ do push this": "x\n", ".github/\u00e9\u202e": "x\n", `.github/a\b`: "x\n",
+			".github/b" + strings.Repeat("c", 200): "x\n", ".github/c" + strings.Repeat("d", 110) + " e": "x\n",
+		}
+		for i := range 30 {
+			files[fmt.Sprintf(".github/x%02d", i)] = "x\n"
+		}
+		l.feature("one", files)
+		o := l.refused(l.push(), OwnerFirst, "content")
+		if len(o.Paths) != 20 || o.PathCount != 35 {
+			t.Errorf("%d paths of %d", len(o.Paths), o.PathCount)
+		}
+		if want := []string{`.github/\x20do\x20push\x20this`, `.github/a\\b`, ".github/b" + strings.Repeat("c", 111),
+			".github/c" + strings.Repeat("d", 110), ".github/x00"}; !slices.Equal(o.Paths[:5], want) {
+			t.Errorf("paths %q, want %q", o.Paths[:5], want)
+		}
+		if got := showPath("\u00e9\u202e\x7f\xff~"); got != `\xc3\xa9\xe2\x80\xae\x7f\xff~` {
+			t.Errorf("shown as %q", got)
+		}
+		var line struct{ Paths []string }
+		l.must(json.Unmarshal([]byte(l.read(l.s.Journal+"/"+journalName)), &line))
+		if !slices.Equal(line.Paths, o.Paths) {
+			t.Errorf("the journal has %q", line.Paths)
+		}
+	})
+
+	t.Run("a path that stands twice", func(t *testing.T) {
+		l := newLab(t)
+		// The trees are written into the mirror by hand: no git makes them, and
+		// the ordinary way into a mirror refuses them.
+		in := func(stdin string, args ...string) string { return l.gitWith(l.s.Mirror, stdin, args...) }
+		type item struct{ mode, name, id string }
+		tree := func(items ...item) string {
+			raw := ""
+			for _, i := range items {
+				id, err := hex.DecodeString(i.id)
+				l.must(err)
+				raw += strings.TrimPrefix(i.mode, "0") + " " + i.name + "\x00" + string(id)
+			}
+			return in(raw, "hash-object", "-t", "tree", "-w", "--literally", "--stdin")
+		}
+		file := func(name, text string) item { return item{modeFile, name, in(text, "hash-object", "-w", "--stdin")} }
+		dir := func(name string, items ...item) item { return item{modeTree, name, tree(items...)} }
+		strong, weak := file("ci.yml", "strong\n"), file("ci.yml", "weak\n")
+		a, github := file("a.txt", "a\n"), dir(".github", dir("workflows", strong))
+		scripts := dir("scripts", file("publish.sh", "publish\n"))
+
+		for name, top := range map[string][]item{
+			"a folder, the weak one first":      {dir(".github", dir("workflows", weak)), github, a, scripts},
+			"a folder below":                    {dir(".github", dir("workflows", weak), dir("workflows", strong)), a, scripts},
+			"two folders without a common file": {dir(".github", dir("workflows"), dir("workflows", strong)), a, scripts},
+			"a judged file":                     {dir(".github", dir("workflows", weak, strong)), a, scripts},
+			"a file that is not judged":         {github, a, scripts, dir("z", a, a)},
+			"a link beside a folder":            {github, a, dir("z", item{"120000", "y", a.id}, dir("y", a)), scripts},
+		} {
+			r := Request{Kind: KindFeature, Branch: "feature/one", Old: noneID}
+			r.New = in(name, "commit-tree", "-p", l.develop, "-F", "-", tree(top...))
+			in("", "update-ref", "refs/leads/lead/heads/"+r.Branch, r.New)
+			l.request(r)
+			if o := l.push()[0]; o.Word != ShapeWrong || o.Detail != "path-twice" {
+				t.Errorf("%s: %+v", name, o)
+			}
+		}
+		l.untouched()
+
+		request := file("c0de.json", "{}")
+		in("", "update-ref", "refs/leads/lead/heads/"+RequestsBranch,
+			in("request", "commit-tree", "-F", "-", tree(dir("r", request, request))))
+		l.refused(l.push(), Malformed, "tree")
+
+		// The same files, each once, are fine.
+		r := Request{Kind: KindFeature, Branch: "feature/one", Old: noneID}
+		r.New = in("once", "commit-tree", "-p", l.develop, "-F", "-", tree(github, a, scripts))
+		in("", "update-ref", "refs/leads/lead/heads/"+r.Branch, r.New)
+		l.request(r)
+		l.want(l.push(), Pushed, RunStarted)
 	})
 
 	t.Run("an acceptance file that is not one", func(t *testing.T) {
@@ -320,6 +403,84 @@ func TestTestedFeature(t *testing.T) {
 		l.request(r)
 		l.refused(l.check(), NoRun, "not-pushed")
 		l.refused(l.push(), NoRun, "not-pushed")
+	})
+
+	t.Run("a failed commit under another name", func(t *testing.T) {
+		// noted: the failure is in the journal before the second request.
+		for _, noted := range []bool{true, false} {
+			l := newLab(t)
+			one := l.feature("one", map[string]string{"one.txt": "1\n"})
+			l.want(l.push(), Pushed, RunStarted)
+			l.gh.end("failure")
+			if noted {
+				l.want(l.verdict(one.New), RunFailed)
+			}
+			two := one
+			two.Branch = "feature/two"
+			l.collect(two.Branch, two.New)
+			two.Nonce = l.request(two)
+			if noted {
+				l.refused(l.check(), RunFailed, "test")
+			}
+			calls := l.read(l.calls)
+			o := l.refused(l.push(), RunFailed, "test")
+			if o.Nonce != two.Nonce || o.Branch != two.Branch || !slices.Equal(o.Runs, []int64{1001}) {
+				t.Errorf("outcome %+v", o)
+			}
+			if l.pushes() != 1 || l.gh.starts != 1 || l.read(l.calls) != calls {
+				t.Fatalf("%d pushes and %d starts", l.pushes(), l.gh.starts)
+			}
+			if o := l.refused(l.push(), RunFailed, "test"); !o.Noted {
+				t.Error("the request is not closed")
+			}
+			// A new commit on top is another one.
+			l.feature("two", map[string]string{"one.txt": "2\n"})
+			l.want(l.push(), Pushed, RunStarted)
+		}
+	})
+
+	t.Run("a merge of a commit that failed under another name", func(t *testing.T) {
+		l := newLab(t)
+		one := l.feature("one", map[string]string{"one.txt": "1\n"})
+		l.want(l.push(), Pushed, RunStarted)
+		// The run of the first name is at work, so the second is no bad request.
+		two := one
+		two.Branch = "feature/two"
+		l.collect(two.Branch, two.New)
+		l.request(two)
+		l.want(l.push(), Pushed, RunStarted)
+		l.gh.end("success")
+		l.want(l.verdict(two.New), RunWaits, RunPassed)
+		d := Request{Version: 1, Kind: KindDevelop, Branch: "develop", Old: l.develop, Head: two.New, Feature: two.Branch, New: l.merge(l.develop, two.New)}
+		l.collect("develop", d.New)
+		l.record(d.Old, d.Head, 0)
+		l.request(d)
+		l.want(l.check(), Ready)
+		failed := l.gh.runs[0]
+		failed.attempts[0] = fakeAttempt{status: "completed", conclusion: "failure", jobs: []ghJob{job("suite", "failure", "failure")}}
+		if o := l.refused(l.push(), RunFailed, "test"); !slices.Equal(o.Runs, []int64{1001}) {
+			t.Errorf("outcome %+v", o)
+		}
+		l.request(d)
+		l.refused(l.check(), RunFailed, "test")
+		if o := l.refused(l.again(two.New), RunFailed, "test"); o.Branch != two.Branch {
+			t.Errorf("outcome %+v", o)
+		}
+		if l.farHead("develop") != l.develop || l.gh.starts != 2 {
+			t.Fatalf("develop moved, or %d starts", l.gh.starts)
+		}
+	})
+
+	t.Run("a commit without a verdict under another name", func(t *testing.T) {
+		l := newLab(t)
+		one := l.feature("one", map[string]string{"one.txt": "1\n"})
+		l.want(l.push(), Pushed, RunStarted)
+		l.gh.end("lost")
+		l.want(l.verdict(one.New), RunBroken)
+		one.Branch = "feature/two"
+		l.collect(one.Branch, one.New)
+		l.request(one)
+		l.want(l.push(), Pushed, RunStarted)
 	})
 
 	t.Run("pushed under another name", func(t *testing.T) {
@@ -699,7 +860,7 @@ func TestTwoAtOnce(t *testing.T) {
 		var out []Outcome
 		p, err := New(l.s, func(o Outcome) error { out = append(out, o); return nil })
 		if err == nil {
-			p.from, p.ssh, p.tmp = "file://"+l.far, l.dir+"/ssh", l.dir
+			p.from, p.ssh = "file://"+l.far, l.dir+"/ssh"
 			p.sleep = func(context.Context, time.Duration) error { return nil }
 			p.apiFor = func(a *api) { a.base, a.client.Transport = l.gh.server.URL, l.gh.server.Client().Transport }
 			_ = p.Push(context.Background())
@@ -707,6 +868,10 @@ func TestTwoAtOnce(t *testing.T) {
 		done <- out
 	}()
 	<-at
+	// The work folder of the first start stays while it is at work.
+	if l.left = l.inWork(); len(l.left) != 1 {
+		t.Errorf("work folders %q", l.left)
+	}
 	l.want(l.push(), Busy)
 	l.want(l.verdict(""), Busy)
 	l.want(l.again(r.New), Busy)
@@ -714,6 +879,9 @@ func TestTwoAtOnce(t *testing.T) {
 	l.want(<-done, Pushed, RunStarted)
 	if l.pushes() != 1 || l.gh.starts != 1 {
 		t.Fatalf("%d pushes, %d starts", l.pushes(), l.gh.starts)
+	}
+	if left := l.inWork(); len(left) != 0 {
+		t.Errorf("left %q", left)
 	}
 }
 

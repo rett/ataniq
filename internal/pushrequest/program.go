@@ -28,7 +28,6 @@ type Program struct {
 	sleep func(context.Context, time.Duration) error
 	from  string // the URL that refs and develop are read from
 	ssh   string
-	tmp   string
 	step  func(name string)
 	// apiFor, when set, changes the GitHub client after it is made.
 	apiFor func(*api)
@@ -74,11 +73,18 @@ func (p *Program) say(o Outcome) error {
 	return err
 }
 
-// open starts a session: the journal, the mirror and the work repository.
+// open starts a session: the journal, the mirror and the work repository. With
+// writable set the caller holds the lock, and what killed starts left is
+// removed.
 func (p *Program) open(ctx context.Context, writable bool) (*session, error) {
 	j, err := openJournal(p.s.Journal, writable, p.now)
 	if err != nil {
 		return nil, err
+	}
+	if writable {
+		if err := removeLeft(p.s.Journal); err != nil {
+			return nil, err
+		}
 	}
 	if p.results != nil {
 		j.seen = &p.seen
@@ -91,7 +97,7 @@ func (p *Program) open(ctx context.Context, writable bool) (*session, error) {
 	if err != nil {
 		return nil, err
 	}
-	w, err := newWork(ctx, p.git, p.tmp, p.s.Mirror)
+	w, err := newWork(ctx, p.git, p.s.Journal, p.s.Mirror)
 	if err != nil {
 		return nil, err
 	}
@@ -156,8 +162,8 @@ func (r *request) noted() (Outcome, bool) {
 	return o, true
 }
 
-// Check makes the checks that need this machine only: a to f, the noted run of
-// a develop push and its review record. It opens no key and no token, talks to
+// Check makes the checks that need this machine only: a to f, what is noted of
+// the runs of the commit, and the review record of a develop push. It opens no key and no token, talks to
 // no other host, and writes nothing to the journal.
 func (p *Program) Check(ctx context.Context) error {
 	s, err := p.open(ctx, false)
@@ -177,11 +183,11 @@ func (p *Program) Check(ctx context.Context) error {
 			return p.say(o)
 		}
 	}
-	err = s.local(ctx)
+	if err = s.local(ctx); err == nil {
+		_, err = s.localRun()
+	}
 	if err == nil && s.req.Kind == KindDevelop {
-		if _, err = s.localRun(); err == nil {
-			err = checkReview(p.s.Journal, s.req.Old, s.req.Head)
-		}
+		err = checkReview(p.s.Journal, s.req.Old, s.req.Head)
 	}
 	if err != nil {
 		return p.finish(o, err)

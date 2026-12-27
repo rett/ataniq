@@ -331,6 +331,9 @@ func TestBodySizes(t *testing.T) {
 		root, box := makeView(t)
 		cfg := passing(root)
 		over := strings.Repeat("a", max+1)
+		if kind == log {
+			over = "|" + mailboxwire.LogPrefix + over[3:]
+		}
 		unchanged(t, box, func() {
 			refused(t, serve(t, cfg, hello(t, kind, nonce(1), over)+over), "size")
 			refused(t, serve(t, cfg, hello(t, kind, nonce(1), "")), "size")
@@ -374,6 +377,31 @@ func TestBodyText(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestLogLines: every line of a log has the prefix. Another kind needs none.
+func TestLogLines(t *testing.T) {
+	root, box := makeView(t)
+	cfg := passing(root)
+	unchanged(t, box, func() {
+		for name, body := range map[string]string{
+			"no prefix":                "one\n",
+			"the first line without":   "one\n| two\n",
+			"a line between":           "| one\ntwo\n| three\n",
+			"the last line without":    "| one\ntwo",
+			"an empty line":            "| one\n\n| two\n",
+			"an empty line at the end": "| one\n\n",
+			"a bar without a blank":    "| one\n|two\n",
+			"a blank before it":        " | one\n",
+		} {
+			got := serve(t, cfg, hello(t, log, nonce(1), body)+body)
+			if got.status != 1 || got.errw != "refused text\n" || got.socket != "ataniq-mail 1 refused text\n" {
+				t.Errorf("%s: %+v", name, got)
+			}
+		}
+	})
+	deliver(t, cfg, log, nonce(1), "| one\n| \n| | two\n", 1)
+	deliver(t, cfg, letter, nonce(2), "one\n\ntwo\n", 2)
 }
 
 // TestResultForm: a result is the one form with the nonce of its hello.

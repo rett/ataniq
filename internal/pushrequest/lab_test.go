@@ -55,6 +55,8 @@ type lab struct {
 	results     string
 	resultWrite func(*os.File, []byte) (int, error)
 	resultsErr  error
+	// left are the names beside the journal that a run is to leave there.
+	left []string
 
 	develop string // the first commit of develop, on GitHub and in the mirror
 }
@@ -75,7 +77,7 @@ func newLab(t *testing.T) *lab {
 		env: []string{"PATH=/usr/bin:/bin", "HOME=" + dir, "LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
 			"GIT_AUTHOR_NAME=Lead", "GIT_AUTHOR_EMAIL=lead@example.invalid", "GIT_COMMITTER_NAME=Lead",
 			"GIT_COMMITTER_EMAIL=lead@example.invalid", "GIT_AUTHOR_DATE=2026-01-01T00:00:00Z", "GIT_COMMITTER_DATE=2026-01-01T00:00:00Z"}}
-	for _, d := range []string{"src", "mirrors", "journal", "journal/reviews", "tmp"} {
+	for _, d := range []string{"src", "mirrors", "journal", "journal/reviews"} {
 		l.must(os.Mkdir(filepath.Join(dir, d), 0o700))
 	}
 	l.gitIn(dir, "init", "--quiet", "--bare", "far.git")
@@ -275,7 +277,7 @@ func (l *lab) run(f func(*Program) error) (out []Outcome, err error, stopped boo
 		return nil
 	})
 	l.must(err)
-	p.from, p.ssh, p.tmp = "file://"+l.far, l.dir+"/ssh", l.dir+"/tmp"
+	p.from, p.ssh = "file://"+l.far, l.dir+"/ssh"
 	if l.results != "" {
 		l.must(p.WriteResults(l.results))
 		if l.resultWrite != nil {
@@ -401,14 +403,26 @@ func (l *lab) noSecret(where, text string) {
 	}
 }
 
-// noTraces looks at what a run leaves behind: no temporary folder, no object
+// inWork returns the names in the folder of the work folders.
+func (l *lab) inWork() []string {
+	l.t.Helper()
+	entries, err := os.ReadDir(filepath.Join(l.s.Journal, worksName))
+	if err != nil && !os.IsNotExist(err) {
+		l.t.Fatal(err)
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	return names
+}
+
+// noTraces looks at what a run leaves behind: no work folder of its own, no object
 // or ref in the mirror that was not collected, and no secret in the journal.
 func (l *lab) noTraces() {
 	l.t.Helper()
-	left, err := os.ReadDir(filepath.Join(l.dir, "tmp"))
-	l.must(err)
-	if len(left) != 0 {
-		l.t.Errorf("a temporary folder is left: %v", left)
+	if left := l.inWork(); !slices.Equal(left, l.left) {
+		l.t.Errorf("beside the journal is left %q, want %q", left, l.left)
 	}
 	if refs := l.gitIn(l.s.Mirror, "for-each-ref", "--format=%(refname)"); strings.Contains(refs, "refs/far") || strings.Contains(refs, "refs/have") {
 		l.t.Errorf("the mirror was written: %s", refs)

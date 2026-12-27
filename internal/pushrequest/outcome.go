@@ -4,8 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-
-	"ataniq/internal/exchange/leadtext"
 )
 
 // Word is the fixed word of an outcome. The lead's side reads it, so a word
@@ -55,7 +53,7 @@ const (
 
 // Outcome is one result, printed as one line of JSON. It holds fixed words,
 // commit ids, numbers, times, the checked branch name and, for owner-first,
-// escaped paths. Nothing else that a lead wrote is in it.
+// paths as showPath writes them. Nothing else that a lead wrote is in it.
 type Outcome struct {
 	Word Word `json:"word"`
 	// Detail is a second fixed word that says which rule it was.
@@ -70,8 +68,8 @@ type Outcome struct {
 	Origin string `json:"origin,omitempty"`
 	// Runs are the ids of the runs on GitHub, the oldest first.
 	Runs []int64 `json:"runs,omitempty"`
-	// Paths are the escaped paths of owner-first, at most maxShownPaths of
-	// PathCount.
+	// Paths are the paths of owner-first as showPath writes them, at most
+	// maxShownPaths of PathCount.
 	Paths     []string `json:"paths,omitempty"`
 	PathCount int      `json:"path_count,omitempty"`
 	// Noted says that the outcome is an earlier one, read from the journal.
@@ -92,8 +90,31 @@ type Outcome struct {
 // maxShownPaths and maxShownPath bound what an outcome shows of paths.
 const (
 	maxShownPaths = 20
-	maxShownPath  = 300
+	maxShownPath  = 120
 )
+
+// showPath writes a path that the lead chose in one plain form, because the
+// reader can be an agent: a path must not look like a sentence. Printable ASCII
+// stands as it is, but for a backslash, which is doubled. Every other byte, a
+// blank too, is \xNN. The result is cut at maxShownPath bytes, never inside of
+// an escape.
+func showPath(path string) string {
+	var shown []byte
+	for _, c := range []byte(path) {
+		unit := []byte{c}
+		switch {
+		case c == '\\':
+			unit = []byte(`\\`)
+		case c <= ' ' || c > '~':
+			unit = fmt.Appendf(nil, `\x%02x`, c)
+		}
+		if len(shown)+len(unit) > maxShownPath {
+			break
+		}
+		shown = append(shown, unit...)
+	}
+	return string(shown)
+}
 
 // OK reports whether the outcome is one of success. A merged branch that stays
 // is no failure of anything that was asked for.
@@ -149,8 +170,7 @@ func (r *refusal) into(o *Outcome) {
 	o.failed, o.line = r.failed, r.line
 	o.PathCount = len(r.paths)
 	for _, p := range r.paths[:min(len(r.paths), maxShownPaths)] {
-		shown, _ := leadtext.Line(p, maxShownPath)
-		o.Paths = append(o.Paths, shown)
+		o.Paths = append(o.Paths, showPath(p))
 	}
 }
 

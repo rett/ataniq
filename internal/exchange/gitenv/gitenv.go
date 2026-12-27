@@ -559,6 +559,9 @@ var valuelessFlags = []string{
 	// Diff output: the patch and the line counts, which the tests of the
 	// attribute pin compare.
 	"-p", "--numstat",
+	// For ls-tree: every file, and the folders too. The flag "-t" alone stays
+	// out, because hash-object has another one of that name.
+	"-rt",
 }
 
 // valueIn names, for flags of [valuelessFlags], the subcommands in which the

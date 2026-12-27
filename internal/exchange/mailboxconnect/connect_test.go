@@ -76,7 +76,7 @@ func file(t *testing.T, text string) string {
 // socket.
 func letterConfig(socket, path string) Config {
 	return Config{Socket: socket, Project: "p", Role: "r", Kind: mailboxwire.KindLetter, Nonce: nonce, File: path,
-		WantFolderOwner: uid, WantListener: uid}
+		Markers: [][]byte{[]byte("sample-marker"), []byte("other\tmarker\u202e")}, WantFolderOwner: uid, WantListener: uid}
 }
 
 // check runs a delivery and wants the line and the status.
@@ -203,6 +203,9 @@ func TestFileChecks(t *testing.T) {
 	} {
 		cfg := letterConfig(socket, tc.path)
 		cfg.Kind = tc.kind
+		if tc.kind == mailboxwire.KindResult {
+			cfg.Markers = nil
+		}
 		check(t, name, cfg, "refused "+tc.word, 1)
 	}
 	if uid != 0 {
@@ -213,6 +216,38 @@ func TestFileChecks(t *testing.T) {
 		t.Errorf("%d refused files opened a connection", len(dialed))
 	}
 	check(t, "a letter of the full size", letterConfig(socket, file(t, strings.Repeat("x", 64<<10))), "delivered 00000001", 0)
+}
+
+// TestMarkers: a log or a letter that holds a marker opens no connection.
+func TestMarkers(t *testing.T) {
+	limit := mailboxwire.MaxBody(mailboxwire.KindLog)
+	dialed := make(chan struct{}, 100)
+	socket := listen(t, func(c *net.UnixConn) {
+		dialed <- struct{}{}
+		answer("ataniq-mail 1 delivered 00000001\n")(c)
+	})
+	for name, tc := range map[string]struct {
+		kind mailboxwire.Kind
+		text string
+		held bool
+	}{
+		"a letter":                    {mailboxwire.KindLetter, "the key is sample-markerXYZ\n", true},
+		"a log":                       {mailboxwire.KindLog, "one\nkey=sample-marker\n", true},
+		"a marker that a log escapes": {mailboxwire.KindLog, "x other\tmarker\u202e\n", true},
+		"in a line that is not sent":  {mailboxwire.KindLog, "sample-marker\n" + strings.Repeat("a", limit-3) + "\n", false},
+		"a part of a marker":          {mailboxwire.KindLetter, "sample-marke\nr", false},
+	} {
+		cfg := letterConfig(socket, file(t, tc.text))
+		cfg.Kind = tc.kind
+		if tc.held {
+			check(t, name, cfg, "refused secret", 1)
+		} else {
+			check(t, name, cfg, "delivered 00000001", 0)
+		}
+	}
+	if len(dialed) != 2 {
+		t.Errorf("%d connections, want 2", len(dialed))
+	}
 }
 
 // TestSocketAndPeer: the socket, its folder and its listener are checked
@@ -256,7 +291,10 @@ func TestUsage(t *testing.T) {
 		"no role":              func(c *Config) { c.Role = "" },
 		"an unknown kind":      func(c *Config) { c.Kind = "mail" },
 		"a short nonce":        func(c *Config) { c.Nonce = "0a" },
-		"a letter to escape":   func(c *Config) { c.Escape = true },
+		"a letter, no markers": func(c *Config) { c.Markers = nil },
+		"a log, no markers":    func(c *Config) { c.Kind, c.Markers = mailboxwire.KindLog, [][]byte{} },
+		"an empty marker":      func(c *Config) { c.Markers = append(c.Markers, nil) },
+		"a result, markers":    func(c *Config) { c.Kind = mailboxwire.KindResult },
 	} {
 		cfg := letterConfig("/nowhere/s", path)
 		change(&cfg)
@@ -321,7 +359,7 @@ func TestReadLog(t *testing.T) {
 		if code != tc.code || tc.want != "" && string(got) != tc.want {
 			t.Errorf("%s: %.80q, %q", name, got, code)
 		}
-		if code == "" && (len(got) > limit || !bytes.HasPrefix(got, []byte(logPrefix)) || !strings.HasSuffix(tc.raw, "\n")) {
+		if code == "" && (len(got) > limit || !bytes.HasPrefix(got, []byte(mailboxwire.LogPrefix)) || !strings.HasSuffix(tc.raw, "\n")) {
 			t.Errorf("%s: %d bytes, %.20q", name, len(got), got)
 		}
 	}
@@ -383,9 +421,9 @@ func TestThroughBothHalves(t *testing.T) {
 	}
 	letter := letterConfig(socket, file(t, "a letter\n"))
 	log := letter
-	log.Kind, log.File, log.Escape = mailboxwire.KindLog, file(t, "\x1b[1mbold\x1b[0m\n"), true
+	log.Kind, log.File = mailboxwire.KindLog, file(t, "\x1b[1mbold\x1b[0m\n")
 	res := letter
-	res.Kind, res.File = mailboxwire.KindResult, file(t, string(result))
+	res.Kind, res.File, res.Markers = mailboxwire.KindResult, file(t, string(result)), nil
 	check(t, "a letter", letter, "delivered 00000001", 0)
 	check(t, "a log", log, "delivered 00000002", 0)
 	check(t, "a result", res, "delivered 00000003", 0)

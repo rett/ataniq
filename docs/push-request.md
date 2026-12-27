@@ -48,7 +48,7 @@ ataniq-push-request --settings FILE status [COMMIT]
 ```
 
 - `check` makes the checks that need this machine only. It opens no key and no
-  token, uses no network and writes nothing to the journal. The scanners run.
+  token, uses no network and adds no line to the journal. The scanners run.
 - `push` makes all checks and then the push. For a request that is done it gives
   the noted outcome and does nothing, but for a merged branch that is still there
   (see [below](#the-branch-of-a-merged-feature)).
@@ -100,18 +100,35 @@ an unknown, repeated or missing key is refused.
 | --- | --- |
 | `project`, `role`, `mirror` | The mirror of the project, and the lead whose collected branches are read |
 | `mirror_owner` | Optional: the number of the account that collects, when it is another one. The mirror is then opened as one of its readers |
-| `github`, `remote` | The repository, and its ssh remote. The two must name the same one |
+| `github`, `remote` | The repository, and its ssh remote. The two must name the same one. The repository must be public: its branches are read over https without a login |
 | `deploy_key`, `token_file` | Plain files of the running user with mode 0600, not links. The token needs to read and start workflow runs, nothing more |
 | `known_hosts` | The host keys of GitHub. ssh accepts no other |
-| `journal` | A folder of the running user with mode 0700 |
+| `journal` | A folder of the running user with mode 0700, on a disk with room for what one push adds (see [the work folder](#the-work-folder)) |
 | `acceptance` | [The owner's acceptance file](#the-owners-acceptance-file). It may be missing |
-| `judged_paths` | Every file outside `.github/` that a job with a write token runs. A folder stands for all files in it |
+| `judged_paths` | Every file outside `.github/` that a job with a write token runs, and the [owner-first files](#the-judged-paths) of the project's intake policy. A folder stands for all files in it |
 | `workflow`, `jobs` | The file name of the test workflow in `.github/workflows/`, and the names of the jobs that must have passed |
 | `delete_merged` | `true` or `false`: whether [a merged feature branch is deleted](#the-branch-of-a-merged-feature) on GitHub |
 | `secret_scan`, `name_scan` | The two scanners: a command with an absolute path, and the form of its report |
 
 The workflow must allow a start by hand (`workflow_dispatch`) and must run by
 itself on a push to `develop`.
+
+### The judged paths
+
+`judged_paths` must hold every file outside `.github/` that the intake policy of the
+project names in `owner_first`. The two lists stand in two files and nothing compares
+them, so change both together. `judged_paths` takes paths only: for a pattern such as
+`*.mk`, write the files that it means.
+
+### The work folder
+
+Each start but `status` works in a new folder below `work` in the journal folder. It
+holds what is new for the scanners, so commits that are not public yet, and is
+removed at the end. A start that is killed leaves it there. The next `push`,
+`push again` or `verdict` removes it at its start, under its lock: only a real folder
+of that place with a name of the form `ataniq-push-NUMBER`, the running user as its
+owner and mode 0700, and never one that a `check` still uses. `check` removes only its
+own.
 
 ### The scanners
 
@@ -191,14 +208,15 @@ They run in this order, and the first that does not pass ends the push.
 | --- | --- | --- |
 | a | The request has the form above and its nonce is new | `malformed` |
 | b | The collected branch stands exactly at `new` | `tip-moved` |
-| c | `new` holds nothing of the request branch | `shape` |
+| c | `new` holds nothing of the request branch, and no path twice in one tree | `shape` |
 | d | `new` contains `old` | `not-forward` |
 | e | Neither scanner finds anything in what is new | `scan` |
 | f | `develop` only: the merge has the shape above | `shape` |
 | g | GitHub's branch holds exactly `old`, or does not exist for `none` | `origin-moved` |
 | h | A new feature branch contains GitHub's `develop` | `not-forward` |
 | i | All of `.github/` and each judged path are as on GitHub's `develop`, or the owner accepted the content | `owner-first` |
-| j | `develop` only: this program pushed `head` as that feature, and its run passed with all named jobs | `no-run`, `run-failed`, `run-broken`, `run-waits` |
+| j | No run of the commit (of `head` for `develop`) failed a test, whatever branch this program pushed it to | `run-failed` |
+| j | `develop` only: this program pushed `head` as that feature, and its run passed with all named jobs | `no-run`, `run-broken`, `run-waits` |
 | k | `develop` only: a review record for `old` and `head` exists, with nothing high open | `review-open` |
 | l | A feature holds no merge into `develop` that is still on its way | `develop-open` |
 
@@ -256,6 +274,10 @@ An outcome looks like this:
 
 `detail` is a second fixed word, `origin` is the commit that GitHub holds,
 `runs` are the ids of the runs. `noted` means that the outcome is an earlier one.
+With `owner-first`, `path_count` counts the files that differ and `paths` shows at
+most 20 of them, each cut at 120 bytes. The lead chose these names, so all but
+printable ASCII is escaped, a blank too (`\x20`). They are names and never a
+message to the reader.
 
 | Word | What it means for the lead |
 | --- | --- |
@@ -272,7 +294,7 @@ An outcome looks like this:
 | `origin-moved` | GitHub's branch holds `origin`, or is gone when that is `none`. The commit may not be in the sandbox: wait for a letter unless you have it. Then bring it in and ask again |
 | `owner-first` | The files in `paths` differ from GitHub's `develop`. Bring in `develop`, or wait for the owner to accept the content |
 | `no-run` | The feature was not pushed by this program at `head`, or its test was not started. Ask for the feature's push first |
-| `run-failed` | A test failed. This is final for the commit: make a new one |
+| `run-failed` | A test failed. This is final for the commit, also under another branch name: make a new one |
 | `run-broken` | The run ended without a verdict, for example with a lost runner, a time-out or a cancel. It says nothing about the commit: wait. The operator can start it again |
 | `run-waits` | The run is at work or not listed yet. Wait |
 | `review-open` | The review record is missing, not in its form, or has something high open. Wait for the review |
@@ -392,6 +414,17 @@ later tool may write it. The lead whose work it is never does.
 `high_open` counts the findings of high weight that are open. The record counts
 for exactly these two commits.
 
+The program cannot judge these four things. Whoever reviews looks at them:
+
+- **The lead's own tests.** Read the changed tests first: was one weakened, skipped
+  or removed? The lead writes them, so a run that passed is evidence and no proof.
+- **Files that a job loads** and that are neither in `.github/` nor in
+  `judged_paths`, also new ones.
+- **What the code does on a runner.** It runs there with an open network, for a
+  feature even before this review.
+- **The message of the merge commit.** No check reads it but the scanners. A word
+  such as `[skip ci]` in it leaves `develop` without a run.
+
 ### The owner's acceptance file
 
 Only the owner writes it. It holds the path, the blob hash and the date of each
@@ -409,6 +442,9 @@ accepted content, and nothing else:
 of a plain file. It does not cover a file that is gone, a link, a submodule or a
 changed file mode: such a change goes to `develop` by the owner's own hand first.
 
+An acceptance has no end and holds for every branch. Remove its line when `develop`
+moves on to another content of that path, or the older one stays accepted.
+
 ## When something goes wrong
 
 - **A crash or a lost reply.** Start `push` again. It first reads GitHub. A push
@@ -417,7 +453,9 @@ changed file mode: such a change goes to `develop` by the owner's own hand first
 - **`unclear`.** `not-read` and `not-there`: try `verdict` or `push` again. When
   it stays `not-there`, GitHub refuses the push, for example by a branch rule or
   because the key may not write. `other-commit`: somebody else moved the branch.
-  Look at it by hand.
+  Look at it by hand. When a later request pushed to the branch meanwhile, the
+  earlier one stays `unclear` for good, and the branch is kept after its merge
+  (`request-open`): delete it by hand.
 - **`branch-kept`.** With `not-read`, `unclear` or `not-made` start the same `push`
   again. When it stays `not-made`, GitHub refuses the deletion, for example by a
   branch rule. Then, and for the other details, look at the branch and delete it
@@ -439,6 +477,8 @@ changed file mode: such a change goes to `develop` by the owner's own hand first
 - The key and the token bind this program, not the account that runs it. Whoever
   can start it can read both and push without it. The rules hold because that
   account keeps them, and because of the branch rules on GitHub itself.
+- A pushed feature branch and the logs of its runs are public at once, before any
+  review. The scanners are the last stop before that.
 - The checks say where a commit comes from, that it was tested and that a record
   of a review exists. They do not say that the code is good.
 - The content rule knows only `.github/` and the listed paths. A file whose path

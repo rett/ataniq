@@ -5,7 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -97,6 +101,87 @@ func TestStopSignal(t *testing.T) {
 	}
 	l.want(out, Stopped)
 	l.untouched()
+}
+
+// killedLab names the bench for the process of TestKilledStart that is killed.
+const killedLab = "ATANIQ_TEST_KILLED_LAB"
+
+// TestKilledStart: a start that is killed cannot remove its work folder. The
+// next one that takes the lock does, and takes nothing else away.
+func TestKilledStart(t *testing.T) {
+	if dir := os.Getenv(killedLab); dir != "" {
+		p, err := New(sampleSettings(dir), func(Outcome) error { return nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.from = "file://" + dir + "/far.git"
+		t.Fatal("not killed: ", p.Push(context.Background()))
+	}
+	l := newLab(t)
+	r := l.feature("one", map[string]string{"one.txt": "not public yet\n"})
+	scanner := l.read(l.dir + "/scan-secret")
+	l.write("scan-secret", "#!/bin/sh\ncat >/dev/null\nkill -9 $PPID\n", 0o755)
+	kill := func() string {
+		t.Helper()
+		before := l.inWork()
+		cmd := exec.Command(os.Args[0], "-test.run=^TestKilledStart$")
+		cmd.Env = append(os.Environ(), killedLab+"="+l.dir)
+		out, _ := cmd.CombinedOutput()
+		if ws, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); !ok || ws.Signal() != syscall.SIGKILL {
+			t.Fatalf("the start was not killed: %v\n%s", cmd.ProcessState, out)
+		}
+		left := slices.DeleteFunc(l.inWork(), func(n string) bool { return slices.Contains(before, n) })
+		if len(left) != 1 || !strings.Contains(l.read(filepath.Join(l.s.Journal, worksName, left[0], "material")), "not public yet") {
+			t.Fatalf("the killed start left %q", left)
+		}
+		return left[0]
+	}
+	// A second killed start removes what the first left.
+	first := kill()
+	second := kill()
+	if slices.Contains(l.inWork(), first) {
+		t.Error("the first folder is still there")
+	}
+	l.write("scan-secret", scanner, 0o755)
+
+	works := filepath.Join(l.s.Journal, worksName)
+	in := func(name string) string { return filepath.Join(works, name) }
+	other := filepath.Join(l.dir, "elsewhere")
+	for _, d := range []string{other, in("ataniq-push-"), in("ataniq-push-12x"), in("ataniq-push-12345678901"), in("ataniq-push-3"), in("ataniq-push-4"), in("x")} {
+		l.must(os.Mkdir(d, 0o700))
+	}
+	l.must(os.WriteFile(filepath.Join(other, "keep"), nil, 0o600))
+	l.must(os.Symlink(other, in("ataniq-push-1")))
+	l.must(os.WriteFile(in("ataniq-push-2"), nil, 0o700))
+	l.must(os.Chmod(in("ataniq-push-3"), 0o750))
+	unlock, err := lockWorkDir(in("ataniq-push-4")) // a check that is at work
+	l.must(err)
+
+	// check does not hold the lock of the journal and removes nothing.
+	l.left = l.inWork()
+	if !slices.Contains(l.left, second) {
+		t.Fatalf("beside the journal is %q", l.left)
+	}
+	l.want(l.check(), Ready)
+	l.left = slices.DeleteFunc(l.left, func(n string) bool { return n == second })
+	l.want(l.push(), Pushed, RunStarted)
+	if l.pushes() != 1 || l.farHead(r.Branch) != r.New {
+		t.Errorf("%d pushes", l.pushes())
+	}
+	if _, err := os.Stat(filepath.Join(other, "keep")); err != nil {
+		t.Error("the program followed a link")
+	}
+	unlock()
+	l.left = slices.DeleteFunc(l.left, func(n string) bool { return n == "ataniq-push-4" })
+	l.want(l.verdict(""), RunWaits)
+
+	// The folder itself must be the user's own.
+	l.must(os.Chmod(works, 0o755))
+	out, err, _ := l.run(func(p *Program) error { return p.Push(context.Background()) })
+	if err == nil {
+		t.Error("no error")
+	}
+	l.want(out, Stopped)
 }
 
 // TestStatus shows requests that are closed, that wait, and that were tried.

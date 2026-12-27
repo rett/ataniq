@@ -6,10 +6,11 @@
 // Git and GitHub, and the files that the operator and the owner wrote. The
 // request is a claim. Everything it says is compared with the bare mirror that
 // ataniq-intake collects into, or with what GitHub answers at that moment. The
-// mirror is only read. The program runs git in a temporary bare repository that
-// borrows the mirror's objects, so what it fetches from GitHub never enters the
-// mirror, and no configuration, hook, graft or replaced object of anybody is
-// used (see package gitenv).
+// mirror is only read. The program runs git in a bare repository that it makes
+// for one start, in a folder beside the journal. It borrows the mirror's
+// objects, so what it fetches from GitHub never enters the mirror, and no
+// configuration, hook, graft or replaced object of anybody is used (see package
+// gitenv). A start that takes the lock removes what killed ones left there.
 //
 // # The order
 //
@@ -52,15 +53,17 @@
 //     of it, the push of the merge stays what it is.
 //
 // A run is judged by all its attempts and by its jobs. A step that failed is a
-// failed test and is final for the commit. A run that ended in any other way
+// failed test and is final for the commit, whatever the name of the branch that
+// it was pushed to: no push of that commit, and no merge of it, is made after it.
+// A run that ended in any other way
 // gave no verdict, and may be repeated.
 //
 // # What is shown
 //
 // An [Outcome] is what may go back to the lead. It holds fixed words, commit
 // ids, numbers and times, the branch name in its strict form, and for the word
-// owner-first the paths, escaped with package leadtext. An error that is not an
-// outcome is for the operator. It never holds what git, a scanner or GitHub
+// owner-first some paths, in printable ASCII without blanks. The journal holds
+// the same. An error that is not an outcome is for the operator. It never holds what git, a scanner or GitHub
 // wrote, and never the content of the key or the token. The key goes to ssh as
 // the name of its file. The token goes into the header of requests to one fixed
 // host, over TLS, by a client that follows no redirect and uses no proxy.

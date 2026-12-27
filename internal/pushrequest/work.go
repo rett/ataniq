@@ -40,7 +40,7 @@ const (
 	modeTree = "040000"
 )
 
-// work is a bare repository of its own in a new temporary folder. It borrows
+// work is a bare repository of its own in a new work folder. It borrows
 // the objects of the mirror and holds what is fetched from GitHub, so that the
 // mirror is only read. All commands but the reading of the mirror's refs run
 // here, where no configuration, hook, graft or replacement of anybody is.
@@ -48,16 +48,17 @@ type work struct {
 	git    gitenv.Git
 	dir    string
 	gitDir string
+	// unlock gives back the lock of dir.
+	unlock func()
 }
 
-// newWork makes the repository below the folder parent, or below the usual
-// folder for temporary files when parent is empty.
-func newWork(ctx context.Context, git gitenv.Git, parent, mirrorPath string) (*work, error) {
-	dir, err := os.MkdirTemp(parent, "ataniq-push-")
+// newWork makes the repository in a new work folder of the journal folder.
+func newWork(ctx context.Context, git gitenv.Git, journal, mirrorPath string) (*work, error) {
+	dir, unlock, err := makeWorkDir(journal)
 	if err != nil {
-		return nil, fmt.Errorf("the temporary folder: %w", err)
+		return nil, err
 	}
-	w := &work{git: git, dir: dir, gitDir: filepath.Join(dir, "work.git")}
+	w := &work{git: git, dir: dir, gitDir: filepath.Join(dir, "work.git"), unlock: unlock}
 	fail := func(err error) (*work, error) {
 		w.remove()
 		return nil, err
@@ -84,7 +85,11 @@ func newWork(ctx context.Context, git gitenv.Git, parent, mirrorPath string) (*w
 	return w, nil
 }
 
-func (w *work) remove() { _ = os.RemoveAll(w.dir) }
+// remove removes the folder. What cannot be removed is left for removeLeft.
+func (w *work) remove() {
+	_ = os.RemoveAll(w.dir)
+	w.unlock()
+}
 
 // gitError is the error of a git run. It says which command and how it ended,
 // and nothing that git wrote, because git repeats names that a lead chose.
@@ -240,12 +245,19 @@ func (w *work) commit(ctx context.Context, id string) (intake.Commit, error) {
 // treeEntry is one line of git ls-tree.
 type treeEntry struct{ mode, kind, id, path string }
 
+// errPathTwice is the error of a tree in which one path stands twice. git makes
+// no such tree. A reader that keeps one entry for each path would judge one of
+// the two while a checkout can give the other.
+var errPathTwice = errors.New("a path stands twice in a tree")
+
 // tree lists the tree of a commit, or a tree. With deep set it lists every
-// file with its whole path, else the entries of the top only.
+// file with its whole path, else the entries of the top only. Every path in the
+// result is there once, or the error is errPathTwice.
 func (w *work) tree(ctx context.Context, id string, deep bool, max int64) ([]treeEntry, error) {
 	args := []string{"ls-tree", "-z"}
 	if deep {
-		args = append(args, "-r")
+		// With the folders: two folders of one name need not share a file.
+		args = append(args, "-rt")
 	}
 	out, err := w.run(ctx, nil, max, nil, append(args, "--end-of-options", id)...)
 	if err != nil {
@@ -258,11 +270,19 @@ func (w *work) tree(ctx context.Context, id string, deep bool, max int64) ([]tre
 		return nil, errOutput
 	}
 	var entries []treeEntry
+	seen := map[string]bool{}
 	for _, line := range strings.Split(string(out[:len(out)-1]), "\x00") {
 		head, path, ok := strings.Cut(line, "\t")
 		f := strings.Split(head, " ")
 		if !ok || len(f) != 3 || !gitenv.IsObjectID(f[2]) || path == "" {
 			return nil, errOutput
+		}
+		if seen[path] {
+			return nil, errPathTwice
+		}
+		seen[path] = true
+		if deep && f[0] == modeTree {
+			continue
 		}
 		entries = append(entries, treeEntry{mode: f[0], kind: f[1], id: f[2], path: path})
 	}

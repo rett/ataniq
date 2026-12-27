@@ -102,13 +102,17 @@ type journal struct {
 
 // checkFolder refuses a journal folder that anybody but the running user can
 // open.
-func checkFolder(dir string) error {
+func checkFolder(dir string) error { return checkOwnFolder("the journal folder", dir) }
+
+// checkOwnFolder refuses anything but a real folder of the running user with
+// mode 0700. what names it in the error.
+func checkOwnFolder(what, dir string) error {
 	fi, err := os.Lstat(dir)
 	if err != nil {
-		return fmt.Errorf("the journal folder: %w", err)
+		return fmt.Errorf("%s: %w", what, err)
 	}
-	if uid, ok := ownerUID(fi); !fi.IsDir() || !ok || uid != uint32(os.Geteuid()) || fi.Mode().Perm() != 0o700 {
-		return errors.New("the journal folder is not a real folder of the running user with mode 0700")
+	if uid, ok := ownerUID(fi); !ok || uid != uint32(os.Geteuid()) || fi.Mode() != fs.ModeDir|0o700 {
+		return fmt.Errorf("%s is not a real folder of the running user with mode 0700", what)
 	}
 	return nil
 }
@@ -364,6 +368,18 @@ func (s *state) pushedAs(kind, branch, id string) *request {
 		}
 	}
 	return nil
+}
+
+// pushedCommit returns every request that pushed the commit id, to whatever
+// branch.
+func (s *state) pushedCommit(id string) []*request {
+	var rs []*request
+	for _, r := range s.order {
+		if r.pushed && r.New == id {
+			rs = append(rs, r)
+		}
+	}
+	return rs
 }
 
 // waits reports whether the push is asked for and neither made nor closed.

@@ -383,7 +383,7 @@ func TestOnlyNamedSubcommandsReadStandardInput(t *testing.T) {
 var commandFields = map[reflect.Type][]string{
 	reflect.TypeFor[exchangeconnect.Config](): {"Socket", "Project", "Role", "Measure"},
 	reflect.TypeFor[exchangeserve.Config]():   {"Project", "Role", "Clone", "MaxSource"},
-	reflect.TypeFor[mailboxconnect.Config]():  {"Socket", "Project", "Role", "Kind", "Nonce", "File", "Escape"},
+	reflect.TypeFor[mailboxconnect.Config]():  {"Socket", "Project", "Role", "Kind", "Nonce", "File", "Markers"},
 	reflect.TypeFor[mailboxserve.Config]():    {"Project", "Role"},
 }
 
