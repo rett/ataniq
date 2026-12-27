@@ -4,4 +4,8 @@
   the seat says itself, or takes from the machine, stands on the ground or on a
   square panel. In a lead's conversation each message says "The lead's words, not
   checked" beside its time, and a lead whose state the desk does not know is
-  marked in the list.
+  marked in the list. The page of a
+  project card has the order of a desk card: what is asked, the binding and the
+  end of the card, the lead's note, the facts in named groups, and then the
+  decision, with Deny below Approve and a divider between them. The rule that
+  flagged a path now stands in a block of its own, not in the seat's words.

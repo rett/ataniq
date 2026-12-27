@@ -665,6 +665,16 @@ project list). Only the layout changes: every page shows and does the same as
 on the phone. Make the window narrower, or zoom in, and the phone layout comes
 back.
 
+**A project card.** Its page reads from top to bottom as a desk card's does.
+First comes what is asked, for which project and by whom. Then, large, the
+binding: the digits and the words to compare with the desk, and when the card
+ends. Then come the lead's note and the facts in named groups: the request, the
+plan, the refs it moves, the changes, the flagged paths, how it differs from an
+earlier card, and the evidence. A group that shows paths or refs says that a
+lead may have chosen the names, and each name stands in the lead's block. The
+decision comes last: the boxes for the flagged paths, Approve, a divider, and
+Deny below it with its reason.
+
 **Approve and deny.** A decision is made only on a card's own page, with a fresh
 passkey every time: one tap on Approve or Deny names the action and the card,
 and a second tap on the confirm button asks the phone for one assertion (face,

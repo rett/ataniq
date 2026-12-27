@@ -1,117 +1,150 @@
 {{define "title"}}Card {{text .Card.ID maxID}}{{end}}
 {{define "content"}}
 {{with .Card}}
+<p class="kicker">Project card</p>
 <h1>{{text .Project maxName}} · {{text .Verb maxName}}{{if .Feature}} {{text .Feature maxName}}{{end}}</h1>
+<p class="sub">{{if .Target}}Into {{text .Target maxName}}, asked{{else}}Asked{{end}} by {{text .Role maxName}}</p>
 {{template "standin"}}
-<dl class="facts">
-<dt>Card</dt><dd>{{text .ID maxID}}</dd>
-{{if .Target}}<dt>Into</dt><dd>{{text .Target maxName}}</dd>
-{{end}}<dt>Asked by</dt><dd>{{text .Role maxName}}</dd>
-<dt>Asked</dt><dd>{{when .Asked}}</dd>
-<dt>Ends</dt><dd>{{if .Ended}}ended{{else}}{{until $.Now .Expires}}, {{when .Expires}}{{end}}</dd>
-<dt>Class</dt><dd>{{text .Class maxName}}</dd>
-<dt>Binding</dt><dd class="mono">{{short .BindingSHA256}} · {{bindingTag .BindingTag}}</dd>
-</dl>
-{{if .Refused}}<p class="flag">A run refused: this card is here because of it.</p>
-{{end}}{{if .Held}}<p class="held">Held: decided past the limit. Nothing was applied.</p>
-{{end}}{{if or .State .Line}}<section aria-labelledby="after">
+{{if or .State .Line}}<section class="panel ended{{if eq .State "expired"}} expired{{else if or (eq .State "approved") (eq .State "applied")}} approved{{else if eq .State "unknown"}} unsure{{end}}" aria-labelledby="after">
 <h2 id="after">After the decision</h2>
 <p>{{if .State}}{{text .State maxID}}{{else}}pending{{end}}{{if .Line}}: {{text .Line maxLine}}{{end}}</p>
 </section>
-{{end}}<section aria-labelledby="plan">
-<h2 id="plan">Plan</h2>
-{{if .Plan}}<pre class="lead">{{range .Plan}}{{lead . maxText}}
-{{end}}</pre>{{else}}<p>No plan text.</p>{{end}}
+{{end}}{{if .Refused}}<p class="panel ended flag">A run refused: this card is here because of it.</p>
+{{end}}{{if .Held}}<p class="panel ended unsure held">Held: decided past the limit. Nothing was applied.</p>
+{{end}}<section class="panel code-panel tag-panel" aria-label="Binding and end">
+<dl class="facts">
+<dt>Binding</dt><dd class="mono">{{short .BindingSHA256}} · {{bindingTag .BindingTag}}</dd>
+<dt>This card {{if eq .State "expired"}}expired{{else}}ends{{end}}</dt><dd>{{when .Expires}}{{if eq .State "expired"}}{{else if .Ended}}, ended{{else if not .Expires.IsZero}}, {{until $.Now .Expires}}{{end}}</dd>
+</dl>
 </section>
-{{with .Refs}}<section aria-labelledby="refs">
-<h2 id="refs">Refs it moves</h2>
-<ul class="rows">
-{{range .}}<li><span class="lead mono">{{lead .Ref maxPath}}</span> <span class="meta">{{text .Kind maxName}}: {{short .Old}} to {{if .Deletes}}deleted{{else}}{{short .New}}{{end}}</span>{{with .MergedInto}}<br><span class="meta">merged into</span> <span class="lead mono">{{lead .Ref maxPath}}</span> <span class="meta">({{short .Tip}})</span>{{end}}</li>
-{{end}}</ul>
-</section>
-{{end}}{{with .Diff}}<section aria-labelledby="diff">
-<h2 id="diff">Changes</h2>
-<p>{{num .Files}} files, {{num .Added}} lines added, {{num .Removed}} removed.</p>
-{{with .Rows}}<ul class="rows">
-{{range .}}<li><span class="lead mono">{{lead .Path maxPath}}</span> <span class="meta">{{text .Status maxID}}, +{{num .Added}} −{{num .Removed}}</span></li>
-{{end}}</ul>
-{{end}}{{if .Truncated}}<p>Only the first paths are on the card. <a id="paths" href="{{mount}}{{pathsHref $.Card.ID 0}}">Read the whole path list</a></p>
-{{end}}</section>
-{{end}}{{range .Lists}}{{if .Paths}}<section>
-<h2>{{text .Label maxName}}</h2>
-<ul class="rows">
-{{range .Paths}}<li><span class="lead mono">{{lead . maxPath}}</span></li>
-{{end}}</ul>
-</section>
-{{end}}{{end}}{{with .Flagged}}<section aria-labelledby="flagged">
-<h2 id="flagged">Flagged paths</h2>
-<p>Each needs its own sign-off before an approve.</p>
-<ul class="rows flags">
-{{range .}}<li><span class="lead mono">{{lead .Path maxPath}}</span> <span class="meta">{{text .Kind maxName}}: {{text .Reason maxLine}}{{if not .Pattern.Empty}}. Rule: {{lead .Pattern maxPath}}{{end}}</span></li>
-{{end}}</ul>
-</section>
-{{end}}{{with .Evidence}}<section aria-labelledby="evidence">
-<h2 id="evidence">Evidence</h2>
-<ul class="rows">
-{{range .}}<li>{{text .Kind maxName}}: {{text .RecordID maxID}}</li>
-{{end}}</ul>
-</section>
-{{end}}{{with .Note}}<section aria-labelledby="note" class="voice">
+{{with .Note}}<section class="fact-group" aria-labelledby="note">
 <h2 id="note">The lead's note</h2>
 <p class="label">Lead-stated, not checked.</p>
 <pre class="lead">{{range .}}{{lead . maxText}}
 {{end}}</pre>
 </section>
-{{end}}{{with .Differs}}<section aria-labelledby="differs">
+{{end}}<section class="fact-group" aria-labelledby="request">
+<h2 id="request">The request</h2>
+<dl class="facts">
+{{if .Target}}<dt>Into</dt><dd>{{text .Target maxName}}</dd>
+{{end}}<dt>Class</dt><dd>{{text .Class maxName}}</dd>
+<dt>Asked by</dt><dd>{{text .Role maxName}}</dd>
+<dt>Asked</dt><dd>{{when .Asked}}</dd>
+</dl>
+</section>
+<section class="fact-group" aria-labelledby="plan">
+<h2 id="plan">Plan</h2>
+{{if .Plan}}<p class="label">The planner's words, as they were written.</p>
+<pre class="lead">{{range .Plan}}{{lead . maxText}}
+{{end}}</pre>{{else}}<p class="panel">No plan text.</p>{{end}}
+</section>
+{{with .Refs}}<section class="fact-group" aria-labelledby="refs">
+<h2 id="refs">Refs it moves</h2>
+<div class="panel">
+{{template "lead-names"}}
+<ul class="rows">
+{{range .}}<li><span class="lead mono">{{lead .Ref maxPath}}</span> <span class="meta">{{text .Kind maxName}}: {{short .Old}} to {{if .Deletes}}deleted{{else}}{{short .New}}{{end}}</span>{{with .MergedInto}} <span class="meta">merged into</span> <span class="lead mono">{{lead .Ref maxPath}}</span> <span class="meta">({{short .Tip}})</span>{{end}}</li>
+{{end}}</ul>
+</div>
+</section>
+{{end}}{{with .Diff}}<section class="fact-group" aria-labelledby="diff">
+<h2 id="diff">Changes</h2>
+<div class="panel">
+<p>{{num .Files}} files, {{num .Added}} lines added, {{num .Removed}} removed.</p>
+{{with .Rows}}{{template "lead-names"}}
+{{template "path-rows" .}}
+{{end}}{{if .Truncated}}<p>Only the first paths are on the card.</p>
+<p class="ends"><a id="paths" href="{{mount}}{{pathsHref $.Card.ID 0}}">Read the whole path list</a></p>
+{{end}}</div>
+</section>
+{{end}}{{range .Lists}}{{if .Paths}}<section class="fact-group">
+<h2>{{text .Label maxName}}</h2>
+<div class="panel">
+{{template "lead-names"}}
+{{template "name-rows" .Paths}}
+</div>
+</section>
+{{end}}{{end}}{{with .Flagged}}<section class="fact-group" aria-labelledby="flagged">
+<h2 id="flagged">Flagged paths</h2>
+<div class="panel">
+<p>Each needs its own sign-off before an approve.</p>
+{{template "lead-names"}}
+<ul class="rows flags">
+{{range .}}<li><span class="lead mono">{{lead .Path maxPath}}</span> <span class="meta">{{text .Kind maxName}}: {{text .Reason maxLine}}</span>{{if not .Pattern.Empty}} <span class="meta">Rule:</span> <span class="lead mono">{{lead .Pattern maxPath}}</span>{{end}}</li>
+{{end}}</ul>
+</div>
+</section>
+{{end}}{{with .Differs}}<section class="fact-group" aria-labelledby="differs">
 <h2 id="differs">How it differs from an earlier card</h2>
+<div class="panel">
 <p>From {{text .EarlierID maxID}}, read {{when .ReadAt}}.</p>
 {{range .Lines}}<p>{{text . maxLine}}</p>
+{{end}}{{if or .PathsAdded .PathsRemoved .RefsAdded .RefsRemoved}}{{template "lead-names"}}
 {{end}}{{with .PathsAdded}}<p>Paths it adds:</p>
-<ul class="rows">{{range .}}<li><span class="lead mono">{{lead . maxPath}}</span></li>{{end}}</ul>
+{{template "name-rows" .}}
 {{end}}{{with .PathsRemoved}}<p>Paths it no longer has:</p>
-<ul class="rows">{{range .}}<li><span class="lead mono">{{lead . maxPath}}</span></li>{{end}}</ul>
+{{template "name-rows" .}}
 {{end}}{{with .RefsAdded}}<p>Refs it adds:</p>
-<ul class="rows">{{range .}}<li><span class="lead mono">{{lead . maxPath}}</span></li>{{end}}</ul>
+{{template "name-rows" .}}
 {{end}}{{with .RefsRemoved}}<p>Refs it no longer moves:</p>
-<ul class="rows">{{range .}}<li><span class="lead mono">{{lead . maxPath}}</span></li>{{end}}</ul>
+{{template "name-rows" .}}
 {{end}}{{if .Partial}}<p>One of the two path lists is cut, so these lists may miss paths.</p>
-{{end}}</section>
-{{end}}{{if .DiffersRefused}}<p>{{text .DiffersRefused maxLine}}</p>
-{{end}}{{end}}
-{{if .Decide}}<section id="decide" aria-labelledby="decide-title" data-rp-id="{{.RPID}}" data-card="{{text .Card.ID maxID}}" data-form="{{.Form}}">
+{{end}}</div>
+</section>
+{{end}}{{if .DiffersRefused}}<p class="readonly">{{text .DiffersRefused maxLine}}</p>
+{{end}}{{with .Evidence}}<section class="fact-group" aria-labelledby="evidence">
+<h2 id="evidence">Evidence</h2>
+<dl class="facts">
+{{range .}}<dt>{{text .Kind maxName}}</dt><dd class="mono">{{text .RecordID maxID}}</dd>
+{{end}}</dl>
+</section>
+{{end}}<section class="fact-group" aria-labelledby="this-card">
+<h2 id="this-card">This card</h2>
+<dl class="facts">
+<dt>Card</dt><dd class="mono">{{text .ID maxID}}</dd>
+</dl>
+</section>
+{{end}}
+{{if .Decide}}<section id="decide" class="decision" aria-labelledby="decide-title" data-rp-id="{{.RPID}}" data-card="{{text .Card.ID maxID}}" data-form="{{.Form}}">
 <h2 id="decide-title">Decide on the phone</h2>
-<p>A decision here goes to the desk's STAND-IN door on scratch state. Your phone asks for your face, finger or passcode once for each decision.</p>
-{{if .Offer.Approve}}{{if .Card.Flagged}}<fieldset id="signoffs">
+<p class="how">A decision here goes to the desk's STAND-IN door on scratch state. Your phone asks for your face, finger or passcode once for each decision.</p>
+{{if .Offer.Approve}}{{if .Card.Flagged}}<fieldset id="signoffs" class="panel">
 <legend>Sign off each flagged path to approve</legend>
+{{template "lead-names"}}
 {{range $i, $f := .Card.Flagged}}<label class="check" for="signoff-{{num $i}}"><input type="checkbox" id="signoff-{{num $i}}" class="signoff" value="{{num $i}}" data-offer="open"> <span class="lead mono">{{lead $f.Path maxPath}}</span> <span class="meta">{{text $f.Kind maxName}}</span></label>
 {{end}}</fieldset>
 {{end}}<button id="approve" type="button" data-offer="open" hidden disabled>Approve</button>
 {{else}}<p class="note">Approve is not offered: {{text .Offer.ApproveWhy maxLine}}.</p>
-{{end}}{{if .Offer.Deny}}<label for="reason" class="field" id="reason-label" hidden>Why deny (optional)</label>
+{{end}}{{if .Offer.Deny}}{{if .Offer.Approve}}<p id="or" class="or" hidden>or</p>
+{{end}}<label for="reason" class="field" id="reason-label" hidden>Why deny (optional)</label>
 <textarea id="reason" rows="3" maxlength="500" data-offer="open" hidden></textarea>
 <button id="deny" type="button" class="deny" data-offer="open" hidden>Deny</button>
 {{end}}<div id="confirm" hidden>
 <h3 id="confirm-action" class="confirm-action" tabindex="-1"></h3>
+<p class="sub">No decision is sent before your passkey check.</p>
+<section class="fact-group">
+<h4 id="confirm-doing"></h4>
 <dl class="facts">
-<dt>Card</dt><dd>{{text .Card.ID maxID}}</dd>
-<dt>Project</dt><dd>{{text .Card.Project maxName}}</dd>
 <dt>What</dt><dd>{{text .Card.Verb maxName}}{{if .Card.Feature}} {{text .Card.Feature maxName}}{{end}}</dd>
+<dt>Project</dt><dd>{{text .Card.Project maxName}}</dd>
 {{if .Card.Target}}<dt>Into</dt><dd>{{text .Card.Target maxName}}</dd>
 {{end}}<dt>Revision</dt><dd class="mono">binding {{short .Card.BindingSHA256}} · {{bindingTag .Card.BindingTag}}</dd>
+<dt>Card</dt><dd>{{text .Card.ID maxID}}</dd>
 </dl>
+</section>
 <button id="confirm-go" type="button" data-offer="open"></button>
 <button id="confirm-cancel" type="button" class="quiet">Cancel</button>
 </div>
 <p id="decide-status" role="status"></p>
-<p><a id="look" href="{{mount}}{{cardHref .Card.ID}}" hidden>Look again</a></p>
+<p class="ends"><a id="look" href="{{mount}}{{cardHref .Card.ID}}" hidden>Look again</a></p>
 <noscript><p>Deciding on the phone needs script. Turn script on for this site, or decide at the desk.</p></noscript>
 </section>
 <script src="/static/decide.js"></script>
 {{else if .Offer.Inhibited}}<p class="readonly" id="decisions-paused">Decisions are paused on this host.</p>
-{{else if .Unsettled}}<p class="held">The decision was sent. Its outcome is still unknown.</p><p><a id="look" href="{{mount}}{{cardHref .Card.ID}}">Look again</a></p>
-{{else if .Card.OnItsWay}}<p class="held">The decision is on its way to the door. Check again in a moment.</p><p><a id="look" href="{{mount}}{{cardHref .Card.ID}}">Look again</a></p>
+{{else if .Unsettled}}<p class="panel ended unsure held">The decision was sent. Its outcome is still unknown.</p><p class="ends"><a id="look" href="{{mount}}{{cardHref .Card.ID}}">Look again</a></p>
+{{else if .Card.OnItsWay}}<p class="panel ended unsure held">The decision is on its way to the door. Check again in a moment.</p><p class="ends"><a id="look" href="{{mount}}{{cardHref .Card.ID}}">Look again</a></p>
 {{else if not .Card.Ended}}<p class="readonly">This card cannot be decided now{{if .Offer.DenyWhy}}: {{text .Offer.DenyWhy maxLine}}{{end}}. Look at it at the desk.</p>
-{{end}}<p><a id="back" href="{{mount}}/cards/">Back to the cards</a></p>
+{{end}}<p class="ends"><a id="back" href="{{mount}}/cards/">Back to the cards</a></p>
 {{template "watch" .Watch}}
 {{template "leave"}}
 {{end}}

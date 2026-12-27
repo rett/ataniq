@@ -458,7 +458,6 @@ a {
 }
 
 .held {
-  display: block;
   color: var(--warn);
   font-weight: 700;
 }
@@ -468,12 +467,13 @@ a {
   font-weight: 700;
 }
 
-.flags .lead {
-  border-color: var(--stop);
+/* The flagged path itself, not the rule that flagged it. */
+.flags li > .lead:first-child {
+  border: 2px solid var(--stop);
 }
 
 .rows li {
-  margin: 0 0 8px;
+  margin: 0 0 12px;
 }
 
 /*
@@ -620,6 +620,20 @@ h1,
 
 .code-panel dt::after {
   content: " ";
+}
+
+/* The binding of a project card stands where a control card has its code: its
+   name on a line of its own, then the digits and the words to compare. */
+.tag-panel dt:first-child {
+  display: block;
+  color: var(--seat);
+}
+
+.tag-panel dd.mono {
+  display: block;
+  margin: 2px 0 8px;
+  font-size: 1.5rem;
+  line-height: 1.25;
 }
 
 /* A remark beside the facts: a thin rule on its left. One that has to be read,
@@ -846,6 +860,10 @@ h1,
   border-left-color: var(--warn);
 }
 
+.ended.flag {
+  border-left-color: var(--stop);
+}
+
 /* A value that must not be missed: a mark and words, beside the colour. */
 .loud {
   color: var(--stop);
@@ -878,14 +896,10 @@ h1,
 }
 
 /* The links that move between pages: as tall as a touch target. */
-.ends a,
 a[href="/login/"],
-#retry,
 #watch-status a,
-#back,
-#paths,
-#prev,
-#next {
+#retry,
+.ends a {
   display: inline-block;
   min-width: 44px;
   min-height: 44px;
@@ -893,40 +907,32 @@ a[href="/login/"],
 }
 
 /*
- * The decide form, on the Card page only. One column; every control and
- * every sign-off row is at least 44 px tall. Approve is the seat's slab;
- * Deny is outlined in the danger colour, never filled, so the two cannot be
- * taken for each other.
+ * The decide form, on the two card pages only: on the ground, under its group
+ * name, one column, each button as wide as the panels. Every control and every
+ * sign-off row is at least 44 px tall. Approve is the seat's slab; Deny is
+ * outlined in the danger colour, never filled, so the two cannot be taken for
+ * each other. The confirmation is a step of its own, with the page's title
+ * look for its question.
  */
-#decide {
-  margin-top: 24px;
-  padding-top: 16px;
-  border-top: 2px solid var(--line);
+.decision {
+  margin-top: 30px;
 }
 
-#decide button {
-  margin: 0 0 16px;
-}
-
-/* The buttons that decide, on both card pages: larger, with the panels' corner. */
+/* The buttons that decide are larger, with the panels' corner. */
 #decide button {
   min-height: 52px;
   border-radius: 6px;
+  margin: 0 0 16px;
 }
 
-/*
- * The decision of a page of panels: on the ground, under its group name, each
- * button as wide as the panels. The confirmation is a step of its own, with
- * the page's title look for its question.
- */
-#decide.decision {
-  margin-top: 30px;
-  padding-top: 0;
-  border-top: 0;
-}
-
-.decision .how {
+.decision .how,
+.decision .note,
+.decision .field {
   padding: 0 16px;
+}
+
+.decision fieldset {
+  margin: 0 0 16px;
 }
 
 .decision button {
@@ -934,6 +940,7 @@ a[href="/login/"],
   width: 100%;
 }
 
+/* The confirmation's heading. It takes the focus when it is shown. */
 .decision .confirm-action {
   margin: 26px 0 0;
   padding: 0 4px;
@@ -967,25 +974,39 @@ a[href="/login/"],
 }
 
 fieldset {
-  margin: 0 0 16px;
-  padding: 0;
+  min-width: 0;
   border: 0;
 }
 
+/* Floated, so that it stands on its panel and not across its top edge. */
 legend {
+  float: left;
+  width: 100%;
   margin: 0 0 8px;
   padding: 0;
   font-weight: 700;
 }
 
+legend + * {
+  clear: both;
+}
+
 .check {
-  display: flex;
-  gap: 12px;
-  align-items: flex-start;
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr);
+  gap: 4px 12px;
+  align-items: start;
   min-height: 44px;
-  padding: 10px 0;
-  border-bottom: 1px solid var(--line);
+  padding: 12px 0;
   cursor: pointer;
+}
+
+.check:not(:last-child) {
+  border-bottom: 1px solid var(--line);
+}
+
+.check > :not(input) {
+  grid-column: 2;
 }
 
 .check input {
@@ -994,10 +1015,6 @@ legend {
   height: 24px;
   margin: 0;
   accent-color: var(--seat);
-}
-
-.check .lead {
-  flex: 1;
 }
 
 .field {
@@ -1031,14 +1048,6 @@ button.deny:disabled {
   border-color: var(--line);
 }
 
-/* The confirmation's heading. It takes the focus when it is shown. */
-.confirm-action {
-  margin: 0 0 16px;
-  font-size: 1.25rem;
-  font-weight: 700;
-  line-height: 1.5;
-}
-
 .note {
   color: var(--muted);
 }
@@ -1053,12 +1062,6 @@ button.deny:disabled {
   margin: 0;
   padding: 0;
   border: 0;
-}
-
-#look {
-  display: inline-block;
-  min-height: 44px;
-  padding: 10px 0;
 }
 
 /* A quiet control: not the seat's slab. */

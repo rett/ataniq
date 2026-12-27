@@ -15,6 +15,17 @@
 </footer>
 <script src="/static/session.js"></script>{{end}}
 
+{{/* Whose words the names of a card are: said by the seat above the lead's blocks. */}}
+{{define "lead-names"}}<p class="label">Names a lead may have chosen, not the seat's words.</p>{{end}}
+
+{{define "name-rows"}}<ul class="rows">
+{{range .}}<li><span class="lead mono">{{lead . maxPath}}</span></li>
+{{end}}</ul>{{end}}
+
+{{define "path-rows"}}<ul class="rows">
+{{range .}}<li><span class="lead mono">{{lead .Path maxPath}}</span> <span class="meta">{{text .Status maxID}}, +{{num .Added}} −{{num .Removed}}</span></li>
+{{end}}</ul>{{end}}
+
 {{define "watch"}}<p id="watch-status" role="status" aria-live="polite"></p>
 <div id="watch" data-live="{{if .Live}}yes{{else}}no{{end}}" data-version="{{.Version}}"{{if .Card}} data-card="{{.Card}}" data-binding="{{.Binding}}"{{else if .Still}} data-still="yes"{{end}}></div>
 <script src="/static/watch.js"></script>{{end}}
