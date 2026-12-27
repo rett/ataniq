@@ -93,7 +93,8 @@ in this order, on one line with a newline at the end:
 | Key | Value |
 | --- | --- |
 | `v` | `1` |
-| `nonce` | the nonce of the delivery |
+| `nonce` | the nonce of the delivery. It is not yours and says nothing about your request |
+| `request` | the nonce of your request that this answers, or `""` when it answers none |
 | `word` | one word of the table below: how far the request came, or which check refused it |
 | `detail` | `""`, or one more fixed word of `[a-z-]`, at most 32 letters, that the program which makes the result chose. It is a word, never a sentence. |
 | `branch` | `develop`, `feature/NAME` or `""` |
@@ -110,6 +111,10 @@ Times are UTC in whole seconds, such as `2030-01-02T03:04:05Z`. The Go type is
 service accepts exactly the bytes that it writes. `ataniq-push-request` writes
 such files with its option `--results`, and does not deliver them (see
 [the push guide](push-request.md#results-for-the-mailbox)).
+
+**To find the answer to a request,** the lead compares `request` with the nonce in
+its request file, and nothing else: two requests can name the same branch and the
+same commit. One request can have more than one result.
 
 The word tells the lead what to do next:
 

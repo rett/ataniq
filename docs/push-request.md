@@ -264,17 +264,19 @@ ataniq-intake deliver --socket PATH --project NAME --role NAME \
 ```
 
 `NONCE` is the name of the file without `.json`. It names the delivery and is not
-the nonce of the request. It is made of the request's nonce and the content: the
-first 32 hex digits of the SHA-256 over the request's nonce, a newline, and the
-file as it is with 32 zeros for its nonce. So the same outcome always gives the
-same file, and any other outcome gives another one. A second delivery of the same
-file does no harm. After its delivery you can remove a file.
+the nonce of the request: that one stands in the file under the key `request`,
+always, and the lead matches an answer to its request by it. `NONCE` is made of
+the content alone: the first 32 hex digits of the SHA-256 of the file as it is
+with 32 zeros for its own `nonce`. So the same outcome always gives the same file,
+and any other outcome, or the same one of another request, gives another file. A
+second delivery of the same file does no harm. After its delivery you can remove
+a file.
 
 **No file** comes from `ready`, `no-request` and `busy`, and from an outcome that
 belongs to no request: a commit that no request names, a stop before the request
 was read, or a request branch that is not one file `r/NONCE.json` with at most its
 text for the reviewer. Any other request that is `malformed` or `not-supported`
-has a file: its nonce is the one in the name of the request's file.
+has a file: its `request` is the nonce in the name of the request's file.
 
 **The time.** `at` is the time of the journal line that the outcome comes from.
 Without a line it is the time of the start, so each start gives a new file:

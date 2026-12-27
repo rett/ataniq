@@ -61,7 +61,7 @@
 //
 // After [Program.WriteResults] each outcome that the mailbox of the lead takes
 // (package mailboxwire) is also written as one file, whole or not at all. The
-// name and the nonce of the file follow from its content and the nonce of the
+// name and the nonce of the file follow from its content, which names the
 // request. The time in it is the one of the journal line that the outcome comes
 // from. Such a start notes in its journal lines what else a result needs: the
 // fitted names of the jobs that did not pass, and GitHub's develop as it was

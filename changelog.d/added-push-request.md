@@ -9,5 +9,6 @@
   fixed word. The commands are `check`, `push`, `push again COMMIT`,
   `verdict` and `status`. With `--results DIR`, for all but `check` and `status`,
   it also writes each outcome of a request as a file that `ataniq-intake deliver
-  --kind result` takes, and delivers nothing itself. Nothing starts it yet and it
+  --kind result` takes, with the nonce of the request in it, and delivers nothing
+  itself. Nothing starts it yet and it
   is in no release: the coordinating lead or the owner builds and runs it by hand.

@@ -72,6 +72,10 @@ type Result struct {
 	V int `json:"v"`
 	// Nonce is the nonce of the delivery.
 	Nonce string `json:"nonce"`
+	// Request is the nonce of the lead's request that the result answers, in
+	// the same form, or empty when it answers none. The lead finds its answer
+	// by it.
+	Request string `json:"request"`
 	// Word says how far the request came or which check refused it.
 	Word Word `json:"word"`
 	// Detail is empty or one fixed word that says more, [a-z][a-z-]{0,31}. The
@@ -108,7 +112,8 @@ func ResultTime(t time.Time) string { return t.UTC().Format(timeForm) }
 
 func (r Result) valid() bool {
 	switch {
-	case r.V != ResultVersion, !ValidNonce(r.Nonce), !slices.Contains(words, r.Word),
+	case r.V != ResultVersion, !ValidNonce(r.Nonce), r.Request != "" && !ValidNonce(r.Request),
+		!slices.Contains(words, r.Word),
 		r.Detail != "" && !isDetail(r.Detail), r.Branch != "" && !isBranch(r.Branch),
 		r.New != "" && !isCommit(r.New), r.Origin != "" && !isCommit(r.Origin),
 		r.New == "" && slices.Contains([]Word{WordPushed, WordRunStarted, WordRunPassed}, r.Word),

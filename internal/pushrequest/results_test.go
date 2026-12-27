@@ -61,10 +61,10 @@ func (l *lab) result(name string) mailboxwire.Result {
 }
 
 // deliveryNonce is the rule of the guide, written a second time.
-func deliveryNonce(request string, r mailboxwire.Result) string {
+func deliveryNonce(r mailboxwire.Result) string {
 	r.Nonce = "00000000000000000000000000000000"
 	body, _ := mailboxwire.FormatResult(r)
-	sum := sha256.Sum256([]byte(request + "\n" + string(body)))
+	sum := sha256.Sum256(body)
 	return hex.EncodeToString(sum[:])[:32]
 }
 
@@ -283,8 +283,11 @@ func TestResults(t *testing.T) {
 			}
 			for _, o := range out {
 				r := fresh[o.Word]
-				if r.Nonce != deliveryNonce(nonce, r) {
+				if r.Nonce != deliveryNonce(r) {
 					t.Errorf("%s: another nonce than the rule gives", o.Word)
+				}
+				if r.Request != nonce {
+					t.Errorf("%s: the result is for the request %q, want %q", o.Word, r.Request, nonce)
 				}
 				origin := o.Origin
 				if origin == noneID {
@@ -389,6 +392,24 @@ func shownAs(t *testing.T, out []Outcome) string {
 		t.Fatal(err)
 	}
 	return string(data)
+}
+
+// TestResultsOfTwoRequests: what differs in nothing but the request has two
+// results with two nonces, and each names its request.
+func TestResultsOfTwoRequests(t *testing.T) {
+	o := Outcome{Word: NotRead, Detail: "branches", Branch: "develop", Time: "2026-01-02T03:04:05Z"}
+	names := map[string]bool{}
+	for _, nonce := range []string{strings.Repeat("a", 32), strings.Repeat("b", 32)} {
+		o.Nonce = nonce
+		name, body, err := o.result(reading{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r, err := mailboxwire.ParseResult(body); err != nil || r.Request != nonce || names[name] {
+			t.Errorf("%s: %+v %v", name, r, err)
+		}
+		names[name] = true
+	}
 }
 
 // TestResultNames: what a result cannot hold as it is.
