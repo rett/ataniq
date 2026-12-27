@@ -689,8 +689,8 @@ func (h *holder) converse(starterTimer <-chan time.Time) error {
 
 // checkReady checks the starter's ready before launch: its plan is the
 // holder's; its spec carries the plan's digest, exactly the holder paths, the
-// identities and the canary the holder sent, and the runtime and the seccomp
-// expectation of the holder's own pin (the outside checks of assertions 5 and
+// identities and the canary the holder sent, and the runtime, the identity mode
+// that assertion 2 checks and the seccomp expectation of the holder's own pin (the outside checks of assertions 5 and
 // 10 read them from the spec); its spec names the pin's network policy, which
 // must be the one of managed starts, with exactly that policy's sentinels in
 // their order, and marks no assertion optional (assertion 12 is only as good as
@@ -705,7 +705,7 @@ func (h *holder) checkReady() error {
 	c := h.canary
 	if err != nil || spec.Digest != h.pl.Digest || !slices.Equal(spec.HolderPaths, h.holderPaths) ||
 		spec.LoopbackTCP != c.TCP || spec.LoopbackTCP2 != c.TCP2 || spec.AbstractSocket != c.Abstract ||
-		spec.Runtime != h.pin.Runtime || spec.SeccompExpected != h.pin.SeccompEnabled() {
+		spec.Runtime != h.pin.Runtime || spec.Identity != assert.SpecIdentity(h.pin) || spec.SeccompExpected != h.pin.SeccompEnabled() {
 		return refused(wire.StartSpecRefused, "the starter's spec is not the one the holder's facts give")
 	}
 	for _, id := range h.ids {

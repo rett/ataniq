@@ -361,6 +361,13 @@ func goodSystem(s Spec) *fakeSys {
 	f.setDir(s.GitReadOnly[1])
 	f.setDir(s.GitReadOnly[2])
 	f.setFile(s.ManagedSettings, `{"hooks":{"PreToolUse":"`+s.ManagedMarker+`"}}`)
+	if passwd, group, own := s.Identity.UserFiles(); own {
+		f.setFile(procStatus, "Name:\tprobe\nUid:\t1000\t1000\t1000\t1000\nGid:\t1000\t1000\t1000\t1000\nSeccomp:\t0\nSeccomp_filters:\t0\n")
+		for p, content := range map[string]string{"/etc/passwd": passwd, "/etc/group": group} {
+			f.setFile(p, content)
+			f.setMount(p, true)
+		}
+	}
 	f.setMount("/", false)
 	f.setMount("/home/lead", false)
 	f.setMount(s.Tree, false)

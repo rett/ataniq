@@ -21,7 +21,8 @@ func flagSet(uid, gid string) []string {
 }
 
 // Flags validates the inputs and returns the bubblewrap flag set: UID and GID
-// 0 for IdentityRoot, the owner's ids for IdentityOwner. The optional
+// 0 for IdentityRoot, the fixed UserUID and UserGID for IdentityUser, the
+// owner's ids for IdentityOwner. The optional
 // --seccomp option is not in it: the plan adds it, with a descriptor, only
 // when SeccompEnabled says a reviewed BPF file is named.
 func (in Inputs) Flags() ([]string, error) {
@@ -31,5 +32,14 @@ func (in Inputs) Flags() ([]string, error) {
 	if in.Identity == IdentityOwner {
 		return flagSet(strconv.FormatUint(uint64(in.OwnerUID), 10), strconv.FormatUint(uint64(in.OwnerGID), 10)), nil
 	}
-	return flagSet("0", "0"), nil
+	return in.Identity.fixedFlags(), nil
+}
+
+// fixedFlags is the flag set of a mode whose ids are constants: IdentityUser,
+// else UID and GID 0.
+func (m IdentityMode) fixedFlags() []string {
+	if m == IdentityUser {
+		return flagSet(strconv.Itoa(UserUID), strconv.Itoa(UserGID))
+	}
+	return flagSet("0", "0")
 }

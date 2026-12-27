@@ -1955,8 +1955,20 @@ this name, build and mode, and to an agent without arguments or environment. The
 other values of the card are root's statement for the dev build; `--revision` sets
 the definition's revision.
 
-The Claude lead's profile differs in these values. The rest, with the sandbox
-and egress words, is the same.
+Both agents run as the fixed ordinary user of the sandbox: the inputs hold
+`"identity": "user"`, so the lead is `lead` with the id 1000 inside and sees a
+passwd and a group file of the sandbox's own. Outside, nothing changes: the files
+of the workspace stay the workload account's. The kit writes this identity
+because a lead with the default one, UID 0 without a capability, cannot start a
+sandbox of its own. See
+[the sandbox guide](../../docs/lead-sandbox.md#nested-sandboxes-owner-decision-r17).
+A lead that was provisioned before this entry keeps the root identity until the
+steps of an `--update` are done. The holder, the probe and the starter must be of
+a build that knows the identity: an older one refuses the inputs file. So the
+deploy comes first, then the kit's steps.
+
+The Claude lead's profile differs in these values. The rest, with the identity
+and the sandbox and egress words, is the same.
 
 | Value | Claude lead |
 |---|---|

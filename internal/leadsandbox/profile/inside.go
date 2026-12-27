@@ -19,6 +19,8 @@ const (
 	CoordInside      = "/coord"
 	TmpInside        = "/tmp"
 	ResolvConfInside = "/etc/resolv.conf"
+	PasswdInside     = "/etc/passwd"
+	GroupInside      = "/etc/group"
 
 	// GitIdentityDirInside is where the folder that holds the git identity
 	// file is bound, and GitIdentityFileName the fixed name of the file in

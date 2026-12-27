@@ -91,6 +91,7 @@ func NewSpec(in profile.Inputs, env []profile.EnvVar, h HostFacts) (Spec, error)
 		Version:         SpecVersion,
 		Digest:          digest,
 		Runtime:         in.Runtime,
+		Identity:        SpecIdentity(in),
 		HolderPaths:     append([]string(nil), h.HolderPaths...),
 		OwnerPaths:      dedupe(in.NeverMounted, h.OwnerPaths),
 		MountSubstrings: dedupe(h.MountSubstrings, in.NeverMounted, h.HolderPaths),
@@ -126,6 +127,17 @@ func NewSpec(in profile.Inputs, env []profile.EnvVar, h HostFacts) (Spec, error)
 		return Spec{}, err
 	}
 	return s, nil
+}
+
+// SpecIdentity is the identity mode as a spec names it ([Spec].Identity): the
+// mode whose ids and files assertion 2 checks, and empty for every other. The
+// holder makes its own value with it, from its own pin, to compare a starter's
+// spec with.
+func SpecIdentity(in profile.Inputs) profile.IdentityMode {
+	if _, _, own := in.Identity.UserFiles(); own {
+		return in.Identity
+	}
+	return ""
 }
 
 // NetworkSentinels are the sentinels of a network policy as a spec writes them

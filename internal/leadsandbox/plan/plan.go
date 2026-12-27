@@ -1112,9 +1112,12 @@ func notes(in profile.Inputs, opt Options, workDir string, left []string) []stri
 	} else {
 		n = append(n, NoteNoSeccomp)
 	}
-	if in.Identity == profile.IdentityOwner {
+	switch in.Identity {
+	case profile.IdentityOwner:
 		n = append(n, fmt.Sprintf("identity: the owner's ids %d:%d inside (the fallback mode)", in.OwnerUID, in.OwnerGID))
-	} else {
+	case profile.IdentityUser:
+		n = append(n, fmt.Sprintf("identity: the fixed user %s, uid %d and gid %d inside, mapped to the owner outside; the passwd and group files are the sandbox's own, not the host's", profile.UserName, profile.UserUID, profile.UserGID))
+	default:
 		n = append(n, "identity: uid and gid 0 inside, mapped to the owner outside; tools that run as UID 0 are untested")
 	}
 	if opt.Gate != nil {

@@ -374,7 +374,9 @@ func clipPath(p string) string {
 	return p
 }
 
-// 2. The environment equals the allowlist.
+// 2. The environment equals the allowlist. When the spec names the user mode,
+// the process also has the fixed ids, and the passwd and the group file are the
+// fixed ones and read-only.
 func (c *checker) environment() Result {
 	want := make([]profile.EnvVar, len(c.spec.Env))
 	for i, e := range c.spec.Env {
@@ -391,7 +393,53 @@ func (c *checker) environment() Result {
 		}
 		return result(2, StatusFailed, "%d differences: %s", len(diffs), list(parts))
 	}
-	return result(2, StatusOK, "the environment equals the allowlist of %d variables", len(want))
+	ok := fmt.Sprintf("the environment equals the allowlist of %d variables", len(want))
+	passwd, group, own := c.spec.Identity.UserFiles()
+	if !own {
+		return result(2, StatusOK, "%s", ok)
+	}
+	var t tally
+	c.checkIDs(&t, "Uid:", profile.UserUID)
+	c.checkIDs(&t, "Gid:", profile.UserGID)
+	c.fixedFile(&t, profile.PasswdInside, passwd)
+	c.fixedFile(&t, profile.GroupInside, group)
+	return t.result(2, fmt.Sprintf("%s; uid %d and gid %d; %s and %s are the sandbox's own and read-only",
+		ok, profile.UserUID, profile.UserGID, profile.PasswdInside, profile.GroupInside))
+}
+
+// checkIDs records whether the line of /proc/self/status with the given name holds
+// the id four times: real, effective, saved and file system.
+func (c *checker) checkIDs(t *tally, name string, id int) {
+	data, err := c.sys.ReadFile(procStatus, maxStatusBytes)
+	if err != nil {
+		t.skip("%s cannot be read: %v", procStatus, err)
+		return
+	}
+	want := strings.Repeat(" "+strconv.Itoa(id), 4)[1:]
+	for _, line := range strings.Split(string(data), "\n") {
+		v, ok := strings.CutPrefix(line, name)
+		if !ok {
+			continue
+		}
+		if got := strings.Join(strings.Fields(v), " "); got != want {
+			t.fail("%s is %q, not %q", name, clipPath(got), want)
+		}
+		return
+	}
+	t.skip("%s has no %s line", procStatus, name)
+}
+
+// fixedFile records whether the file is read-only and holds exactly the content.
+func (c *checker) fixedFile(t *tally, path, content string) {
+	c.readOnly(t, "file", path)
+	switch data, err := c.sys.ReadFile(path, len(content)+1); {
+	case errors.Is(err, ErrTooLarge):
+		t.fail("%q is not the sandbox's own: it is longer", path)
+	case err != nil:
+		t.fail("%q cannot be read: %v", path, err)
+	case string(data) != content:
+		t.fail("%q is not the sandbox's own", path)
+	}
 }
 
 // dialEvidence says what a failed dial shows. proves is true when the error is

@@ -115,6 +115,18 @@
 // folder to the layout's (the holder of a managed start does), and a scratch
 // start names none.
 //
+// # The identity modes and the passwd file
+//
+// [IdentityRoot], the default, is UID and GID 0 inside; [IdentityOwner] is the
+// owner's own ids; [IdentityUser] is a fixed ordinary user, [UserUID] and
+// [UserGID] with the name [UserName]. In the first two the sandbox shows the
+// host's /etc/passwd and /etc/group. In the user mode the fixed id would be a
+// person of the host there, or nobody at all, so the two rows bind files of the
+// sandbox's own ([Inputs.PasswdFile] and [Inputs.GroupFile], source roles
+// [RolePasswd] and [RoleGroup]) with the fixed content of
+// [IdentityMode.UserFiles]. The digest covers that content. The digest of the
+// other modes is what it was before the user mode existed.
+//
 // # The git identity is bound as a folder
 //
 // GIT_CONFIG_GLOBAL names [GitIdentityInside], /ataniq/git/config. The row
@@ -171,7 +183,8 @@
 //   - the network policy (Inputs.NetworkPolicy): its pasta arguments, its name,
 //     its deny and allow lists, its fixed resolver line, and its sentinels with
 //     their port. All of them are constants of the policy, so no address of a
-//     host is in the digest.
+//     host is in the digest;
+//   - in the user mode, the content of the passwd and the group file.
 //
 // # What the digest does not cover
 //

@@ -340,7 +340,7 @@ managed-settings file with it and refuses a difference.
 | `executables` | `pasta`, `bwrap` and `probe`: absolute, regular, not group- or other-writable. Three different files. |
 | `runtime`, `runtime_version` | `claude` or `codex`, and the pinned version string. |
 | `state` | The scratch state root, the role and the project. |
-| `identity`, `owner_user` | `root` (the default) or `owner`, which needs the owner's login name; `owner_user` is given for `owner` only. |
+| `identity`, `owner_user` | `root` (the default), `user` (the fixed user `lead`, id 1000, with a passwd and a group file the harness writes) or `owner`, which needs the owner's login name; `owner_user` is given for `owner` only. |
 | `sources` | Every host source of the profile (see above). `git_identity_dir` is a folder that holds the file `config`; `qargi_records_inside` is required, and its host folder is `<state root>/leads/<role>/qargi`, which has no key. The earlier key `git_identity_file` is refused as an unknown key. There is no key for the folder that holds the copy of the tree's `.git/config`, `.git/hooks` and `.git/info`: it is `<state root>/leads/<role>/gitmeta`, and a `git_meta` key is refused as an unknown key. `managed_settings_inside` is required for codex, whose managed-configuration path the design does not name, and must be absent or the provider's own path for claude. `seccomp` is the optional object with `file`, `sha256` and `reviewed_bpf`. `extra_placeholders` lists extra tree bind targets (`rel`, `source`, `dir`). |
 | `never_mounted` | Host paths no bind source may equal, lie below or lie above. At least one. |
 | `scratch_command` | The command run inside, as an absolute argv. Absent: `/bin/sh -c 'echo ataniq-leadsandbox-scratch-marker'`. |

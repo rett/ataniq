@@ -379,7 +379,8 @@ func (w *workload) checkWalk() error {
 }
 
 // resolv writes the fixed resolv.conf of the network policy into the bound
-// folder. A policy without one refuses the start: the starter derives none.
+// folder, with the passwd and the group file of the identity mode "user". A
+// policy without one refuses the start: the starter derives none.
 func (w *workload) resolv() error {
 	network, err := w.pin.NetworkPolicy()
 	if err == nil && network.ResolvConf() == "" {
@@ -391,7 +392,10 @@ func (w *workload) resolv() error {
 	if err != nil {
 		return err
 	}
-	return w.bound.WriteResolv([]byte(network.ResolvConf()))
+	if err := w.bound.WriteResolv([]byte(network.ResolvConf())); err != nil {
+		return err
+	}
+	return writeUserFiles(w.bound, w.pin.Identity)
 }
 
 func (w *workload) resolve() (err error) {

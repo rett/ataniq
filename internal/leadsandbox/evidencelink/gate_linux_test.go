@@ -286,10 +286,13 @@ func TestGateSendRace(t *testing.T) {
 			sent, resume := make(chan struct{}), make(chan struct{})
 			gate := afterControl{raw, func() error {
 				close(sent)
+				// Not ctx: cancel closes its Done before it cancels the
+				// context that SendPeer made from it, and a return in
+				// that gap is a failed send, not a cancelled one.
 				select {
 				case <-resume:
-				case <-ctx.Done():
-					return ctx.Err()
+				case <-t.Context().Done():
+					return t.Context().Err()
 				}
 				if mode == "ambiguous" {
 					return errors.New("private diagnostic")

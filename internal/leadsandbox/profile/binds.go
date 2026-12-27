@@ -24,6 +24,8 @@ const (
 	RoleNone            = ""
 	RoleHost            = "host" // the host path equals the inside path
 	RoleResolv          = "resolv-conf"
+	RolePasswd          = "passwd"
+	RoleGroup           = "group"
 	RoleProbe           = "probe"
 	RoleSpec            = "spec"
 	RoleAgent           = "agent"
@@ -118,6 +120,13 @@ func (in Inputs) table(treeInside, mirrorInside string) []Bind {
 		return Bind{Kind: KindRwBind, Inside: inside, Source: src, SourceRole: role, IsDir: true}
 	}
 
+	// The passwd and group files are the host's, or the sandbox's own.
+	passwd, group := host(PasswdInside, false), host(GroupInside, false)
+	if _, _, own := in.Identity.UserFiles(); own {
+		passwd = ro(PasswdInside, in.PasswdFile, RolePasswd, false)
+		group = ro(GroupInside, in.GroupFile, RoleGroup, false)
+	}
+
 	t := []Bind{{Kind: KindTmpfs, Inside: rootInsidePath, IsDir: true}}
 	t = append(t, host("/usr", true))
 	// /lib64 and /sbin are links to /usr only on some distributions.
@@ -132,8 +141,8 @@ func (in Inputs) table(treeInside, mirrorInside string) []Bind {
 		hostTry("/etc/ca-certificates", true),
 		host("/etc/hosts", false),
 		hostTry("/etc/nsswitch.conf", false),
-		host("/etc/passwd", false),
-		host("/etc/group", false),
+		passwd,
+		group,
 		hostTry("/etc/localtime", false),
 		ro(ResolvConfInside, in.ResolvConf, RoleResolv, false),
 		Bind{Kind: KindDev, Inside: "/dev", IsDir: true},
