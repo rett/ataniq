@@ -726,7 +726,11 @@ The inside path is required and the inputs give it
 (`profile.Inputs.QargiRecordsInside`), because Qargi's layout names it and the
 profile knows no default; in the golden files it is `/home/lead/.qargi`. The row
 is read-write, so the profile refuses, in every identity mode, a place that is
-the folder of the managed settings, or lies below or above it.
+the folder of the managed settings, or lies below or above it. It also refuses a
+place at or above a tmpfs of the sandbox, such as `/var` or `/run` in the user mode:
+bubblewrap would make the mount point of that tmpfs on the host, in the records
+folder. `profile.ValidateTable` holds every table to this: no tmpfs but the root's
+lies at or below a read-write row.
 
 **The four parent folders.** `/ataniq/requests`, `/ataniq/mailbox`,
 `/ataniq/mail` and `/coord` are in every profile and in its digest, for both

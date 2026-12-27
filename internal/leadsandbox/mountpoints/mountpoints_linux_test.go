@@ -66,6 +66,28 @@ func TestListRefusesInvalidInputsAndPatternPaths(t *testing.T) {
 	}
 }
 
+// The records at a folder that holds a temporary folder of the user mode are
+// refused before any mount point is listed, so none is made.
+func TestListRefusesRecordsAboveATemporaryFolder(t *testing.T) {
+	f := newFixture(t, profile.Claude)
+	f.in.Identity = profile.IdentityUser
+	bound := f.owned + "/bound/"
+	f.in.PasswdFile, f.in.GroupFile = bound+"passwd", bound+"group"
+	f.in.MachineIDFile, f.in.EmptyMnt = bound+"machine-id", bound+"empty-mnt"
+	f.in.EmptyInstruction, f.in.EmptySkills = bound+"empty-instructions", bound+"empty-skills"
+	for inside, ok := range map[string]bool{"/var": false, "/run": false, "/var/lib/q": true, "/run/q": true} {
+		in := f.in
+		in.QargiRecordsInside = inside
+		_, err := List(in)
+		if ok && err != nil {
+			t.Errorf("records at %s: %v", inside, err)
+		}
+		if !ok && (!errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "sources.qargi_records_inside")) {
+			t.Errorf("records at %s: got %v, want ErrInvalid that names the key", inside, err)
+		}
+	}
+}
+
 func err2[T any](_ T, err error) error { return err }
 
 // Every lead has the records row, at the inside path the caller gives. In the

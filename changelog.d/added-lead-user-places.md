@@ -3,7 +3,9 @@
   the same over the starts of one workspace and does not tell the host's, an
   empty `/mnt` that it cannot write, and a new, empty temporary folder at
   `/var/tmp` and at `/run/lock`. A host without a usable machine id refuses the
-  start. The profile digest of this identity changes, so render root's inputs
+  start, and so do inputs that put the lead's Qargi records
+  (`qargi_records_inside`) at `/var` or `/run`, above one of the temporary
+  folders. The profile digest of this identity changes, so render root's inputs
   file again with the current kit before the next start. The other identities
   are as they were. The dev agent kit takes `--tree-exclude FILE`: lines for the
   lead's `.git/info/exclude`, which the lead cannot write. Root installs the
