@@ -11,6 +11,7 @@
   lead's `.git/info/exclude`, which the lead cannot write. Root installs the
   checked file beside the lead's other sources and pins its SHA-256, and the
   start shows it read-only. A later `--update` can replace it, with no write in
-  the workspace. The holder, the probe and the starter must be of this build.
+  the workspace. One without the option takes the lines away, and its step
+  `inputs` says so. The holder, the probe and the starter must be of this build.
   The guide says what git does inside the sandbox, where its configuration is
   read-only.

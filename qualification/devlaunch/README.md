@@ -2257,7 +2257,9 @@ stays empty. `--dry` does not take it. Without it no output of the kit changes.
   workspace stays as the step `clone` made it, empty. No step writes or reads it below
   the state folder.
 - So the lines can change later: give the new file to `--update`, for the next start.
-  An `--update` without the option takes the lines away, so give it each time.
+  An `--update` without the option takes the lines away, so give it each time. The
+  step `inputs` then says that the lines go and that the old file stays installed and
+  unused.
 - With the option the lead sees nothing else in `.git/info`, such as an `attributes` file.
   A workspace of this kit has none there.
 - The profile digest is another one with the option, because the row has another
@@ -2268,7 +2270,8 @@ stays empty. `--dry` does not take it. Without it no output of the kit changes.
 The rules are the refusal code `tree-exclude`. The self-test's two samples with the
 option render `golden-tree-exclude` and `golden-update-tree-exclude`. Each folder
 holds `tree-exclude`, `lead.json`, `SHA256SUMS` and `STEPS`; every other file is
-that of `golden` or `golden-update-fresh`.
+that of `golden` or `golden-update-fresh`. `golden-update-exclude-ends` holds `STEPS`
+alone: the update without the option, over an installed `lead.json` that names the file.
 
 ### The files
 
@@ -3084,8 +3087,8 @@ workspace:
 - the installed `lead.json`, which must be one line in the form this kit writes,
   for the project of `--project`, the layout role `lead` and the workspace of
   the project's line in the projects file, with a card for the provider
-  `claude`. The kit keeps only its `inputs.runtime_version`, and prints none of
-  it.
+  `claude`. The kit keeps only its `inputs.runtime_version` and whether its sources
+  name a `--tree-exclude` file, and prints none of it.
 
 `OUT` gets the same files as with `--write`. The steps are these, in order:
 
