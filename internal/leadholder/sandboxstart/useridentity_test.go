@@ -95,8 +95,8 @@ func TestManagedUserIdentityBothHalves(t *testing.T) {
 			t.Errorf("%s is not bound read-only by descriptor from %s", inside, source)
 		}
 	}
-	if spec.Identity != profile.IdentityUser {
-		t.Errorf("the starter's spec names the identity %q", spec.Identity)
+	if spec.Identity != profile.IdentityUser || spec.ManagedInstructions != instruction || spec.ManagedSkills != skills {
+		t.Errorf("the starter's spec names the identity %q and the places %q and %q", spec.Identity, spec.ManagedInstructions, spec.ManagedSkills)
 	}
 	if len(h.host.bounds) != 1 {
 		t.Fatalf("%d bound folders", len(h.host.bounds))
@@ -183,10 +183,44 @@ func TestCheckReadyHoldsTheIdentity(t *testing.T) {
 		if err := h.checkReady(); err != nil {
 			t.Fatalf("the honest pair: %v", err)
 		}
-		editSpec(t, func(s *assert.Spec) { s.Identity = c.id })(&h.ready)
+		// A spec that is valid for the other identity, so that the holder's own
+		// comparison is what refuses it.
+		editSpec(t, func(s *assert.Spec) {
+			s.Identity = c.id
+			s.ManagedInstructions, s.ManagedSkills, _ = profile.ManagedPlaces(s.Runtime, c.id)
+		})(&h.ready)
 		var re *refusal
 		if err := h.checkReady(); !errors.As(err, &re) || re.reason != wire.StartSpecRefused {
 			t.Errorf("a pin of %q and a spec of %q: %v", pin.Identity, c.id, err)
+		}
+	}
+}
+
+// The holder refuses a starter whose spec does not ask the probe about the
+// managed instruction file and skills, or names another place for one.
+func TestCheckReadyHoldsTheManagedPlaces(t *testing.T) {
+	for name, edit := range map[string]func(*assert.Spec){
+		"no instruction file":  func(s *assert.Spec) { s.ManagedInstructions = "" },
+		"no skills":            func(s *assert.Spec) { s.ManagedSkills = "" },
+		"neither":              func(s *assert.Spec) { s.ManagedInstructions, s.ManagedSkills = "", "" },
+		"the config folder":    func(s *assert.Spec) { s.ManagedInstructions = profile.InstructionInside(s.Runtime) },
+		"the skills elsewhere": func(s *assert.Spec) { s.ManagedSkills = profile.SkillsInside(s.Runtime) },
+	} {
+		r := newHRigWith(t, asUser(t))
+		pin, err := r.pin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		canary := &assert.Canary{TCP: "127.0.0.1:40123", Abstract: "sample"}
+		h := &holder{cfg: r.hcfg, pin: pin, pl: r.expected(), canary: canary, holderPaths: managedHolderPaths(r.hcfg.LaunchFolder, r.hook, "", pin)}
+		h.ready = r.honestReady(startwire.Start{HolderFacts: startwire.HolderFacts{Canary: startwire.Canary{TCP: canary.TCP, Abstract: canary.Abstract}}})
+		if err := h.checkReady(); err != nil {
+			t.Fatalf("the honest pair: %v", err)
+		}
+		editSpecUnchecked(t, edit)(&h.ready)
+		var re *refusal
+		if err := h.checkReady(); !errors.As(err, &re) || re.reason != wire.StartSpecRefused {
+			t.Errorf("%s: %v", name, err)
 		}
 	}
 }

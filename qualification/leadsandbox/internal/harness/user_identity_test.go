@@ -78,8 +78,8 @@ func TestUserIdentityWritesAndBindsItsOwnFiles(t *testing.T) {
 		t.Errorf("the plan does not set the fixed ids: %s", argv)
 	}
 	spec, err := os.ReadFile(r.out.Dir + "/spec.json")
-	if err != nil || !strings.Contains(string(spec), `"identity"`) {
-		t.Errorf("the spec does not name the identity (%v)", err)
+	if err != nil || !strings.Contains(string(spec), `"identity"`) || !strings.Contains(string(spec), `"managed_instructions"`) {
+		t.Errorf("the spec does not name the identity and the managed places (%v)", err)
 	}
 }
 

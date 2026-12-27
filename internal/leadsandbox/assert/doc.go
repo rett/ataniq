@@ -218,7 +218,16 @@
 //     read-only mount and contains the marker text. It does not parse the
 //     file: a file that holds the text where it does not make the hook
 //     active passes. That the hook runs is for the qualification case that
-//     exercises it.
+//     exercises it. When the spec names the places of a managed instruction
+//     file and managed skills ([Spec.ManagedInstructions] and
+//     [Spec.ManagedSkills]), it also shows that each is a read-only mount of
+//     its own, that every folder above them lies on the root's own mount and
+//     that this mount is read-only, that the instruction file holds at least
+//     one byte, and that an empty file and an empty folder, read-only mounts
+//     too, are at the places in the config folder. It compares no content: the
+//     hashes of the two sources are the holder's. The two empty covers lie in a
+//     folder the lead can write, so what it shows of them holds for the start
+//     only.
 //   - Assertion 5 accepts the sysctl dev.tty.legacy_tiocsti reading 0 and
 //     nothing else when the profile names no seccomp filter: a filter that
 //     something else loaded is not evidence that TIOCSTI is blocked. When the

@@ -1469,7 +1469,7 @@ says the sandbox as a whole passed or is supported.
 | 5 | `dev.tty.legacy_tiocsti` is 0, or the seccomp filter is loaded. | inside and outside |
 | 6 | The owner's real provider folders, `~/.ssh`, the owner's checkout and the other runtime's config folder do not exist inside. | inside |
 | 7 | Before the sandbox starts, with the previous instance proven stopped, the holder's walk of 3.6 found no symlink or wrong type at any bind destination inside a lead-writable folder. Inside, the tree is the lead's own clone, and its `.git/config`, `.git/hooks` and `.git/info` are not writable. | inside and outside |
-| 8 | The managed-settings file is present and read-only; for claude it contains the guard hook. | inside |
+| 8 | The managed-settings file is present and read-only; for claude it contains the guard hook. In the user mode of claude the lead's instruction file, which is not empty, and its skills are there too, read-only and on the read-only root, and an empty file and an empty folder cover their places in the config folder. | inside |
 | 9 | The role lock is held, and lingering is on. | outside |
 | 10 | A current qualification record exists for this runtime, version and profile digest. | outside |
 | 11 | The four parent folders of 3.3 are present; `/ataniq/mailbox` and `/coord` are not writable inside, and no coordinator's tree or home is visible. | inside |
@@ -1532,7 +1532,18 @@ What the checks do and do not show, from the package:
   the inside result is not-checked.
 - **Assertion 8** shows that the managed-settings file is a regular file on a
   read-only mount and holds the marker text. It does not parse the file: a file
-  that holds the text where it does not make the hook active passes.
+  that holds the text where it does not make the hook active passes. In the user
+  mode of claude it also shows, for the instruction file at
+  `/etc/claude-code/CLAUDE.md` and the skills folder at
+  `/etc/claude-code/.claude/skills`, that each is a read-only mount of its own,
+  that every folder above them lies on the root's own mount, that this mount is
+  read-only, and that the instruction file holds at least one byte; and that the
+  covers in the config folder are an empty file and an empty folder, read-only
+  mounts too. It compares no content: the hashes on the start card are of the
+  sources outside. What it says of the empty covers is true at the start only,
+  since a lead can remove them later. The spec names the two places
+  (`managed_instructions` and `managed_skills`), and only in this mode. The
+  holder refuses a starter's spec without them, or with another place.
 - **Assertion 10** is looked up through an interface, `QualificationRecords`.
   A record counts when it is for this runtime, this version and this profile
   digest, has a recording time and a harness version, is not dated after now and

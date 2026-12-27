@@ -247,7 +247,8 @@ caller's environment or home.
   a scratch state root: the harness never reads a real lead's folders.
 - **Sources**: the agent's install folder for the pinned version; the managed
   settings file and its SHA-256 (for claude it must contain the text named by
-  `managed_marker`); the lead skills folder; the instruction file; the git
+  `managed_marker`); the lead skills folder; the instruction file, which must not
+  be empty in the user mode of claude (assertion 8); the git
   identity folder (`sources.git_identity_dir`), which holds the file `config`
   (a regular file; the whole folder is bound read-only, so it holds that file
   and nothing else); the Qargi install; the assignment and projection folders;
