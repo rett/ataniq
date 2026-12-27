@@ -818,7 +818,7 @@ for it.
 
 - The start writes the id into its bound folder, exclusively and with mode 0444,
   as it writes the passwd and the group file, and removes it with them.
-- A host whose own id is missing, a link, malformed, all zero or still
+- A host whose own id is missing, a link, unreadable, malformed, all zero or still
   `uninitialized` refuses the start: a scratch start before any step, a managed
   one at the holder's first step, before any connection. The starter checks it
   too. The refusal says that the host's id is not usable and never what the file

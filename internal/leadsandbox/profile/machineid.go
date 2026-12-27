@@ -24,7 +24,7 @@ const MaxMachineIDFile = 2*machineIDLen + 1
 
 // ErrHostMachineID refuses a start on a host without a usable machine id. It
 // never says what the file holds.
-var ErrHostMachineID = errors.New("the host's machine id (" + HostMachineIDFile + ") is missing, malformed, all zero or not yet set")
+var ErrHostMachineID = errors.New("the host's machine id (" + HostMachineIDFile + ") is missing, a link, unreadable, malformed, all zero or not yet set")
 
 // LeadMachineID makes the machine id that a lead of [IdentityUser] sees: 32
 // lower-case hex digits. Its file holds them and a newline. hostFile is the

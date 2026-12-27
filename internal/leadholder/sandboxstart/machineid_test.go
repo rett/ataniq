@@ -23,6 +23,7 @@ var badHostIDs = map[string]struct {
 }{
 	"missing":       {err: fs.ErrNotExist},
 	"a link":        {err: assert.ErrNotRegular},
+	"unreadable":    {err: fs.ErrPermission},
 	"too long":      {err: assert.ErrTooLarge},
 	"empty":         {},
 	"not set yet":   {content: "uninitialized\n"},
@@ -58,6 +59,9 @@ func TestRunRefusesABadHostMachineID(t *testing.T) {
 			continue
 		}
 		noHostID(t, err.Error())
+		if !strings.Contains(err.Error(), "(/etc/machine-id) is missing, a link, unreadable, malformed, all zero or not yet set") {
+			t.Errorf("%s: the refusal %q does not name every cause", name, err)
+		}
 		if calls := w.sys.callList(); len(calls) != 0 || w.lch.launches() != 0 {
 			t.Errorf("%s: the refused start did %q", name, calls)
 		}
