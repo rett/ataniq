@@ -426,15 +426,19 @@ lead that tries this: `.git/config`, `.git/hooks`, `.git/info`, the extra tree
 placeholders, the instruction file at `/home/lead/.claude/CLAUDE.md` and the
 skills folder at `/home/lead/.claude/skills` (and codex's counterparts, and a
 rename of the config folder or of the Qargi records folder in the home). The
-stripping was measured on `.git/config`, `.git/hooks`, `CLAUDE.md` and the skills
-folder; the rest is the same reasoning, not measured.
+stripping was measured in both identity modes on `.git/config`, `.git/hooks`,
+`.git/info`, an extra tree placeholder, `CLAUDE.md` and the skills folder: each
+was removed and replaced. Codex's counterparts and the two renames are the same
+reasoning, not measured.
 
 The covers that do hold are the ones whose mount point lies on the read-only
 root, where a detach gives EROFS in both modes: the managed-settings file at
-`/etc/claude-code/managed-settings.json` and `/etc/passwd` (measured), and by the
-same reasoning `/etc/group`, `/etc/resolv.conf` and everything below `/ataniq`
-(the guard hook, the probe, the spec, the agent, the git identity and the
-mailbox) and `/coord`.
+`/etc/claude-code/managed-settings.json`, `/etc/passwd`, `/etc/group`,
+`/etc/resolv.conf`, and everything below `/ataniq` (the guard hook, the probe,
+the spec, the agent, the git identity and the mailbox) and `/coord`. This was
+measured on the four files in `/etc`, on one file below `/ataniq` and on one
+folder below `/coord`; the other names below those two folders lie on the same
+read-only root.
 
 What to make of the covers that do not hold is open for the owner, with nothing
 chosen here: the holder could detect a missing mount from outside before it
