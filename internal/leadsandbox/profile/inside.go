@@ -1,5 +1,7 @@
 package profile
 
+import "path"
+
 // Inside paths: the same for every epoch and both runtimes, because providers
 // key their state by path (the lead-hosting design, section 3.3).
 const (
@@ -95,6 +97,45 @@ func ManagedSettingsDefaultInside(rt Runtime) string {
 		return ClaudeManagedInside
 	}
 	return ""
+}
+
+// ManagedInstructionInside is the place of a managed instruction file of the
+// runtime inside: beside its managed settings, under the name of its
+// instruction file. It is "" for a runtime without a default managed-settings
+// path: the package knows no such place for it.
+func ManagedInstructionInside(rt Runtime) string {
+	settings := ManagedSettingsDefaultInside(rt)
+	if settings == "" {
+		return ""
+	}
+	return path.Dir(settings) + "/" + rt.InstructionFileName()
+}
+
+// ManagedSkillsInside is the place of the managed skills folder of the runtime
+// inside: beside its managed settings, below a folder with the name of its
+// config folder. It is "" where ManagedInstructionInside is.
+func ManagedSkillsInside(rt Runtime) string {
+	settings := ManagedSettingsDefaultInside(rt)
+	if settings == "" {
+		return ""
+	}
+	return path.Dir(settings) + "/" + rt.ConfigDirName() + "/" + SkillsDirName
+}
+
+// ManagedPlaces is where the sandbox shows the lead's instruction file and its
+// skills when that is not the config folder: on the read-only root, beside the
+// managed settings. A mount point in the config folder lies in a folder the
+// lead can write, and a lead can remove it from there. It cannot remove one
+// that lies on the read-only root. It is ok for IdentityUser alone, and only
+// for a runtime that has the two places. Then an empty file and an empty
+// folder (Inputs.EmptyInstruction and Inputs.EmptySkills) cover the places in
+// the config folder.
+func ManagedPlaces(rt Runtime, m IdentityMode) (instruction, skills string, ok bool) {
+	instruction, skills = ManagedInstructionInside(rt), ManagedSkillsInside(rt)
+	if m != IdentityUser || instruction == "" {
+		return "", "", false
+	}
+	return instruction, skills, true
 }
 
 // GitReadOnlyRel are the paths of the work tree's .git that are bound

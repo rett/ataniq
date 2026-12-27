@@ -13,6 +13,7 @@ import (
 
 	"ataniq/internal/leadholder/wire"
 	"ataniq/internal/leadsandbox/assert"
+	"ataniq/internal/leadsandbox/mountpoints"
 	"ataniq/internal/leadsandbox/plan"
 	"ataniq/internal/leadsandbox/profile"
 	"ataniq/internal/leadsandbox/startwire"
@@ -74,6 +75,26 @@ func TestManagedUserIdentityBothHalves(t *testing.T) {
 			t.Errorf("%s is not bound read-only by descriptor from the bound folder", inside)
 		}
 	}
+	pin, err := h.pin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	instruction, skills, ok := profile.ManagedPlaces(pin.Runtime, pin.Identity)
+	if !ok {
+		t.Fatal("the runtime has no managed places")
+	}
+	for inside, source := range map[string]string{
+		instruction:                            pin.InstructionFile,
+		skills:                                 pin.LeadSkills,
+		profile.InstructionInside(pin.Runtime): bound + "/empty-instructions",
+		profile.SkillsInside(pin.Runtime):      bound + "/empty-skills",
+	} {
+		if !slices.ContainsFunc(plans[0].Mounts, func(m plan.Mount) bool {
+			return m.Inside == inside && m.Kind == profile.KindRoBind && m.FD != 0 && m.Source == source
+		}) {
+			t.Errorf("%s is not bound read-only by descriptor from %s", inside, source)
+		}
+	}
 	if spec.Identity != profile.IdentityUser {
 		t.Errorf("the starter's spec names the identity %q", spec.Identity)
 	}
@@ -81,6 +102,9 @@ func TestManagedUserIdentityBothHalves(t *testing.T) {
 		t.Fatalf("%d bound folders", len(h.host.bounds))
 	}
 	wantUserFiles(t, h.host.bounds[0].passwd, h.host.bounds[0].group)
+	if h.host.bounds[0].covers != 1 {
+		t.Errorf("the starter made the empty covers %d times", h.host.bounds[0].covers)
+	}
 }
 
 // The profile inputs of the identity "user" hold nothing of the caller's ids:
@@ -174,10 +198,29 @@ func TestPrepareTakesTheUserIdentity(t *testing.T) {
 	if code, err := PrepareWorkspace(cfg); code != "" || err != nil {
 		t.Fatalf("%q %v", code, err)
 	}
+	// The mount points in the config folder are the same: the empty covers go
+	// where the lead's own went.
+	pin, err := r.pin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pin.EmptyInstruction == "" || pin.EmptySkills == "" {
+		t.Error("the user identity has no empty covers")
+	}
+	if rep, err := mountpoints.Check(pin); err != nil || !rep.OK() {
+		t.Errorf("the mount points: %v %v", rep.Err(), err)
+	}
+	config := r.ws + "/state/leads/lead/config/" + string(pin.Runtime)
+	if fi, err := os.Lstat(config + "/" + pin.Runtime.InstructionFileName()); err != nil || !fi.Mode().IsRegular() {
+		t.Errorf("the mount point of the instruction file: %v", err)
+	}
+	if fi, err := os.Lstat(config + "/skills"); err != nil || !fi.IsDir() {
+		t.Errorf("the mount point of the skills: %v", err)
+	}
 }
 
-// A scratch start in the user mode writes the two files too, and a file that
-// cannot be written ends it before the launch.
+// A scratch start in the user mode writes the two files and the empty covers
+// too, and one that cannot be made ends it before the launch.
 func TestRunUserIdentity(t *testing.T) {
 	w := newWorld(t)
 	w.in.Identity = string(profile.IdentityUser)
@@ -189,6 +232,9 @@ func TestRunUserIdentity(t *testing.T) {
 		t.Fatalf("%d bound folders", len(w.sys.bounds))
 	}
 	wantUserFiles(t, w.sys.bounds[0].passwd, w.sys.bounds[0].group)
+	if w.sys.bounds[0].covers != 1 {
+		t.Errorf("the start made the empty covers %d times", w.sys.bounds[0].covers)
+	}
 	if uid, gid := w.sys.IDs(); st.ProfileDigest == "" || !slices.Contains(st.Plan.Bwrap, "1000") {
 		t.Errorf("the plan for the caller %d:%d", uid, gid)
 	}
@@ -197,21 +243,23 @@ func TestRunUserIdentity(t *testing.T) {
 	if _, err := w.run_(); err != nil {
 		t.Fatal(err)
 	}
-	if slices.Contains(w.sys.callList(), "WriteUserFiles") {
-		t.Error("a start of the root identity wrote a passwd file")
+	if calls := w.sys.callList(); slices.Contains(calls, "WriteUserFiles") || slices.Contains(calls, "MakeEmptyCovers") {
+		t.Error("a start of the root identity wrote a passwd file or made the empty covers")
 	}
 
-	w = newWorld(t)
-	w.in.Identity = string(profile.IdentityUser)
-	w.sys.fail["WriteUserFiles"] = errors.New("no space")
-	var se *StepError
-	if _, err := w.run_(); !errors.As(err, &se) || se.Step != StepResolv {
-		t.Errorf("error %v, want a refusal at %s", err, StepResolv)
+	for _, call := range []string{"WriteUserFiles", "MakeEmptyCovers"} {
+		w = newWorld(t)
+		w.in.Identity = string(profile.IdentityUser)
+		w.sys.fail[call] = errors.New("no space")
+		var se *StepError
+		if _, err := w.run_(); !errors.As(err, &se) || se.Step != StepResolv {
+			t.Errorf("%s: error %v, want a refusal at %s", call, err, StepResolv)
+		}
 	}
 }
 
-// The real bound folder makes the two files read-only for everyone, removes
-// them, and clears what a killed start left.
+// The real bound folder makes the two files and the empty covers read-only for
+// everyone, removes them, and clears what a killed start left.
 func TestRealBoundUserFiles(t *testing.T) {
 	w := newWorld(t)
 	s := realSys(t)
@@ -219,24 +267,37 @@ func TestRealBoundUserFiles(t *testing.T) {
 	if boundPasswd(w.run, sampleRole) != dir+"/passwd" || boundGroup(w.run, sampleRole) != dir+"/group" {
 		t.Error("the profile's places are not the bound folder's")
 	}
+	if boundEmptyInstruction(w.run, sampleRole) != dir+"/empty-instructions" || boundEmptySkills(w.run, sampleRole) != dir+"/empty-skills" {
+		t.Error("the profile's empty covers are not the bound folder's")
+	}
+	pin := profile.Inputs{Runtime: profile.Runtimes()[0], Identity: profile.IdentityUser}
 	for _, leave := range []bool{true, false} {
 		b, err := s.MakeBound(w.run, sampleRole)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := writeUserFiles(b, profile.IdentityUser); err != nil {
+		if err := writeIdentityFiles(b, pin); err != nil {
 			t.Fatal(err)
 		}
 		passwd, _ := os.ReadFile(dir + "/passwd")
 		group, _ := os.ReadFile(dir + "/group")
 		wantUserFiles(t, passwd, group)
-		for _, p := range []string{"/passwd", "/group"} {
-			if st := statOf(t, dir+p); st.Mode&0o7777 != 0o444 {
+		for p, mode := range map[string]uint32{"/passwd": 0o444, "/group": 0o444, "/empty-instructions": 0o444, "/empty-skills": 0o555} {
+			if st := statOf(t, dir+p); uint32(st.Mode)&0o7777 != mode {
 				t.Errorf("%s has mode %o", p, st.Mode&0o7777)
 			}
 		}
-		if err := writeUserFiles(b, profile.IdentityUser); err == nil {
+		if data, err := os.ReadFile(dir + "/empty-instructions"); err != nil || len(data) != 0 {
+			t.Errorf("the cover of the instruction file holds %q (%v)", data, err)
+		}
+		if e, err := os.ReadDir(dir + "/empty-skills"); err != nil || len(e) != 0 {
+			t.Errorf("the cover of the skills holds %v (%v)", e, err)
+		}
+		if err := writeIdentityFiles(b, pin); err == nil {
 			t.Error("the files were written twice")
+		}
+		if err := b.MakeEmptyCovers(); err == nil {
+			t.Error("the covers were made twice")
 		}
 		if leave {
 			continue // as a holder that was killed
@@ -245,5 +306,59 @@ func TestRealBoundUserFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 		gone(t, dir)
+	}
+}
+
+// A runtime without managed places gets the two files and no cover, the root
+// identity gets neither, and a leftover cover that holds something is not the
+// start's own: the next start refuses it.
+func TestRealBoundEmptyCovers(t *testing.T) {
+	w := newWorld(t)
+	s := realSys(t)
+	dir := boundFolder(w.run, sampleRole)
+	for _, c := range []struct {
+		pin  profile.Inputs
+		want []string
+	}{
+		{profile.Inputs{Runtime: profile.Runtimes()[0], Identity: profile.IdentityUser}, []string{"empty-instructions", "empty-skills", "group", "passwd", "spec"}},
+		{profile.Inputs{Runtime: profile.Runtimes()[1], Identity: profile.IdentityUser}, []string{"group", "passwd", "spec"}},
+		{profile.Inputs{Runtime: profile.Runtimes()[0], Identity: profile.IdentityRoot}, []string{"spec"}},
+	} {
+		b, err := s.MakeBound(w.run, sampleRole)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := writeIdentityFiles(b, c.pin); err != nil {
+			t.Fatal(err)
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		if !slices.Equal(names, c.want) {
+			t.Errorf("%s %s: the bound folder holds %q, want %q", c.pin.Runtime, c.pin.Identity, names, c.want)
+		}
+		if err := b.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.MakeEmptyCovers(); err == nil {
+			t.Error("a closed bound folder made the covers")
+		}
+		gone(t, dir)
+	}
+
+	mkdir(t, dir+"/empty-skills", 0o700)
+	mkdir(t, dir, 0o700)
+	writeFile(t, dir+"/empty-skills/own", []byte("x"), 0o600)
+	if b, err := s.MakeBound(w.run, sampleRole); err == nil {
+		b.Close()
+		t.Error("a leftover cover with content was taken")
+	}
+	if _, err := os.Lstat(dir + "/empty-skills/own"); err != nil {
+		t.Errorf("the refused leftover was changed: %v", err)
 	}
 }

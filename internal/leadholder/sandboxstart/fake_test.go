@@ -436,7 +436,19 @@ type fakeBound struct {
 	passwd []byte
 	group  []byte
 	spec   []byte
+	covers int
 	closes int
+}
+
+func (b *fakeBound) MakeEmptyCovers() error {
+	if err := b.s.hit("MakeEmptyCovers"); err != nil {
+		return err
+	}
+	b.covers++
+	if b.real != nil {
+		return b.real.MakeEmptyCovers()
+	}
+	return nil
 }
 
 func (b *fakeBound) WriteUserFiles(passwd, group []byte) error {

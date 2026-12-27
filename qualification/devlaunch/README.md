@@ -1957,8 +1957,11 @@ the definition's revision.
 
 Both agents run as the fixed ordinary user of the sandbox: the inputs hold
 `"identity": "user"`, so the lead is `lead` with the id 1000 inside and sees a
-passwd and a group file of the sandbox's own. Outside, nothing changes: the files
-of the workspace stay the workload account's. The kit writes this identity
+passwd and a group file of the sandbox's own. Both have the runtime `claude` in their inputs, so the lead's
+instructions and skills lie on the sandbox's read-only root, at
+`/etc/claude-code/CLAUDE.md` and `/etc/claude-code/.claude/skills`, and an empty file
+and an empty folder cover `CLAUDE.md` and `skills` in the config folder. Outside,
+nothing changes: the files of the workspace stay the workload account's. The kit writes this identity
 because a lead with the default one, UID 0 without a capability, cannot start the
 nested bubblewrap sandboxes its tools use: bubblewrap writes an id map, which the
 kernel refuses for UID 0. A bare nested namespace starts in either mode. See
@@ -2513,7 +2516,8 @@ Five steps come after `prepare` and before the recording steps and `stamp`:
 1. `off-check` (root, lead): the host's `net.vsock.child_ns_mode` is `local`, the
    installed settings hold the six lines below, the lead's tree has no `.mcp.json`
    and no `.claude`, and the config folder holds only the two mount points that
-   `prepare` made, `CLAUDE.md` and `skills`. On anything else nobody signs in. The
+   `prepare` made, `CLAUDE.md` and `skills`, which the start covers with an empty
+   file and an empty folder. On anything else nobody signs in. The
    other host needs are in
    [What the network limit needs on the host](../../docs/managed-provisioning.md#what-the-network-limit-needs-on-the-host)
    and are checked before the sign-in too.

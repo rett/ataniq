@@ -426,15 +426,18 @@ func (c *Config) checkCampaign(in profile.Inputs) error {
 	return nil
 }
 
-// The names of the user mode's two files, beside the resolv.conf.
+// The names of the user mode's two files and of its two empty covers, beside
+// the resolv.conf.
 const (
-	passwdName = "passwd"
-	groupName  = "group"
+	passwdName   = "passwd"
+	groupName    = "group"
+	noSkillsName = "empty-skills"
+	noInstrName  = "empty-instructions"
 )
 
 // inputs builds the profile inputs from the configuration, with the two
-// harness-owned paths given. The passwd and the group file of the user mode
-// lie beside the resolv.conf.
+// harness-owned paths given. The passwd and the group file and the empty covers
+// of the user mode lie beside the resolv.conf.
 func (c *Config) inputs(resolv, specDir string) (profile.Inputs, error) {
 	rt, err := profile.ParseRuntime(c.Runtime)
 	if err != nil {
@@ -465,6 +468,9 @@ func (c *Config) inputs(resolv, specDir string) (profile.Inputs, error) {
 	if c.Identity == string(profile.IdentityUser) {
 		in.Identity = profile.IdentityUser
 		in.PasswdFile, in.GroupFile = path.Join(path.Dir(resolv), passwdName), path.Join(path.Dir(resolv), groupName)
+	}
+	if _, _, ok := profile.ManagedPlaces(rt, in.Identity); ok {
+		in.EmptySkills, in.EmptyInstruction = path.Join(path.Dir(resolv), noSkillsName), path.Join(path.Dir(resolv), noInstrName)
 	}
 	if s := c.Sources.Seccomp; s != nil {
 		in.SeccompFile, in.SeccompSHA256 = s.File, s.SHA256

@@ -301,6 +301,18 @@ writes them into its bound folder beside `resolv.conf`, and they are bound
 read-only from there; their content is in the profile digest, and assertion 2
 compares them inside. The golden file is `claude-user-drop-local.golden`.
 
+In the user mode with the runtime claude the lead's instruction file and its
+skills lie on the read-only root too, beside the managed settings: at
+`/etc/claude-code/CLAUDE.md` and `/etc/claude-code/.claude/skills`, where that
+client reads a managed instruction file and managed skills. The sources are the
+same two fields of the inputs. An empty file and an empty folder, read-only,
+cover the old places in the config folder, so nothing is loaded twice and
+nothing a lead leaves there lasts beyond a start. The start makes the two empty
+ones in its bound folder, as it writes the passwd and the group file. The reason
+is in [Nested sandboxes](#nested-sandboxes-owner-decision-r17). For codex the
+profile knows no such place, so in every mode its instruction file and skills
+stay in the config folder.
+
 The fallback is the owner mode: `--uid` and `--gid` are the owner's own ids,
 which the inputs give (non-zero), and `USER` and `LOGNAME` are the owner's login
 name. Two golden files use that mode: `claude-owner-seccomp.golden` and
@@ -349,7 +361,8 @@ what bubblewrap, pasta or the kernel will do with it.
 **The source walks and the descriptors.** There is one walk per bind row Ataniq
 supplies and none for anything else, so the walks match the table row for row:
 23 rows in the table today, 25 in the user mode, which supplies the passwd and
-the group file too, and one more for each extra tree placeholder. The
+the group file too, 27 in the user mode of claude, which adds the two empty
+covers, and one more for each extra tree placeholder. The
 caller gives them as data (`plan.Options.SourceWalks`, from
 `mountpoints.PlanWalks`), because the plan reads no file system. `Build` refuses
 a row without a walk, a walk for a row of the host or for no row, two walks for
@@ -364,9 +377,9 @@ of 3 and 4, which the probe refuses as a target when its Go runtime holds them
 (see [The probe](#the-probe)). The step places at most 128 descriptors in all
 (the walks, the seccomp file and the report channel together). The cap is hard:
 the probe refuses more, and the plan refuses to emit one. The number has a
-reason: a plan needs one per supplied row (25 at most today), one per extra
+reason: a plan needs one per supplied row (27 at most today), one per extra
 placeholder (the profile allows 64), the seccomp file and the report channel,
-which is 91 at most, and 128 leaves room for rows the table gains. `Plan.Walks`
+which is 93 at most, and 128 leaves room for rows the table gains. `Plan.Walks`
 lists the walks with their numbers and `Mount.FD` says which number a row is
 bound from.
 
@@ -495,10 +508,12 @@ mounts keep their own access, so the read-write rows and `/tmp` stay writable.
 | `/ataniq/spec` | the folder that holds the probe's spec | read-only |
 | `/ataniq/agent` | the agent's install folder for the pinned version | read-only |
 | the managed-settings path (see below) | the managed-settings file Ataniq wrote | read-only |
+| `/etc/claude-code/.claude/skills`, only in the user mode of claude | the lead skills folder Ataniq owns | read-only |
+| `/etc/claude-code/CLAUDE.md`, only in the user mode of claude | the instruction file Ataniq owns | read-only |
 | `/home/lead` | `<state>/leads/<role>/home` | read-write |
 | `/home/lead/.claude` or `/home/lead/.codex` | `<state>/leads/<role>/config/<runtime>` | read-write |
-| the `skills` folder in that config folder | the lead skills folder Ataniq owns | read-only |
-| the instruction file in that config folder (`CLAUDE.md` or `AGENTS.md`) | the instruction file Ataniq owns | read-only |
+| the `skills` folder in that config folder | the lead skills folder Ataniq owns; in the user mode of claude the empty folder the start made | read-only |
+| the instruction file in that config folder (`CLAUDE.md` or `AGENTS.md`) | the instruction file Ataniq owns; in the user mode of claude the empty file the start made | read-only |
 | `/ataniq/git` | the folder Ataniq owns that holds the git identity file, `config` | read-only |
 | `/work/<project>` | `<state>/leads/<role>/tree`, the lead's own clone | read-write |
 | `/work/<project>/.git/config`, `.git/hooks`, `.git/info` | Ataniq's copy, `<state>/leads/<role>/gitmeta` | read-only |
@@ -635,7 +650,9 @@ See [the agent kit](../qualification/devlaunch/README.md#the-agent-kit).
 The managed-settings path is fixed for claude, `/etc/claude-code/managed-settings.json`.
 The design names no path for codex's managed configuration, so for codex the
 caller gives the path (it must lie under `/etc`), and the golden file uses an
-invented one. The per-runtime paths and names in the profile (the config folder
+invented one. The two managed places of the user mode are derived from the fixed
+path: they lie beside it, under the runtime's own names for its instruction file
+and its config folder. The per-runtime paths and names in the profile (the config folder
 and its variable, the instruction file, the managed-settings path) are existing
 configuration that is to move into provider packs; no new runtime-specific code
 was added for revision 4.
@@ -836,7 +853,8 @@ sandboxes are allowed):
 - `mountpoints.Check` is the start walk. It covers every bind target that lies
   in a folder the lead writes: the place of the runtime's config folder in the
   home (`.claude` or `.codex`), the places of the skills and of the instruction
-  file in the config folder, the tree's `.git` itself and its `.git/config`,
+  file in the config folder (or of the empty covers there, the same two names),
+  the tree's `.git` itself and its `.git/config`,
   `.git/hooks` and `.git/info`, the tree placeholders, and the place of the
   records when it lies in the home. Each is looked up beneath the handle of the
   folder it lies in, in one lookup that follows no link in any component, and
@@ -1756,7 +1774,9 @@ SHA-256 the caller gives (the lead skills, the instruction file, the agent and
 Qargi installs, the probe, the spec, the git identity file and the records).
 The content of a `resolv.conf` derived from the host's is not covered; the fixed
 content of a managed policy's `resolv.conf` is, and so are the passwd and the
-group file of the user mode. The digests of the other two modes hold nothing of
+group file of the user mode. That the two covers in the config folder are empty is
+covered by their rows, whose source roles are `empty-instructions` and
+`empty-skills`. The digests of the other two modes hold nothing of
 them. The package does not compare the two given
 digests with the files. It does not cover what the host really is, or what the
 sandbox then allows: the network policy is covered as it is asked for, not what

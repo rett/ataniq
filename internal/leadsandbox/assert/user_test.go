@@ -150,6 +150,7 @@ func TestSpecNamesTheUserModeOnly(t *testing.T) {
 	}
 	in := profileInputs(profile.Runtimes()[0])
 	in.Identity, in.PasswdFile, in.GroupFile = profile.IdentityUser, "/srv/owned/bound/passwd", "/srv/owned/bound/group"
+	in.EmptyInstruction, in.EmptySkills = "/srv/owned/bound/empty-instructions", "/srv/owned/bound/empty-skills"
 	s, data := spec(in)
 	if s.Identity != profile.IdentityUser || !bytes.Contains(data, []byte(`"identity": "user"`)) {
 		t.Errorf("the spec of the user mode names the identity %q", s.Identity)

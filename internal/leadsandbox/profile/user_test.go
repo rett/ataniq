@@ -1,6 +1,7 @@
 package profile
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -10,7 +11,45 @@ func userMode(in Inputs) Inputs {
 	in.Identity = IdentityUser
 	in.PasswdFile = "/srv/owned/bound/arc-lead/passwd"
 	in.GroupFile = "/srv/owned/bound/arc-lead/group"
+	if _, _, ok := ManagedPlaces(in.Runtime, IdentityUser); ok {
+		in.EmptyInstruction = "/srv/owned/bound/arc-lead/empty-instructions"
+		in.EmptySkills = "/srv/owned/bound/arc-lead/empty-skills"
+	}
 	return in
+}
+
+// The places on the read-only root, for the user mode of a runtime whose
+// managed settings have a default path, and for nothing else.
+func TestManagedPlaces(t *testing.T) {
+	n := 0
+	for _, rt := range append(Runtimes(), "", "other") {
+		instruction, skills := ManagedInstructionInside(rt), ManagedSkillsInside(rt)
+		want := ManagedSettingsDefaultInside(rt) != ""
+		if (instruction != "") != want || (skills != "") != want {
+			t.Errorf("%q: the places are %q and %q", rt, instruction, skills)
+		}
+		for _, m := range []IdentityMode{IdentityRoot, IdentityOwner, IdentityUser, ""} {
+			i, s, ok := ManagedPlaces(rt, m)
+			switch {
+			case ok != (want && m == IdentityUser):
+				t.Errorf("%q in the mode %q: ok is %v", rt, m, ok)
+			case ok && (i != instruction || s != skills), !ok && (i != "" || s != ""):
+				t.Errorf("%q in the mode %q: the places are %q and %q", rt, m, i, s)
+			case ok:
+				n++
+			}
+		}
+	}
+	if n != 1 {
+		t.Errorf("%d runtimes have the places, want one", n)
+	}
+	dir := strings.TrimSuffix(ManagedSettingsDefaultInside(firstRuntime), "/managed-settings.json")
+	if got, want := ManagedInstructionInside(firstRuntime), dir+"/"+firstRuntime.InstructionFileName(); got != want {
+		t.Errorf("the instruction file is at %q, want %q", got, want)
+	}
+	if got, want := ManagedSkillsInside(firstRuntime), dir+"/"+firstRuntime.ConfigDirName()+"/skills"; got != want {
+		t.Errorf("the skills are at %q, want %q", got, want)
+	}
 }
 
 // The two files, written out. The home is the HOME of the environment and the
@@ -50,10 +89,37 @@ func TestUserFlags(t *testing.T) {
 	}
 }
 
-// The user mode changes the sources of two rows and nothing else of the table.
+// The user mode changes the sources of the passwd and the group row. For a
+// runtime with managed places it also binds the instruction file and the skills
+// there, right after the managed settings and outside every folder the lead can
+// write, and an empty file and an empty folder at their places in the config
+// folder. Nothing else of the table changes.
 func TestUserBinds(t *testing.T) {
 	for _, rt := range Runtimes() {
-		root, user := mustBinds(t, fixture(rt)), mustBinds(t, userMode(fixture(rt)))
+		in := userMode(fixture(rt))
+		root, user := mustBinds(t, fixture(rt)), mustBinds(t, in)
+		if instruction, skills, ok := ManagedPlaces(rt, IdentityUser); ok {
+			i := 0
+			for user[i].SourceRole != RoleManagedSettings {
+				i++
+			}
+			want := []Bind{
+				{Kind: KindRoBind, Inside: skills, Source: in.LeadSkills, SourceRole: "skills", IsDir: true},
+				{Kind: KindRoBind, Inside: instruction, Source: in.InstructionFile, SourceRole: "instructions"},
+			}
+			if !slices.Equal(user[i+1:i+3], want) {
+				t.Errorf("%s: after the managed settings come %+v, want %+v", rt, user[i+1:i+3], want)
+			}
+			user = slices.Delete(slices.Clone(user), i+1, i+3)
+			for j, b := range root {
+				switch b.Inside {
+				case SkillsInside(rt):
+					root[j].Source, root[j].SourceRole = in.EmptySkills, "empty-skills"
+				case InstructionInside(rt):
+					root[j].Source, root[j].SourceRole = in.EmptyInstruction, "empty-instructions"
+				}
+			}
+		}
 		if len(root) != len(user) {
 			t.Fatalf("%s: %d rows and %d", rt, len(root), len(user))
 		}
@@ -92,6 +158,15 @@ func TestUserRefusals(t *testing.T) {
 		{"no group file", userMode, func(in *Inputs) { in.GroupFile = "" }, "group file", "empty"},
 		{"a relative passwd file", userMode, func(in *Inputs) { in.PasswdFile = "passwd" }, "passwd file", "absolute"},
 		{"a passwd file the lead can write", userMode, func(in *Inputs) { in.PasswdFile = in.Layout().Home() + "/passwd" }, "bind /etc/passwd", "lead can write"},
+		{"no empty instruction file", userMode, func(in *Inputs) { in.EmptyInstruction = "" }, "empty instruction file", "empty"},
+		{"no empty skills folder", userMode, func(in *Inputs) { in.EmptySkills = "" }, "empty skills folder", "empty"},
+		{"a relative empty skills folder", userMode, func(in *Inputs) { in.EmptySkills = "skills" }, "empty skills folder", "absolute"},
+		{"an empty skills folder the lead can write", userMode, func(in *Inputs) { in.EmptySkills = in.Layout().Home() + "/none" }, "bind " + SkillsInside(firstRuntime), "lead can write"},
+		{"an instruction file the lead can write", userMode, func(in *Inputs) { in.InstructionFile = in.Layout().Home() + "/mine" }, "bind " + ManagedInstructionInside(firstRuntime), "lead can write"},
+		{"an empty instruction file in the root mode", rootMode, func(in *Inputs) { in.EmptyInstruction = "/srv/owned/none" }, "empty instruction file", "lead's own"},
+		{"an empty skills folder in the root mode", rootMode, func(in *Inputs) { in.EmptySkills = "/srv/owned/none" }, "empty skills folder", "lead's own"},
+		{"an empty instruction file for a runtime without the places", func(in Inputs) Inputs { return userMode(fixture(firstRuntime.Other())) },
+			func(in *Inputs) { in.EmptyInstruction = "/srv/owned/none" }, "empty instruction file", "lead's own"},
 		{"a passwd file in the root mode", rootMode, func(in *Inputs) { in.PasswdFile = "/srv/owned/passwd" }, "passwd file", "host's own"},
 		{"a group file in the root mode", rootMode, func(in *Inputs) { in.GroupFile = "/srv/owned/group" }, "group file", "host's own"},
 	} {
@@ -104,7 +179,13 @@ func TestUserRefusals(t *testing.T) {
 	}
 }
 
-const goldenUser = "2ac10fc455937d5ceb7a8c6758df18271e8f46d86bec1aac4e4c6c82a8bbec15"
+// place is the row of the definition with the source role.
+func place(d *definition, role string) *Bind {
+	i := slices.IndexFunc(d.Binds, func(b Bind) bool { return b.SourceRole == role })
+	return &d.Binds[i]
+}
+
+const goldenUser = "d44b8db9677d7a053849e2484e2a777ab270918d7018ae721233b0458b70004d"
 
 func TestUserDigest(t *testing.T) {
 	in := userMode(fixture(firstRuntime))
@@ -118,6 +199,7 @@ func TestUserDigest(t *testing.T) {
 	}
 	moved := in
 	moved.PasswdFile, moved.GroupFile = "/run/other/passwd", "/run/other/group"
+	moved.EmptyInstruction, moved.EmptySkills = "/run/other/no-file", "/run/other/no-skills"
 	if mustDigest(t, moved) != base {
 		t.Error("the place of the files changes the digest")
 	}
@@ -135,11 +217,16 @@ func TestUserDigest(t *testing.T) {
 		t.Error("the encoding does not hold the two files")
 	}
 	for name, mutate := range map[string]func(*definition){
-		"uid":         func(d *definition) { d.Flags = flagSet("1001", "1000") },
-		"gid":         func(d *definition) { d.Flags = flagSet("1000", "1001") },
-		"passwd file": func(d *definition) { d.Passwd += "x:x:1:1::/:/bin/sh\n" },
-		"group file":  func(d *definition) { d.Group += "x:x:1:\n" },
-		"boundary":    func(d *definition) { d.Passwd, d.Group = d.Passwd+d.Group[:1], d.Group[1:] },
+		"uid":               func(d *definition) { d.Flags = flagSet("1001", "1000") },
+		"gid":               func(d *definition) { d.Flags = flagSet("1000", "1001") },
+		"passwd file":       func(d *definition) { d.Passwd += "x:x:1:1::/:/bin/sh\n" },
+		"group file":        func(d *definition) { d.Group += "x:x:1:\n" },
+		"boundary":          func(d *definition) { d.Passwd, d.Group = d.Passwd+d.Group[:1], d.Group[1:] },
+		"instruction place": func(d *definition) { place(d, RoleInstructions).Inside = InstructionInside(firstRuntime) },
+		"skills place":      func(d *definition) { place(d, RoleSkills).Inside = SkillsInside(firstRuntime) },
+		"cover": func(d *definition) {
+			place(d, RoleEmptyInstructions).SourceRole = RoleInstructions
+		},
 		"user name": func(d *definition) {
 			for i := range d.EnvValues {
 				if d.EnvValues[i].Name == EnvUser {
