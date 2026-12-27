@@ -140,7 +140,7 @@ func TestStyleSheet(t *testing.T) {
 		}
 		for _, k := range []string{
 			"bg", "fg", "muted", "line", "focus", "seat", "approve", "approve-ink", "approve-edge",
-			"stop", "stop-on", "warn", "ok", "field", "bubble", "bubble-ink", "bubble-line",
+			"stop", "stop-on", "warn", "ok", "field", "panel", "tint", "hair", "bubble", "bubble-ink", "bubble-line",
 		} {
 			if v[k] == "" {
 				t.Fatalf("%s scheme: no --%s", name, k)
@@ -165,11 +165,104 @@ func TestStyleSheet(t *testing.T) {
 			// ground it stands on, the STAND-IN banner's word and text on
 			// the raised surface, and a flagged path's edge.
 			{"bubble-ink", "bubble", 4.5}, {"bubble-line", "bg", 3}, {"warn", "field", 4.5}, {"fg", "field", 7},
-			{"stop", "bubble", 3},
+			{"stop", "bubble", 3}, {"bubble-line", "panel", 3},
+			// The panels: values, names, a value that must not be missed
+			// and what ended, with its edges, on a panel; the danger
+			// colour's edge on the ground is above. Then the code panel's
+			// text and its label.
+			{"fg", "panel", 7}, {"muted", "panel", 4.5}, {"stop", "panel", 4.5}, {"seat", "panel", 4.5},
+			{"ok", "panel", 3}, {"warn", "panel", 4.5}, {"focus", "panel", 3},
+			{"fg", "tint", 7}, {"muted", "tint", 4.5}, {"seat", "tint", 4.5}, {"focus", "tint", 3},
 		} {
 			if got := contrast(v[c.a], v[c.b]); got < c.min {
 				t.Errorf("%s scheme: --%s on --%s is %.2f:1, under %.1f:1", name, c.a, c.b, got, c.min)
 			}
+		}
+	}
+}
+
+// TestStyleSheetPanels checks the look of a page of panels: the large title
+// between a short line and a quiet one; panels without an edge; the code
+// panel, tinted and centred, with the code large; a group's name in line with
+// the text of its panel, and a hairline between the rows that starts there
+// and runs to the right edge; rows that stack in a narrow panel; the buttons;
+// what ended; a lead's words, warm and strongly rounded, with an edge that
+// stands apart from them; and no corner over 6px but theirs.
+func TestStyleSheetPanels(t *testing.T) {
+	css := newRig(t).do("GET", "/static/app.css", nil, nil).Body.String()
+	for head, wants := range map[string][]string{
+		"\n.kicker {":                       {"color: var(--seat);", "font-weight: 700;"},
+		"\n.title {":                        {"font-size: 2.125rem;", "font-weight: 800;"},
+		".sub {\n  margin: 4px":             {"color: var(--muted);"},
+		"\n.panel {":                        {"background: var(--panel);", "border-radius: 6px;", "padding: 16px;"},
+		"\n.code-panel {":                   {"background: var(--tint);", "text-align: center;"},
+		".code-panel .code-value {":         {"font-size: 2.75rem;", "letter-spacing: 0.08em;"},
+		".code-panel dt,\n.code-panel dd {": {"display: inline;", "font-weight: 700;", "color: var(--fg);"},
+		".side-note {":                      {"border-left: 3px solid var(--line);"},
+		".fact-group > h2,\n.fact-group > h4,\n.decision > h2 {": {"padding: 0 16px 8px;", "color: var(--muted);", "font-weight: 700;"},
+		".fact-group .facts {":                        {"display: grid;", "grid-template-columns: minmax(0, 1fr);", "padding-left: 16px;", "border-radius: 6px;", "background: var(--panel);"},
+		".fact-group .facts dt:not(:first-of-type) {": {"border-top: 1px solid var(--hair);"},
+		"#decide button {\n  min-height":              {"min-height: 52px;", "border-radius: 6px;"},
+		".decision button {":                          {"width: 100%;"},
+		".decision .confirm-action {":                 {"font-size: 2.125rem;", "font-weight: 800;"},
+		".ended.expired {":                            {"border: 2px solid var(--stop);"},
+		".ended.expired h2 {":                         {"color: var(--stop);"},
+		".ended.approved {":                           {"border-left-color: var(--ok);"},
+		".ended.unsure {":                             {"border-left-color: var(--warn);"},
+		".loud {":                                     {"color: var(--stop);", "font-weight: 700;"},
+		".mark {":                                     {"border: 2px solid;"},
+		"\n.lead {":                                   {"border-radius: 18px;", "background: var(--bubble);", "color: var(--bubble-ink);", "margin: 0 0 4px 12px;"},
+		"\n.lead::before {":                           {"left: -13px;", "width: 4px;", "background: var(--bubble-line);"},
+		"\n.readonly {":                               {"color: var(--fg);"},
+		"button.deny:disabled {":                      {"color: var(--muted);", "border-color: var(--line);"},
+	} {
+		rule := ruleOf(t, css, head)
+		for _, want := range wants {
+			if !strings.Contains(rule, want) {
+				t.Errorf("%s lacks %q", head, want)
+			}
+		}
+	}
+	// The hairline is decoration: no control and no edge that tells something
+	// takes it. A panel has no edge at all.
+	if n := strings.Count(css, "var(--hair)"); n != 2 {
+		t.Errorf("--hair is used %d times, want the two rules between rows", n)
+	}
+	for _, head := range []string{"\n.panel {", "\n.code-panel {", ".fact-group {", ".fact-group .facts {"} {
+		if strings.Contains(ruleOf(t, css, head), "border:") {
+			t.Errorf("%s has an edge", strings.TrimSpace(head))
+		}
+	}
+	// By the panel's own width: a wide screen can hold a narrow panel.
+	if !strings.Contains(ruleOf(t, css, "\n.fact-group {"), "container: facts / inline-size;") ||
+		!strings.Contains(mediaBlock(css, "@container facts (min-width: 26rem)"), "grid-template-columns: minmax(8rem, 1fr) minmax(0, 2fr);") ||
+		!strings.Contains(mediaBlock(css, "@container facts (min-width: 26rem)"), "dd:not(:first-of-type) {\n    border-top: 1px solid var(--hair);") {
+		t.Error("the rows do not go side by side by the width of their panel")
+	}
+	rounds := 0
+	for _, rule := range regexp.MustCompile(`([^{}]+)\{([^{}]*)\}`).FindAllStringSubmatch(css, -1) {
+		m := regexp.MustCompile(`border(?:-[a-z]+)*-radius:\s*([^;]+);`).FindStringSubmatch(rule[2])
+		if m == nil {
+			continue
+		}
+		rounds++
+		px, err := strconv.Atoi(strings.TrimSuffix(m[1], "px"))
+		if m[1] == "0" {
+			px, err = 0, nil
+		}
+		if strings.HasSuffix(strings.TrimSpace(rule[1]), ".lead") {
+			continue
+		}
+		if err != nil || px > 6 {
+			t.Errorf("a corner of %s on %q, over 6px", m[1], strings.TrimSpace(rule[1]))
+		}
+	}
+	if rounds < 4 {
+		t.Errorf("%d corners found: this test needs to follow", rounds)
+	}
+	for _, bad := range []string{"position: fixed", "animation", "transition"} {
+		if strings.Contains(css, bad) {
+			t.Errorf("the style sheet holds %q", bad)
 		}
 	}
 }
@@ -216,6 +309,15 @@ func TestStyleSheetNavigation(t *testing.T) {
 		if !strings.Contains(cur, want) {
 			t.Errorf("the current link lacks %q, a mark that is not a colour", want)
 		}
+	}
+	// The row wraps in the page's flow, so no link is lost in large text, and
+	// the header's one other link is as tall as the row's.
+	row := ruleOf(t, css, "\n.nav {")
+	if !strings.Contains(row, "flex-wrap: wrap;") || strings.Contains(row, "overflow") || strings.Contains(row, "position") {
+		t.Errorf("the row of links does not wrap in the page's flow:\n%s", row)
+	}
+	if brand := ruleOf(t, css, "\n.brand a {"); !strings.Contains(brand, "min-height: 44px;") || !strings.Contains(brand, "min-width: 44px;") {
+		t.Errorf("the link beside the brand lacks a 44 px target:\n%s", brand)
 	}
 }
 
@@ -267,6 +369,41 @@ func TestStyleSheetWideScreen(t *testing.T) {
 	}
 	if n, in := strings.Count(css, ".nav-page"), strings.Count(wide, ".nav-page"); n != in {
 		t.Errorf("%d of %d rules of .nav-page outside the wide block", n-in, n)
+	}
+}
+
+// TestStyleSheetWideNotices checks where the wide screen puts the notices
+// between the header and the content: in the content's column, above it, and
+// never in the rail's, in a grid with a row for each of them and one for the
+// content. Then that a page holds nothing there but such sections, at most
+// two, so the rule reaches all of it.
+func TestStyleSheetWideNotices(t *testing.T) {
+	state := twoWindowState()
+	state.Credentials[0].New = true
+	r, _, s := controlRig(t, state)
+	wide := mediaBlock(r.do("GET", "/static/app.css", nil, nil).Body.String(), "@media (min-width: 60rem)")
+	for head, wants := range map[string][]string{
+		".nav-page {":          {"grid-template-columns: 14rem minmax(0, 1fr);", "grid-template-rows: auto auto 1fr;", "align-items: start;"},
+		".nav-page > header {": {"grid-column: 1;", "grid-row: 1 / -1;"},
+		".nav-page > section,\n  .nav-page > main {": {"grid-column: 2;"},
+	} {
+		rule := ruleOf(t, wide, head)
+		for _, want := range wants {
+			if !strings.Contains(rule, want) {
+				t.Errorf("%s lacks %q", head, want)
+			}
+		}
+	}
+	sections := regexp.MustCompile(`(?s)<section [^>]*>.*?</section>`)
+	for _, path := range []string{"/cards/", "/cards/" + ctlWindowID, "/control/"} {
+		_, between, _ := strings.Cut(r.body(t, path, s), "</header>")
+		between, _, _ = strings.Cut(between, "<main")
+		if n := len(sections.FindAllString(between, -1)); n != 2 {
+			t.Errorf("%s: %d notices before the content, want the window's and the passkey's", path, n)
+		}
+		if rest := strings.TrimSpace(sections.ReplaceAllString(between, "")); rest != "" {
+			t.Errorf("%s: before the content, and in no section: %s", path, rest)
+		}
 	}
 }
 

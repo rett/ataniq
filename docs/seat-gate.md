@@ -64,7 +64,8 @@ owner channel.
 with an absolute folder for the journal. The seat must record the displayed
 card and decision before it can relay a control decision. Log in on the
 phone. With `--gate`, login opens **Desk** when the gate offers control.
-Desk lists the desks and pending control cards. With `--gate-entry`, login
+Desk lists the desks and pending control cards, and **Cards** lists the pending
+ones under Desk requests. With `--gate-entry`, login
 opens **Cards**, even for one named entry. Open `/g/FINGERPRINT/control/`
 to see that gate's Desk.
 
@@ -77,6 +78,20 @@ to see that gate's Desk.
 | Key removal | Check the passkey ID. Approving removal of the last paired owner key requires owner recovery. |
 | Renew | The seat can display and decide a replacement window for a specific epoch. The managed desk protocol has no renewal request yet. |
 
+The page of a card shows what is asked first, then the code in a tinted
+panel with the time this request ends, then the facts in named groups, and
+the two buttons last. The buttons name what they decide, such as **Approve
+start** and **Deny start**. On a window card the time the window would close
+is a group of its own, apart from the time the request ends. A window starts
+nothing: each start needs its own card. A start card names its lead in the
+heading and its window right below. A launch rule that is not held is marked
+and says **ON** or **WRITABLE**. A card that ended says so at the top. It
+keeps its code, without the instruction to compare it.
+
+After you tap a button, the page asks the question again, such as "Deny this
+window?", with what is asked, the target, the code, the card and its digest.
+No decision is sent until you confirm there with the passkey.
+
 For a desk request, approve only when both the code and the scope match
 what you requested. The short code lets you compare the two screens.
 Approving or denying requires a fresh passkey assertion bound to the card
@@ -86,10 +101,22 @@ shown in full. Counts and times come from the AI host.
 The seat also offers **Close window**, **Lock this desk** and **Brake off
 for this desk** after login. Close returns the desk to viewing. Lock ends
 its current connections and blocks new windows. Brake off disables its
-emergency stop. These actions need no decision card. A window approval,
+emergency stop. These actions need no decision card. While a control window
+is open, a strip above every page's content says since when, for how many
+leads and which desk, and offers the three actions. Two open windows are two
+blocks. Brake off is not offered once the brake is off. The buttons are
+outlined, not filled as Approve is. A window approval,
 an unlock or a root break-glass window cannot start a lead. Every managed
 desk start requires its own seat decision. See the
 [desk guide](desk-control.md#managed-start-requests).
+
+**Desk** lists the requests that wait first, under **Waiting for you**: each
+row is a link to its card and says the kind, the desk, when it was asked and
+when it ends, and its ID. **Needs attention** follows only when a desk is
+locked, a brake is off or a passkey is new. Then comes each desk with its
+window, its state and its own actions, and last the **Paired passkeys**.
+**Unlock this desk** and **Review passkey removal** each raise a card to
+decide.
 
 ### Add an owner passkey
 
@@ -117,7 +144,8 @@ The owner needs a live passkey for this gate that is off
    eight words across the three screens. Check the details in the table
    above. The managed gate has no named seat principal. The card shows
    *this gate's owner* for that unbound owner. Deny any unexpected card.
-   To approve, tap **Approve**, confirm and sign with the existing passkey.
+   To approve, tap **Approve key addition**, confirm and sign with the
+   existing passkey.
 5. The daemon syncs `approved` in the control journal, appends the
    credential to `keys.log`, then records `applied`. Only the append makes
    the key usable.
@@ -532,7 +560,9 @@ The owner sets each gate's address in the unit's `IPAddressAllow=` drop-in
 and allows its TCP port in the host firewall before switching the release.
 See [the deployment template](../deploy/authority-host/seat.env.example).
 
-Open `/` for the directory and log in to each instance separately. Cards,
+Open `/` for the directory and log in to each instance separately. The link of
+the list you are in, Cards, Projects or Leads, is marked in the row at the top,
+and each gate has a group under its name. Cards,
 projects and leads link to their own gate under `/g/FINGERPRINT/`, where
 `FINGERPRINT` identifies the pinned gate. When one gate goes offline, its
 last rows for this session stay visible as stale, with their links disabled.
@@ -550,7 +580,8 @@ daemon's key list from the console.
    See [Pair a phone](terminal-console.md#pair-a-phone-when-pairing-is-configured).
 2. Scan it with the phone's own browser and tap "Make a passkey". The phone
    asks for its screen lock, face or finger (user verification is required).
-3. The phone shows eight numbered words. The console shows eight words too, and
+3. The phone shows eight numbered words, large, a row for each, and above them
+   what to do with them. The console shows eight words too, and
    the line "Compare with your phone. Confirm only if they match." Compare every
    word, in order, on the desk. The words are 64 bits of the key's fingerprint.
    When they match what the phone worked out, the phone also shows the fixed
@@ -560,7 +591,8 @@ daemon's key list from the console.
    the desk has confirmed (step 4).
 4. On a match press `c`, then `y` a moment later. `x` rejects. The credential is
    trusted only after this confirm; until then it can neither log in nor decide.
-   If the phone says the words the seat sent do not match its own, do not
+   If the phone says, in a red frame above its words, that the words the seat
+   sent do not match its own, do not
    confirm: cancel the pairing at the desk and start a new one.
 
 The code expires by itself. The daemon burns it after five wrong tries, and the
@@ -581,9 +613,34 @@ first hello is still pending, the seat waits briefly and checks again.
 If there is still no answer, it opens Desk, where availability is checked.
 With `--gate-entry`, login always opens that entry's **Cards**.
 
-**Cards.** Select **Cards** to see the waiting cards and open a card's page.
-The scratch owner-channel cards carry the STAND-IN banner. The card list and the Card page update
-by themselves, see [Live refresh](#live-refresh).
+**Cards.** Select **Cards** to see what waits, on a page headed **Now**, and open
+a card's page. Two lists stand on it, each with its own result:
+
+| List | What it holds |
+| --- | --- |
+| Desk requests | The control requests of the desk, as **Desk** lists them: the kind, the desk, when it was asked and when it ends, and the id. No lead is named: open the card. |
+| Project cards | The waiting cards of the projects. On the scratch owner channel this part carries the STAND-IN banner. |
+
+| Beside the list's name | What it means |
+| --- | --- |
+| `2 waiting` or `none waiting` | The machine answered. The count includes waiting cards that are held or not listed. |
+| `unavailable` | The list could not be read. That does not mean that nothing waits. Tap "Try this page again" when it is offered, or look at the desk. |
+| `not offered` | This machine has no such list for the phone. A managed desk offers desk requests only, and the scratch owner channel project cards only. |
+
+One list that is unavailable does not hide the other. "Nothing was waiting at about"
+and the time of the page show only when both lists were read and are empty.
+**Needs attention** shows only when there is something: a card that is held past
+the day's limit, and a record whose outcome is unknown. **Recent activity** shows the latest records the machine
+gave. It is no complete history, and desk requests have none here.
+
+The project cards and the Card page update by themselves, see
+[Live refresh](#live-refresh). Desk requests do not, and the page says so under
+their heading. Select **Cards** again to read them. What the page then shows of
+them is at most about 25 seconds old: the seat's link to the gate keeps the last
+answer for 20 seconds and the app for 5 more. The seat drops both answers after an
+act on the Desk page and after the decision of a desk request, so a request you
+decided on the phone is gone from the next page. Only an answer that is itself slow
+can make this longer, by the time that the page waited.
 
 **Moving between pages.** Every page behind the login has a short row of links
 at the top. With `--gate`, the last hello determines which links
@@ -596,9 +653,18 @@ Tab reaches "Skip to content", which jumps past the links to the page. The
 status, pairing and login pages have no such row. An error page keeps the row
 while you are logged in, so you can go on to another part from it. It shows the
 links the seat already knows of: it does not ask the desk again, and it does not
-show the banner of an open control window. An error page without a live login
+show the banner of an open control window. **Now** shows itself with a list that
+is unavailable, and is not such an error page. An error page without a live login
 has no row. The row has no Log out: Log out stays at the foot of the pages that
 had it (the plan page has none, as before).
+
+**Who is speaking.** Every page keeps two voices apart, by shape and not by
+colour alone. What the seat says, and what it takes from the machine, stands on
+the plain ground or on a square panel. What a lead or an agent wrote stands in
+a warm, strongly rounded block, with an edge on its left, and above the block
+the seat says whose words they are. Nothing in such a block is the seat's, so
+nothing in it approves, confirms or instructs. Your own words, in the project
+pages, are quoted and marked "(your own words)".
 
 **On a computer.** In a browser window at least about 960 pixels wide (60rem at
 the default text size), the row of links becomes a column on the left that
@@ -608,11 +674,25 @@ project list). Only the layout changes: every page shows and does the same as
 on the phone. Make the window narrower, or zoom in, and the phone layout comes
 back.
 
+**A project card.** Its page reads from top to bottom as a desk card's does.
+First comes what is asked, for which project and by whom. Then, large, the
+binding: the digits and the words to compare with the desk, and when the card
+ends. An expired card says when it expired, and a card that ended in another way
+until when it could be decided. Then come the lead's note and the facts in named groups: the request, the
+plan, the refs it moves, the changes, the flagged paths, how it differs from an
+earlier card, and the evidence. A group that shows paths or refs says that a
+lead may have chosen the names, and each name stands in the lead's block. The
+decision comes last: the boxes for the flagged paths, Approve, a divider, and
+Deny below it with its reason.
+
 **Approve and deny.** A decision is made only on a card's own page, with a fresh
 passkey every time: one tap on Approve or Deny names the action and the card,
 and a second tap on the confirm button asks the phone for one assertion (face,
 finger or passcode) over a challenge the daemon drew from its own record of the
-card. Nothing is submitted by itself, and one assertion decides one card once.
+card. The confirm button keeps the look of the button you tapped: Deny stays
+outlined in red. The focus goes to the question, never to a button that decides,
+and after Cancel back to the button you tapped. Nothing is submitted by itself, and
+one assertion decides one card once.
 
 - Approve is offered when the card may be approved, with one box to tick for
   each flagged path. A card the phone could not show whole (a path or ref too
@@ -815,7 +895,12 @@ to their outboxes; read only`. That daemon refuses `--trial`, so it never
 serves the samples. What the owner prepares is in
 [the scratch leads guide](scratch-leads.md#running-real-leads-with-the-seat).
 
-Lead and System labels come from the seat. Links and markup in a reply appear
+Lead and System labels come from the seat. A lead's words stand in a warm block
+with strongly round corners and an edge on its left, under a line of the seat's
+own that says **Lead**, the time and "The lead's words, not checked". A system
+entry stands on a square panel under **System**. A reply that calls itself
+"System", or says that something is approved, is still in the lead's block (see
+[Who is speaking](#login-and-decisions)). Links and markup in a reply appear
 as text. Approvals are only on Cards. Sending is not built, including for a
 lead whose desk setting allows sending.
 
@@ -884,7 +969,9 @@ come in. Each question offers its options, each with a one-line example, and,
 where the question allows them, "Other" (your own words, a short note of
 about 200 letters: the cap is 200 bytes, so accents and emoji take more room),
 "You decide for me" and "Skip". On a question that accepts several choices,
-use each of those three options on its own. If the phone rejects a particular
+use each of those three options on its own. Each question is a panel, how far
+you are stands under the title, and above **Next** the page says that an answer
+starts nothing. If the phone rejects a particular
 answer, it returns to that question and marks it "Check this answer."
 "You decide for me" leaves the answer to the desk. On most questions it takes the question's default; on the language, the
 sign-in and where a web app runs, the desk picks a value for you, shown under
@@ -1201,7 +1288,7 @@ unqualified, and [Scratch only](#scratch-only) holds for the two with the gate.
 ## Scratch only
 
 The owner-channel phone path is for scratch state. The phone shows the STAND-IN banner on the
-card list, a card and its path pages: "Scratch only: the desk runs a stand-in door
+project cards of the card list, on a card and on its path pages: "Scratch only: the desk runs a stand-in door
 on scratch state. Nothing here is a real approval." The daemon prints its own
 STAND-IN banner at start. It means:
 

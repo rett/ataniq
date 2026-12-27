@@ -6,16 +6,37 @@ import (
 )
 
 // windowBlockNoSend is the window block of the sample window card, from its
-// leads to the line before the seat keys, as the seat drew it before a card
-// could speak of messages. A card whose operations do not list send must
-// keep it byte for byte.
+// leads to the line before the seat keys, as the seat draws it for a card
+// that does not speak of messages. A card whose operations do not list send
+// must keep it byte for byte.
 const windowBlockNoSend = `<dt>Leads</dt><dd>tools / lead @ 9e8d7c… · launch <span class="mono">12·a3f09c</span><br>web / lead @ 9e8d7c… · launch <span class="mono">3·77c1e0</span><br></dd>
 <dt>Allows</dt><dd>stop · start (each start needs its own card)</dd>
-<dt>Closes</dt><dd>after 30 min without an operation that changed a lead, at 19:50:07 UTC at the latest (8 h), or when the ssh session ends</dd>
-<dt>Requested</dt><dd>11:50:07 UTC</dd>
+` + closesGroup + `<dd>after 30 min without an operation that changed a lead, at 19:50:07 UTC at the latest (8 h), or when the ssh session ends</dd>
+</dl>
+</section>
+<section class="fact-group" id="facts-now">
+<h2>The desk now</h2>
+<dl class="facts">
 <dt>Now</dt><dd>no other window open · last window closed 09:58:00 UTC (idle)</dd>
 <dt>Held sends</dt><dd>2 waiting (release them at the console after this window opens) <span class="meta">(reported by the AI host)</span></dd>
+</dl>
+</section>
+<section class="fact-group" id="facts-request">
+<h2>The request</h2>
+<dl class="facts">
+<dt>Desk</dt><dd>account ataniq-desk-owner · principal desk:owner<br>desk session opened 11:41:55 UTC, 1 control connection <span class="meta">(reported by the AI host)</span></dd>
+<dt>Home</dt><dd>tools home · gate <span class="mono">3f9a1c…e2</span></dd>
+<dt>Requested</dt><dd>11:50:07 UTC</dd>
 `
+
+// closesGroup is what follows the last row of what a window allows: the end
+// of that group and the group of the window's own end, up to its value.
+const closesGroup = `</dl>
+</section>
+<section class="fact-group" id="facts-closes">
+<h2>When the window would close</h2>
+<dl class="facts">
+<dt>Closes</dt>`
 
 // sendWords are the plain words a card adds below its operations when they
 // list send.

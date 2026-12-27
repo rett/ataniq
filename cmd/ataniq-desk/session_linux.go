@@ -425,18 +425,6 @@ func isQuit(b []byte) bool {
 	return len(b) == 1 && (b[0] == 'q' || b[0] == 3 || b[0] == 4)
 }
 
-// bar draws a reversed row of text across the screen.
-func bar(dst []byte, row, cols int, text string) []byte {
-	var cells []deskgrid.Cell
-	for _, r := range deskgrid.FilterText(text) {
-		cells = append(cells, deskgrid.Cell{Rune: r, Attrs: deskgrid.Reverse})
-	}
-	for len(cells) < cols {
-		cells = append(cells, deskgrid.Cell{Rune: ' ', Attrs: deskgrid.Reverse})
-	}
-	return deskgrid.Draw(dst, deskgrid.Rect{Row: row, Col: 1, Rows: 1, Cols: cols}, &deskgrid.Grid{Rows: [][]deskgrid.Cell{cells}})
-}
-
 // Each published screen belongs to one reading of one connection, and to the
 // later ones that changed nothing (see unchanged). A key for a superseded
 // screen cannot act on a new selection or survive a reconnect.
@@ -541,14 +529,25 @@ func deskFrameFits(rows, cols int) bool { return rows >= 8 && cols >= 24 }
 // A receipt ends with the broker's hexadecimal command ID. Keep the ID
 // together when it fits on a row, including after a terminal resize.
 func noteRows(note string, cols int) []string {
+	if deskgrid.TextWidth(note) > cols {
+		if rows := splitNote(note, cols); rows != nil {
+			return rows
+		}
+	}
+	return []string{note}
+}
+
+// splitNote puts the command ID that ends note on rows of its own. It is nil for
+// a note without one.
+func splitNote(note string, cols int) []string {
 	split := strings.LastIndex(note, " (")
 	if split < 0 {
-		return []string{note}
+		return nil
 	}
 	result := note[:split]
 	id, closed := strings.CutSuffix(note[split+2:], ")")
-	if !closed || len(id) != 32 || strings.Trim(id, "0123456789abcdef") != "" || deskgrid.TextWidth(note) <= cols {
-		return []string{note}
+	if !closed || len(id) != 32 || strings.Trim(id, "0123456789abcdef") != "" {
+		return nil
 	}
 	if len(result) > cols {
 		result = strings.TrimPrefix(result, "lead.")
@@ -674,16 +673,16 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 	}
 	rows, cols = min(rows, deskgrid.MaxRows), min(cols, deskgrid.MaxCols)
 	v := s.viewAt(now)
-	header := " ataniq-desk   view tier"
+	header := "ataniq-desk   view tier"
 	switch v.Header {
 	case headerLocked:
 		header += "   desk locked; unlock on the seat"
 	case headerWaiting:
 		header += "   " + s.waiting
 	case headerOpen:
-		header = fmt.Sprintf(" ataniq-desk   control window open   epoch %d", v.Epoch)
+		header = fmt.Sprintf("ataniq-desk   control window open   epoch %d", v.Epoch)
 	case headerRootStop:
-		header = fmt.Sprintf(" ROOT stop-only   emergency window   epoch %d", v.Epoch)
+		header = fmt.Sprintf("ROOT stop-only   emergency window   epoch %d", v.Epoch)
 	case headerForeign:
 		header += "   control window unavailable"
 	case headerPending:
@@ -699,16 +698,21 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 		header += "   window status unavailable"
 	}
 	pending := s.pending.current()
-	notes := noteRows(s.info(v), cols)
+	notes, result := s.notes(v, cols)
 	firstNote := rows - 1 - len(notes)
 	pane, details := deskPane(s.row(), rows, cols, len(notes))
 	// Lead cells occupy rows 4 through the row before the launch details.
 	// Every other row is broker-owned and is painted after the pane.
 	var grid *deskgrid.Grid
+	// The compose screen and a send's confirmation take the pane, and the
+	// lead's output stays hidden while they show. The confirmation shows the
+	// whole text, or the footer asks for a larger terminal.
+	sending := s.promptLive() && s.confirm.Op == clientapi.OpLeadSend && v.Ops.has(s.confirm.Op)
 	label := "No lead selected"
 	r := s.row()
 	if r.Target != "" {
-		label = fmt.Sprintf("%d/%d   %s   %s", s.index+1, len(s.rows), r.LeadRole, r.Authority)
+		lead := fmt.Sprintf("%d/%d   %s   ", s.index+1, len(s.rows), r.LeadRole)
+		label = lead + r.Authority
 		// The recording state goes after the whole view status and ahead of
 		// the row's identity, whose authority alone can fill the row.
 		if recording := s.recordingText(); recording != "" {
@@ -743,14 +747,17 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 		if r.Stale {
 			label = "stale   " + label + "   " + r.StaleReason
 		}
+		// A long instance is cut where it does not fit, while the free row for
+		// notes shows the whole of it.
+		if short, whole := shortInstance(r.Authority), "Instance "+r.Authority; short != "" && notes[0] == "" &&
+			s.compose == nil && !sending && deskgrid.TextWidth(label) > cols && len(whole) <= cols {
+			label = strings.Replace(label, lead+r.Authority, lead+short, 1)
+			notes[0] = whole
+		}
 		if greeting != "" && deskgrid.TextWidth(label)+len(greeting) <= cols {
 			label += greeting
 		}
 	}
-	// The compose screen and a send's confirmation take the pane, and the
-	// lead's output stays hidden while they show. The confirmation shows the
-	// whole text, or the footer asks for a larger terminal.
-	sending := s.promptLive() && s.confirm.Op == clientapi.OpLeadSend && v.Ops.has(s.confirm.Op)
 	switch {
 	case s.compose != nil:
 		grid, label = s.compose.grid(pane.Rows, cols), "Message to "+r.LeadRole
@@ -758,7 +765,7 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 		grid, label = s.send.grid(cols), "Review the message to "+r.LeadRole
 	}
 	out := deskgrid.Draw(nil, pane, grid)
-	out = bar(out, 1, cols, header)
+	out = styled(out, 1, cols, deskgrid.Bold, header)
 	out = deskgrid.Text(out, 2, 1, cols, label)
 	cardLine := ""
 	if v.Code {
@@ -767,20 +774,32 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 			cardLine = "Seat card code: " + s.card.Code
 		}
 	}
-	out = bar(out, 3, cols, cardLine)
+	if cardLine != "" {
+		out = styled(out, 3, cols, deskgrid.Bold|deskgrid.Reverse, cardLine)
+	} else {
+		out = deskgrid.Text(out, 3, 1, cols, ruleText("", cols))
+	}
 	for i, detail := range details {
-		out = bar(out, firstNote-len(details)+i, cols, detail)
+		if i == 0 {
+			detail = ruleText(detail, cols) // it ends the pane
+		}
+		out = deskgrid.Text(out, firstNote-len(details)+i, 1, cols, detail)
+	}
+	weight := deskgrid.Attrs(0)
+	if result {
+		weight = deskgrid.Bold
 	}
 	for i, note := range notes {
-		out = deskgrid.Text(out, firstNote+i, 1, cols, note)
+		out = styled(out, firstNote+i, cols, weight, note)
 	}
-	line := ""
+	line, lineStyle := "", deskgrid.Bold
 	if s.promptLive() && v.Ops.has(s.confirm.Op) {
-		line = s.confirmationLine()
+		line, lineStyle = s.confirmationLine(), deskgrid.Reverse
 	}
-	help := "q quit"
-	if v.Select {
-		help = "j/k select   " + help
+	var help string
+	noteWidth := 0 // of a note on a key, with the space after it
+	if s.missed != noKeyNote {
+		noteWidth = len(s.missed.words()) + len(footerSpace)
 	}
 	if line != "" {
 		if s.fitsAt(rows, cols, now) {
@@ -794,34 +813,21 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 		if pending.Op != "" {
 			line = s.note
 		}
-		if s.waiting == "" && s.pending.count > 0 {
-			if pending.Op == "" {
-				help = "n pending   " + help
-			} else if s.pending.canCycle() {
-				help = fmt.Sprintf("r receipt  n next %d/%d   ", s.pending.cursor+1, s.pending.count) + help
-			} else {
-				help = "r receipt   " + help
-			}
+		if line == "" && s.unsent.open && (pending.Op != "" || s.note != "") {
+			// Another result has the row above.
+			line = s.unsentRow(cols, true)
 		}
-		var hints []string
-		for _, b := range bindings {
-			if v.Ops.has(b.op) {
-				hints = append(hints, string(b.key)+" "+b.label)
-			}
-		}
-		if v.Play {
-			hints = append(hints, playHint) // last: it takes no room from a key that acts
-		}
-		if len(hints) > 0 {
-			help += "   " + strings.Join(hints, "   ")
-		}
+		help = footerKeys(s.keyHints(v), cols-noteWidth)
 	}
 	if s.submitting != nil {
-		help = "q quit"
+		help = quitHint
 	}
 	if s.missed != noKeyNote && s.compose == nil {
 		// In the footer it hides no receipt, code or confirmation.
-		withNote := s.missed.words() + "   " + help
+		withNote := s.missed.words()
+		if help != "" {
+			withNote += footerSpace + help
+		}
 		switch {
 		case s.promptLive() && len(withNote) > cols:
 			help = s.missed.atPrompt() // the way to cancel stays visible
@@ -829,8 +835,11 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 			help = withNote
 		}
 	}
-	out = bar(out, rows-1, cols, line)
-	return bar(out, rows, cols, help)
+	if line == "" {
+		lineStyle = 0
+	}
+	out = styled(out, rows-1, cols, lineStyle, line)
+	return deskgrid.Text(out, rows, 1, cols, help)
 }
 
 // viewAt is deskState.viewAt for the screen, which also knows whether the
@@ -853,16 +862,22 @@ func (s *deskScreen) fitsAt(rows, cols int, now time.Time) bool {
 		return true
 	}
 	rows, cols = min(rows, deskgrid.MaxRows), min(cols, deskgrid.MaxCols)
-	pane, _ := deskPane(s.row(), rows, cols, len(noteRows(s.info(s.viewAt(now)), cols)))
+	notes, _ := s.notes(s.viewAt(now), cols)
+	pane, _ := deskPane(s.row(), rows, cols, len(notes))
 	return len(s.send.grid(cols).Rows) <= pane.Rows
 }
 
-// info is the note the screen shows above the confirmation line.
-func (s *deskScreen) info(v deskView) string {
-	info := s.note
+// notes are the rows above the confirmation line, and whether they are a result or
+// another word on what was done, not a standing hint. A result names its lead where
+// another one is selected.
+func (s *deskScreen) notes(v deskView, cols int) (rows []string, result bool) {
+	info, lead := s.note, s.noteLead()
+	result = info != ""
 	switch pending := s.pending.current(); {
 	case pending.Op != "":
-		info = pending.message()
+		info, lead, result = pending.message(), pending.lead(), true
+	case info == "" && s.unsent.open:
+		return []string{s.unsentRow(cols, false)}, true
 	case info == "" && v.NoteDialogWaiting:
 		info = "Waiting on a dialog nobody can answer here."
 	case info == "" && v.NoteStopCountUnknown:
@@ -870,23 +885,26 @@ func (s *deskScreen) info(v deskView) string {
 	case info == "" && v.NoteCountUnknown:
 		info = "Brake-stop unavailable: coordinator count unknown."
 	}
-	return info
+	return s.resultRows(info, lead, cols), result
 }
 
 func confirmationFits(rows, cols, width int) bool {
 	return deskFrameFits(rows, cols) && width <= min(cols, deskgrid.MaxCols)
 }
 
+// bindings are in the order in which the footer shows them, within their groups.
+// keptKeys has the order in which a narrow footer keeps them.
 var bindings = []struct {
 	key       byte
 	label, op string
+	group     keyGroup
 }{
-	{'v', "view", viewwire.OpViewOpen}, {'w', "request window", clientapi.OpWindowRequest},
-	{'s', "request start", clientapi.OpStartRequest}, {'s', "start", clientapi.OpLeadStart},
-	{'x', "stop", clientapi.OpLeadStop}, {'m', "message", clientapi.OpLeadSend}, {'b', "brake-stop", clientapi.OpBrakeStop},
-	// After the stops, whose hints a narrow footer then cuts no sooner.
-	{'i', "interrupt", clientapi.OpLeadInterrupt},
-	{'c', "close window", clientapi.OpWindowClose}, {'L', "lock desk", clientapi.OpDeskLock},
+	{'v', "view", viewwire.OpViewOpen, keysLook}, {'w', "request window", clientapi.OpWindowRequest, keysWindow},
+	{'s', "request start", clientapi.OpStartRequest, keysLead}, {'s', "start", clientapi.OpLeadStart, keysLead},
+	{'x', "stop", clientapi.OpLeadStop, keysLead}, {'m', "message", clientapi.OpLeadSend, keysLead},
+	{'b', "brake-stop", clientapi.OpBrakeStop, keysLead},
+	{'i', "interrupt", clientapi.OpLeadInterrupt, keysLead},
+	{'c', "close window", clientapi.OpWindowClose, keysWindow}, {'L', "lock desk", clientapi.OpDeskLock, keysDesk},
 }
 
 // playHint is the footer's word on p, which is no binding: it asks the daemon for

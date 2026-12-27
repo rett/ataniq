@@ -1102,9 +1102,42 @@ the bytes' digest is checked and the record decodes as the card asked for, so
 the seat never shows a card rendered elsewhere. A lead's text is shown as the
 desk console shows it, through the lead-text escaping, and then through
 `seatapp.Text`. Each page says that the desk runs a STAND-IN door on scratch
-state and that nothing on it is a real approval. The list and the path pages
+state and that nothing on it is a real approval; the list says it in the part of
+the project cards. The list and the path pages
 say that approve and deny are on a card's own page or at the desk; the Card
 page holds the decide form, and no other page has a decide control.
+
+The card list is headed "Now" and has two sources, each with its own result:
+the control requests of the desk (from the state the open window's strip reads,
+with one read for both) and the project cards (`owner.list`). The app keeps that
+state for 5 seconds, and what it reads can come from the seat link's own memory,
+which is kept for 20. So a control request on the page is at most about 25 seconds
+old. Not in this number are the time an answer of the gate travels and the time the
+page waits for its slower reads, each at most the 15 seconds of one read. An act of
+the seat and the decision of a control card drop both memories.
+
+| Result of a source | When | What the page says |
+| --- | --- | --- |
+| Answered | The read came back | The count and the rows, or `none waiting` |
+| Unavailable | The read failed, gave no answer in 15 seconds, or the seat cannot know whether the list is offered (no hello yet, or the link is down) | `unavailable`, with the seat's fixed words for the error and that this does not mean that none waits |
+| Not offered | The gate's hello lists no `control` or no `read` | `not offered` by this machine |
+
+- The reads run side by side, each with the time of one read, so a source that
+  hangs holds the page for that time at most and takes nothing from the other.
+- "Nothing was waiting at about TIME", with the time of the page, needs two answers,
+  both empty. When neither source answered, the same page has the status of the
+  failed read (503 and the like).
+- On ports without a hello (`GateOffers`), control that is not offered counts as
+  "not offered" only when the answer about the cards shows that the link is up.
+- A row of a control request has its kind, desk, times and id. The state names no
+  lead and pairs no start with a window, so the row does not either.
+- "Needs attention" holds the held cards, which stay in the count of the waiting
+  ones and are listed here alone, and the recent records of state `unknown`.
+  "Recent activity" holds the other records of the listing, with no total.
+- The page's stream and poll follow the version of the project cards alone. A new
+  control request does not reload the page, so while the desk's source answered the
+  page says under its heading how old the read can be and that new requests do not
+  appear by themselves.
 
 What the seat app does with a decision (G9, built):
 
@@ -1346,13 +1379,14 @@ offers until the next hello replaces them. Before the first hello, the seat
 shows the Desk link alone beside Cards. Login also follows the control offer.
 It checks again after 200 milliseconds if the offer is unknown and opens
 Desk if the first hello is still pending. Desk and its banner require a live
-offer. A gate offering control can omit `read`, so the card list may fail
-while Desk works: the problem page's navigation then leads there.
+offer. A gate offering control can omit `read`: the card list then shows the
+desk's control requests and says that this machine offers no cards.
 
 On other ports "Projects" follows the card list's "New projects" part.
-The card list shows it when its `list` call says the interview is offered; a
-project page is made only when it is, so it always shows it; a Card page and a
-path page ask the daemon nothing of the interview and show it by the card
+The card list shows it when its `list` call says the interview is offered, or,
+when neither that call nor the cards' read reached the desk, by what the seat
+learned before; a project page is made only when it is, so it always shows it;
+a Card page and a path page ask the daemon nothing of the interview and show it by the card
 list's last answer, which the seat keeps in memory (a restart forgets it, and
 ends every session with it). So no page makes a call of the gate for the
 navigation.
@@ -1374,10 +1408,10 @@ rate-limited) also offers
 "Try this page again", a fresh read of the same address. The page inventory and `nav_test.go` hold every page to
 this.
 
-On a phone the navigation is a compact bar at the top, in the header above its
-rule and in the page's flow: the brand and the links on one row, or the links
-on a row of their own on a narrow screen. Each link is a 44 px target; the current
-one is in the text colour, bold, not underlined and with a bar under it, so it
+On a phone the navigation is a compact row at the top, in the header above its
+rule and in the page's flow: the links stand under the brand, on a panel as
+wide as the page, and wrap when they do not fit. Each link is a 44 px target; the
+current one is in the text colour, bold and with a bar under it, so it
 is told apart without colour. Nothing is fixed to the screen, so the bar never
 covers the content, the keyboard or the home indicator, and needs no safe-area
 inset.
@@ -1392,6 +1426,8 @@ and scrolls vertically when the links need more room. The content is a column be
 most 44rem wide for reading (a card, a project page, the plan) and 60rem for a
 list (the card list, the project list: a page whose content holds a list of
 cards, by `:has(.cards)`; a browser without `:has` keeps it at 44rem). The
+notices between the header and the content (an open control window, a new
+passkey) stand in the content's column, above it, at the column's width. The
 layout is CSS only: a page is the same markup in the same order at every
 width, so the order of reading and of Tab does not change, and below 60rem
 every page keeps the phone's layout. The public pages keep their one centred

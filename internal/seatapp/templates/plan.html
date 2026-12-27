@@ -1,46 +1,48 @@
 {{define "content"}}
 <h1>{{.Heading}}</h1>
-{{with .Plan}}<p class="plan-tag"><strong>{{text .Title maxLine}}</strong>, <span class="mono">{{text $.Tag maxID}}</span></p>
-<p class="binds">This plan gives no permission to do the work. Viewing it starts nothing.</p>
-{{if not .Stored}}<p class="binds">This is a draft; finishing the interview keeps it as revision 1. You can change the draft by editing your answers.</p>
-{{end}}<p class="meta">Plan <span class="mono">{{short .Digest}}</span></p>
-<section aria-labelledby="demo-h">
+{{with .Plan}}<p class="sub"><strong>{{text .Title maxLine}}</strong>, <span class="mono">{{text $.Tag maxID}}</span></p>
+<p class="readonly binds">This plan gives no permission to do the work. Viewing it starts nothing.</p>
+{{if not .Stored}}<p class="readonly binds">This is a draft; finishing the interview keeps it as revision 1. You can change the draft by editing your answers.</p>
+{{end}}<p class="side-note">Plan <span class="mono">{{short .Digest}}</span></p>
+<section class="fact-group" aria-labelledby="demo-h">
 <h2 id="demo-h">First demo</h2>
-<p>{{text .FirstDemo maxLine}}</p>
+<p class="panel">{{text .FirstDemo maxLine}}</p>
 </section>
-<section aria-labelledby="waits-h">
+<section class="fact-group" aria-labelledby="waits-h">
 <h2 id="waits-h">What waits for you</h2>
+<div class="panel">
 {{with $.Waits}}<ul class="plain">
 {{range .}}<li>{{text . maxLine}}</li>
 {{end}}</ul>
-{{end}}<p class="always">Publishing, releases, pushing code, credentials and raising any limit always wait for you, whatever the plan says.</p>
+{{end}}<p class="binds">Publishing, releases, pushing code, credentials and raising any limit always wait for you, whatever the plan says.</p>
+</div>
 </section>
-<section aria-labelledby="services-h">
+<section class="fact-group" aria-labelledby="services-h">
 <h2 id="services-h">Outside services the work would use</h2>
-{{with $.Services}}<ul class="plain">
+{{with $.Services}}<ul class="panel plain">
 {{range .}}<li>{{text . maxLine}}</li>
 {{end}}</ul>
-{{else}}<p>None.</p>
+{{else}}<p class="panel">None.</p>
 {{end}}</section>
-<section aria-labelledby="hosts-h">
+<section class="fact-group" aria-labelledby="hosts-h">
 <h2 id="hosts-h">Where the files live</h2>
-<p>{{text $.Hosts maxLine}}</p>
+<p class="panel">{{text $.Hosts maxLine}}</p>
 </section>
-<section aria-labelledby="budget-h">
+<section class="fact-group" aria-labelledby="budget-h">
 <h2 id="budget-h">Monthly budget</h2>
-<p>{{text $.Budget maxLine}} <span class="meta">This is a guide. The desk does not enforce a spending limit.</span></p>
+<p class="panel">{{text $.Budget maxLine}} <span class="meta">This is a guide. The desk does not enforce a spending limit.</span></p>
 </section>
-<section aria-labelledby="estimate-h">
+<section class="fact-group" aria-labelledby="estimate-h">
 <h2 id="estimate-h">Estimate</h2>
-<p>{{text $.Estimate maxLine}} <span class="meta">(an estimate, not a promise)</span></p>
+<p class="panel">{{text $.Estimate maxLine}} <span class="meta">(an estimate, not a promise)</span></p>
 </section>
-{{with $.Warnings}}<section aria-labelledby="warnings-h">
+{{with $.Warnings}}<section class="fact-group" aria-labelledby="warnings-h">
 <h2 id="warnings-h">Warnings</h2>
-<ul class="plain">
+<ul class="panel plain">
 {{range .}}<li>{{text . maxLine}}</li>
 {{end}}</ul>
 </section>
-{{end}}<section aria-labelledby="milestones-h">
+{{end}}<section class="fact-group" aria-labelledby="milestones-h">
 <h2 id="milestones-h">Milestones and tasks</h2>
 {{with $.Gates}}<p>Each milestone ends when these checks pass: {{range $i, $g := .}}{{if $i}}, {{end}}{{text $g maxLine}}{{end}}.</p>
 {{end}}{{range $.Milestones}}<details class="milestone"{{if .Open}} open{{end}}>
@@ -51,14 +53,14 @@
 {{end}}</ol>
 </details>
 {{end}}</section>
-{{with .Notes}}<section aria-labelledby="notes-h">
+{{with .Notes}}<section class="fact-group" aria-labelledby="notes-h">
 <h2 id="notes-h">Your own notes</h2>
-<ul class="plain">
+<ul class="panel plain">
 {{range .}}<li><span class="meta">{{text .Heading maxLine}}</span><br><q class="owners">{{text .Text maxLine}}</q> <span class="meta">(your words, shown as you wrote them; never given to a tool)</span></li>
 {{end}}</ul>
 {{if $.Plan.NotesDropped}}<p>{{num $.Plan.NotesDropped}} more notes were left out.</p>
 {{end}}</section>
-{{end}}<section id="charter" aria-labelledby="charter-h">
+{{end}}<section id="charter" class="fact-group" aria-labelledby="charter-h">
 <h2 id="charter-h">What a charter would cover</h2>
 <p class="binds">Draft. Not signed. It allows nothing. Nothing starts from this page. Signing is a later step and is not built.</p>
 <details class="milestone">
@@ -73,8 +75,8 @@
 <p>Suggested monthly budget: {{text $.Budget maxLine}}. The desk does not enforce it.</p>
 </details>
 </section>
-{{else}}<p role="status">{{text .Missing maxLine}}</p>
-{{end}}<nav aria-label="Project">
+{{else}}<p class="panel ended" role="status">{{text .Missing maxLine}}</p>
+{{end}}<nav class="ends" aria-label="Project">
 <p><a id="project-page" href="{{mount}}{{projectHref .Thread ""}}">{{.Back}}</a></p>
 <p><a id="project-list" href="{{mount}}/projects/">Back to the project list</a></p>
 </nav>

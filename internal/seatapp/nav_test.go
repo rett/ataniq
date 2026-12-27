@@ -393,7 +393,6 @@ func TestProblemPagesKeepTheNavigation(t *testing.T) {
 	}{
 		{"the Desk page with the link down", controlPath, func(r *problemRig) { r.control.offered = false }, 503, "nav-control", false, asked{}},
 		{"the Desk page that cannot be read", controlPath, func(r *problemRig) { r.control.stateErr = ErrDaemonUnavailable }, 503, "nav-control", true, asked{desk: 1}},
-		{"a card list that failed", cardsPath, func(r *problemRig) { r.daemon.readErr = ErrDaemonUnavailable }, 503, "nav-cards", true, asked{cards: 1}},
 		{"a card read that failed", "/cards/" + testCardID, func(r *problemRig) { r.daemon.readErr = ErrBusy }, 503, "nav-cards", true, asked{cards: 1}},
 		{"a card ID that is none", "/cards/not-a-card", nil, 404, "nav-cards", false, asked{}},
 		{"a thread ID that is none", "/projects/not-a-thread", nil, 404, "nav-projects", false, asked{}},

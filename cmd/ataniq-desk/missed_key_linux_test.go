@@ -934,10 +934,11 @@ func TestDeskNoteWidths(t *testing.T) {
 		wants map[int][2]string // the footer with keyMissed and with keyWaits
 	}{
 		"main": {ordinaryScreen(), map[int][2]string{
-			24: {missedNote, waitsNote + "   q quit   L"},
-			40: {missedNote + "   q quit   L lo", waitsNote + "   q quit   L lock desk"},
-			45: {missedNote + "   q quit   L lock de", waitsNote + "   q quit   L lock desk"},
-			80: {missedNote + "   q quit   L lock desk", waitsNote + "   q quit   L lock desk"},
+			24: {missedNote, waitsNote + "   q quit"},
+			40: {missedNote + "   q quit", waitsNote + "   q quit  L lock desk"},
+			45: {missedNote + "   q quit", waitsNote + "   q quit  L lock desk"},
+			46: {missedNote + "   q quit  L lock desk", waitsNote + "   q quit  L lock desk"},
+			80: {missedNote + "   q quit  L lock desk", waitsNote + "   q quit  L lock desk"},
 		}},
 		"prompt": {narrowPrompt(), map[int][2]string{
 			45: {missedPromptNote, waitsPromptNote},
@@ -1015,7 +1016,7 @@ func TestDeskKeyWaitsNote(t *testing.T) {
 		"cancelled":                 {open: "b", keys: []string{"y", "n"}, during: []keyNote{keyWaits, noKeyNote}},
 		"cancelled by an arrow key": {open: "b", keys: []string{"y", "\x1b[A"}, during: []keyNote{keyWaits, noKeyNote}},
 		"j, then w": {keys: []string{"j", "w"}, during: []keyNote{keyWaits}, after: []keyNote{keyMissed},
-			footer: missedNote + "   j/k select   q quit"},
+			footer: missedNote + "   j/k select │ w request window │ q quit"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {

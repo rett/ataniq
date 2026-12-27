@@ -1,90 +1,186 @@
 {{define "title"}}Control card {{text .Card.ID maxID}}{{end}}
 {{define "keyTime"}}{{if .IsZero}}missing{{else}}{{text (.UTC.Format "2006-01-02 15:04:05 UTC") maxControl}}{{end}}{{end}}
+{{/* What a card asks for, in the words of its buttons and of its confirmation. */}}
+{{define "askName"}}{{if eq . "window"}}window{{else if eq . "renew"}}renewal{{else if eq . "start"}}start{{else if eq . "unlock"}}unlock{{else if eq . "key-remove"}}key removal{{else if eq . "key-add"}}key addition{{else}}card{{end}}{{end}}
+{{/* What a card asks for, as a heading. */}}
+{{define "asked"}}{{if eq .Kind "window"}}Open a control window{{else if eq .Kind "renew"}}Renew the control window{{else if eq .Kind "start"}}{{with .Start}}Start {{text .Project maxControl}} / {{text .Role maxControl}} once{{else}}Start a lead{{end}}{{else if eq .Kind "unlock"}}Unlock a desk{{else if eq .Kind "key-remove"}}Remove an owner passkey{{else if eq .Kind "key-add"}}Add an owner passkey{{else}}Desk control card{{end}}{{end}}
+{{/* How far off the request's end is, written after the time itself. */}}
+{{define "left"}}{{if or (eq .Card.State "deciding") (eq .Card.State "expired")}}{{else if .Card.Ended}}, ended{{else if not .Card.Expires.IsZero}}, {{until .Now .Card.Expires}}{{end}}{{end}}
 {{define "content"}}
 {{with .Card}}
-<h1>{{if eq .Kind "window"}}Desk control · open a window{{else if eq .Kind "renew"}}Desk control · renew the window{{else if eq .Kind "start"}}Start a lead{{else if eq .Kind "unlock"}}Unlock a desk{{else if eq .Kind "key-remove"}}Remove an owner passkey{{else if eq .Kind "key-add"}}Add an owner passkey{{else}}Desk control card{{end}}</h1>
-{{if eq .Kind "key-add"}}<p class="flag">Approve only if you are adding this key now, at the root terminal.</p>
+<p class="kicker">Desk control · {{text .Kind maxControl}}</p>
+<h1 class="title">{{template "asked" .}}</h1>
+<p class="sub">{{if and (ne .Kind "key-add") (not .RemoveKeyID)}}Desk {{text .Principal maxControl}}{{with .Start}}, under the window opened {{hhmm .WindowOpened}} (epoch {{num .WindowEpoch}}){{else}} on {{text .HomeName maxControl}}{{end}}{{else}}On {{text .HomeName maxControl}}{{end}}</p>
+{{if .Ended}}<section class="panel ended{{if eq .State "expired"}} expired{{else if eq .State "approved"}} approved{{else if or (eq .State "deciding") (eq .State "uncertain")}} unsure{{end}}" id="ended">
+<h2>{{if eq .State "approved"}}This request was approved{{else if eq .State "denied"}}This request was denied{{else if eq .State "expired"}}This request expired{{else if eq .State "withdrawn"}}This request was withdrawn{{else if eq .State "void"}}This request was voided{{else if eq .State "deciding"}}This request is being decided{{else if eq .State "uncertain"}}The outcome of this request is uncertain{{else}}This request ended{{end}}</h2>
+<p>{{if .State}}State: {{text .State maxID}}. {{end}}{{if eq .State "expired"}}It ended {{when .Expires}}, unused.{{else if eq .State "deciding"}}Its outcome is not known yet.{{else}}The card does not say when. The request was good until {{when .Expires}} at the latest.{{end}}</p>
+<p>{{if and (not $.Unsettled) (or (eq .State "expired") (eq .State "denied"))}}Nothing was approved. {{end}}{{if eq .State "deciding"}}Nothing can be decided here now.{{else}}Nothing can be decided here any more.{{end}}</p>
+</section>
+{{else if $.Past}}<section class="panel ended expired" id="ended">
+<h2>This request expired</h2>
+<p>It ended {{when .Expires}}. Nothing can be decided here any more.</p>
+</section>
+{{else if .State}}<p>{{text .State maxID}}</p>
+{{end}}{{if eq .Kind "key-add"}}<p class="flag">Approve only if you are adding this key now, at the root terminal.</p>
 {{if not $.Whole}}<p class="flag" id="cut">A key detail is missing or cannot be shown in full. Approve is not offered.</p>{{end}}
 {{else if not $.Whole}}<p class="flag" id="cut">Part of this card is too long to show whole on the phone. Approve is not offered for it. Read it at the desk.</p>
+{{end}}<section class="panel code-panel" id="code">
+<h2>Code</h2>
+<p class="code-value mono">{{range $i, $part := codeParts .Code}}{{if $i}}<wbr>{{end}}{{text $part maxControl}}{{end}}</p>
+{{if not (or .Ended $.Past)}}<p>{{if eq .Kind "key-add"}}compare it with the code at the root terminal{{else if .RemoveKeyID}}check the passkey ID before approving{{else}}approve only if the console shows the same code{{end}}</p>
 {{end}}<dl class="facts">
-<dt>Request</dt><dd class="mono">{{text .ID maxControl}}</dd>
-<dt>Home</dt><dd>{{text .HomeName maxControl}} · gate <span class="mono">{{if eq .Kind "key-add"}}{{text .Gate maxControl}}{{else}}{{gateShort .Gate}}{{end}}</span></dd>
-{{if eq .Kind "key-add"}}<dt>Code</dt><dd class="mono">{{text .Code maxControl}}</dd>
-{{with .AddKey}}<dt>Fingerprint words</dt><dd class="mono">{{range $i, $word := .Words}}{{if $i}} {{end}}{{text $word maxControl}}{{end}}</dd>
+{{if ne .Kind "key-add"}}<dt>This request {{if or $.Past (eq $.Card.State "expired")}}expired{{else}}ends{{end}}</dt><dd>{{when .Expires}}{{template "left" $}}</dd>
+{{else}}{{with .AddKey}}<dt>This request {{if or $.Past (eq $.Card.State "expired")}}expired{{else}}ends{{end}}</dt><dd>{{template "keyTime" .Expires}}{{template "left" $}}</dd>
+{{end}}{{end}}</dl>
+</section>
+{{if eq .Kind "window"}}{{with .Window}}{{if .AllowsStart}}<p class="side-note" id="window-note">A window starts nothing. Each start needs its own card.</p>
+{{end}}{{end}}{{end}}{{if eq .Kind "key-add"}}{{with .AddKey}}<section class="fact-group" id="facts-key">
+<h2>The new passkey</h2>
+<dl class="facts">
+<dt>Fingerprint words</dt><dd class="mono">{{range $i, $word := .Words}}{{if $i}} {{end}}{{text $word maxControl}}{{end}}</dd>
 <dt>Principal</dt><dd>{{if .Principal}}{{text .Principal maxControl}}{{else}}<em>this gate's owner</em>{{end}}</dd>
 <dt>Passkey ID</dt><dd class="mono">{{text .ID maxControl}}</dd>
 <dt>Credential ID SHA-256</dt><dd class="mono">{{text .CredentialSHA256 maxControl}}</dd>
 <dt>Public key SHA-256</dt><dd class="mono">{{text .KeySHA256 maxControl}}</dd>
-</dl><h2>Claimed, not proven</h2><dl class="facts">
+</dl>
+</section>
+<section class="fact-group" id="facts-claimed">
+<h2>Claimed, not proven</h2>
+<dl class="facts">
 <dt>Kind and model</dt><dd>{{text .Kind maxControl}} · {{text .Model maxControl}}</dd>
 <dt>AAGUID</dt><dd class="mono">{{if .AAGUID}}{{text .AAGUID maxControl}}{{else}}none reported{{end}}</dd>
 <dt>Backup eligible</dt><dd>{{if .BackupEligible}}yes{{else}}no{{end}}</dd>
 <dt>Backup state</dt><dd>{{if .BackupState}}backed up{{else}}not backed up{{end}}</dd>
-</dl><h2>Request details</h2><dl class="facts">
-{{end}}<dt>Requested</dt><dd>{{template "keyTime" .Requested}}</dd>
-{{with .AddKey}}<dt>Expires</dt><dd>{{template "keyTime" .Expires}}</dd>{{end}}
-{{else}}
-{{if .RemoveKeyID}}<dt>Passkey to remove</dt><dd class="mono">{{text .RemoveKeyID maxControl}}</dd>
-{{if eq .SeatKeys 1}}<dt>Last owner passkey</dt><dd>Removing this key requires owner recovery. Root cannot pair a replacement.</dd>{{end}}
-{{else}}<dt>Desk</dt><dd>account {{text .Account maxControl}} · principal {{text .Principal maxControl}}{{with .Conn}}<br>desk session opened {{hhmm .Opened}}, {{num .Count}} control {{if eq .Count 1}}connection{{else}}connections{{end}} {{template "reported"}}{{end}}</dd>{{end}}
-<dt>Code</dt><dd><span class="mono">{{text .Code maxControl}}</span> <span class="meta">{{if .RemoveKeyID}}check the passkey ID before approving{{else}}approve only if the console shows the same code{{end}}</span></dd>
-{{end}}{{with .Window}}<dt>Leads</dt><dd>{{range .Leads}}{{text .Project maxControl}} / {{text .Role maxControl}} @ {{headDigits .Authority 6}} · {{if .Launch}}launch <span class="mono">{{text .Launch maxControl}}</span>{{else}}no launch yet{{end}}<br>{{end}}</dd>
+</dl>
+</section>
+{{end}}{{else if .RemoveKeyID}}<section class="fact-group" id="facts-key">
+<h2>The passkey</h2>
+<dl class="facts">
+<dt>Passkey to remove</dt><dd class="mono">{{text .RemoveKeyID maxControl}}</dd>
+{{if eq .SeatKeys 1}}<dt>Last owner passkey</dt><dd>Removing this key requires owner recovery. Root cannot pair a replacement.</dd>
+{{end}}</dl>
+</section>
+{{end}}{{with .Window}}<section class="fact-group" id="facts-scope">
+<h2>What the window allows</h2>
+<dl class="facts">
+<dt>Leads</dt><dd>{{range .Leads}}{{text .Project maxControl}} / {{text .Role maxControl}} @ {{headDigits .Authority 6}} · {{if .Launch}}launch <span class="mono">{{text .Launch maxControl}}</span>{{else}}no launch yet{{end}}<br>{{end}}</dd>
 <dt>Allows</dt><dd>{{opsLine .Ops}}</dd>
 {{if .AllowsSend}}<dt>Messages</dt><dd>The desk may send messages to the leads named above until the window closes. A message approves nothing.</dd>
 {{end}}{{if .AllowsInterrupt}}<dt>Interrupts</dt><dd>The desk may stop what a lead named above is doing now, until the window closes. The lead keeps running. An interrupt approves nothing.</dd>
-{{end}}<dt>Closes</dt><dd>after {{span .IdleSeconds}} without an operation that changed a lead, at {{hhmm .ClosesBy}} at the latest ({{span .AbsoluteSeconds}}), or when the ssh session ends</dd>
-<dt>Requested</dt><dd>{{hhmm $.Card.Requested}}</dd>
+{{end}}</dl>
+</section>
+<section class="fact-group" id="facts-closes">
+<h2>When the window would close</h2>
+<dl class="facts">
+<dt>Closes</dt><dd>after {{span .IdleSeconds}} without an operation that changed a lead, at {{hhmm .ClosesBy}} at the latest ({{span .AbsoluteSeconds}}), or when the ssh session ends</dd>
+</dl>
+</section>
+<section class="fact-group" id="facts-now">
+<h2>The desk now</h2>
+<dl class="facts">
 <dt>Now</dt><dd>{{if .OtherWindowOpen}}another window is open{{else}}no other window open{{end}}{{if not .LastClosed.IsZero}} · last window closed {{hhmm .LastClosed}} ({{text .LastClosedReason maxControl}}){{end}}</dd>
 <dt>Held sends</dt><dd>{{num .Held}} waiting (release them at the console after this window opens) {{template "reported"}}</dd>
-{{end}}{{with .Renew}}<dt>Current window</dt><dd>epoch {{num .Epoch}}, opened {{hhmm .Opened}} · {{num .Operations}} {{if eq .Operations 1}}operation{{else}}operations{{end}} {{template "reported"}}</dd>
+</dl>
+</section>
+{{end}}{{with .Renew}}<section class="fact-group" id="facts-renew">
+<h2>The window it replaces</h2>
+<dl class="facts">
+<dt>Current window</dt><dd>epoch {{num .Epoch}}, opened {{hhmm .Opened}} · {{num .Operations}} {{if eq .Operations 1}}operation{{else}}operations{{end}} {{template "reported"}}</dd>
 <dt>Sends that become held</dt><dd>{{range .Queued}}{{text .Project maxControl}} / {{text .Role maxControl}} @ {{headDigits .Authority 6}}: {{num .Count}} {{template "reported"}}<br>{{else}}none{{end}}</dd>
-{{end}}{{with .Start}}<dt>Window</dt><dd>under the window opened {{hhmm .WindowOpened}} (epoch {{num .WindowEpoch}})</dd>
-<dt>Requested</dt><dd>{{hhmm $.Card.Requested}}</dd>
+</dl>
+</section>
+{{end}}{{with .Start}}<section class="fact-group" id="facts-lead">
+<h2>The lead</h2>
+<dl class="facts">
 <dt>Lead</dt><dd>{{text .Project maxControl}} / {{text .Role maxControl}} @ {{headDigits .Authority 6}}<br>{{if .Supersedes}}the launch after <span class="mono">{{text .Supersedes maxControl}}</span> ({{text .Outcome maxControl}}){{else}}the first launch of this role{{end}}</dd>
 <dt>Ownership</dt><dd>generation {{text .Generation maxControl}} · binding {{headDigits .BindingID 8}}</dd>
 <dt>Definition</dt><dd>revision {{text .DefinitionRevision maxControl}} · sha256 <span class="mono">{{digestShort .DefinitionSHA256}}</span></dd>
-<dt>Provider</dt><dd>{{text .Provider maxControl}} · build {{text .Build maxControl}} · permission mode {{text .PermissionMode maxControl}} (class {{text .Class maxControl}})<br>remote control {{if .RemoteControlOff}}off{{else}}ON{{end}} · workspace hooks {{if .WorkspaceHooksOff}}off{{else}}ON{{end}} · hook settings {{if .HookSettingsReadOnly}}read-only{{else}}WRITABLE{{end}}</dd>
-<dt>Sandbox</dt><dd>profile {{text .Sandbox maxControl}} rev {{text .SandboxRevision maxControl}} · egress {{text .Egress maxControl}} rev {{text .EgressRevision maxControl}}</dd>
 <dt>Skills</dt><dd>{{if .SkillsPinned}}{{range .Skills}}Skill {{text .Name maxControl}}: <span class="mono">{{headDigits .SHA256 12}}</span><br>{{else}}no packs<br>{{end}}{{if .SkillsMore}}+{{num .SkillsMore}} more<br>{{end}}Instruction file: <span class="mono">{{headDigits .InstructionSHA256 12}}</span>{{else}}not pinned{{end}}</dd>
+<dt>Profile</dt><dd class="mono">{{digestShort .ProfileDigest}}</dd>
+</dl>
+</section>
+<section class="fact-group" id="facts-run">
+<h2>How it runs</h2>
+<dl class="facts">
+<dt>Provider</dt><dd>{{text .Provider maxControl}} · build {{text .Build maxControl}}</dd>
+<dt>Permission mode</dt><dd>{{text .PermissionMode maxControl}} (class {{text .Class maxControl}})</dd>
+<dt>Remote control</dt><dd>{{if .RemoteControlOff}}off{{else}}<strong class="loud"><span class="mark" aria-hidden="true">!</span> remote control ON</strong>{{end}}</dd>
+<dt>Workspace hooks</dt><dd>{{if .WorkspaceHooksOff}}off{{else}}<strong class="loud"><span class="mark" aria-hidden="true">!</span> workspace hooks ON</strong>{{end}}</dd>
+<dt>Hook settings</dt><dd>{{if .HookSettingsReadOnly}}read-only{{else}}<strong class="loud"><span class="mark" aria-hidden="true">!</span> hook settings WRITABLE</strong>{{end}}</dd>
+<dt>Network</dt><dd>egress {{text .Egress maxControl}} rev {{text .EgressRevision maxControl}}</dd>
+<dt>Sandbox profile</dt><dd>{{text .Sandbox maxControl}} rev {{text .SandboxRevision maxControl}}</dd>
+</dl>
+</section>
+<section class="fact-group" id="facts-work">
+<h2>Workspace and budget</h2>
+<dl class="facts">
 <dt>Workspace</dt><dd>{{text .Workspace maxControl}}</dd>
 <dt>Budget</dt><dd>{{text .Budget maxControl}}</dd>
-<dt>Profile</dt><dd class="mono">{{digestShort .ProfileDigest}}</dd>
-{{end}}{{with .Unlock}}<dt>Locked</dt><dd>{{hhmm .LockedAt}} by the {{text .LockedBy maxControl}}</dd>
-<dt>Requested</dt><dd>{{hhmm $.Card.Requested}}</dd>
+</dl>
+</section>
+{{end}}{{with .Unlock}}<section class="fact-group" id="facts-lock">
+<h2>The lock</h2>
+<dl class="facts">
+<dt>Locked</dt><dd>{{hhmm .LockedAt}} by the {{text .LockedBy maxControl}}</dd>
 <dt>Held sends</dt><dd>{{num .Held}} waiting {{template "reported"}}</dd>
 <dt>Brake</dt><dd>{{if .BrakeRestored}}the brake comes back on{{else}}the brake stays as it is{{end}}</dd>
-{{end}}<dt>Seat keys</dt><dd>{{num .SeatKeys}} paired {{if eq .SeatKeys 1}}credential{{else}}credentials{{end}} {{template "reported"}}</dd>
-{{if ne .Kind "key-add"}}<dt>Ends</dt><dd>{{if .Ended}}ended{{else}}{{until $.Now .Expires}}, {{when .Expires}}{{end}}</dd>{{end}}
-<dt>Counts</dt><dd>Operations, connections, sends, keys and times on this card are reported by the AI host. The seat shows them and checks none of them.</dd>
-<dt>Digest</dt><dd class="mono">{{short .BindingSHA256}}</dd>
 </dl>
-{{if or .State $.Card.Ended}}<p>{{if .State}}{{text .State maxID}}{{else}}ended{{end}}</p>
-{{end}}{{end}}
-{{if .Decide}}<section id="decide" aria-labelledby="decide-title" data-rp-id="{{.RPID}}" data-card="{{text .Card.ID maxID}}" data-form="{{.Form}}">
-<h2 id="decide-title">Decide on the phone</h2>
-<p>Your phone asks for your face, finger or passcode once for each decision. {{if eq .Card.Kind "key-add"}}Compare the code and all eight words in order with the root terminal.{{else if .Card.RemoveKeyID}}Approve to remove the passkey shown above.{{else}}Approve only if the code above is the one the console shows.{{end}}</p>
-{{if .Offer.Approve}}<button id="approve" type="button" data-offer="open" hidden disabled>Approve</button>
-{{else}}<p class="note">Approve is not offered: {{text .Offer.ApproveWhy maxLine}}.</p>
-{{end}}{{if .Offer.Deny}}<button id="deny" type="button" class="deny" data-offer="open" hidden>Deny</button>
-{{end}}<div id="confirm" hidden>
-<p id="confirm-action" class="confirm-action"></p>
+</section>
+{{end}}<section class="fact-group" id="facts-request">
+<h2>The request</h2>
 <dl class="facts">
-<dt>Card</dt><dd>{{text .Card.ID maxID}}</dd>
-<dt>Code</dt><dd class="mono">{{text .Card.Code maxControl}}</dd>
+{{if and (ne .Kind "key-add") (not .RemoveKeyID)}}<dt>Desk</dt><dd>account {{text .Account maxControl}} · principal {{text .Principal maxControl}}{{with .Conn}}<br>desk session opened {{hhmm .Opened}}, {{num .Count}} control {{if eq .Count 1}}connection{{else}}connections{{end}} {{template "reported"}}{{end}}</dd>
+{{end}}<dt>Home</dt><dd>{{text .HomeName maxControl}} · gate <span class="mono">{{if eq .Kind "key-add"}}{{text .Gate maxControl}}{{else}}{{gateShort .Gate}}{{end}}</span></dd>
+{{if eq .Kind "key-add"}}<dt>Requested</dt><dd>{{template "keyTime" .Requested}}</dd>
+{{else if or .Window .Start .Unlock}}<dt>Requested</dt><dd>{{hhmm .Requested}}</dd>
+{{end}}<dt>Seat keys</dt><dd>{{num .SeatKeys}} paired {{if eq .SeatKeys 1}}credential{{else}}credentials{{end}} {{template "reported"}}</dd>
+</dl>
+</section>
+<section class="fact-group" id="facts-card">
+<h2>This card</h2>
+<dl class="facts">
+<dt>Request</dt><dd class="mono">{{text .ID maxControl}}</dd>
+<dt>Digest</dt><dd class="mono">{{short .BindingSHA256}}</dd>
+<dt>Counts</dt><dd>Operations, connections, sends, keys and times on this card are reported by the AI host. The seat shows them and checks none of them.</dd>
+</dl>
+</section>
+{{end}}
+{{if .Decide}}<section id="decide" class="decision" aria-labelledby="decide-title" data-rp-id="{{.RPID}}" data-card="{{text .Card.ID maxID}}" data-form="{{.Form}}" data-what="{{template "askName" .Card.Kind}}">
+<h2 id="decide-title">Decide on the phone</h2>
+<p class="how">Your phone asks for your face, finger or passcode once for each decision. {{if eq .Card.Kind "key-add"}}Compare the code and all eight words in order with the root terminal.{{else if .Card.RemoveKeyID}}Approve to remove the passkey shown above.{{else}}Approve only if the code above is the one the console shows.{{end}}</p>
+{{if .Offer.Approve}}<button id="approve" type="button" data-offer="open" hidden disabled>Approve {{template "askName" .Card.Kind}}</button>
+{{else}}<p class="note">Approve is not offered: {{text .Offer.ApproveWhy maxLine}}.</p>
+{{end}}{{if .Offer.Deny}}{{if .Offer.Approve}}<p id="or" class="or" hidden>or</p>
+{{end}}<button id="deny" type="button" class="deny" data-offer="open" hidden>Deny {{template "askName" .Card.Kind}}</button>
+{{end}}<div id="confirm" hidden>
+<h3 id="confirm-action" class="confirm-action" tabindex="-1"></h3>
+<p class="sub">No decision is sent before your passkey check.</p>
+<section class="fact-group">
+<h4 id="confirm-doing"></h4>
+<dl class="facts">
+{{with .Card}}<dt>What</dt><dd>{{template "asked" .}}</dd>
+{{if eq .Kind "key-add"}}{{with .AddKey}}<dt>New passkey</dt><dd class="mono">{{text .ID maxControl}}</dd>
+{{end}}{{else if .RemoveKeyID}}<dt>Passkey to remove</dt><dd class="mono">{{text .RemoveKeyID maxControl}}</dd>
+{{else}}<dt>Desk</dt><dd>{{text .Principal maxControl}}</dd>
+{{with .Window}}<dt>Leads</dt><dd>{{range .Leads}}{{text .Project maxControl}} / {{text .Role maxControl}} @ {{headDigits .Authority 6}}<br>{{end}}</dd>
+{{end}}{{with .Start}}<dt>Lead</dt><dd>{{text .Project maxControl}} / {{text .Role maxControl}} @ {{headDigits .Authority 6}}</dd>
+{{end}}{{end}}{{end}}<dt>Code</dt><dd class="mono code-again">{{text .Card.Code maxControl}}</dd>
+<dt>Card</dt><dd class="mono">{{text .Card.ID maxID}}</dd>
 <dt>Digest</dt><dd class="mono">{{short .Card.BindingSHA256}}</dd>
 </dl>
+</section>
 <button id="confirm-go" type="button" data-offer="open"></button>
 <button id="confirm-cancel" type="button" class="quiet">Cancel</button>
 </div>
 <p id="decide-status" role="status"></p>
-<p><a id="look" href="{{mount}}{{cardHref .Card.ID}}" hidden>Look again</a></p>
+<p class="ends"><a id="look" href="{{mount}}{{cardHref .Card.ID}}" hidden>Look again</a></p>
 <noscript><p>Deciding on the phone needs script. Turn script on for this site, or decide at the desk.</p></noscript>
 </section>
 <script src="/static/decide.js"></script>
 {{else if .Offer.Inhibited}}<p class="readonly" id="decisions-paused">Decisions are paused on this host.</p>
-{{else if .Unsettled}}<p class="held">The decision was sent. Its outcome is still unknown.</p><p><a id="look" href="{{mount}}{{cardHref .Card.ID}}">Look again</a></p>
+{{else if .Unsettled}}<p class="panel ended unsure held">The decision was sent. Its outcome is still unknown.</p><p class="ends"><a id="look" href="{{mount}}{{cardHref .Card.ID}}">Look again</a></p>
 {{else if not .Card.Ended}}<p class="readonly">This card cannot be decided now{{if .Offer.DenyWhy}}: {{text .Offer.DenyWhy maxLine}}{{end}}. Look at it at the desk.</p>
-{{end}}<p><a id="back" href="{{mount}}/control/">Back to the desk</a></p>
+{{end}}<p class="ends"><a id="back" href="{{mount}}/control/">Back to the desk</a></p>
 {{template "watch" .Watch}}
 {{template "leave"}}
 {{end}}

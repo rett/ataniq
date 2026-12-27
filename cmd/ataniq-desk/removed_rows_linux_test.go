@@ -257,8 +257,8 @@ func TestDeskRemovedRowWords(t *testing.T) {
 	row.Removed = true
 	s := deskScreen{deskState: deskState{rows: []clientapi.DirectoryRow{row}}}
 	page := string(s.paint(testRows, testCols, time.Now()))
-	for at, line := range map[int]string{testRows - 4: "Removed project", testRows - 3: "Recorded launch epoch 12  " + intent + "  " + provider} {
-		if !strings.Contains(page, string(bar(nil, at, testCols, line))) {
+	for at, line := range map[int]string{testRows - 4: ruleText("Removed project", testCols), testRows - 3: "Recorded launch epoch 12  " + intent + "  " + provider} {
+		if !strings.Contains(page, string(deskgrid.Text(nil, at, 1, testCols, line))) {
 			t.Errorf("no %q on row %d of the screen", line, at)
 		}
 	}
