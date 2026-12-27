@@ -6,4 +6,5 @@
   so at the top and no longer asks to compare its code. On every card page the
   confirmation of a decision is a heading that takes the focus, so no button
   that decides has it, and the confirm button keeps the look of the button
-  tapped: Deny stays outlined in red.
+  tapped: Deny stays outlined in red. Cancel gives the focus back to that
+  button.
