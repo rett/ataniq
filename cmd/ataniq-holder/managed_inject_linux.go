@@ -251,7 +251,9 @@ func statusHooks(hooks []session.OSCHook) int {
 //     file, and the start refuses a file whose SHA-256 is not the approved one.
 //
 // So the key names what the agent really got, and no field a lead could write.
-// The variables that the profile itself sets are not in the key.
+// The variables that the profile itself sets are not in the key. Nor does it cover
+// the client's own settings in the lead's home or the values of the model and
+// effort arguments, which may also change what the lead draws.
 func injectKey(mi sandboxstart.ManagedInputs) (sendtable.SendKey, string) {
 	m, err := managedprovision.Decode(mi.Raw)
 	if err != nil || m.Card == nil {

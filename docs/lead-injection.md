@@ -1654,12 +1654,15 @@ version, before any lead is injected:
   A version that fails is not in the tested table.
 
 A managed lead of the dev launch build may be sent messages from the desk in
-two states. On trial, on the scratch machine only, for a disposable project,
-under a dev waiver of phase 2 and with a row of the send table for that
-version, messages are sent only in an attended sitting with the owner present.
-That sitting runs I-2, the cases in which nothing may be written, before the
-first delivery of I-1. Outside an attended sitting, a send may be offered only
-after such a sitting passed every case but I-3 and I-4b for that version.
+two states. Both are rules for the owner, who keeps them by approving or refusing
+a control window that allows sending. The code asks only for a dev waiver of phase
+2, a row of the send table that matches the lead, and that window (see
+[The send table](#the-send-table)). On trial, messages are to be sent on the
+scratch machine only, for a disposable project, in an attended sitting with the
+owner present. That sitting is to run I-2, the cases in which nothing may be
+written, before the first delivery of I-1. Outside an attended sitting, the owner
+is to approve such a window only after such a sitting passed every case but I-3
+and I-4b for that version.
 
 I-3 and I-4b stay owed. The managed profile denies a tool call that would ask
 instead of opening a prompt, so such a call opens no approval prompt to test
