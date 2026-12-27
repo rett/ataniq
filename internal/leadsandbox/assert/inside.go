@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -378,8 +379,9 @@ func clipPath(p string) string {
 // 2. The environment equals the allowlist. In every identity mode the five
 // capability sets and no-new-privs show no privilege: CapInh, CapPrm, CapEff,
 // CapBnd and CapAmb are zero and NoNewPrivs is 1. When the spec names the user
-// mode, the process also has the fixed ids, and the passwd and the group file
-// are the fixed ones and read-only.
+// mode, the process also has the fixed ids, the passwd and the group file are
+// the fixed ones and read-only, and the places of that mode are as the profile
+// makes them (userPlaces).
 func (c *checker) environment() Result {
 	want := make([]profile.EnvVar, len(c.spec.Env))
 	for i, e := range c.spec.Env {
@@ -406,12 +408,151 @@ func (c *checker) environment() Result {
 		c.fixedFile(&t, profile.PasswdInside, passwd)
 		c.fixedFile(&t, profile.GroupInside, group)
 	}
+	if c.spec.Identity.UserPlaces() {
+		c.userPlaces(&t)
+	}
 	c.checkCaps(&t)
 	if own {
-		return t.result(2, fmt.Sprintf("%s; %s; uid %d and gid %d; %s and %s are the sandbox's own and read-only",
-			env, caps, profile.UserUID, profile.UserGID, profile.PasswdInside, profile.GroupInside))
+		return t.result(2, fmt.Sprintf("%s; %s; uid %d and gid %d; %s and %s are the sandbox's own and read-only; "+
+			"%s is the lead's made-up one and %s an empty folder, each a read-only mount on the read-only root; %s and %s are empty, writable tmpfs mounts, "+
+			"and the folders above them hold nothing that the start does not put there",
+			env, caps, profile.UserUID, profile.UserGID, profile.PasswdInside, profile.GroupInside,
+			profile.MachineIDInside, profile.MntInside, profile.VarTmpInside, profile.RunLockInside))
 	}
 	return t.result(2, fmt.Sprintf("%s; %s", env, caps))
+}
+
+// userPlaces is the part of assertion 2 about the places of the user mode
+// (profile.IdentityMode.UserPlaces). The machine id file holds the id of the
+// spec and /mnt holds nothing. Each is a read-only mount of its own, and every
+// folder above it lies on the read-only root, so that the lead cannot take the
+// mount away. /var/tmp and /run/lock are each a tmpfs of its own, writable and,
+// at the start, empty; the folders above them lie on the read-only root too, so
+// nothing else can appear in /var or /run, and onlyThePlans lists the two for
+// what is there already. No detail names a machine id.
+func (c *checker) userPlaces(t *tally) {
+	const id, mnt, temp = "machine id file", "empty folder", "temporary folder"
+	if c.cover(t, id, profile.MachineIDInside, false) {
+		switch data, err := c.sys.ReadFile(profile.MachineIDInside, profile.MaxMachineIDFile); {
+		case errors.Is(err, ErrTooLarge):
+			t.fail("%s %q is longer than a machine id", id, profile.MachineIDInside)
+		case err != nil:
+			t.skip("%s %q cannot be read: %v", id, profile.MachineIDInside, err)
+		case !strings.HasSuffix(string(data), "\n") || !profile.ValidLeadMachineID(strings.TrimSuffix(string(data), "\n")):
+			t.fail("%s %q has not the form of a machine id made for a lead", id, profile.MachineIDInside)
+		case string(data) != c.spec.MachineID+"\n":
+			t.fail("%s %q does not hold the machine id of the spec", id, profile.MachineIDInside)
+		}
+	}
+	if c.cover(t, mnt, profile.MntInside, true) {
+		c.isEmpty(t, mnt, profile.MntInside)
+	}
+	for _, p := range []string{profile.VarTmpInside, profile.RunLockInside} {
+		c.tmpfs(t, temp, p)
+	}
+	c.foldersAbove(t, "folder above a place of the user mode",
+		profile.MachineIDInside, profile.MntInside, profile.VarTmpInside, profile.RunLockInside)
+	c.onlyThePlans(t)
+}
+
+// maxPlanEntries is the most entries that are read of a folder of which the start
+// puts at most three there: enough to name some of what does not belong.
+const maxPlanEntries = 64
+
+// onlyThePlans lists the folder above each of the two temporary folders, /var and
+// /run, and fails on every entry that the start does not put there. It puts the
+// temporary folder there and, when the inputs chose a place below /var or /run
+// for the lead's Qargi records, the records. The folders on the way to the records
+// lie on the read-only root and hold nothing else either. Nothing else of the
+// plan has a place in the two. What the records hold is the lead's.
+func (c *checker) onlyThePlans(t *tally) {
+	records := c.spec.QargiRecords
+	for _, place := range []string{profile.VarTmpInside, profile.RunLockInside} {
+		top := path.Dir(place)
+		names := map[string][]string{top: {path.Base(place)}}
+		dirs := []string{top}
+		if records != top && within(records, top) {
+			c.foldersAbove(t, "folder above the Qargi records", records)
+			for p := records; p != top; p = path.Dir(p) {
+				dir := path.Dir(p)
+				if dir != top {
+					dirs = append(dirs, dir)
+				}
+				names[dir] = append(names[dir], path.Base(p))
+			}
+		}
+		for _, dir := range dirs {
+			c.holdsOnly(t, dir, names[dir])
+		}
+	}
+}
+
+// holdsOnly records whether every entry of the folder is one of the names.
+func (c *checker) holdsOnly(t *tally, dir string, names []string) {
+	entries, err := c.sys.DirNames(dir, maxPlanEntries)
+	switch {
+	case errors.Is(err, ErrTooLarge):
+		t.fail("folder %q holds more than %d entries: the start puts %d there", dir, maxPlanEntries, len(names))
+		return
+	case err != nil:
+		t.skip("folder %q: cannot tell what it holds: %v", dir, err)
+		return
+	}
+	for _, e := range entries {
+		if !slices.Contains(names, e) {
+			t.fail("folder %q holds %q, which the start does not put there", dir, clipPath(e))
+		}
+	}
+}
+
+// tmpfs records whether the path is a folder that is a tmpfs mount of its own,
+// writable and empty.
+func (c *checker) tmpfs(t *tally, what, p string) {
+	info, err := c.sys.Lstat(p)
+	switch {
+	case absent(err):
+		t.fail("%s %q does not exist", what, p)
+		return
+	case err != nil:
+		t.skip("%s %q: %v", what, p, err)
+		return
+	case !info.IsDir():
+		t.fail("%s %q is %s, not a folder", what, p, info.Describe())
+		return
+	}
+	c.ownMount(t, what, p)
+	c.readWrite(t, what, p)
+	// Without a mount table or a mount ID, ownMount has said so.
+	if mounts, err := c.mountTable(); err == nil {
+		if id, err := c.sys.MountID(p); err == nil {
+			if m, ok := mountByID(mounts, id); ok && m.FSType != "tmpfs" {
+				t.fail("%s %q is on a file system of type %q, not a tmpfs", what, p, clipPath(m.FSType))
+			}
+		}
+	}
+	c.isEmpty(t, what, p)
+}
+
+// isEmpty records whether the folder holds nothing.
+func (c *checker) isEmpty(t *tally, what, p string) {
+	switch empty, err := c.sys.DirEmpty(p); {
+	case err != nil:
+		t.skip("%s %q: cannot tell whether it is empty: %v", what, p, err)
+	case !empty:
+		t.fail("%s %q is not empty", what, p)
+	}
+}
+
+// foldersAbove asks rootFolder about every folder above the paths, "/"
+// included, each once.
+func (c *checker) foldersAbove(t *tally, what string, paths ...string) {
+	seen := map[string]bool{}
+	for _, p := range paths {
+		for dir := path.Dir(p); !seen[dir]; dir = path.Dir(dir) {
+			seen[dir] = true
+			c.rootFolder(t, what, dir)
+		}
+	}
 }
 
 // capLines are the five capability sets of /proc/self/status; each must be zero
@@ -845,20 +986,13 @@ func (c *checker) onRoot(t *tally) {
 		}
 	}
 	c.cover(t, folder, c.spec.ManagedSkills, true)
-	seen := map[string]bool{}
-	for _, p := range []string{c.spec.ManagedInstructions, c.spec.ManagedSkills} {
-		for dir := path.Dir(p); !seen[dir]; dir = path.Dir(dir) {
-			seen[dir] = true
-			c.rootFolder(t, dir)
-		}
-	}
+	c.foldersAbove(t, "folder above a managed place", c.spec.ManagedInstructions, c.spec.ManagedSkills)
 }
 
 // rootFolder records whether the folder lies on the mount at "/", that mount is
 // read-only and the kernel says the folder is not writable. It is not readOnly:
-// a folder above a managed place may hold writable mounts, as "/" does.
-func (c *checker) rootFolder(t *tally, dir string) {
-	const what = "folder above a managed place"
+// a folder above such a place may hold writable mounts, as "/" does.
+func (c *checker) rootFolder(t *tally, what, dir string) {
 	mounts, err := c.mountTable()
 	if err != nil {
 		t.skip("%s %q: no mount table: %v", what, dir, err)
@@ -890,12 +1024,7 @@ func (c *checker) emptyCovers(t *tally) {
 		}
 	}
 	if p := profile.SkillsInside(c.spec.Runtime); c.cover(t, folder, p, true) {
-		switch empty, err := c.sys.DirEmpty(p); {
-		case err != nil:
-			t.skip("%s %q: cannot tell whether it is empty: %v", folder, p, err)
-		case !empty:
-			t.fail("%s %q is not empty", folder, p)
-		}
+		c.isEmpty(t, folder, p)
 	}
 }
 

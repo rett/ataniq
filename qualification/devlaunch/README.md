@@ -1957,7 +1957,10 @@ the definition's revision.
 
 Both agents run as the fixed ordinary user of the sandbox: the inputs hold
 `"identity": "user"`, so the lead is `lead` with the id 1000 inside and sees a
-passwd and a group file of the sandbox's own. Both have the runtime `claude` in their inputs, so the lead's
+passwd and a group file of the sandbox's own. It also has a machine id made for this
+workspace, an empty `/mnt` and a new `/var/tmp` and `/run/lock` at each start
+([the places of the user mode](../../docs/lead-sandbox.md#the-places-of-the-user-mode)).
+A host whose `/etc/machine-id` is not usable refuses the start. Both have the runtime `claude` in their inputs, so the lead's
 instructions and skills lie on the sandbox's read-only root, at
 `/etc/claude-code/CLAUDE.md` and `/etc/claude-code/.claude/skills`, and an empty file
 and an empty folder cover `CLAUDE.md` and `skills` in the config folder. Outside,
@@ -2042,8 +2045,8 @@ What to know before a Claude lead's first start:
 agent-kit.sh --dry
 agent-kit.sh --self-test
 agent-kit.sh --self-test case DIR
-agent-kit.sh --self-test write ROOT OUT [standin|claude|claude-memory|exchange|exchange-go|claude-exchange]
-agent-kit.sh --self-test update ROOT OUT fresh|continue [exchange|exchange-go]
+agent-kit.sh --self-test write ROOT OUT [standin|claude|claude-memory|exchange|exchange-go|claude-exchange|tree-exclude]
+agent-kit.sh --self-test update ROOT OUT fresh|continue [exchange|exchange-go|tree-exclude]
 agent-kit.sh --write OUT --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH] [--standin PATH]
 agent-kit.sh --write OUT --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH] [--capture-disposable PROJECT] [--memory-dir DIR --memory-list FILE]
 agent-kit.sh --update OUT --start fresh|continue --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --provider-host NAME [--revision N] [--pasta PATH] [--bwrap PATH]
@@ -2051,7 +2054,8 @@ agent-kit.sh --update OUT --start fresh|continue --agent claude --agent-file PAT
 
 `--write` and `--update` also take
 `[--collector NAME --exchange-policy FILE --exchange-template FILE]`: see
-[The exchange units](#the-exchange-units).
+[The exchange units](#the-exchange-units). Both take `[--tree-exclude FILE]` too:
+see [The arguments](#the-arguments).
 
 - `--write` and `--update` are the lead's to run, on the scratch machine only,
   never on the authority host or the AI host (owner ruling O4 (a)). Each refuses
@@ -2072,12 +2076,14 @@ agent-kit.sh --update OUT --start fresh|continue --agent claude --agent-file PAT
   the stand-in or the agent named after `OUT`, or with `claude-memory` for the
   Claude lead with the sample's memory files, or with `exchange` or
   `claude-exchange` for one of the two agents with a sample `--collector`, or with
-  `exchange-go` for the stand-in with a template that also binds the Go folder:
+  `exchange-go` for the stand-in with a template that also binds the Go folder,
+  or with `tree-exclude` for the stand-in with the sample's `--tree-exclude` file:
   `ROOT` must hold the regular file `.devlaunch-agent-kit-sample`, and `OUT`
   lies below it. `--self-test update ROOT OUT fresh|continue` is the code of
   `--update` in the same way, with the arguments of `sample-update/args`, over a
   `ROOT` that also holds the stamp and an installed `lead.json`; a last word
-  `exchange` adds the sample `--collector`, and `exchange-go` that template too.
+  `exchange` adds the sample `--collector`, `exchange-go` that template too, and
+  `tree-exclude` the sample's `--tree-exclude` file.
   The Go tests
   reach the write code only these ways. The self-test also renders the three
   update goldens: `golden-update-fresh` and `golden-update-continue` over the
@@ -2231,6 +2237,45 @@ the two unit files, `SHA256SUMS` and `STEPS`; every other file is that of `golde
 or `golden-update-fresh`. `golden-exchange-go` holds `STEPS` alone, the stand-in's
 with the template of `sample-exchange-go`.
 
+`--tree-exclude FILE` is for `--write` and `--update` and for both agents. Its lines
+are the lead's `.git/info/exclude`: what git in the tree leaves out of `git status`
+and `git add`, for the folders and files that the project's own tools or skills make
+there. The lead cannot write that file, so without the option it is empty and
+stays empty. `--dry` does not take it. Without it no output of the kit changes.
+
+- The file is a readable regular file, not a link, of at most 4 KiB and 64 lines of
+  printable ASCII and LF (no tab, no CR). The last line is not empty and ends in LF.
+  There is no line that starts with `!`: such a line takes back another rule, so git
+  would show a file that the project leaves out. A comment (`#`) and an empty line
+  between others pass. The kit holds these rules on the lines. The start does not
+  know them: it holds the installed file only to its SHA-256, its size, its owner and
+  its mode. So a file that root installs by hand, with its own SHA-256 in `lead.json`,
+  may break them.
+- It holds no secret: every account of the host can read the installed file.
+- It is one more source of root's. The kit renders it as `OUT/tree-exclude`, the step
+  `inputs` installs it with its SHA-256 beside the others, and `lead.json` names its
+  folder and that SHA-256. At each start the holder and the starter compare the file
+  with it and refuse another one, and the start binds the folder read-only at the
+  tree's `.git/info`, in place of Ataniq's copy of the workspace's own. The file of the
+  workspace stays as the step `clone` made it, empty. No step writes or reads it below
+  the state folder.
+- So the lines can change later: give the new file to `--update`, for the next start.
+  An `--update` without the option takes the lines away, so give it each time. The
+  step `inputs` then says that the lines go and that the old file stays installed and
+  unused.
+- With the option the lead sees nothing else in `.git/info`, such as an `attributes` file.
+  A workspace of this kit has none there.
+- The profile digest is another one with the option, because the row has another
+  source. It is the same for every file: the SHA-256 in `lead.json` pins the lines.
+- The holder, the probe and the starter must be of a build that knows the two values in
+  `lead.json`. An older one refuses the inputs file, so the deploy comes first.
+
+The rules are the refusal code `tree-exclude`. The self-test's two samples with the
+option render `golden-tree-exclude` and `golden-update-tree-exclude`. Each folder
+holds `tree-exclude`, `lead.json`, `SHA256SUMS` and `STEPS`; every other file is
+that of `golden` or `golden-update-fresh`. `golden-update-exclude-ends` holds `STEPS`
+alone: the update without the option, over an installed `lead.json` that names the file.
+
 ### The files
 
 Each file is rendered whole or not at all. In `OUT` each is mode 0600 and
@@ -2270,6 +2315,13 @@ hook has its own folder, so the stand-in's is never replaced:
 |---|---|---|
 | `guard-hook` | `/usr/lib/ataniq-devlaunch-agents/qargi-claude-2.1.351/guard-hook` | `root:root` 0555 |
 | `claude` | `/usr/lib/ataniq-devlaunch-agents/claude-2.1.351/claude` | `root:root` 0555 |
+
+With `--tree-exclude` there is one more row, which `SHA256SUMS` and the `check` step hold
+too:
+
+| File | Destination | Owner, mode |
+|---|---|---|
+| `tree-exclude` | `/etc/ataniq-devlaunch/sandbox-inputs/PROJECT/lead.d/git-info/exclude` | `root:root` 0644 |
 
 With `--memory-dir` and `--memory-list`, `OUT` also holds these two, which no row
 above lists:
@@ -2314,7 +2366,8 @@ installs none of the three, and what was installed before stays. The three renam
 follow one another. When one fails, an earlier one stays, and the line says that some
 of the three files may be new: type the step again from its first command. Each of
 these failures prints a line that starts with `stop:` and removes the copies that are
-left. A file in use is replaced by a rename, at once and whole. An `install` that does
+left. With `--tree-exclude` the `inputs` step has four such files, and its lines say
+four. A file in use is replaced by a rename, at once and whole. An `install` that does
 not end was given a FIFO or a device: end it with Ctrl-C and stop.
 
 `STEPS` lies in `OUT` too. Type the commands from what the kit printed when it ran, or
@@ -3019,6 +3072,10 @@ renders that file anew for a Claude lead that has its stamp:
   to keep a short handoff note in `HANDOFF.md` at the top of its tree. Nobody has tried `--continue` in the sandbox yet. If the
   conversation is damaged or missing, install the `fresh` form again.
 
+With `--tree-exclude` the update also replaces the lines of the lead's
+`.git/info/exclude`, and without it takes them away: see
+[The arguments](#the-arguments).
+
 The other options are those of `--write OUT --agent claude`, judged the same
 way, with a new `--revision` to show the change on the start card. The stand-in
 is refused, because define takes a stand-in only with no argument and no
@@ -3033,8 +3090,8 @@ workspace:
 - the installed `lead.json`, which must be one line in the form this kit writes,
   for the project of `--project`, the layout role `lead` and the workspace of
   the project's line in the projects file, with a card for the provider
-  `claude`. The kit keeps only its `inputs.runtime_version`, and prints none of
-  it.
+  `claude`. The kit keeps only its `inputs.runtime_version` and whether its sources
+  name a `--tree-exclude` file, and prints none of it.
 
 `OUT` gets the same files as with `--write`. The steps are these, in order:
 
@@ -3069,6 +3126,44 @@ define is needed: define compares the provider, the version and the permission
 mode, and the planner rereads root's file at each start card and shows its
 digest. Every start still needs an open window, its own start card and the seat
 decision.
+
+### Plain git inside the sandbox
+
+The lead uses the tree's git as it is. Three places of its `.git` are read-only:
+`config`, `hooks` and `info`. A git that wants to write its configuration cannot, and
+most commands do more than that one write. Measured in a sandbox of this form:
+
+| Command | What it does there |
+|---|---|
+| `fetch`, `commit`, `worktree`, `stash` | they work |
+| `branch -d`, `branch -D` | delete the branch, and print an error about the configuration beside it |
+| `branch -m` | renames the branch, and exits 128 |
+| `remote add`, `config` | fail, and change nothing |
+| `checkout -b X origin/Y` | makes the branch, but stores no tracking |
+| a push to the mirror, with `-u` or without | is refused: the mirror is read-only |
+| `push -u` where the push itself is allowed | pushes, but stores no tracking |
+
+So a lead must judge such a command by its effect, not by its exit code alone: look at
+the branches after it with `git branch` or `git rev-parse`. A second try of a rename that
+worked fails for another reason and misleads. Where a tracking branch is missing, name
+the remote and the branch in the command. A tool that stops at the first exit code that
+is not 0 needs the same care.
+
+The kit's fixed paragraph says nothing of this. An owner can put these words in the
+task text of a lead (`--task`):
+
+> Git in your work tree cannot write its configuration. Judge a git command by its
+> effect, not by its exit code alone: `git branch -m` renames the branch and still exits
+> 128, and `git branch -d` deletes it and prints an error. `git config` and
+> `git remote add` fail, and no branch gets a tracking branch, so name the remote and the
+> branch each time. You cannot push: commit, and say in your handoff note which branch
+> is ready.
+
+One rule for a tool of the lead's that keeps locks in its records folder. Such a lock
+often names a process id, and an id means something only in its own pid namespace. The
+sandbox has one of its own. So run the tool against that folder from one pid namespace
+at a time: while the lead runs, nothing outside runs it there, or each side may take the
+other's lock for one that is left over. Reading it is harmless.
 
 ### The exchange units
 
@@ -3300,6 +3395,7 @@ A refusal prints `refused: CODE DETAIL` before anything was made:
 - `exchange`: a rule of `--collector`, of `--exchange-policy` or of
   `--exchange-template`, or the template binds the Go folder and the checkout's
   `.go-version` is not one released version;
+- `tree-exclude`: a rule of the `--tree-exclude` file;
 - `memory`: a rule of `--memory-dir`, of `--memory-list`, of the list or of a
   file it names, or the options are given with `--update` or for the stand-in;
 - `workspace`, `upstream`, `branch`, `provider-host`, `revision`, `tool`,

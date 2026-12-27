@@ -684,7 +684,9 @@ type hAssert struct {
 }
 
 func (a hAssert) ReadFile(p string, limit int) ([]byte, error) {
-	a.log.add("outside")
+	if p != profile.HostMachineIDFile { // read before any connection, for the user identity
+		a.log.add("outside")
+	}
 	return a.fakeAssertSystem.ReadFile(p, limit)
 }
 
@@ -764,6 +766,15 @@ func (r *hRig) honestLine(digest string) []byte {
 }
 
 // honestReady is the ready an honest starter sends for the start frame.
+// machineID is the lead's machine id by the rule, from the fake host's.
+func (r *hRig) machineID() string {
+	id, err := profile.LeadMachineID([]byte(fakeHostID), r.m.Project, r.m.LayoutRole, r.m.Workspace)
+	if err != nil {
+		r.t.Error(err)
+	}
+	return id
+}
+
 func (r *hRig) honestReady(start startwire.Start) startwire.Ready {
 	p := r.expected()
 	pin, _ := r.pin()
@@ -771,6 +782,9 @@ func (r *hRig) honestReady(start startwire.Start) startwire.Ready {
 	c := start.HolderFacts.Canary
 	facts := assert.HostFacts{HolderPaths: managedHolderPaths(r.hcfg.LaunchFolder, r.hook, r.starterRecordings, pin), LoopbackTCP: c.TCP, LoopbackTCP2: c.TCP2,
 		AbstractSocket: c.Abstract, ProviderHost: mi.Inputs.ProviderHost, ManagedMarker: mi.Inputs.Sources.ManagedMarker}
+	if pin.Identity.UserPlaces() {
+		facts.MachineID = r.machineID()
+	}
 	spec, err := specBytes(pin, p, facts, idsFromWire(start.HolderFacts.Identities), r.host.Assert())
 	if err != nil {
 		r.t.Error(err)

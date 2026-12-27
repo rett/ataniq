@@ -77,11 +77,19 @@ func TestCapabilitiesEveryMode(t *testing.T) {
 	})
 }
 
+// testMachineID is a made-up id in the form of one made for a lead.
+const testMachineID = "0123456789ab4cde8f0123456789abcd"
+
+// testRecords is where the samples of the user mode have the Qargi records.
+const testRecords = "/ataniq/records"
+
 // userSpec is testSpec for the mode of the fixed ordinary user.
 func userSpec() Spec {
 	s := testSpec(profile.Runtimes()[0])
 	s.Identity = profile.IdentityUser
 	s.ManagedInstructions, s.ManagedSkills, _ = profile.ManagedPlaces(s.Runtime, s.Identity)
+	s.MachineID = testMachineID
+	s.QargiRecords = testRecords
 	return s
 }
 
@@ -149,13 +157,24 @@ func TestSpecNamesTheUserModeOnly(t *testing.T) {
 		return s, data
 	}
 	if s, data := spec(profileInputs(profile.Runtimes()[0])); s.Identity != "" || bytes.Contains(data, []byte(`"identity"`)) ||
-		s.ManagedInstructions != "" || s.ManagedSkills != "" || bytes.Contains(data, []byte(`"managed_instructions"`)) || bytes.Contains(data, []byte(`"managed_skills"`)) {
+		s.ManagedInstructions != "" || s.ManagedSkills != "" || s.MachineID != "" || bytes.Contains(data, []byte(`"machine_id"`)) || bytes.Contains(data, []byte(`"managed_instructions"`)) || bytes.Contains(data, []byte(`"managed_skills"`)) {
 		t.Errorf("the spec of the root mode names an identity or a managed place: %q %q %q", s.Identity, s.ManagedInstructions, s.ManagedSkills)
+	}
+	if s, data := spec(profileInputs(profile.Runtimes()[0])); s.QargiRecords != "" || bytes.Contains(data, []byte(`"qargi_records"`)) {
+		t.Errorf("the spec of the root mode names the records at %q", s.QargiRecords)
 	}
 	in := profileInputs(profile.Runtimes()[0])
 	in.Identity, in.PasswdFile, in.GroupFile = profile.IdentityUser, "/srv/owned/bound/passwd", "/srv/owned/bound/group"
 	in.EmptyInstruction, in.EmptySkills = "/srv/owned/bound/empty-instructions", "/srv/owned/bound/empty-skills"
+	in.MachineIDFile, in.EmptyMnt = "/srv/owned/bound/machine-id", "/srv/owned/bound/empty-mnt"
+	h.MachineID = testMachineID
 	s, data := spec(in)
+	if s.MachineID != testMachineID || !bytes.Contains(data, []byte(`"machine_id": "`+testMachineID+`"`)) {
+		t.Errorf("the spec names the machine id %q", s.MachineID)
+	}
+	if s.QargiRecords != in.QargiRecordsInside || !bytes.Contains(data, []byte(`"qargi_records": "`+in.QargiRecordsInside+`"`)) {
+		t.Errorf("the spec names the records at %q", s.QargiRecords)
+	}
 	if s.Identity != profile.IdentityUser || !bytes.Contains(data, []byte(`"identity": "user"`)) {
 		t.Errorf("the spec of the user mode names the identity %q", s.Identity)
 	}
@@ -192,15 +211,26 @@ func TestSpecHoldsTheManagedPlaces(t *testing.T) {
 			return s
 		}, "managed_instructions"},
 		{"the config folder's skills", func() Spec { s := userSpec(); s.ManagedSkills = profile.SkillsInside(first); return s }, "managed_skills"},
-		{"the root mode", func() Spec { s := userSpec(); s.Identity = ""; return s }, "managed_instructions"},
+		{"the root mode", func() Spec { s := userSpec(); s.Identity, s.MachineID = "", ""; return s }, "managed_instructions"},
+		{"a machine id in the root mode", func() Spec { s := userSpec(); s.Identity = ""; return s }, "machine_id"},
+		{"no machine id", func() Spec { s := userSpec(); s.MachineID = ""; return s }, "machine_id"},
+		{"a machine id of a host's form", func() Spec { s := userSpec(); s.MachineID = strings.Repeat("1", 32); return s }, "machine_id"},
+		{"a machine id with its newline", func() Spec { s := userSpec(); s.MachineID += "\n"; return s }, "machine_id"},
+		{"no place of the records", func() Spec { s := userSpec(); s.QargiRecords = ""; return s }, "qargi_records"},
+		{"an unclean place of the records", func() Spec { s := userSpec(); s.QargiRecords = "/var/lib/../q"; return s }, "qargi_records"},
+		{"a place of the records in the root mode", func() Spec {
+			s := testSpec(first)
+			s.QargiRecords = testRecords
+			return s
+		}, "qargi_records"},
 		{"skills alone in the root mode", func() Spec {
 			s := userSpec()
-			s.Identity, s.ManagedInstructions = "", ""
+			s.Identity, s.ManagedInstructions, s.MachineID = "", "", ""
 			return s
 		}, "managed_skills"},
 		{"a runtime without the places", func() Spec {
 			s, u := testSpec(second), userSpec()
-			s.Identity, s.ManagedInstructions = profile.IdentityUser, u.ManagedInstructions
+			s.Identity, s.ManagedInstructions, s.MachineID = profile.IdentityUser, u.ManagedInstructions, u.MachineID
 			return s
 		}, "managed_instructions"},
 	} {
@@ -209,7 +239,7 @@ func TestSpecHoldsTheManagedPlaces(t *testing.T) {
 		}
 	}
 	s := testSpec(second)
-	s.Identity = profile.IdentityUser
+	s.Identity, s.MachineID, s.QargiRecords = profile.IdentityUser, testMachineID, testRecords
 	if err := s.Validate(); err != nil {
 		t.Errorf("the user mode of a runtime without the places: %v", err)
 	}

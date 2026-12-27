@@ -39,3 +39,10 @@ func (m IdentityMode) UserFiles() (passwd, group string, ok bool) {
 	}
 	return userPasswd, userGroup, true
 }
+
+// UserPlaces says whether the sandbox has the places that build and test tools
+// of a real project look for: the made-up machine id at MachineIDInside, the
+// empty folder at MntInside, and a new, empty tmpfs at VarTmpInside and at
+// RunLockInside. Only [IdentityUser] has them, for every runtime. The folders
+// /var and /run themselves stay on the read-only root.
+func (m IdentityMode) UserPlaces() bool { return m == IdentityUser }

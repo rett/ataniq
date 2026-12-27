@@ -47,6 +47,13 @@
 // mountpoints package: a copy of the clone's config and of the regular files
 // of .git/info, and an empty hooks folder).
 //
+// In the user mode the inputs may name another source for the info folder
+// ([Inputs.GitInfoDir], the source role [RoleGitInfo]): a folder of the
+// system's, outside the state root, that holds the file exclude and nothing
+// else. The row stays where it is and stays read-only. The digest covers the
+// role, so it tells such a profile from one without the folder, and not the
+// lines of the file: the inputs of the start pin those.
+//
 // What this changes for the lead: the copies of config and info are read-only
 // binds of files the lead cannot write, so the lead cannot change the files
 // that are bound; a hook of the clone is not there, so a managed lead's tree
@@ -139,6 +146,12 @@
 // their roles. A runtime without the two places keeps both in the config
 // folder in every mode.
 //
+// For every runtime the user mode has four places more
+// ([IdentityMode.UserPlaces]): a machine id made for the lead
+// ([LeadMachineID], [Inputs.MachineIDFile], source role [RoleMachineID]), an
+// empty folder at /mnt ([Inputs.EmptyMnt], [RoleEmptyMnt]), and a tmpfs at
+// /var/tmp and at /run/lock. The starter makes the file and the folder.
+//
 // # The git identity is bound as a folder
 //
 // GIT_CONFIG_GLOBAL names [GitIdentityInside], /ataniq/git/config. The row
@@ -197,7 +210,8 @@
 //     its deny and allow lists, its fixed resolver line, and its sentinels with
 //     their port. All of them are constants of the policy, so no address of a
 //     host is in the digest;
-//   - in the user mode, the content of the passwd and the group file.
+//   - in the user mode, the content of the passwd and the group file, and the
+//     name of the rule that makes the lead's machine id ([MachineIDRule]).
 //
 // # What the digest does not cover
 //
@@ -207,6 +221,8 @@
 //     folder at a source holds, except for the two files whose SHA-256 the
 //     caller gives.
 //   - The role and the project, and the owner's ids and login name.
+//   - The machine id of the user mode: it differs by host and by workspace.
+//     The probe and the holder compare it with the value they expect.
 //   - The values the host terminal or the lead gives: TERM, COLORTERM, LANG
 //     and TZ, the lead identity (QARGI_LEAD), and USER and LOGNAME in owner
 //     mode. Their names are covered.

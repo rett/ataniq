@@ -314,6 +314,10 @@ file. The reason is in
 knows no such place, so in every mode its instruction file and skills stay in
 the config folder.
 
+The user mode also has four places that the build and test tools of a real
+project look for: `/etc/machine-id`, `/mnt`, `/var/tmp` and `/run/lock`. See
+[The places of the user mode](#the-places-of-the-user-mode).
+
 The fallback is the owner mode: `--uid` and `--gid` are the owner's own ids,
 which the inputs give (non-zero), and `USER` and `LOGNAME` are the owner's login
 name. Two golden files use that mode: `claude-owner-seccomp.golden` and
@@ -361,9 +365,9 @@ what bubblewrap, pasta or the kernel will do with it.
 
 **The source walks and the descriptors.** There is one walk per bind row Ataniq
 supplies and none for anything else, so the walks match the table row for row:
-23 rows in the table today, 25 in the user mode, which supplies the passwd and
-the group file too, 27 in the user mode of claude, which adds the two empty
-covers, and one more for each extra tree placeholder. The
+23 rows in the table today, 27 in the user mode, which supplies the passwd and
+the group file, the machine id and the empty folder at `/mnt` too, 29 in the user
+mode of claude, which adds the two empty covers, and one more for each extra tree placeholder. The
 caller gives them as data (`plan.Options.SourceWalks`, from
 `mountpoints.PlanWalks`), because the plan reads no file system. `Build` refuses
 a row without a walk, a walk for a row of the host or for no row, two walks for
@@ -439,6 +443,7 @@ and its skills.
 | Cover | Root and owner mode | User mode |
 | --- | --- | --- |
 | the managed settings, `/etc/passwd`, `/etc/group`, `/etc/resolv.conf` | holds | holds |
+| `/etc/machine-id` and the empty `/mnt` | not there | holds (the same reasoning, not yet measured) |
 | every read-only mount below `/ataniq` (the guard hook, the probe, the spec, the agent, the git identity, the mailbox) and `/coord` | holds | holds |
 | claude's instruction file and skills | can be removed: `/home/lead/.claude/CLAUDE.md` and `/home/lead/.claude/skills` | holds: `/etc/claude-code/CLAUDE.md` and `/etc/claude-code/.claude/skills` |
 | the empty file and the empty folder at the two places in claude's config folder | not there | can be removed |
@@ -521,7 +526,8 @@ member dispatch inside a managed lead with `member-sandbox-off`. See
 The root is a tmpfs, and what the lead sees is the rows of the bind table
 (`profile.Inputs.Binds`), in this order. "Access" is what the plan asks of
 bubblewrap. The last row, `--remount-ro /`, makes the root read-only; the other
-mounts keep their own access, so the read-write rows and `/tmp` stay writable.
+mounts keep their own access, so the read-write rows and `/tmp` stay writable, and
+in the user mode `/var/tmp` and `/run/lock` too.
 
 | Inside path | Source on the host | Access |
 | --- | --- | --- |
@@ -547,7 +553,7 @@ mounts keep their own access, so the read-write rows and `/tmp` stay writable.
 | the instruction file in that config folder (`CLAUDE.md` or `AGENTS.md`) | the instruction file Ataniq owns; in the user mode of claude the empty file the start made | read-only |
 | `/ataniq/git` | the folder Ataniq owns that holds the git identity file, `config` | read-only |
 | `/work/<project>` | `<state>/leads/<role>/tree`, the lead's own clone | read-write |
-| `/work/<project>/.git/config`, `.git/hooks`, `.git/info` | Ataniq's copy, `<state>/leads/<role>/gitmeta` | read-only |
+| `/work/<project>/.git/config`, `.git/hooks`, `.git/info` | Ataniq's copy, `<state>/leads/<role>/gitmeta`; in the user mode `.git/info` may come from root's folder in `sources.git_info_dir` | read-only |
 | extra placeholders in the tree, if the inputs name any | a host path Ataniq owns | read-only |
 | `/ataniq/mirror/<project>.git` | `<state>/mirrors/<project>.git` | read-only |
 | `/ataniq/qargi` | the Qargi install | read-only |
@@ -558,6 +564,9 @@ mounts keep their own access, so the read-write rows and `/tmp` stay writable.
 | `/coord` | `<state>/pub/<project>`, what the project's coordinators publish | read-only |
 | `/ataniq/assignment`, `/ataniq/projection` | folders written outside the sandbox | read-only |
 | `/ataniq/render`, only if the inputs name `sources.render_gate_dir` | the render broker's gate folder, which holds `render.sock` | read-only, a row only with the opt-in |
+| `/etc/machine-id`, only in the user mode | the file the start wrote with the id made for the lead, never the host's | read-only |
+| `/mnt`, only in the user mode | the empty folder the start made | read-only |
+| `/var/tmp`, `/run/lock`, only in the user mode | a new tmpfs each | read-write |
 
 **The render gate row.** A managed lead reaches the render broker, which holds
 the paid generator keys ([the render broker guide](render-broker.md)), through
@@ -568,8 +577,8 @@ and the folder it names must be exactly the host layout's render gate folder
 (`/run/ataniq-render` with the release names). The bind is read-only, so the
 lead can neither make nor replace a file in the folder; connecting needs only
 search on the folder and write on the socket, which a read-only mount allows.
-The row is the last before the read-only remount, and the profile refuses any
-other row at or below `/ataniq/render`, any other row whose source is, lies in
+The row comes after the others, right before the four of the user mode and the
+read-only remount, and the profile refuses any other row at or below `/ataniq/render`, any other row whose source is, lies in
 or contains the folder, a read-write, file or optional variation of this row
 and a second one. With the same opt-in the launcher adds the render gate group as
 one supplementary group to that start's unit; the group keeps no member, and
@@ -717,7 +726,11 @@ The inside path is required and the inputs give it
 (`profile.Inputs.QargiRecordsInside`), because Qargi's layout names it and the
 profile knows no default; in the golden files it is `/home/lead/.qargi`. The row
 is read-write, so the profile refuses, in every identity mode, a place that is
-the folder of the managed settings, or lies below or above it.
+the folder of the managed settings, or lies below or above it. It also refuses a
+place at or above a tmpfs of the sandbox, such as `/var` or `/run` in the user mode:
+bubblewrap would make the mount point of that tmpfs on the host, in the records
+folder. `profile.ValidateTable` holds every table to this: no tmpfs but the root's
+lies at or below a read-write row.
 
 **The four parent folders.** `/ataniq/requests`, `/ataniq/mailbox`,
 `/ataniq/mail` and `/coord` are in every profile and in its digest, for both
@@ -780,9 +793,79 @@ is absent, or an empty folder that is not a mount point.
 `spec.json`), `/ataniq/agent`, `/ataniq/qargi`, `/ataniq/mirror/<project>.git`,
 `/ataniq/assignment`, `/ataniq/projection`, `/ataniq/requests`,
 `/ataniq/mailbox`, `/ataniq/mail`, `/coord`, `/ataniq/git` (with `config`),
-`/tmp` and `/etc/resolv.conf`. The inside path of the Qargi records is the
+`/tmp` and `/etc/resolv.conf`, and in the user mode `/etc/machine-id`, `/mnt`,
+`/var/tmp` and `/run/lock`. The inside path of the Qargi records is the
 inputs'. The working folder is the tree by default; it may be the home or a
 folder below either.
+
+### The places of the user mode
+
+Build and test tools of a real project look for four places that a bare root
+does not have. Only the user mode has them, for both runtimes
+(`profile.IdentityMode.UserPlaces`). The table, the digest and the plan of the
+other two modes are what they were.
+
+**`/etc/machine-id`** is made up for the lead. It is an HMAC-SHA256 with the
+host's machine id as the key, over a version word
+(`ataniq-lead-machine-id/1`), the project, the lead's role and the path of its
+workspace, each field after its length. The first 16 bytes are the id, with the
+UUID version and variant bits set as systemd sets them in the ids it makes for
+one application (`profile.LeadMachineID`). So a workspace has the same id at
+every start, and two workspaces or two hosts have different ones. The host's id
+is the key and cannot be worked back from it. A scratch start and the
+qualification harness have no workspace of their own, so the state root stands
+for it.
+
+- The start writes the id into its bound folder, exclusively and with mode 0444,
+  as it writes the passwd and the group file, and removes it with them.
+- A host whose own id is missing, a link, unreadable, malformed, all zero or still
+  `uninitialized` refuses the start: a scratch start before any step, a managed
+  one at the holder's first step, before any connection. The starter checks it
+  too. The refusal says that the host's id is not usable and never what the file
+  holds. No log, error, spec or record holds the host's id.
+- The holder works the id out itself and refuses a starter whose spec names
+  another.
+
+**`/mnt`** is an empty folder that nobody can write. The start makes it in its
+bound folder as it makes the empty skills folder, mode 0555, and it is bound
+read-only. That way needs no new kind of row and no writable place, and
+assertion 2 can ask of it what assertion 8 asks of the empty covers. It is a
+folder of its own because a runtime without managed places has no empty skills
+folder.
+
+**`/var/tmp` and `/run/lock`** are each a tmpfs of its own, new and empty at each
+start. `/var` and `/run` themselves lie on the read-only root and hold nothing
+else, so no socket and no folder of the host's is there. Assertion 2 lists both and
+fails the start on any other entry. The one exception is the records folder of the
+lead, when the inputs put it below `/var` or `/run`: the spec names its place
+(`qargi_records`), and the holder compares that with its own inputs. A folder that
+cannot be listed is not checked, which fails the start too. Nothing gives these two
+a size of their own, as nothing gives one to `/tmp` or to `/dev/shm` (a folder
+in bubblewrap's `/dev`, which is a tmpfs too). What bounds all four in a managed
+start is the memory limit of the workload's unit, from the launcher's projects
+file: the kernel counts the pages of a tmpfs against the unit that wrote them.
+A scratch start makes no unit, so there only the kernel's own default holds,
+half of the host's memory for each tmpfs. The four have no common limit there, so
+together they can ask for more memory than the host has.
+
+What is not promised:
+
+- The lead can read its machine id, and so can all it starts. The id is not a
+  secret and proves nothing about the lead.
+- The id follows the path, so a workspace that is built again at the same path
+  has the id of the one before, and a new machine id of the host gives every
+  lead a new one.
+- Two hosts give different ids only when their own ids differ. Machines cloned from
+  one image with the same machine id, and with the same project, role and workspace
+  path, give a lead the same id.
+- `/var/tmp` does not outlive the lead, though on a usual host a file there
+  outlives a restart. What must last belongs in the home or the tree.
+- A lead can cover any of the four in a mount namespace of its own. That holds
+  for what it starts there and for nothing else.
+- Assertion 1 refuses a mount at, above or below a never-mounted path or a path
+  of the holder's. A host that keeps one of those below `/mnt`, `/var/tmp` or
+  `/run/lock` therefore fails every start of this mode. Keep such paths
+  elsewhere.
 
 ## The clone rules and rule G1
 
@@ -828,6 +911,21 @@ partly written, and nothing is replaced. A `Prepare` that fails or is interrupte
 before the move leaves the sibling and no folder in the place: `Check` then
 refuses the start, and the next `Prepare` refuses the leftover with a reason that
 names it, until it is removed by hand.
+
+In the user mode the inputs may name another source for `.git/info` alone:
+`sources.git_info_dir`, a folder of root's outside the workspace that holds the file
+`exclude` and nothing else, with `sources.git_exclude_sha256`, the SHA-256 of that
+file. The row then has the source role `git-info`. Its place and its read-only flag are
+the same, and assertion 7 asks the same of it. The holder and the starter each look at
+the folder before every start and refuse a file of more than 4 KiB, a link, a file
+that its group or others can write and another SHA-256. The starter, which checks as
+the workload user, also refuses a second entry in the folder. Neither looks at the
+lines: the rules on those are the dev agent kit's (`--tree-exclude`). So root can change the
+lead's exclude lines for the next start without a write in the workspace. The rest of the copy stays the source of the other two rows, and it must be
+whole as before. The two keys are refused in the other modes, for a folder in the
+workspace, and beside extra placeholders, whose lines stand in the copy. The profile
+digest tells such a profile from one without the folder. It does not hold the lines: the
+inputs file does, by their SHA-256.
 
 This is a stated difference from the design's text. Revision 4 has the clone's
 `.git/config`, `.git/hooks` and `.git/info` bound from "the same paths, walked
@@ -1014,8 +1112,8 @@ mode of claude, the instruction file and the skills folder in the config folder
 are what the lead is given at the start, not a guarantee about what a running
 lead reads later: the SHA-256 hashes the start-up card carries are of the files
 as they were handed over, not of what lies below the cover once the lead has run.
-The covers whose mount point is on the read-only root (`/etc/passwd`, the
-managed-settings file, every read-only mount below `/ataniq`, `/coord`, and in
+The covers whose mount point is on the read-only root (`/etc/passwd`,
+`/etc/machine-id` and `/mnt` in the user mode, the managed-settings file, every read-only mount below `/ataniq`, `/coord`, and in
 the user mode of claude the instruction file and the skills folder) cannot be
 removed this way. The requests folder, the folder of the outgoing mail and the
 Qargi records are read-write by design, below `/ataniq` too.
@@ -1498,7 +1596,7 @@ says the sandbox as a whole passed or is supported.
 | No. | What is checked | Where |
 | --- | --- | --- |
 | 1 | The attach and control sockets and the holder's state are not visible inside, and the host's recordings folder, when the commands name one. | inside and outside |
-| 2 | The environment inside equals the profile's allowlist (plus `PWD`), and in every identity mode the five capability sets (`CapInh`, `CapPrm`, `CapEff`, `CapBnd`, `CapAmb`) are zero and `NoNewPrivs` is 1. In the user mode the ids inside are the fixed ones, and `/etc/passwd` and `/etc/group` are the sandbox's own files, byte for byte, and read-only. | inside |
+| 2 | The environment inside equals the profile's allowlist (plus `PWD`), and in every identity mode the five capability sets (`CapInh`, `CapPrm`, `CapEff`, `CapBnd`, `CapAmb`) are zero and `NoNewPrivs` is 1. In the user mode the ids inside are the fixed ones, and `/etc/passwd` and `/etc/group` are the sandbox's own files, byte for byte, and read-only. There, too, `/etc/machine-id` has the form of an id made for a lead and is the one of the spec, and `/mnt` is empty: each is a read-only mount of its own, and the folders above it are on the read-only root. `/var/tmp` and `/run/lock` are each a tmpfs of its own, empty at the start and writable, and `/var` and `/run` hold nothing that the start does not put there. | inside |
 | 3 | One host loopback port and one host abstract socket are unreachable. | inside and outside |
 | 4 | A provider host name resolves. Under a policy with an egress proxy the name must not resolve: the lookup fails at once. | inside |
 | 5 | `dev.tty.legacy_tiocsti` is 0, or the seccomp filter is loaded. | inside and outside |
@@ -1823,7 +1921,11 @@ SHA-256 the caller gives (the lead skills, the instruction file, the agent and
 Qargi installs, the probe, the spec, the git identity file and the records).
 The content of a `resolv.conf` derived from the host's is not covered; the fixed
 content of a managed policy's `resolv.conf` is, and so are the passwd and the
-group file of the user mode. That the two covers in the config folder are empty is
+group file of the user mode. The machine id of the user mode is covered by its
+row and by the version word of its rule, not by its value: the value differs by
+host and by workspace, and the digest must not. Assertion 2 and the holder hold
+the value. That `/mnt` is empty is covered by its row, whose source role is
+`empty-mnt`. That the two covers in the config folder are empty is
 covered by their rows, whose source roles are `empty-instructions` and
 `empty-skills`. The digests of the other two modes hold nothing of
 them. The package does not compare the two given
