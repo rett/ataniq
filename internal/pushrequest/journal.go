@@ -298,7 +298,7 @@ type request struct {
 	starts []*start
 	// other holds the runs of the commit that belong to no start, such as one
 	// that somebody started by hand, or is nil. New ones go to
-	// the first request that pushed the commit. They can hold a pass or fail the commit, and never
+	// the oldest request that is known to have pushed the commit. They can hold a pass or fail the commit, and never
 	// pass it.
 	other *start
 	// same is the earlier request that pushed what this one asks for, or nil.
@@ -444,8 +444,8 @@ func (s *state) add(e entry) error {
 		st.word = ""
 		st.many, st.runs, st.line = e.Event == evStartMany, e.Runs, &e
 	case evOther:
-		if !r.pushed || len(e.Runs) == 0 || r.failed() {
-			return errors.New("other runs of a commit that was not pushed or has failed")
+		if (!r.pushed && !r.open) || len(e.Runs) == 0 || r.failed() {
+			return errors.New("other runs of a commit that no push was announced for or that has failed")
 		}
 		s.held[r.New] = true
 		r.other = &start{request: r, at: e.Time, runs: e.Runs, line: &e}

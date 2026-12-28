@@ -168,11 +168,14 @@ func (a *api) runs(ctx context.Context, event, branch, commit string, after int6
 		}
 		moved := page > 1 && *list.Total != total
 		total = *list.Total
+		// A run that came in between two pages moves the rows. Every row is
+		// kept all the same, and the listing as a whole gives no verdict.
 		for _, r := range *list.Runs {
-			if r.ID <= 0 || !isCommitID(r.HeadSHA) || (event != "" && r.Event != event) || (branch != "" && r.HeadBranch != branch) || (commit != "" && r.HeadSHA != commit) ||
-				(len(runs) > 0 && r.ID >= runs[len(runs)-1].ID) {
-				return runs, errNoAnswer
+			if r.ID <= 0 || !isCommitID(r.HeadSHA) || (event != "" && r.Event != event) || (branch != "" && r.HeadBranch != branch) || (commit != "" && r.HeadSHA != commit) {
+				moved = true
+				continue
 			}
+			moved = moved || (len(runs) > 0 && r.ID >= runs[len(runs)-1].ID)
 			runs = append(runs, r)
 		}
 		if moved || len(runs) > total {
