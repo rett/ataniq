@@ -262,7 +262,7 @@ func (j *journal) note(e entry) error {
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
-	if err == nil && created {
+	if err == nil && (created || fi.Size() == 0) {
 		err = syncDir(j.dir)
 	}
 	if err != nil {

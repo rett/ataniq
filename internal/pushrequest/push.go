@@ -347,7 +347,11 @@ func (s *session) start(ctx context.Context, r *request) error {
 		return notRead(ctx, "runs")
 	}
 	for _, run := range before {
-		e.After = max(e.After, run.ID)
+		// A run of this commit that no start owns yet, made by hand,
+		// counts against this start.
+		if run.HeadSHA != r.New {
+			e.After = max(e.After, run.ID)
+		}
 	}
 	// A retry can reveal a late run or a new attempt on a known id.
 	v, err := s.verdictOf(ctx, r.New, r)
@@ -455,7 +459,7 @@ func (s *session) find(ctx context.Context, a *api, r *request) (bool, error) {
 		latest := s.j.state.latest[r.Branch]
 		after := int64(math.MaxInt64)
 		for st := latest; st != nil; st = st.prev {
-			if !st.refused && st.request.New == r.New {
+			if st.request.New == r.New {
 				after = st.after
 			}
 		}
@@ -484,7 +488,7 @@ func (latest *start) owner(run ghRun) *start {
 		if interval == nil {
 			interval = st
 		}
-		if !st.refused && st.request.New == run.HeadSHA {
+		if st.request.New == run.HeadSHA {
 			return st
 		}
 	}
