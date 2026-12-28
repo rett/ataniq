@@ -40,8 +40,9 @@ the push and signing handle files on the laptop.
   that causes it; any other prompt is refused and treated as an incident
   (see [which confirmations to accept](#forwarding-the-agent)).
 - No private key for the authority host or for signing lives on the AI host.
-  The only git-remote keys there are the per-repository deploy keys and the
-  private keys of GitHub Apps.
+  The only git-remote keys there are the per-repository deploy keys. The private
+  key of a [GitHub App](push-request.md#the-github-app) may lie there too: it
+  makes tokens for its one repository.
 
 The owner pulls each authority-host release with `ah-fetch` in their own
 session on the authority host and signs it there. **The release signing key
@@ -208,7 +209,7 @@ Where there is no App, give each repository one deploy key with write access to
 that repository alone. GitHub counts a deploy key as the person who added it: a
 ruleset which that person may bypass does not hold the key.
 
-Keep a deploy key in the pushing account's `~/.ssh`, owned by `PUSH-ACCOUNT`
+Keep the deploy key in the pushing account's `~/.ssh`, owned by `PUSH-ACCOUNT`
 with mode `0600`. Managed lead accounts and every other service account
 must be unable to read it. Use its own ssh alias or remote, never the owner's
 hardened checkout, whose `core.sshCommand` sets `IdentityFile=none`.
@@ -370,8 +371,9 @@ stop signing commits.
 
    Then delete the old private keys where they lived. Check that no file in
    `~/.ssh` or elsewhere on the AI host holds a private key for the git host,
-   the authority host or signing, except the per-repository deploy keys
-   and the keys of GitHub Apps.
+   the authority host or signing, except the per-repository deploy keys.
+   The key of a GitHub App may stay in the one file that the push program's
+   settings name.
 5. **Check what remains usable once the laptop's keys are loaded.**
    `ssh-add -l` lists only the forwarded keys, each with its laptop fingerprint.
    In the owner's checkout, a push without the agent (`env -u SSH_AUTH_SOCK`)
