@@ -2,6 +2,7 @@ package pushrequest
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -51,6 +52,18 @@ type seenRun struct {
 	Branch  string `json:"branch"`
 	Event   string `json:"event"`
 }
+
+// with returns the run with what a later answer adds: a newer attempt, or a
+// field that an incomplete answer left out.
+func (r seenRun) with(run seenRun) seenRun {
+	r.Attempt = max(r.Attempt, run.Attempt)
+	r.Branch = cmp.Or(r.Branch, run.Branch)
+	r.Event = cmp.Or(r.Event, run.Event)
+	return r
+}
+
+// whole reports whether the run can be told from those of a start.
+func (r seenRun) whole() bool { return r.Branch != "" && r.Event != "" }
 
 // entry is one line of the journal. Each event uses some of the fields.
 type entry struct {
@@ -434,11 +447,15 @@ func (s *state) add(e entry) error {
 				return errors.New("a run without an id or a commit")
 			}
 			if known, ok := s.seen[run.ID]; ok {
-				known.Attempt = max(known.Attempt, run.Attempt)
-				run = known
+				run = known.with(run)
 			}
 			s.seen[run.ID] = run
 			s.held[run.Commit] = true
+			// A second candidate holds the commit of the start it counts
+			// against, before a line gives it to that start.
+			if st := s.latest[run.Branch].owner(run); run.Event == eventStart && st != nil && !slices.Contains(st.runs, run.ID) {
+				s.held[st.request.New] = true
+			}
 		}
 	case evHold:
 		s.held[r.New] = true

@@ -99,7 +99,19 @@ func (s *session) writeMissing(ctx context.Context) {
 	if s.p.results == nil {
 		return
 	}
-	for _, o := range slices.Clone(s.j.state.due) {
+	// Checking a pass again can give a new word to another request, so all that
+	// is missing besides the passes is written first.
+	due := slices.Clone(s.j.state.due)
+	slices.SortStableFunc(due, func(a, b Outcome) int {
+		switch {
+		case (a.Word == RunPassed) == (b.Word == RunPassed):
+			return 0
+		case a.Word == RunPassed:
+			return 1
+		}
+		return -1
+	})
+	for _, o := range due {
 		if o.Word == RunPassed {
 			// Recovery must not revive a pass from an obsolete listing.
 			name, _, err := o.result(s.p.s.Project, s.p.s.Role, s.p.seen)

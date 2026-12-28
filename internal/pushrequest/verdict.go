@@ -113,9 +113,13 @@ func (s *session) decideOnce(ctx context.Context, commit string, by map[*request
 func (s *session) saw(r *request, runs ...ghRun) error {
 	var fresh []seenRun
 	for _, run := range runs {
+		now := seenRun{ID: run.ID, Attempt: run.Attempt, Commit: run.HeadSHA, Branch: run.HeadBranch, Event: run.Event}
 		known, ok := s.j.state.seen[run.ID]
-		if !ok || run.Attempt > known.Attempt {
-			fresh = append(fresh, seenRun{ID: run.ID, Attempt: run.Attempt, Commit: run.HeadSHA, Branch: run.HeadBranch, Event: run.Event})
+		if ok {
+			now = known.with(now)
+		}
+		if now != known {
+			fresh = append(fresh, now)
 		}
 	}
 	for part := range slices.Chunk(fresh, maxSeen) {
@@ -129,14 +133,17 @@ func (s *session) saw(r *request, runs ...ghRun) error {
 	return nil
 }
 
-// judge reads one noted run. It journals the newest attempt that the answer
-// named even when the rest of the run could not be read.
+// judge reads one noted run. It journals what the answer adds to the run even
+// when the rest of it could not be read.
 func (s *session) judge(ctx context.Context, a *api, r *request, id int64, event, branch string) (judged, error) {
 	v, readErr := a.judge(ctx, id, event, branch, r.New, s.p.s.Jobs)
-	if run := s.j.state.seen[id]; v.newest > run.Attempt {
-		if err := s.saw(r, ghRun{ID: id, Attempt: v.newest, HeadSHA: run.Commit, HeadBranch: run.Branch, Event: run.Event}); err != nil {
-			return judged{}, err
-		}
+	run, ok := s.j.state.seen[id]
+	if !ok {
+		return judged{}, errors.New("a run of the journal that no line names with its commit")
+	}
+	v.read.ID, v.read.HeadSHA = id, run.Commit
+	if err := s.saw(r, v.read); err != nil {
+		return judged{}, err
 	}
 	if readErr != nil {
 		return judged{}, notRead(ctx, "runs")
@@ -144,9 +151,9 @@ func (s *session) judge(ctx context.Context, a *api, r *request, id int64, event
 	return v, nil
 }
 
-// late reports whether the answer that v came from knew less than an earlier
-// one.
-func (s *session) late(id int64, v judged) bool { return v.newest < s.j.state.seen[id].Attempt }
+// late reports whether v is a stale answer, which must not lift the hold of a
+// newer attempt.
+func (s *session) late(id int64, v judged) bool { return v.read.Attempt < s.j.state.seen[id].Attempt }
 
 // ownRuns returns the runs that the starts of the commit have.
 func (s *state) ownRuns(commit string) map[int64]bool {
@@ -227,6 +234,7 @@ func (s *session) inspectOther(ctx context.Context, requests []*request) (bool, 
 	}
 	pending := false
 	for _, id := range ids {
+		whole := s.j.state.seen[id].whole()
 		v, err := s.judge(ctx, a, keeper, id, "", "")
 		if err != nil {
 			return false, err
@@ -234,7 +242,8 @@ func (s *session) inspectOther(ctx context.Context, requests []*request) (bool, 
 		if v.word == RunFailed {
 			return false, s.record(keeper, keeper.other, id, &v)
 		}
-		if s.late(id, v) {
+		// Only now is it known whether a run listed in part belongs to a start.
+		if !whole || s.late(id, v) {
 			return false, errAgain
 		}
 		pending = pending || v.word == RunWaits
