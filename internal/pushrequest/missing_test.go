@@ -3,9 +3,11 @@ package pushrequest
 import (
 	"context"
 	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -263,6 +265,47 @@ func TestPassBeforeDeletion(t *testing.T) {
 	l.want(l.verdict(r.New), RunPassed)
 	l.s.DeleteMerged = true
 	l.want(l.push(), Pushed, BranchDeleted)
+	var got []Word
+	l.resultWrite = func(f *os.File, b []byte) (int, error) {
+		for _, word := range []Word{RunPassed, BranchDeleted} {
+			if strings.Contains(string(b), `"`+string(word)+`"`) {
+				got = append(got, word)
+			}
+		}
+		return f.Write(b)
+	}
+	l.verdict("")
+	l.must(l.resultsErr)
+	if !slices.Equal(got, []Word{RunPassed, BranchDeleted}) {
+		t.Errorf("written %q", got)
+	}
+}
+
+// TestHeldPassBeforeDeletion: a missing pass that a late answer holds is still
+// owed, so the deletion that follows waits for it.
+func TestHeldPassBeforeDeletion(t *testing.T) {
+	l := withResults(t)
+	r := l.tested("one")
+	run := l.gh.add(eventPush, developBranch, r.New).ghRun
+	l.want(l.push(), Pushed, RunStarted)
+	l.gh.end("success")
+	l.resultWrite = fullDisk
+	l.want(l.verdict(r.New), RunPassed)
+	l.take()
+	l.s.DeleteMerged = true
+	l.resultWrite = nil
+	first := true
+	l.gh.onAny = func(w http.ResponseWriter, q *http.Request) bool {
+		if !first || !strings.HasSuffix(q.URL.Path, "/runs/"+strconv.FormatInt(run.ID, 10)) {
+			return false
+		}
+		first = false
+		return answer(w, run, 1, "in_progress", "")
+	}
+	l.want(l.push(), Pushed, BranchDeleted)
+	if l.resultsErr == nil || len(l.files()) != 0 {
+		t.Fatalf("error %v, files %q", l.resultsErr, l.files())
+	}
 	var got []Word
 	l.resultWrite = func(f *os.File, b []byte) (int, error) {
 		for _, word := range []Word{RunPassed, BranchDeleted} {

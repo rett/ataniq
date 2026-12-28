@@ -30,8 +30,8 @@ func (s *session) verdictOf(ctx context.Context, commit string, mine *request) (
 	return by[mine], err
 }
 
-// errAgain means that what is known of the runs changed during the reading: a
-// new candidate, a newer attempt or a field that was missing.
+// errAgain means that the reading does not fit what is known of the runs: there
+// is a new candidate or a new field, or an answer was behind a known attempt.
 var errAgain = errors.New("the runs changed while they were read")
 
 func (s *session) decide(ctx context.Context, commit string, by map[*request]judged) error {

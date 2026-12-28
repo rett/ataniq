@@ -31,7 +31,8 @@ type results struct {
 	write func(*os.File, []byte) (int, error)
 	// behind are the requests with a result that is missing in the folder.
 	behind map[string]bool
-	// missing is set while the missing results are written.
+	// missing is set while the missing results are written. What is found then
+	// must wait for its place in the journal's order, so record writes nothing.
 	missing bool
 	err     error
 }
@@ -116,6 +117,10 @@ func (s *session) writeMissing(ctx context.Context) {
 			r := s.j.state.byNonce[o.line.Nonce]
 			v, err := s.verdictOf(ctx, o.New, r)
 			if err != nil || v.word != RunPassed || v.line != o.line {
+				// A pass that is only held is still owed, and comes first.
+				if r.final() && !r.failed() && r.knownRun().line == o.line && s.j.state.failure(o.New) == nil {
+					s.p.results.behind[o.Nonce] = true
+				}
 				continue
 			}
 		}
