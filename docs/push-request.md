@@ -677,8 +677,11 @@ moves on to another content of that path, or the older one stays accepted.
 - **A run on `develop` that never comes.** A commit message can tell GitHub to
   skip the runs of a push. The word becomes `run-broken` (`start-lost`).
 - **`stopped` with an error about the journal.** The journal is never repaired
-  by guessing. Only a last line that a crash cut off is removed. Do not delete the
-  journal, and do not move it away: it is what makes a push happen once.
+  by guessing. A command that writes removes a last line cut off by a
+  crash. If it is the only line, it must match the beginning of a first
+  entry this program writes for the configured project, role and remote.
+  `status` and `check` ignore a repairable line and leave the file alone.
+  Do not delete or move the journal. It makes a push happen once.
 - **`stopped` because the journal is full.** It holds at most 64 MiB. In the last 1 MiB
   `push` and `push again` stop before they do anything. Keep the journal, stop pushing,
   and try to settle what is open with `verdict`. The reserve can run out before

@@ -30,7 +30,8 @@
   This includes final results found while checking other requests. A file
   with a final word can be recovered by `push` or `verdict` with that option.
   Keep it until the journal records its delivery nonce. The journal belongs to
-  one project, role and remote. The program checks names against the mailbox
+  one project, role and remote. A writable command can remove a cut-off
+  first line that matches that journal. The program checks names against the mailbox
   rules. A full journal stops new pushes and can limit recovery.
   Nothing starts it yet and it is in no release: the coordinating lead or the
   owner builds and runs it by hand.

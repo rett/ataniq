@@ -167,7 +167,7 @@ func openJournal(s Settings, writable bool, now func() time.Time) (*journal, err
 		return nil, fmt.Errorf("the journal: %w", err)
 	}
 	whole := bytes.LastIndexByte(data, '\n') + 1
-	if len(data) > 0 && whole == 0 {
+	if len(data) > 0 && whole == 0 && !firstLinePrefix(s, data) {
 		return nil, errors.New("the journal has no whole line to identify it")
 	}
 	j.size = whole
