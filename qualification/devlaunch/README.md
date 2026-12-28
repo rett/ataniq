@@ -2538,6 +2538,23 @@ workload user, in the workspace, and outside those printed steps no agent runs
 the prepare mode on a host. The stamp is the last write, only after the prepare
 step exited 0, and a later re-provision starts by root removing it.
 
+The first command checks the project's installed `lead.json` before anything
+changes. For `--write` the name must be free. Even a dangling link stops the
+step. For `--update` the file must still be a regular file with the SHA-256
+printed in the command. A link fails even if it points to the same bytes.
+The check comes first in `workspace`, `agent` and `inputs` whenever those steps
+are printed. It runs again just before the last command of `inputs`. Type that
+check even when a copy failed. If the check stops, the shell exits with status 1.
+Do not type the remaining commands. Check which lead is installed and print
+the steps again. Never remove a definition to make a check pass.
+
+Do one change at a time. The check takes no lock. If you pause, start the
+step again from its first command. A failed rename still allows a retry
+because `lead.json` gets its name last. After success the same check stops
+even on your own change, unless an update left exactly the same bytes.
+Use `check` to read back the files after a successful install. The later
+steps need no copy of the old file.
+
 Both profiles print the sixteen steps of this table. The Claude lead's prints
 eleven more, five before the stamp and six after the start: see
 [The owner's sign-in](#the-owners-sign-in). With `--capture-disposable` it
@@ -3193,9 +3210,11 @@ workspace:
 - the installed `lead.json`, which must be one line in the form this kit writes,
   for the project of `--project`, the layout role `lead` and the workspace of
   the project's line in the projects file, with a card for the provider
-  `claude`. The kit keeps only its `inputs.runtime_version`, the SHA-256 of its
-  settings and whether its sources name a `--tree-exclude` file, and prints none of
-  it.
+  `claude`. The kit reads its `inputs.runtime_version`, the SHA-256 of its
+  settings and whether its sources name a `--tree-exclude` file. It takes the
+  SHA-256 of the whole file before and after these reads and refuses if the
+  two differ. The [printed checks](#the-steps) use that digest, including
+  when the settings stay the same.
 
 `OUT` gets the same files as with `--write`. The steps are these, in order:
 
@@ -3617,7 +3636,7 @@ A refusal prints `refused: CODE DETAIL` before anything was made:
 - `stamp`: the stamp is a link or not an empty regular file, or it is not
   root's with one link and mode 0644 or stricter, or has a setuid, setgid or
   sticky bit;
-- `installed`: the installed `lead.json` is missing, a link or not readable, is
+- `installed`: the installed `lead.json` changed during the read, is missing, a link or not readable, is
   not in the form this kit writes, names another project, layout role or
   workspace, or is not a Claude lead's;
 - `sample`: the sample write's `ROOT` is `/`, is not a folder at its physical

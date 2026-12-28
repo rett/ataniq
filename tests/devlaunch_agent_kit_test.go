@@ -543,10 +543,12 @@ func dlakWant(t *testing.T, a dlakAgent, v dlakVals) map[string][]string {
 	pasta := c.agents + "/tools/pasta"
 	staged := `printf '%s\n' ` + skillSum + `'MANIFEST_SHA256  lead.skills.json' 'INSTRUCTION_SHA256  instructions.md' | sha256sum --check --strict `
 	settings, identity, lead := src+"/managed-settings.json", src+"/git-identity/config", d+"/lead.json"
+	guard := dlakPlanCheck(lead, "")
 	files := d + "/lead.json " + src + "/managed-settings.json " + set + "/instructions.md " + manifest + skillFile + " " + src + "/git-identity/config " + hook + " " + agent
 	want := map[string][]string{
 		"after": nil,
 		"workspace": {
+			guard,
 			"mkdir -m 0700 -- " + v.ws,
 			"chown -- " + v.uid + ":" + v.gid + " " + v.ws,
 			w + " mkdir state run state/mirrors state/leads state/leads/lead state/mailbox state/mailbox/lead state/pub state/pub/" + v.project,
@@ -562,6 +564,7 @@ func dlakWant(t *testing.T, a dlakAgent, v dlakVals) map[string][]string {
 			w + " touch state/leads/lead/tree/.git/info/exclude",
 		},
 		"agent": {
+			guard,
 			"install -d -o root -g root -m 0755 " + c.agents + " " + c.agents + "/" + a.dir + " " + c.agents + "/" + a.hookDir + " " + c.agents + "/tools",
 			"install -T -o root -g root -m 0600 " + v.out + "/" + a.exe + " " + agent + ".new",
 			"install -T -o root -g root -m 0600 " + v.out + "/guard-hook " + hook + ".new",
@@ -569,6 +572,7 @@ func dlakWant(t *testing.T, a dlakAgent, v dlakVals) map[string][]string {
 			dlakPlace("0555", [2]string{"AGENT_SHA256", agent}, [2]string{"HOOK_SHA256", hook}, [2]string{"PASTA_SHA256", pasta}),
 		},
 		"inputs": slices.Concat([]string{
+			guard,
 			"install -d -o root -g root -m 0755 " + c.inputs + " " + d + " " + src + " " + src + "/git-identity " + src + "/assignment " + src + "/projection",
 			"test ! -L " + src + "/skills && test ! -L " + insTree + " && test ! -L " + sets + " && install -d -o root -g root -m 0555 " + src + "/skills " + insTree + " " + sets,
 			"stage=$(mktemp -d -- " + sets + "/.new.XXXXXXXX)",
@@ -582,6 +586,7 @@ func dlakWant(t *testing.T, a dlakAgent, v dlakVals) map[string][]string {
 			"install -T -o root -g root -m 0600 " + v.out + "/managed-settings.json " + settings + ".new",
 			"install -T -o root -g root -m 0600 " + v.out + "/git-identity.config " + identity + ".new",
 			"install -T -o root -g root -m 0600 " + v.out + "/lead.json " + lead + ".new",
+			guard,
 			dlakPlace("0644", [2]string{"SETTINGS_SHA256", settings}, [2]string{"IDENTITY_SHA256", identity}, [2]string{"LEAD_SHA256", lead}),
 		}),
 		"check": {
@@ -3762,7 +3767,8 @@ func dlakUpdatePrompt(t *testing.T) {
 }
 
 // dlakUpdateSteps: the update's steps are the table's, their commands are the
-// first mode's but for the lock, and the after step says the form.
+// first mode's but for the lock and the check of the installed file, and
+// the after step says the form.
 func dlakUpdateSteps(t *testing.T) {
 	var kit [][2]string
 	for _, l := range dlakBlock(string(dlakRead(t, dlakScript)), "K_UPDATE_WHO") {
@@ -3779,6 +3785,9 @@ func dlakUpdateSteps(t *testing.T) {
 		t.Fatal("the first mode's inputs step has no lock line to leave out")
 	}
 	for _, u := range dlakUpdates {
+		guard := dlakPlanCheck(dlakConstsOf(t).inputs+"/"+dlakSample+"/lead.json", dlakSha(dlakRead(t, u.installed)))
+		want["agent"][0] = guard
+		want["inputs"][0], want["inputs"][len(want["inputs"])-2] = guard, guard
 		generic := dlakGeneric(t, dlakClaude, func(name string) string { return u.golden(t, name) }, u.golden(t, "STEPS"))
 		steps := dlakSteps(generic)
 		var got [][2]string
@@ -4515,6 +4524,12 @@ func dlakRootSteps(t *testing.T) {
 			t.Errorf("%s: the inputs step does not end with lead.json: %s", o.what, last)
 		}
 		for i, cmd := range inputs[:len(inputs)-1] {
+			if i == 0 || i == len(inputs)-2 {
+				if cmd != dlakPlanCheck(d+"/lead.json", dlakInstalledSum(t, o.what)) {
+					t.Errorf("%s: command %d of inputs must check the original lead.json: %s", o.what, i+1, cmd)
+				}
+				continue
+			}
 			if strings.Contains(cmd, " "+d+"/lead.json") && cmd != "install -T -o root -g root -m 0600 OUT/lead.json "+d+"/lead.json.new" {
 				t.Errorf("%s: command %d of inputs names lead.json: %s", o.what, i+1, cmd)
 			}
@@ -4633,21 +4648,40 @@ func dlakRootHostOf(t *testing.T, a dlakAgent, sample ...string) dlakRootHost {
 	return h
 }
 
-// run runs the first n commands (all for n below 0) of a step in one shell, as root would type
-// them, and stops at the first that fails. install loses -o and -g, which only
-// root can give, and makes a folder writable for its owner; rm may enter a
-// read-only folder. Both are root's rights that the test's user lacks.
+// run tests the first n commands (all for n below 0). Some copy and rename
+// cases deliberately start with old files or even a directory at lead.json.
+// First require the full write step to stop without a change in those cases.
+// Then exercise the copy commands separately over the same files.
 func (h dlakRootHost) run(t *testing.T, id string, n int) (string, string, int) {
 	t.Helper()
 	cmds := dlakStepByID(h.steps, id).cmds
 	if n >= 0 {
 		cmds = cmds[:n]
 	}
+	if id == "agent" || id == "inputs" {
+		if _, err := os.Lstat(filepath.Join(h.host, h.installed(t)["lead.json"])); err == nil {
+			before := dlakSnapshot(t, h.host)
+			out, errOut, code := h.runCommands(t, cmds)
+			if code != 1 || out != "" || errOut != dlakWriteStop+"\n" || !maps.Equal(before, dlakSnapshot(t, h.host)) {
+				t.Fatalf("%s did not stop before changing files: exit %d, %q, %q", id, code, out, errOut)
+			}
+			guard := dlakPlanCheck(dlakConstsOf(t).inputs+"/"+dlakSample+"/lead.json", "")
+			cmds = slices.DeleteFunc(slices.Clone(cmds), func(c string) bool { return c == guard })
+		}
+	}
+	return h.runCommands(t, cmds)
+}
+
+// runCommands stops at the first failure. install loses -o and -g, which only
+// root can give, and makes a folder writable for its owner; rm may enter a
+// read-only folder. Both are root's rights that the test's user lacks.
+func (h dlakRootHost) runCommands(t *testing.T, cmds []string) (string, string, int) {
+	t.Helper()
 	text := strings.Join(cmds, " || exit 1\n") + " || exit 1\n"
 	c := dlakConstsOf(t)
 	text = strings.NewReplacer(c.inputs, h.conf+"/sandbox-inputs", c.agents, h.libs, dlakSampleVals.pasta+" ", h.host+"/pasta ").Replace(text)
 	if strings.Contains(text, " /etc/") || strings.Contains(text, " /usr/") {
-		t.Fatalf("the step %s names a folder of the host: %s", id, text)
+		t.Fatalf("the step names a folder of the host: %s", text)
 	}
 	noMove := h.noMove
 	if noMove == "" {
