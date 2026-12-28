@@ -297,11 +297,11 @@ func (s *session) after(ctx context.Context, asked *request, noted bool) error {
 	if n := len(r.starts); n > 0 && (r.starts[n-1].found() || r.starts[n-1].many || r.starts[n-1].refused) {
 		before := r.knownRun()
 		v, err := s.verdictOf(ctx, r.New, r)
-		if asked == r && (err == nil || before.word == RunFailed) {
-			return nil
-		}
 		if err != nil {
-			if s.j.state.failure(r.New) != nil {
+			if asked == r && before.word == RunFailed {
+				return nil
+			}
+			if asked != r && s.j.state.failure(r.New) != nil {
 				o.Noted = true
 			}
 			return p.finish(o, err)
@@ -309,7 +309,10 @@ func (s *session) after(ctx context.Context, asked *request, noted bool) error {
 		if v.word == RunWaits && before.word == RunStarted && v.detail == "running" && !v.held {
 			v = before
 		}
-		return s.sayRun(r, v, true)
+		if asked == r && before.word == v.word {
+			return nil
+		}
+		return s.sayRun(r, v, before.word == v.word)
 	}
 	// Even an unlisted start can belong to a commit that failed elsewhere.
 	if len(r.starts) > 0 {
@@ -630,8 +633,8 @@ func (r *request) knownRun() judged {
 
 // Verdict asks GitHub for the state of the runs that the journal notes, and
 // how a push or a deletion ended that is not clear. It pushes, deletes and starts
-// nothing. Without a commit it also checks earlier passes for late runs,
-// but leaves unchanged final words out of the output.
+// nothing. Without a commit it skips settled merges and their heads,
+// and leaves unchanged final words out of the output.
 func (p *Program) Verdict(ctx context.Context, commit string) error {
 	unlock, err := p.lock()
 	if err != nil {
@@ -682,9 +685,16 @@ func (p *Program) Verdict(ctx context.Context, commit string) error {
 		}
 	}
 	s.writeMissing(ctx)
-	// Only outputs of this verdict share a reading. No effect follows.
+	var skip map[string]bool
+	if commit == "" {
+		skip = s.j.state.settledMerges(targets)
+	}
+	// Only outputs of this verdict share a reading. No push or start follows.
 	decisions := map[string]decision{}
 	for _, r := range targets {
+		if skip[r.New] {
+			continue
+		}
 		d, ok := decisions[r.New]
 		if !ok {
 			d.by = map[*request]judged{}
@@ -710,6 +720,24 @@ func (p *Program) Verdict(ctx context.Context, commit string) error {
 		return p.finish(Outcome{New: commit}, refuse(NoRun, "nothing-noted"))
 	}
 	return nil
+}
+
+// A merge and its head leave the polling set together. A held pass
+// or another push of either commit without a final word keeps both in.
+func (s *state) settledMerges(targets []*request) map[string]bool {
+	pending := map[string]bool{}
+	for _, r := range targets {
+		if !r.final() || (s.held[r.New] && !r.failed()) {
+			pending[r.New] = true
+		}
+	}
+	skip := map[string]bool{}
+	for _, r := range targets {
+		if r.Kind == KindDevelop && !pending[r.Head] && !pending[r.New] {
+			skip[r.Head], skip[r.New] = true, true
+		}
+	}
+	return skip
 }
 
 // final reports whether the request has a pass or a permanent failure.

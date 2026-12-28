@@ -53,7 +53,8 @@ ataniq-push-request --settings FILE status [COMMIT]
 - `push` makes all checks and then the push. A repeat gives the noted outcome,
   checks the runs again and finishes any open work, including deletion of a
   [merged branch](#the-branch-of-a-merged-feature). It never repeats a
-  confirmed push.
+  confirmed push. If a repeat finds a different run verdict, it prints
+  that word after `pushed`.
 - `push NONCE` is `push` for the request with this nonce only. When the newest
   request on the branch has another one, nothing is pushed or noted and no result is
   written. The word is `no-request` with the detail `other-nonce`.
@@ -61,6 +62,10 @@ ataniq-push-request --settings FILE status [COMMIT]
   whose run gave no verdict. It pushes nothing.
 - `verdict` asks GitHub how the noted runs stand, and how a push or a deletion
   ended that is not clear. It pushes, deletes and starts nothing.
+  Once a merge has reached `develop` and every push of both its head and
+  the merge has a final run verdict, bare `verdict` leaves both commits out.
+  A pass on hold still needs checking. Use `verdict COMMIT` to check a
+  particular commit even after the merge.
 - `status` shows what the journal holds and asks nobody.
 
 A command takes these words, full commit ids and the nonce of a request, nothing else. There is no
@@ -425,7 +430,7 @@ message to the reader. `for_review` names
 | `branch-kept` | The merge was pushed to `develop`, and the feature branch may still be on GitHub. Nothing to do. The operator looks after it |
 | `no-request` | There is no branch `ataniq/requests`, or with `other-nonce` its newest request is not the one that `push NONCE` named |
 | `busy` | Another start of the program is at work |
-| `not-read` | GitHub could not be read. This says nothing about the commit, and a `pushed` before it stays true. Wait: the same request can be tried again |
+| `not-read` | GitHub could not be read. This says nothing about the commit, and a `pushed` before it stays true. Retry a temporary error. See below if the history is gone |
 | `stopped` | The program had to stop. Wait: the operator looks |
 
 **The same commit asked for again.** A request with a new nonce for a commit that
@@ -624,7 +629,12 @@ moves on to another content of that path, or the older one stays accepted.
 - **`unclear`.** `not-read` and `not-there`: try `verdict` or `push` again. When
   it stays `not-there`, GitHub refuses the push, for example by a branch rule or
   because the key may not write. `other-commit`: somebody else moved the branch.
-  Look at it by hand. When a later request pushed to the branch meanwhile, the
+  Check the branch by hand. Even a new request with the right `old` for
+  the same branch and commit must settle the earlier push first. If the
+  branch now holds an ancestor of the requested tip, the lead can ask
+  for a new commit on top of that tip. Or the owner can push the exact
+  requested tip by hand and use `verdict COMMIT` to settle the old request.
+  When a later request pushed to the branch meanwhile, the
   earlier one stays `unclear` for good, and the branch is kept after its merge
   (`request-open`): delete it by hand.
 - **`branch-kept`.** With `not-read`, `unclear` or `not-made` start the same `push`
@@ -636,7 +646,14 @@ moves on to another content of that path, or the older one stays accepted.
   working on another branch holds the pass, even when the program cannot
   tell which of several runs it started. A failure is final under every
   name and nonce. `status` applies the same rule to the journal alone.
-  Bare `verdict` checks old passes again and leaves unchanged ones out.
+  Bare `verdict` checks passes outside settled merges again and leaves
+  unchanged ones out.
+- **When `not-read` persists.** A deleted run, a run with more than 20
+  attempts or a history GitHub no longer supplies in full can keep the
+  commit from passing under any name. Retrying cannot recover lost history.
+  The lead makes a new commit, for example by amending the message, and
+  asks for that one. Bare `verdict` still checks the unmerged commit.
+  Use `verdict COMMIT` to check just the new one.
 - **`run-broken`.** Look at the run, then `push again COMMIT`. All run ids stay
   noted. If any of them failed a test, the commit stays failed.
 - **A start without a run.** GitHub gives a start no number that the program

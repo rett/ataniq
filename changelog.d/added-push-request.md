@@ -21,7 +21,9 @@
   with a fixed word. When its settings say so, it deletes a feature branch once the
   merge is in `develop` there and nothing more was asked for or pushed to it.
   The commands are `check`, `push`, `push NONCE` for one request only,
-  `push again COMMIT`, `verdict` and `status`.
+  `push again COMMIT`, `verdict [COMMIT]` and `status`. A repeat reports a
+  changed run verdict. Bare `verdict` skips a pushed merge and its head
+  once both have final verdicts.
   With `--results DIR`, for all but `check` and `status`, it also writes each
   outcome of a request as a file that `ataniq-intake deliver --kind result`
   takes, with the nonce of the request in it, and delivers nothing itself.
