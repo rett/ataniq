@@ -251,6 +251,34 @@ func TestPushedBeforeTheRest(t *testing.T) {
 	}
 }
 
+// TestPassBeforeDeletion: a missing pass comes before a missing deletion of the
+// same request that was made after it.
+func TestPassBeforeDeletion(t *testing.T) {
+	l := withResults(t)
+	r := l.tested("one")
+	l.gh.add(eventPush, developBranch, r.New)
+	l.want(l.push(), Pushed, RunStarted)
+	l.gh.end("success")
+	l.resultWrite = fullDisk
+	l.want(l.verdict(r.New), RunPassed)
+	l.s.DeleteMerged = true
+	l.want(l.push(), Pushed, BranchDeleted)
+	var got []Word
+	l.resultWrite = func(f *os.File, b []byte) (int, error) {
+		for _, word := range []Word{RunPassed, BranchDeleted} {
+			if strings.Contains(string(b), `"`+string(word)+`"`) {
+				got = append(got, word)
+			}
+		}
+		return f.Write(b)
+	}
+	l.verdict("")
+	l.must(l.resultsErr)
+	if !slices.Equal(got, []Word{RunPassed, BranchDeleted}) {
+		t.Errorf("written %q", got)
+	}
+}
+
 // TestNotAskedFor: a start without the option notes nothing about results, and a
 // later one with it does not make up for a result that nobody wanted.
 func TestNotAskedFor(t *testing.T) {

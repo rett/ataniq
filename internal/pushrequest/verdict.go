@@ -30,7 +30,8 @@ func (s *session) verdictOf(ctx context.Context, commit string, mine *request) (
 	return by[mine], err
 }
 
-// errAgain means that a new candidate or a newer attempt overtook the reading.
+// errAgain means that what is known of the runs changed during the reading: a
+// new candidate, a newer attempt or a field that was missing.
 var errAgain = errors.New("the runs changed while they were read")
 
 func (s *session) decide(ctx context.Context, commit string, by map[*request]judged) error {
@@ -243,10 +244,11 @@ func (s *session) inspectOther(ctx context.Context, requests []*request) (bool, 
 			return false, s.record(keeper, keeper.other, id, &v)
 		}
 		// Only now is it known whether a run listed in part belongs to a start.
-		if !whole || s.late(id, v) {
-			return false, errAgain
-		}
+		again = again || !whole || s.late(id, v)
 		pending = pending || v.word == RunWaits
+	}
+	if again {
+		return false, errAgain
 	}
 	return pending, nil
 }
@@ -325,7 +327,7 @@ func (s *session) record(r *request, st *start, id int64, v *judged) error {
 	}
 	v.line = st.line
 	s.p.step("verdict-noted")
-	if s.p.results != nil && e.For != "" {
+	if s.p.results != nil && !s.p.results.missing && e.For != "" {
 		s.p.writeResult(r.runOutcome(*v))
 	}
 	return nil
