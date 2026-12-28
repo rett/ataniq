@@ -31,6 +31,9 @@ type results struct {
 	write func(*os.File, []byte) (int, error)
 	// behind are the requests with a result that is missing in the folder.
 	behind map[string]bool
+	// held are the requests that are behind only for a pass that is held. A word
+	// about their runs settles that pass, so it does not wait.
+	held map[string]bool
 	// missing is set while the missing results are written. What is found then
 	// must wait for its place in the journal's order, so record writes nothing.
 	missing bool
@@ -48,7 +51,7 @@ func (p *Program) WriteResults(dir string) error {
 	if err := checkResults(dir); err != nil {
 		return err
 	}
-	p.results = &results{dir: dir, write: (*os.File).Write, behind: map[string]bool{}}
+	p.results = &results{dir: dir, write: (*os.File).Write, behind: map[string]bool{}, held: map[string]bool{}}
 	return nil
 }
 
@@ -76,11 +79,12 @@ func (p *Program) writeResult(o Outcome) {
 	case err != nil:
 	case name == "" || (o.line != nil && p.journal.state.written[delivery]):
 		return
-	case r.behind[asked]:
+	case r.behind[asked] && !(r.held[asked] && (o.Word == RunPassed || o.Word == RunFailed)):
 		err = errors.New("an earlier result of the request is missing")
 	default:
 		err = r.put(name, body)
-		r.behind[asked] = err != nil && o.line != nil
+		// What waited for a held pass is written by the next start.
+		r.behind[asked] = r.held[asked] || (err != nil && o.line != nil)
 	}
 	if err != nil {
 		r.err = errors.Join(r.err, fmt.Errorf("the result of %s was not written: %w", o.Word, err))
@@ -119,7 +123,9 @@ func (s *session) writeMissing(ctx context.Context) {
 			if err != nil || v.word != RunPassed || v.line != o.line {
 				// A pass that is only held is still owed, and comes first.
 				if r.final() && !r.failed() && r.knownRun().line == o.line && s.j.state.failure(o.New) == nil {
-					s.p.results.behind[o.Nonce] = true
+					res := s.p.results
+					res.held[o.Nonce] = !res.behind[o.Nonce] || res.held[o.Nonce]
+					res.behind[o.Nonce] = true
 				}
 				continue
 			}

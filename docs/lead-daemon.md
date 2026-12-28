@@ -661,6 +661,10 @@ every check above.
   of the waiver-uses record. It keeps that limit across launcher restarts on
   the same boot. For a start from an older build it can only measure the time
   left when it opens the record.
+- After the first start with `boot_limit_ns`, a launcher from before this field
+  does not trust the waiver-uses record. It refuses every start with
+  `record-rollback` and does not watch the expiry. Deploy a build that knows the
+  field to repair this. Do not edit or remove the record.
 - Format 2 of `lead-handover.v1` carries each lead's original wall and boot
   deadlines. The new daemon checks the boot identity and refuses a boot limit
   already due at writing or more than seven days away. It checks both deadlines

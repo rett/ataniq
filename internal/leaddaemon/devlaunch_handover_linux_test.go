@@ -408,6 +408,37 @@ func TestDevLaunchHandoverWrite(t *testing.T) {
 		}
 	})
 
+	t.Run("LeadCameDue", func(t *testing.T) {
+		f := handoverPlace(t)
+		h := handoverOf(t, 2)
+		h.Leads[0].Waiver.BootLimitNS = handoverTestNow
+		due, kept := h.Leads[0].Secret, h.Leads[1].Role
+		if err := f.write(h); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Trim(string(due.bytes()), "\x00") != "" {
+			t.Error("the secret of the lead that came due is still held")
+		}
+		got, err := f.take(handoverTestWant)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer got.wipe()
+		if len(got.Leads) != 1 || got.Leads[0].Role != kept {
+			t.Errorf("the file holds %d leads, want only the one that is not due", len(got.Leads))
+		}
+
+		f = handoverPlace(t)
+		h = handoverOf(t, 1)
+		h.Leads[0].Waiver.BootLimitNS = handoverTestNow
+		if err := f.write(h); err == nil {
+			t.Error("a file without a lead was written")
+		}
+		if names := handoverNames(t, f); len(names) != 0 {
+			t.Errorf("the folder holds %v", names)
+		}
+	})
+
 	t.Run("NameTaken", func(t *testing.T) {
 		for _, name := range []string{handoverTmpName, handoverName} {
 			f := handoverPlace(t)
