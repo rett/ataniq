@@ -2548,12 +2548,23 @@ check even when a copy failed. If the check stops, the shell exits with status 1
 Do not type the remaining commands. Check which lead is installed and print
 the steps again. Never remove a definition to make a check pass.
 
-Do one change at a time. The check takes no lock. If you pause, start the
-step again from its first command. A failed rename still allows a retry
-because `lead.json` gets its name last. After success the same check stops
-even on your own change, unless an update left exactly the same bytes.
-Use `check` to read back the files after a successful install. The later
-steps need no copy of the old file.
+Do one change at a time. The check takes no lock and covers only this
+project's `lead.json`. Every project of the same version shares the agent,
+the guard hook and the copy of pasta. An older `agent` step can replace
+another project's hook even when the check passes. Print the steps for
+all those projects from the same checkout. Never type an older `agent` step.
+
+If you pause during `agent` or `inputs`, start that step again from its first
+command. A failed rename still allows a retry because `lead.json` gets its
+name last. After success the same check stops even on your own change,
+unless an update left exactly the same bytes. Use `check` to read back the
+files after a successful install. The later steps need no copy of the old file.
+
+If `workspace` stops after making the folder, stop and report the last
+command that succeeded. The step needs a new folder and its `mkdir` will
+fail on the existing one. Leave the half-made workspace in place for the
+owner to check. Retry the whole step only once the owner has cleared the
+name or chosen a fresh workspace and the steps have been printed for it.
 
 Both profiles print the sixteen steps of this table. The Claude lead's prints
 eleven more, five before the stamp and six after the start: see
