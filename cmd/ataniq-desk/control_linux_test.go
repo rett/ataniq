@@ -594,17 +594,57 @@ func (f *controlFixture) writeLead(c net.Conn, br *bufio.Reader, frames []wire.F
 var styleSequence = regexp.MustCompile("\x1b\\[[0-9;]*m")
 
 func (f *controlFixture) line(row int) string {
+	line, _ := f.painted(row)
+	return line
+}
+
+// wholeLine is line for a single look at a live terminal, which hands a paint
+// over in pieces. A row above the last is whole once the next cursor move is
+// there.
+func (f *controlFixture) wholeLine(row int) string {
+	f.t.Helper()
+	var line string
+	waitFor(f.t, fmt.Sprintf("the whole of row %d", row), func() (whole bool) {
+		line, whole = f.painted(row)
+		return whole
+	})
+	return line
+}
+
+// painted returns what was painted last on a row, and whether a cursor move
+// follows it.
+func (f *controlFixture) painted(row int) (string, bool) {
 	text := f.screen.String()
 	at := fmt.Sprintf("\x1b[%d;1H", row)
 	i := strings.LastIndex(text, at)
 	if i < 0 {
-		return ""
+		return "", false
 	}
 	rest := text[i+len(at):]
-	if next := cursorMove.FindStringIndex(rest); next != nil {
+	next := cursorMove.FindStringIndex(rest)
+	if next != nil {
 		rest = rest[:next[0]]
 	}
-	return strings.TrimSpace(styleSequence.ReplaceAllString(rest, ""))
+	return strings.TrimSpace(styleSequence.ReplaceAllString(rest, "")), next != nil
+}
+
+func TestWholeLine(t *testing.T) {
+	f := &controlFixture{t: t, screen: &sink{}}
+	add := func(s string) {
+		f.screen.mu.Lock()
+		defer f.screen.mu.Unlock()
+		f.screen.buf.WriteString(s)
+	}
+	add("\x1b[2;1H\x1b")
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		add("[1mlive output\x1b[0m\x1b[3")
+		time.Sleep(20 * time.Millisecond)
+		add(";1Hnext")
+	}()
+	if got := f.wholeLine(2); got != "live output" {
+		t.Fatalf("read %q", got)
+	}
 }
 
 var cursorMove = regexp.MustCompile("\x1b\\[[0-9]+;[0-9]+H")
