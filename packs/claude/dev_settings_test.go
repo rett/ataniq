@@ -140,6 +140,72 @@ func TestDevGuardHook(t *testing.T) {
 	}
 }
 
+// TestDevGuardHookAgents: a call of an agent goes unchanged to Qargi's guard, and
+// only its status 0 lets the call pass. A call of the lead never gets there.
+func TestDevGuardHookAgents(t *testing.T) {
+	const fixed = "guard=/ataniq/qargi/bin/qargi\n"
+	text, err := os.ReadFile(devProfile + "guard-hook")
+	if err != nil || bytes.Count(text, []byte(fixed)) != 1 {
+		t.Fatalf("no line %q in the hook: %v", fixed, err)
+	}
+	const (
+		agent  = `{"session_id":"s","agent_id":"a1","agent_type":"worker","tool_name":"Bash","tool_input":{"command":"printf '%s\\n' \"$HOME\" \u0001"}}`
+		spaced = "{\n\t\"agent_type\" : \"worker\",\r\n\t\"tool_name\": \"Read\"\n}\n"
+		broken = "{\"agent_type\"\n:\"worker\"}\n"
+		lead   = `{"session_id":"s","tool_name":"Grep","tool_input":{"pattern":"agent_type","command":"echo \"agent_type\":\"worker\""}}`
+	)
+	cases := []struct {
+		name, guard, input string
+		asked, allowed     bool
+	}{
+		{"allowed", "exit 0", agent, true, true},
+		{"allowed, over several lines", "exit 0", spaced, true, true},
+		{"the key alone on a line", "exit 0", broken, true, true},
+		{"output of the guard", "echo '{\"permissionDecision\":\"allow\"}'; exit 0", agent, true, true},
+		{"refused", "echo no >&2; exit 2", agent, true, false},
+		{"refused, over several lines", "exit 2", spaced, true, false},
+		{"a status that the client would let pass", "exit 1", agent, true, false},
+		{"killed", "kill -9 $$", agent, true, false},
+		{"missing", "", agent, false, false},
+		{"the lead's own call", "exit 2", lead, false, true},
+		{"the lead's own call without a guard", "", lead, false, true},
+		{"the test word of an agent", "exit 0", strings.Replace(agent, "printf", "ataniqguardprobe", 1), false, false},
+		{"an agent's call cut short", "exit 0", strings.TrimRight(agent, "}"), false, false},
+	}
+	for _, sh := range hookShells(t) {
+		for _, c := range cases {
+			t.Run(filepath.Base(sh)+"/"+c.name, func(t *testing.T) {
+				dir := t.TempDir()
+				program, got := filepath.Join(dir, "qargi"), filepath.Join(dir, "got")
+				if c.guard != "" {
+					script := "#!/bin/sh\n[ \"$*\" = '__guard --managed' ] || exit 9\n/usr/bin/cat > '" + got + "'\n" + c.guard + "\n"
+					if err := os.WriteFile(program, []byte(script), 0o755); err != nil {
+						t.Fatal(err)
+					}
+				}
+				hook := filepath.Join(dir, "guard-hook")
+				if err := os.WriteFile(hook, bytes.Replace(text, []byte(fixed), []byte("guard='"+program+"'\n"), 1), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				cmd := exec.CommandContext(t.Context(), sh, hook)
+				cmd.Env = []string{"PATH=/nonexistent"}
+				cmd.Stdin = strings.NewReader(c.input)
+				var stdout, stderr bytes.Buffer
+				cmd.Stdout, cmd.Stderr = &stdout, &stderr
+				err := cmd.Run()
+				var exit *exec.ExitError
+				if c.allowed && (err != nil || stderr.Len() != 0) || !c.allowed && (!errors.As(err, &exit) || exit.ExitCode() != 2 || stderr.Len() == 0) || stdout.Len() != 0 {
+					t.Errorf("allowed should be %v: %v, stdout %q, stderr %q", c.allowed, err, &stdout, &stderr)
+				}
+				seen, err := os.ReadFile(got)
+				if c.asked != (err == nil) || c.asked && strings.TrimSuffix(string(seen), "\n") != strings.TrimSuffix(c.input, "\n") {
+					t.Errorf("the guard got %q (%v), asked should be %v", seen, err, c.asked)
+				}
+			})
+		}
+	}
+}
+
 // A hook whose standard input cannot be read at all denies too.
 func TestDevGuardHookUnreadableStdin(t *testing.T) {
 	for _, sh := range hookShells(t) {
