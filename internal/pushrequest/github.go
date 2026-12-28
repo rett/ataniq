@@ -124,12 +124,14 @@ type ghRun struct {
 
 // ghJob is what is read of a job of a run.
 type ghJob struct {
-	Name       string `json:"name"`
-	Status     string `json:"status"`
+	Name       string   `json:"name"`
+	Status     string   `json:"status"`
+	Conclusion string   `json:"conclusion"`
+	Steps      []ghStep `json:"steps"`
+}
+
+type ghStep struct {
 	Conclusion string `json:"conclusion"`
-	Steps      []struct {
-		Conclusion string `json:"conclusion"`
-	} `json:"steps"`
 }
 
 // The events that the runs of the test workflow start by.
@@ -178,7 +180,9 @@ func (a *api) run(ctx context.Context, id int64, attempt int) (ghRun, error) {
 	if err := a.call(ctx, http.MethodGet, path, nil, nil, &r, http.StatusOK); err != nil {
 		return ghRun{}, err
 	}
-	if r.ID != id || r.Status == "" || r.Attempt < 1 || (attempt > 0 && r.Attempt != attempt) {
+	if r.ID != id || !isCommitID(r.HeadSHA) || r.HeadBranch == "" || r.Event == "" || r.Path == "" ||
+		r.Status == "" || (r.Status == "completed" && r.Conclusion == "") ||
+		r.Attempt < 1 || (attempt > 0 && r.Attempt != attempt) {
 		return ghRun{}, errNoAnswer
 	}
 	return r, nil
@@ -186,9 +190,10 @@ func (a *api) run(ctx context.Context, id int64, attempt int) (ghRun, error) {
 
 func (a *api) jobs(ctx context.Context, id int64, attempt int) ([]ghJob, error) {
 	var jobs []ghJob
+	total := -1
 	for page := 1; page <= maxPages; page++ {
 		var list struct {
-			Total int      `json:"total_count"`
+			Total *int     `json:"total_count"`
 			Jobs  *[]ghJob `json:"jobs"`
 		}
 		path := fmt.Sprintf("/actions/runs/%d/attempts/%d/jobs", id, attempt)
@@ -196,11 +201,20 @@ func (a *api) jobs(ctx context.Context, id int64, attempt int) ([]ghJob, error) 
 		if err := a.call(ctx, http.MethodGet, path, q, nil, &list, http.StatusOK); err != nil {
 			return nil, err
 		}
-		if list.Jobs == nil {
+		if list.Jobs == nil || list.Total == nil || *list.Total < 0 || (page > 1 && *list.Total != total) {
+			return nil, errNoAnswer
+		}
+		total = *list.Total
+		for _, j := range *list.Jobs {
+			if j.Name == "" || j.Status != "completed" || j.Conclusion == "" || j.Steps == nil {
+				return nil, errNoAnswer
+			}
+		}
+		if len(jobs)+len(*list.Jobs) > total {
 			return nil, errNoAnswer
 		}
 		jobs = append(jobs, *list.Jobs...)
-		if len(jobs) >= list.Total {
+		if len(jobs) == total {
 			return jobs, nil
 		}
 		if len(*list.Jobs) == 0 {
@@ -223,7 +237,7 @@ func (a *api) judge(ctx context.Context, id int64, event, branch, commit string,
 		return judged{word: RunBroken, detail: "other-run"}, nil
 	}
 	if newest.Attempt > maxAttempts {
-		return judged{word: RunBroken, detail: "attempts"}, nil
+		return judged{}, errNoAnswer
 	}
 	for n := 1; n <= newest.Attempt; n++ {
 		r := newest
@@ -232,9 +246,12 @@ func (a *api) judge(ctx context.Context, id int64, event, branch, commit string,
 				return judged{}, err
 			}
 		}
+		if r.HeadSHA != commit || r.HeadBranch != branch || r.Event != event || !a.isFlow(r.Path) {
+			return judged{}, errNoAnswer
+		}
 		if r.Status != "completed" {
 			if n < newest.Attempt {
-				continue
+				return judged{}, errNoAnswer
 			}
 			return judged{word: RunWaits, detail: "running"}, nil
 		}
@@ -251,7 +268,7 @@ func (a *api) judge(ctx context.Context, id int64, event, branch, commit string,
 			return v, nil
 		}
 	}
-	return judged{word: RunBroken, detail: "attempts"}, nil
+	return judged{}, errNoAnswer
 }
 
 // isFlow reports whether a run's path is the test workflow, with or without
@@ -265,29 +282,22 @@ func (a *api) isFlow(path string) bool {
 // step of a job failed: a job without such a step lost its machine, ran out
 // of GitHub's time or was cancelled, and says nothing about the commit.
 func judgeAttempt(r ghRun, jobs []ghJob, names []string) (Word, string) {
-	passed, failed := map[string]bool{}, map[string]bool{}
-	anyFailed := false
+	passed := map[string]bool{}
 	for _, j := range jobs {
 		ok := j.Status == "completed" && j.Conclusion == "success"
 		before, seen := passed[j.Name]
 		passed[j.Name] = ok && (before || !seen)
 		if j.failed() {
-			failed[j.Name], anyFailed = true, true
+			return RunFailed, "test"
 		}
 	}
 	if r.Conclusion != "success" {
-		if anyFailed {
-			return RunFailed, "test"
-		}
 		return RunBroken, "no-verdict"
 	}
 	// A run can end well although a job did not, when its file allows that.
 	// The jobs that the settings name must have passed all the same.
 	word, detail := RunPassed, ""
 	for _, n := range names {
-		if failed[n] {
-			return RunFailed, "test"
-		}
 		if !passed[n] {
 			word, detail = RunBroken, "job-missing"
 		}
@@ -323,9 +333,6 @@ func notPassed(jobs []ghJob, names []string) []string {
 
 // failed reports whether a step of the job failed.
 func (j ghJob) failed() bool {
-	if j.Conclusion != "failure" {
-		return false
-	}
 	for _, st := range j.Steps {
 		if st.Conclusion == "failure" {
 			return true

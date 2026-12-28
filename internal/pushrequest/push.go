@@ -160,7 +160,8 @@ func (s *session) noteRefusal(err error) error {
 	var o Outcome
 	r.into(&o)
 	if known := s.j.state.byNonce[s.req.Nonce]; known != nil && known.last.Event == evRefused &&
-		known.last.Word == o.Word && known.last.Detail == o.Detail && known.last.Origin == o.Origin &&
+		known.last.Word == o.Word && known.last.Detail == o.Detail && known.last.Origin == o.Origin && slices.Equal(known.last.Runs, o.Runs) &&
+		(s.j.seen == nil || slices.Equal(known.last.Failed, o.failed)) &&
 		slices.Equal(known.last.Paths, o.Paths) {
 		r.line = known.lastLine()
 		return err
@@ -494,7 +495,9 @@ func (s *session) verdict(ctx context.Context, r *request, told bool) (judged, e
 			atWork = atWork || v.word == RunWaits
 			note := v.word == RunFailed
 			if !st.many {
-				note = v.word != RunWaits && v.word != st.word && (v.word != RunPassed || !atWork)
+				changed := v.word != st.word || st.line == nil || st.line.Detail != v.detail ||
+					(s.j.seen != nil && !slices.Equal(st.line.Failed, v.failed))
+				note = v.word != RunWaits && changed && (v.word != RunPassed || !atWork)
 			}
 			if note {
 				e := entry{Event: evVerdict, Nonce: r.Nonce, Runs: []int64{id}, Word: v.word, Detail: v.detail, Failed: v.failed}

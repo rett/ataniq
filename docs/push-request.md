@@ -656,10 +656,17 @@ moves on to another content of that path, or the older one stays accepted.
   looks at new files beside programs.
 - A scanner is as good as its command. It gets file contents as they are stored,
   so text in a packed file or in another encoding may pass it.
+- A failed step in **any** job fails the commit, even when the job is
+  optional, unnamed in the settings or allowed to fail, and even if the job
+  or workflow reports success.
 - A run that breaks without a failed step counts as no verdict. A test that hangs
   until GitHub ends the job therefore reads `run-broken` and not `run-failed`.
 - An attempt that somebody repeated on GitHub's pages is judged together with the
-  earlier ones, up to 20 of them. A failed one stays a failure.
+  earlier ones. A failed one stays a failure. More than 20 attempts, an
+  incomplete history or a job listing that cannot be read in full gives
+  `not-read`. That stops the merge and forbids another start.
+- A change to the reason for a broken run or the list of failed jobs in its
+  result gets its own journal line and time.
 - The settings, the journal, the review record and the acceptance file are as
   safe as the account that owns them.
 - Linux only.
