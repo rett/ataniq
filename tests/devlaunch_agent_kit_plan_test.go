@@ -62,7 +62,7 @@ func dlakCheckPlan(t *testing.T, steps []dlakStep, digest string) string {
 			first = s.cmds[0]
 		}
 		switch s.id {
-		case "workspace", "agent", "inputs":
+		case "workspace", "agent", "qargi", "inputs":
 			if len(s.cmds) < 2 || s.cmds[0] != want || s.id == "inputs" && s.cmds[len(s.cmds)-2] != want {
 				t.Fatalf("%s lacks the check of lead.json in order", s.id)
 			}

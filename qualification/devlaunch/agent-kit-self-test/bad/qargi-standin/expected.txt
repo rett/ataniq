@@ -1,0 +1,1 @@
+refused: qargi-tree --qargi-tree is for --agent claude only
