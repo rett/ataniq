@@ -87,7 +87,7 @@ var (
 func featureFault(s string) string {
 	m := featureForm.FindStringSubmatch(s)
 	switch {
-	case m == nil || strings.Contains(s, "..") || strings.HasSuffix(s, ".") || strings.HasSuffix(s, ".lock"):
+	case m == nil || !mailText(s) || strings.Contains(s, "..") || strings.HasSuffix(s, ".") || strings.HasSuffix(s, ".lock"):
 		return "branch"
 	case len(m[1]) > mailboxwire.MaxFeatureName:
 		return "branch-too-long"

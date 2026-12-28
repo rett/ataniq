@@ -89,7 +89,7 @@ func (p *Program) say(o Outcome) error {
 // writable set the caller holds the lock, and what killed starts left is
 // removed.
 func (p *Program) open(ctx context.Context, writable bool) (*session, error) {
-	j, err := openJournal(p.s.Journal, writable, p.now)
+	j, err := openJournal(p.s, writable, p.now)
 	if err != nil {
 		return nil, err
 	}
@@ -219,7 +219,7 @@ func (p *Program) Check(ctx context.Context) error {
 // became of the branch of its feature, from the journal alone. With
 // a commit it gives only the requests that name it as the commit to push.
 func (p *Program) Status(commit string) error {
-	j, err := openJournal(p.s.Journal, false, p.now)
+	j, err := openJournal(p.s, false, p.now)
 	if err != nil {
 		return p.finish(Outcome{}, err)
 	}

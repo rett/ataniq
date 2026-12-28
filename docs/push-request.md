@@ -116,6 +116,15 @@ an unknown, repeated or missing key is refused.
 | `delete_merged` | `true` or `false`: whether [a merged feature branch is deleted](#the-branch-of-a-merged-feature) on GitHub |
 | `secret_scan`, `name_scan` | The two scanners: a command with an absolute path, and the form of its report |
 
+Every journal line names the project, role and remote. Every command,
+including `status`, refuses a nonempty journal without that binding or with
+a different one. Keep the journal with its original settings.
+
+The mailbox checks project, role, feature and configured job names for
+forged headers. Case and punctuation do not hide `ataniq-msg`. The program
+refuses these names even without `--results`. It leaves a fitted job name
+out of a result if including it would form that marker.
+
 The workflow must allow a start by hand (`workflow_dispatch`) and must run by
 itself on a push to `develop`.
 
@@ -453,8 +462,10 @@ always, and the lead matches an answer to its request by it. `NONCE` is made of
 the content alone: the first 32 hex digits of the SHA-256 of the file as it is
 with 32 zeros for its own `nonce`. So the same outcome always gives the same file,
 and any other outcome, or the same one of another request, gives another file. A
-second delivery of the same file does no harm. After its delivery you can remove
-a file: the journal notes that it was written, and no start writes it again.
+second delivery of the same file does no harm. Remove a delivered file backed by the
+journal only once its `result-written` line is durable. Removing it too soon can bring it back
+with the same bytes and delivery nonce. After a crash or write error leave
+the file in place and run `verdict` with `--results` before removing it.
 
 **No file** comes from `ready`, `no-request` and `busy`, and from an outcome that
 belongs to no request: a commit that no request names, a stop before the request
@@ -626,8 +637,10 @@ moves on to another content of that path, or the older one stays accepted.
   journal, and do not move it away: it is what makes a push happen once.
 - **`stopped` because the journal is full.** It holds at most 64 MiB. In the last 1 MiB
   `push` and `push again` stop before they do anything. Keep the journal, stop pushing,
-  and settle what is open with `verdict`. `status` and `check` work as before. There is
-  no command yet that starts a new journal: that needs a change of this program.
+  and try to settle what is open with `verdict`. The reserve can run out before
+  every request is settled. If it does, preserve the journal. Further settlement
+  needs an explicit recovery procedure. There is no command to replace it.
+  `status` and `check` can still read it.
 
 ## Limits
 

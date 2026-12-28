@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"ataniq/internal/exchange/mailboxwire"
+	"ataniq/internal/inject/command"
 )
 
 // A result file is what the mailbox of the lead takes of an outcome
@@ -154,6 +155,11 @@ func newestRuns(ids []int64) []int64 {
 	return ids[max(len(ids)-mailboxwire.MaxRuns, 0):]
 }
 
+func mailText(text string) bool {
+	reason, _ := command.CheckBody(text)
+	return reason == ""
+}
+
 // fitJobs writes names of jobs in the form of a result: lower case, a hyphen
 // for every other byte, cut at the most bytes, none twice, and no more than a
 // result has room for. The names come from the workflow file, which the lead
@@ -173,7 +179,11 @@ func fitJobs(names []string) []string {
 			}
 		}
 		if s := string(b); s != "" && !slices.Contains(fit, s) && len(fit) < mailboxwire.MaxFailed {
-			fit = append(fit, s)
+			// The mailbox folds away punctuation, including the separators
+			// between two names in the result.
+			if mailText(strings.Join(fit, "") + s) {
+				fit = append(fit, s)
+			}
 		}
 	}
 	return fit

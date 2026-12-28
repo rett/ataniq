@@ -259,14 +259,14 @@ func TestJournalOfResults(t *testing.T) {
 	}
 	nonce := strings.Repeat("a", 32)
 	for what, line := range map[string]string{
-		"no result":            `{"v":1,"time":"2026-01-02T03:04:05Z","event":"result-written","nonce":"` + l.nonce() + `"}`,
-		"a bad result":         `{"v":1,"time":"2026-01-02T03:04:05Z","event":"result-written","nonce":"` + l.nonce() + `","result":"../x"}`,
-		"an unknown request":   `{"v":1,"time":"2026-01-02T03:04:05Z","event":"result-written","nonce":"` + nonce + `","result":"` + nonce + `"}`,
-		"a bad nonce to serve": `{"v":1,"time":"2026-01-02T03:04:05Z","event":"push-unclear","nonce":"` + l.nonce() + `","result_for":"x"}`,
+		"no result":            `{"v":1,"project":"demo","role":"lead","remote":"git@github.com:example/demo.git","time":"2026-01-02T03:04:05Z","event":"result-written","nonce":"` + l.nonce() + `"}`,
+		"a bad result":         `{"v":1,"project":"demo","role":"lead","remote":"git@github.com:example/demo.git","time":"2026-01-02T03:04:05Z","event":"result-written","nonce":"` + l.nonce() + `","result":"../x"}`,
+		"an unknown request":   `{"v":1,"project":"demo","role":"lead","remote":"git@github.com:example/demo.git","time":"2026-01-02T03:04:05Z","event":"result-written","nonce":"` + nonce + `","result":"` + nonce + `"}`,
+		"a bad nonce to serve": `{"v":1,"project":"demo","role":"lead","remote":"git@github.com:example/demo.git","time":"2026-01-02T03:04:05Z","event":"push-unclear","nonce":"` + l.nonce() + `","result_for":"x"}`,
 	} {
 		t.Run(what, func(t *testing.T) {
 			l.must(os.WriteFile(path, []byte(good+line+"\n"), 0o600))
-			if _, err := openJournal(l.s.Journal, false, time.Now); err == nil {
+			if _, err := openJournal(l.s, false, time.Now); err == nil {
 				t.Error("the journal is read")
 			}
 		})
@@ -290,7 +290,7 @@ func (l *lab) fill(size int) {
 	if !os.IsNotExist(err) {
 		l.must(err)
 	}
-	head := `{"v":1,"time":"2026-01-02T03:04:05Z","event":"refused","nonce":"` + strings.Repeat("f", 32) +
+	head := `{"v":1,"project":"demo","role":"lead","remote":"git@github.com:example/demo.git","time":"2026-01-02T03:04:05Z","event":"refused","nonce":"` + strings.Repeat("f", 32) +
 		`","kind":"push-feature","word":"shape","closed":true,"feature":"`
 	tail := "\"}\n"
 	long := strings.Repeat("x", size-len(data)-len(head)-len(tail))
@@ -342,12 +342,12 @@ func TestJournalLimit(t *testing.T) {
 	l.push()
 	nonce := l.nonce()
 	l.fill(maxJournal - 10)
-	j, err := openJournal(l.s.Journal, true, time.Now)
+	j, err := openJournal(l.s, true, time.Now)
 	l.must(err)
 	if err := j.note(entry{Event: evUnclear, Nonce: nonce}); err == nil || !strings.Contains(err.Error(), errFull.Error()) {
 		t.Errorf("the line ended with %v", err)
 	}
-	if _, err := openJournal(l.s.Journal, false, time.Now); err != nil {
+	if _, err := openJournal(l.s, false, time.Now); err != nil {
 		t.Errorf("the journal cannot be read: %v", err)
 	}
 }

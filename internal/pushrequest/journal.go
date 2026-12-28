@@ -42,6 +42,9 @@ const (
 // entry is one line of the journal. Each event uses some of the fields.
 type entry struct {
 	Version int    `json:"v"`
+	Project string `json:"project"`
+	Role    string `json:"role"`
+	Remote  string `json:"remote"`
 	Time    string `json:"time"`
 	Event   string `json:"event"`
 	Nonce   string `json:"nonce"`
@@ -97,7 +100,7 @@ const (
 )
 
 var entryShape = strictjson.Shape{
-	Keys: map[string][]string{"": {"v", "time", "event", "nonce", "blob?", "kind?", "branch?", "old?", "new?", "head?",
+	Keys: map[string][]string{"": {"v", "project", "role", "remote", "time", "event", "nonce", "blob?", "kind?", "branch?", "old?", "new?", "head?",
 		"feature?", "members?", "word?", "detail?", "origin?", "paths?", "closed?", "earlier?", "after?", "start?", "runs?",
 		"failed?", "develop?", "develop_read_at?", "result_for?", "result?"}},
 	MaxDepth: 2,
@@ -105,9 +108,10 @@ var entryShape = strictjson.Shape{
 
 // journal is the journal folder, with what its lines say.
 type journal struct {
-	dir      string
-	now      func() time.Time
-	writable bool
+	dir                   string
+	project, role, remote string
+	now                   func() time.Time
+	writable              bool
 	// seen is set when this start writes results.
 	seen  *reading
 	state state
@@ -147,8 +151,9 @@ func checkOwnFolder(what, dir string) error {
 // openJournal reads the journal. With writable set the caller holds the lock,
 // and a line that a crash cut off is removed: its write was never synced, so
 // nothing was done on the strength of it. Without it such a line is left out.
-func openJournal(dir string, writable bool, now func() time.Time) (*journal, error) {
-	j := &journal{dir: dir, now: now, writable: writable, state: newState()}
+func openJournal(s Settings, writable bool, now func() time.Time) (*journal, error) {
+	dir := s.Journal
+	j := &journal{dir: dir, project: s.Project, role: s.Role, remote: s.Remote, now: now, writable: writable, state: newState()}
 	if err := checkFolder(dir); err != nil {
 		return nil, err
 	}
@@ -160,6 +165,9 @@ func openJournal(dir string, writable bool, now func() time.Time) (*journal, err
 		return nil, fmt.Errorf("the journal: %w", err)
 	}
 	whole := bytes.LastIndexByte(data, '\n') + 1
+	if len(data) > 0 && whole == 0 {
+		return nil, errors.New("the journal has no whole line to identify it")
+	}
 	j.size = whole
 	n := -1
 	for line := range bytes.Lines(data[:whole]) {
@@ -167,6 +175,9 @@ func openJournal(dir string, writable bool, now func() time.Time) (*journal, err
 		var e entry
 		if err := entryShape.Decode(line, &e); err != nil {
 			return nil, fmt.Errorf("the journal, line %d: %w", n+1, err)
+		}
+		if e.Project != s.Project || e.Role != s.Role || e.Remote != s.Remote {
+			return nil, fmt.Errorf("the journal, line %d: different project, role or repository", n+1)
 		}
 		if e.Version != 1 {
 			return nil, fmt.Errorf("the journal, line %d: version is not 1", n+1)
@@ -192,6 +203,7 @@ func (j *journal) note(e entry) error {
 	if !nonceForm.MatchString(e.Nonce) {
 		return fmt.Errorf("the journal: %w", errBadNonce)
 	}
+	e.Project, e.Role, e.Remote = j.project, j.role, j.remote
 	e.Version, e.Time = 1, stamp(j.now())
 	switch {
 	case j.seen == nil:
