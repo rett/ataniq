@@ -347,11 +347,7 @@ func (s *session) start(ctx context.Context, r *request) error {
 		return notRead(ctx, "runs")
 	}
 	for _, run := range before {
-		// A run of this commit that no start owns yet, made by hand,
-		// counts against this start.
-		if run.HeadSHA != r.New {
-			e.After = max(e.After, run.ID)
-		}
+		e.After = max(e.After, run.ID)
 	}
 	// A retry can reveal a late run or a new attempt on a known id.
 	v, err := s.verdictOf(ctx, r.New, r)
@@ -459,7 +455,7 @@ func (s *session) find(ctx context.Context, a *api, r *request) (bool, error) {
 		latest := s.j.state.latest[r.Branch]
 		after := int64(math.MaxInt64)
 		for st := latest; st != nil; st = st.prev {
-			if st.request.New == r.New {
+			if !st.refused && st.request.New == r.New {
 				after = st.after
 			}
 		}
@@ -488,7 +484,7 @@ func (latest *start) owner(run ghRun) *start {
 		if interval == nil {
 			interval = st
 		}
-		if st.request.New == run.HeadSHA {
+		if !st.refused && st.request.New == run.HeadSHA {
 			return st
 		}
 	}
@@ -747,7 +743,7 @@ func (s *state) settledMerges(targets []*request) map[string]bool {
 // final reports whether the request has a pass or a permanent failure.
 func (r *request) final() bool {
 	n := len(r.starts)
-	return n > 0 && (r.starts[n-1].word == RunPassed || r.failed())
+	return r.failed() || (n > 0 && r.starts[n-1].word == RunPassed)
 }
 
 // failed reports whether a run of the request failed. That is final for the
@@ -755,7 +751,7 @@ func (r *request) final() bool {
 func (r *request) failed() bool { return r.failedStart() != nil }
 
 func (r *request) failedStart() *start {
-	for _, st := range r.starts {
+	for _, st := range r.allStarts() {
 		if st.word == RunFailed {
 			return st
 		}

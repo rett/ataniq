@@ -143,11 +143,14 @@ const (
 
 // runs reads newest first through the lower bound of the start. A missing
 // page, a moving boundary or an exhausted page budget leaves no verdict.
-// The caller still keeps ids seen before an error.
+// The caller still keeps ids seen before an error. An empty event or branch
+// stands for any.
 func (a *api) runs(ctx context.Context, event, branch, commit string, after int64) ([]ghRun, error) {
-	q := url.Values{"event": {event}, "branch": {branch}, "per_page": {"100"}}
-	if commit != "" {
-		q.Set("head_sha", commit)
+	q := url.Values{"per_page": {"100"}}
+	for name, value := range map[string]string{"event": event, "branch": branch, "head_sha": commit} {
+		if value != "" {
+			q.Set(name, value)
+		}
 	}
 	var runs []ghRun
 	total := -1
@@ -165,7 +168,7 @@ func (a *api) runs(ctx context.Context, event, branch, commit string, after int6
 		}
 		total = *list.Total
 		for _, r := range *list.Runs {
-			if r.ID <= 0 || !isCommitID(r.HeadSHA) || r.Event != event || r.HeadBranch != branch || (commit != "" && r.HeadSHA != commit) ||
+			if r.ID <= 0 || !isCommitID(r.HeadSHA) || (event != "" && r.Event != event) || (branch != "" && r.HeadBranch != branch) || (commit != "" && r.HeadSHA != commit) ||
 				(len(runs) > 0 && r.ID >= runs[len(runs)-1].ID) {
 				return runs, errNoAnswer
 			}
@@ -248,11 +251,18 @@ func (a *api) jobs(ctx context.Context, id int64, attempt int) ([]ghJob, error) 
 // judge says how a run stands: RunPassed, RunFailed, RunBroken or RunWaits,
 // with a detail. It looks at every attempt, because somebody can repeat a run
 // on GitHub's pages: an attempt that failed stays a failure, whatever came
-// after it. An error means that GitHub was not read.
+// after it. An empty event or branch stands for any. An error means that GitHub
+// was not read.
 func (a *api) judge(ctx context.Context, id int64, event, branch, commit string, names []string) (judged, error) {
 	newest, err := a.run(ctx, id, 0)
 	if err != nil {
 		return judged{}, err
+	}
+	if event == "" {
+		event = newest.Event
+	}
+	if branch == "" {
+		branch = newest.HeadBranch
 	}
 	if newest.HeadSHA != commit || newest.HeadBranch != branch || newest.Event != event || !a.isFlow(newest.Path) {
 		return judged{word: RunBroken, detail: "other-run"}, nil

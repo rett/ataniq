@@ -2,81 +2,159 @@ package pushrequest
 
 import (
 	"net/http"
-	"slices"
 	"testing"
 	"time"
 )
 
-// TestHandRun: a run that somebody started on GitHub's page, because the
-// program could not, counts for its commit like any other.
-func TestHandRun(t *testing.T) {
-	refuse := func(w http.ResponseWriter, _ *http.Request, _ string) { w.WriteHeader(http.StatusForbidden) }
-	hand := func(l *lab, r Request, how string) {
-		l.gh.mu.Lock()
-		l.gh.add(eventStart, r.Branch, r.New)
-		l.gh.mu.Unlock()
-		if how != "" {
-			l.gh.end(how)
-		}
+// hand is a run that somebody started on GitHub's page. An empty how leaves it
+// at work.
+func (l *lab) hand(branch, commit, how string) {
+	l.gh.mu.Lock()
+	l.gh.add(eventStart, branch, commit)
+	l.gh.mu.Unlock()
+	if how != "" {
+		l.gh.end(how)
 	}
-	ways := map[string]func(l *lab, r Request, how string) string{
-		"refused then again": func(l *lab, r Request, how string) string {
-			l.gh.onStart = refuse
-			l.want(l.push(), Pushed, RunBroken)
-			l.gh.onStart = nil
-			hand(l, r, how)
+}
+
+// down makes GitHub's interface fail once the commit is on the branch, so that
+// the program pushes and starts nothing.
+func (l *lab) down(r Request) {
+	l.gh.onAny = func(w http.ResponseWriter, _ *http.Request) bool {
+		if l.farHead(r.Branch) != r.New {
+			return false
+		}
+		w.WriteHeader(http.StatusBadGateway)
+		return true
+	}
+	l.push()
+	l.gh.onAny = nil
+}
+
+// second asks for the commit of r under another branch.
+func (l *lab) second(r Request) string {
+	other := Request{Kind: KindFeature, Branch: "feature/two", Old: noneID, New: r.New}
+	l.collect(other.Branch, other.New)
+	l.request(other)
+	l.push()
+	return other.Branch
+}
+
+func (l *lab) mergeOf(head, branch string) (Request, []Outcome) {
+	m := Request{Kind: KindDevelop, Branch: developBranch, Old: l.develop, Head: head, Feature: branch, New: l.merge(l.develop, head)}
+	l.collect(DevelopNextBranch, m.New)
+	l.record(m, 0)
+	l.request(m)
+	return m, l.push()
+}
+
+// TestHandRun: a run that somebody started by hand, wherever and whenever,
+// can hold or fail its commit.
+func TestHandRun(t *testing.T) {
+	refuse := func(l *lab) {
+		l.gh.onStart = func(w http.ResponseWriter, _ *http.Request, _ string) { w.WriteHeader(http.StatusForbidden) }
+		l.want(l.push(), Pushed, RunBroken)
+		l.gh.onStart = nil
+	}
+	ways := map[string]func(l *lab, r Request, how string) (head, branch string){
+		"refused then again": func(l *lab, r Request, how string) (string, string) {
+			refuse(l)
+			l.hand(r.Branch, r.New, how)
 			l.again(r.New)
-			return r.Branch
+			return r.New, r.Branch
 		},
-		"refused then another branch": func(l *lab, r Request, how string) string {
-			l.gh.onStart = refuse
-			l.want(l.push(), Pushed, RunBroken)
-			l.gh.onStart = nil
-			hand(l, r, how)
-			other := Request{Kind: KindFeature, Branch: "feature/two", Old: noneID, New: r.New}
-			l.collect(other.Branch, other.New)
-			l.request(other)
-			l.push()
-			return other.Branch
+		"refused then another branch": func(l *lab, r Request, how string) (string, string) {
+			refuse(l)
+			l.hand(r.Branch, r.New, how)
+			return r.New, l.second(r)
 		},
-		"no start made then push repeated": func(l *lab, r Request, how string) string {
-			l.gh.onAny = func(w http.ResponseWriter, _ *http.Request) bool {
-				if l.farHead(r.Branch) == "" {
-					return false
-				}
-				w.WriteHeader(http.StatusBadGateway)
-				return true
-			}
+		"no start made then push repeated": func(l *lab, r Request, how string) (string, string) {
+			l.down(r)
+			l.hand(r.Branch, r.New, how)
 			l.push()
-			l.gh.onAny = nil
-			hand(l, r, how)
+			return r.New, r.Branch
+		},
+		"no start made then another branch": func(l *lab, r Request, how string) (string, string) {
+			l.down(r)
+			l.hand(r.Branch, r.New, how)
+			return r.New, l.second(r)
+		},
+		"no start made for a second commit": func(l *lab, r Request, how string) (string, string) {
+			l.want(l.push(), Pushed, RunStarted)
+			l.gh.end("success")
+			l.want(l.verdict(r.New), RunPassed)
+			next := Request{Kind: KindFeature, Branch: r.Branch, Old: r.New, New: l.commit(r.New, map[string]string{"y": "y"}, "more")}
+			l.collect(next.Branch, next.New)
+			l.request(next)
+			l.down(next)
+			l.hand(next.Branch, next.New, how)
 			l.push()
-			return r.Branch
+			return next.New, next.Branch
+		},
+		"a branch the program never pushed": func(l *lab, r Request, how string) (string, string) {
+			l.want(l.push(), Pushed, RunStarted)
+			l.hand("elsewhere", r.New, how)
+			l.gh.endRun(0, "success")
+			return r.New, r.Branch
 		},
 	}
 	for name, way := range ways {
-		for how, words := range map[string][]Word{
-			"failure": {RunFailed},
-			"":        {RunWaits, RunBroken}, // broken: two runs, and one is still at work
-		} {
-			t.Run(name+" "+string(words[0]), func(t *testing.T) {
+		for how, word := range map[string]Word{"failure": RunFailed, "": RunWaits} {
+			t.Run(name+" "+string(word), func(t *testing.T) {
 				l := newLab(t)
 				r := l.feature("one", map[string]string{"x": "x"})
-				branch := way(l, r, how)
+				n := len(l.gh.runs)
+				head, branch := way(l, r, how)
 				// Whatever the program started itself passes.
-				if len(l.gh.runs) > 1 {
+				if last := l.gh.runs[len(l.gh.runs)-1]; len(l.gh.runs) > n+1 && last.HeadBranch != "elsewhere" {
 					l.gh.end("success")
 				}
-				m := Request{Kind: KindDevelop, Branch: developBranch, Old: l.develop, Head: r.New, Feature: branch, New: l.merge(l.develop, r.New)}
-				l.collect(DevelopNextBranch, m.New)
-				l.record(m, 0)
-				l.request(m)
-				out := l.push()
-				if len(out) != 1 || !slices.Contains(words, out[0].Word) || l.farHead(developBranch) != m.Old {
+				m, out := l.mergeOf(head, branch)
+				if len(out) != 1 || out[0].Word != word || l.farHead(developBranch) != m.Old {
 					t.Fatalf("merge %+v", out)
 				}
 			})
 		}
+	}
+}
+
+// TestHandRunNoPass: a run by hand that passed is not taken for the program's
+// own, which GitHub does not list yet.
+func TestHandRunNoPass(t *testing.T) {
+	l := newLab(t)
+	r := l.feature("one", map[string]string{"x": "x"})
+	l.down(r)
+	l.hand(r.Branch, r.New, "success")
+	l.gh.onStart = func(w http.ResponseWriter, _ *http.Request, _ string) { w.WriteHeader(http.StatusNoContent) }
+	l.push()
+	l.want(l.verdict(r.New), RunWaits)
+	m, out := l.mergeOf(r.New, r.Branch)
+	l.refused(out, RunWaits, "not-found")
+	if l.farHead(developBranch) != m.Old {
+		t.Fatal("develop moved")
+	}
+	l.hand(r.Branch, r.New, "success") // the program's own, listed late
+	l.want(l.verdict(r.New), RunPassed)
+}
+
+// TestHandRunAfterPass: a later run by hand takes a pass back, and one that
+// failed stays noted when GitHub no longer lists it.
+func TestHandRunAfterPass(t *testing.T) {
+	l := newLab(t)
+	r := l.feature("one", map[string]string{"x": "x"})
+	l.want(l.push(), Pushed, RunStarted)
+	l.gh.end("success")
+	l.want(l.verdict(r.New), RunPassed)
+	l.hand("elsewhere", r.New, "")
+	l.want(l.verdict(r.New), RunWaits)
+	l.gh.end("failure")
+	l.want(l.verdict(r.New), RunFailed)
+	l.gh.mu.Lock()
+	l.gh.runs = l.gh.runs[:1]
+	l.gh.mu.Unlock()
+	l.want(l.verdict(r.New), RunFailed)
+	if _, out := l.mergeOf(r.New, r.Branch); len(out) != 1 || out[0].Word != RunFailed {
+		t.Fatalf("merge %+v", out)
 	}
 }
 
