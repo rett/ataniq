@@ -98,6 +98,93 @@ func (u closingUnits) Empty(ctx context.Context, st leadunit.State) (bool, error
 	return empty, err
 }
 
+func TestDevExpiryClocks(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		stepAt, wall, elapsed time.Duration
+		restart               bool
+	}{
+		{"back just before expiry", 59 * time.Second, -time.Minute, time.Minute, false},
+		{"back after start", time.Second, -time.Hour, time.Minute, false},
+		{"back then restart", 59 * time.Second, -time.Hour, time.Minute, true},
+		{"suspend", time.Second, time.Hour, time.Hour, false},
+		{"forward", time.Second, time.Minute, 2 * time.Second, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rg := newRig(t)
+			begin := fixtureNotAfter.Add(-time.Minute)
+			base := rg.clock.now
+			rg.useClock(begin)
+			l := rg.startLead(1, 'a')
+			rg.mustOK(rg.startWorkload(l.line))
+			check := func(wall, elapsed time.Duration) {
+				rg.clock.set(bootA, base+uint64(elapsed))
+				rg.useClock(begin.Add(wall))
+				rg.srv.uses.expire(context.Background(), rg.srv)
+			}
+			check(tc.stepAt, tc.stepAt)
+			if tc.wall < 0 {
+				check(tc.wall, tc.stepAt)
+				if tc.restart {
+					rg.restartAt(begin.Add(tc.wall))
+				}
+				check(tc.wall, time.Minute-time.Nanosecond)
+			}
+			if rg.signals() != 0 {
+				t.Fatal("stopped before either deadline")
+			}
+			check(tc.wall, tc.elapsed)
+			if rg.signals() != 2 {
+				t.Fatalf("got %d signals, want both units stopped", rg.signals())
+			}
+			rg.wantExpired(l.rec)
+			check(-time.Hour, tc.elapsed)
+			if !rg.srv.uses.deadlinePassed(rg.act.state.Verified) {
+				t.Fatal("rollback reopened an expired waiver")
+			}
+		})
+	}
+}
+
+func TestDevExpiryBootClockLost(t *testing.T) {
+	rg := newRig(t)
+	l := rg.startLead(1, 'a')
+	rg.clock.set(bootA, 0)
+	rg.srv.uses.expire(context.Background(), rg.srv)
+	rg.wantExpired(l.rec)
+	if calls := rg.fake.CallsOf(leadunit.MethodSignal); len(calls) != 1 || calls[0].Signal != syscall.SIGKILL {
+		t.Fatalf("no safe grace without boot time, got %+v", calls)
+	}
+}
+
+func TestDevExpiryBetweenReadings(t *testing.T) {
+	for _, offset := range []time.Duration{-time.Minute, time.Minute} {
+		t.Run(offset.String(), func(t *testing.T) {
+			rg := newRig(t)
+			base := rg.clock.now
+			// The daemon saw two minutes left. The launcher sees one or three.
+			rg.useClock(fixtureNotAfter.Add(-2*time.Minute + offset))
+			line, rec := testRecord(t, recOpts{})
+			rg.mustOK(rg.call(brokerwire.KindStartHolder, &brokerwire.StartHolderRequest{
+				Seq: rg.next(), Line: line, HolderSecret: rigSecret, Definition: rigDefinition(),
+				BootLimitNS: frame.Counter(base + uint64(2*time.Minute)),
+			}))
+			first := min(2*time.Minute, 2*time.Minute-offset)
+			rg.clock.set(bootA, base+uint64(first))
+			u := rg.restartAt(fixtureNotAfter.Add(-time.Hour))
+			u.expire(context.Background(), rg.srv)
+			rg.wantExpired(rec)
+			if !u.inGrace(rec.ActivationDigest) {
+				t.Fatal("no TERM grace at the earlier deadline")
+			}
+			rg.clock.set(bootA, base+uint64(first+expiryTermWait))
+			if u.inGrace(rec.ActivationDigest) {
+				t.Fatal("rollback extended TERM grace")
+			}
+		})
+	}
+}
+
 func TestDevExpiry(t *testing.T) {
 	t.Run("DaemonCloseSpansExpiry", func(t *testing.T) {
 		for _, op := range []string{"fence", "empty"} {

@@ -704,6 +704,7 @@ func init() {
 	// is called.
 	addCase("waiver-uses", "StartRecordsCardAndHashes", func(t *testing.T) {
 		rg := newRig(t)
+		rg.useClock(usesT0)
 		var atStart []struct {
 			lines  []string
 			anchor anchorFile
@@ -725,7 +726,8 @@ func init() {
 			t.Fatal(err)
 		}
 		want := usesStart{
-			Launch: launchRef{Intent: hexOf('a', 32), RoleEpoch: 1}, Project: "p", Role: "p/lead", Units: []string{l.holder, l.workload},
+			BootLimitNS: frame.Counter(rg.clock.now + uint64(fixtureNotAfter.Sub(usesT0))),
+			Launch:      launchRef{Intent: hexOf('a', 32), RoleEpoch: 1}, Project: "p", Role: "p/lead", Units: []string{l.holder, l.workload},
 			WaiverSHA256: rg.act.state.Verified.Digest,
 			Decision:     &usesDecision{CardID: "cc-20261128-0001", CardSHA256: hexOf('5', 64), DecidedAt: "2026-11-28T10:45:01Z"},
 			Builds:       usesBuilds{Ataniqd: sum(daemon), Holder: sum(holderExe)}, Release: "dev-local",

@@ -36,7 +36,7 @@ func (*usesStore) check(*reqCtx, *activation.Verified) *Refusal { return nil }
 func (*usesStore) deadlinePassed(*activation.Verified) bool { return false }
 
 // beforeStart records nothing and refuses nothing.
-func (*usesStore) beforeStart(*reqCtx, launchrec.Verified, *activation.Verified) *Refusal {
+func (*usesStore) beforeStart(*reqCtx, launchrec.Verified, *activation.Verified, uint64) *Refusal {
 	return nil
 }
 

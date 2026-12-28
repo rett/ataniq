@@ -392,6 +392,9 @@ func (rc *reqCtx) startHolder(req *brokerwire.StartHolderRequest) (*brokerwire.O
 	secret := [launchhandoff.SecretSize]byte(req.HolderSecret)
 	clear(req.HolderSecret[:])
 	defer clear(secret[:])
+	if s.uses == nil && req.BootLimitNS != 0 {
+		return nil, refuse(brokerwire.CodeMalformed, "the request body is malformed"), nil
+	}
 	// 1. The record.
 	v, ref := rc.verifyStart(req.Line)
 	if ref != nil {
@@ -463,7 +466,7 @@ func (rc *reqCtx) startHolder(req *brokerwire.StartHolderRequest) (*brokerwire.O
 
 	// A dev launch build writes the start line (and the waiver's, when it is
 	// new) before anything below: no dev unit is sent without it on disk.
-	if ref := s.uses.beforeStart(rc, v, act); ref != nil {
+	if ref := s.uses.beforeStart(rc, v, act, uint64(req.BootLimitNS)); ref != nil {
 		return nil, ref, nil
 	}
 

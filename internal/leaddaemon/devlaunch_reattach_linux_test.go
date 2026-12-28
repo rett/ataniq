@@ -118,7 +118,7 @@ func (x *raRig) compose() {
 	h.ControlPinSHA256, h.BootID = pin, mrBoot
 	lead := &h.Leads[0]
 	lead.Role, lead.LaunchEpoch, lead.LaunchIntent = x.role, x.launch.Epoch, x.launch.Intent
-	lead.Waiver = handoverOwnWaiver{Digest: mrHex("44556677"), NotAfter: dtT0.Add(time.Hour)}
+	lead.Waiver = handoverOwnWaiver{Digest: mrHex("44556677"), NotAfter: dtT0.Add(time.Hour), BootLimitNS: handoverTestNow + uint64(time.Hour)}
 	entries, err := reg.Dispatches(x.role)
 	if err != nil {
 		t.Fatal(err)
@@ -157,6 +157,7 @@ func (x *raRig) compose() {
 			ptrace: func() ([]byte, error) { return []byte("2"), nil }},
 	}
 	x.m.Clock = x.clock
+	x.m.cfg.Expiry = newDevExpiry(dtT0.Add(2*time.Hour), x.clock.Now, func() uint64 { return handoverTestNow }, nil)
 }
 
 func (x *raRig) lead() *handoverLead { return &x.h.Leads[0] }
@@ -525,6 +526,7 @@ func TestDevLaunchReattachChecks(t *testing.T) {
 		x := newRARig(t)
 		for name, drop := range map[string]func(*managedDaemon){
 			"banner":     func(m *managedDaemon) { m.banner = nil },
+			"expiry":     func(m *managedDaemon) { m.cfg.Expiry = nil },
 			"journal":    func(m *managedDaemon) { m.journal = nil },
 			"registry":   func(m *managedDaemon) { m.reg = nil },
 			"controller": func(m *managedDaemon) { m.ctl = nil },
@@ -533,6 +535,7 @@ func TestDevLaunchReattachChecks(t *testing.T) {
 			"table":      func(m *managedDaemon) { m.drive = &managedDrive{closer: m.drive.closer} },
 		} {
 			m := &managedDaemon{banner: x.m.banner, reg: x.m.reg, ctl: x.m.ctl, journal: x.m.journal, drive: x.m.drive}
+			m.cfg.Expiry = x.m.cfg.Expiry
 			if m.newReattacher(x.h) == nil {
 				t.Fatal("no reattacher for a whole daemon")
 			}
@@ -567,6 +570,9 @@ func TestDevLaunchReattachLastStep(t *testing.T) {
 			}
 		}},
 		{"the waiver ended", reattachWaiverEnded, func(x *raRig) { x.clock.Advance(time.Hour) }},
+		{"the boot limit passed", reattachWaiverEnded, func(x *raRig) {
+			x.m.cfg.Expiry.boot = func() uint64 { return handoverTestNow + uint64(time.Hour) }
+		}},
 		{"the set holds another launch", reattachNotTaken, func(x *raRig) {
 			x.closer.pend(x.role, assignment.LaunchID{Epoch: x.launch.Epoch + 1, Intent: x.launch.Intent}, leadlifecycle.RetireIfNeverSent, codeDaemonRestart)
 		}},

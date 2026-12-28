@@ -577,7 +577,7 @@ file. The last line is there at every start. The codes after `closed` are:
 | Code | Why the lead was not taken back |
 | --- | --- |
 | `no-handover` | There was no file, or it does not name the lead. |
-| `handover-bad` | The file is not whole, is not of this instance, or names a holder version that the daemon cannot take back. |
+| `handover-bad` | The file is incomplete, has an old format or an invalid boot deadline, belongs to another instance or names an unsupported holder version. |
 | `handover-stale` | The file is of another boot, is older than 120 seconds or is from the future. |
 | `handover-waiver`, `handover-build` | The file is for a daemon with another activation record, or for another build. |
 | `handover-unsafe` | The file or its folder is not private to the daemon or not in memory storage, or the file could not be removed. |
@@ -622,14 +622,14 @@ no file and needs no configuration:
 
 ```console
 $ ataniqd-devlaunch lead-handover
-lead-handover format=1 auth=3-3
+lead-handover format=2 auth=3-3
 ```
 
 A running daemon says the same of itself in its log, once after the
 `managed-controls` line and again every 10 minutes after the line of the waiver:
 
 ```text
-managed-handover format=1 auth=3-3
+managed-handover format=2 auth=3-3
 ```
 
 Compare the two before a restart. The next daemon can take over every lead of the
@@ -650,10 +650,26 @@ every check above.
   the daemon restarts. A renewal does not move that end. The daemon then stops
   that lead alone and logs `stop ROLE who=expiry: stopped`. If the waiver of the
   daemon ends first, every lead ends with it.
-- The daemon has the date of that end from the file alone: the registry holds
-  the digest of the waiver and no date. The daemon refuses only a date that is
-  later than 7 days from now. The launcher is the judge. It has the end of each
-  waiver on its own record, and ends the lead at the real end.
+- The daemon measures the time left when it accepts its startup waiver. The
+  launcher measures it independently at the first start under that waiver.
+  Each adds that time to the boot clock (`CLOCK_BOOTTIME`), which counts time
+  asleep. Each starts stopping the lead when either the wall clock reaches
+  `not_after` or the boot clock reaches its limit. Setting the clock forward
+  can end a lead early. Setting it back grants no extra time.
+- The daemon sends its limit with the holder start. The launcher uses the
+  earlier of the two limits and saves it as `boot_limit_ns` in the start line
+  of the waiver-uses record. It keeps that limit across launcher restarts on
+  the same boot. For a start from an older build it can only measure the time
+  left when it opens the record.
+- After the first start with `boot_limit_ns`, a launcher from before this field
+  does not trust the waiver-uses record. It refuses every start with
+  `record-rollback` and does not watch the expiry. Deploy a build that knows the
+  field to repair this. Do not edit or remove the record.
+- Format 2 of `lead-handover.v1` carries each lead's original wall and boot
+  deadlines. The new daemon checks the boot identity and refuses a boot limit
+  already due at writing or more than seven days away. It checks both deadlines
+  again before taking the lead back. A format 1 file has no boot limit, so the
+  daemon discards it and closes those leads.
 - **To end all leads at a restart, stop them at the desk first** (see
   [managed lead stops](desk-control.md#managed-lead-stops)). A lead that is
   stopped, or whose stop is ordered, is never taken back. Do not count on a

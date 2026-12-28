@@ -57,6 +57,7 @@ type rsHost struct {
 	t     *testing.T
 	r     *mrRig
 	clock *leadunit.FakeClock
+	boot  atomic.Uint64
 	run   string // the runtime folder of every daemon
 	// ends are the ends of the waivers of records 0, 1 and so on, counted from
 	// first. The last one counts for all later records.
@@ -76,6 +77,7 @@ func newRSHost(t *testing.T, ends ...time.Duration) *rsHost {
 	h := &rsHost{t: t, clock: leadunit.NewFakeClock(first), first: first, ends: ends,
 		units: map[string]*rsUnit{}, holders: map[string]*pk4Fake{}, dial: map[string]func(context.Context) error{}}
 	h.r = newMRRigWithClock(t, h.clock.Now)
+	h.boot.Store(handoverTestNow)
 	h.r.define(rsAlpha)
 	h.r.define(rsBeta)
 	return h
@@ -117,6 +119,7 @@ func (h *rsHost) prepare(n int, before func(*handoverRun)) *handoverRun {
 		seams := x.cfg.driveSeams
 		x.cfg.driveSeams = func(d *managedDrive) { seams(d); d.openDial = h.openHolder }
 		x.place = func(f *handoverFile) {
+			f.now = h.boot.Load
 			f.boot = func() (string, error) { return mrBoot, nil }
 			f.self = func() (string, error) { return x.started.Record.Builds.Ataniqd, nil }
 		}
@@ -129,6 +132,7 @@ func (h *rsHost) prepare(n int, before func(*handoverRun)) *handoverRun {
 		}
 		x.cfg.DevLaunch = &clientapi.DevLaunch{WaiverSHA256: x.started.Digest, Words: bannerValue().Words, NotAfter: end.UTC(),
 			Epoch: x.started.Record.ActivationEpoch, Projects: []string{rsAlpha, rsBeta}}
+		x.cfg.Expiry = newDevExpiry(end, h.clock.Now, h.boot.Load, func(line string) { fmt.Fprintln(x.log, line) })
 	})
 }
 
@@ -549,15 +553,15 @@ func TestDevLaunchHandoverLines(t *testing.T) {
 	h.stop(x)
 	log := x.log.String()
 	_, after, ok := strings.Cut(log, "ataniqd: managed-controls journal=")
-	if !ok || strings.Count(log, "managed-handover") != 1 || !strings.Contains(after, "\nataniqd: managed-handover format=1 auth=3-3\n") {
+	if !ok || strings.Count(log, "managed-handover") != 1 || !strings.Contains(after, "\nataniqd: managed-handover format=2 auth=3-3\n") {
 		t.Errorf("not one line after the controls line\nlog:\n%s", log)
 	}
 
 	setReattachAuth(t, wire.VersionRange{Min: 3, Max: 12})
-	if got, want := LeadHandoverLine(), "lead-handover format=1 auth=3-12"; got != want {
+	if got, want := LeadHandoverLine(), "lead-handover format=2 auth=3-12"; got != want {
 		t.Errorf("the command's line is %q, want %q", got, want)
 	}
-	if got, want := ManagedHandoverLine(), "managed-handover format=1 auth=3-12"; got != want {
+	if got, want := ManagedHandoverLine(), "managed-handover format=2 auth=3-12"; got != want {
 		t.Errorf("the daemon's line is %q, want %q", got, want)
 	}
 }
@@ -985,6 +989,45 @@ func TestDevLaunchReattachStartBound(t *testing.T) {
 	wantNoMarker(t, "the log", log.String())
 }
 
+func TestDevLaunchHandoverClocks(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		wall, elapsed time.Duration
+	}{
+		{"back after start", 0, time.Second},
+		{"back just before expiry", time.Second, 59 * time.Second},
+		{"due during restart", time.Second, time.Minute},
+		{"suspend", 90 * time.Second, 90 * time.Second},
+		{"forward", time.Minute, time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newRSHost(t, time.Minute, time.Hour)
+			l := h.restart(rsAlpha)[0]
+			// While the daemon is down the wall clock can lose some or
+			// all of the elapsed time, or run ahead of it.
+			h.boot.Add(uint64(tc.elapsed))
+			h.clock.Advance(tc.wall)
+			x := h.start(1, nil)
+			if tc.wall >= time.Minute || tc.elapsed >= time.Minute {
+				h.closed(x, l, reattachWaiverEnded)
+			} else {
+				h.back(x, l)
+				h.boot.Store(handoverTestNow + uint64(time.Minute))
+				for end := time.Now().Add(5 * time.Second); x.has(l); time.Sleep(time.Millisecond) {
+					if time.Now().After(end) || !h.clock.Now().Before(h.first.Add(time.Minute-time.Second)) {
+						t.Fatalf("still running past the boot limit\n%s", x.log)
+					}
+					h.clock.Advance(20 * time.Millisecond)
+				}
+				if len(h.signals(l)) != 2 || !x.m.launchClosed(l.role, l.id) {
+					t.Fatal("the original boot deadline did not stop both units")
+				}
+			}
+			h.stop(x)
+		})
+	}
+}
+
 // Each lead ends with the waiver that it was started under, however many
 // daemons it outlives, and no other lead ends with it.
 func TestDevLaunchReattachOwnExpiry(t *testing.T) {
@@ -1003,8 +1046,8 @@ func TestDevLaunchReattachOwnExpiry(t *testing.T) {
 		got[l.Role.Project()] = l.Waiver
 	}
 	if want := map[string]handoverOwnWaiver{
-		rsAlpha: {Digest: h.record(0).Digest, NotAfter: h.first.Add(time.Hour)},
-		rsBeta:  {Digest: h.record(1).Digest, NotAfter: h.first.Add(5 * time.Hour)},
+		rsAlpha: {Digest: h.record(0).Digest, NotAfter: h.first.Add(time.Hour), BootLimitNS: handoverTestNow + uint64(time.Hour)},
+		rsBeta:  {Digest: h.record(1).Digest, NotAfter: h.first.Add(5 * time.Hour), BootLimitNS: handoverTestNow + uint64(5*time.Hour)},
 	}; !maps.Equal(got, want) {
 		t.Fatalf("handed over with the waivers %v, want %v", got, want)
 	}

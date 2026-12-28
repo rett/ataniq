@@ -10,6 +10,7 @@ import (
 	"syscall"
 
 	"ataniq/internal/assignment/launchrec"
+	"ataniq/internal/homegate/frame"
 	"ataniq/internal/launcher/brokerwire"
 	"ataniq/internal/launchhandoff/definition"
 	"ataniq/internal/leadunit"
@@ -162,6 +163,7 @@ func (l *Launch) Start(ctx context.Context, spec leadunit.Spec) (leadunit.State,
 			return leadunit.State{}, ErrNoHolderSecret
 		}
 		hr := &brokerwire.StartHolderRequest{Seq: l.c.nextSeq(), Line: l.line, HolderSecret: secret, Definition: l.approval}
+		hr.BootLimitNS = frame.Counter(l.c.cfg.BootLimitNS)
 		defer clear(hr.HolderSecret[:])
 		req = hr
 	}

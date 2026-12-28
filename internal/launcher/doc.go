@@ -286,8 +286,9 @@
 // a daemon cannot talk past. Its lines, canonical JSON of at most 4 KiB, are of
 // five kinds: waiver-seen (once per waiver digest: its epoch, not_after and
 // absent checks), start (the launch, project, role, both unit names, the
-// waiver, the decision's card, the two build hashes the waiver names and
-// release "dev-local" while the waiver lists g12-go; a lead's start line
+// waiver, its boot_limit_ns in new records, the decision's card, the two
+// build hashes the waiver names and release "dev-local" while the waiver
+// lists g12-go. A lead's start line
 // always carries its decision, a coordinator's may, and a record that holds a
 // start line of any other role, or a lead's without its decision, is not
 // trusted), stop (a signal the broker
@@ -327,9 +328,11 @@
 // `ataniq-launcher devlaunch uses` (root only) prints the record through
 // PrintWaiverUses with its chain verdict and the run anchor's: it reads only,
 // takes no lock and cuts no torn tail. The launcher watches each seen waiver's
-// deadline independently of broker traffic while its process runs and its
-// waiver-uses record is trusted. To stop a launch, the watcher takes the
-// names from both records, reads the signed launch.record through trusted
+// earlier deadline (wall time or CLOCK_BOOTTIME) independently of broker
+// traffic while its process runs and its waiver-uses record is trusted.
+// Only a start line of this boot can supply a saved boot limit. To stop
+// a launch, the watcher takes the names from both records, reads the
+// signed launch.record through trusted
 // directories, compares its digest with the consumed record, and applies the
 // ordinary stop checks before signalling. At the expiry snapshot, stopping
 // means each outstanding group received SIGTERM and still belongs to the

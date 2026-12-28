@@ -62,6 +62,8 @@ const DefaultTimeout = 30 * time.Second
 
 // Config configures a [Client].
 type Config struct {
+	// BootLimitNS is the dev daemon's additional ceiling for holder starts.
+	BootLimitNS uint64
 	// SignalFrame optionally selects the signal frame for a caller. Its body
 	// is always the validated signal request. Nil uses the standard frame.
 	SignalFrame func(context.Context) byte
