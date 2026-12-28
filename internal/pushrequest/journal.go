@@ -95,7 +95,7 @@ type entry struct {
 	// Start is the number of the start that a run belongs to, from 0.
 	Start int     `json:"start,omitempty"`
 	Runs  []int64 `json:"runs,omitempty"`
-	// Seen are the runs of evSeen that are new or have a newer attempt.
+	// Seen are the runs of evSeen about which an answer said something new.
 	Seen []seenRun `json:"seen,omitempty"`
 	// Failed, Develop and DevelopReadAt are noted only by a start that writes
 	// results, so that a later start can write the same result again. Failed

@@ -356,11 +356,9 @@ func (s *session) start(ctx context.Context, r *request) error {
 	for st := s.j.state.latest[r.Branch]; st != nil; st = st.prev {
 		e.After = max(e.After, st.after)
 	}
-	// Every noted run of the commit or the branch was there before this start.
-	for id, run := range s.j.state.seen {
-		if run.Commit == r.New || run.Branch == r.Branch {
-			e.After = max(e.After, id)
-		}
+	// Every noted run was there before this start, whatever is known of it yet.
+	for id := range s.j.state.seen {
+		e.After = max(e.After, id)
 	}
 	if err := s.j.note(e); err != nil {
 		return err

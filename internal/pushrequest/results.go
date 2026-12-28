@@ -31,7 +31,9 @@ type results struct {
 	write func(*os.File, []byte) (int, error)
 	// behind are the requests with a result that is missing in the folder.
 	behind map[string]bool
-	err    error
+	// missing is set while the missing results are written.
+	missing bool
+	err     error
 }
 
 // WriteResults makes the program write one result file into the folder dir for
@@ -99,19 +101,12 @@ func (s *session) writeMissing(ctx context.Context) {
 	if s.p.results == nil {
 		return
 	}
-	// Checking a pass again can give a new word to another request, so all that
-	// is missing besides the passes is written first.
-	due := slices.Clone(s.j.state.due)
-	slices.SortStableFunc(due, func(a, b Outcome) int {
-		switch {
-		case (a.Word == RunPassed) == (b.Word == RunPassed):
-			return 0
-		case a.Word == RunPassed:
-			return 1
-		}
-		return -1
-	})
-	for _, o := range due {
+	// Checking a pass again can give a final word to another request. It joins the
+	// end of the list, so that all results come in the order of the journal.
+	s.p.results.missing = true
+	defer func() { s.p.results.missing = false }()
+	for i := 0; i < len(s.j.state.due); i++ {
+		o := s.j.state.due[i]
 		if o.Word == RunPassed {
 			// Recovery must not revive a pass from an obsolete listing.
 			name, _, err := o.result(s.p.s.Project, s.p.s.Role, s.p.seen)

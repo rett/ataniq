@@ -450,6 +450,67 @@ func TestStartListedInPart(t *testing.T) {
 	}
 }
 
+// TestHandRunListedInPart: a run by hand was noted without its branch before the
+// start. Once the branch is known, the run still counts as older than the start.
+func TestHandRunListedInPart(t *testing.T) {
+	l := newLab(t)
+	r := l.feature("one", map[string]string{"x": "x"})
+	l.hand(r.Branch, l.commit(l.develop, map[string]string{"y": "y"}, "older"), "success")
+	first := true
+	l.gh.onAny = func(w http.ResponseWriter, q *http.Request) bool {
+		if !first || q.URL.Query().Get("branch") == "" {
+			return false
+		}
+		first = false
+		run := l.gh.runs[0].ghRun
+		run.Attempt, run.HeadBranch = 1, ""
+		_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "workflow_runs": []ghRun{run}})
+		return true
+	}
+	l.refused(l.push()[1:], NotRead, "runs")
+	l.gh.unlisted = func(_ bool, id int64) bool { return id == l.byHand }
+	l.want(l.push(), Pushed, RunStarted)
+	l.gh.end("success")
+	l.gh.unlisted = nil
+	out := l.verdict(r.New)
+	l.want(out, RunPassed)
+	if !slices.Equal(out[0].Runs, []int64{1002}) {
+		t.Errorf("runs %v", out[0].Runs)
+	}
+	l.want(l.again(r.New), RunPassed)
+	if l.gh.starts != 1 {
+		t.Fatalf("%d starts", l.gh.starts)
+	}
+}
+
+// TestManyListedInPart: several runs that were listed once and in part are read
+// in one verdict.
+func TestManyListedInPart(t *testing.T) {
+	l := newLab(t)
+	r := l.feature("one", map[string]string{"x": "x"})
+	l.want(l.push(), Pushed, RunStarted)
+	l.gh.end("success")
+	for _, branch := range []string{"two", "three", "four", "five"} {
+		l.hand(branch, r.New, "success")
+	}
+	first := true
+	l.gh.onAny = func(w http.ResponseWriter, q *http.Request) bool {
+		if !first || !strings.HasSuffix(q.URL.Path, "/ci.yml/runs") || q.URL.Query().Get("branch") != "" {
+			return false
+		}
+		first, l.gh.hidden = false, true
+		var runs []ghRun
+		for _, r := range slices.Backward(l.gh.runs) {
+			run := r.ghRun
+			run.Attempt, run.HeadBranch = 1, ""
+			runs = append(runs, run)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(runs), "workflow_runs": runs})
+		return true
+	}
+	l.want(l.verdict(r.New), RunPassed)
+}
+
 // TestSecondCandidateHolds: a crash came right after a run of another commit was
 // noted that counts against a start with a pass. The status shows no pass.
 func TestSecondCandidateHolds(t *testing.T) {
