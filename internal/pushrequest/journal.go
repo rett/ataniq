@@ -519,9 +519,8 @@ func (s *state) add(e entry) error {
 	return nil
 }
 
-// finals returns the outcomes with a final word that the line e, just read,
-// gives for the request e.For. They are the ones that a start gives out after it
-// has noted the line, so they have the same results.
+// finals returns the results owed at this line, both when recording it
+// and when reading the journal after a crash.
 func (s *state) finals(r *request, e *entry) []Outcome {
 	var out []Outcome
 	by := r
@@ -539,6 +538,19 @@ func (s *state) finals(r *request, e *entry) []Outcome {
 	}
 	if e.Event == evVerdict || e.Event == evSame {
 		if failed := s.failure(by.New); failed != nil {
+			// A failure answers every push of the commit at once. A
+			// later repeat asks only for its own copy.
+			if e.Event == evVerdict {
+				for _, pushed := range s.pushedCommit(by.New) {
+					o := pushed.about()
+					if pushed == by {
+						o.Nonce = e.For
+					}
+					failed.into(&o)
+					out = append(out, o)
+				}
+				return out
+			}
 			o := by.about()
 			failed.into(&o)
 			out = append(out, o)

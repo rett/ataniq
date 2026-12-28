@@ -253,32 +253,55 @@ func TestPushedBeforeTheRest(t *testing.T) {
 	}
 }
 
-// TestPassBeforeDeletion: a missing pass comes before a missing deletion of the
-// same request that was made after it.
-func TestPassBeforeDeletion(t *testing.T) {
+func missingMergePass(t *testing.T) (*lab, Request, *fakeRun) {
+	t.Helper()
 	l := withResults(t)
 	r := l.tested("one")
-	l.gh.add(eventPush, developBranch, r.New)
+	run := l.gh.add(eventPush, developBranch, r.New)
 	l.want(l.push(), Pushed, RunStarted)
 	l.gh.end("success")
 	l.resultWrite = fullDisk
 	l.want(l.verdict(r.New), RunPassed)
+	if l.resultsErr == nil {
+		t.Fatal("no error writing the pass")
+	}
 	l.s.DeleteMerged = true
-	l.want(l.push(), Pushed, BranchDeleted)
+	return l, r, run
+}
+
+func (l *lab) traceResults() func(...Word) {
 	var got []Word
 	l.resultWrite = func(f *os.File, b []byte) (int, error) {
-		for _, word := range []Word{RunPassed, BranchDeleted} {
-			if strings.Contains(string(b), `"`+string(word)+`"`) {
-				got = append(got, word)
-			}
-		}
+		r, err := mailboxwire.ParseResult(b)
+		l.must(err)
+		got = append(got, Word(r.Word))
 		return f.Write(b)
 	}
-	l.verdict("")
-	l.must(l.resultsErr)
-	if !slices.Equal(got, []Word{RunPassed, BranchDeleted}) {
-		t.Errorf("written %q", got)
+	return func(want ...Word) {
+		l.t.Helper()
+		l.must(l.resultsErr)
+		if !slices.Equal(got, want) {
+			l.t.Errorf("written %q, want %q", got, want)
+		}
 	}
+}
+
+// TestPassBeforeDeletion: a missing pass comes before a missing deletion of the
+// same request that was made after it.
+func TestPassBeforeDeletion(t *testing.T) {
+	l, _, _ := missingMergePass(t)
+	l.want(l.push(), Pushed, BranchDeleted)
+	written := l.traceResults()
+	l.verdict("")
+	written(RunPassed, BranchDeleted)
+}
+
+func TestPassBeforeInterruptedDeletion(t *testing.T) {
+	l, _, _ := missingMergePass(t)
+	l.stopAt("delete-made", func(p *Program) error { return p.Push(context.Background(), "") })
+	written := l.traceResults()
+	l.want(l.verdict(""), BranchDeleted)
+	written(RunPassed, BranchDeleted)
 }
 
 // TestHeldPassBeforeDeletion: a missing pass that a late answer holds is still
@@ -367,6 +390,115 @@ func TestHeldPassWrittenAtOnce(t *testing.T) {
 	}
 }
 
+func TestHeldPassCancelled(t *testing.T) {
+	for _, command := range []string{"verdict", "push", "push again"} {
+		t.Run(command, func(t *testing.T) {
+			l := started(t)
+			id := l.farHead("feature/one")
+			l.gh.end("success")
+			l.crashIn("verdict-noted")
+			rerunAnswers(l, l.gh.runs[0], "cancelled")
+			want := RunBroken
+			switch command {
+			case "verdict":
+				l.want(l.verdict(id), RunBroken)
+			case "push":
+				l.want(l.push(), Pushed, RunBroken)
+			case "push again":
+				l.want(l.again(id), RunStarted)
+				want = RunStarted
+			}
+			l.must(l.resultsErr)
+			l.theOne(mailboxwire.Word(want))
+		})
+	}
+}
+
+func TestDeletionBeforeRerun(t *testing.T) {
+	for _, word := range []Word{RunBroken, RunPassed} {
+		t.Run(string(word), func(t *testing.T) {
+			l, r, run := missingMergePass(t)
+			l.want(l.push(), Pushed, BranchDeleted)
+			rerunAnswers(l, run, "cancelled")
+			if word == RunPassed {
+				// The listing after the cancelled attempt reveals a third
+				// attempt. Its pass belongs to a new journal line.
+				previous := l.gh.onAny
+				l.gh.onAny = func(w http.ResponseWriter, q *http.Request) bool {
+					if len(run.attempts) == 2 && strings.HasSuffix(q.URL.Path, "/attempts/2/jobs") {
+						run.attempts = append(run.attempts, run.attempts[0])
+					}
+					return previous(w, q)
+				}
+			}
+			written := l.traceResults()
+			l.want(l.verdict(r.New), word)
+			written(BranchDeleted, word)
+		})
+	}
+}
+
+func TestSharedFailureWrittenLater(t *testing.T) {
+	for _, next := range []string{"push", "verdict"} {
+		t.Run(next, func(t *testing.T) {
+			l := withResults(t)
+			first, second := twoBranches(l)
+			l.gh.endRun(0, "success")
+			l.gh.endRun(1, "success")
+			l.want(l.verdict(""), RunPassed, RunPassed)
+			l.take()
+			l.gh.runs[1].attempts = append(l.gh.runs[1].attempts, fakeAttempt{})
+			l.gh.end("failure")
+			var want string
+			l.resultWrite = func(f *os.File, b []byte) (int, error) {
+				r, err := mailboxwire.ParseResult(b)
+				l.must(err)
+				if r.Request == first.Nonce {
+					want = string(b)
+					return fullDisk(f, b)
+				}
+				return f.Write(b)
+			}
+			if next == "push" {
+				l.want(l.verdict(first.New), RunFailed, RunFailed)
+			} else {
+				// Only the second request's failure is printed.
+				l.want(l.push(), Pushed, RunFailed)
+			}
+			if l.resultsErr == nil || want == "" {
+				t.Fatal("no failed write for the first request")
+			}
+			for name := range l.theOne(mailboxwire.WordRunFailed) {
+				if l.result(name).Request != second.Nonce {
+					t.Fatal("wrong request")
+				}
+			}
+			l.take()
+			l.resultWrite = nil
+			l.later(time.Hour)
+			if next == "push" {
+				l.push()
+			} else {
+				l.verdict("")
+			}
+			l.must(l.resultsErr)
+			for _, body := range l.theOne(mailboxwire.WordRunFailed) {
+				if body != want {
+					t.Errorf("got %s, want %s", body, want)
+				}
+			}
+			l.take()
+			l.verdict("")
+			l.must(l.resultsErr)
+			l.push()
+			l.must(l.resultsErr)
+			if len(l.files()) != 0 {
+				t.Fatal("a delivered failure came back")
+			}
+		})
+	}
+}
+
 // TestDeletionBeforeFailure: a deletion that waits for a held pass is older than
 // the failure of a rerun, so it is written first, in the same start.
 func TestDeletionBeforeFailure(t *testing.T) {
@@ -406,8 +538,7 @@ func TestDeletionBeforeFailure(t *testing.T) {
 }
 
 // TestDeletionBeforeForeignFailure: the failure of another request for the commit
-// rules a held pass out too. No later start owes it to the merge, so it is written
-// at once, after the deletion that waited.
+// rules a held pass out too. It is written after the deletion that waited.
 func TestDeletionBeforeForeignFailure(t *testing.T) {
 	l := withResults(t)
 	r := l.tested("one")

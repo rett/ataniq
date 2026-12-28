@@ -322,13 +322,16 @@ func (s *session) record(r *request, st *start, id int64, v *judged) error {
 	if v.word == RunPassed || v.word == RunFailed {
 		e.For = r.answer
 	}
+	first := len(s.j.state.due)
 	if err := s.j.note(e); err != nil {
 		return err
 	}
 	v.line = st.line
 	s.p.step("verdict-noted")
-	if s.p.results != nil && !s.p.results.missing && e.For != "" {
-		s.p.writeResult(r.runOutcome(*v))
+	if s.p.results != nil && !s.p.results.missing {
+		for _, o := range s.j.state.due[first:] {
+			s.p.writeResult(o)
+		}
 	}
 	return nil
 }
