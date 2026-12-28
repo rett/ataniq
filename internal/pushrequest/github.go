@@ -163,9 +163,10 @@ func (a *api) runs(ctx context.Context, event, branch, commit string, after int6
 		if err := a.call(ctx, http.MethodGet, "/actions/workflows/"+a.flow+"/runs", q, nil, &list, http.StatusOK); err != nil {
 			return runs, err
 		}
-		if list.Runs == nil || list.Total == nil || *list.Total < 0 || (page > 1 && *list.Total != total) {
+		if list.Runs == nil || list.Total == nil || *list.Total < 0 {
 			return runs, errNoAnswer
 		}
+		moved := page > 1 && *list.Total != total
 		total = *list.Total
 		for _, r := range *list.Runs {
 			if r.ID <= 0 || !isCommitID(r.HeadSHA) || (event != "" && r.Event != event) || (branch != "" && r.HeadBranch != branch) || (commit != "" && r.HeadSHA != commit) ||
@@ -174,7 +175,7 @@ func (a *api) runs(ctx context.Context, event, branch, commit string, after int6
 			}
 			runs = append(runs, r)
 		}
-		if len(runs) > total {
+		if moved || len(runs) > total {
 			return runs, errNoAnswer
 		}
 		if len(runs) == total || (len(runs) > 0 && runs[len(runs)-1].ID <= after) {
@@ -265,7 +266,7 @@ func (a *api) judge(ctx context.Context, id int64, event, branch, commit string,
 		branch = newest.HeadBranch
 	}
 	if newest.HeadSHA != commit || newest.HeadBranch != branch || newest.Event != event || !a.isFlow(newest.Path) {
-		return judged{word: RunBroken, detail: "other-run"}, nil
+		return judged{word: RunBroken, detail: "other-run", newest: newest.Attempt}, nil
 	}
 	if newest.Attempt > maxAttempts {
 		return judged{}, errNoAnswer
@@ -284,7 +285,7 @@ func (a *api) judge(ctx context.Context, id int64, event, branch, commit string,
 			if n < newest.Attempt {
 				return judged{}, errNoAnswer
 			}
-			return judged{word: RunWaits, detail: "running"}, nil
+			return judged{word: RunWaits, detail: "running", newest: newest.Attempt}, nil
 		}
 		jobs, err := a.jobs(ctx, id, n)
 		if err != nil {
@@ -292,7 +293,7 @@ func (a *api) judge(ctx context.Context, id int64, event, branch, commit string,
 		}
 		word, detail := judgeAttempt(r, jobs, names)
 		if word == RunFailed || n == newest.Attempt {
-			v := judged{word: word, detail: detail}
+			v := judged{word: word, detail: detail, newest: newest.Attempt}
 			if word != RunPassed {
 				v.failed = notPassed(jobs, names)
 			}

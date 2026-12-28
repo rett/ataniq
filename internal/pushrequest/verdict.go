@@ -2,6 +2,7 @@ package pushrequest
 
 import (
 	"context"
+	"errors"
 	"slices"
 )
 
@@ -28,16 +29,28 @@ func (s *session) verdictOf(ctx context.Context, commit string, mine *request) (
 	return by[mine], err
 }
 
+// errAgain means that the second listing showed what the first one did not.
+var errAgain = errors.New("the runs changed while they were read")
+
 func (s *session) decide(ctx context.Context, commit string, by map[*request]judged) error {
+	for range 3 {
+		if err := s.decideOnce(ctx, commit, by); !errors.Is(err, errAgain) {
+			return err
+		}
+	}
+	return notRead(ctx, "runs")
+}
+
+func (s *session) decideOnce(ctx context.Context, commit string, by map[*request]judged) error {
 	state := &s.j.state
 	if failed := state.failure(commit); failed != nil {
 		return failed
 	}
 	requests := state.pushedCommit(commit)
-	listed := map[string]bool{}
+	listed, attempts := map[string]bool{}, map[int64]int{}
 	pending := false
 	hold := func(r *request, err error) error {
-		if s.j.writable && !state.held[commit] {
+		if !errors.Is(err, errAgain) && s.j.writable && !state.held[commit] {
 			if holdErr := s.j.note(entry{Event: evHold, Nonce: r.Nonce}); holdErr != nil {
 				return holdErr
 			}
@@ -45,7 +58,7 @@ func (s *session) decide(ctx context.Context, commit string, by map[*request]jud
 		return err
 	}
 	for _, r := range requests {
-		v, working, err := s.inspect(ctx, r, listed)
+		v, working, err := s.inspect(ctx, r, listed, attempts)
 		if err != nil {
 			return hold(r, err)
 		}
@@ -56,7 +69,7 @@ func (s *session) decide(ctx context.Context, commit string, by map[*request]jud
 		pending = pending || working
 	}
 	if len(requests) > 0 {
-		working, err := s.inspectOther(ctx, requests)
+		working, err := s.inspectOther(ctx, requests, attempts)
 		if err != nil {
 			return hold(requests[0], err)
 		}
@@ -93,44 +106,86 @@ func (s *session) decide(ctx context.Context, commit string, by map[*request]jud
 	return nil
 }
 
-// inspectOther reads the runs of a pushed commit that belong to none of its
-// starts, on whatever branch and however they were started. It asks GitHub by
-// commit, so that no run is left out because of where or when it was made. It
-// reports whether one of them is still at work, and journals one that failed.
-func (s *session) inspectOther(ctx context.Context, requests []*request) (bool, error) {
-	a, err := s.p.api()
-	if err != nil {
-		return false, err
-	}
-	keeper := requests[0]
+// ownRuns returns the runs of the commit that its starts have.
+func (s *state) ownRuns(commit string) map[int64]bool {
 	own := map[int64]bool{}
-	for _, r := range requests {
+	for _, r := range s.pushedCommit(commit) {
 		for _, st := range r.starts {
 			for _, id := range st.runs {
 				own[id] = true
 			}
 		}
 	}
-	var ids []int64
-	if keeper.other != nil {
-		ids = slices.Clone(keeper.other.runs)
+	return own
+}
+
+// keepOther journals the runs of a pushed commit that none of its starts has,
+// and returns all that are known.
+func (s *session) keepOther(commit string, runs []ghRun) ([]int64, error) {
+	requests := s.j.state.pushedCommit(commit)
+	if len(requests) == 0 || s.j.state.failure(commit) != nil {
+		return nil, nil
 	}
-	known := len(ids)
-	runs, readErr := a.runs(ctx, "", "", keeper.New, 0)
+	var ids []int64
+	// An older request can turn out to be pushed after a newer one kept some.
+	for _, r := range requests {
+		if r.other != nil {
+			ids = append(ids, r.other.runs...)
+		}
+	}
+	own := s.j.state.ownRuns(commit)
 	for _, run := range runs {
-		if !own[run.ID] && !slices.Contains(ids, run.ID) {
+		if !own[run.ID] {
 			ids = append(ids, run.ID)
 		}
 	}
-	// Even an incomplete listing can show a run that must not be forgotten.
-	if len(ids) > known {
-		slices.Sort(ids)
-		if err := s.j.note(entry{Event: evOther, Nonce: keeper.Nonce, Runs: ids}); err != nil {
-			return false, err
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
+	keeper := requests[0]
+	if len(ids) == 0 || (keeper.other != nil && slices.Equal(ids, keeper.other.runs)) {
+		return ids, nil
+	}
+	return ids, s.j.note(entry{Event: evOther, Nonce: keeper.Nonce, Runs: ids})
+}
+
+// inspectOther reads the runs of a pushed commit that belong to none of its
+// starts, on whatever branch and however they were started. It asks GitHub by
+// commit, so that no run is left out because of where or when it was made. It
+// reports whether one of them is still at work, and journals one that failed.
+// attempts holds what was read of the runs of the starts. When this later
+// listing shows more, the answer is errAgain.
+func (s *session) inspectOther(ctx context.Context, requests []*request, attempts map[int64]int) (bool, error) {
+	a, err := s.p.api()
+	if err != nil {
+		return false, err
+	}
+	keeper := requests[0]
+	runs, readErr := a.runs(ctx, "", "", keeper.New, 0)
+	again := false
+	own := s.j.state.ownRuns(keeper.New)
+	for _, run := range runs {
+		if own[run.ID] {
+			again = again || run.Attempt > attempts[run.ID]
+			continue
 		}
+		// The listing by branch can lag behind this one.
+		if st := s.j.state.latest[run.HeadBranch].owner(run); run.Event == eventStart && st != nil && st.request.New == run.HeadSHA {
+			if err := s.noteRuns(st.request, st.index, []ghRun{run}); err != nil {
+				return false, err
+			}
+			again = true
+		}
+	}
+	// Even an incomplete listing can show a run that must not be forgotten.
+	ids, err := s.keepOther(keeper.New, runs)
+	if err != nil {
+		return false, err
 	}
 	if readErr != nil {
 		return false, notRead(ctx, "runs")
+	}
+	if again {
+		return false, errAgain
 	}
 	pending := false
 	for _, id := range ids {
@@ -151,7 +206,7 @@ func (s *session) inspectOther(ctx context.Context, requests []*request) (bool, 
 
 // inspect keeps the newest start's word and reports work still in progress
 // separately. Even an ambiguous or superseded start can hold or fail a pass.
-func (s *session) inspect(ctx context.Context, r *request, listed map[string]bool) (judged, bool, error) {
+func (s *session) inspect(ctx context.Context, r *request, listed map[string]bool, attempts map[int64]int) (judged, bool, error) {
 	if len(r.starts) == 0 && r.Kind == KindFeature {
 		return judged{word: NoRun, detail: "not-started"}, false, nil
 	}
@@ -186,6 +241,7 @@ func (s *session) inspect(ctx context.Context, r *request, listed map[string]boo
 			if err != nil {
 				return judged{}, false, notRead(ctx, "runs")
 			}
+			attempts[id] = v.newest
 			pending = pending || v.word == RunWaits
 			if v.word == RunFailed || (!st.many && v.word == RunBroken) {
 				if err := s.record(r, st, id, &v); err != nil {

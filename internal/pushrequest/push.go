@@ -363,6 +363,12 @@ func (s *session) start(ctx context.Context, r *request) error {
 			e.After = max(e.After, id)
 		}
 	}
+	// Every run of the commit that is known by now was there before this start.
+	for _, r := range s.j.state.pushedCommit(r.New) {
+		for _, id := range r.runIDs() {
+			e.After = max(e.After, id)
+		}
+	}
 	if err := s.j.note(e); err != nil {
 		return err
 	}
@@ -421,6 +427,7 @@ func (e *noteError) Unwrap() error { return e.error }
 // judged says how a run stands.
 type judged struct {
 	held   bool // this pass waits for another run
+	newest int  // the newest attempt that was read
 	word   Word
 	detail string
 	// failed names the jobs that did not pass, as fitJobs writes them.
@@ -506,6 +513,16 @@ func (s *session) keepRuns(latest *start, runs []ghRun) error {
 			if err := s.noteRuns(st.request, st.index, byStart[st]); err != nil {
 				return err
 			}
+		}
+	}
+	// A run whose commit did not get it above still belongs to that commit.
+	byCommit := map[string][]ghRun{}
+	for _, run := range runs {
+		byCommit[run.HeadSHA] = append(byCommit[run.HeadSHA], run)
+	}
+	for commit, runs := range byCommit {
+		if _, err := s.keepOther(commit, runs); err != nil {
+			return &noteError{err}
 		}
 	}
 	return nil

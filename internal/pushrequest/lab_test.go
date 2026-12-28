@@ -35,6 +35,7 @@ const (
 )
 
 type lab struct {
+	byHand int64 // the id of the last run started by hand
 	t      *testing.T
 	dir    string
 	git    gitenv.Git
@@ -451,6 +452,8 @@ type fakeGitHub struct {
 	runs   []*fakeRun
 	next   int64
 	starts int
+	// unlisted, when set, keeps a run out of the listing by branch or by commit.
+	unlisted func(byCommit bool, id int64) bool
 	// onStart, when set, answers a start in place of the usual way.
 	onStart func(w http.ResponseWriter, r *http.Request, ref string)
 	// onAny, when set and true, has answered any request.
@@ -553,7 +556,7 @@ func (g *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && path == "/workflows/ci.yml/runs":
 		q, list := r.URL.Query(), []ghRun{}
 		for _, run := range slices.Backward(g.runs) {
-			if !g.hidden && (q.Get("event") == "" || run.Event == q.Get("event")) && (q.Get("branch") == "" || run.HeadBranch == q.Get("branch")) && (q.Get("head_sha") == "" || run.HeadSHA == q.Get("head_sha")) {
+			if !g.hidden && (g.unlisted == nil || !g.unlisted(q.Get("branch") == "", run.ID)) && (q.Get("event") == "" || run.Event == q.Get("event")) && (q.Get("branch") == "" || run.HeadBranch == q.Get("branch")) && (q.Get("head_sha") == "" || run.HeadSHA == q.Get("head_sha")) {
 				list = append(list, seen(run, len(run.attempts)))
 			}
 		}
