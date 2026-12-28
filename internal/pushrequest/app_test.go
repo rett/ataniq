@@ -12,6 +12,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -34,6 +35,7 @@ func keyPEM(kind string, data []byte) string {
 }
 
 func TestAppKey(t *testing.T) {
+	t.Parallel()
 	k := labKey()
 	small, err := rsa.GenerateKey(rand.Reader, 1024)
 	if err != nil {
@@ -73,8 +75,9 @@ func TestAppKey(t *testing.T) {
 
 func (g *fakeGitHub) checkJWT(r *http.Request) {
 	t := g.l.t
-	parts := strings.Split(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), ".")
-	if len(parts) != 3 {
+	jwt, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	parts := strings.Split(jwt, ".")
+	if !ok || len(parts) != 3 {
 		t.Error("missing App JWT")
 		return
 	}
@@ -106,8 +109,16 @@ func (l *lab) clock() time.Time { l.mu.Lock(); defer l.mu.Unlock(); return l.now
 func (g *fakeGitHub) installation(w http.ResponseWriter, r *http.Request) bool {
 	switch r.Method + " " + r.URL.Path {
 	case "DELETE /installation/token":
-		g.revoked = append(g.revoked, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
-		w.WriteHeader(http.StatusNoContent)
+		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if !ok || token == "" {
+			g.l.t.Error("missing bearer token on revocation")
+		}
+		g.revoked = append(g.revoked, token)
+		if g.failRevoke {
+			w.WriteHeader(500)
+		} else {
+			w.WriteHeader(http.StatusNoContent)
+		}
 	case "POST /app/installations/456/access_tokens":
 		g.checkJWT(r)
 		var body map[string]json.RawMessage
@@ -133,7 +144,11 @@ func (g *fakeGitHub) installation(w http.ResponseWriter, r *http.Request) bool {
 			g.runToken = token
 		}
 		w.WriteHeader(http.StatusCreated)
-		_ = json.NewEncoder(w).Encode(map[string]any{"token": token, "expires_at": g.l.clock().Add(time.Hour), "repository_selection": "selected", "repositories": []map[string]string{{"full_name": "Example/DEMO"}}, "permissions": body["permissions"]})
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"token": token, "expires_at": g.l.clock().Add(time.Hour),
+			"repository_selection": "selected", "repositories": []map[string]string{{"full_name": "Example/DEMO"}},
+			"permissions": body["permissions"],
+		})
 	default:
 		return false
 	}
@@ -141,11 +156,10 @@ func (g *fakeGitHub) installation(w http.ResponseWriter, r *http.Request) bool {
 }
 
 func TestAppAnswers(t *testing.T) {
+	t.Parallel()
 	l := newLab(t)
-	l.write("key", keyPEM("RSA PRIVATE KEY", x509.MarshalPKCS1PrivateKey(labKey())), 0600)
-	a := newAPI(&l.s, nil)
-	a.base, a.client.Transport = testAPI, l.gh.transport
-	login := &login{api: a, app: App{123, 456, l.dir + "/key"}, now: l.clock}
+	login := newAPI(&l.s, l.clock)
+	login.base, login.client.Transport = testAPI, l.gh.transport
 	const good = `{"token":"sample-token","expires_at":"2026-01-02T04:04:05Z","permissions":{"actions":"write","metadata":"read"},"repository_selection":"selected","repositories":[{"full_name":"example/demo","id":4}]}`
 	change := func(old, new string) string { return strings.Replace(good, old, new, 1) }
 	for name, answer := range map[string]string{
@@ -153,7 +167,7 @@ func TestAppAnswers(t *testing.T) {
 		"two repos": change("}]", `},{"full_name":"example/demo"}]`), "none": change(`[{"full_name":"example/demo","id":4}]`, "[]"),
 		"all": change("selected", "all"), "extra": change("metadata", "contents"), "missing": change(`"actions":"write",`, ""),
 		"metadata write": change("read", "write"), "wrong level": change("write", "read"), "duplicate": change(`"write"`, `"read","actions":"write"`),
-		"expired": change("04:04", "03:04"), "bad time": change("2026", "no"), "blank": change("sample-token", "sample token"),
+		"expired": change("04:04", "02:04"), "now": change("04:04", "03:04"), "bad time": change("2026", "no"), "blank": change("sample-token", "sample token"),
 		"control": change("sample-token", `sample\ntoken`), "unicode": change("sample-token", "é"),
 		"long": change("sample-token", strings.Repeat("a", maxToken+1)), "empty": change("sample-token", ""),
 		"large": good + strings.Repeat(" ", maxAnswer), "cut": good[:len(good)-1], "trailing": good + "{}",
@@ -192,11 +206,10 @@ func TestAppAnswers(t *testing.T) {
 }
 
 func TestAppTokenLifetime(t *testing.T) {
+	t.Parallel()
 	l := newLab(t)
-	l.write("key", keyPEM("RSA PRIVATE KEY", x509.MarshalPKCS1PrivateKey(labKey())), 0600)
-	a := newAPI(&l.s, nil)
-	a.base, a.client.Transport = testAPI, l.gh.transport
-	login := &login{api: a, app: App{123, 456, l.dir + "/key"}, now: l.clock}
+	login := newAPI(&l.s, l.clock)
+	login.base, login.client.Transport = testAPI, l.gh.transport
 	ctx := context.Background()
 	first, err := login.runToken(ctx)
 	l.must(err)
@@ -215,5 +228,109 @@ func TestAppTokenLifetime(t *testing.T) {
 		!slices.Equal(l.gh.issued, []string{"runs", "runs", "git", "git"}) ||
 		!slices.Equal(l.gh.revoked, []string{first(), next(), push(), drop()}) {
 		t.Fatal("wrong token use or revocation")
+	}
+}
+
+func refuseLogin(w http.ResponseWriter, kind string) {
+	w.WriteHeader(http.StatusUnauthorized)
+	fmt.Fprintf(w, `{"token":%q,"message":"do not show this answer"}`, theToken)
+}
+
+func TestAppPushSignIn(t *testing.T) {
+	t.Parallel()
+	l := withResults(t)
+	r := l.feature("one", map[string]string{"one": "one"})
+	l.gh.onIssue = refuseLogin
+	journal := func() string { return l.read(l.s.Journal + "/" + journalName) }
+	before := journal()
+	out, err, _ := l.run(func(p *Program) error { return p.Push(context.Background(), "") })
+	l.want(out, Stopped)
+	if !errors.Is(err, errSignIn) || journal() != before || !slices.Equal(l.gh.revoked, []string{theToken}) || len(l.files()) != 1 {
+		t.Fatal("failed sign-in changed state or left a token")
+	}
+	l.untouched()
+	l.gh.onIssue = nil
+	l.gh.failRevoke = true
+	l.want(l.push(), Pushed, RunStarted)
+	if l.farHead(r.Branch) != r.New || !slices.Equal(l.gh.issued, []string{"git", "git", "runs"}) || len(l.gh.revoked) != 3 {
+		t.Fatal("failed cleanup changed outcome or stopped revocations")
+	}
+	before = journal()
+	l.gh.onIssue = refuseLogin
+	out, err, _ = l.run(func(p *Program) error { return p.Verdict(context.Background(), "") })
+	l.want(out, Stopped)
+	if !errors.Is(err, errSignIn) || journal() != before || len(l.gh.revoked) != 4 {
+		t.Fatal("failed run sign-in was treated as a run verdict")
+	}
+}
+
+func TestAppDeletionSignIn(t *testing.T) {
+	t.Parallel()
+	l, r := merged(t)
+	var before string
+	journal := func() string { return l.read(l.s.Journal + "/" + journalName) }
+	out, err, _ := l.run(func(p *Program) error {
+		step := p.step
+		p.step = func(name string) {
+			step(name)
+			if name == "pushed-noted" {
+				before = journal()
+				l.gh.onIssue = refuseLogin
+			}
+		}
+		return p.Push(context.Background(), "")
+	})
+	l.want(out, Pushed, Stopped)
+	if !errors.Is(err, errSignIn) || before == "" || before != journal() || l.farHead(r.Feature) != r.Head ||
+		!slices.Equal(l.gh.issued, []string{"git", "runs", "runs", "git", "git"}) || len(l.gh.revoked) != 5 {
+		t.Fatal("bad deletion intent or token use")
+	}
+	l.gh.onIssue = nil
+	l.want(l.push(), Pushed, BranchDeleted, RunStarted)
+	if l.farHead(r.Feature) != "" || len(l.gh.revoked) != 7 {
+		t.Fatal("deletion not recovered")
+	}
+}
+
+func TestAppWait(t *testing.T) {
+	t.Parallel()
+	for _, fail := range []bool{false, true} {
+		l := newLab(t)
+		l.feature("one", map[string]string{"one": "one"})
+		l.gh.hidden = true
+		out, err, _ := l.run(func(p *Program) error {
+			p.sleep = func(context.Context, time.Duration) error {
+				l.later(56 * time.Minute)
+				l.gh.hidden = false
+				if fail {
+					l.gh.onIssue = refuseLogin
+				}
+				return nil
+			}
+			return p.Push(context.Background(), "")
+		})
+		if fail {
+			l.want(out, Pushed, Stopped)
+			if !errors.Is(err, errSignIn) {
+				t.Fatal("renewal failure hidden")
+			}
+		} else {
+			l.must(err)
+			l.want(out, Pushed, RunStarted)
+		}
+		if !slices.Equal(l.gh.issued, []string{"git", "runs", "runs"}) || len(l.gh.revoked) != 3 {
+			t.Fatal("wrong renewal or cleanup")
+		}
+	}
+}
+
+func TestAppRefusal(t *testing.T) {
+	t.Parallel()
+	l := newLab(t)
+	l.tested("one")
+	l.gh.end("failure")
+	l.refused(l.push(), RunFailed, "test")
+	if !slices.Equal(l.gh.issued, []string{"git", "runs", "runs"}) || len(l.gh.revoked) != 3 {
+		t.Fatal("wrong grants or revocation on refused merge")
 	}
 }

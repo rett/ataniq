@@ -11,6 +11,7 @@ import (
 )
 
 func TestMergeAfterResultRecovery(t *testing.T) {
+	t.Parallel()
 	for how, want := range map[string]Word{"failure": RunFailed, "running": RunWaits} {
 		t.Run(how, func(t *testing.T) {
 			l := withResults(t)
@@ -19,20 +20,14 @@ func TestMergeAfterResultRecovery(t *testing.T) {
 			l.want(l.verdict(m.Head), RunPassed)
 			l.resultWrite = nil
 
-			// The missing pass is recovered before the scanners. The next API
-			// client is made when the files are checked after both scans.
-			recovered, rerun := false, false
+			// The missing pass is recovered before the scanners. Change the run
+			// as soon as the missing file is whole.
+			rerun := false
 			out := l.do(func(p *Program) error {
-				step, client := p.step, p.apiFor
+				step := p.step
 				p.step = func(name string) {
 					step(name)
-					if name == "result-written" {
-						recovered = true
-					}
-				}
-				p.apiFor = func(a *api) {
-					client(a)
-					if recovered && !rerun {
+					if name == "result-written" && !rerun {
 						rerun = true
 						r := l.gh.runs[0]
 						r.attempts = append(r.attempts, fakeAttempt{status: "in_progress"})
@@ -52,6 +47,7 @@ func TestMergeAfterResultRecovery(t *testing.T) {
 }
 
 func TestJobIDs(t *testing.T) {
+	t.Parallel()
 	for _, id := range []int{2, 0, -1} {
 		l := newLab(t)
 		m := l.tested("one")
@@ -94,6 +90,7 @@ func lateRuns(t *testing.T) (*lab, Request, Request) {
 }
 
 func TestLateRunAcrossCommits(t *testing.T) {
+	t.Parallel()
 	for how, want := range map[string]Word{"failure": RunFailed, "running": RunWaits, "success": RunPassed} {
 		t.Run(how, func(t *testing.T) {
 			l, a, b := lateRuns(t)
@@ -137,6 +134,7 @@ func TestLateRunAcrossCommits(t *testing.T) {
 }
 
 func TestLateRunBeforeSameCommitAgain(t *testing.T) {
+	t.Parallel()
 	l, a, b := lateRuns(t)
 	l.gh.endRun(0, "lost")
 	l.github(a.Branch, a.New)
@@ -153,6 +151,7 @@ func TestLateRunBeforeSameCommitAgain(t *testing.T) {
 }
 
 func TestLateRunSeenOnlyWhileCheckingNextCommit(t *testing.T) {
+	t.Parallel()
 	l, a, b := lateRuns(t)
 	l.gh.endRun(0, "failure")
 	l.want(l.verdict(b.New), RunPassed)
@@ -161,6 +160,7 @@ func TestLateRunSeenOnlyWhileCheckingNextCommit(t *testing.T) {
 }
 
 func TestRetryRechecksKnownAttempt(t *testing.T) {
+	t.Parallel()
 	l := newLab(t)
 	m := l.tested("one")
 	l.gh.end("lost")

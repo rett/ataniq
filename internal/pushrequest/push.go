@@ -42,6 +42,7 @@ func (p *Program) Push(ctx context.Context, nonce string) error {
 		return p.finish(Outcome{}, err)
 	}
 	defer s.w.remove()
+	defer s.api.revoke()
 	if err := s.j.room(); err != nil {
 		return p.finish(Outcome{}, err)
 	}
@@ -52,7 +53,9 @@ func (p *Program) Push(ctx context.Context, nonce string) error {
 		return p.finish(Outcome{Nonce: nonce}, refuse(NoRequest, "other-nonce"))
 	}
 	if err != nil {
-		s.writeMissing(ctx)
+		if missingErr := s.writeMissing(ctx); missingErr != nil {
+			return p.finish(Outcome{}, missingErr)
+		}
 		return p.finish(Outcome{asked: s.asked}, err)
 	}
 	o := about(s.req)
@@ -68,7 +71,9 @@ func (p *Program) Push(ctx context.Context, nonce string) error {
 			}
 		}
 	}
-	s.writeMissing(ctx)
+	if missingErr := s.writeMissing(ctx); missingErr != nil {
+		return p.finish(Outcome{}, missingErr)
+	}
 	if known != nil {
 		if known.pushed || known.same != nil {
 			return s.after(ctx, known, noted)
@@ -84,11 +89,16 @@ func (p *Program) Push(ctx context.Context, nonce string) error {
 	}
 	err = s.local(ctx)
 	if err == nil {
-		// The files of the key and the token are looked at before anything is
-		// asked of GitHub, so that a push never stops half way for them.
-		err = s.p.checkFiles()
-	}
-	if err == nil {
+		// Check the file before asking for public refs. Sign-in opens and
+		// validates it again just before requesting a grant.
+		f, openErr := openSecret(p.s.App.KeyFile)
+		if openErr != nil {
+			return p.finish(o, errKey)
+		}
+		if err := f.Close(); err != nil {
+			return p.finish(o, errKey)
+		}
+
 		err = s.remote(ctx)
 	}
 	if err != nil {
@@ -120,30 +130,6 @@ func (s *session) pushedBefore(ctx context.Context) (*request, error) {
 		return nil, err
 	}
 	return s.j.state.byNonce[r.Nonce], nil
-}
-
-// checkFiles looks at the files that a push needs.
-func (p *Program) checkFiles() error {
-	if err := checkSecret(p.s.DeployKey); err != nil {
-		return errors.Join(errors.New("the deploy key file"), err)
-	}
-	if _, err := readOwn(p.s.KnownHosts, 1<<20); err != nil {
-		return errors.Join(errors.New("the known_hosts file"), err)
-	}
-	_, err := p.api()
-	return err
-}
-
-func (p *Program) api() (*api, error) {
-	token, err := readToken(p.s.TokenFile)
-	if err != nil {
-		return nil, errors.Join(errors.New("the token file"), err)
-	}
-	a := newAPI(&p.s, token)
-	if p.apiFor != nil {
-		p.apiFor(a)
-	}
-	return a, nil
 }
 
 // line returns a journal line with the fields of the request.
@@ -187,7 +173,11 @@ func (s *session) push(ctx context.Context) error {
 	if old == noneID {
 		old = ""
 	}
-	cmd, err := s.w.git.PushCommit(s.w.gitDir, p.s.Remote, p.s.sshCommand(p.ssh), "refs/heads/"+r.Branch, old, r.New)
+	token, err := s.api.gitToken(ctx)
+	if err != nil {
+		return p.finish(about(r), err)
+	}
+	cmd, err := s.w.git.PushCommit(s.w.gitDir, p.from, token, "refs/heads/"+r.Branch, old, r.New)
 	if err != nil {
 		return p.finish(about(r), err)
 	}
@@ -326,10 +316,7 @@ func (s *session) after(ctx context.Context, asked *request, noted bool) error {
 // start starts the test workflow on the pushed branch, once, and looks for its
 // run.
 func (s *session) start(ctx context.Context, r *request) error {
-	a, err := s.p.api()
-	if err != nil {
-		return err
-	}
+	a := s.api
 	heads, err := s.far(ctx, r.Branch)
 	if err != nil {
 		return err
@@ -343,7 +330,7 @@ func (s *session) start(ctx context.Context, r *request) error {
 		return err
 	}
 	if readErr != nil {
-		return notRead(ctx, "runs")
+		return s.findFailed(ctx, readErr)
 	}
 	// A retry can reveal a late run or a new attempt on a known id.
 	v, err := s.verdictOf(ctx, r.New, r)
@@ -360,11 +347,15 @@ func (s *session) start(ctx context.Context, r *request) error {
 	for id := range s.j.state.seen {
 		e.After = max(e.After, id)
 	}
+	token, err := a.runToken(ctx)
+	if err != nil {
+		return err
+	}
 	if err := s.j.note(e); err != nil {
 		return err
 	}
 	s.p.step("start-noted")
-	err = a.start(ctx, r.Branch)
+	err = a.start(ctx, r.Branch, token)
 	s.p.step("start-made")
 	var ae *apiError
 	if errors.As(err, &ae) && ae.status < 500 {
@@ -379,10 +370,7 @@ func (s *session) start(ctx context.Context, r *request) error {
 
 // await looks for the run of the newest start for some time and gives it out.
 func (s *session) await(ctx context.Context, r *request) error {
-	a, err := s.p.api()
-	if err != nil {
-		return err
-	}
+	a := s.api
 	for try := range findTries {
 		if try > 0 {
 			if err := s.p.sleep(ctx, findPause); err != nil {
@@ -392,7 +380,7 @@ func (s *session) await(ctx context.Context, r *request) error {
 		// A listing that fails is tried again like one that is empty.
 		found, err := s.find(ctx, a, r)
 		var ne *noteError
-		if errors.As(err, &ne) {
+		if loginFailed(err) || errors.As(err, &ne) {
 			return err
 		}
 		if err != nil || !found {
@@ -570,10 +558,10 @@ func (r *request) event() string {
 	return eventStart
 }
 
-// findFailed keeps an error of the journal and turns any other into not-read.
+// findFailed keeps an error of the journal or sign-in and turns any other into not-read.
 func (s *session) findFailed(ctx context.Context, err error) error {
 	var ne *noteError
-	if errors.As(err, &ne) {
+	if loginFailed(err) || errors.As(err, &ne) {
 		return err
 	}
 	return notRead(ctx, "runs")
@@ -601,10 +589,13 @@ func (p *Program) Again(ctx context.Context, commit string) error {
 		return p.finish(Outcome{New: commit}, err)
 	}
 	defer s.w.remove()
+	defer s.api.revoke()
 	if err := s.j.room(); err != nil {
 		return p.finish(Outcome{New: commit}, err)
 	}
-	s.writeMissing(ctx)
+	if missingErr := s.writeMissing(ctx); missingErr != nil {
+		return p.finish(Outcome{}, missingErr)
+	}
 	r := s.j.state.pushedAs(KindFeature, "", commit)
 	if r == nil {
 		return p.finish(Outcome{New: commit}, refuse(NoRun, "not-pushed"))
@@ -665,6 +656,7 @@ func (p *Program) Verdict(ctx context.Context, commit string) error {
 		return p.finish(Outcome{New: commit}, err)
 	}
 	defer s.w.remove()
+	defer s.api.revoke()
 	any := false
 	var targets []*request
 	done := map[*request]Word{}
@@ -697,7 +689,9 @@ func (p *Program) Verdict(ctx context.Context, commit string) error {
 		}
 		targets = append(targets, r)
 	}
-	s.writeMissing(ctx)
+	if missingErr := s.writeMissing(ctx); missingErr != nil {
+		return p.finish(Outcome{}, missingErr)
+	}
 	for _, r := range targets {
 		if r.dropping() {
 			any = true

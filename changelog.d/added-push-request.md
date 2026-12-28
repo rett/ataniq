@@ -1,5 +1,7 @@
 - `ataniq-push-request` checks a push that a managed lead asked for and sends
-  the collected commit to GitHub. The lead puts one request file on its branch
+  the collected commit to GitHub. It signs in as a GitHub App installed on
+  that repository alone. Pushes and workflow runs use separate tokens.
+  The lead puts one request file on its branch
   `ataniq/requests`. A merge into `develop` is taken from the lead's branch
   `ataniq/develop-next`, so its own `develop` moves only after the push. No
   branch `ataniq/...` goes to GitHub. The program compares the request with the

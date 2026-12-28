@@ -38,6 +38,10 @@ var (
 	errSignIn = errors.New("GitHub did not give the App a valid token for this repository and the requested permissions")
 )
 
+func loginFailed(err error) bool {
+	return errors.Is(err, errSignIn) || errors.Is(err, errKey)
+}
+
 func readKey(path string) (*rsa.PrivateKey, error) {
 	f, err := openSecret(path)
 	if err != nil {
@@ -93,52 +97,51 @@ var (
 
 // login lasts one command. Keep even a refused token for revocation.
 type login struct {
-	api     *api
 	app     App
 	now     func() time.Time
 	made    []secret
-	runs    secret
+	actions secret
 	expires time.Time
 }
 
-func (l *login) runToken(ctx context.Context) (secret, error) {
-	if l.runs != nil && l.expires.Sub(l.now()) >= 5*time.Minute {
-		return l.runs, nil
+func (a *api) runToken(ctx context.Context) (secret, error) {
+	if a.actions != nil && a.expires.Sub(a.now()) >= 5*time.Minute {
+		return a.actions, nil
 	}
-	token, expires, err := l.issue(ctx, runAccess)
+	token, expires, err := a.issue(ctx, runAccess)
 	if err != nil {
 		return nil, err
 	}
-	l.runs, l.expires = token, expires
+	a.actions, a.expires = token, expires
 	return token, nil
 }
 
-func (l *login) gitToken(ctx context.Context) (secret, error) {
-	token, _, err := l.issue(ctx, gitAccess)
+func (a *api) gitToken(ctx context.Context) (secret, error) {
+	token, _, err := a.issue(ctx, gitAccess)
 	return token, err
 }
 
-func (l *login) issue(ctx context.Context, want permissions) (secret, time.Time, error) {
-	jwt, err := l.app.jwt(l.now())
+func (a *api) issue(ctx context.Context, want permissions) (secret, time.Time, error) {
+	jwt, err := a.app.jwt(a.now())
 	if err != nil {
 		return nil, time.Time{}, err
 	}
-	_, name, _ := strings.Cut(l.api.repo, "/")
+	_, name, _ := strings.Cut(a.repo, "/")
 	body := map[string]any{"repositories": []string{name}, "permissions": want}
-	path := "/app/installations/" + strconv.FormatInt(l.app.Installation, 10) + "/access_tokens"
-	data, err := l.api.request(ctx, jwt, http.MethodPost, path, body, http.StatusCreated)
+	path := "/app/installations/" + strconv.FormatInt(a.app.Installation, 10) + "/access_tokens"
+	data, err := a.request(ctx, jwt, http.MethodPost, path, body, http.StatusCreated)
 	fields, whole := objectFields(data)
 	var value string
 	_ = json.Unmarshal(fields["token"], &value)
 	token := func() string { return value }
 	if value != "" {
-		l.made = append(l.made, token)
+		a.made = append(a.made, token)
 	}
 	var expires time.Time
 	var selection string
 	var repos []json.RawMessage
 	if err != nil || !utf8.Valid(data) || !whole || !validToken(value) ||
-		json.Unmarshal(fields["expires_at"], &expires) != nil || !expires.After(l.now()) ||
+		json.Unmarshal(fields["expires_at"], &expires) != nil || !expires.After(a.now()) ||
 		json.Unmarshal(fields["repository_selection"], &selection) != nil || selection != "selected" ||
 		json.Unmarshal(fields["repositories"], &repos) != nil || len(repos) != 1 ||
 		!want.matches(fields["permissions"]) {
@@ -146,7 +149,7 @@ func (l *login) issue(ctx context.Context, want permissions) (secret, time.Time,
 	}
 	repo, ok := objectFields(repos[0])
 	var full string
-	if !ok || json.Unmarshal(repo["full_name"], &full) != nil || !strings.EqualFold(full, l.api.repo) || len(full) != len(l.api.repo) {
+	if !ok || json.Unmarshal(repo["full_name"], &full) != nil || !strings.EqualFold(full, a.repo) || len(full) != len(a.repo) {
 		return nil, time.Time{}, errSignIn
 	}
 	return token, expires, nil
@@ -220,11 +223,11 @@ func objectFields(data []byte) (map[string]json.RawMessage, bool) {
 	return fields, unique && err == io.EOF
 }
 
-func (l *login) revoke() {
-	for _, token := range l.made {
+func (a *api) revoke() {
+	for _, token := range a.made {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		_, _ = l.api.request(ctx, token, http.MethodDelete, "/installation/token", nil, http.StatusNoContent)
+		_, _ = a.request(ctx, token, http.MethodDelete, "/installation/token", nil, http.StatusNoContent)
 		cancel()
 	}
-	l.made, l.runs = nil, nil
+	a.made, a.actions = nil, nil
 }

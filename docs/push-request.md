@@ -26,8 +26,8 @@ GitHub itself.
 | The tests | Anybody: `./internal/pushrequest/ ./cmd/ataniq-push-request/` |
 
 A member agent runs the tests only, never the program, not even `check`. No
-managed lead can run it: the mirror is read-only there, and the settings, the
-key and the token are not in its sandbox.
+managed lead can run it: the mirror is read-only there, and the settings and
+the GitHub App's key stay outside the sandbox.
 
 Build it by hand with the repository's Go wrapper, into a folder that Git
 ignores, and start the result:
@@ -47,8 +47,8 @@ ataniq-push-request --settings FILE [--results DIR] verdict [COMMIT]
 ataniq-push-request --settings FILE status [COMMIT]
 ```
 
-- `check` makes the checks that need this machine only. It opens no key and no
-  token, uses no network and adds no line to the journal. The scanners run. It
+- `check` makes the checks that need this machine only. It opens no key,
+  uses no network and adds no line to the journal. The scanners run. It
   also names [the files for the reviewer](#the-files-for-the-reviewer).
 - `push` makes all checks and then the push. A repeat gives the noted outcome,
   checks the runs again and finishes any open work, including deletion of a
@@ -92,10 +92,7 @@ an unknown, repeated or missing key is refused.
   "role": "lead",
   "mirror": "/srv/ataniq-state/mirrors/demo.git",
   "github": {"owner": "example", "name": "demo"},
-  "remote": "git@github.com:example/demo.git",
-  "deploy_key": "/srv/push/deploy_key",
-  "known_hosts": "/srv/push/known_hosts",
-  "token_file": "/srv/push/token",
+  "app": {"id": 123, "installation": 456, "key_file": "/srv/push/app.pem"},
   "journal": "/srv/push/journal",
   "acceptance": "/srv/push/acceptance.json",
   "policy": "/etc/ataniq-policies/demo.json",
@@ -112,9 +109,8 @@ an unknown, repeated or missing key is refused.
 | --- | --- |
 | `project`, `role`, `mirror` | The mirror of the project, and the lead whose collected branches are read |
 | `mirror_owner` | Optional: the number of the account that collects, when it is another one. The mirror is then opened as one of its readers |
-| `github`, `remote` | The repository, and its ssh remote. The two must name the same one. The repository must be public: its branches are read over https without a login |
-| `deploy_key`, `token_file` | Plain files of the running user with mode 0600, not links. The token needs to read and start workflow runs, nothing more |
-| `known_hosts` | The host keys of GitHub. ssh accepts no other |
+| `github` | The public repository. The program builds its https URL from these two names. It reads branches without a login |
+| `app` | The [GitHub App](#the-github-app), its installation and its private key file |
 | `journal` | A folder of the running user with mode 0700, on a disk with room for what one push adds (see [the work folder](#the-work-folder)) |
 | `acceptance` | [The owner's acceptance file](#the-owners-acceptance-file). It may be missing |
 | `policy` | The [intake policy](lead-intake.md#policy-mode-and-the-merge-listing) of the project and the role. Root owns the file and its folder, and neither may be writable by their group or others |
@@ -123,7 +119,7 @@ an unknown, repeated or missing key is refused.
 | `delete_merged` | `true` or `false`: whether [a merged feature branch is deleted](#the-branch-of-a-merged-feature) on GitHub |
 | `secret_scan`, `name_scan` | The two scanners: a command with an absolute path, and the form of its report |
 
-Every journal line names the project, role and remote. Every command,
+Every journal line names the project, role and https remote. Every command,
 including `status`, refuses a nonempty journal without that binding or with
 a different one. Keep the journal with its original settings.
 
@@ -134,6 +130,38 @@ out of a result if including it would form that marker.
 
 The workflow must allow a start by hand (`workflow_dispatch`) and must run by
 itself on a push to `develop`.
+
+### The GitHub App
+
+In GitHub's developer settings make a new GitHub App. Keep it private to
+the account. Turn off the webhook. Give it these repository permissions
+and no others.
+
+- Actions, Contents and Workflows each need **Read and write**.
+- Metadata needs **Read-only**.
+
+Install it on the one repository only. Put the App ID in `id` and the
+installation ID in `installation`. Both are positive whole numbers.
+Generate a private key. Save it outside the repository and the sandbox.
+Use an absolute, clean path of plain characters for `key_file`. The file
+must belong to the running user and have mode 0600. Use no link. It holds
+one RSA key of at least 2048 bits in PEM form, PKCS#1 or PKCS#8. The file
+can be at most 32 KiB.
+
+Anyone with a copy of the key can make tokens until you delete that key
+on GitHub. To replace it, generate another key, put it in place with the
+same owner and mode, then delete the old key on GitHub. Remove old copies.
+
+For each push or deletion the program asks for a token with Contents and
+Workflows. For the runs it asks separately for Actions. It renews that
+token when less than five minutes remain. It tries to revoke each token
+at the end. If sign-in fails before a push or deletion, there is no intent
+for that attempt. Correct the problem and repeat `push`.
+
+On GitHub set rulesets to protect `master` and all tags. Give the App no
+bypass. It acts in its own name. These rules are a second guard.
+GitHub lets the App change files in `.github/workflows/`. Only this
+program makes those changes wait for the owner's acceptance.
 
 ### The judged paths
 
@@ -387,7 +415,7 @@ in the mirror stays.
 
 After `branch-kept` the same `push` looks at everything again and deletes the
 branch when it now may. `verdict` only finds out how a deletion ended that is
-`unclear`, and `status` shows what is noted. The deploy key must be allowed to
+`unclear`, and `status` shows what is noted. The App must be allowed to
 delete the branch.
 
 ## The words, for the lead inside
@@ -638,7 +666,7 @@ moves on to another content of that path, or the older one stays accepted.
   started, use `push again COMMIT`.
 - **`unclear`.** `not-read` and `not-there`: try `verdict` or `push` again. When
   it stays `not-there`, GitHub refuses the push, for example by a branch rule or
-  because the key may not write. `other-commit`: somebody else moved the branch.
+  because the App may not write. `other-commit`: somebody else moved the branch.
   Check the branch by hand. Even a new request with the right `old` for
   the same branch and commit must settle the earlier push first. If the
   branch now holds an ancestor of the requested tip, the lead can ask
@@ -713,9 +741,9 @@ moves on to another content of that path, or the older one stays accepted.
 
 ## Limits
 
-- The key and the token bind this program, not the account that runs it. Whoever
-  can start it can read both and push without it. The rules hold because that
-  account keeps them, and because of the branch rules on GitHub itself.
+- The App's key binds this program. It cannot bind the account that runs it.
+  Whoever can start the program can read the key and push without the program.
+  The account must keep the rules. GitHub enforces its own rulesets too.
 - A pushed feature branch and the logs of its runs are public at once, before any
   review. The scanners are the last stop before that.
 - The checks say where a commit comes from, that it was tested and that a record

@@ -33,12 +33,10 @@ type Program struct {
 	forReview *Files
 
 	// What follows is fixed in New. Only the tests of this package set it
-	// otherwise: they read from a local repository, start a script in place of
-	// ssh and stop the program at a step.
+	// otherwise: they use a local repository and stop the program at a step.
 	now   func() time.Time
 	sleep func(context.Context, time.Duration) error
-	from  string // the URL that refs and develop are read from
-	ssh   string
+	from  string // the repository URL for git
 	step  func(name string)
 	// apiFor, when set, changes the GitHub client after it is made.
 	apiFor func(*api)
@@ -56,7 +54,7 @@ func New(s Settings, emit func(Outcome) error) (*Program, error) {
 	}
 	return &Program{
 		s: s, git: git, emit: emit,
-		now: time.Now, sleep: pause, from: s.readURL(), ssh: "/usr/bin/ssh",
+		now: time.Now, sleep: pause, from: s.readURL(),
 		step: func(string) {},
 	}, nil
 }
@@ -114,7 +112,14 @@ func (p *Program) open(ctx context.Context, writable bool) (*session, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &session{p: p, w: w, m: m, j: j}, nil
+	s := &session{p: p, w: w, m: m, j: j}
+	if writable {
+		s.api = newAPI(&p.s, p.now)
+		if p.apiFor != nil {
+			p.apiFor(s.api)
+		}
+	}
+	return s, nil
 }
 
 // lock takes the one lock of the program.
@@ -176,7 +181,7 @@ func (r *request) noted() (Outcome, bool) {
 }
 
 // Check makes the checks that need this machine only: a to f, what is noted of
-// the runs of the commit, and the review record of a develop push. It opens no key and no token, talks to
+// the runs of the commit, and the review record of a develop push. It opens no key, talks to
 // no other host, and writes nothing to the journal.
 func (p *Program) Check(ctx context.Context) error {
 	if err := p.protect(); err != nil {

@@ -138,9 +138,9 @@ func (p *Program) writeResult(o Outcome) {
 // writeMissing writes the results of final words that an earlier start noted for
 // one and did not note as written. The commands that look for something to do
 // pass over a request with such a word, so nothing else would.
-func (s *session) writeMissing(ctx context.Context) {
+func (s *session) writeMissing(ctx context.Context) error {
 	if s.p.results == nil {
-		return
+		return nil
 	}
 	// Checking a pass again can give a final word to another request. It joins the
 	// end of the list, so that all results come in the order of the journal.
@@ -156,6 +156,9 @@ func (s *session) writeMissing(ctx context.Context) {
 			}
 			r := s.j.state.byNonce[o.line.Nonce]
 			v, err := s.verdictOf(ctx, o.New, r)
+			if loginFailed(err) {
+				return err
+			}
 			if err != nil || v.word != RunPassed || v.line != o.line {
 				// A pass that is only held is still owed, and comes first.
 				if r.final() && !r.failed() && r.knownRun().line == o.line && s.j.state.failure(o.New) == nil {
@@ -170,6 +173,7 @@ func (s *session) writeMissing(ctx context.Context) {
 		}
 		s.p.writeResult(o)
 	}
+	return nil
 }
 
 // result returns the file of the outcome's result. The name is empty when the

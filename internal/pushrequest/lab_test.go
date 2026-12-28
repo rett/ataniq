@@ -3,6 +3,8 @@ package pushrequest
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,31 +27,30 @@ import (
 )
 
 // The bench of the tests. "GitHub" is a bare repository in a temporary folder
-// and a TLS server on an in-memory network. ssh is a script that starts
-// git-receive-pack on that repository. The mirror is a real one. No test
+// and a TLS server on an in-memory network. Git uses file URLs. The mirror is a real one. No test
 // reaches the network.
 
 const (
 	testAPI  = "https://example.com"
 	theToken = "token-that-must-not-be-shown"
-	theKey   = "key-that-must-not-be-shown"
 )
 
 type lab struct {
-	byHand int64 // the id of the last run started by hand
-	t      *testing.T
-	dir    string
-	git    gitenv.Git
-	env    []string
-	src    string // the lead's work, all commits are made here
-	far    string // GitHub's repository
-	calls  string // what the ssh script was called with
-	moves  string // one line for each ref that GitHub's repository moved
-	s      Settings
-	gh     *fakeGitHub
-	mu     sync.Mutex
-	now    time.Time
-	nonces int
+	byHand     int64 // the id of the last run started by hand
+	t          *testing.T
+	dir        string
+	git        gitenv.Git
+	env        []string
+	src        string // the lead's work, all commits are made here
+	far        string // GitHub's repository
+	calls      string // attempts to push or delete
+	beforePush func()
+	moves      string // one line for each ref that GitHub's repository moved
+	s          Settings
+	gh         *fakeGitHub
+	mu         sync.Mutex
+	now        time.Time
+	nonces     int
 	// stop, when set, ends the program at the step with this name.
 	stop  string
 	steps []string
@@ -76,7 +77,7 @@ func newLab(t *testing.T) *lab {
 	dir := t.TempDir()
 	l := &lab{t: t, dir: dir, git: git, now: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
 		src: filepath.Join(dir, "src"), far: filepath.Join(dir, "far.git"),
-		calls: filepath.Join(dir, "calls"), moves: filepath.Join(dir, "moves"),
+		moves: filepath.Join(dir, "moves"),
 		env: []string{"PATH=/usr/bin:/bin", "HOME=" + dir, "LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
 			"GIT_AUTHOR_NAME=Lead", "GIT_AUTHOR_EMAIL=lead@example.invalid", "GIT_COMMITTER_NAME=Lead",
 			"GIT_COMMITTER_EMAIL=lead@example.invalid", "GIT_AUTHOR_DATE=2026-01-01T00:00:00Z", "GIT_COMMITTER_DATE=2026-01-01T00:00:00Z"}}
@@ -86,12 +87,9 @@ func newLab(t *testing.T) *lab {
 	l.gitIn(dir, "init", "--quiet", "--bare", "far.git")
 	l.gitIn(l.src, "init", "--quiet", "--initial-branch=develop")
 	l.write("far.git/hooks/post-receive", "#!/bin/sh\ncat >>'"+l.moves+"'\n", 0o755)
-	l.write("ssh", "#!/bin/sh\nprintf '%s\\n' \"$*\" >>'"+l.calls+"'\nexec git-receive-pack '"+l.far+"'\n", 0o755)
 	l.write("scan-secret", "#!/bin/sh\nif grep -aq SECRETMARK; then echo '{\"findings\":2}'; else echo '{\"findings\":0}'; fi\n", 0o755)
 	l.write("scan-name", "#!/bin/sh\nif grep -aq NAMEMARK; then echo '[{\"x\":\"NAMEMARK\"}]'; exit 1; else echo '[]'; fi\n", 0o755)
-	l.write("key", theKey+"\n", 0o600)
-	l.write("token", theToken+"\n", 0o600)
-	l.write("known_hosts", "github.com ssh-ed25519 AAAA\n", 0o600)
+	l.write("key", keyPEM("RSA PRIVATE KEY", x509.MarshalPKCS1PrivateKey(labKey())), 0600)
 	l.write("policy.json", policyText("demo", "lead", thePatterns...), 0o600)
 
 	path := filepath.Join(dir, "mirrors", "demo.git")
@@ -291,22 +289,32 @@ func (l *lab) run(f func(*Program) error) (out []Outcome, err error, stopped boo
 		return nil
 	})
 	l.must(err)
-	p.from, p.ssh, p.LoadPolicy = "file://"+l.far, l.dir+"/ssh", policyOfTest
+	p.from, p.LoadPolicy = "file://"+l.far, policyOfTest
+	p.now = l.clock
 	if l.results != "" {
 		l.must(p.WriteResults(l.results))
 		if l.resultWrite != nil {
 			p.results.write = l.resultWrite
 		}
 	}
-	p.now = func() time.Time { l.mu.Lock(); defer l.mu.Unlock(); return l.now }
+
 	p.sleep = func(ctx context.Context, d time.Duration) error { l.later(d); return ctx.Err() }
 	p.apiFor = func(a *api) {
-		if a.base != "https://api.github.com" || a.client.CheckRedirect == nil {
+		if a.base != "https://api.github.com" || a.client.CheckRedirect == nil || a.client.Timeout != apiTimeout || a.client.Transport.(*http.Transport).Proxy != nil {
 			l.t.Error("the client is not the one of the program")
 		}
 		a.base, a.client.Transport = testAPI, l.gh.transport
 	}
 	p.step = func(name string) {
+		if name == "push-noted" || name == "delete-noted" {
+			l.calls += name + "\n"
+			if l.beforePush != nil {
+				l.beforePush()
+			}
+		}
+		if name == "push-made" || name == "delete-made" {
+			l.checkTree(filepath.Join(l.s.Journal, worksName))
+		}
 		l.steps = append(l.steps, name)
 		if l.stop == name {
 			panic(crash{name})
@@ -320,6 +328,12 @@ func (l *lab) run(f func(*Program) error) (out []Outcome, err error, stopped boo
 			stopped = true
 		}
 		l.resultsErr = p.ResultsErr()
+		if err != nil {
+			l.noSecret("operator error", err.Error())
+		}
+		if l.resultsErr != nil {
+			l.noSecret("result error", l.resultsErr.Error())
+		}
 		l.noTraces()
 	}()
 	err = f(p)
@@ -382,10 +396,10 @@ func (l *lab) refused(out []Outcome, word Word, detail string) Outcome {
 	return out[0]
 }
 
-// untouched wants that GitHub's repository did not move and ssh never ran.
+// untouched wants that GitHub's repository did not move and no push was attempted.
 func (l *lab) untouched() {
 	l.t.Helper()
-	if m, c := l.read(l.moves), l.read(l.calls); m != "" || c != "" {
+	if m, c := l.read(l.moves), l.calls; m != "" || c != "" {
 		l.t.Fatalf("GitHub was touched: moves %q, calls %q", m, c)
 	}
 }
@@ -410,9 +424,17 @@ func (l *lab) shown(o Outcome) {
 
 func (l *lab) noSecret(where, text string) {
 	l.t.Helper()
-	for _, s := range []string{theToken, theKey, "SECRETMARK", "NAMEMARK"} {
+	l.noCredential(where, text)
+	if strings.Contains(text, "SECRETMARK") || strings.Contains(text, "NAMEMARK") {
+		l.t.Errorf("%s holds a scanner finding", where)
+	}
+}
+
+func (l *lab) noCredential(where, text string) {
+	l.t.Helper()
+	for _, s := range []string{theToken, "do not show this answer", "PRIVATE KEY-----", "eyJhbGci", base64.StdEncoding.EncodeToString([]byte("x-access-token:"))} {
 		if strings.Contains(text, s) {
-			l.t.Errorf("%s holds %s", where, s)
+			l.t.Errorf("%s holds a secret", where)
 		}
 	}
 }
@@ -442,17 +464,32 @@ func (l *lab) noTraces() {
 		l.t.Errorf("the mirror was written: %s", refs)
 	}
 	l.noSecret("the journal", l.read(filepath.Join(l.s.Journal, journalName)))
-	l.noSecret("the ssh command", l.read(l.calls))
+	if l.results != "" {
+		l.checkTree(l.results)
+	}
+}
+
+func (l *lab) checkTree(dir string) {
+	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err == nil && d.Type().IsRegular() {
+			l.noCredential("a file", l.read(path))
+		}
+		return err
+	})
+	if err != nil && !os.IsNotExist(err) {
+		l.t.Fatal(err)
+	}
 }
 
 // fakeGitHub answers for the runs of the repository.
 type fakeGitHub struct {
-	l         *lab
-	transport *http.Transport
-	mu        sync.Mutex
-	runs      []*fakeRun
-	next      int64
-	starts    int
+	failRevoke bool
+	l          *lab
+	transport  *http.Transport
+	mu         sync.Mutex
+	runs       []*fakeRun
+	next       int64
+	starts     int
 	// unlisted, when set, keeps a run out of the listing by branch or by commit.
 	unlisted func(byCommit bool, id int64) bool
 	// onStart, when set, answers a start in place of the usual way.
@@ -532,7 +569,7 @@ func (g *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	if g.installation(w, r) {
 		return
 	}
-	if r.Header.Get("Authorization") != "Bearer "+theToken {
+	if g.runToken == "" || r.Header.Get("Authorization") != "Bearer "+g.runToken {
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
