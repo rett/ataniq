@@ -157,8 +157,8 @@ same owner and mode, then delete the old key on GitHub. Remove old copies.
 For each push or deletion the program asks for a token with Contents and
 Workflows. For the runs it asks separately for Actions. It renews that
 token when less than five minutes remain. When GitHub cannot be reached for a
-token, the word is `not-read` and the same request can be tried again. It tries to revoke each token
-at the end. If sign-in fails before a push or deletion, there is no intent
+token, or answers with its rate limit, the word is `not-read` and the same
+request can be tried again. It tries to revoke each token at the end. If sign-in fails before a push or deletion, there is no intent
 for that attempt. Correct the problem and repeat `push`.
 
 On GitHub set rulesets to protect `master` and all tags. Give the App no

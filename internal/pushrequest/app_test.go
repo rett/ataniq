@@ -172,9 +172,10 @@ func TestAppAnswers(t *testing.T) {
 		"long": change("sample-token", strings.Repeat("a", maxToken+1)), "empty": change("sample-token", ""),
 		"large": good + strings.Repeat(" ", maxAnswer), "cut": good[:len(good)-1], "trailing": good + "{}",
 		"401": good, "404": good, "redirect": good, "200": good, "500": good, "503": good, "429": good,
+		"403": good, "403 wait": good, "403 none left": good, "403 some left": good,
 	} {
 		t.Run(name, func(t *testing.T) {
-			status := map[string]int{"401": 401, "404": 404, "redirect": 307, "200": 200, "500": 500, "503": 503, "429": 429}[name]
+			status := map[string]int{"401": 401, "404": 404, "redirect": 307, "200": 200, "500": 500, "503": 503, "429": 429, "403": 403, "403 wait": 403, "403 none left": 403, "403 some left": 403}[name]
 			if status == 0 {
 				status = 201
 			}
@@ -185,6 +186,14 @@ func TestAppAnswers(t *testing.T) {
 				if status == 307 {
 					w.Header().Set("Location", "/cannot-follow")
 				}
+				switch name {
+				case "403 wait":
+					w.Header().Set("Retry-After", "60")
+				case "403 none left":
+					w.Header().Set("X-RateLimit-Remaining", "0")
+				case "403 some left":
+					w.Header().Set("X-RateLimit-Remaining", "12")
+				}
 				w.WriteHeader(status)
 				fmt.Fprint(w, answer)
 			}
@@ -194,7 +203,7 @@ func TestAppAnswers(t *testing.T) {
 				if err != nil || token() != "sample-token" {
 					t.Fatal("valid answer refused")
 				}
-			} else if want := map[string]error{"large": errNoAnswer, "500": errNoAnswer, "503": errNoAnswer, "429": errNoAnswer}[name]; want != nil {
+			} else if want := map[string]error{"large": errNoAnswer, "500": errNoAnswer, "503": errNoAnswer, "429": errNoAnswer, "403 wait": errNoAnswer, "403 none left": errNoAnswer}[name]; want != nil {
 				if err != want || token != nil {
 					t.Errorf("an outage gives %v", err)
 				}
