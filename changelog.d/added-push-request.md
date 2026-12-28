@@ -13,8 +13,9 @@
   step in any job of any attempt rules out the commit under every branch name.
   The program reads runs anew after the scans. It counts late runs even
   after another commit starts on the branch and withdraws ambiguous passes.
-  It asks for every run of the commit, so one that somebody started by hand
-  can hold or fail it, but never pass it.
+  It asks for every run of the commit in the test workflow. One that is
+  known to belong to none of its starts can hold or fail the commit, but
+  never pass it.
   Incomplete histories and repeated job ids stop a merge or restart.
   Every run of the commit must finish before a pass counts.
   The program pushes one commit id with git's lease, reads GitHub back and

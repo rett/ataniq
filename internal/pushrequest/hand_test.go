@@ -1,7 +1,11 @@
 package pushrequest
 
 import (
+	"context"
+	"encoding/json"
 	"net/http"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -10,7 +14,7 @@ import (
 // at work.
 func (l *lab) hand(branch, commit, how string) {
 	l.gh.mu.Lock()
-	l.gh.add(eventStart, branch, commit)
+	l.byHand = l.gh.add(eventStart, branch, commit).ID
 	l.gh.mu.Unlock()
 	if how != "" {
 		l.gh.end(how)
@@ -103,10 +107,9 @@ func TestHandRun(t *testing.T) {
 			t.Run(name+" "+string(word), func(t *testing.T) {
 				l := newLab(t)
 				r := l.feature("one", map[string]string{"x": "x"})
-				n := len(l.gh.runs)
 				head, branch := way(l, r, how)
-				// Whatever the program started itself passes.
-				if last := l.gh.runs[len(l.gh.runs)-1]; len(l.gh.runs) > n+1 && last.HeadBranch != "elsewhere" {
+				// The run that the program started last, if any, passes.
+				if n := len(l.gh.runs) - 1; l.gh.runs[n].ID != l.byHand && l.gh.runs[n].attempts[0].status != "completed" {
 					l.gh.end("success")
 				}
 				m, out := l.mergeOf(head, branch)
@@ -155,6 +158,113 @@ func TestHandRunAfterPass(t *testing.T) {
 	l.want(l.verdict(r.New), RunFailed)
 	if _, out := l.mergeOf(r.New, r.Branch); len(out) != 1 || out[0].Word != RunFailed {
 		t.Fatalf("merge %+v", out)
+	}
+}
+
+// TestListingsDisagree: a run that one listing of GitHub shows and another does
+// not is never lost, and never makes a pass.
+func TestListingsDisagree(t *testing.T) {
+	t.Run("a hand run only by branch", func(t *testing.T) {
+		l := newLab(t)
+		r := l.feature("one", map[string]string{"x": "x"})
+		l.down(r)
+		l.hand(r.Branch, r.New, "failure")
+		l.gh.unlisted = func(byCommit bool, _ int64) bool { return byCommit }
+		l.want(l.push(), Pushed, RunFailed)
+	})
+	t.Run("a hand run only by commit", func(t *testing.T) {
+		l := newLab(t)
+		r := l.feature("one", map[string]string{"x": "x"})
+		l.down(r)
+		l.hand(r.Branch, r.New, "success")
+		l.gh.unlisted = func(byCommit bool, _ int64) bool { return !byCommit }
+		l.gh.onStart = func(w http.ResponseWriter, _ *http.Request, _ string) { w.WriteHeader(http.StatusNoContent) }
+		l.want(l.push(), Pushed, RunWaits)
+		l.gh.unlisted = nil
+		l.want(l.verdict(r.New), RunWaits)
+	})
+	t.Run("a second candidate only by commit", func(t *testing.T) {
+		l := newLab(t)
+		r := l.feature("one", map[string]string{"x": "x"})
+		l.gh.unlisted = func(byCommit bool, id int64) bool { return !byCommit && id == 1001 }
+		l.want(l.push(), Pushed, RunWaits)
+		l.gh.end("lost")
+		l.hand(r.Branch, r.New, "success")
+		l.refused(l.verdict(r.New), RunBroken, "more-than-one")
+	})
+	t.Run("a page whose total moved", func(t *testing.T) {
+		l := newLab(t)
+		r := l.feature("one", map[string]string{"x": "x"})
+		l.hand("elsewhere", r.New, "")
+		l.gh.hidden = true
+		l.want(l.push(), Pushed, RunWaits)
+		l.gh.hidden = false
+		l.gh.endRun(0, "failure")
+		l.gh.endRun(1, "success")
+		l.gh.onAny = func(w http.ResponseWriter, q *http.Request) bool {
+			if !strings.HasSuffix(q.URL.Path, "/ci.yml/runs") || q.URL.Query().Get("branch") != "" {
+				return false
+			}
+			total, run := 2, l.gh.runs[1].ghRun
+			if q.URL.Query().Get("page") == "2" {
+				total, run = 3, l.gh.runs[0].ghRun
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": total, "workflow_runs": []ghRun{run}})
+			return true
+		}
+		l.refused(l.verdict(r.New), NotRead, "runs")
+		l.gh.onAny = nil
+		l.gh.unlisted = func(_ bool, id int64) bool { return id == l.byHand }
+		l.want(l.verdict(r.New), RunFailed)
+	})
+}
+
+// TestNewAttemptWhileRead: a repeat that shows only in the later listing takes
+// the pass back in the same verdict.
+func TestNewAttemptWhileRead(t *testing.T) {
+	for how, word := range map[string]Word{"failure": RunFailed, "": RunWaits} {
+		l := newLab(t)
+		r := l.feature("one", map[string]string{"x": "x"})
+		l.want(l.push(), Pushed, RunStarted)
+		l.gh.end("success")
+		done := false
+		l.gh.onAny = func(_ http.ResponseWriter, q *http.Request) bool {
+			if !done && strings.HasSuffix(q.URL.Path, "/ci.yml/runs") && q.URL.Query().Get("branch") == "" {
+				done = true
+				a := fakeAttempt{status: "in_progress"}
+				if how != "" {
+					a = fakeAttempt{status: "completed", conclusion: how, jobs: []ghJob{job("suite", how, "success", how), job("tags", "success", "success")}}
+				}
+				l.gh.runs[0].attempts = append(l.gh.runs[0].attempts, a)
+			}
+			return false
+		}
+		l.want(l.verdict(r.New), word)
+	}
+}
+
+// TestOlderRequestSettled: a run kept with a newer request is still known once
+// an older push of the same commit turns out to have been made.
+func TestOlderRequestSettled(t *testing.T) {
+	l := newLab(t)
+	r := l.feature("one", map[string]string{"x": "x"})
+	l.stop = "push-noted"
+	l.run(func(p *Program) error { return p.Push(context.Background(), "") })
+	l.stop = ""
+	other := Request{Kind: KindFeature, Branch: "feature/two", Old: noneID, New: r.New}
+	l.collect(other.Branch, other.New)
+	l.request(other)
+	l.want(l.push(), Pushed, RunStarted)
+	l.gh.end("success")
+	l.hand("elsewhere", r.New, "")
+	l.request(other)
+	l.want(l.push(), Pushed, RunWaits)
+	l.github(r.Branch, r.New)
+	l.gh.end("failure")
+	l.gh.unlisted = func(_ bool, id int64) bool { return id == l.byHand }
+	out := l.verdict(r.New)
+	if !slices.ContainsFunc(out, func(o Outcome) bool { return o.Word == RunFailed }) {
+		t.Fatalf("verdict %+v", out)
 	}
 }
 

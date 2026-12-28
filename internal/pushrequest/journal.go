@@ -297,8 +297,8 @@ type request struct {
 	pushed bool
 	starts []*start
 	// other holds the runs of the commit that belong to no start, such as one
-	// that somebody started by hand, or is nil. The first request that pushed
-	// the commit keeps them. They can hold a pass or fail the commit, and never
+	// that somebody started by hand, or is nil. New ones go to
+	// the first request that pushed the commit. They can hold a pass or fail the commit, and never
 	// pass it.
 	other *start
 	// same is the earlier request that pushed what this one asks for, or nil.
@@ -544,7 +544,7 @@ func (s *state) openDevelop() []string {
 	return ids
 }
 
-// runIDs returns the ids of all runs of the request, the oldest first.
+// allStarts returns the starts and, last, what holds the other runs.
 func (r *request) allStarts() []*start {
 	if r.other == nil {
 		return r.starts
@@ -552,6 +552,7 @@ func (r *request) allStarts() []*start {
 	return append(slices.Clone(r.starts), r.other)
 }
 
+// runIDs returns the ids of all runs of the request, the oldest first.
 func (r *request) runIDs() []int64 {
 	var ids []int64
 	for _, st := range r.allStarts() {

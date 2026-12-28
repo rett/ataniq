@@ -331,7 +331,7 @@ They run in this order, and the first that does not pass ends the push.
 | g | GitHub's branch holds exactly `old`, or does not exist for `none` | `origin-moved` |
 | h | A new feature branch contains GitHub's `develop` | `not-forward` |
 | i | All of `.github/` and each file that `judged_paths` covers are as on GitHub's `develop`, or the owner accepted the content | `owner-first` |
-| j | No run of the commit (of `head` for `develop`) failed a test, on whatever branch and however the run was started | `run-failed` |
+| j | No run of the commit (of `head` for `develop`) failed a test, on whatever branch and however the run was started. For a commit that this program pushes for the first time, this is read right after the push | `run-failed` |
 | j | For `develop`, every run of `head` on every branch has ended, every attempt was read, and the run of the requested feature passed with all named jobs | `no-run`, `run-broken`, `run-waits`, `not-read` |
 | k | `develop` only: a [review record](#the-review-record) for exactly this merge exists and accepts it, with nothing high open | `review-open` |
 | l | A feature holds no merge into `develop` that is still on its way | `develop-open` |
@@ -665,12 +665,13 @@ moves on to another content of that path, or the older one stays accepted.
   test fails the commit. While a noted run is still at work, a later one that
   passed does not count yet: the word is `run-waits`.
 - **A run started by hand.** Before each verdict the program asks GitHub for
-  every run of the commit, on whatever branch and however it was started. One
-  that belongs to none of the program's starts can hold or fail the commit and
-  never pass it. While it is at work the word is `run-waits`. When it fails a
-  test, the commit stays failed. Only after a start whose own run never
-  came can the program not tell the two apart: it takes a run started by
-  hand on that branch for its own.
+  every run of the commit in the test workflow, on whatever branch and by
+  whatever event, so a pull request or a schedule counts too. One that
+  belongs to none of the program's starts can hold or fail the commit and
+  never pass it: while it is at work no pass counts, and when it fails a
+  test the commit stays failed. A run that somebody starts on the same branch
+  after the program's own start, while GitHub does not list the own run, cannot
+  be told from it and can be taken for it. Start none by hand in that time.
 - **A late listing.** There is no time limit on looking again. Each fresh
   verdict checks ids above the highest one seen before the start. A run
   for that commit counts through the highest id seen before the next start
