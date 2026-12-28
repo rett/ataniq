@@ -25,11 +25,12 @@ import (
 )
 
 // The bench of the tests. "GitHub" is a bare repository in a temporary folder
-// and a TLS server on the loopback address. ssh is a script that starts
+// and a TLS server on an in-memory network. ssh is a script that starts
 // git-receive-pack on that repository. The mirror is a real one. No test
 // reaches the network.
 
 const (
+	testAPI  = "https://example.com"
 	theToken = "token-that-must-not-be-shown"
 	theKey   = "key-that-must-not-be-shown"
 )
@@ -303,7 +304,7 @@ func (l *lab) run(f func(*Program) error) (out []Outcome, err error, stopped boo
 		if a.base != "https://api.github.com" || a.client.CheckRedirect == nil {
 			l.t.Error("the client is not the one of the program")
 		}
-		a.base, a.client.Transport = l.gh.server.URL, l.gh.server.Client().Transport
+		a.base, a.client.Transport = testAPI, l.gh.transport
 	}
 	p.step = func(name string) {
 		l.steps = append(l.steps, name)
@@ -446,12 +447,12 @@ func (l *lab) noTraces() {
 
 // fakeGitHub answers for the runs of the repository.
 type fakeGitHub struct {
-	l      *lab
-	server *httptest.Server
-	mu     sync.Mutex
-	runs   []*fakeRun
-	next   int64
-	starts int
+	l         *lab
+	transport *http.Transport
+	mu        sync.Mutex
+	runs      []*fakeRun
+	next      int64
+	starts    int
 	// unlisted, when set, keeps a run out of the listing by branch or by commit.
 	unlisted func(byCommit bool, id int64) bool
 	// onStart, when set, answers a start in place of the usual way.
@@ -475,8 +476,11 @@ type fakeAttempt struct {
 
 func newFakeGitHub(l *lab) *fakeGitHub {
 	g := &fakeGitHub{l: l, next: 1000}
-	g.server = httptest.NewTLSServer(http.HandlerFunc(g.serve))
-	l.t.Cleanup(g.server.Close)
+	server := httptest.NewTestServer(l.t, http.HandlerFunc(g.serve))
+	g.transport = server.Client().Transport.(*http.Transport)
+	// The in-memory transport accepts any hostname by default.
+	g.transport.TLSClientConfig.ServerName = "example.com"
+	g.transport.TLSClientConfig.InsecureSkipVerify = false
 	return g
 }
 

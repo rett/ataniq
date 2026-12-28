@@ -517,7 +517,9 @@ You need not deliver a new `run-waits` that says nothing new.
 A start with `--results` notes `failed` and `develop` in its journal lines, or a
 later start could not write the same file again. For a line that a start without
 the option wrote, `develop` stays empty, and so does `failed` of `run-failed`. The
-line also names the request that the result answers (`result_for`). After the file is
+line also names the request that the result answers (`result_for`). A failed run
+answers every push of the commit. Each gets a result under the nonce of the
+latest request for that push at the time of the failure. After each file is
 whole on the disk, a line `result-written` notes it with the nonce of the delivery.
 
 **When a result cannot be written**, for example on a full disk, the push, what the
@@ -535,8 +537,10 @@ refusal that ends its request. You need not know which commit it was.
 - When checking one request gives a final word for another, that result
   is owed to the other request too. The same command writes it.
 - Before writing a missing `run-passed`, the program checks the commit again.
-  An unreadable or unfinished run holds the pass. A failed run or a start
-  that has become ambiguous rules it out.
+  An unreadable or unfinished run holds the pass. If confirmed, the pass
+  keeps its place in the journal. A failed run, an ambiguous start or a
+  new `run-broken` or `run-started` line rules it out. A later pass takes
+  its own place after any results that waited.
 - Any other word is not final. Start the same command again for it. `run-started` is
   said only once: use `verdict` for the state of the run.
 

@@ -31,11 +31,11 @@ type results struct {
 	write func(*os.File, []byte) (int, error)
 	// behind are the requests with a result that is missing in the folder.
 	behind map[string]bool
-	// held are the requests that are behind only for a pass that is held. A word
-	// about their runs settles that pass, so it does not wait.
-	held map[string]bool
-	// waits are the noted results of each request that wait for a held pass, the
-	// oldest first.
+	// held names the exact pass line holding up each request. Only that
+	// line precedes the results that wait for it.
+	held map[string]*entry
+	// waits holds later results in journal order until a noted word about
+	// the runs confirms the pass or rules it out.
 	waits map[string][]Outcome
 	// missing is set while the missing results are written. What is found then
 	// must wait for its place in the journal's order, so record writes nothing.
@@ -54,7 +54,7 @@ func (p *Program) WriteResults(dir string) error {
 	if err := checkResults(dir); err != nil {
 		return err
 	}
-	p.results = &results{dir: dir, write: (*os.File).Write, behind: map[string]bool{}, held: map[string]bool{}, waits: map[string][]Outcome{}}
+	p.results = &results{dir: dir, write: (*os.File).Write, behind: map[string]bool{}, held: map[string]*entry{}, waits: map[string][]Outcome{}}
 	return nil
 }
 
@@ -89,31 +89,31 @@ func (p *Program) writeResult(o Outcome) {
 	r := p.results
 	name, body, err := o.result(p.s.Project, p.s.Role, p.seen)
 	asked := cmp.Or(o.Nonce, o.asked)
+	held := r.held[asked]
 	delivery := strings.TrimSuffix(name, ".json")
 	switch {
 	case err != nil:
 	case name == "" || (o.line != nil && p.journal.state.written[delivery]):
 		return
-	case r.held[asked] && (o.Word == RunPassed || o.Word == RunFailed):
-		// The held pass is settled. It is older than what waited for it, and a
-		// failure, which rules it out, is newer.
+	case held != nil && o.line != nil:
 		all := r.waits[asked]
-		if o.Word == RunPassed {
+		switch {
+		case o.line == held:
 			all = slices.Insert(all, 0, o)
-		} else {
+		case o.Word == RunPassed || o.Word == RunFailed || o.Word == RunBroken || o.Word == RunStarted:
+			// A new run line replaces the held pass, even for another pass.
 			all = append(all, o)
+		default:
+			if !slices.ContainsFunc(all, func(w Outcome) bool { return w.line == o.line && w.Word == o.Word }) {
+				r.waits[asked] = append(all, o)
+			}
+			return
 		}
 		delete(r.held, asked)
 		delete(r.behind, asked)
 		delete(r.waits, asked)
 		for _, o := range all {
 			p.writeResult(o)
-		}
-		return
-	case r.held[asked] && o.line != nil:
-		// One start can look for what is missing more than once.
-		if !slices.ContainsFunc(r.waits[asked], func(w Outcome) bool { return w.line == o.line && w.Word == o.Word }) {
-			r.waits[asked] = append(r.waits[asked], o)
 		}
 		return
 	case r.behind[asked]:
@@ -160,7 +160,9 @@ func (s *session) writeMissing(ctx context.Context) {
 				// A pass that is only held is still owed, and comes first.
 				if r.final() && !r.failed() && r.knownRun().line == o.line && s.j.state.failure(o.New) == nil {
 					res := s.p.results
-					res.held[o.Nonce] = !res.behind[o.Nonce] || res.held[o.Nonce]
+					if !res.behind[o.Nonce] {
+						res.held[o.Nonce] = o.line
+					}
 					res.behind[o.Nonce] = true
 				}
 				continue

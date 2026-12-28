@@ -696,14 +696,16 @@ func (p *Program) Verdict(ctx context.Context, commit string) error {
 			done[r] = r.knownRun().word
 		}
 		targets = append(targets, r)
+	}
+	s.writeMissing(ctx)
+	for _, r := range targets {
 		if r.dropping() {
 			any = true
 			if err := s.dropMerged(ctx, r, false); err != nil {
-				return p.finish(o, err)
+				return p.finish(r.about(), err)
 			}
 		}
 	}
-	s.writeMissing(ctx)
 	var skip map[string]bool
 	if commit == "" {
 		skip = s.j.state.settledMerges(targets)
