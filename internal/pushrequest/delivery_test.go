@@ -126,9 +126,8 @@ func TestTornFirstLine(t *testing.T) {
 	}
 	for _, bad := range []string{
 		"garbage", `{"v":2`, `{"v":1,"project":"demo","wrong"`,
-		strings.Replace(line, "push-intent", "deleted", 1)[:len(line)-5],
-		strings.TrimSuffix(line, "\n") + "junk",
-		strings.Replace(strings.TrimSuffix(line, "\n"), `"nonce":"`, `"nonce":"z`, 1),
+		strings.Replace(line, `"role":"`, `"role":"x`, 1)[:len(line)-5],
+		strings.Replace(line, `"remote":"`, `"remote":"x`, 1)[:len(line)-5],
 	} {
 		l.must(os.WriteFile(path, []byte(bad), 0600))
 		for _, write := range []bool{false, true} {

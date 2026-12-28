@@ -196,6 +196,19 @@ func openJournal(s Settings, writable bool, now func() time.Time) (*journal, err
 	return j, nil
 }
 
+// firstLinePrefix reports whether data, which has no whole line, is the first
+// line of the journal for these settings, cut off by a crash. Nothing was done
+// on the strength of such a line. It must name the project, role and remote of
+// the settings as far as it goes.
+func firstLinePrefix(s Settings, data []byte) bool {
+	line, err := json.Marshal(entry{Version: 1, Project: s.Project, Role: s.Role, Remote: s.Remote})
+	if err != nil {
+		return false
+	}
+	head, _, _ := bytes.Cut(line, []byte(`"",`)) // the empty time follows the names
+	return len(data) < maxLine && (bytes.HasPrefix(data, head) || bytes.HasPrefix(head, data))
+}
+
 // note adds one line and returns when it is on the disk. After an error the
 // caller must stop: what follows the line must not happen.
 func (j *journal) note(e entry) error {

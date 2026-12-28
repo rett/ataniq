@@ -678,8 +678,8 @@ moves on to another content of that path, or the older one stays accepted.
   skip the runs of a push. The word becomes `run-broken` (`start-lost`).
 - **`stopped` with an error about the journal.** The journal is never repaired
   by guessing. A command that writes removes a last line cut off by a
-  crash. If it is the only line, it must match the beginning of a first
-  entry this program writes for the configured project, role and remote.
+  crash. If it is the only line, it must name the configured project, role
+  and remote as far as it goes.
   `status` and `check` ignore a repairable line and leave the file alone.
   Do not delete or move the journal. It makes a push happen once.
 - **`stopped` because the journal is full.** It holds at most 64 MiB. In the last 1 MiB
