@@ -46,7 +46,7 @@ func lockWorkDir(path string) (func(), error) {
 	if open.Dev != there.Dev || open.Ino != there.Ino {
 		return fail(fs.ErrNotExist)
 	}
-	return func() { unix.Close(fd) }, nil
+	return func() { release(fd) }, nil
 }
 
 // flock locks an open file without waiting. errBusy means that somebody else
@@ -61,6 +61,14 @@ func flock(fd int) error {
 			return err
 		}
 	}
+}
+
+// release gives a lock back and closes its file. Closing alone is not enough:
+// a process that is just being started holds a copy of the open file until its
+// own program begins, and the lock would last as long as that copy.
+func release(fd int) {
+	_ = unix.Flock(fd, unix.LOCK_UN)
+	unix.Close(fd)
 }
 
 // lockFile takes the lock of the file at path without waiting and returns the
@@ -85,5 +93,5 @@ func lockFile(path string) (func(), error) {
 		unix.Close(fd)
 		return nil, err
 	}
-	return func() { unix.Close(fd) }, nil
+	return func() { release(fd) }, nil
 }

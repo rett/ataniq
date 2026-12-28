@@ -16,12 +16,10 @@ import (
 // TestSecretIsNotPrinted: a value that holds the token prints without it.
 func TestSecretIsNotPrinted(t *testing.T) {
 	l := newLab(t)
-	token, err := readToken(l.s.TokenFile)
-	l.must(err)
-	if token() != theToken {
-		t.Fatal("another token")
-	}
-	a := newAPI(&l.s, token)
+	token := secret(func() string { return theToken })
+	a := newAPI(&l.s, l.clock)
+	a.actions = token
+	a.made = []secret{token}
 	for _, f := range []string{"%v", "%+v", "%#v", "%s", "%x"} {
 		l.noSecret(f, fmt.Sprintf(f, a))
 		l.noSecret(f, fmt.Sprintf(f, token))
@@ -82,6 +80,9 @@ func TestStopSignal(t *testing.T) {
 		t.Fatal(err)
 	}
 	l.refused(out, Unclear, "not-read")
+	if len(l.gh.revoked) != 1 {
+		t.Fatal("cancellation prevented revocation")
+	}
 	if l.pushes() != 0 {
 		t.Fatal("GitHub moved")
 	}
@@ -211,13 +212,12 @@ func TestStatus(t *testing.T) {
 		t.Errorf("GitHub was asked: %q", l.gh.asked)
 	}
 	c := l.feature("c", map[string]string{"c": "c\n"})
-	script := l.read(l.dir + "/ssh")
-	l.write("ssh", "#!/bin/sh\nexit 255\n", 0o755)
+	l.write("far.git/hooks/pre-receive", "#!/bin/sh\nexit 1\n", 0o755)
 	l.refused(l.push(), Unclear, "not-there")
 	l.want(status(c.New), Unclear)
 	l.verdict("")
 	l.want(status(c.New), Unclear)
-	l.write("ssh", script, 0o755)
+	l.must(os.Remove(l.far + "/hooks/pre-receive"))
 	l.want(l.push(), Pushed, RunStarted)
 	l.want(status(c.New), Pushed)
 }

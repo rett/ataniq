@@ -40,7 +40,7 @@ const (
 	modeTree = "040000"
 )
 
-// work is a bare repository of its own in a new work folder. It borrows
+// work is a repository without a work tree of its own in a new work folder. It borrows
 // the objects of the mirror and holds what is fetched from GitHub, so that the
 // mirror is only read. All commands but the reading of the mirror's refs run
 // here, where no configuration, hook, graft or replacement of anybody is.
@@ -74,6 +74,12 @@ func newWork(ctx context.Context, git gitenv.Git, journal, mirrorPath string) (*
 	if _, err := boundedexec.Run(ctx, boundedexec.Cmd{Argv: argv, Env: git.Env(c), Dir: w.gitDir,
 		Timeout: gitTimeout, MaxStdout: smallOutput, MaxStderr: maxStderr}); err != nil {
 		return fail(gitFailed("init", err))
+	}
+	// An authenticated push refuses a config file. Without one git takes the
+	// folder that it runs in, dir, for a work tree and reads attributes there.
+	// So no file whose name a lead chose may ever stand in dir.
+	if err := os.Remove(filepath.Join(w.gitDir, "config")); err != nil {
+		return fail(err)
 	}
 	info := filepath.Join(w.gitDir, "objects", "info")
 	if err := os.MkdirAll(info, 0o700); err != nil {

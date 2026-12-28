@@ -16,6 +16,7 @@ import (
 // TestTheWholeWay: a feature is pushed and tested, its merge goes to develop,
 // and the run there is found. Every row of the checks passes once here.
 func TestTheWholeWay(t *testing.T) {
+	t.Parallel()
 	l := newLab(t)
 	f := l.feature("one", map[string]string{"one.txt": "1\n"})
 	l.want(l.check(), Ready)
@@ -31,12 +32,8 @@ func TestTheWholeWay(t *testing.T) {
 	if l.farHead("feature/one") != f.New || l.pushes() != 1 {
 		t.Fatal("GitHub does not hold the commit")
 	}
-	calls := l.read(l.calls)
-	for _, want := range []string{"-F /dev/null", "-i " + l.dir + "/key", "IdentitiesOnly=yes", "IdentityAgent=none", "StrictHostKeyChecking=yes",
-		"UserKnownHostsFile=" + l.dir + "/known_hosts", "git@github.com git-receive-pack 'example/demo.git'"} {
-		if !strings.Contains(calls, want) {
-			t.Errorf("the ssh command has no %q: %s", want, calls)
-		}
+	if !slices.Equal(l.gh.issued, []string{"git", "runs"}) || len(l.gh.revoked) != 2 {
+		t.Fatal("wrong grants or missing revocation")
 	}
 
 	// A repeat gives the noted outcome and does nothing.
@@ -89,6 +86,7 @@ func TestTheWholeWay(t *testing.T) {
 // is still at old, or is not there, and it goes to develop on GitHub and nowhere
 // else.
 func TestDevelopNext(t *testing.T) {
+	t.Parallel()
 	for _, there := range []bool{true, false} {
 		l := newLab(t)
 		r := l.tested("one")
@@ -111,7 +109,7 @@ func TestDevelopNext(t *testing.T) {
 		// The name of the lead's branch leaves this machine in no way.
 		given := l.read(l.dir + "/given")
 		for where, text := range map[string]string{"the journal": l.read(l.s.Journal + "/" + journalName),
-			"the ssh command": l.read(l.calls), "GitHub's log": l.read(l.moves), "what is scanned": given} {
+			"the pushes": l.calls, "GitHub's log": l.read(l.moves), "what is scanned": given} {
 			if strings.Contains(text, DevelopNextBranch) {
 				t.Errorf("%s names %s", where, DevelopNextBranch)
 			}
@@ -125,6 +123,7 @@ func TestDevelopNext(t *testing.T) {
 // TestDevelopNextMovesOn: a request that is done is answered from the journal,
 // wherever the lead's branches stand by then.
 func TestDevelopNextMovesOn(t *testing.T) {
+	t.Parallel()
 	l := newLab(t)
 	r := l.tested("one")
 	l.gh.add(eventPush, developBranch, r.New)
@@ -156,6 +155,7 @@ func TestDevelopNextMovesOn(t *testing.T) {
 // TestOwnBranchesStayHere: no request takes a branch ataniq/... to GitHub, or
 // names one in the place of a branch there.
 func TestOwnBranchesStayHere(t *testing.T) {
+	t.Parallel()
 	l := newLab(t)
 	r := l.feature("one", map[string]string{"one.txt": "1\n"})
 	d := Request{Kind: KindDevelop, Branch: developBranch, Old: l.develop, Head: r.New, Feature: r.Branch, New: l.merge(l.develop, r.New)}
@@ -182,6 +182,7 @@ func TestOwnBranchesStayHere(t *testing.T) {
 
 // TestOriginMoved is check g.
 func TestOriginMoved(t *testing.T) {
+	t.Parallel()
 	l := newLab(t)
 	r := l.feature("one", map[string]string{"one.txt": "1\n"})
 	l.github(r.Branch, l.develop)
@@ -207,6 +208,7 @@ func TestOriginMoved(t *testing.T) {
 // TestNotRead: GitHub that cannot be read refuses, closes nothing and leaves no
 // line in the journal.
 func TestNotRead(t *testing.T) {
+	t.Parallel()
 	l := newLab(t)
 	l.feature("one", map[string]string{"one.txt": "1\n"})
 	l.must(os.Rename(l.far, l.far+".away"))
@@ -221,6 +223,7 @@ func TestNotRead(t *testing.T) {
 // TestNewBranchHoldsDevelop is check h, and the second scan that it makes when
 // this machine's develop is ahead of GitHub's.
 func TestNewBranchHoldsDevelop(t *testing.T) {
+	t.Parallel()
 	l := newLab(t)
 	l.feature("one", map[string]string{"one.txt": "1\n"})
 	ahead := l.commit(l.develop, map[string]string{"b.txt": "b\n"}, "ahead")
@@ -243,6 +246,7 @@ func TestNewBranchHoldsDevelop(t *testing.T) {
 
 // TestContentRule is check i.
 func TestContentRule(t *testing.T) {
+	t.Parallel()
 	flow := ".github/workflows/ci.yml"
 	type c struct {
 		files    map[string]string
@@ -428,6 +432,7 @@ func TestContentRule(t *testing.T) {
 
 // TestTestedFeature is check j.
 func TestTestedFeature(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		prepare func(l *lab)
 		word    Word
@@ -517,12 +522,12 @@ func TestTestedFeature(t *testing.T) {
 			if noted {
 				l.refused(l.check(), RunFailed, "test")
 			}
-			calls := l.read(l.calls)
+			calls := l.calls
 			o := l.refused(l.push(), RunFailed, "test")
 			if o.Nonce != two.Nonce || o.Branch != two.Branch || !slices.Equal(o.Runs, []int64{1001}) {
 				t.Errorf("outcome %+v", o)
 			}
-			if l.pushes() != 1 || l.gh.starts != 1 || l.read(l.calls) != calls {
+			if l.pushes() != 1 || l.gh.starts != 1 || l.calls != calls {
 				t.Fatalf("%d pushes and %d starts", l.pushes(), l.gh.starts)
 			}
 			if o := l.refused(l.push(), RunFailed, "test"); !o.Noted {
@@ -589,6 +594,7 @@ func TestTestedFeature(t *testing.T) {
 
 // TestReviewRecord is check k.
 func TestReviewRecord(t *testing.T) {
+	t.Parallel()
 	l := newLab(t)
 	r := l.tested("one")
 	name := "journal/reviews/" + r.Old + "-" + r.Head + ".json"
@@ -655,6 +661,7 @@ func TestReviewRecord(t *testing.T) {
 
 // TestDevelopOnItsWay is check l.
 func TestDevelopOnItsWay(t *testing.T) {
+	t.Parallel()
 	l := newLab(t)
 	d := l.tested("one")
 	before := l.pushes()
@@ -703,6 +710,7 @@ func TestDevelopOnItsWay(t *testing.T) {
 // develop-next. It holds up only a feature that contains it, until the lead has
 // built the branch again.
 func TestDevelopNextLeftBehind(t *testing.T) {
+	t.Parallel()
 	l := newLab(t)
 	d := l.tested("one")
 	good, wrong := d.New, l.slipped(d.Old, d.Head)
@@ -733,6 +741,7 @@ func TestDevelopNextLeftBehind(t *testing.T) {
 // way when the lead builds the branch again, until the same request is answered
 // once more, with tip-moved.
 func TestDevelopNextGivenUp(t *testing.T) {
+	t.Parallel()
 	l := newLab(t)
 	d := l.tested("one")
 	l.record(d, 1)
@@ -753,13 +762,14 @@ func TestDevelopNextGivenUp(t *testing.T) {
 // TestTheLease: somebody moves the branch after the checks. git's lease holds,
 // and the outcome says what GitHub holds and never that it was pushed.
 func TestTheLease(t *testing.T) {
+	t.Parallel()
 	l := newLab(t)
 	r := l.feature("one", map[string]string{"one.txt": "1\n"})
 	other := l.commit(l.develop, map[string]string{"o": "o\n"}, "somebody else")
-	// The ssh script moves the branch before it serves the push.
+	// Move the branch between intent and push.
 	l.gitIn(l.src, "push", "--quiet", l.far, other+":refs/keep/other")
 	l.must(os.WriteFile(l.moves, nil, 0o600))
-	l.write("ssh", "#!/bin/sh\ngit --git-dir='"+l.far+"' update-ref refs/heads/"+r.Branch+" "+other+"\nexec git-receive-pack '"+l.far+"'\n", 0o755)
+	l.beforePush = func() { l.gitIn(l.far, "update-ref", "refs/heads/"+r.Branch, other) }
 	if o := l.refused(l.push(), Unclear, "other-commit"); o.Origin != other {
 		t.Errorf("origin %q", o.Origin)
 	}
@@ -776,6 +786,7 @@ func TestTheLease(t *testing.T) {
 
 // TestLostReply: the push is made and the connection ends without a word.
 func TestLostReply(t *testing.T) {
+	t.Parallel()
 	l := newLab(t)
 	r := l.feature("one", map[string]string{"one.txt": "1\n"})
 	// The far side is killed after it moved the branch and before it answers.
@@ -785,15 +796,14 @@ func TestLostReply(t *testing.T) {
 		t.Fatalf("%d pushes", l.pushes())
 	}
 
-	// The far side does not answer at all: nothing is claimed, and the next
+	// The far side refuses the push: nothing is claimed, and the next
 	// start makes the push once.
 	l = newLab(t)
 	r = l.feature("one", map[string]string{"one.txt": "1\n"})
-	script := l.read(l.dir + "/ssh")
-	l.write("ssh", "#!/bin/sh\nexit 255\n", 0o755)
+	l.write("far.git/hooks/pre-receive", "#!/bin/sh\nexit 1\n", 0o755)
 	l.refused(l.push(), Unclear, "not-there")
 	l.refused(l.verdict(""), Unclear, "not-there")
-	l.write("ssh", script, 0o755)
+	l.must(os.Remove(l.far + "/hooks/pre-receive"))
 	l.want(l.push(), Pushed, RunStarted)
 	if l.pushes() != 1 || l.gh.starts != 1 || l.farHead(r.Branch) != r.New {
 		t.Fatalf("%d pushes, %d starts", l.pushes(), l.gh.starts)
@@ -802,6 +812,7 @@ func TestLostReply(t *testing.T) {
 
 // TestStart covers how the start of the test workflow can end.
 func TestStart(t *testing.T) {
+	t.Parallel()
 	drop := func(w http.ResponseWriter) {
 		c, _, err := w.(http.Hijacker).Hijack()
 		if err == nil {
@@ -953,6 +964,7 @@ func TestStart(t *testing.T) {
 
 // TestRedirect: the token goes to the one host and never after a redirect.
 func TestRedirect(t *testing.T) {
+	t.Parallel()
 	l := newLab(t)
 	l.feature("one", map[string]string{"one.txt": "1\n"})
 	reached := false
@@ -983,6 +995,7 @@ func TestRedirect(t *testing.T) {
 // is moved once, a run is started at most once, and no success is claimed that
 // was not read back.
 func TestCrash(t *testing.T) {
+	t.Parallel()
 	probe := newLab(t)
 	probe.feature("one", map[string]string{"one.txt": "1\n"})
 	probe.want(probe.push(), Pushed, RunStarted)
@@ -1026,6 +1039,7 @@ func TestCrash(t *testing.T) {
 
 // TestCrashThenVerdict: verdict finds the end of a push too, and starts nothing.
 func TestCrashThenVerdict(t *testing.T) {
+	t.Parallel()
 	l := newLab(t)
 	r := l.feature("one", map[string]string{"one.txt": "1\n"})
 	l.stop = "push-made"
@@ -1043,6 +1057,7 @@ func TestCrashThenVerdict(t *testing.T) {
 
 // TestTwoAtOnce: a second start while the first is at work does nothing.
 func TestTwoAtOnce(t *testing.T) {
+	t.Parallel()
 	l := newLab(t)
 	r := l.feature("one", map[string]string{"one.txt": "1\n"})
 	at, on := make(chan bool), make(chan bool)
@@ -1057,7 +1072,8 @@ func TestTwoAtOnce(t *testing.T) {
 		var out []Outcome
 		p, err := New(l.s, func(o Outcome) error { out = append(out, o); return nil })
 		if err == nil {
-			p.from, p.ssh, p.LoadPolicy = "file://"+l.far, l.dir+"/ssh", policyOfTest
+			p.from, p.LoadPolicy = "file://"+l.far, policyOfTest
+			p.now = l.clock
 			p.sleep = func(context.Context, time.Duration) error { return nil }
 			p.apiFor = func(a *api) { a.base, a.client.Transport = testAPI, l.gh.transport }
 			_ = p.Push(context.Background(), "")
@@ -1082,28 +1098,25 @@ func TestTwoAtOnce(t *testing.T) {
 	}
 }
 
-// TestFilesOfAPush: a key or a token that others could read, a link, or a
-// missing file stops the push before GitHub is asked for anything, and check
-// does not look at them.
+// Check and status need no key. A bad file stops sign-in.
 func TestFilesOfAPush(t *testing.T) {
+	t.Parallel()
 	for name, spoil := range map[string]func(l *lab){
-		"a key that the group reads":     func(l *lab) { l.must(os.Chmod(l.s.DeployKey, 0o640)) },
-		"a key that is read-only":        func(l *lab) { l.must(os.Chmod(l.s.DeployKey, 0o400)) },
-		"a token that others read":       func(l *lab) { l.must(os.Chmod(l.s.TokenFile, 0o604)) },
-		"a known_hosts that others edit": func(l *lab) { l.must(os.Chmod(l.s.KnownHosts, 0o606)) },
-		"no known_hosts":                 func(l *lab) { l.must(os.Remove(l.s.KnownHosts)) },
+		"a key that the group reads": func(l *lab) { l.must(os.Chmod(l.s.App.KeyFile, 0o640)) },
+		"a key that is read-only":    func(l *lab) { l.must(os.Chmod(l.s.App.KeyFile, 0o400)) },
 		"a key that is a link": func(l *lab) {
-			l.must(os.Rename(l.s.DeployKey, l.dir+"/real"))
-			l.must(os.Symlink("real", l.s.DeployKey))
+			l.must(os.Rename(l.s.App.KeyFile, l.dir+"/real"))
+			l.must(os.Symlink("real", l.s.App.KeyFile))
 		},
-		"a token that is a folder": func(l *lab) { l.must(os.Remove(l.s.TokenFile)); l.must(os.Mkdir(l.s.TokenFile, 0o600)) },
-		"an empty key":             func(l *lab) { l.write("key", "", 0o600) },
-		"a token of two lines":     func(l *lab) { l.write("token", theToken+"\n"+theToken+"\n", 0o600) },
+		"a folder":     func(l *lab) { l.must(os.Remove(l.s.App.KeyFile)); l.must(os.Mkdir(l.s.App.KeyFile, 0600)) },
+		"an empty key": func(l *lab) { l.write("key", "", 0o600) },
+		"missing":      func(l *lab) { l.must(os.Remove(l.s.App.KeyFile)) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			l := newLab(t)
 			l.feature("one", map[string]string{"one.txt": "1\n"})
 			spoil(l)
+			l.want(l.do(func(p *Program) error { return p.Status("") }))
 			l.want(l.check(), Ready)
 			out, err, _ := l.run(func(p *Program) error { return p.Push(context.Background(), "") })
 			if err == nil {

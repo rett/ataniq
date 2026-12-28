@@ -45,7 +45,7 @@ func (r *request) dropOutcome(noted bool) Outcome {
 // such an open one gets its end. A deletion that is done is only said again,
 // and one that was not made is tried again with every condition read anew.
 //
-// The error is one of this machine, such as a journal that cannot be written.
+// A sign-in or journal error stops the command.
 func (s *session) dropMerged(ctx context.Context, r *request, try bool) error {
 	switch {
 	case r.Kind != KindDevelop:
@@ -132,7 +132,11 @@ func (s *session) whyKeep(ctx context.Context, r *request, develop string) (stri
 // drop makes the deletion. Like a push it counts only when GitHub shows it.
 func (s *session) drop(ctx context.Context, r *request) error {
 	p := s.p
-	cmd, err := s.w.git.DeleteFeature(s.w.gitDir, p.s.Remote, p.s.sshCommand(p.ssh), "refs/heads/"+r.Feature, r.Head)
+	token, err := s.gitToken(ctx)
+	if err != nil {
+		return s.dropUnread(r, err)
+	}
+	cmd, err := s.w.git.DeleteFeature(s.w.gitDir, p.from, token, "refs/heads/"+r.Feature, r.Head)
 	if err != nil {
 		return err
 	}

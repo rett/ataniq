@@ -21,7 +21,7 @@ type api struct {
 	base   string // the fixed host, without a slash at its end
 	repo   string // OWNER/NAME
 	flow   string // the file name of the test workflow
-	token  secret
+	login
 }
 
 const (
@@ -47,8 +47,8 @@ func newClient() *http.Client {
 	}
 }
 
-func newAPI(s *Settings, token secret) *api {
-	return &api{client: newClient(), base: apiBase, repo: s.GitHub.Owner + "/" + s.GitHub.Name, flow: s.Workflow, token: token}
+func newAPI(s *Settings, now func() time.Time) *api {
+	return &api{client: newClient(), base: apiBase, repo: s.GitHub.Owner + "/" + s.GitHub.Name, flow: s.Workflow, login: login{app: s.App, now: now}}
 }
 
 // apiError is an answer other than the one that was asked for. It holds the
@@ -61,27 +61,43 @@ func (e *apiError) Error() string { return fmt.Sprintf("GitHub answered with sta
 // start may have been made.
 var errNoAnswer = errors.New("GitHub gave no whole answer")
 
-// call makes one request. body and into may be nil. The answer must have one of
-// the statuses of ok.
-func (a *api) call(ctx context.Context, method, path string, query url.Values, body, into any, ok ...int) error {
-	target := a.base + "/repos/" + a.repo + path
+// get renews the token even between pages of a long listing.
+func (a *api) get(ctx context.Context, path string, query url.Values, into any) error {
+	target := "/repos/" + a.repo + path
 	if len(query) > 0 {
 		target += "?" + query.Encode()
 	}
+	token, err := a.runToken(ctx)
+	if err != nil {
+		return err
+	}
+	data, err := a.request(ctx, token, http.MethodGet, target, nil, http.StatusOK)
+	if err != nil {
+		return err
+	}
+	if into != nil && json.Unmarshal(data, into) != nil {
+		return errNoAnswer
+	}
+	return nil
+}
+
+// request returns the bounded body even on failure. An installation token
+// in a refused answer still needs revoking.
+func (a *api) request(ctx context.Context, auth secret, method, path string, body any, ok ...int) ([]byte, error) {
 	var send io.Reader
 	if body != nil {
 		data, err := json.Marshal(body)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		send = bytes.NewReader(data)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, target, send)
+	req, err := http.NewRequestWithContext(ctx, method, a.base+path, send)
 	if err != nil {
-		return errors.New("the address of a GitHub request is not valid")
+		return nil, errors.New("the address of a GitHub request is not valid")
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("Authorization", "Bearer "+a.token())
+	req.Header.Set("Authorization", "Bearer "+auth())
 	req.Header.Set("User-Agent", "push-request")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
 	if body != nil {
@@ -90,7 +106,7 @@ func (a *api) call(ctx context.Context, method, path string, query url.Values, b
 	resp, err := a.client.Do(req)
 	if err != nil {
 		// The error of the client can hold text of the other side.
-		return errNoAnswer
+		return nil, errNoAnswer
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer+1))
@@ -99,15 +115,12 @@ func (a *api) call(ctx context.Context, method, path string, query url.Values, b
 		good = good || resp.StatusCode == s
 	}
 	if !good {
-		return &apiError{status: resp.StatusCode}
+		return data, &apiError{status: resp.StatusCode}
 	}
 	if err != nil || len(data) > maxAnswer {
-		return errNoAnswer
+		return data, errNoAnswer
 	}
-	if into != nil && json.Unmarshal(data, into) != nil {
-		return errNoAnswer
-	}
-	return nil
+	return data, nil
 }
 
 // ghRun is what is read of a run.
@@ -160,7 +173,7 @@ func (a *api) runs(ctx context.Context, event, branch, commit string, after int6
 			Runs  *[]ghRun `json:"workflow_runs"`
 		}
 		q.Set("page", strconv.Itoa(page))
-		if err := a.call(ctx, http.MethodGet, "/actions/workflows/"+a.flow+"/runs", q, nil, &list, http.StatusOK); err != nil {
+		if err := a.get(ctx, "/actions/workflows/"+a.flow+"/runs", q, &list); err != nil {
 			return runs, err
 		}
 		if list.Runs == nil {
@@ -198,9 +211,10 @@ func (a *api) runs(ctx context.Context, event, branch, commit string, after int6
 }
 
 // start asks GitHub to start the test workflow on a branch.
-func (a *api) start(ctx context.Context, branch string) error {
-	return a.call(ctx, http.MethodPost, "/actions/workflows/"+a.flow+"/dispatches", nil,
-		map[string]string{"ref": branch}, nil, http.StatusNoContent, http.StatusOK)
+func (a *api) start(ctx context.Context, branch string, token secret) error {
+	_, err := a.request(ctx, token, http.MethodPost, "/repos/"+a.repo+"/actions/workflows/"+a.flow+"/dispatches",
+		map[string]string{"ref": branch}, http.StatusNoContent, http.StatusOK)
+	return err
 }
 
 // run reads a run, or one attempt of it. With an error it returns what an
@@ -211,7 +225,7 @@ func (a *api) run(ctx context.Context, id int64, attempt int) (ghRun, error) {
 		path += "/attempts/" + strconv.Itoa(attempt)
 	}
 	var r ghRun
-	if err := a.call(ctx, http.MethodGet, path, nil, nil, &r, http.StatusOK); err != nil {
+	if err := a.get(ctx, path, nil, &r); err != nil {
 		return ghRun{}, err
 	}
 	if r.ID != id {
@@ -236,7 +250,7 @@ func (a *api) jobs(ctx context.Context, id int64, attempt int) ([]ghJob, error) 
 		}
 		path := fmt.Sprintf("/actions/runs/%d/attempts/%d/jobs", id, attempt)
 		q := url.Values{"per_page": {"100"}, "page": {strconv.Itoa(page)}}
-		if err := a.call(ctx, http.MethodGet, path, q, nil, &list, http.StatusOK); err != nil {
+		if err := a.get(ctx, path, q, &list); err != nil {
 			return nil, err
 		}
 		if list.Jobs == nil || list.Total == nil || *list.Total < 0 || (page > 1 && *list.Total != total) {

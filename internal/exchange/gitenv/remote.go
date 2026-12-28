@@ -1,8 +1,10 @@
 package gitenv
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -18,26 +20,22 @@ import (
 //   - [Git.LsRemote] reads refs of a repository over https, without a login.
 //   - [Git.FetchRemote] fetches one branch over https, without a login, into
 //     one ref of a repository the caller owns, with object checking on.
-//   - [Git.PushCommit] sends one commit to one branch over the ssh command
-//     the caller gives, with git's lease on the commit the branch must hold.
+//   - [Git.PushCommit] sends one commit to one branch over https,
+//     with git's lease on the commit the branch must hold.
 //   - [Git.DeleteFeature] deletes one feature branch in the same way.
 //
-// A read also takes a "file://" URL, the transport that the rest of the
-// package allows already; the tests read from local repositories with it.
+// Each takes a "file://" URL too, without credentials, for local tests.
 
 // Remote is the command line and the whole environment of one remote command.
-// Nothing is inherited; the caller runs it as it is.
+// Run it as it is. Never log Env. It can hold an authorization header.
 type Remote struct {
 	Argv, Env []string
 }
 
 var (
 	// httpsURL has no user, no password, no port, no query and no "%".
-	httpsURL = regexp.MustCompile(`^https://[a-z0-9][a-z0-9.-]*/[A-Za-z0-9][A-Za-z0-9._/-]*$`)
-	fileURLs = regexp.MustCompile(`^file:///[A-Za-z0-9._/-]+$`)
-	// sshURL is the short form of git for a host and a path. Neither can
-	// start with a dash, so ssh and the far side read no option in them.
-	sshURL    = regexp.MustCompile(`^git@[a-z0-9][a-z0-9.-]*:[A-Za-z0-9][A-Za-z0-9._/-]*$`)
+	httpsURL  = regexp.MustCompile(`^https://[a-z0-9][a-z0-9.-]*/[A-Za-z0-9][A-Za-z0-9._/-]*$`)
+	fileURLs  = regexp.MustCompile(`^file:///[A-Za-z0-9._/-]+$`)
 	remoteRef = regexp.MustCompile(`^refs/[A-Za-z0-9][A-Za-z0-9._/-]*$`)
 )
 
@@ -53,8 +51,8 @@ func checkRemoteRef(ref string) error {
 	return nil
 }
 
-// readTransport returns the transport of a URL to read from.
-func readTransport(url string) (string, error) {
+// remoteTransport returns the transport of a remote URL.
+func remoteTransport(url string) (string, error) {
 	switch {
 	case strings.Contains(url, ".."):
 	case httpsURL.MatchString(url):
@@ -89,8 +87,7 @@ func (g Git) remote(gitDir, transport string, extra, args []string) (Remote, err
 	return Remote{Argv: append(argv, args...), Env: env}, nil
 }
 
-// httpSettings keep an https read to the host that the URL names: no
-// redirect, no proxy and no login, and the certificate is checked.
+// Keep https requests on the named host and check its certificate.
 var httpSettings = []string{
 	"http.followRedirects=false",
 	"http.proxy=",
@@ -103,7 +100,7 @@ var httpSettings = []string{
 // lines whose name is exactly one that it asked for. A ref that does not
 // exist gives no line, and the command still ends with status 0.
 func (g Git) LsRemote(gitDir, url string, refs ...string) (Remote, error) {
-	transport, err := readTransport(url)
+	transport, err := remoteTransport(url)
 	if err != nil {
 		return Remote{}, err
 	}
@@ -125,7 +122,7 @@ func (g Git) LsRemote(gitDir, url string, refs ...string) (Remote, error) {
 // that src does not contain. The objects are checked (fsck) as in every fetch
 // of this package.
 func (g Git) FetchRemote(gitDir, url, src, dst string) (Remote, error) {
-	transport, err := readTransport(url)
+	transport, err := remoteTransport(url)
 	if err != nil {
 		return Remote{}, err
 	}
@@ -146,26 +143,26 @@ func (g Git) FetchRemote(gitDir, url, src, dst string) (Remote, error) {
 // side refuses it when the branch holds anything but old. The lease alone does
 // not make the move a fast-forward: the caller checks that id contains old.
 //
-// url has the short form "git@HOST:PATH". ssh is the ssh command, an argument
-// vector with an absolute program; git adds the option that passes its
-// protocol version, the host and the remote command. No hook runs, no tag, no
-// submodule, no signature and no other ref is sent.
-func (g Git) PushCommit(gitDir, url string, ssh []string, ref, old, id string) (Remote, error) {
+// No hook runs, no tag, no submodule, no signature and no other ref is sent.
+// For https use a private bare repository without local configuration. The
+// caller keeps it private until the command ends. Pass the token as a
+// function so printing the value cannot show it.
+func (g Git) PushCommit(gitDir, url string, token func() string, ref, old, id string) (Remote, error) {
 	if !strings.HasPrefix(ref, "refs/heads/") {
 		return Remote{}, fmt.Errorf("gitenv: %q is not a branch", ref)
 	}
 	if !IsObjectID(id) || (old != "" && !IsObjectID(old)) {
 		return Remote{}, errors.New("gitenv: a push takes full object ids only")
 	}
-	return g.push(gitDir, url, ssh, ref, old, id)
+	return g.push(gitDir, url, token, ref, old, id)
 }
 
 // DeleteFeature returns the command that deletes the branch ref of the
 // repository at url. ref is refs/heads/feature/NAME with one name, so no other
 // kind of branch can be deleted. The branch must stand at the commit old: git's
-// lease makes the far side refuse the deletion otherwise. url and ssh are as in
+// lease makes the far side refuse the deletion otherwise. url and token are as in
 // [Git.PushCommit], and so is all that the command does not do.
-func (g Git) DeleteFeature(gitDir, url string, ssh []string, ref, old string) (Remote, error) {
+func (g Git) DeleteFeature(gitDir, url string, token func() string, ref, old string) (Remote, error) {
 	name, ok := strings.CutPrefix(ref, "refs/heads/feature/")
 	if !ok || strings.Contains(name, "/") {
 		return Remote{}, fmt.Errorf("gitenv: %q is not a feature branch", ref)
@@ -173,37 +170,50 @@ func (g Git) DeleteFeature(gitDir, url string, ssh []string, ref, old string) (R
 	if !IsObjectID(old) {
 		return Remote{}, errors.New("gitenv: a deletion takes a full object id only")
 	}
-	return g.push(gitDir, url, ssh, ref, old, "")
+	return g.push(gitDir, url, token, ref, old, "")
 }
 
 // push builds the command that sends src, an object id or nothing, to the one
 // ref. Its callers have checked the ids and what kind of ref it is.
-func (g Git) push(gitDir, url string, ssh []string, ref, old, src string) (Remote, error) {
-	if !sshURL.MatchString(url) || strings.Contains(url, "..") {
-		return Remote{}, fmt.Errorf("gitenv: %q is not a plain git@HOST:PATH remote", url)
-	}
-	if len(ssh) == 0 || !filepath.IsAbs(ssh[0]) {
-		return Remote{}, errors.New("gitenv: the ssh command has no absolute program")
-	}
-	words := make([]string, len(ssh))
-	for i, w := range ssh {
-		if w == "" || strings.ContainsAny(w, "\x00\n") {
-			return Remote{}, fmt.Errorf("gitenv: element %d of the ssh command is empty or holds a NUL or a newline", i)
-		}
-		words[i] = shellQuote(w)
+func (g Git) push(gitDir, url string, token func() string, ref, old, src string) (Remote, error) {
+	transport, err := remoteTransport(url)
+	if err != nil {
+		return Remote{}, err
 	}
 	if err := checkRemoteRef(ref); err != nil {
 		return Remote{}, err
 	}
-	return g.remote(gitDir, "ssh", []string{
-		"core.sshCommand=" + strings.Join(words, " "),
-		// Without it git may start the program once more, to ask its kind.
-		"ssh.variant=ssh",
+	cmd, err := g.remote(gitDir, transport, slices.Concat(httpSettings, []string{
 		"push.followTags=false",
 		"push.gpgSign=false",
-	}, []string{
+	}), []string{
 		"push", "--porcelain", "--no-verify", "--no-follow-tags", "--no-signed",
 		"--no-recurse-submodules", "--force-with-lease=" + ref + ":" + old,
 		"--end-of-options", url, src + ":" + ref,
 	})
+	if err != nil {
+		return Remote{}, err
+	}
+	if token == nil {
+		return Remote{}, errors.New("gitenv: missing push token")
+	}
+	value := token()
+	if value == "" {
+		return Remote{}, errors.New("gitenv: empty push token")
+	}
+	// The local tests need a token too, though this transport sends none.
+	if transport == "file" {
+		return cmd, nil
+	}
+	// An extraHeader is additive. A local config could also rewrite the URL
+	// or run a helper with the header in its environment.
+	for _, name := range []string{"config", "config.worktree", "commondir"} {
+		if _, err := os.Lstat(filepath.Join(gitDir, name)); !os.IsNotExist(err) {
+			return Remote{}, errors.New("gitenv: an authenticated push needs a repository without local configuration")
+		}
+	}
+	basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + value))
+	cmd.Env = append(cmd.Env, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http."+url+".extraHeader",
+		"GIT_CONFIG_VALUE_0=Authorization: Basic "+basic)
+	return cmd, nil
 }

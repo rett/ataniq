@@ -92,7 +92,7 @@ func TestTextconvProgramsDoNotRun(t *testing.T) {
 		}
 		if tc.options {
 			// The control: without the two options the program runs.
-			if out, err := run(withoutNoDiffPrograms(t, argv), g.Env(c), "", ""); err != nil {
+			if out, err := run(withoutNoDiffPrograms(t, argv), controlEnv(g.Env(c)), "", ""); err != nil {
 				t.Fatalf("control: %s without the two options: %v\n%s", tc.name, err, out)
 			}
 			mustFire(t, mark, "git "+tc.name+" without --no-ext-diff and --no-textconv")

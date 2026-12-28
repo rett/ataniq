@@ -71,6 +71,7 @@ func deliveryNonce(r mailboxwire.Result) string {
 // TestWordsOfTheMailbox reads every constant of the type Word from the source.
 // The mailbox takes each of them but three, and has no other.
 func TestWordsOfTheMailbox(t *testing.T) {
+	t.Parallel()
 	names, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
@@ -124,6 +125,7 @@ func TestWordsOfTheMailbox(t *testing.T) {
 // minute between. An outcome of the journal gives the same file again, any
 // other one a new file with a new nonce.
 func TestResults(t *testing.T) {
+	t.Parallel()
 	push := func(l *lab) []Outcome { return l.push() }
 	verdict := func(l *lab) []Outcome { return l.verdict("") }
 	oneFile := map[string]string{"one.txt": "1\n"}
@@ -239,7 +241,7 @@ func TestResults(t *testing.T) {
 		}, act: push, words: []Word{DevelopOpen}, detail: "merge", noted: true, develop: true},
 		"a lease that did not hold": {prepare: func(l *lab) string {
 			r := l.feature("one", oneFile)
-			l.write("ssh", "#!/bin/sh\ngit --git-dir='"+l.far+"' update-ref refs/heads/"+r.Branch+" "+l.develop+"\nexec git-receive-pack '"+l.far+"'\n", 0o755)
+			l.beforePush = func() { l.gitIn(l.far, "update-ref", "refs/heads/"+r.Branch, l.develop) }
 			return r.Nonce
 		}, act: push, words: []Word{Unclear}, detail: "other-commit", noted: true, develop: true},
 		"a merged branch that goes": {prepare: func(l *lab) string {
@@ -262,7 +264,7 @@ func TestResults(t *testing.T) {
 		}, act: push, words: []Word{NotRead}, detail: "branches"},
 		"a key that others read": {prepare: func(l *lab) string {
 			r := l.feature("one", oneFile)
-			l.must(os.Chmod(l.s.DeployKey, 0o640))
+			l.must(os.Chmod(l.s.App.KeyFile, 0o640))
 			return r.Nonce
 		}, act: func(l *lab) []Outcome {
 			out, err, _ := l.run(func(p *Program) error { return p.Push(context.Background(), "") })
@@ -361,6 +363,7 @@ func TestResults(t *testing.T) {
 // TestNoResult: what is not about a request of the lead, and what the mailbox
 // has no word for, gives no file, and nor does check.
 func TestNoResult(t *testing.T) {
+	t.Parallel()
 	l := withResults(t)
 	l.want(l.push(), NoRequest)
 	l.want(l.verdict(""), NoRun)
@@ -383,6 +386,7 @@ func TestNoResult(t *testing.T) {
 // journal has nothing that is for the results. A start with the option after it
 // writes the results of what is noted.
 func TestWithoutResults(t *testing.T) {
+	t.Parallel()
 	way := func(l *lab) (out []Outcome) {
 		r := l.feature("one", map[string]string{"one.txt": "1\n"})
 		out = append(out, l.push()...)
@@ -426,6 +430,7 @@ func shownAs(t *testing.T, out []Outcome) string {
 // TestResultsOfTwoRequests: what differs in nothing but the request has two
 // results with two nonces, and each names its request.
 func TestResultsOfTwoRequests(t *testing.T) {
+	t.Parallel()
 	o := Outcome{Word: NotRead, Detail: "branches", Branch: "develop", Time: "2026-01-02T03:04:05Z"}
 	names := map[string]bool{}
 	for _, nonce := range []string{strings.Repeat("a", 32), strings.Repeat("b", 32)} {
@@ -443,6 +448,7 @@ func TestResultsOfTwoRequests(t *testing.T) {
 
 // TestResultNames: what a result cannot hold as it is.
 func TestResultNames(t *testing.T) {
+	t.Parallel()
 	sixty := strings.Repeat("abcdef", 10)
 	for _, tc := range []struct{ in, want []string }{
 		{[]string{"suite"}, []string{"suite"}},
@@ -481,6 +487,7 @@ func TestResultNames(t *testing.T) {
 // TestJobNames: the names of the jobs come from GitHub, and only their fitted
 // form gets into a result, the journal or anything that is shown.
 func TestJobNames(t *testing.T) {
+	t.Parallel()
 	l := withResults(t)
 	r := l.feature("one", map[string]string{"one.txt": "1\n"})
 	l.want(l.push(), Pushed, RunStarted)
@@ -515,6 +522,7 @@ func (l *lab) refusedBy(out []Outcome, word Word) Outcome {
 // TestResultsFolder: only a real folder of the running user that nobody else
 // can open is taken.
 func TestResultsFolder(t *testing.T) {
+	t.Parallel()
 	l := withResults(t)
 	l.write("file", "x", 0o700)
 	l.must(os.Symlink("results", l.dir+"/link"))
@@ -551,6 +559,7 @@ func (l *lab) lines(written bool) string {
 // there is changed, no part of a file is left, and the same command writes the
 // result once that is possible.
 func TestResultNotWritten(t *testing.T) {
+	t.Parallel()
 	push := func(l *lab) (string, string) {
 		l.feature("one", map[string]string{"one.txt": "1\n"})
 		out := l.push()
@@ -653,6 +662,7 @@ func TestResultNotWritten(t *testing.T) {
 // TestResultOfNotRead: after a push the token is refused. The push has its
 // result, and what followed has one that says no more than it knows.
 func TestResultOfNotRead(t *testing.T) {
+	t.Parallel()
 	l := withResults(t)
 	l.feature("one", map[string]string{"one.txt": "1\n"})
 	l.gh.onAny = func(w http.ResponseWriter, _ *http.Request) bool {

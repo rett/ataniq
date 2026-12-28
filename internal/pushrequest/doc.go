@@ -72,10 +72,14 @@
 // An [Outcome] is what may go back to the lead. It holds fixed words, commit
 // ids, numbers and times, the branch name in its strict form, and for the word
 // owner-first some paths, in printable ASCII without blanks. The journal holds
-// the same. An error that is not an outcome is for the operator. It never holds what git, a scanner or GitHub
-// wrote, and never the content of the key or the token. The key goes to ssh as
-// the name of its file. The token goes into the header of requests to one fixed
-// host, over TLS, by a client that follows no redirect and uses no proxy.
+// the same. Other errors are for the operator. They never hold what git,
+// a scanner or GitHub wrote. They never show a key or a token.
+//
+// The App signs in with its private key. Each push or deletion uses
+// a fresh installation token for Contents and Workflows. The runs use a
+// separate token for Actions. Both grants are for one repository only.
+// Tokens go in headers over TLS. The clients follow no redirect and use
+// no proxy. The program tries to revoke every token when the command ends.
 //
 // # The results
 //
@@ -96,8 +100,10 @@
 //
 // # What it does not do
 //
-// The keys bind this program and not the account that runs it: who can start
-// it can also read the key and push without it. It does not judge what the
-// code does, and does not make the review that it asks for a record of. A
-// scanner is only as good as the command that the settings name.
+// The App's key binds this program. It cannot bind the account that runs it.
+// Whoever can read the key can push without the program. Only this program
+// waits for the owner's acceptance of changes to workflow files. GitHub's
+// rulesets can guard master and tags separately. The program does not judge
+// what the code does or make the review it asks for. A scanner is only as
+// good as the command that the settings name.
 package pushrequest

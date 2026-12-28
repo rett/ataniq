@@ -198,7 +198,10 @@ needs its FIDO library. With `-h`, every hop still needs 8.9 or newer.
 
 For pushes from the AI host, give each repository one deploy key with write
 access to that repository alone. Set [rulesets](#branch-and-tag-protection)
-on `master` and on tags that only the owner may bypass. Keep the hosting
+on `master` and on tags that only the owner may bypass. GitHub counts a deploy
+key as the person who added it: a ruleset which that person may bypass does not
+hold the key. A [GitHub App](push-request.md#the-github-app) is an actor of its
+own, and such rulesets hold it. Keep the hosting
 CLI's login on the AI host limited to read-only scopes.
 
 Keep the deploy key in the pushing account's `~/.ssh`, owned by `PUSH-ACCOUNT`

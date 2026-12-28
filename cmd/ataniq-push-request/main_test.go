@@ -101,8 +101,8 @@ func bench(t *testing.T) (dir, text string, write func(name, text string) string
 "screen":{"max_commits":1,"max_blob_bytes":1,"login_names":[],"markers_hex":[]},"ordinary":[],"owner_first":[],"targets":["accepted/*"],
 "small":{"max_commits":1,"max_paths":1,"max_patch_bytes":1,"max_file_bytes":1},"gates":[{"name":"test","command":"true"}]}`)
 	text = strings.ReplaceAll(`{"version":1,"project":"demo","role":"lead","mirror":"DIR/mirrors/demo.git",
-"github":{"owner":"example","name":"demo"},"remote":"git@github.com:example/demo.git","deploy_key":"DIR/key",
-"known_hosts":"DIR/known_hosts","token_file":"DIR/token","journal":"DIR/journal","acceptance":"DIR/acceptance.json",
+"github":{"owner":"example","name":"demo"},"app":{"id":123,"installation":456,"key_file":"DIR/key"},
+"journal":"DIR/journal","acceptance":"DIR/acceptance.json",
 "policy":"DIR/policy.json","judged_paths":[],"workflow":"ci.yml","jobs":["suite"],"delete_merged":true,"secret_scan":{"command":["/bin/false"],"report":"list"},
 "name_scan":{"command":["/bin/false"],"report":"list"}}`, "DIR", dir)
 	return dir, text, write

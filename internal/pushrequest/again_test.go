@@ -29,10 +29,11 @@ func (l *lab) repeated(out []Outcome, nonce string, pushes, starts int) {
 }
 
 func TestSameCommitAgain(t *testing.T) {
+	t.Parallel()
 	l := newLab(t)
 	r := l.feature("one", map[string]string{"one.txt": "1\n"})
 	l.want(l.push(), Pushed, RunStarted)
-	calls := l.read(l.calls)
+	calls := l.calls
 
 	second := l.request(r)
 	out := l.push()
@@ -80,13 +81,14 @@ func TestSameCommitAgain(t *testing.T) {
 	if st[0].Nonce != r.Nonce || st[1].Nonce != second || st[2].Nonce != third {
 		t.Errorf("status %+v", st)
 	}
-	if l.read(l.calls) != calls {
-		t.Error("ssh ran again")
+	if l.calls != calls {
+		t.Error("git tried a second push")
 	}
 }
 
 // TestSameCommitAgainKnown: what is known of the run is said, whatever it is.
 func TestSameCommitAgainKnown(t *testing.T) {
+	t.Parallel()
 	for how, want := range map[string]struct {
 		word   Word
 		detail string
@@ -127,6 +129,7 @@ func TestSameCommitAgainKnown(t *testing.T) {
 
 // TestSameDevelopAgain: a merge asked for again is no merge on its way.
 func TestSameDevelopAgain(t *testing.T) {
+	t.Parallel()
 	l := newLab(t)
 	r := l.tested("one")
 	l.gh.add(eventPush, "develop", r.New)
@@ -143,6 +146,7 @@ func TestSameDevelopAgain(t *testing.T) {
 
 // TestNotTheSame: when anything differs the checks decide as for any request.
 func TestNotTheSame(t *testing.T) {
+	t.Parallel()
 	l := newLab(t)
 	r := l.feature("one", map[string]string{"one.txt": "1\n"})
 	l.want(l.push(), Pushed, RunStarted)
@@ -190,6 +194,7 @@ func TestNotTheSame(t *testing.T) {
 // TestSameCommitAfterACrash: the new request finishes what the earlier start
 // left open, once.
 func TestSameCommitAfterACrash(t *testing.T) {
+	t.Parallel()
 	for step, want := range map[string]Word{"pushed-noted": RunStarted, "start-made": RunStarted, "start-noted": RunWaits} {
 		l := newLab(t)
 		r := l.feature("one", map[string]string{"one.txt": "1\n"})
