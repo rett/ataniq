@@ -62,6 +62,7 @@ func (l *lab) theOne(word mailboxwire.Word) map[string]string {
 // not written, or not noted as written. A later start that is not told the commit
 // writes the same file, once, and never again after it was taken away.
 func TestFinalWordWrittenLater(t *testing.T) {
+	t.Parallel()
 	for _, how := range []string{"success", "failure"} {
 		word, shown := RunPassed, mailboxwire.WordRunPassed
 		if how == "failure" {
@@ -136,6 +137,7 @@ func (l *lab) crashIn(step string) {
 // TestPushedWrittenLater: a push is noted, and a crash comes before its file. The
 // next request is on the branch already, so nobody repeats the push.
 func TestPushedWrittenLater(t *testing.T) {
+	t.Parallel()
 	l := withResults(t)
 	r := l.feature("one", map[string]string{"one.txt": "1\n"})
 	l.stop = "pushed-noted"
@@ -167,6 +169,7 @@ func TestPushedWrittenLater(t *testing.T) {
 // file. The lead goes on with a new request, and still gets the answer to the old
 // one.
 func TestRefusalWrittenLater(t *testing.T) {
+	t.Parallel()
 	l := withResults(t)
 	r := l.feature("one", map[string]string{"one.txt": "SECRETMARK\n"})
 	l.resultWrite = fullDisk
@@ -193,6 +196,7 @@ func TestRefusalWrittenLater(t *testing.T) {
 // TestResultsInOrder: while a result is missing, no newer one of the request is
 // written, and the next start writes the missing one first.
 func TestResultsInOrder(t *testing.T) {
+	t.Parallel()
 	l := withResults(t)
 	r := l.feature("one", map[string]string{"one.txt": "1\n"})
 	first := true
@@ -228,6 +232,7 @@ func TestResultsInOrder(t *testing.T) {
 // of a second request for the commit. The missing pushed of that request still
 // comes before its failure.
 func TestPushedBeforeTheRest(t *testing.T) {
+	t.Parallel()
 	l := started(t)
 	r := l.farHead("feature/one")
 	l.gh.end("success")
@@ -289,6 +294,7 @@ func (l *lab) traceResults() func(...Word) {
 // TestPassBeforeDeletion: a missing pass comes before a missing deletion of the
 // same request that was made after it.
 func TestPassBeforeDeletion(t *testing.T) {
+	t.Parallel()
 	l, _, _ := missingMergePass(t)
 	l.want(l.push(), Pushed, BranchDeleted)
 	written := l.traceResults()
@@ -297,6 +303,7 @@ func TestPassBeforeDeletion(t *testing.T) {
 }
 
 func TestPassBeforeInterruptedDeletion(t *testing.T) {
+	t.Parallel()
 	l, _, _ := missingMergePass(t)
 	l.stopAt("delete-made", func(p *Program) error { return p.Push(context.Background(), "") })
 	written := l.traceResults()
@@ -307,6 +314,7 @@ func TestPassBeforeInterruptedDeletion(t *testing.T) {
 // TestHeldPassBeforeDeletion: a missing pass that a late answer holds is still
 // owed, so the deletion that follows waits for it.
 func TestHeldPassBeforeDeletion(t *testing.T) {
+	t.Parallel()
 	l := withResults(t)
 	r := l.tested("one")
 	run := l.gh.add(eventPush, developBranch, r.New).ghRun
@@ -364,6 +372,7 @@ func rerunAnswers(l *lab, run *fakeRun, conclusion string) {
 // TestHeldPassWrittenAtOnce: a missing pass that a late answer holds is written in
 // the same start when the next answer confirms it. So is the failure of a rerun.
 func TestHeldPassWrittenAtOnce(t *testing.T) {
+	t.Parallel()
 	for _, word := range []Word{RunPassed, RunFailed} {
 		l := started(t)
 		r := l.farHead("feature/one")
@@ -391,6 +400,7 @@ func TestHeldPassWrittenAtOnce(t *testing.T) {
 }
 
 func TestHeldPassCancelled(t *testing.T) {
+	t.Parallel()
 	for _, command := range []string{"verdict", "push", "push again"} {
 		t.Run(command, func(t *testing.T) {
 			l := started(t)
@@ -415,6 +425,7 @@ func TestHeldPassCancelled(t *testing.T) {
 }
 
 func TestDeletionBeforeRerun(t *testing.T) {
+	t.Parallel()
 	for _, word := range []Word{RunBroken, RunPassed} {
 		t.Run(string(word), func(t *testing.T) {
 			l, r, run := missingMergePass(t)
@@ -439,6 +450,7 @@ func TestDeletionBeforeRerun(t *testing.T) {
 }
 
 func TestSharedFailureWrittenLater(t *testing.T) {
+	t.Parallel()
 	for _, next := range []string{"push", "verdict"} {
 		t.Run(next, func(t *testing.T) {
 			l := withResults(t)
@@ -502,6 +514,7 @@ func TestSharedFailureWrittenLater(t *testing.T) {
 // TestDeletionBeforeFailure: a deletion that waits for a held pass is older than
 // the failure of a rerun, so it is written first, in the same start.
 func TestDeletionBeforeFailure(t *testing.T) {
+	t.Parallel()
 	l := withResults(t)
 	r := l.tested("one")
 	run := l.gh.add(eventPush, developBranch, r.New)
@@ -540,6 +553,7 @@ func TestDeletionBeforeFailure(t *testing.T) {
 // TestDeletionBeforeForeignFailure: the failure of another request for the commit
 // rules a held pass out too. It is written after the deletion that waited.
 func TestDeletionBeforeForeignFailure(t *testing.T) {
+	t.Parallel()
 	l := withResults(t)
 	r := l.tested("one")
 	run := l.gh.add(eventPush, developBranch, r.New)
@@ -591,6 +605,7 @@ func TestDeletionBeforeForeignFailure(t *testing.T) {
 // TestNotAskedFor: a start without the option notes nothing about results, and a
 // later one with it does not make up for a result that nobody wanted.
 func TestNotAskedFor(t *testing.T) {
+	t.Parallel()
 	l := newLab(t)
 	l.feature("one", map[string]string{"one.txt": "1\n"})
 	l.push()
@@ -612,6 +627,7 @@ func TestNotAskedFor(t *testing.T) {
 // TestMissingAndAnotherNonce: a push that is asked for another request than the
 // newest writes nothing, also nothing that is missing.
 func TestMissingAndAnotherNonce(t *testing.T) {
+	t.Parallel()
 	l := started(t)
 	l.gh.end("success")
 	l.crashIn("verdict-noted")
@@ -627,6 +643,7 @@ func TestMissingAndAnotherNonce(t *testing.T) {
 // TestPassedThenFailed: that a run passed was not written, and then another run of
 // the commit failed. Only the word that counts is written.
 func TestPassedThenFailed(t *testing.T) {
+	t.Parallel()
 	l := started(t)
 	l.gh.end("success")
 	l.crashIn("verdict-noted")
@@ -651,6 +668,7 @@ func TestPassedThenFailed(t *testing.T) {
 // TestJournalOfResults: a line about a result that is not in form stops the
 // program like every other bad line.
 func TestJournalOfResults(t *testing.T) {
+	t.Parallel()
 	l := started(t)
 	path := l.s.Journal + "/" + journalName
 	good := l.read(path)
@@ -659,10 +677,10 @@ func TestJournalOfResults(t *testing.T) {
 	}
 	nonce := strings.Repeat("a", 32)
 	for what, line := range map[string]string{
-		"no result":            `{"v":1,"project":"demo","role":"lead","remote":"git@github.com:example/demo.git","time":"2026-01-02T03:04:05Z","event":"result-written","nonce":"` + l.nonce() + `"}`,
-		"a bad result":         `{"v":1,"project":"demo","role":"lead","remote":"git@github.com:example/demo.git","time":"2026-01-02T03:04:05Z","event":"result-written","nonce":"` + l.nonce() + `","result":"../x"}`,
-		"an unknown request":   `{"v":1,"project":"demo","role":"lead","remote":"git@github.com:example/demo.git","time":"2026-01-02T03:04:05Z","event":"result-written","nonce":"` + nonce + `","result":"` + nonce + `"}`,
-		"a bad nonce to serve": `{"v":1,"project":"demo","role":"lead","remote":"git@github.com:example/demo.git","time":"2026-01-02T03:04:05Z","event":"push-unclear","nonce":"` + l.nonce() + `","result_for":"x"}`,
+		"no result":            `{"v":1,"project":"demo","role":"lead","remote":"https://github.com/example/demo.git","time":"2026-01-02T03:04:05Z","event":"result-written","nonce":"` + l.nonce() + `"}`,
+		"a bad result":         `{"v":1,"project":"demo","role":"lead","remote":"https://github.com/example/demo.git","time":"2026-01-02T03:04:05Z","event":"result-written","nonce":"` + l.nonce() + `","result":"../x"}`,
+		"an unknown request":   `{"v":1,"project":"demo","role":"lead","remote":"https://github.com/example/demo.git","time":"2026-01-02T03:04:05Z","event":"result-written","nonce":"` + nonce + `","result":"` + nonce + `"}`,
+		"a bad nonce to serve": `{"v":1,"project":"demo","role":"lead","remote":"https://github.com/example/demo.git","time":"2026-01-02T03:04:05Z","event":"push-unclear","nonce":"` + l.nonce() + `","result_for":"x"}`,
 	} {
 		t.Run(what, func(t *testing.T) {
 			l.must(os.WriteFile(path, []byte(good+line+"\n"), 0o600))
@@ -690,7 +708,7 @@ func (l *lab) fill(size int) {
 	if !os.IsNotExist(err) {
 		l.must(err)
 	}
-	head := `{"v":1,"project":"demo","role":"lead","remote":"git@github.com:example/demo.git","time":"2026-01-02T03:04:05Z","event":"refused","nonce":"` + strings.Repeat("f", 32) +
+	head := `{"v":1,"project":"demo","role":"lead","remote":"https://github.com/example/demo.git","time":"2026-01-02T03:04:05Z","event":"refused","nonce":"` + strings.Repeat("f", 32) +
 		`","kind":"push-feature","word":"shape","closed":true,"feature":"`
 	tail := "\"}\n"
 	long := strings.Repeat("x", size-len(data)-len(head)-len(tail))
@@ -701,6 +719,7 @@ func (l *lab) fill(size int) {
 // words that keep it. What is open can still be settled, and everything can still
 // be read.
 func TestFullJournal(t *testing.T) {
+	t.Parallel()
 	l := newLab(t)
 	r := l.feature("one", map[string]string{"one.txt": "1\n"})
 	l.stop = "push-made"
@@ -737,6 +756,7 @@ func TestFullJournal(t *testing.T) {
 
 // TestJournalLimit: no line takes the journal over the length that can be read.
 func TestJournalLimit(t *testing.T) {
+	t.Parallel()
 	l := newLab(t)
 	l.feature("one", map[string]string{"one.txt": "1\n"})
 	l.push()

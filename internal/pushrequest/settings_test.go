@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -12,8 +11,7 @@ import (
 
 // sampleSettings are good settings whose files lie in dir. It makes no file.
 func sampleSettings(dir string) Settings {
-	s := Settings{Version: 1, Project: "demo", Role: "lead", Mirror: dir + "/mirrors/demo.git", Remote: "git@github.com:example/demo.git",
-		DeployKey: dir + "/key", KnownHosts: dir + "/known_hosts", TokenFile: dir + "/token", Journal: dir + "/journal",
+	s := Settings{Version: 1, Project: "demo", Role: "lead", Mirror: dir + "/mirrors/demo.git", App: App{ID: 123, Installation: 456, KeyFile: dir + "/key"}, Journal: dir + "/journal",
 		Acceptance: dir + "/acceptance.json", Policy: dir + "/policy.json", JudgedPaths: []string{"scripts/publish.sh"}, Workflow: "ci.yml", Jobs: []string{"suite", "tags"},
 		SecretScan: Scanner{Command: []string{dir + "/scan-secret"}, Report: reportFindings},
 		NameScan:   Scanner{Command: []string{dir + "/scan-name"}, Report: reportList}}
@@ -45,7 +43,7 @@ func TestSettings(t *testing.T) {
 	path := dir + "/settings.json"
 	put(t, path, good, 0o644)
 	s, err := LoadSettings(path)
-	if err != nil || s.Remote != sample.Remote || s.MirrorOwner != nil {
+	if err != nil || s.App != sample.App || s.MirrorOwner != nil {
 		t.Fatalf("LoadSettings: %v %+v", err, s)
 	}
 	for _, tc := range []struct{ old, new string }{
@@ -54,14 +52,26 @@ func TestSettings(t *testing.T) {
 		{`{`, `{"version":1,`},
 		{`"project":"demo"`, `"project":"other"`},
 		{`"role":"lead"`, `"role":"le/ad"`},
-		{`"owner":"example"`, `"owner":"someone"`},
-		{`git@github.com:example/demo.git`, `git@example.com:example/demo.git`},
-		{`git@github.com:example/demo.git`, `https://github.com/example/demo.git`},
-		{`git@github.com:example/demo.git`, `-oProxyCommand=x`},
+		{`"owner":"example"`, `"owner":"a/b"`},
+		{`{`, `{"remote":"file:///test",`},
+		{`{`, `{"deploy_key":"x",`},
+		{`{`, `{"token_file":"x",`},
+		{`{`, `{"known_hosts":"x",`},
+		{`"app"`, `"other"`},
+		{`"id":123,`, ``},
+		{`"id":123`, `"id":0`},
+		{`"id":123`, `"id":1.5`},
+		{`"installation":456,`, ``},
+		{`"installation":456`, `"installation":0`},
+		{`"installation":456`, `"installation":-1`},
+		{`"installation":456`, `"installation":1.5`},
+		{`"id":123`, `"id":1,"id":123`},
+		{`"id":123`, `"x":1,"id":123`},
+		{`"key_file"`, `"key"`},
 		{dir + `/key`, `key`},
 		{dir + `/key`, dir + `/a b`},
-		{dir + `/known_hosts`, dir + `/%h`},
-		{dir + `/token`, dir + `/../token`},
+		{dir + `/key`, dir + `/%h`},
+		{dir + `/key`, dir + `/../token`},
 		{`"workflow":"ci.yml"`, `"workflow":"../ci.yml"`},
 		{`"workflow":"ci.yml"`, `"workflow":"ci"`},
 		{`["suite","tags"]`, `[]`},
@@ -255,20 +265,5 @@ func TestLock(t *testing.T) {
 	}
 	if _, err := lockFile(path + "2"); err == nil {
 		t.Fatal("a link is taken for the lock")
-	}
-}
-
-// TestSSHCommand: the command holds what the design asks for and no word that
-// ssh would expand.
-func TestSSHCommand(t *testing.T) {
-	s := sampleSettings("/srv/push")
-	argv := s.sshCommand("/usr/bin/ssh")
-	if want := []string{"/usr/bin/ssh", "-F", "/dev/null", "-T", "-i", s.DeployKey}; !slices.Equal(argv[:6], want) {
-		t.Errorf("begins %q", argv[:6])
-	}
-	for _, a := range argv {
-		if strings.ContainsAny(a, "%~$\"' ") {
-			t.Errorf("%q can be read as more than one word or path", a)
-		}
 	}
 }

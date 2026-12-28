@@ -75,6 +75,11 @@ func newWork(ctx context.Context, git gitenv.Git, journal, mirrorPath string) (*
 		Timeout: gitTimeout, MaxStdout: smallOutput, MaxStderr: maxStderr}); err != nil {
 		return fail(gitFailed("init", err))
 	}
+	// Git needs no local settings for a bare SHA-1 repository opened
+	// with --git-dir. An authenticated push refuses a config file.
+	if err := os.Remove(filepath.Join(w.gitDir, "config")); err != nil {
+		return fail(err)
+	}
 	info := filepath.Join(w.gitDir, "objects", "info")
 	if err := os.MkdirAll(info, 0o700); err != nil {
 		return fail(err)

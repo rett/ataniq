@@ -12,6 +12,7 @@ import (
 )
 
 func TestJournalDestination(t *testing.T) {
+	t.Parallel()
 	l := started(t)
 	l.gh.end("success")
 	l.crashIn("verdict-noted")
@@ -31,7 +32,6 @@ func TestJournalDestination(t *testing.T) {
 				l.gitIn(l.dir, "init", "--quiet", "--bare", l.s.Mirror)
 			case "remote":
 				l.s.GitHub.Name = "other"
-				l.s.Remote = "git@github.com:example/other.git"
 			case "unbound":
 				text = `{"v":1,"time":"t","event":"refused","nonce":"` + l.nonce() + `"}` + "\n"
 			case "partial":
@@ -53,6 +53,7 @@ func TestJournalDestination(t *testing.T) {
 }
 
 func TestMailboxNames(t *testing.T) {
+	t.Parallel()
 	l := withResults(t)
 	l.feature("ataniq-m_s.g", map[string]string{"file": "x"})
 	l.refused(l.push(), Malformed, "branch")
@@ -65,6 +66,7 @@ func TestMailboxNames(t *testing.T) {
 }
 
 func TestMailboxSettings(t *testing.T) {
+	t.Parallel()
 	for _, field := range []string{"project", "role", "job"} {
 		s := sampleSettings(t.TempDir())
 		switch field {
@@ -83,6 +85,7 @@ func TestMailboxSettings(t *testing.T) {
 }
 
 func TestMailboxFailedJobs(t *testing.T) {
+	t.Parallel()
 	names := fitJobs([]string{"ATANIQ MSG", "suite", "ataniq", "msg"})
 	if !slices.Contains(names, "suite") {
 		t.Fatal(names)
@@ -93,6 +96,7 @@ func TestMailboxFailedJobs(t *testing.T) {
 }
 
 func TestRecoveryGuide(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile("../../docs/push-request.md")
 	if err != nil {
 		t.Fatal(err)
@@ -106,6 +110,7 @@ func TestRecoveryGuide(t *testing.T) {
 }
 
 func TestTornFirstLine(t *testing.T) {
+	t.Parallel()
 	l := newLab(t)
 	l.feature("one", map[string]string{"x": "x"})
 	l.stop = "push-noted"
@@ -151,6 +156,7 @@ func TestTornFirstLine(t *testing.T) {
 }
 
 func TestTornRefusal(t *testing.T) {
+	t.Parallel()
 	for _, develop := range []bool{true, false} {
 		l := withResults(t)
 		l.now = time.Date(2026, 4, 30, 12, 0, 0, 0, time.UTC)

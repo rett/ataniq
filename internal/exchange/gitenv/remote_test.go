@@ -1,6 +1,7 @@
 package gitenv
 
 import (
+	"encoding/base64"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -9,9 +10,7 @@ import (
 	"testing"
 )
 
-// The tests of the remote commands. No test reaches the network: the reads go
-// to a local repository through a "file://" URL, and the ssh command of a push
-// is a script that starts git-receive-pack on a local repository.
+func testToken() string { return "only-for-the-push" }
 
 const (
 	idA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -48,7 +47,7 @@ func TestRemoteCommandsHaveOneForm(t *testing.T) {
 	if _, rest := tail(fetch.Argv); rest[len(rest)-1] != "refs/heads/develop:refs/remote/develop" || !slices.Contains(rest, "--no-tags") {
 		t.Errorf("fetch = %q", rest)
 	}
-	push, err := g.PushCommit("/srv/w.git", "git@github.com:example/demo.git", []string{"/usr/bin/ssh", "-i", "/k/it's"},
+	push, err := g.PushCommit("/srv/w.git", "https://github.com/example/demo.git", testToken,
 		"refs/heads/feature/a", idA, idB)
 	if err != nil {
 		t.Fatal(err)
@@ -56,33 +55,38 @@ func TestRemoteCommandsHaveOneForm(t *testing.T) {
 	keys, rest = tail(push.Argv)
 	if want := []string{"--git-dir=/srv/w.git", "push", "--porcelain", "--no-verify", "--no-follow-tags", "--no-signed",
 		"--no-recurse-submodules", "--force-with-lease=refs/heads/feature/a:" + idA, "--end-of-options",
-		"git@github.com:example/demo.git", idB + ":refs/heads/feature/a"}; !reflect.DeepEqual(rest, want) {
+		"https://github.com/example/demo.git", idB + ":refs/heads/feature/a"}; !reflect.DeepEqual(rest, want) {
 		t.Errorf("push\n got  %q\n want %q", rest, want)
 	}
-	// Of a key set twice git takes the last, so the ssh command must come
-	// after the package's own refusal of one.
-	if last := keys[len(keys)-4]; last != `core.sshCommand='/usr/bin/ssh' '-i' '/k/it'\''s'` {
-		t.Errorf("ssh command = %q", last)
+	if want := slices.Concat(settings([]string{"https"}), httpSettings, []string{"push.followTags=false", "push.gpgSign=false"}); !slices.Equal(keys, want) {
+		t.Error("wrong push settings")
 	}
-	for transport, r := range map[string]Remote{"https": read, "ssh": push} {
-		n := 0
-		for _, kv := range r.Env {
-			if strings.HasPrefix(kv, "GIT_ALLOW_PROTOCOL=") {
-				n++
-				if kv != "GIT_ALLOW_PROTOCOL="+transport {
-					t.Errorf("%s: %q", transport, kv)
-				}
+	expected := g.Env(Cmd{GitDir: "/srv/w.git"})
+	for i, kv := range expected {
+		if strings.HasPrefix(kv, "GIT_ALLOW_PROTOCOL=") {
+			expected[i] = "GIT_ALLOW_PROTOCOL=https"
+		}
+	}
+	if !slices.Equal(read.Env, expected) || !slices.Equal(fetch.Env, expected) {
+		t.Error("unexpected environment on a read")
+	}
+	basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + testToken()))
+	expected = append(expected, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.https://github.com/example/demo.git.extraHeader", "GIT_CONFIG_VALUE_0=Authorization: Basic "+basic)
+	if !slices.Equal(push.Env, expected) {
+		t.Error("wrong header or environment")
+	}
+	for _, r := range []Remote{read, fetch, push} {
+		for _, arg := range r.Argv {
+			if strings.Contains(arg, testToken()) || strings.Contains(arg, basic) || strings.Contains(arg, "Authorization") {
+				t.Error("credential in argv")
 			}
 		}
-		if n != 1 || len(r.Env) != len(g.Env(Cmd{})) {
-			t.Errorf("%s: the environment is not that of the package with one transport: %q", transport, r.Env)
-		}
 	}
-	created, err := g.PushCommit("/srv/w.git", "git@github.com:example/demo.git", []string{"/usr/bin/ssh"}, "refs/heads/a", "", idB)
+	created, err := g.PushCommit("/srv/w.git", "https://github.com/example/demo.git", testToken, "refs/heads/a", "", idB)
 	if err != nil || !slices.Contains(created.Argv, "--force-with-lease=refs/heads/a:") {
 		t.Errorf("a new branch: %v %q", err, created.Argv)
 	}
-	gone, err := g.DeleteFeature("/srv/w.git", "git@github.com:example/demo.git", []string{"/usr/bin/ssh", "-i", "/k/it's"}, "refs/heads/feature/a", idA)
+	gone, err := g.DeleteFeature("/srv/w.git", "https://github.com/example/demo.git", testToken, "refs/heads/feature/a", idA)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,6 +104,9 @@ func TestRemoteCommandsRefuse(t *testing.T) {
 	for _, url := range []string{"", "http://github.com/a/b", "https://user@github.com/a/b", "https://github.com:1/a/b",
 		"https://github.com/a/../b", "https://github.com/a?b", "https://github.com/a%2fb", "ext::sh -c x", "--upload-pack=x",
 		"/srv/r.git", "file://host/a", "ssh://github.com/a/b", remote, good + "\n"} {
+		if _, err := g.PushCommit("/srv/w.git", url, testToken, "refs/heads/a", idA, idB); err == nil {
+			t.Errorf("PushCommit accepts %q", url)
+		}
 		if _, err := g.LsRemote("/srv/w.git", url, "refs/heads/a"); err == nil {
 			t.Errorf("LsRemote accepts %q", url)
 		}
@@ -118,7 +125,7 @@ func TestRemoteCommandsRefuse(t *testing.T) {
 		if _, err := g.FetchRemote("/srv/w.git", good, "refs/heads/a", ref); err == nil {
 			t.Errorf("FetchRemote accepts the target %q", ref)
 		}
-		if _, err := g.PushCommit("/srv/w.git", remote, []string{"/usr/bin/ssh"}, ref, idA, idB); err == nil {
+		if _, err := g.PushCommit("/srv/w.git", good, testToken, ref, idA, idB); err == nil {
 			t.Errorf("PushCommit accepts the ref %q", ref)
 		}
 	}
@@ -131,23 +138,19 @@ func TestRemoteCommandsRefuse(t *testing.T) {
 	if _, err := (Git{}).LsRemote("/srv/w.git", good, "refs/heads/a"); err == nil {
 		t.Error("LsRemote accepts a Git without a path")
 	}
-	ssh := []string{"/usr/bin/ssh"}
 	for name, f := range map[string]func() (Remote, error){
-		"an https remote":    func() (Remote, error) { return g.PushCommit("/srv/w.git", good, ssh, "refs/heads/a", idA, idB) },
-		"a host with a dash": func() (Remote, error) { return g.PushCommit("/srv/w.git", "git@-o:x", ssh, "refs/heads/a", idA, idB) },
-		"a path with a dash": func() (Remote, error) { return g.PushCommit("/srv/w.git", "git@h:-x", ssh, "refs/heads/a", idA, idB) },
-		"a local path":       func() (Remote, error) { return g.PushCommit("/srv/w.git", "/srv/r.git", ssh, "refs/heads/a", idA, idB) },
-		"no ssh":             func() (Remote, error) { return g.PushCommit("/srv/w.git", remote, nil, "refs/heads/a", idA, idB) },
-		"a relative ssh": func() (Remote, error) {
-			return g.PushCommit("/srv/w.git", remote, []string{"ssh"}, "refs/heads/a", idA, idB)
+		"no token": func() (Remote, error) { return g.PushCommit("/srv/w.git", good, nil, "refs/heads/a", idA, idB) },
+		"empty token": func() (Remote, error) {
+			return g.PushCommit("/srv/w.git", good, func() string { return "" }, "refs/heads/a", idA, idB)
 		},
-		"an ssh newline": func() (Remote, error) {
-			return g.PushCommit("/srv/w.git", remote, []string{"/s", "a\nb"}, "refs/heads/a", idA, idB)
+		"a tag": func() (Remote, error) { return g.PushCommit("/srv/w.git", good, testToken, "refs/tags/a", idA, idB) },
+		"a name for a commit": func() (Remote, error) {
+			return g.PushCommit("/srv/w.git", good, testToken, "refs/heads/a", idA, "HEAD")
 		},
-		"a tag":               func() (Remote, error) { return g.PushCommit("/srv/w.git", remote, ssh, "refs/tags/a", idA, idB) },
-		"a name for a commit": func() (Remote, error) { return g.PushCommit("/srv/w.git", remote, ssh, "refs/heads/a", idA, "HEAD") },
-		"no commit":           func() (Remote, error) { return g.PushCommit("/srv/w.git", remote, ssh, "refs/heads/a", idA, "") },
-		"a name for the old":  func() (Remote, error) { return g.PushCommit("/srv/w.git", remote, ssh, "refs/heads/a", "develop", idB) },
+		"no commit": func() (Remote, error) { return g.PushCommit("/srv/w.git", good, testToken, "refs/heads/a", idA, "") },
+		"a name for the old": func() (Remote, error) {
+			return g.PushCommit("/srv/w.git", good, testToken, "refs/heads/a", "develop", idB)
+		},
 	} {
 		if r, err := f(); err == nil {
 			t.Errorf("PushCommit accepts %s: %q", name, r.Argv)
@@ -157,18 +160,22 @@ func TestRemoteCommandsRefuse(t *testing.T) {
 		"refs/heads/feature/", "refs/heads/feature/a/b", "refs/heads/feature/*", "refs/heads/feature/a b", "refs/heads/feature/a..b",
 		"refs/heads/feature/../develop", "refs/heads/feature/-a", "refs/heads/feature/a.lock", "refs/heads/feature/a\n", "+refs/heads/feature/a",
 		"refs/heads/feature/a:refs/heads/develop", ":refs/heads/develop", "refs/tags/feature/a", "refs/heads/Feature/a"} {
-		if r, err := g.DeleteFeature("/srv/w.git", remote, ssh, ref, idA); err == nil {
+		if r, err := g.DeleteFeature("/srv/w.git", good, testToken, ref, idA); err == nil {
 			t.Errorf("DeleteFeature accepts the ref %q: %q", ref, r.Argv)
 		}
 	}
 	for name, f := range map[string]func() (Remote, error){
-		"an https remote": func() (Remote, error) { return g.DeleteFeature("/srv/w.git", good, ssh, "refs/heads/feature/a", idA) },
-		"no ssh":          func() (Remote, error) { return g.DeleteFeature("/srv/w.git", remote, nil, "refs/heads/feature/a", idA) },
-		"no commit":       func() (Remote, error) { return g.DeleteFeature("/srv/w.git", remote, ssh, "refs/heads/feature/a", "") },
-		"a name for the commit": func() (Remote, error) {
-			return g.DeleteFeature("/srv/w.git", remote, ssh, "refs/heads/feature/a", "HEAD")
+		"an ssh remote": func() (Remote, error) {
+			return g.DeleteFeature("/srv/w.git", remote, testToken, "refs/heads/feature/a", idA)
 		},
-		"a relative repository": func() (Remote, error) { return g.DeleteFeature("w.git", remote, ssh, "refs/heads/feature/a", idA) },
+		"no token": func() (Remote, error) { return g.DeleteFeature("/srv/w.git", good, nil, "refs/heads/feature/a", idA) },
+		"no commit": func() (Remote, error) {
+			return g.DeleteFeature("/srv/w.git", good, testToken, "refs/heads/feature/a", "")
+		},
+		"a name for the commit": func() (Remote, error) {
+			return g.DeleteFeature("/srv/w.git", good, testToken, "refs/heads/feature/a", "HEAD")
+		},
+		"a relative repository": func() (Remote, error) { return g.DeleteFeature("w.git", good, testToken, "refs/heads/feature/a", idA) },
 	} {
 		if r, err := f(); err == nil {
 			t.Errorf("DeleteFeature accepts %s: %q", name, r.Argv)
@@ -215,16 +222,8 @@ func TestRemoteCommandsWithGit(t *testing.T) {
 		t.Fatalf("refs after the fetch: %q", out)
 	}
 
-	// The stub stands for ssh: it notes its arguments and serves the far
-	// repository, whatever path git asks for.
-	dir := t.TempDir()
-	stub, calls := filepath.Join(dir, "stub"), filepath.Join(dir, "calls")
-	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" >>'" + calls + "'\nexec git-receive-pack '" + far + "'\n"
-	if err := os.WriteFile(stub, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	push := func(ref, old, id string) (string, error) {
-		return do(g.PushCommit(src+"/.git", "git@github.com:example/demo.git", []string{stub, "-F", "/dev/null"}, ref, old, id))
+		return do(g.PushCommit(src+"/.git", "file://"+far, testToken, ref, old, id))
 	}
 	if out, err := push("refs/heads/develop", second, second); err == nil {
 		t.Fatalf("a push with a stale lease succeeds: %q", out)
@@ -244,7 +243,7 @@ func TestRemoteCommandsWithGit(t *testing.T) {
 	}
 	fixture(t, g, env, src, "push", far, first+":refs/heads/feature/a", second+":refs/heads/feature/a2")
 	drop := func(old string) (string, error) {
-		return do(g.DeleteFeature(src+"/.git", "git@github.com:example/demo.git", []string{stub, "-F", "/dev/null"}, "refs/heads/feature/a", old))
+		return do(g.DeleteFeature(src+"/.git", "file://"+far, testToken, "refs/heads/feature/a", old))
 	}
 	if out, err := drop(second); err == nil {
 		t.Fatalf("a deletion with a stale lease succeeds: %q", out)
@@ -256,11 +255,51 @@ func TestRemoteCommandsWithGit(t *testing.T) {
 		second+" refs/heads/develop\n"+second+" refs/heads/feature/a2\n"+first+" refs/heads/new\n"+first+" refs/tags/v1" {
 		t.Fatalf("refs after the deletion: %q", out)
 	}
-	noted, err := os.ReadFile(calls)
+}
+
+func TestPushConfig(t *testing.T) {
+	g := needGit(t)
+	dir := bare(t, g)
+	url := "https://github.com/example/demo.git"
+	push := func() (Remote, error) { return g.PushCommit(dir, url, testToken, "refs/heads/develop", idA, idB) }
+	config := filepath.Join(dir, "config")
+	if err := os.WriteFile(config, []byte("[http]\n extraHeader = X-Foreign: yes\n[credential]\n helper = store\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := push(); err == nil {
+		t.Fatal("accepted local config")
+	}
+	if err := os.Remove(config); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"commondir", "config.worktree"} {
+		p := filepath.Join(dir, name)
+		if err := os.Symlink("missing", p); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := push(); err == nil {
+			t.Fatal("accepted " + name)
+		}
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd, err := push()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "-F\n/dev/null\ngit@github.com\ngit-receive-pack 'example/demo.git'\n"; !strings.Contains(string(noted), want) {
-		t.Fatalf("the ssh command got %q, want %q in it", noted, want)
+	for _, target := range []string{url, url + "2", "https://github.com/other/demo.git", "https://example.com/example/demo.git"} {
+		out, err := run([]string{g.Path, "--git-dir=" + dir, "config", "--get-urlmatch", "http.extraHeader", target}, cmd.Env, "/", "")
+		if target == url {
+			if err != nil || !strings.HasPrefix(out, "Authorization: Basic ") {
+				t.Fatal("missing header for repository")
+			}
+		} else if err == nil || out != "" {
+			t.Error("header for another URL")
+		}
+	}
+	local, err := g.PushCommit(dir, "file:///srv/demo.git", testToken, "refs/heads/a", idA, idB)
+	if err != nil || !slices.Equal(local.Env, g.Env(Cmd{GitDir: dir, Protocols: []string{"file"}})) {
+		t.Error("file push has a login")
 	}
 }

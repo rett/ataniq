@@ -77,41 +77,6 @@ func openSecret(path string) (*os.File, error) {
 	return f, nil
 }
 
-// checkSecret looks at a secret file and does not read it.
-func checkSecret(path string) error {
-	f, err := openSecret(path)
-	if err != nil {
-		return err
-	}
-	return f.Close()
-}
-
 // secret holds a text that must never be shown. It is a function, so that a
 // print of a value that holds it shows an address and not the text.
 type secret func() string
-
-// readToken reads the token file: one line of printable characters.
-func readToken(path string) (secret, error) {
-	f, err := openSecret(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	data, err := readAtMost(f, 4<<10)
-	if err != nil {
-		return nil, err
-	}
-	if len(data) > 0 && data[len(data)-1] == '\n' {
-		data = data[:len(data)-1]
-	}
-	if len(data) == 0 {
-		return nil, errors.New("the file holds no token")
-	}
-	for _, c := range data {
-		if c <= ' ' || c > '~' {
-			return nil, errors.New("the file is not one line of printable characters")
-		}
-	}
-	s := string(data)
-	return func() string { return s }, nil
-}

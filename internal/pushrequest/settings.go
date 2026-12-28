@@ -12,8 +12,7 @@ import (
 	"ataniq/internal/mirror"
 )
 
-// githubHost is the one host that the program talks to for git, and apiBase
-// is the one place that the token goes to. Neither is a setting.
+// Neither host is a setting.
 const (
 	githubHost = "github.com"
 	apiBase    = "https://api.github.com"
@@ -35,11 +34,7 @@ type Settings struct {
 		Owner string `json:"owner"`
 		Name  string `json:"name"`
 	} `json:"github"`
-	// Remote is the ssh remote of that repository, git@github.com:OWNER/NAME.git.
-	Remote     string `json:"remote"`
-	DeployKey  string `json:"deploy_key"`
-	KnownHosts string `json:"known_hosts"`
-	TokenFile  string `json:"token_file"`
+	App App `json:"app"`
 	// Journal is the folder of the journal, the lock and the review records.
 	Journal string `json:"journal"`
 	// Acceptance is the owner's file of accepted contents.
@@ -71,8 +66,9 @@ type Scanner struct {
 
 var settingsShape = strictjson.Shape{
 	Keys: map[string][]string{
-		"": {"version", "project", "role", "mirror", "mirror_owner?", "github", "remote", "deploy_key", "known_hosts", "token_file",
+		"": {"version", "project", "role", "mirror", "mirror_owner?", "github", "app",
 			"journal", "acceptance", "policy", "judged_paths", "workflow", "jobs", "delete_merged", "secret_scan", "name_scan"},
+		"app":         {"id", "installation", "key_file"},
 		"github":      {"owner", "name"},
 		"secret_scan": {"command", "report"},
 		"name_scan":   {"command", "report"},
@@ -84,7 +80,7 @@ var (
 	ownerForm    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,38}$`)
 	repoForm     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`)
 	workflowForm = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\.ya?ml$`)
-	// pathForm keeps out what ssh or git would read as more than a path: a
+	// pathForm keeps out what git would read as more than a path: a
 	// blank, a quote, "%", "~" and "$".
 	pathForm = regexp.MustCompile(`^/[A-Za-z0-9._/+=,-]+$`)
 	// treeForm is a path in the repository that an acceptance can name.
@@ -116,8 +112,7 @@ func (s *Settings) check() error {
 		return errors.New("project or role is not a name")
 	}
 	for _, p := range [][2]string{
-		{"mirror", s.Mirror}, {"deploy_key", s.DeployKey}, {"known_hosts", s.KnownHosts},
-		{"token_file", s.TokenFile}, {"journal", s.Journal}, {"acceptance", s.Acceptance},
+		{"mirror", s.Mirror}, {"app.key_file", s.App.KeyFile}, {"journal", s.Journal}, {"acceptance", s.Acceptance},
 		{"policy", s.Policy},
 	} {
 		if !pathForm.MatchString(p[1]) || filepath.Clean(p[1]) != p[1] {
@@ -131,8 +126,8 @@ func (s *Settings) check() error {
 		strings.HasSuffix(s.GitHub.Name, ".git") || strings.Contains(s.GitHub.Name, "..") {
 		return errors.New("github does not name a repository")
 	}
-	if s.Remote != "git@"+githubHost+":"+s.GitHub.Owner+"/"+s.GitHub.Name+".git" {
-		return errors.New("remote is not the ssh remote of the repository that github names")
+	if s.App.ID <= 0 || s.App.Installation <= 0 {
+		return errors.New("app.id and app.installation must be positive whole numbers")
 	}
 	if !workflowForm.MatchString(s.Workflow) {
 		return errors.New("workflow is not the name of a workflow file")
@@ -182,41 +177,7 @@ const (
 	reportList     = "list"
 )
 
-// readURL is where the refs and develop are read from, without a login.
+// readURL is the repository URL for both anonymous reads and pushes.
 func (s *Settings) readURL() string {
 	return "https://" + githubHost + "/" + s.GitHub.Owner + "/" + s.GitHub.Name + ".git"
-}
-
-// sshCommand is the ssh command of a push. It reads no configuration, uses the
-// one key and the one list of known hosts that the settings name, asks no
-// agent, offers no password and starts nothing else.
-func (s *Settings) sshCommand(program string) []string {
-	argv := []string{program, "-F", "/dev/null", "-T", "-i", s.DeployKey}
-	for _, o := range []string{
-		"IdentitiesOnly=yes",
-		"IdentityAgent=none",
-		"AddKeysToAgent=no",
-		"ForwardAgent=no",
-		"BatchMode=yes",
-		"PreferredAuthentications=publickey",
-		"PasswordAuthentication=no",
-		"KbdInteractiveAuthentication=no",
-		"StrictHostKeyChecking=yes",
-		"UserKnownHostsFile=" + s.KnownHosts,
-		"GlobalKnownHostsFile=/dev/null",
-		"UpdateHostKeys=no",
-		"VerifyHostKeyDNS=no",
-		"CanonicalizeHostname=no",
-		"ProxyCommand=none",
-		"ControlMaster=no",
-		"ControlPath=none",
-		"PermitLocalCommand=no",
-		"ClearAllForwardings=yes",
-		"ConnectTimeout=20",
-		"ServerAliveInterval=15",
-		"ServerAliveCountMax=4",
-	} {
-		argv = append(argv, "-o", o)
-	}
-	return argv
 }

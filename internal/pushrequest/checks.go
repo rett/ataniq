@@ -10,10 +10,11 @@ import (
 
 // session is one start of the program on one request.
 type session struct {
-	p *Program
-	w *work
-	m *mirror.Mirror
-	j *journal
+	p   *Program
+	w   *work
+	m   *mirror.Mirror
+	j   *journal
+	api *api
 
 	req Request
 	// blob is the id of the request file.

@@ -184,7 +184,7 @@ func checkOwnFolder(what, dir string) error {
 // nothing was done on the strength of it. Without it such a line is left out.
 func openJournal(s Settings, writable bool, now func() time.Time) (*journal, error) {
 	dir := s.Journal
-	j := &journal{dir: dir, project: s.Project, role: s.Role, remote: s.Remote, now: now, writable: writable, state: newState()}
+	j := &journal{dir: dir, project: s.Project, role: s.Role, remote: s.readURL(), now: now, writable: writable, state: newState()}
 	if err := checkFolder(dir); err != nil {
 		return nil, err
 	}
@@ -207,7 +207,7 @@ func openJournal(s Settings, writable bool, now func() time.Time) (*journal, err
 		if err := entryShape.Decode(line, &e); err != nil {
 			return nil, fmt.Errorf("the journal, line %d: %w", n+1, err)
 		}
-		if e.Project != s.Project || e.Role != s.Role || e.Remote != s.Remote {
+		if e.Project != s.Project || e.Role != s.Role || e.Remote != s.readURL() {
 			return nil, fmt.Errorf("the journal, line %d: different project, role or repository", n+1)
 		}
 		if e.Version != 1 {
@@ -230,7 +230,7 @@ func openJournal(s Settings, writable bool, now func() time.Time) (*journal, err
 // on the strength of such a line. It must name the project, role and remote of
 // the settings as far as it goes.
 func firstLinePrefix(s Settings, data []byte) bool {
-	line, err := json.Marshal(entry{Version: 1, Project: s.Project, Role: s.Role, Remote: s.Remote})
+	line, err := json.Marshal(entry{Version: 1, Project: s.Project, Role: s.Role, Remote: s.readURL()})
 	if err != nil {
 		return false
 	}

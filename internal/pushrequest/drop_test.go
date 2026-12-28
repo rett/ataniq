@@ -50,6 +50,7 @@ func (l *lab) kept(out []Outcome, r Request, detail, at string) {
 }
 
 func TestMergedBranchGoes(t *testing.T) {
+	t.Parallel()
 	l, r := merged(t)
 	l.gitIn(l.src, "push", "--quiet", l.far, r.Head+":refs/heads/feature/one-more", r.Head+":refs/tags/one")
 	l.must(os.WriteFile(l.moves, nil, 0o600))
@@ -69,10 +70,10 @@ func TestMergedBranchGoes(t *testing.T) {
 
 	// It is done once. A new branch of the name is another one.
 	l.github(r.Feature, r.Head)
-	calls := l.read(l.calls)
+	calls := l.calls
 	out = l.push()
 	l.want(out, Pushed, BranchDeleted)
-	if !out[1].Noted || l.farHead(r.Feature) != r.Head || l.read(l.calls) != calls {
+	if !out[1].Noted || l.farHead(r.Feature) != r.Head || l.calls != calls {
 		t.Errorf("the repeat did something: %+v", out)
 	}
 	st := l.do(func(p *Program) error { return p.Status(r.New) })
@@ -92,6 +93,7 @@ func TestMergedBranchGoes(t *testing.T) {
 
 // TestMergedBranchStays has one case for each thing that must hold.
 func TestMergedBranchStays(t *testing.T) {
+	t.Parallel()
 	t.Run("the settings do not want it", func(t *testing.T) {
 		l, r := merged(t)
 		l.s.DeleteMerged = false
@@ -144,10 +146,9 @@ func TestMergedBranchStays(t *testing.T) {
 		next := Request{Kind: KindFeature, Branch: r.Feature, Old: r.Head, New: l.commit(r.Head, map[string]string{"x": "x\n"}, "more")}
 		l.collect(next.Branch, next.New)
 		l.request(next)
-		script := l.read(l.dir + "/ssh")
-		l.write("ssh", "#!/bin/sh\nexit 255\n", 0o755)
+		l.write("far.git/hooks/pre-receive", "#!/bin/sh\nexit 1\n", 0o755)
 		l.refused(l.push(), Unclear, "not-there")
-		l.write("ssh", script, 0o755)
+		l.must(os.Remove(l.far + "/hooks/pre-receive"))
 		l.request(r)
 		l.kept(l.push(), r, "request-open", r.Head)
 	})
@@ -180,6 +181,7 @@ func TestMergedBranchStays(t *testing.T) {
 
 // TestMergedBranchGoesToo: what must not keep the branch.
 func TestMergedBranchGoesToo(t *testing.T) {
+	t.Parallel()
 	t.Run("develop went on", func(t *testing.T) {
 		l, r := merged(t)
 		on := l.commit(r.New, map[string]string{"on": "on\n"}, "went on")
@@ -218,6 +220,7 @@ func TestMergedBranchGoesToo(t *testing.T) {
 
 // TestMergedBranchNotRead: GitHub is away before the deletion, or after it.
 func TestMergedBranchNotRead(t *testing.T) {
+	t.Parallel()
 	away := func(l *lab) func() { return func() { l.must(os.Rename(l.far, l.far+".away")) } }
 	back := func(l *lab) { l.must(os.Rename(l.far+".away", l.far)) }
 
@@ -254,6 +257,7 @@ func (l *lab) verdictOfBranch() []Outcome {
 // feature verdict through the merge and deletion. The next push finishes what
 // is left, once, and so does verdict for a deletion that was announced.
 func TestMergedBranchCrash(t *testing.T) {
+	t.Parallel()
 	probe, _ := merged(t)
 	probe.steps = nil
 	probe.want(probe.push(), Pushed, BranchDeleted, RunStarted)

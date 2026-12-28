@@ -52,6 +52,9 @@ func (s *session) decideOnce(ctx context.Context, commit string, by map[*request
 	listed := map[string]bool{}
 	pending := false
 	hold := func(r *request, err error) error {
+		if loginFailed(err) {
+			return err
+		}
 		if s.j.writable && !state.held[commit] {
 			if holdErr := s.j.note(entry{Event: evHold, Nonce: r.Nonce}); holdErr != nil {
 				return holdErr
@@ -147,7 +150,7 @@ func (s *session) judge(ctx context.Context, a *api, r *request, id int64, event
 		return judged{}, err
 	}
 	if readErr != nil {
-		return judged{}, notRead(ctx, "runs")
+		return judged{}, s.findFailed(ctx, readErr)
 	}
 	return v, nil
 }
@@ -200,10 +203,7 @@ func (s *session) keepOther(keeper *request) ([]int64, error) {
 // commit, so that no run is left out because of where or when it was made. It
 // reports whether one of them is still at work, and journals one that failed.
 func (s *session) inspectOther(ctx context.Context, requests []*request) (bool, error) {
-	a, err := s.p.api()
-	if err != nil {
-		return false, err
-	}
+	a := s.api
 	keeper := requests[0]
 	runs, readErr := a.runs(ctx, "", "", keeper.New, 0)
 	again := false
@@ -228,7 +228,7 @@ func (s *session) inspectOther(ctx context.Context, requests []*request) (bool, 
 		return false, err
 	}
 	if readErr != nil {
-		return false, notRead(ctx, "runs")
+		return false, s.findFailed(ctx, readErr)
 	}
 	if again {
 		return false, errAgain
@@ -259,10 +259,8 @@ func (s *session) inspect(ctx context.Context, r *request, listed map[string]boo
 	if len(r.starts) == 0 && r.Kind == KindFeature {
 		return judged{word: NoRun, detail: "not-started"}, false, nil
 	}
-	a, err := s.p.api()
-	if err != nil {
-		return judged{}, false, err
-	}
+	a := s.api
+	var err error
 	// One listing covers all starts of this commit on a branch. Record
 	// all its candidates before judging any of them.
 	if r.Kind == KindDevelop || !listed[r.Branch] {
