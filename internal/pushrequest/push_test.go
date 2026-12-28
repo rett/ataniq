@@ -915,16 +915,31 @@ func TestStart(t *testing.T) {
 		l.gh.end("success")
 		l.refused(l.verdict(r.New), RunBroken, "more-than-one")
 	})
-	t.Run("an earlier run on the branch is not taken", func(t *testing.T) {
+	t.Run("an earlier run of another commit is not taken", func(t *testing.T) {
 		l := newLab(t)
 		r := l.feature("one", map[string]string{"one.txt": "1\n"})
-		l.gh.add(eventStart, r.Branch, r.New)
+		l.gh.add(eventStart, r.Branch, l.develop)
 		l.gh.end("success")
 		out := l.push()
 		l.want(out, Pushed, RunStarted)
 		if !slices.Equal(out[1].Runs, []int64{1002}) {
 			t.Errorf("runs %v", out[1].Runs)
 		}
+	})
+	t.Run("an earlier run of the commit counts", func(t *testing.T) {
+		l := newLab(t)
+		r := l.feature("one", map[string]string{"one.txt": "1\n"})
+		l.gh.add(eventStart, r.Branch, r.New)
+		l.gh.end("success")
+		out := l.push()
+		l.want(out, Pushed, RunBroken)
+		if out[1].Detail != "more-than-one" || !slices.Equal(out[1].Runs, []int64{1001, 1002}) {
+			t.Errorf("outcome %+v", out[1])
+		}
+		l.gh.end("success")
+		l.want(l.again(r.New), RunStarted)
+		l.gh.end("success")
+		l.want(l.verdict(r.New), RunPassed)
 	})
 	t.Run("again wants a pushed commit", func(t *testing.T) {
 		l := newLab(t)

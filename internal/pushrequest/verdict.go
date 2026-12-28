@@ -92,7 +92,7 @@ func (s *session) inspect(ctx context.Context, r *request, listed map[string]boo
 	}
 	// One listing covers all starts of this commit on a branch. Record
 	// all its candidates before judging any of them.
-	if !listed[r.Branch] {
+	if r.Kind == KindDevelop || !listed[r.Branch] {
 		if _, err := s.find(ctx, a, r); err != nil {
 			return judged{}, false, s.findFailed(ctx, err)
 		}
@@ -127,7 +127,7 @@ func (s *session) inspect(ctx context.Context, r *request, listed map[string]boo
 				}
 			}
 		}
-		if st.many {
+		if st.many || st.refused {
 			v = st.broken()
 		}
 	}

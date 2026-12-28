@@ -64,6 +64,7 @@ ataniq-push-request --settings FILE status [COMMIT]
   ended that is not clear. It pushes, deletes and starts nothing.
   Once a merge has reached `develop` and every push of both its head and
   the merge has a final run verdict, bare `verdict` leaves both commits out.
+  Earlier commits pushed to the feature branch are still checked.
   A pass on hold still needs checking. Use `verdict COMMIT` to check a
   particular commit even after the merge.
 - `status` shows what the journal holds and asks nobody.
@@ -663,6 +664,11 @@ moves on to another content of that path, or the older one stays accepted.
   (`more-than-one`). But `verdict` asks GitHub about both, and one that failed a
   test fails the commit. While a noted run is still at work, a later one that
   passed does not count yet: the word is `run-waits`.
+- **A run started by hand.** A run of the commit that somebody starts on
+  GitHub's page counts too, also when GitHub refused the program's start or
+  the run is older than the first one. When it fails a test, the commit
+  stays failed. When it passes, it does not replace the program's own run:
+  the word is `run-broken` until one `push again COMMIT` has passed.
 - **A late listing.** There is no time limit on looking again. Each fresh
   verdict checks ids above the highest one seen before the start. A run
   for that commit counts through the highest id seen before the next start
