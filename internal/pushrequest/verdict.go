@@ -1,6 +1,7 @@
 package pushrequest
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -106,16 +107,46 @@ func (s *session) decideOnce(ctx context.Context, commit string, by map[*request
 	return nil
 }
 
-// saw keeps the newest attempt of each run that any answer named. A later
-// answer that knows less is not the state of the run.
-func (s *session) saw(runs ...ghRun) {
-	if s.attempts == nil {
-		s.attempts = map[int64]int{}
-	}
+// saw journals the runs that an answer named, each under its own commit and
+// with its newest attempt, before anything is made of them. From then on no
+// crash and no later answer that knows less can take them back.
+func (s *session) saw(r *request, runs ...ghRun) error {
+	var fresh []seenRun
 	for _, run := range runs {
-		s.attempts[run.ID] = max(s.attempts[run.ID], run.Attempt)
+		known, ok := s.j.state.seen[run.ID]
+		if !ok || run.Attempt > known.Attempt {
+			fresh = append(fresh, seenRun{ID: run.ID, Attempt: run.Attempt, Commit: run.HeadSHA, Branch: run.HeadBranch, Event: run.Event})
+		}
 	}
+	for part := range slices.Chunk(fresh, maxSeen) {
+		if err := s.j.note(entry{Event: evSeen, Nonce: r.Nonce, Seen: part}); err != nil {
+			return &noteError{err}
+		}
+	}
+	if len(fresh) > 0 {
+		s.p.step("runs-noted")
+	}
+	return nil
 }
+
+// judge reads one noted run. It journals the newest attempt that the answer
+// named even when the rest of the run could not be read.
+func (s *session) judge(ctx context.Context, a *api, r *request, id int64, event, branch string) (judged, error) {
+	v, readErr := a.judge(ctx, id, event, branch, r.New, s.p.s.Jobs)
+	if run := s.j.state.seen[id]; v.newest > run.Attempt {
+		if err := s.saw(r, ghRun{ID: id, Attempt: v.newest, HeadSHA: run.Commit, HeadBranch: run.Branch, Event: run.Event}); err != nil {
+			return judged{}, err
+		}
+	}
+	if readErr != nil {
+		return judged{}, notRead(ctx, "runs")
+	}
+	return v, nil
+}
+
+// late reports whether the answer that v came from knew less than an earlier
+// one.
+func (s *session) late(id int64, v judged) bool { return v.newest < s.j.state.seen[id].Attempt }
 
 // ownRuns returns the runs that the starts of the commit have.
 func (s *state) ownRuns(commit string) map[int64]bool {
@@ -130,42 +161,26 @@ func (s *state) ownRuns(commit string) map[int64]bool {
 	return own
 }
 
-// otherRuns returns the runs that any request for the commit keeps beside its
-// starts. Which request keeps them can change when an older push turns out to
-// have been made.
-func (s *state) otherRuns(commit string) []int64 {
-	var ids []int64
-	for _, r := range s.order {
-		if r.New == commit && r.other != nil {
-			ids = append(ids, r.other.runs...)
+// seenRuns returns the noted runs that fit, the oldest first.
+func (s *state) seenRuns(fit func(seenRun) bool) []seenRun {
+	var runs []seenRun
+	for _, run := range s.seen {
+		if fit(run) {
+			runs = append(runs, run)
 		}
 	}
-	slices.Sort(ids)
-	return slices.Compact(ids)
+	slices.SortFunc(runs, func(a, b seenRun) int { return cmp.Compare(a.ID, b.ID) })
+	return runs
 }
 
-// keepOther journals the runs of a commit that none of its starts has, and
-// returns all that are known. A push whose end is not known yet can have
-// brought the commit to GitHub, so its request keeps them too.
-func (s *session) keepOther(commit string, runs []ghRun) ([]int64, error) {
-	state := &s.j.state
-	var keeper *request
-	if requests := state.pushedCommit(commit); len(requests) > 0 {
-		keeper = requests[0]
-	} else if i := slices.IndexFunc(state.order, func(r *request) bool { return r.open && r.New == commit }); i >= 0 {
-		keeper = state.order[i]
+// keepOther returns the noted runs of a pushed commit that none of its starts
+// has, and journals them with the request, so that one of them can fail it.
+func (s *session) keepOther(keeper *request) ([]int64, error) {
+	own := s.j.state.ownRuns(keeper.New)
+	var ids []int64
+	for _, run := range s.j.state.seenRuns(func(run seenRun) bool { return run.Commit == keeper.New && !own[run.ID] }) {
+		ids = append(ids, run.ID)
 	}
-	if keeper == nil || state.failure(commit) != nil {
-		return nil, nil
-	}
-	ids, own := state.otherRuns(commit), state.ownRuns(commit)
-	for _, run := range runs {
-		if !own[run.ID] {
-			ids = append(ids, run.ID)
-		}
-	}
-	slices.Sort(ids)
-	ids = slices.Compact(ids)
 	if len(ids) == 0 || (keeper.other != nil && slices.Equal(ids, keeper.other.runs)) {
 		return ids, nil
 	}
@@ -183,29 +198,26 @@ func (s *session) inspectOther(ctx context.Context, requests []*request) (bool, 
 	}
 	keeper := requests[0]
 	runs, readErr := a.runs(ctx, "", "", keeper.New, 0)
-	// All ids go into one line first, even those of an incomplete listing, so
-	// that no crash leaves some of them out.
-	ids, err := s.keepOther(keeper.New, runs)
-	if err != nil {
-		return false, err
-	}
 	again := false
 	own := s.j.state.ownRuns(keeper.New)
-	joins := map[*start][]ghRun{}
 	for _, run := range runs {
-		if own[run.ID] {
-			again = again || run.Attempt > s.attempts[run.ID]
-		} else if st := s.j.state.latest[run.HeadBranch].owner(run); run.Event == eventStart && st != nil && st.request.New == run.HeadSHA {
-			// The listing by branch can lag behind this one.
-			joins[st] = append(joins[st], run)
-		}
+		again = again || (own[run.ID] && run.Attempt > s.j.state.seen[run.ID].Attempt)
 	}
-	s.saw(runs...)
-	for st, runs := range joins {
-		if err := s.noteRuns(st.request, st.index, runs); err != nil {
+	if err := s.saw(keeper, runs...); err != nil {
+		return false, err
+	}
+	// The listing by branch can lag behind this one, and a crash can have come
+	// between the line about a run and the one that gives it to its start.
+	for _, r := range requests {
+		joined, err := s.assign(r)
+		if err != nil {
 			return false, err
 		}
-		again = true
+		again = again || joined
+	}
+	ids, err := s.keepOther(keeper)
+	if err != nil {
+		return false, err
 	}
 	if readErr != nil {
 		return false, notRead(ctx, "runs")
@@ -215,17 +227,14 @@ func (s *session) inspectOther(ctx context.Context, requests []*request) (bool, 
 	}
 	pending := false
 	for _, id := range ids {
-		if own[id] {
-			continue // It was listed late and has been judged as the run of its start.
-		}
-		v, err := a.judge(ctx, id, "", "", keeper.New, s.p.s.Jobs)
+		v, err := s.judge(ctx, a, keeper, id, "", "")
 		if err != nil {
-			return false, notRead(ctx, "runs")
+			return false, err
 		}
 		if v.word == RunFailed {
 			return false, s.record(keeper, keeper.other, id, &v)
 		}
-		if v.newest < s.attempts[id] {
+		if s.late(id, v) {
 			return false, errAgain
 		}
 		pending = pending || v.word == RunWaits
@@ -266,9 +275,9 @@ func (s *session) inspect(ctx context.Context, r *request, listed map[string]boo
 			pending = pending || v.word == RunWaits
 		}
 		for _, id := range st.runs {
-			v, err = a.judge(ctx, id, r.event(), r.Branch, r.New, s.p.s.Jobs)
+			v, err = s.judge(ctx, a, r, id, r.event(), r.Branch)
 			if err != nil {
-				return judged{}, false, notRead(ctx, "runs")
+				return judged{}, false, err
 			}
 			pending = pending || v.word == RunWaits
 			if v.word == RunFailed || (!st.many && v.word == RunBroken) {
@@ -279,10 +288,9 @@ func (s *session) inspect(ctx context.Context, r *request, listed map[string]boo
 					return v, false, nil
 				}
 			}
-			if v.newest < s.attempts[id] {
+			if s.late(id, v) {
 				return judged{}, false, errAgain
 			}
-			s.saw(ghRun{ID: id, Attempt: v.newest})
 		}
 		if st.many {
 			v = st.broken()

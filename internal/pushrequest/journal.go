@@ -32,6 +32,7 @@ const (
 	evRun        = "run"            // the run of the commit was found
 	evStartMany  = "start-unknown"  // more than one run can be the one started
 	evOther      = "other-runs"     // runs of the commit that belong to no start
+	evSeen       = "runs-seen"      // runs that GitHub named, before anything is made of them
 	evHold       = "pass-held"      // a previous pass cannot be confirmed
 	evClear      = "pass-confirmed" // all runs were read again and none is pending
 	evVerdict    = "verdict"        // GitHub gave a final state of a run
@@ -41,6 +42,15 @@ const (
 
 	evWritten = "result-written" // the result file of a line before it is whole on the disk
 )
+
+// seenRun is a run as GitHub named it, under the commit that it ran.
+type seenRun struct {
+	ID      int64  `json:"id"`
+	Attempt int    `json:"attempt"`
+	Commit  string `json:"commit"`
+	Branch  string `json:"branch"`
+	Event   string `json:"event"`
+}
 
 // entry is one line of the journal. Each event uses some of the fields.
 type entry struct {
@@ -72,6 +82,8 @@ type entry struct {
 	// Start is the number of the start that a run belongs to, from 0.
 	Start int     `json:"start,omitempty"`
 	Runs  []int64 `json:"runs,omitempty"`
+	// Seen are the runs of evSeen that are new or have a newer attempt.
+	Seen []seenRun `json:"seen,omitempty"`
 	// Failed, Develop and DevelopReadAt are noted only by a start that writes
 	// results, so that a later start can write the same result again. Failed
 	// are the fitted names of the jobs that did not pass, Develop is GitHub's
@@ -100,13 +112,16 @@ const (
 	// stops.
 	spareJournal = 1 << 20
 	maxLine      = 64 << 10
+	// maxSeen runs fit in one line, whatever their branches are called.
+	maxSeen = 32
 )
 
 var entryShape = strictjson.Shape{
 	Keys: map[string][]string{"": {"v", "project", "role", "remote", "time", "event", "nonce", "blob?", "kind?", "branch?", "old?", "new?", "head?",
 		"feature?", "members?", "word?", "detail?", "origin?", "paths?", "closed?", "earlier?", "after?", "start?", "runs?",
-		"failed?", "develop?", "develop_read_at?", "result_for?", "result?"}},
-	MaxDepth: 2,
+		"failed?", "develop?", "develop_read_at?", "result_for?", "result?", "seen?"},
+		"seen[]": {"id", "attempt", "commit", "branch", "event"}},
+	MaxDepth: 3,
 }
 
 // journal is the journal folder, with what its lines say.
@@ -296,10 +311,10 @@ type request struct {
 	// pushed: GitHub was seen to hold the commit.
 	pushed bool
 	starts []*start
-	// other holds the runs of the commit that belong to no start, such as one
-	// that somebody started by hand, or is nil. New ones go to
-	// the oldest request that is known to have pushed the commit. They can hold a pass or fail the commit, and never
-	// pass it.
+	// other holds the runs of the commit that belonged to no start when the
+	// line was written, such as one that somebody started by hand, or is nil.
+	// The oldest request that is known to have pushed the commit keeps them.
+	// They can hold a pass or fail the commit, and never pass it.
 	other *start
 	// same is the earlier request that pushed what this one asks for, or nil.
 	// This one then has no push and no run of its own.
@@ -353,6 +368,8 @@ type state struct {
 	// held suppresses older passes until all starts have been judged together.
 	held   map[string]bool
 	latest map[string]*start
+	// seen holds every run that a line named, with its newest attempt.
+	seen map[int64]seenRun
 	// due are the outcomes with a final word that a result was wanted for, each
 	// as it was when its line was written. written holds the delivery nonces of
 	// the results that were written, these or others.
@@ -361,7 +378,7 @@ type state struct {
 }
 
 func newState() state {
-	return state{latest: map[string]*start{}, held: map[string]bool{}, byNonce: map[string]*request{}, tips: map[string]string{}, written: map[string]bool{}}
+	return state{seen: map[int64]seenRun{}, latest: map[string]*start{}, held: map[string]bool{}, byNonce: map[string]*request{}, tips: map[string]string{}, written: map[string]bool{}}
 }
 
 var errBadNonce = errors.New("a nonce that is not 32 lower-case hex digits")
@@ -411,6 +428,18 @@ func (s *state) add(e entry) error {
 			return errors.New("a repeat of a push that is not known")
 		}
 		r.same, r.last, first.answer = first, e, r.Nonce
+	case evSeen:
+		for _, run := range e.Seen {
+			if run.ID <= 0 || !isCommitID(run.Commit) {
+				return errors.New("a run without an id or a commit")
+			}
+			if known, ok := s.seen[run.ID]; ok {
+				known.Attempt = max(known.Attempt, run.Attempt)
+				run = known
+			}
+			s.seen[run.ID] = run
+			s.held[run.Commit] = true
+		}
 	case evHold:
 		s.held[r.New] = true
 	case evClear:
@@ -444,8 +473,8 @@ func (s *state) add(e entry) error {
 		st.word = ""
 		st.many, st.runs, st.line = e.Event == evStartMany, e.Runs, &e
 	case evOther:
-		if (!r.pushed && !r.open) || len(e.Runs) == 0 || r.failed() {
-			return errors.New("other runs of a commit that no push was announced for or that has failed")
+		if !r.pushed || len(e.Runs) == 0 || r.failed() {
+			return errors.New("other runs of a commit that was not pushed or that has failed")
 		}
 		s.held[r.New] = true
 		r.other = &start{request: r, at: e.Time, runs: e.Runs, line: &e}

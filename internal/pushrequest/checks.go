@@ -10,8 +10,6 @@ import (
 
 // session is one start of the program on one request.
 type session struct {
-	// attempts holds the newest attempt of each run that GitHub named.
-	attempts map[int64]int
 	p *Program
 	w *work
 	m *mirror.Mirror

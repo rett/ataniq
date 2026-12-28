@@ -188,6 +188,40 @@ func TestRefusalWrittenLater(t *testing.T) {
 	}
 }
 
+// TestResultsInOrder: while a result is missing, no newer one of the request is
+// written, and the next start writes the missing one first.
+func TestResultsInOrder(t *testing.T) {
+	l := withResults(t)
+	r := l.feature("one", map[string]string{"one.txt": "1\n"})
+	first := true
+	l.resultWrite = func(f *os.File, b []byte) (int, error) {
+		if first {
+			first = false
+			return fullDisk(f, b)
+		}
+		return f.Write(b)
+	}
+	l.want(l.push(), Pushed, RunStarted)
+	if l.resultsErr == nil || len(l.files()) != 0 {
+		t.Fatalf("error %v, files %q", l.resultsErr, l.files())
+	}
+	l.gh.end("success")
+	var got []string
+	l.resultWrite = func(f *os.File, b []byte) (int, error) {
+		for _, word := range []Word{Pushed, RunPassed} {
+			if strings.Contains(string(b), `"`+string(word)+`"`) {
+				got = append(got, string(word))
+			}
+		}
+		return f.Write(b)
+	}
+	l.want(l.verdict(r.New), RunPassed)
+	l.must(l.resultsErr)
+	if !slices.Equal(got, []string{string(Pushed), string(RunPassed)}) || len(l.files()) != 2 {
+		t.Errorf("written %q, files %q", got, l.files())
+	}
+}
+
 // TestNotAskedFor: a start without the option notes nothing about results, and a
 // later one with it does not make up for a result that nobody wanted.
 func TestNotAskedFor(t *testing.T) {

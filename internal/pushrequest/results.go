@@ -1,6 +1,7 @@
 package pushrequest
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -28,7 +29,9 @@ type results struct {
 	dir string
 	// write writes a file. Only the tests of this package set another one.
 	write func(*os.File, []byte) (int, error)
-	err   error
+	// behind are the requests with a result that is missing in the folder.
+	behind map[string]bool
+	err    error
 }
 
 // WriteResults makes the program write one result file into the folder dir for
@@ -42,7 +45,7 @@ func (p *Program) WriteResults(dir string) error {
 	if err := checkResults(dir); err != nil {
 		return err
 	}
-	p.results = &results{dir: dir, write: (*os.File).Write}
+	p.results = &results{dir: dir, write: (*os.File).Write, behind: map[string]bool{}}
 	return nil
 }
 
@@ -59,17 +62,22 @@ func (p *Program) ResultsErr() error {
 // writeResult writes the result of an outcome, if it has one. One that comes from
 // a line of the journal always is the same file. It is noted as written after it
 // is, and then never written again: somebody may have taken it away for its
-// delivery.
+// delivery. While a result of a request is missing, no newer one of that request
+// is written: the lead takes the file that comes last for the newest.
 func (p *Program) writeResult(o Outcome) {
 	r := p.results
 	name, body, err := o.result(p.s.Project, p.s.Role, p.seen)
+	asked := cmp.Or(o.Nonce, o.asked)
 	delivery := strings.TrimSuffix(name, ".json")
 	switch {
 	case err != nil:
 	case name == "" || (o.line != nil && p.journal.state.written[delivery]):
 		return
+	case r.behind[asked]:
+		err = errors.New("an earlier result of the request is missing")
 	default:
 		err = r.put(name, body)
+		r.behind[asked] = err != nil && o.line != nil
 	}
 	if err != nil {
 		r.err = errors.Join(r.err, fmt.Errorf("the result of %s was not written: %w", o.Word, err))

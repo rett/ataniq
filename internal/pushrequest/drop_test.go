@@ -257,7 +257,7 @@ func TestMergedBranchCrash(t *testing.T) {
 	probe, _ := merged(t)
 	probe.steps = nil
 	probe.want(probe.push(), Pushed, BranchDeleted, RunStarted)
-	want := []string{"verdict-noted", "push-noted", "push-made", "push-read", "pushed-noted", "delete-noted", "delete-made", "delete-read", "delete-told", "run-seen"}
+	want := []string{"verdict-noted", "push-noted", "push-made", "push-read", "pushed-noted", "delete-noted", "delete-made", "delete-read", "delete-told", "runs-noted", "run-seen"}
 	if !slices.Equal(probe.steps, want) {
 		t.Fatalf("steps %q, want %q", probe.steps, want)
 	}

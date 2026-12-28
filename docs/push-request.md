@@ -540,6 +540,11 @@ refusal that ends its request. You need not know which commit it was.
 - Any other word is not final. Start the same command again for it. `run-started` is
   said only once: use `verdict` for the state of the run.
 
+While a result is missing, no newer one of the same request is written, not even in
+the same start. The lead takes the result with the highest mailbox number for the
+newest. So deliver the files of the folder in the order they were written, the oldest
+first (`ls -tr`), and stop at one that the mailbox does not take.
+
 When the file is there and only its note failed, standard error says that too, and the
 start makes no further effect, because the journal took no line.
 
@@ -679,7 +684,11 @@ moves on to another content of that path, or the older one stays accepted.
   then lists a run of A, it counts for A and leaves B alone. A run that
   matches no such start still counts against the start in whose interval
   it appeared. Even after ten minutes or a pass, a run can appear late.
-  The program keeps every id it sees. A second candidate takes back a pass.
+  The program writes every run that an answer names to its journal, with its
+  commit and its newest attempt, before it makes anything of it
+  (`runs-seen`). From then on neither a crash nor an answer that knows less
+  can hide it: until the newest noted attempt was read, the word is
+  `not-read`. A second candidate takes back a pass.
   For a push to `develop` it looks by commit.
   If ten pages of 100 runs cannot cover the interval, or the listing is
   incomplete, the program refuses the verdict with `not-read`.
