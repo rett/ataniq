@@ -398,7 +398,7 @@ func TestDevLaunchRemoveKit(t *testing.T) {
 		}
 		p.check(t, "--dry", false)
 		want := [][2]string{{"commit", "owner"}, {"stop", "desk"}, {"end-login", "owner"}, {"collect", "collector"}, {"compare", "collector"},
-			{"word", "root, owner"}, {"exchange-off", "root, lead"}, {"retire", "root, lead"}, {"plan", "root, lead"}, {"apply", "root, lead"}, {"tell-daemon", "root, lead"}}
+			{"word", "root, owner"}, {"exchange-off", "root, lead"}, {"mail-off", "root, lead"}, {"retire", "root, lead"}, {"plan", "root, lead"}, {"apply", "root, lead"}, {"tell-daemon", "root, lead"}}
 		got := drkOrder(out)
 		if !slices.Equal(got, want) {
 			t.Errorf("the order of a removal is\n%q\nwant\n%q", got, want)
@@ -424,26 +424,30 @@ func TestDevLaunchRemoveKit(t *testing.T) {
 			}
 		}
 	})
-	t.Run("ExchangeOff", func(t *testing.T) {
+	t.Run("SocketsOff", func(t *testing.T) {
 		// The commands of the agent kit's own golden, for this project.
-		_, steps, ok := strings.Cut(drkRead(t, filepath.Join(root(t), "qualification/devlaunch/agent-kit-self-test/golden-exchange/STEPS")), "\nstep exchange-off (root, lead): ")
-		if !ok {
-			t.Fatal("the agent kit's golden has no step exchange-off")
-		}
-		var want string
-		for _, l := range strings.Split(steps, "\n")[1:] {
-			c, ok := strings.CutPrefix(l, "    $ ")
-			if !ok {
-				break
-			}
-			want += "    " + strings.ReplaceAll(c, "ataniq-dev-exchange-sample", "ataniq-dev-exchange-alpha") + "\n"
-		}
-		if strings.Count(want, "\n") != 6 {
-			t.Fatalf("the agent kit's exchange-off is\n%s", want)
-		}
+		golden := drkRead(t, filepath.Join(root(t), "qualification/devlaunch/agent-kit-self-test/golden-exchange/STEPS"))
 		out, _ := drkRun(t, drkPath(t, drkOpts{}), "--dry", "--project", "alpha")
-		if !strings.Contains(out, " The commands:\n"+want+"step retire ") {
-			t.Errorf("--dry does not print the agent kit's commands of exchange-off\n%s\nright before the step retire:\n%s", want, out)
+		for _, c := range [][3]string{{"exchange-off", "ataniq-dev-exchange-", "mail-off"}, {"mail-off", "ataniq-dev-mail-", "retire"}} {
+			step, unit, next := c[0], c[1], c[2]
+			_, steps, ok := strings.Cut(golden, "\nstep "+step+" (root, lead): ")
+			if !ok {
+				t.Fatalf("the agent kit's golden has no step %s", step)
+			}
+			var want string
+			for _, l := range strings.Split(steps, "\n")[1:] {
+				c, ok := strings.CutPrefix(l, "    $ ")
+				if !ok {
+					break
+				}
+				want += "    " + strings.ReplaceAll(c, unit+"sample", unit+"alpha") + "\n"
+			}
+			if strings.Count(want, "\n") != 6 || strings.Count(want, unit+"alpha") != 6 {
+				t.Fatalf("the agent kit's %s is\n%s", step, want)
+			}
+			if !strings.Contains(out, " The commands:\n"+want+"step "+next+" ") {
+				t.Errorf("--dry does not print the agent kit's commands of %s\n%s\nright before the step %s:\n%s", step, want, next, out)
+			}
 		}
 	})
 	t.Run("SelfTest", func(t *testing.T) {
@@ -840,6 +844,12 @@ func TestDevLaunchRemoveKitRefusals(t *testing.T) {
 		}},
 		{name: "units - a collection", want: "refused: units ", change: func(t *testing.T, r string) {
 			drkWrite(t, r+"/facts/units", "ataniq-dev-exchange-alpha@3-4242-1000.service root\n", 0o644)
+		}},
+		{name: "units - the mail socket without its file", want: "refused: units ", change: func(t *testing.T, r string) {
+			drkWrite(t, r+"/facts/units", "ataniq-dev-mail-alpha.socket root\n", 0o644)
+		}},
+		{name: "units - a delivery", want: "refused: units ", change: func(t *testing.T, r string) {
+			drkWrite(t, r+"/facts/units", "ataniq-dev-mail-alpha@3-4242-1000.service root\n", 0o644)
 		}},
 		{name: "runtime-files", want: "refused: runtime-files ", change: func(t *testing.T, r string) {
 			drkWrite(t, r+drkRunDir+"/0123456789abcdef/o921_921_lease", "", 0o644)
@@ -1344,7 +1354,8 @@ func TestDevLaunchRemoveKitApply(t *testing.T) {
 		drkWrite(t, r+"/etc/group", drkRead(t, r+"/etc/group")+"ataniq-dev-h03:x:9110:\nataniq-dev-w03:x:9210:\n", 0o644)
 		status := "Name:\tlead\nUid:\t9210\t9210\t9210\t9210\nGid:\t9210\t9210\t9210\t9210\nGroups:\t9210\n"
 		drkWrite(t, r+"/proc/5100/status", status, 0o644)
-		drkWrite(t, r+"/facts/units", drkRead(t, r+"/facts/units")+"ataniq-dev-exchange-alpha-2.socket root\nataniq-dev-exchange-alpha-2@1-2-3.service ataniq-dev-w03\n", 0o644)
+		drkWrite(t, r+"/facts/units", drkRead(t, r+"/facts/units")+"ataniq-dev-exchange-alpha-2.socket root\nataniq-dev-exchange-alpha-2@1-2-3.service ataniq-dev-w03\n"+
+			"ataniq-dev-mail-alpha-2.socket root\nataniq-dev-mail-alpha-2@1-2-3.service ataniq-dev-w03\n", 0o644)
 		// A mount in alpha-2's inputs folder is not one in alpha's.
 		drkWrite(t, r+drkInputs+"/alpha-2/lead.d/managed-settings.json", "{}\n", 0o644)
 		drkWrite(t, r+"/proc/self/mountinfo", drkRead(t, r+"/proc/self/mountinfo")+"40 21 0:40 / "+drkInputs+"/alpha-2/lead.d ro - tmpfs tmpfs ro\n", 0o644)
@@ -1353,7 +1364,7 @@ func TestDevLaunchRemoveKitApply(t *testing.T) {
 		if got := drkBelow(drkSnap(t, r), drkInputs+"/alpha-2"); len(inputs) == 0 || !mapsEqual(inputs, got) {
 			t.Errorf("alpha-2's inputs are\n%v\nwere\n%v", got, inputs)
 		}
-		if want := "systemctl list-units --all --full --plain --no-legend --no-pager ataniq-dev-exchange-alpha.socket ataniq-dev-exchange-alpha@*"; !slices.Contains(drkLines(r+"/tools/calls"), want) {
+		if want := "systemctl list-units --all --full --plain --no-legend --no-pager ataniq-dev-exchange-alpha.socket ataniq-dev-exchange-alpha@* ataniq-dev-mail-alpha.socket ataniq-dev-mail-alpha@*"; !slices.Contains(drkLines(r+"/tools/calls"), want) {
 			t.Errorf("the kit did not call %q", want)
 		}
 		if !strings.HasSuffix(drkRead(t, r+drkProj), line) || drkRead(t, r+drkWS+"-2/o9210_9210_work") != "alpha-2's\n" || drkRead(t, r+"/proc/5100/status") != status {
@@ -1890,13 +1901,13 @@ func TestDevLaunchRemoveKitNeverRuns(t *testing.T) {
 		}
 	})
 	t.Run("TheText", func(t *testing.T) {
-		// The commands of exchange-off are printed by dry_cmd, which only
+		// The commands of exchange-off and mail-off are printed by dry_cmd, which only
 		// prints; every other line is held to the list.
 		const dry = "\ndry_cmd() { say \"    $1\"; }\n"
 		printed := regexp.MustCompile(`(?m)^  dry_cmd "[^"]*"$`)
 		s := drkText(t)
 		if n := len(printed.FindAllString(s, -1)); n != 6 || strings.Count(s, "dry_cmd") != 8 || !strings.Contains(s, dry) {
-			t.Errorf("the kit has %d lines of dry_cmd, want the six of exchange-off and a dry_cmd that prints", n)
+			t.Errorf("the kit has %d lines of dry_cmd, want the six of dry_off and a dry_cmd that prints", n)
 		}
 		s = printed.ReplaceAllString(s, "")
 		for _, re := range []string{`(?m)^\s*(git|ssh|sudo|su|runuser|chown|python3?|perl)\s`, `(?m)systemctl (start|stop|restart|enable|disable|reload|daemon-reload|kill)\b`,
@@ -3028,8 +3039,8 @@ func TestDevLaunchRemoveKitWordFirst(t *testing.T) {
 			return slices.IndexFunc(order, func(s [2]string) bool { return s[0] == name })
 		}
 		word := place("word")
-		if word < 1 || order[word-1][0] != "compare" || order[word+1][0] != "exchange-off" {
-			t.Fatalf("the word of %s is not between compare and exchange-off: %q", what, order)
+		if word < 1 || order[word-1][0] != "compare" || order[word+1][0] != "exchange-off" || order[word+2][0] != "mail-off" {
+			t.Fatalf("the word of %s is not between compare and the two sockets' steps: %q", what, order)
 		}
 		if first := slices.IndexFunc(order, func(s [2]string) bool { return strings.HasPrefix(s[1], "root") }); first != word {
 			t.Errorf("a root step of %s comes before the word: %q", what, order)
@@ -3092,8 +3103,8 @@ func TestDevLaunchRemoveKitGuide(t *testing.T) {
 	}
 
 	order := drkOrder(out)
-	if len(order) != 11 {
-		t.Errorf("--dry prints %d steps, want 11", len(order))
+	if len(order) != 12 {
+		t.Errorf("--dry prints %d steps, want 12", len(order))
 	}
 	at := 0
 	for _, s := range order {
@@ -3162,6 +3173,7 @@ func TestDevLaunchRemoveKitGuide(t *testing.T) {
 		"Root removes that subvolume by hand with `btrfs subvolume delete PATH`, and types the same command again",
 		"It also removes a file that belongs to one of the two groups, whoever owns it", "the SHA-256 of the whole list",
 		"systemctl reset-failed ataniq-dev-exchange-NAME.socket 'ataniq-dev-exchange-NAME@*'",
+		"systemctl reset-failed ataniq-dev-mail-NAME.socket 'ataniq-dev-mail-NAME@*'",
 	} {
 		if !strings.Contains(flat, want) {
 			t.Errorf("the section does not say: %s", want)

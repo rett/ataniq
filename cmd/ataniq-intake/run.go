@@ -11,6 +11,7 @@ import (
 
 	"ataniq/internal/exchange/exchangeconnect"
 	"ataniq/internal/exchange/gitenv"
+	"ataniq/internal/exchange/mailboxconnect"
 	"ataniq/internal/exchange/sandboxplan"
 	"ataniq/internal/intake"
 	"ataniq/internal/intake/policy"
@@ -61,6 +62,8 @@ type deps struct {
 	// so that a test can set the fields of exchangeconnect.Config that only
 	// tests set. main leaves it nil, and nothing else reaches those fields.
 	ConnectTestFields func(*exchangeconnect.Config)
+	// DeliverTestFields is the same for deliver and mailboxconnect.Config.
+	DeliverTestFields func(*mailboxconnect.Config)
 }
 
 // loadPolicy reads a policy file through the dependencies.
@@ -113,9 +116,10 @@ func usagef(format string, args ...any) error {
 	return &usageError{msg: fmt.Sprintf(format, args...)}
 }
 
-// run is the whole command. Only connect, serve and classify read stdin. The
-// first two are the halves of a remote fetch, and their standard streams carry
-// git's stream; classify reads the records of a merge that git wrote to a
+// run is the whole command. Only connect, serve, mail-serve and classify read
+// stdin. The first two are the halves of a remote fetch, and their standard
+// streams carry git's stream; those of mail-serve are the connection of a
+// mailbox delivery; classify reads the records of a merge that git wrote to a
 // file. The other subcommands never read it: the command is not
 // interactive and the sign-off is what the owner types as arguments.
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, d deps) int {
@@ -139,15 +143,17 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 
 // commands maps a subcommand to its function.
 var commands = map[string]func(e *env, args []string) int{
-	"init":      (*env).cmdInit,
-	"fetch":     (*env).cmdFetch,
-	"branches":  (*env).cmdBranches,
-	"review":    (*env).cmdReview,
-	"verify":    (*env).cmdVerify,
-	"integrate": (*env).cmdIntegrate,
-	"connect":   (*env).cmdConnect,
-	"serve":     (*env).cmdServe,
-	"classify":  (*env).cmdClassify,
+	"init":       (*env).cmdInit,
+	"fetch":      (*env).cmdFetch,
+	"branches":   (*env).cmdBranches,
+	"review":     (*env).cmdReview,
+	"verify":     (*env).cmdVerify,
+	"integrate":  (*env).cmdIntegrate,
+	"connect":    (*env).cmdConnect,
+	"serve":      (*env).cmdServe,
+	"classify":   (*env).cmdClassify,
+	"deliver":    (*env).cmdDeliver,
+	"mail-serve": (*env).cmdMailServe,
 }
 
 // help prints the usage of the command or of one subcommand.

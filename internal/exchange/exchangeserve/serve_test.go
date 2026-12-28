@@ -21,6 +21,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"ataniq/internal/exchange/safefs"
+	"ataniq/internal/exchange/servecheck"
 )
 
 // steps are the names the trace gives, in order.
@@ -402,8 +403,8 @@ func TestServeNetworkCheck(t *testing.T) {
 			return []net.Interface{lo}, errors.New("netlink: cut")
 		}, false},
 	} {
-		if err := checkNetwork(tc.list); (err == nil) != tc.ok {
-			t.Errorf("%s: checkNetwork = %v, want ok %v", name, err, tc.ok)
+		if err := servecheck.LoopbackOnly(tc.list); (err == nil) != tc.ok {
+			t.Errorf("%s: LoopbackOnly = %v, want ok %v", name, err, tc.ok)
 		}
 	}
 
@@ -706,18 +707,18 @@ func TestServeZeroConfigUsesTheRealFacts(t *testing.T) {
 	})
 
 	t.Run("the real facts asked directly", func(t *testing.T) {
-		if err := checkSocket(r, w); err == nil {
+		if err := servecheck.ConnectedSocket(r, w); err == nil {
 			t.Error("the real socket test passed a pipe")
 		}
-		if err := checkSocket(r, r); err == nil {
+		if err := servecheck.ConnectedSocket(r, r); err == nil {
 			t.Error("the real socket test passed one end of a pipe")
 		}
 		srv, _ := socketpair(t)
-		if err := checkSocket(srv, srv); err != nil {
+		if err := servecheck.ConnectedSocket(srv, srv); err != nil {
 			t.Errorf("the real socket test refused a connected socket: %v", err)
 		}
 		other, _ := socketpair(t)
-		if err := checkSocket(srv, other); err == nil {
+		if err := servecheck.ConnectedSocket(srv, other); err == nil {
 			t.Error("the real socket test passed two sockets")
 		}
 		dir, err := os.MkdirTemp("", "s")
@@ -735,7 +736,7 @@ func TestServeZeroConfigUsesTheRealFacts(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer lf.Close()
-		if err := checkSocket(lf, lf); err == nil {
+		if err := servecheck.ConnectedSocket(lf, lf); err == nil {
 			t.Error("the real socket test passed a listening socket")
 		}
 		if err := checkView("/", "p", mountReadOnly); err == nil {

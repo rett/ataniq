@@ -67,12 +67,14 @@ func polledPeer(t *testing.T, id, witness seatgate.Identity) (Remote, <-chan tes
 	return r, polls
 }
 
+// nextPoll waits longer than the witness may pause after a refused request,
+// which is two seconds, and less than a stuck peer holds its connection.
 func nextPoll(t *testing.T, polls <-chan testPoll) testPoll {
 	t.Helper()
 	select {
 	case p := <-polls:
 		return p
-	case <-time.After(2 * time.Second):
+	case <-time.After(requestTimeout / 3):
 		t.Fatal("other peer delayed the poll")
 		return testPoll{}
 	}

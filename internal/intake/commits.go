@@ -408,3 +408,15 @@ func parseUnix(s string) (time.Time, error) {
 	}
 	return time.Unix(n, 0).UTC(), nil
 }
+
+// ParseCommit reads one raw commit object as a review reads it, for a caller
+// that got the object from git itself. id is the object's id. The errors are
+// those of a review: [ErrCommitEncoding] for a commit that declares an encoding
+// other than UTF-8, [ErrCommitFormat] for an object that is not in the form git
+// writes, [ErrLimit] for one that is too long.
+func ParseCommit(id string, raw []byte) (Commit, error) {
+	if len(raw) > maxCommitObject {
+		return Commit{}, fmt.Errorf("%w: the commit %s is longer than the limit", ErrLimit, id)
+	}
+	return parseCommit(id, raw)
+}

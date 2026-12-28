@@ -20,6 +20,10 @@ The two halves of a remote fetch, which you do not type:
 Before a merge, under a policy:
   classify  list the changed paths of the merge that come to the owner
 
+The mailbox of a lead:
+  deliver    put one file into the mailbox, from the coordinating lead's side
+  mail-serve serve one delivery on the lead's side; for a unit, not typed
+
 Flags of init, fetch, branches, review, verify and integrate:
   --state DIR      the Ataniq state root, an absolute path (required)
   --project NAME   the project name (required)
@@ -84,7 +88,8 @@ integrate, a limit, a hostile tree, a commit that names an encoding other than
 UTF-8 or is not in the form git writes, a template path that exists on the
 host, busy, no usable sandbox, a policy, template or target that is refused);
 2 usage; 3 any other failure, among them an update whose
-outcome is unknown. classify gives them another meaning: see its usage.
+outcome is unknown. classify and deliver give them another meaning: see their
+usage.
 
 Run 'ataniq-intake <subcommand> -h' for the flags of a subcommand.
 
@@ -172,6 +177,42 @@ template. REPOSITORY is the path that git appends; it is not used.
   --measure        print the size instead of relaying git's stream
 
 A refusal prints "ataniq-intake connect: refused: CODE" and exit status 1.
+
+=== ataniq-intake help deliver
+Usage: ataniq-intake deliver --socket PATH --project NAME --role NAME
+                             --kind result|log|letter --nonce HEX [--markers LIST] FILE
+
+Put one file into the mailbox of a managed lead. It checks that root owns the
+socket's folder and listens on it, sends the file and prints one line:
+
+  delivered NUMBER   the file is in the mailbox under this number (status 0)
+  refused WORD       it is not, and WORD says which check refused (status 1)
+  unclear            the file went out and no answer came back (status 3)
+
+After "unclear" type the same command again, with the same nonce and the same
+FILE: a delivery that is there already gives its number and is not made twice.
+
+  --socket PATH    the mailbox's socket: an absolute, clean path of at most 107
+                   bytes (required)
+  --project NAME   the project (required)
+  --role NAME      the lead's role (required)
+  --kind KIND      what FILE is (required): result, one JSON object of the
+                   fixed form, at most 4 KiB; log, a raw log of any size;
+                   letter, a text, at most 64 KiB
+  --nonce HEX      32 lower-case hex digits that name this delivery; a new one
+                   for each (required)
+  --markers LIST   a JSON file {"markers_hex": [..]} with what keys and tokens
+                   begin with, in hex, in the form of an intake policy
+                   (required for a log and a letter, and not for a result). A
+                   FILE that holds one of them is refused (secret)
+
+Of a log the last lines that fit into 16 KiB are sent, each escaped and with
+"| " before it.
+
+FILE is a plain file of your account, not a link. A result and a letter hold
+printable text and newlines only; other bytes are refused (text) and never
+repaired, and so is the marker word of a message in any kind. The lead reads the file as information that
+came by way of your account. It is not the owner's word and approves nothing.
 
 === ataniq-intake help fetch
 Usage: ataniq-intake fetch --state DIR --project NAME --role ROLE --sandbox FILE
@@ -308,6 +349,21 @@ upstream branch could not be read afterwards: it may have moved and no record
 was written. Look at the branch with 'ataniq-intake branches' before you try
 again. If the target is at the tip, the branch moved and no intake record was
 written: keep the output of the command as the record of that intake.
+
+=== ataniq-intake help mail-serve
+Usage: ataniq-intake mail-serve --project NAME --role NAME
+
+Serve one delivery to a lead's mailbox, with the connection as standard input
+and output: check the account, the view and the text, and write one new file
+into /ataniq/mail-in/NAME. Only a unit file is to start it, as the lead's
+workload account inside its view, and outside that view it refuses. It never
+removes a file of the mailbox.
+
+  --project NAME   the project (required)
+  --role NAME      the lead's role (required)
+
+Exit status 0 when the caller got a number and 1 for a refusal, with one line
+on standard error in both cases.
 
 === ataniq-intake help review
 Usage: ataniq-intake review --state DIR --project NAME --role ROLE --branch BRANCH

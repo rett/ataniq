@@ -39,8 +39,10 @@
     "/docs/lead-daemon.md",
     "/docs/lead-holder.md",
     "/docs/lead-intake.md",
+    "/docs/lead-mailbox.md",
     "/docs/lead-sandbox.md",
     "/docs/managed-provisioning.md",
+    "/docs/push-request.md",
     "/docs/qualification-codex.md",
     "/docs/qualification-host.md",
     "/docs/qualification-lead-mirror.md",
@@ -92,7 +94,9 @@
     "/internal/intake/",
     "/internal/mirror/",
     "/internal/exchange/",
-    "/cmd/ataniq-intake/"
+    "/cmd/ataniq-intake/",
+    "/internal/pushrequest/",
+    "/cmd/ataniq-push-request/"
   ],
   "targets": ["accepted/*"],
   "small": {

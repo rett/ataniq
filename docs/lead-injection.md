@@ -249,7 +249,10 @@ a dev launch build. The table has one row, a candidate: the managed Claude lead
 of the dev agent kit, claude 2.1.351 in the mode `acceptEdits`, with the
 [dev profile's settings file](../packs/claude/sandbox/dev/2.1.351/README.md) and
 the environment the kit writes. A change of that file or of that environment
-needs a new row.
+needs a new row. The profile's second settings file, the
+[work settings](../packs/claude/sandbox/dev/2.1.351/README.md#the-work-settings),
+has no row, so a lead with it takes no message yet. A row for it needs an attended
+check of its own.
 
 The row is per profile, not per project: under a phase 2 waiver every lead that
 matches the key counts, the lead of a project the owner keeps included. No code

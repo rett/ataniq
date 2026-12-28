@@ -1,0 +1,1 @@
+refused: settings the installed lead.json names the work settings, and without --settings this update would install the test settings: give --settings work to keep the kind or --settings test to change it

@@ -1,6 +1,6 @@
 //go:build linux
 
-package exchangeconnect
+package dialcheck
 
 import (
 	"io/fs"

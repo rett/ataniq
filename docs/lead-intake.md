@@ -23,16 +23,19 @@ lead runs the installed one: `init` and `branches`, and with `--policy`
 None of these moves develop, master or a release branch. `integrate` with typed
 paths is the owner's. Everywhere else it is the owner's command.
 
-It has nine subcommands. Six of them make the intake: `init`, `fetch`,
+It has eleven subcommands. Six of them make the intake: `init`, `fetch`,
 `branches`, `review`, `verify` and `integrate`. Two, `connect` and `serve`, are
 the two halves of a fetch from a lead whose clone you cannot see, and you do not
 type them: git starts `connect` as the launcher that a sandbox template names,
 and a unit starts `serve` on the lead's side for each connection. The ninth,
 `classify`, lists the changed paths of a merge that come to the owner under a
-policy (see [the merge listing](#the-merge-listing)). Only those last three read
-standard input: for `connect` and `serve` it carries git's stream, and
-`classify` reads from it the changes that git listed. The command never asks a
-question. The sign-off is made of arguments that are typed.
+policy (see [the merge listing](#the-merge-listing)). The last two, `deliver` and
+`mail-serve`, bring nothing out: they put one file into a lead's mailbox (see
+[the mailbox guide](lead-mailbox.md)). Only `connect`, `serve`, `classify` and
+`mail-serve` read standard input: for the first two it carries git's stream,
+`classify` reads from it the changes that git listed, and for `mail-serve` it is
+the connection. The command never asks a question. The sign-off is made of
+arguments that are typed.
 
 **Status: provisional.** Read these limits before you rely on it.
 
@@ -49,6 +52,8 @@ question. The sign-off is made of arguments that are typed.
   with a template of its own (see [the canary slice guide](canary-slice.md)).
 - Qualification of a sandbox is separate. See
   [the lead mirror qualification manual](qualification-lead-mirror.md).
+- This command sends nothing to GitHub. Another program can send a collected
+  commit there after its own checks: see [the push guide](push-request.md).
 
 The code is in `cmd/ataniq-intake` and in these packages: `internal/mirror`
 (the mirror and the fetch), `internal/intake` (review, sign-off, records and
@@ -58,8 +63,8 @@ integration), `internal/intake/verify` (the gates),
 a change is ordinary or comes to the owner first),
 `internal/intake/screen` (the screen of what a remote fetch brought) and
 `internal/exchange` (git environment, sandbox plan, safe file access, text
-escaping, bounded processes, and the two halves of a remote fetch with the
-words they exchange). Each package has a package comment that is the exact
+escaping, bounded processes, the two halves of a remote fetch with the words
+they exchange, and the same for the mailbox). Each package has a package comment that is the exact
 specification.
 
 ## The layout

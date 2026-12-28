@@ -99,8 +99,10 @@ build (see [the canary slice guide](canary-slice.md)):
   this profile.
 - Anything that uses the four parent folders (requests, mailbox, mail and the
   coordinators' published folders). They are bound folders only: nothing reads
-  the request folder, and nothing writes the mailbox or publishes a
-  coordinator's folders.
+  the request folder, and nothing publishes a coordinator's folders. A program
+  that writes the mailbox is built, and the dev agent kit renders the units that
+  start it, but nobody has tried them on a host yet (see
+  [the mailbox guide](lead-mailbox.md)).
 - The qualification record store. `assert` checks a record through an interface;
   no store exists.
 - A generated or reviewed seccomp filter (see
@@ -2010,8 +2012,9 @@ For the owner (O) and for qualification (Q). Each is stated in the package named
 16. **Owner-side state (O).** The owner's state folders should lie on a file
     system mounted `nodev`, and the holder makes the records, requests and mail
     folders (in the lead's state folder) with mode 0700; `CheckOwnClone` checks
-    their mode and owner. Nothing looks at the mode, owner or content of the
-    mailbox and the published folder.
+    their mode and owner. The start looks at the mode, owner and content of
+    neither the mailbox nor the published folder. The mailbox's own service does
+    look at the mailbox before it writes there, once root has installed its units.
 17. **One state root for every lead (Q).** Rule G1 across leads rests on every
     lead on the host using the same state root, and on every source and
     everything above it being Ataniq's. No code checks either: the rules about
@@ -2019,8 +2022,10 @@ For the owner (O) and for qualification (Q). Each is stated in the package named
     other checks cover links and the lexical and real folder rules. The holder
     has to guarantee both.
 18. **The four parent folders (O, Q).** They are only bound folders: nothing
-    reads the request folder, writes the mailbox or publishes a coordinator's
-    folders. Assertion 11 compares the coordinators' identities as they were
+    reads the request folder or publishes a coordinator's folders, and the
+    program that writes [the mailbox](lead-mailbox.md) runs only where root has
+    installed its units.
+    Assertion 11 compares the coordinators' identities as they were
     when the spec was written, so a coordinator made later is not in the list.
 19. **Bind descriptors through bubblewrap (Q).** Whether bubblewrap mounts the
     object behind the descriptor that `--bind-fd` and `--ro-bind-fd` are given,

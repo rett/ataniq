@@ -61,7 +61,7 @@ for that: its `serve` section is `exchange-intake.json`'s, unchanged, and its
   builds, so the build runs no C compiler of `/usr`. The view sets no
   `GOFLAGS`: the wrapper clears it and sets `GOTOOLCHAIN=local`,
   `GOPROXY=off` and `GOSUMDB=off` itself.
-- **The gates:** [`ataniq.policy.json`](#the-two-policies) holds two gates
+- **The gates:** [`ataniq.policy.json`](#the-policies) holds two gates
   and nothing else: `build`, which runs `sh scripts/go-tool.sh build ./...`,
   and `test-binaries`, which runs
   `sh scripts/go-tool.sh test -run '^$' ./...`. The second builds every test
@@ -107,11 +107,11 @@ socket path is built from project and role
 (`/run/ataniq-devlaunch-exchange/PROJECT/ROLE.sock`), so long names can pass
 the 107 bytes a socket path may have, and `connect` then refuses at usage.
 
-## The two policies
+## The policies
 
 A policy says, for one project and one lead role, which changed paths the
 coordinating lead may integrate by itself and which come to the owner first.
-Its format is package `internal/intake/policy`'s. This folder holds two.
+Its format is package `internal/intake/policy`'s. This folder holds three.
 
 - **`proof.policy.json`** is the proof project's (`exchange-proof`). It binds
   `exchange-intake.json` by its SHA-256. Its ordinary list holds the files
@@ -125,10 +125,13 @@ Its format is package `internal/intake/policy`'s. This folder holds two.
   ordinary list is the changelog fragments (`/changelog.d/*.md`), the guides
   (`/docs/*.md`) and the Go files of the packages named under
   [ordinary Go code](#ordinary-go-code), and nothing else.
-- **Both** are for the role `lead`, take the same numbers for the fetch, the
+- **`qargi.policy.json`** is the Qargi repository's: see
+  [the policy of the Qargi repository](#the-policy-of-the-qargi-repository).
+- **All three** are for the role `lead`, take the same numbers for the fetch, the
   arrival screen and a small change, and allow only targets below `accepted/`.
 - **Login names and markers:** `proof.policy.json` names none.
-  `ataniq.policy.json` holds the list the owner approved, and
+  `ataniq.policy.json` holds the list the owner approved, `qargi.policy.json`
+  holds the same one, and
   [the arrival screen](../../docs/lead-intake.md#a-remote-source)
   refuses a fetch that holds one. It finds a file or folder named exactly
   `.credentials.json` or `active_config`, and a marker in a file, a path, a
@@ -153,9 +156,9 @@ Its format is package `internal/intake/policy`'s. This folder holds two.
   root's. The intake names it by its SHA-256, and the tracked file here is the
   source: the two are compared by digest, so an installed copy that differs is
   a different policy.
-- **A change:** a change of a policy is the owner's. Both files lie below
+- **A change:** a change of a policy is the owner's. The files lie below
   `/qualification/`, which `ataniq.policy.json` makes owner-first, so no
-  change of either can be ordinary.
+  change of one can be ordinary.
 - **A wider list:** to propose one, change the ordinary list of
   `ataniq.policy.json` and the golden
   [`testdata/ordinary-border.golden`](testdata/ordinary-border.golden) in the
@@ -176,10 +179,10 @@ Its format is package `internal/intake/policy`'s. This folder holds two.
   `ordinary` list of `ataniq.policy.json` and holds that no pattern can match
   a path below one of the folders in `confinementFolders` (`policy_test.go`):
   the folders of the limits, the approval, the keys, the gates, the witnesses,
-  the host layout, a lead's environment and records, the intake and the
-  commands that run them, the proxy of the network limit, and the console with
-  its client and its views of approvals, leads and pairing, plus the folders
-  planned for the request channel. The list errs on the side of the owner's
+  the host layout, a lead's environment and records, the intake, the program
+  that pushes to GitHub, the commands that run them, the proxy of the network
+  limit, and the console with its client and its views of approvals, leads and
+  pairing, plus the folders planned for the request channel. The list errs on the side of the owner's
   sign-off. An `owner_first` rule does not excuse a pattern, since it could be
   taken back. Each folder must exist, and a new package of this kind is added
   to the list in the change that makes it. `TestConfinementReach` tests the function
@@ -205,14 +208,15 @@ Its format is package `internal/intake/policy`'s. This folder holds two.
   files, the toolchain and module files, unit, names and template files, the
   instruction files, the folders `deploy`, `qualification`, `packs`,
   `third_party`, `scripts`, `tests` and `.github`, the import guards and the
-  intake's own packages and command are owner-first patterns too.
+  packages and commands of the intake and of the program that pushes to GitHub
+  are owner-first patterns too.
 - **The gates:** with `ataniq-intake.json` the gates of
   `ataniq.policy.json` build the branch's code. Whether they pass in the
   verify view is shown only on the dev server.
-- **The tests:** `go test ./qualification/exchange/` reads both policies
-  with the intake's parser and checks their values and template digests. It
-  walks the working tree from the repository root, skipping only `.git`,
-  `build` and `.claude/worktrees`, and judges each file
+- **The tests:** `go test ./qualification/exchange/` reads the policies
+  with the intake's parser and checks their values and template digests. For
+  `ataniq.policy.json` it walks the working tree from the repository root,
+  skipping only `.git`, `build` and `.claude/worktrees`, and judges each file
   as the review would, with its mode from the tree: no file of a mechanical
   kind (above, and any file that starts with `#!` or has an executable bit) is
   ordinary, and the ordinary files among the Go files and below `cmd` and
@@ -254,3 +258,49 @@ The Go files directly in these folders are ordinary. Their test files, their
   confinement code starts to import comes off the list in the same change. That
   change edits the importing code and so is the owner's; no test finds the
   import.
+
+## The policy of the Qargi repository
+
+`qargi.policy.json` is for a managed lead that works on the Qargi repository.
+It binds `exchange-intake.json` by its SHA-256.
+
+- **The three groups:** an owner-first path comes to the owner whatever the
+  ordinary list says, an ordinary path needs no sign-off in a small change that
+  passed the gate, and a path in neither group is not ordinary either, so the
+  reviewer names it one by one. `review` flags the first and the last group
+  alike. The difference is that a wider ordinary list can never reach an
+  owner-first path.
+- **Owner-first, for GitHub:** everything below `.github/`, and what the
+  release workflow runs outside it. Its job `publish`, the only one with a token
+  that writes, runs `lib/changelog_section.sh` and `lib/release_notes.py`. Its
+  job `verify` decides whether `publish` runs, and loads `lib/owner_sig.py`.
+  `tests/conformance/check-record/verify-record.py` checks the owner's signature
+  on the trust set in a job that only reads.
+- **Owner-first, for the rest:** the instruction files; the folders whose text
+  an agent gets as its rules (`agents`, `canon`, `contract`, `packs`,
+  `provision`, `roles`, `skills`); the documents that instruct an agent, that an
+  owner-first file links or that say what a lead may reach; the installer, the
+  commands in `bin`, the make files and `VERSION`; unit files; and git's
+  attribute and ignore files.
+- **Ordinary:** ten documents, each by its whole path. There is no wildcard,
+  because no test here sees that repository: a new document could be a rule for
+  an agent, so it is in neither group until someone has read it and the list
+  names it. The repository has no changelog fragments. Its `CHANGELOG.md` is in
+  neither group, since the release job publishes a section of it.
+- **What no pattern catches:** a file whose path no pattern names can still change
+  what a release check loads. The reviewer looks at new files beside programs.
+- **The gate:** one, `tree`, which runs `test -f README.md`. It says nothing
+  about the code. The repository's own suite starts sandboxes, and the intake's
+  view allows none inside it. The full run on GitHub is the outside verdict: read
+  it for the exact commit before a merge.
+- **The numbers** are those of the other two policies. The limit on commits
+  counts only new ones, so the mirror must hold the commit that the lead's clone
+  was made from.
+- **Markers in that repository:** a few of its files (the rules of its secret
+  scan and some tests) hold the beginning of a key as plain text. The screen
+  refuses a fetch that changes such a file, until the file writes the text in
+  another form.
+- **The tests** need no checkout of that repository. They hold the policy
+  against paths written down in `qargi_policy_test.go`, so they do not see a
+  file that is renamed there or a document that a rule starts to link. Whoever
+  changes this policy, or a workflow there, compares the two by hand.
