@@ -217,12 +217,12 @@ func TestListingsDisagree(t *testing.T) {
 				if !strings.HasSuffix(q.URL.Path, "/ci.yml/runs") || q.URL.Query().Get("branch") != "" {
 					return false
 				}
-				total, runs := 2, []ghRun{l.gh.runs[1].ghRun}
+				// Without the check that the case is about, the pages would fit.
+				total, runs := 3, []ghRun{l.gh.runs[1].ghRun}
 				if q.URL.Query().Get("page") == "2" {
-					// A run came in between the pages.
-					total, runs = 3, []ghRun{l.gh.runs[0].ghRun}
+					total, runs = 2, []ghRun{l.gh.runs[0].ghRun}
 					if repeat {
-						total, runs = 2, []ghRun{l.gh.runs[1].ghRun, l.gh.runs[0].ghRun}
+						total, runs = 3, []ghRun{l.gh.runs[1].ghRun, l.gh.runs[0].ghRun}
 					}
 				}
 				_ = json.NewEncoder(w).Encode(map[string]any{"total_count": total, "workflow_runs": runs})
@@ -408,6 +408,64 @@ func TestStartFoundAgain(t *testing.T) {
 			})
 		}
 	}
+}
+
+// TestStartListedInPart: the first listing leaves out a field of the run that the
+// program started. A complete answer, be it a listing or the run itself, makes
+// up for it, and no second start is made.
+func TestStartListedInPart(t *testing.T) {
+	for _, field := range []string{"event", "branch"} {
+		for _, listed := range []bool{true, false} {
+			t.Run(field+" "+map[bool]string{true: "listed later", false: "read later"}[listed], func(t *testing.T) {
+				l := newLab(t)
+				r := l.feature("one", map[string]string{"x": "x"})
+				l.gh.hidden = true
+				l.want(l.push(), Pushed, RunWaits)
+				l.gh.end("success")
+				first := true
+				l.gh.onAny = func(w http.ResponseWriter, q *http.Request) bool {
+					if !first || !strings.HasSuffix(q.URL.Path, "/ci.yml/runs") {
+						return false
+					}
+					first = false
+					run := l.gh.runs[0].ghRun
+					run.Attempt = 1
+					if field == "event" {
+						run.Event = ""
+					} else {
+						run.HeadBranch = ""
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "workflow_runs": []ghRun{run}})
+					return true
+				}
+				l.refused(l.verdict(r.New), NotRead, "runs")
+				l.gh.hidden = !listed
+				l.later(time.Hour)
+				l.want(l.again(r.New), RunPassed)
+				if n := len(l.gh.runs); n != 1 {
+					t.Fatalf("%d runs were started", n)
+				}
+			})
+		}
+	}
+}
+
+// TestSecondCandidateHolds: a crash came right after a run of another commit was
+// noted that counts against a start with a pass. The status shows no pass.
+func TestSecondCandidateHolds(t *testing.T) {
+	l := newLab(t)
+	r := l.feature("one", map[string]string{"x": "x"})
+	l.want(l.push(), Pushed, RunStarted)
+	l.gh.end("success")
+	l.want(l.verdict(r.New), RunPassed)
+	l.hand(r.Branch, l.commit(r.New, map[string]string{"y": "y"}, "more"), "success")
+	l.stopAt("runs-noted", func(p *Program) error { return p.Verdict(context.Background(), r.New) })
+	for _, o := range l.do(func(p *Program) error { return p.Status(r.New) }) {
+		if o.Word == RunPassed {
+			t.Errorf("status %+v", o)
+		}
+	}
+	l.refused(l.verdict(r.New), RunBroken, "more-than-one")
 }
 
 // answer writes a run as GitHub would show it at an attempt.

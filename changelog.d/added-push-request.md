@@ -32,6 +32,7 @@
   takes, with the nonce of the request in it, and delivers nothing itself.
   This includes final results found while checking other requests. A file
   with a final word can be recovered by `push` or `verdict` with that option.
+  While a result of a request is missing, no newer one of it is written.
   Keep it until the journal records its delivery nonce. The journal belongs to
   one project, role and remote. A writable command can remove a cut-off
   first line that matches that journal. The program checks names against the mailbox

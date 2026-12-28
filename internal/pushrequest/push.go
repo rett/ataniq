@@ -419,8 +419,8 @@ func (e *noteError) Unwrap() error { return e.error }
 
 // judged says how a run stands.
 type judged struct {
-	held   bool // this pass waits for another run
-	newest int  // the newest attempt that was read
+	held   bool  // this pass waits for another run
+	read   ghRun // the run at its newest attempt, as it was read
 	word   Word
 	detail string
 	// failed names the jobs that did not pass, as fitJobs writes them.
@@ -494,7 +494,8 @@ func (latest *start) owner(run seenRun) *start {
 	return interval
 }
 
-// keepRuns journals the runs of a listing and gives them to the starts.
+// keepRuns can stop between its two parts. What assign has left undone it does
+// the next time.
 func (s *session) keepRuns(r *request, runs []ghRun) error {
 	if err := s.saw(r, runs...); err != nil {
 		return err
@@ -505,7 +506,7 @@ func (s *session) keepRuns(r *request, runs []ghRun) error {
 
 // assign gives the noted runs on the branch of the request to the starts they
 // belong to, and reports whether a start got one that it did not have. It goes
-// by the journal alone, so what a crash left undone is done the next time.
+// by the journal alone.
 func (s *session) assign(r *request) (bool, error) {
 	state := &s.j.state
 	if r.Kind == KindDevelop {

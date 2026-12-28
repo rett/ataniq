@@ -222,6 +222,35 @@ func TestResultsInOrder(t *testing.T) {
 	}
 }
 
+// TestPushedBeforeTheRest: a missing pass is checked again, which finds the failure
+// of a second request for the commit. The missing pushed of that request still
+// comes before its failure.
+func TestPushedBeforeTheRest(t *testing.T) {
+	l := started(t)
+	r := l.farHead("feature/one")
+	l.gh.end("success")
+	l.resultWrite = fullDisk
+	l.want(l.verdict(r), RunPassed)
+	l.second(Request{New: r})
+	l.gh.end("failure")
+	var got []Word
+	l.resultWrite = func(f *os.File, b []byte) (int, error) {
+		if strings.Contains(string(b), `"feature/two"`) {
+			for _, word := range []Word{Pushed, RunFailed} {
+				if strings.Contains(string(b), `"`+string(word)+`"`) {
+					got = append(got, word)
+				}
+			}
+		}
+		return f.Write(b)
+	}
+	l.verdict("")
+	l.must(l.resultsErr)
+	if !slices.Equal(got, []Word{Pushed, RunFailed}) {
+		t.Errorf("written %q", got)
+	}
+}
+
 // TestNotAskedFor: a start without the option notes nothing about results, and a
 // later one with it does not make up for a result that nobody wanted.
 func TestNotAskedFor(t *testing.T) {
