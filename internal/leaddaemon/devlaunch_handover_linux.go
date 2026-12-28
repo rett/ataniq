@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -634,6 +635,14 @@ func (f *handoverFile) write(h *leadHandover) (err error) {
 		return refuseHandover(handoverStale, "the boot identity cannot be read", nil)
 	}
 	h.Form, h.BootID, h.WrittenNS = handoverFormat, boot, f.now()
+	// A lead that came due since it was chosen must not cost the others theirs.
+	h.Leads = slices.DeleteFunc(h.Leads, func(l handoverLead) bool {
+		due := l.Waiver.BootLimitNS != 0 && l.Waiver.BootLimitNS <= h.WrittenNS
+		if due {
+			l.Secret.wipe()
+		}
+		return due
+	})
 	data, err := h.encode()
 	if err != nil {
 		return err
@@ -998,7 +1007,7 @@ func (m *managedDaemon) handOver(pin string, sealed bool) {
 		m.logf("lead handover: not written: %s", SafeText(err.Error()))
 		return
 	}
-	m.logf("lead handover: written for %d lead(s) and the record of epoch %d", len(leads), next.Record.ActivationEpoch)
+	m.logf("lead handover: written for %d lead(s) and the record of epoch %d", len(h.Leads), next.Record.ActivationEpoch)
 }
 
 // handoverLeads returns the leads that the next daemon may keep, without their

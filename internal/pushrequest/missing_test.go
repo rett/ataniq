@@ -322,6 +322,35 @@ func TestHeldPassBeforeDeletion(t *testing.T) {
 	}
 }
 
+// TestHeldPassWrittenAtOnce: a missing pass that a late answer holds is written in
+// the same start when the next answer confirms it, and so is a failure.
+func TestHeldPassWrittenAtOnce(t *testing.T) {
+	for how, word := range map[string]Word{"success": RunPassed, "failure": RunFailed} {
+		l := started(t)
+		r := l.farHead("feature/one")
+		l.gh.end("success")
+		l.resultWrite = fullDisk
+		l.want(l.verdict(r), RunPassed)
+		l.resultWrite = nil
+		first := true
+		l.gh.onAny = func(w http.ResponseWriter, q *http.Request) bool {
+			if !first || !strings.HasSuffix(q.URL.Path, "/runs/1001") {
+				return false
+			}
+			first = false
+			run := l.gh.runs[0]
+			if how == "failure" {
+				run.attempts = append(run.attempts, fakeAttempt{status: "completed", conclusion: how,
+					jobs: []ghJob{job("suite", how, how), job("tags", "success", "success")}})
+			}
+			return answer(w, run.ghRun, 1, "in_progress", "")
+		}
+		l.want(l.verdict(r), word)
+		l.must(l.resultsErr)
+		l.theOne(mailboxwire.Word(word))
+	}
+}
+
 // TestNotAskedFor: a start without the option notes nothing about results, and a
 // later one with it does not make up for a result that nobody wanted.
 func TestNotAskedFor(t *testing.T) {
