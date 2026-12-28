@@ -66,10 +66,11 @@ What this means:
   keeps the login in is the network limit: a program reaches only the provider's
   listed hosts. It does not stop a misled lead from passing the login to one of
   those hosts.
-- **Hooks in the files of the lead's own agents are perhaps not run.** The switch
-  `allowManagedHooksOnly` is set. The provider's guide does not say whether it also
-  turns off the hooks that an agent's own file names. This is to be tried. Until
-  then do not rely on such a hook.
+- **Hooks in the files of the lead's own agents are not run.** The switch
+  `allowManagedHooksOnly` turns them off too, and the client gives no warning. This
+  was measured with the pinned client in a closed box, without a login. With the
+  switch off, the same hook ran. So [the guard hook](#the-guard-hook) passes the
+  calls of agents on to Qargi's guard.
 - **Such a lead takes no message from the desk yet.** The
   [send table](../../../../../docs/lead-injection.md#the-send-table) has no row for
   this file. A row needs an attended check of its own.
@@ -116,5 +117,13 @@ either one.
 
 The hook shows that hooks run. It denies a call that holds the word
 `ataniqguardprobe`, for example `echo ataniqguardprobe`, and input it cannot
-read. It guards nothing else. `onFailure` is `block`, so a hook that is missing,
-fails or runs out of time blocks the call.
+read. Of the lead's own calls it guards nothing else. `onFailure` is `block`, so a
+hook that is missing, fails or runs out of time blocks the call.
+
+A call of an agent that the lead started has the key `agent_type`. The hook gives
+such a call unchanged to `/ataniq/qargi/bin/qargi __guard --managed`. Status 0 leaves
+the call to the permission rules. On any other status the hook denies it, also when
+the program is missing. So the agents of a lead without a Qargi install can use no
+tool at all. Qargi's guard refuses every kind of agent that is not a Qargi member,
+the client's own kinds included. This confines members, not the lead: the lead can
+write the records in which the guard looks the member up.

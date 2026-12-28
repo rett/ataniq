@@ -4,7 +4,16 @@
 # decision, so the permission rules decide. 2 blocks the call.
 #
 # It denies a call that holds one fixed, harmless test word, so that a person
-# can see that the hook runs. It guards nothing else: no command, file or host.
+# can see that the hook runs. Of the lead's own calls it guards nothing else: no
+# command, file or host.
+#
+# A call of one of the lead's agents has the key agent_type. The settings let no
+# hook of an agent's own file run, so this one gives such a call, unchanged, to
+# Qargi's guard and holds the agent to its answer. Status 0 leaves the call to the
+# permission rules. Any other status, and a guard that is missing or was killed,
+# denies it. In JSON text a quote inside a string is escaped, so no command can
+# look like the key, and nothing can hide it. A key of that name deeper in the
+# input only leads to one more check.
 #
 # It also denies input it cannot read: empty input, input over the limit, text
 # that does not start with { and end with }, and a byte that JSON text cannot
@@ -15,10 +24,11 @@
 # JSON may escape a character. The provider writes lower-case letters as they
 # are, so the word holds nothing else.
 #
-# It needs only the shell, which knows a line's length once it has read the
-# line. The hook's timeout in the settings ends a line that never ends.
+# For the lead's own calls it needs only the shell, which knows a line's length
+# once it has read the line. The hook's timeout in the settings ends a line that never ends.
 LC_ALL=C
 word=ataniqguardprobe
+guard=/ataniq/qargi/bin/qargi
 limit=1048576 # bytes; each line counts its newline
 
 deny() {
@@ -28,9 +38,12 @@ deny() {
 
 # A tab and a carriage return may stand between JSON tokens.
 control=$(printf '\001-\010\013\014\016-\037') || deny 'the hook failed'
+blank=$(printf '\011\015 ') || deny 'the hook failed'
 never=$(printf '\300\301\365-\377') || deny 'the hook failed'
 
 size=0
+input=
+agent=
 first=yes
 last=
 more=yes
@@ -43,6 +56,7 @@ while [ -n "$more" ]; do
     '') continue ;;
     *"$word"*) deny 'the call holds the test word' ;;
     *[$control$never]*) deny 'the input is not JSON text' ;;
+    *'"agent_type"'[:$blank]* | *'"agent_type"') agent=yes ;;
   esac
   if [ -n "$first" ]; then
     case $line in
@@ -51,8 +65,14 @@ while [ -n "$more" ]; do
     esac
   fi
   last=$line
+  input=$input$line'
+'
 done
 case $last in
-  *'}') exit 0 ;;
+  *'}') ;;
+  *) deny 'the input is empty or cut short' ;;
 esac
-deny 'the input is empty or cut short'
+[ -n "$agent" ] || exit 0
+printf '%s' "$input" 2>/dev/null | "$guard" __guard --managed >/dev/null ||
+  deny "Qargi's guard did not allow this call of an agent"
+exit 0

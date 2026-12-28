@@ -2331,9 +2331,10 @@ What to know before a lead gets them:
   own tools and the shell commands the client recognizes, and no other program. The
   network limit is what keeps the login in, and it has a limit of its own: see
   [Where the login lives](#the-owners-sign-in).
-- Hooks in the files of the lead's own agents are perhaps not run, because
-  `allowManagedHooksOnly` is set. The provider's guide does not say, and it is to be
-  tried. Do not rely on such a hook until then.
+- Hooks in the files of the lead's own agents are not run, because
+  `allowManagedHooksOnly` is set. The guard hook gives each call of an agent to
+  Qargi's guard and denies it without one: see
+  [the guard hook](../../packs/claude/sandbox/dev/2.1.351/README.md#the-guard-hook).
 - The lead takes no message from the desk yet. The
   [send table](../../docs/lead-injection.md#the-send-table) has no row for this
   settings file, and a row needs an attended check of its own. The step `after` says
