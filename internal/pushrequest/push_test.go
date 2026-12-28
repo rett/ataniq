@@ -961,7 +961,7 @@ func TestRedirect(t *testing.T) {
 			reached = true
 			return true
 		}
-		http.Redirect(w, r, l.gh.server.URL+"/elsewhere", http.StatusTemporaryRedirect)
+		http.Redirect(w, r, testAPI+"/elsewhere", http.StatusTemporaryRedirect)
 		return true
 	}
 	l.want(l.push(), Pushed, NotRead)
@@ -971,7 +971,7 @@ func TestRedirect(t *testing.T) {
 	// The start itself: a redirect is a clear no.
 	l.gh.onAny = nil
 	l.gh.onStart = func(w http.ResponseWriter, r *http.Request, _ string) {
-		http.Redirect(w, r, l.gh.server.URL+"/elsewhere", http.StatusTemporaryRedirect)
+		http.Redirect(w, r, testAPI+"/elsewhere", http.StatusTemporaryRedirect)
 	}
 	l.want(l.push(), Pushed, RunBroken)
 	if l.gh.starts != 1 {
@@ -1059,7 +1059,7 @@ func TestTwoAtOnce(t *testing.T) {
 		if err == nil {
 			p.from, p.ssh, p.LoadPolicy = "file://"+l.far, l.dir+"/ssh", policyOfTest
 			p.sleep = func(context.Context, time.Duration) error { return nil }
-			p.apiFor = func(a *api) { a.base, a.client.Transport = l.gh.server.URL, l.gh.server.Client().Transport }
+			p.apiFor = func(a *api) { a.base, a.client.Transport = testAPI, l.gh.transport }
 			_ = p.Push(context.Background(), "")
 		}
 		done <- out
