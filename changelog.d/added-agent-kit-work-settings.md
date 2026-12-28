@@ -7,5 +7,8 @@
   lead gets without the option. An update never changes the kind of settings
   silently: over the work settings, or over settings that the kit does not know, it
   refuses until the option names the kind, and its first step says what changes.
-  That needs no define and no `--start fresh`. A lead with the work settings takes
+  That needs no define and no `--start fresh`. The printed steps check the
+  installed `lead.json` before making changes and again before replacing it.
+  They stop if its SHA-256 has changed since the update was printed or if
+  `--write` finds a definition already in place. A lead with the work settings takes
   no message from the desk yet, because the send table has no row for that file.

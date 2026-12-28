@@ -63,6 +63,8 @@
 # when the installed lead.json names another client version, the agent step and
 # root's define. No step it prints writes into the workspace or below the lead's
 # state folder: the lock, the stamp and the stored login stay as they are.
+# Before root changes anything the printed commands check that lead.json still
+# has the bytes the update judged, or is still absent for a new lead.
 #
 #   agent-kit.sh --dry [--agent standin|claude]
 #   agent-kit.sh --self-test
@@ -2050,7 +2052,7 @@ set_placeholders() {
   S_UPSTREAM=UPSTREAM S_BRANCH=BRANCH S_PASTA=PASTA S_OUT=OUT S_HEX=HEX S_LUID=LEAD_UID S_LGID=LEAD_GID
   S_MEM_SHA=MEMORY_SHA256
   S_AGENT_SHA=AGENT_SHA256 S_HOOK_SHA=HOOK_SHA256 S_PASTA_SHA=PASTA_SHA256
-  S_LEAD_SHA=LEAD_SHA256 S_MS_SHA=SETTINGS_SHA256 S_GI_SHA=IDENTITY_SHA256
+  S_LEAD_SHA=LEAD_SHA256 S_MS_SHA=SETTINGS_SHA256 S_GI_SHA=IDENTITY_SHA256 U_INSTALLED_SHA=INSTALLED_SHA256
   T_EXCLUDE='' S_HU=HOLDER S_COLLECTOR=COLLECTOR S_BWRAP=BWRAP S_XPOLICY=POLICY S_XTEMPLATE=TEMPLATE S_REPO=CHECKOUT S_GO=GO_VERSION
   X_POLICY_SHA=POLICY_SHA256 X_TEMPLATE_SHA=TEMPLATE_SHA256 X_SOCKET_SHA=SOCKET_SHA256 X_SERVICE_SHA=SERVICE_SHA256
   M_SOCKET_SHA=MAIL_SOCKET_SHA256 M_SERVICE_SHA=MAIL_SERVICE_SHA256 S_NONCE=NONCE
@@ -2105,11 +2107,19 @@ place() {
   cmd "(stop() { rm -f --$_new; echo \"stop: \$1\" >&2; exit 1; }; printf '%s\n'$_lines | sha256sum --check --strict --quiet || stop 'a copy is not the file named here, the $_cnt installed files are as they were'; ${_dirs# && } || stop 'a folder has the name of one of the $_cnt files, which are as they were'; chmod $_mode --$_new$_mv || stop 'a mode or a rename failed, so some of the $_cnt files may be new: type the step again')"
 }
 
-# agent_step, inputs_step and check_step: three steps that both modes print.
-# Every line is a call of step or cmd, or of place, but for what only one agent
-# has: the stand-in its skill file.
+# Root may resume at a later step. Only the last rename of inputs changes
+# lead.json, so a failure before it still allows a retry.
+check_installed() {
+  if [ "$KIT_MODE" = update ]; then
+    cmd "test ! -L $D_JSON && test -f $D_JSON && printf '%s\n' '$U_INSTALLED_SHA  $D_JSON' | sha256sum --check --strict --status || { echo 'stop: the installed lead.json changed since these steps were printed. A previous run may have installed the new file. Print the steps again.' >&2; exit 1; }"
+  else
+    cmd "test ! -e $D_JSON && test ! -L $D_JSON || { echo 'stop: lead.json already exists. A previous run may have installed it. Check the lead before printing new steps.' >&2; exit 1; }"
+  fi
+}
+
 agent_step() {
   step agent "install the agent's copy: $V_WHAT, the guard hook and a copy of the file the pasta path leads to, named pasta, root-owned and read-only, below $L_AGENTS and outside $N_LIB_DIR. $K_ROOT_COPIES Stop on any failed command. The last command compares the three copies. $K_PLACED"
+  check_installed
   cmd "install -d -o root -g root -m 0755 $L_AGENTS $D_AGENT_DIR $D_HOOK_DIR $D_TOOLS"
   cmd "install -T -o root -g root -m 0600 $S_OUT/$V_NAME $D_AGENT.new"
   cmd "install -T -o root -g root -m 0600 $S_OUT/guard-hook $D_HOOK.new"
@@ -2140,6 +2150,7 @@ inputs_step() {
   else
     step inputs "install the role's sources, the lock and, last, root's managed inputs file in $L_SANDBOX_INPUTS. Stop on any failed command. The lock is root's with the workload group, mode 0640, and empty.$_tail"
   fi
+  check_installed
   cmd "install -d -o root -g root -m 0755 $L_SANDBOX_INPUTS $D_DIR $D_SRC $D_GIDIR$_excl $D_ASSIGN $D_PROJ"
   cmd "test ! -L $D_SRC/skills && test ! -L $D_SRC/skills/$S_INS_SHA && test ! -L $D_SETS && install -d -o root -g root -m 0555 $D_SRC/skills $D_SRC/skills/$S_INS_SHA $D_SETS"
   cmd "stage=\$(mktemp -d -- $D_SETS/.new.XXXXXXXX)"
@@ -2165,11 +2176,13 @@ inputs_step() {
   cmd "install -T -o root -g root -m 0600 $S_OUT/git-identity.config $D_GI.new"
   if [ -n "$T_EXCLUDE" ]; then
     cmd "install -T -o root -g root -m 0600 $S_OUT/tree-exclude $D_EXCL.new"
-    cmd "install -T -o root -g root -m 0600 $S_OUT/lead.json $D_JSON.new"
+  fi
+  cmd "install -T -o root -g root -m 0600 $S_OUT/lead.json $D_JSON.new"
+  check_installed
+  if [ -n "$T_EXCLUDE" ]; then
     place 0644 "$S_MS_SHA" "$D_MS" "$S_GI_SHA" "$D_GI" "$S_EXCL_SHA" "$D_EXCL" "$S_LEAD_SHA" "$D_JSON"
     return
   fi
-  cmd "install -T -o root -g root -m 0600 $S_OUT/lead.json $D_JSON.new"
   place 0644 "$S_MS_SHA" "$D_MS" "$S_GI_SHA" "$D_GI" "$S_LEAD_SHA" "$D_JSON"
 }
 
@@ -2253,6 +2266,7 @@ steps() {
   if [ -n "$A_COLLECTOR" ] && [ "$AGENT" = standin ]; then _exists=' A stand-in that has its stamp gets no exchange steps and no mail steps from the kit (refusal provisioned): use a new project for it.'; fi
   step after "run after the configuration kit's project and files steps (the workload account and the projects file $N_LAUNCHER_PROJECTS exist) and after a deploy that installed $D_PROBE; $V_AFTER$V_SETTINGS$_exists Each step below names who types it: root, lead is a root step that the lead types on the scratch machine, each logged to the drafts, and that is the owner's hand, as root, on every other host.$V_LEGEND"
   step workspace "make the workspace folder of the workload user, mode 0700, and in it state, run, the mirror folder, the lead's folder and mailbox, and the project's published folder."
+  check_installed
   cmd "mkdir -m 0700 -- $S_WS"
   cmd "chown -- $S_WUID:$S_WGID $S_WS"
   cmd "$S_W mkdir state run state/mirrors state/leads state/leads/$K_LAYOUT_ROLE state/mailbox state/mailbox/$K_LAYOUT_ROLE state/pub state/pub/$S_PROJECT"
@@ -2734,13 +2748,17 @@ END { if (!done) print "OK " v " " m x }
 
 # judge_installed FILE: root's lead.json that is installed for the project. It
 # sets U_NEWVERSION, U_EXCLUDE and U_KIND, from its version, from whether it names
-# git_info_dir and from its settings' SHA-256. Nothing else of the file is kept, and
-# nothing of it is printed or rendered. Without --settings it refuses a file that
-# does not name the test settings, which that update would install.
+# git_info_dir and from its settings' SHA-256. The two hashes around these reads
+# must agree before the steps can use U_INSTALLED_SHA. Without --settings it
+# refuses a file that does not name the test settings the update would install.
 judge_installed() {
   _lj=$1
   if [ -L "$_lj" ] || [ ! -f "$_lj" ] || [ ! -r "$_lj" ]; then
     ERR='refused: installed lead.json is missing, a link or not a readable regular file'
+    return 1
+  fi
+  if ! U_INSTALLED_SHA=$(sha_stdin < "$_lj"); then
+    ERR='refused: installed lead.json could not be read'
     return 1
   fi
   _lsz=$(wc -c < "$_lj")
@@ -2750,7 +2768,11 @@ judge_installed() {
     ERR='refused: installed lead.json is not in the form this kit writes'
     return 1
   fi
-  _res=$(awk -v want="$S_PROJECT" -v role="$K_LAYOUT_ROLE" -v ws="$S_WS" "$AWK_INSTALLED" "$_lj")
+  if ! _res=$(awk -v want="$S_PROJECT" -v role="$K_LAYOUT_ROLE" -v ws="$S_WS" "$AWK_INSTALLED" "$_lj") ||
+    [ -L "$_lj" ] || [ ! -f "$_lj" ] || ! _again=$(sha_stdin < "$_lj") || [ "$_again" != "$U_INSTALLED_SHA" ]; then
+    ERR='refused: installed lead.json changed or could not be read'
+    return 1
+  fi
   case $_res in
     'OK '?*) ;;
     'ERR '*)
@@ -3205,7 +3227,8 @@ st_golden_exchange() {
   _xg=$1 _xb=$2
   shift 2
   sample_files
-  if ! judge_file "$_xargs" "$@" --collector "$ST_COLLECTOR"; then
+  if ! judge_file "$_xargs" "$@" --collector "$ST_COLLECTOR" ||
+    { [ "$KIT_MODE" = update ] && ! judge_installed "$ST/golden-claude/lead.json"; }; then
     st_bad "golden$_xg: the sample is refused: ${ERR#refused: }"
     KIT_MODE=write A_COLLECTOR=''
     return 0
@@ -3285,10 +3308,13 @@ st_golden_exclude() {
   esac
   sample_files
   EXCLUDE_FILE=$ST/sample-tree-exclude/tree-exclude _eown=' tree-exclude lead.json SHA256SUMS STEPS '
-  if [ "$_eg" = -update-exclude-ends ]; then EXCLUDE_FILE='' _eown=' STEPS '; fi
+  _inst=$ST/golden-claude/lead.json
+  if [ "$_eg" = -update-exclude-ends ]; then
+    EXCLUDE_FILE='' _eown=' STEPS ' _inst=$ST/golden-update-tree-exclude/lead.json
+  fi
   if ! judge_file "$_eargs" "$@"; then
     st_bad "golden$_eg: the sample is refused: ${ERR#refused: }"
-  elif [ -z "$EXCLUDE_FILE" ] && ! judge_installed "$ST/golden-update-tree-exclude/lead.json"; then
+  elif [ "$KIT_MODE" = update ] && ! judge_installed "$_inst"; then
     st_bad "golden$_eg: the installed lead.json is refused: ${ERR#refused: }"
   elif ! render "$AGENT_SRC"; then
     st_bad 'could not hash the sample'
@@ -3339,8 +3365,8 @@ st_golden_update() {
 # st_golden_kind FORM BASE INSTALLED KIND WORD: the update with --start fresh and
 # --settings WORD over the installed lead.json INSTALLED, which must give the U_KIND
 # KIND. The folder golden-update-FORM holds STEPS only. Every other rendered file is
-# that of golden-update-BASE, because the installed file changes only what the step
-# after says.
+# that of golden-update-BASE. Only the words of after and the checks of the
+# installed file depend on the old settings.
 st_golden_kind() {
   KIT_MODE=update ROOT=/ SAMPLE=1 LIVE=0 ST_MODE=1 SFX=-update-$1
   sample_files

@@ -307,6 +307,7 @@ func dlakSetKind(t *testing.T) {
 				t.Fatalf("%s, %s: exit %d:\n%s", c.name, start, code, text)
 			}
 			steps := dlakXOut(t, out, "STEPS")
+			dlakCheckPlan(t, dlakSteps(steps), dlakSha([]byte(c.installed)))
 			after := dlakSteps(steps)[0].text
 			want := "SHA-256 " + dlakClaudeSHA256 + "." + c.says + " Each step below "
 			if c.version {
@@ -333,8 +334,7 @@ func dlakSetKind(t *testing.T) {
 	}
 }
 
-// dlakSetKindGoldens: each golden of STEPS alone is that of its base but for the
-// words on the kind, and the self-test compares it.
+// The installed file changes the checks and the words on the kind.
 func dlakSetKindGoldens(t *testing.T) {
 	dlakUnprivileged(t)
 	text, code := dlakRun(t, dlakRunOpts{plain: dlakQuiet(t)}, "--self-test")
@@ -343,6 +343,7 @@ func dlakSetKindGoldens(t *testing.T) {
 	}
 	for _, g := range dlakKindGoldens {
 		steps, base := string(dlakRead(t, dlakSamples+"/"+g.dir+"/STEPS")), string(dlakRead(t, dlakSamples+"/"+g.base+"/STEPS"))
+		base = dlakPlanOver(t, base, g.dir)
 		if g.base == "golden-update-work" {
 			base = strings.Replace(base, dlakKindWork, "", 1)
 		} else {
