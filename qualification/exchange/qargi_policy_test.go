@@ -31,6 +31,15 @@ var qargiOwnerFirst = []struct {
 	{"/lib/changelog_section.sh", []string{"lib/changelog_section.sh"}},
 	{"/lib/owner_sig.py", []string{"lib/owner_sig.py", "lib/Owner_Sig.py"}},
 	{"/tests/conformance/check-record/verify-record.py", []string{"tests/conformance/check-record/verify-record.py"}},
+	// What installs or upgrades the tool, what signs, and what runs the tests.
+	{"/lib/install_record.py", []string{"lib/install_record.py"}},
+	{"/lib/checkout_exclude.py", []string{"lib/checkout_exclude.py"}},
+	{"/lib/provider.py", []string{"lib/provider.py"}},
+	{"/lib/upgrade.sh", []string{"lib/upgrade.sh"}},
+	{"/lib/upgrade_auto.py", []string{"lib/upgrade_auto.py"}},
+	{"/lib/release_sign.py", []string{"lib/release_sign.py"}},
+	{"/lib/marshal_sign.py", []string{"lib/marshal_sign.py"}},
+	{"/tests/run.sh", []string{"tests/run.sh"}},
 	// The rules an agent reads.
 	{"AGENTS.md", []string{"AGENTS.md", "docs/AGENTS.md", "methodologies/plain/scaffold/AGENTS.md"}},
 	{runtimeInstructions + ".md", []string{runtimeInstructions + ".md", "docs/reference/" + runtimeInstructions + ".md"}},
@@ -249,7 +258,9 @@ func TestQargiPolicyExampleChange(t *testing.T) {
 		{"README.md", modeFile, groupNeither},
 		{"lib/guard.py", modeExecutable, groupNeither},
 		{"lib/new.py", modeFile, groupNeither}, // a new file beside programs: no pattern names it
-		{"tests/run.sh", modeFile, groupNeither},
+		{"tests/run.sh", modeFile, groupOwnerFirst},
+		{"lib/upgrade.sh", modeExecutable, groupOwnerFirst},
+		{"tests/suite.txt", modeFile, groupNeither},
 		{"man/qargi.1", modeFile, groupNeither},
 		{"docs/members-and-providers/models.md", modeFile, groupNeither},
 		{"docs/reference/new.md", modeFile, groupNeither},

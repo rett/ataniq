@@ -276,6 +276,12 @@ It binds `exchange-intake.json` by its SHA-256.
   job `verify` decides whether `publish` runs, and loads `lib/owner_sig.py`.
   `tests/conformance/check-record/verify-record.py` checks the owner's signature
   on the trust set in a job that only reads.
+- **Owner-first, for the installed tool:** what installs or upgrades it
+  (`lib/install_record.py`, `lib/checkout_exclude.py`, `lib/provider.py`,
+  `lib/upgrade.sh`, `lib/upgrade_auto.py`), what signs for it
+  (`lib/release_sign.py`, `lib/marshal_sign.py`) and `tests/run.sh`, which runs
+  the tests. The lists of tests, such as `tests/suite.txt`, are in neither group:
+  the reviewer checks that no test is dropped there.
 - **Owner-first, for the rest:** the instruction files; the folders whose text
   an agent gets as its rules (`agents`, `canon`, `contract`, `packs`,
   `provision`, `roles`, `skills`); the documents that instruct an agent, that an
