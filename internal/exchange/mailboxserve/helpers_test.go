@@ -92,11 +92,13 @@ func hello(t *testing.T, kind mailboxwire.Kind, nonce, body string) string {
 	return string(line)
 }
 
-// resultBody is a valid result with the nonce.
-func resultBody(t *testing.T, nonce string) string {
+// resultBody is a valid result with the nonce, for the lead of passing.
+func resultBody(t *testing.T, nonce string) string { return resultFor(t, nonce, "p", "r") }
+
+func resultFor(t *testing.T, nonce, project, role string) string {
 	t.Helper()
 	b, err := mailboxwire.FormatResult(mailboxwire.Result{
-		V: 1, Nonce: nonce, Word: mailboxwire.WordPushed, New: strings.Repeat("a1", 20), At: "2030-01-02T03:04:05Z",
+		V: 1, Nonce: nonce, Project: project, Role: role, Word: mailboxwire.WordPushed, New: strings.Repeat("a1", 20), At: "2030-01-02T03:04:05Z",
 	})
 	if err != nil {
 		t.Fatal(err)

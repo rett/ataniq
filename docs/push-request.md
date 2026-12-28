@@ -41,24 +41,28 @@ build/push-request/ataniq-push-request --settings /srv/push/settings.json check
 
 ```text
 ataniq-push-request --settings FILE check
-ataniq-push-request --settings FILE [--results DIR] push
+ataniq-push-request --settings FILE [--results DIR] push [NONCE]
 ataniq-push-request --settings FILE [--results DIR] push again COMMIT
 ataniq-push-request --settings FILE [--results DIR] verdict [COMMIT]
 ataniq-push-request --settings FILE status [COMMIT]
 ```
 
 - `check` makes the checks that need this machine only. It opens no key and no
-  token, uses no network and adds no line to the journal. The scanners run.
+  token, uses no network and adds no line to the journal. The scanners run. It
+  also names [the files for the reviewer](#the-files-for-the-reviewer).
 - `push` makes all checks and then the push. For a request that is done it gives
   the noted outcome and does nothing, but for a merged branch that is still there
   (see [below](#the-branch-of-a-merged-feature)).
+- `push NONCE` is `push` for the request with this nonce only. When the newest
+  request on the branch has another one, nothing is pushed or noted and no result is
+  written. The word is `no-request` with the detail `other-nonce`.
 - `push again` starts the test workflow once more for a pushed feature commit
   whose run gave no verdict. It pushes nothing.
 - `verdict` asks GitHub how the noted runs stand, and how a push or a deletion
   ended that is not clear. It pushes, deletes and starts nothing.
 - `status` shows what the journal holds and asks nobody.
 
-A command takes these words and full commit ids, nothing else. There is no
+A command takes these words, full commit ids and the nonce of a request, nothing else. There is no
 option for a remote, for a branch or for force. `--results DIR` also writes
 [a file for the lead's mailbox](#results-for-the-mailbox) for each outcome. It
 stands before the command, and `check` and `status` do not take it.
@@ -87,7 +91,8 @@ an unknown, repeated or missing key is refused.
   "token_file": "/srv/push/token",
   "journal": "/srv/push/journal",
   "acceptance": "/srv/push/acceptance.json",
-  "judged_paths": ["scripts/publish.sh"],
+  "policy": "/etc/ataniq-policies/demo.json",
+  "judged_paths": ["/bin/", "/install.sh", "Makefile", "*.mk"],
   "workflow": "ci.yml",
   "jobs": ["suite", "tags"],
   "delete_merged": true,
@@ -105,7 +110,8 @@ an unknown, repeated or missing key is refused.
 | `known_hosts` | The host keys of GitHub. ssh accepts no other |
 | `journal` | A folder of the running user with mode 0700, on a disk with room for what one push adds (see [the work folder](#the-work-folder)) |
 | `acceptance` | [The owner's acceptance file](#the-owners-acceptance-file). It may be missing |
-| `judged_paths` | Every file outside `.github/` that a job with a write token runs, and the [owner-first files](#the-judged-paths) of the project's intake policy. A folder stands for all files in it |
+| `policy` | The [intake policy](lead-intake.md#policy-mode-and-the-merge-listing) of the project and the role. Root owns the file and its folder, and neither may be writable by their group or others |
+| `judged_paths` | The [patterns](#the-judged-paths) of the files outside `.github/` that wait for the owner, a chosen part of the policy's `owner_first` list |
 | `workflow`, `jobs` | The file name of the test workflow in `.github/workflows/`, and the names of the jobs that must have passed |
 | `delete_merged` | `true` or `false`: whether [a merged feature branch is deleted](#the-branch-of-a-merged-feature) on GitHub |
 | `secret_scan`, `name_scan` | The two scanners: a command with an absolute path, and the form of its report |
@@ -115,10 +121,62 @@ itself on a push to `develop`.
 
 ### The judged paths
 
-`judged_paths` must hold every file outside `.github/` that the intake policy of the
-project names in `owner_first`. The two lists stand in two files and nothing compares
-them, so change both together. `judged_paths` takes paths only: for a pattern such as
-`*.mk`, write the files that it means.
+A push waits for the owner when it changes `.github/` or a file that a pattern of
+`judged_paths` covers. `.github/` is always judged and need not be listed. Choose from
+the `owner_first` list of the intake policy:
+
+- the programs and build files that the jobs of the checks run;
+- what installs the project;
+- what checks signatures.
+
+The other files of `owner_first`, such as texts for agents, skills and guides, do not
+stop a push. The reviewer looks at them, and `check` and `push`
+[name them](#the-files-for-the-reviewer).
+
+For example, a policy has this list:
+
+```json
+"owner_first": ["/bin/", "/install.sh", "Makefile", "*.mk", "/skills/", "/docs/guide.md"]
+```
+
+The jobs run `make` and the programs in `bin/`, so the settings choose:
+
+```json
+"judged_paths": ["/bin/", "/install.sh", "Makefile", "*.mk"]
+```
+
+A pattern has [the form of the policy](lead-intake.md#project-additions) and is matched
+by the same code: `/bin/` is the folder at the root with all that is in it, `Makefile` a
+file of that name in any folder, and letter case does not count. A new file that a
+pattern covers is judged, and so is one that is gone.
+
+Each pattern must stand in the `owner_first` list of the policy file, word for word. A
+pattern that is only built into every policy does not count until the file names it.
+Each start of `check` and `push` reads the policy first. When the file is missing or
+not root's, is for another project or role, or lacks a pattern, the word is `stopped`,
+standard error says why, and GitHub is not asked for anything. So change the policy
+first and the settings after it when you add a pattern, and the other way round when
+you remove one. `verdict`, `push again` and `status` judge no path and do not read the
+policy.
+
+### The files for the reviewer
+
+`check` and `push` compare the files of `new` with those of GitHub's `develop`. The
+first outcome after that has the key `for_review`:
+
+```json
+{"develop":"2222222222222222222222222222222222222222","count":2,"paths":["docs/guide.md","skills/one/text.md"]}
+```
+
+These are the files that differ, are owner-first by the policy, its built-in rules
+included, and are not judged. `count` counts them. `paths` shows at most 20, each cut at
+120 bytes and escaped like the paths of `owner-first`. `"cut":true` says that a name is
+missing or not whole. Then compare the two commits by hand.
+
+The key refuses nothing. It is for the operator and the reviewer only and is not in
+[a result for the mailbox](#results-for-the-mailbox) or in the journal. `check` uses no
+network: for a merge it compares with `old`, and for a feature with `develop` as the
+mirror has it. When the mirror has none, the key is missing.
 
 ### The work folder
 
@@ -256,10 +314,10 @@ They run in this order, and the first that does not pass ends the push.
 | f | `develop` only: the merge has the shape above | `shape` |
 | g | GitHub's branch holds exactly `old`, or does not exist for `none` | `origin-moved` |
 | h | A new feature branch contains GitHub's `develop` | `not-forward` |
-| i | All of `.github/` and each judged path are as on GitHub's `develop`, or the owner accepted the content | `owner-first` |
+| i | All of `.github/` and each file that `judged_paths` covers are as on GitHub's `develop`, or the owner accepted the content | `owner-first` |
 | j | No run of the commit (of `head` for `develop`) failed a test, whatever branch this program pushed it to | `run-failed` |
 | j | `develop` only: this program pushed `head` as that feature, and its run passed with all named jobs | `no-run`, `run-broken`, `run-waits` |
-| k | `develop` only: a review record for `old` and `head` exists, with nothing high open | `review-open` |
+| k | `develop` only: a [review record](#the-review-record) for exactly this merge exists and accepts it, with nothing high open | `review-open` |
 | l | A feature holds no merge into `develop` that is still on its way | `develop-open` |
 
 Then one commit goes to one branch, with git's lease on `old`, and GitHub is read
@@ -326,7 +384,8 @@ An outcome looks like this:
 With `owner-first`, `path_count` counts the files that differ and `paths` shows at
 most 20 of them, each cut at 120 bytes. The lead chose these names, so all but
 printable ASCII is escaped, a blank too (`\x20`). They are names and never a
-message to the reader.
+message to the reader. `for_review` names
+[files for the reviewer](#the-files-for-the-reviewer) and refuses nothing.
 
 | Word | What it means for the lead |
 | --- | --- |
@@ -346,12 +405,12 @@ message to the reader.
 | `run-failed` | A test failed. This is final for the commit, also under another branch name: make a new one |
 | `run-broken` | The run ended without a verdict, for example with a lost runner, a time-out or a cancel. It says nothing about the commit: wait. The operator can start it again |
 | `run-waits` | The run is at work or not listed yet. Wait |
-| `review-open` | The review record is missing, not in its form, or has something high open. Wait for the review |
+| `review-open` | The review record is missing (`no-record`), not in its form (`bad-record`), for another merge commit of the same two (`other-merge`), does not accept (`not-accepted`) or has something high open (`high-open`). Wait for the review |
 | `develop-open` | The feature holds a merge that is on its way to `develop`. Wait for that push. When that merge was refused, [build it again](#the-leads-steps-for-a-merge) |
 | `unclear` | A push was tried, and GitHub does not show it. Do not ask again. The operator looks |
 | `branch-deleted` | The merge was pushed to `develop`, and the feature branch is gone on GitHub. Nothing to do. A later push of that name is one of a new branch, with `old` as `none` |
 | `branch-kept` | The merge was pushed to `develop`, and the feature branch may still be on GitHub. Nothing to do. The operator looks after it |
-| `no-request` | There is no branch `ataniq/requests` |
+| `no-request` | There is no branch `ataniq/requests`, or with `other-nonce` its newest request is not the one that `push NONCE` named |
 | `busy` | Another start of the program is at work |
 | `not-read` | GitHub could not be read. This says nothing about the commit, and a `pushed` before it stays true. Wait: the same request can be tried again |
 | `stopped` | The program had to stop. Wait: the operator looks |
@@ -395,7 +454,7 @@ the content alone: the first 32 hex digits of the SHA-256 of the file as it is
 with 32 zeros for its own `nonce`. So the same outcome always gives the same file,
 and any other outcome, or the same one of another request, gives another file. A
 second delivery of the same file does no harm. After its delivery you can remove
-a file.
+a file: the journal notes that it was written, and no start writes it again.
 
 **No file** comes from `ready`, `no-request` and `busy`, and from an outcome that
 belongs to no request: a commit that no request names, a stop before the request
@@ -418,6 +477,9 @@ You need not deliver a new `run-waits` that says nothing new.
 
 **What differs from the printed outcome:**
 
+- `project` and `role` are the ones of the settings. They say whose result it is, and
+  the mailbox of another lead refuses it (see
+  [the kinds](lead-mailbox.md#the-kinds-and-their-limits)).
 - `paths` of `owner-first` are never in a result. Tell the lead in a letter.
 - `runs` has the newest 8. The result of `pushed` has none: they come with the
   words about the run.
@@ -431,14 +493,28 @@ You need not deliver a new `run-waits` that says nothing new.
 
 A start with `--results` notes `failed` and `develop` in its journal lines, or a
 later start could not write the same file again. For a line that a start without
-the option wrote, `develop` stays empty, and so does `failed` of `run-failed`.
+the option wrote, `develop` stays empty, and so does `failed` of `run-failed`. The
+line also names the request that the result answers (`result_for`). After the file is
+whole on the disk, a line `result-written` notes it with the nonce of the delivery.
 
-**When a result cannot be written**, for example on a full disk, the push, the
-journal and the printed outcomes are the same as ever. Standard error says which
-word it was, and the exit status is 3. No part of a file is left, and a file of
-the same name with another content is not replaced. Make room and start the same
-command again. `run-started` is said only once: use `verdict` for the state of
-the run.
+**When a result cannot be written**, for example on a full disk, the push, what the
+journal says of it and the printed outcomes are the same as ever. Standard error says
+which word it was, and the exit status is 3. No part of a file is left, and a file of
+the same name with another content is not replaced. Make room, then start `push` or
+`verdict` with `--results` again, without a commit. It first writes each missing file
+with a final word: `pushed`, `run-passed`, `run-failed`, `branch-deleted` and every
+refusal that ends its request. You need not know which commit it was.
+
+- It is the same file with the same `NONCE`, also when a crash came between the file
+  and its note in the journal.
+- It writes only what a start with `--results` was to give out. What a start without
+  the option noted is not made up for.
+- A `run-passed` is left out when another run of that commit failed since.
+- Any other word is not final. Start the same command again for it. `run-started` is
+  said only once: use `verdict` for the state of the run.
+
+When the file is there and only its note failed, standard error says that too, and the
+start makes no further effect, because the journal took no line.
 
 ## What people write
 
@@ -449,31 +525,45 @@ able to write them. They are strict JSON.
 
 Whoever leads the review writes it by hand after the review, as
 `reviews/OLD-HEAD.json` in the journal folder, with the two full commit ids. A
-later tool may write it. The lead whose work it is never does.
+later tool may write it. The lead whose work it is never does, and neither does anybody
+on its behalf.
 
 ```json
 {
   "version": 1,
   "old": "2222222222222222222222222222222222222222",
   "head": "1111111111111111111111111111111111111111",
+  "new": "3333333333333333333333333333333333333333",
+  "verdict": "accept",
+  "reviewer": "second-reader",
   "high_open": 0,
   "date": "2026-01-02"
 }
 ```
 
-`high_open` counts the findings of high weight that are open. The record counts
-for exactly these two commits.
+- `new` is the exact merge commit that was read, the `new` of the request. The
+  reviewer reads its message too. The record counts for this commit only: when the lead
+  makes the merge again, with the same parents and the same files, the word is
+  `review-open` with the detail `other-merge`, and the reviewer looks at the new message.
+- `verdict` is `accept` only when no blocking finding of any weight is open. With
+  anything else in it the push is refused with `not-accepted`.
+- `reviewer` is a short plain name of who read it: at most 40 lower-case letters,
+  digits and dashes, not a dash first.
+- `high_open` counts the findings of high weight that are open. It must be 0.
+
+All keys are required.
 
 The program cannot judge these four things. Whoever reviews looks at them:
 
 - **The lead's own tests.** Read the changed tests first: was one weakened, skipped
   or removed? The lead writes them, so a run that passed is evidence and no proof.
-- **Files that a job loads** and that are neither in `.github/` nor in
-  `judged_paths`, also new ones.
+- **Files that a job loads** and that are neither in `.github/` nor covered by
+  `judged_paths`, also new ones, and [the other owner-first
+  files](#the-files-for-the-reviewer).
 - **What the code does on a runner.** It runs there with an open network, for a
   feature even before this review.
-- **The message of the merge commit.** No check reads it but the scanners. A word
-  such as `[skip ci]` in it leaves `develop` without a run.
+- **The message of the merge commit.** No check reads it but the scanners, so read
+  it. A word such as `[skip ci]` in it leaves `develop` without a run.
 
 ### The owner's acceptance file
 
@@ -497,9 +587,19 @@ moves on to another content of that path, or the older one stays accepted.
 
 ## When something goes wrong
 
-- **A crash or a lost reply.** Start `push` again. It first reads GitHub. A push
-  that arrived is noted as made. One that did not is checked from the start and
-  made with the same lease. Nothing is pushed twice.
+- **A crash or a lost reply.** The lead may have asked for something else since, and
+  a bare `push` would take that newer request. So:
+  1. Look at `status`. It shows the nonce and the commit of the request that you
+     started. A request that is not there was not begun.
+  2. Run `verdict COMMIT` with the commit of that original request. It reads GitHub
+     and notes a push that arrived. It pushes nothing.
+  3. Run `push NONCE` with the nonce of that request. A push that arrived is not made
+     again, and what is still open after it is finished. One that did not arrive is
+     checked from the start and made with the same lease. Nothing is pushed twice.
+
+  When step 3 says `other-nonce`, the lead has put a newer request on the branch. The
+  push of the first one is then as step 2 says. If it arrived and its test was not
+  started, use `push again COMMIT`.
 - **`unclear`.** `not-read` and `not-there`: try `verdict` or `push` again. When
   it stays `not-there`, GitHub refuses the push, for example by a branch rule or
   because the key may not write. `other-commit`: somebody else moved the branch.
@@ -515,12 +615,19 @@ moves on to another content of that path, or the older one stays accepted.
 - **A start without a run.** GitHub gives a start no number that the program
   could ask for, so the program never repeats one by itself. After ten minutes
   the word is `run-broken` (`start-lost`), and `push again` is allowed. When two
-  runs can be the one that was started, neither counts (`more-than-one`).
+  runs can be the one that was started, neither lets the commit pass
+  (`more-than-one`). But `verdict` asks GitHub about both, and one that failed a
+  test fails the commit. While a noted run is still at work, a later one that
+  passed does not count yet: the word is `run-waits`.
 - **A run on `develop` that never comes.** A commit message can tell GitHub to
   skip the runs of a push. The word becomes `run-broken` (`start-lost`).
 - **`stopped` with an error about the journal.** The journal is never repaired
   by guessing. Only a last line that a crash cut off is removed. Do not delete the
-  journal: it is what makes a push happen once.
+  journal, and do not move it away: it is what makes a push happen once.
+- **`stopped` because the journal is full.** It holds at most 64 MiB. In the last 1 MiB
+  `push` and `push again` stop before they do anything. Keep the journal, stop pushing,
+  and settle what is open with `verdict`. `status` and `check` work as before. There is
+  no command yet that starts a new journal: that needs a change of this program.
 
 ## Limits
 
@@ -531,9 +638,9 @@ moves on to another content of that path, or the older one stays accepted.
   review. The scanners are the last stop before that.
 - The checks say where a commit comes from, that it was tested and that a record
   of a review exists. They do not say that the code is good.
-- The content rule knows only `.github/` and the listed paths. A file whose path
-  is not listed can still change what a job with a write token loads, so the
-  reviewer looks at new files beside programs.
+- The content rule knows only `.github/` and the listed patterns. A file that no
+  pattern covers can still change what a job of the checks loads, so the reviewer
+  looks at new files beside programs.
 - A scanner is as good as its command. It gets file contents as they are stored,
   so text in a packed file or in another encoding may pass it.
 - A run that breaks without a failed step counts as no verdict. A test that hangs

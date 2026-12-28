@@ -103,6 +103,8 @@ in this order, on one line with a newline at the end:
 | --- | --- |
 | `v` | `1` |
 | `nonce` | the nonce of the delivery. It is not yours and says nothing about your request |
+| `project` | the project of the lead that asked, in the form of a name: `[a-z0-9-]`, no hyphen first, at most 63 letters |
+| `role` | the role of that lead, in the same form |
 | `request` | the nonce of your request that this answers, or `""` when it answers none |
 | `word` | one word of the table below: how far the request came, or which check refused it |
 | `detail` | `""`, or one more fixed word of `[a-z-]`, at most 32 letters, that the program which makes the result chose. It is a word, never a sentence. |
@@ -120,6 +122,12 @@ Times are UTC in whole seconds, such as `2030-01-02T03:04:05Z`. The Go type is
 service accepts exactly the bytes that it writes. `ataniq-push-request` writes
 such files with its option `--results`, and does not deliver them (see
 [the push guide](push-request.md#results-for-the-mailbox)).
+
+**Whose result it is** stands in `project` and `role`. The program that makes a result
+takes them from its own settings. Both halves refuse a result that names another lead
+than the one it is sent to, with `project`, before anything is written into the folder.
+The caller compares with its own `--project` and `--role`. The service compares with the
+ones that its unit gives it on the command line, so the unit needs nothing new.
 
 **To find the answer to a request,** the lead compares `request` with the nonce in
 its request file, and nothing else: two requests can name the same branch and the
@@ -144,7 +152,7 @@ The word tells the lead what to do next:
 | `run-failed` | A test failed; `failed` names the jobs. This is final for the commit: correct the work in a new commit and ask for that one. |
 | `run-broken` | A run ended without a verdict. It says nothing about your work: change nothing for it and wait. The operator can start it again. |
 | `run-waits` | The run is at work or not listed yet. Wait. |
-| `review-open` | The review record is missing, not in its form, or has something high open. Wait for the review. |
+| `review-open` | The review record is missing, not in its form, for another merge commit, or does not accept the merge. Wait for the review. |
 | `develop-open` | The feature holds a merge that is still on its way to develop. Wait for that push. When that merge was refused, [build it again](push-request.md#the-leads-steps-for-a-merge). |
 | `unclear` | A push was tried, and GitHub does not show it. Do not ask again; the operator looks. |
 | `not-read` | GitHub could not be read. It says nothing about your work: wait. The same request can be tried again. |
@@ -160,6 +168,26 @@ again, so it need not be written anew.
 means to the program that chose it.
 
 No word is a yes of the owner, and `run-passed` is none either.
+
+#### How the form of a result grows
+
+Every result has a `v`, and today it is `1`. These rules hold for whoever changes the
+form and for whoever reads it:
+
+- Within one `v` only keys may be added, and only such as do not change the meaning of
+  another key.
+- A reader ignores a key that it does not know, and shows it.
+- A changed meaning raises `v`.
+- A reader refuses a `v` that it does not know.
+- Every key that is there today stays required.
+
+So a lead that finds an unknown key reads the rest as before and mentions the key. With
+an unknown `v` it takes nothing from the file and says so.
+
+The program's own reader on the delivering side is stricter, and may stay so: it takes
+exactly the keys of the table, and refuses any other with `result`. It is built from the
+same source as the writer. When a key is added, install the service first, or it refuses
+the new results. Nothing is lost by that: the file stays and can be delivered again.
 
 ### The scan for keys and tokens
 
@@ -230,7 +258,7 @@ of a delivery or the word of a refusal, and never a byte of the text.
 | --- | --- |
 | `account` | The account is root, or does not own the mailbox folder. |
 | `listener` | The input is not a connected Unix socket. |
-| `hello`, `version`, `project` | The first line is not in form or came too late; it has another protocol number; it names another project or role. |
+| `hello`, `version`, `project` | The first line is not in form or came too late; it has another protocol number; it names another project or role. `project` also when a result names another one than the delivery; the caller says this too. |
 | `view`, `network` | The view is not the one above; there is a network interface besides loopback. |
 | `size` | The text is empty or over the limit of its kind. The caller says this too. |
 | `body`, `hash` | Fewer or more bytes came than announced, or too late; their SHA-256 is another. |

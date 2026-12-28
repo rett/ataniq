@@ -28,6 +28,12 @@
 // files of the commit with those of GitHub's develop, not the changes: a branch
 // can carry an old and weaker workflow file that none of its commits touches.
 //
+// The files of that rule are .github and a part of the owner-first files of the
+// project's intake policy, which the settings choose by its own patterns. The
+// policy is read with the loader and matched with the code of package policy.
+// The other owner-first files that differ are named in an outcome for the
+// reviewer and stop nothing.
+//
 // # Effects and the journal
 //
 // There are three effects: the push, the start of the test workflow, and the
@@ -55,8 +61,9 @@
 // A run is judged by all its attempts and by its jobs. A step that failed is a
 // failed test and is final for the commit, whatever the name of the branch that
 // it was pushed to: no push of that commit, and no merge of it, is made after it.
-// A run that ended in any other way
-// gave no verdict, and may be repeated.
+// That holds for every noted run, also where a start has more than one and none
+// of them can let the commit pass. A run that ended in any other way gave no
+// verdict, and may be repeated.
 //
 // # What is shown
 //
@@ -76,7 +83,10 @@
 // request. The time in it is the one of the journal line that the outcome comes
 // from. Such a start notes in its journal lines what else a result needs: the
 // fitted names of the jobs that did not pass, and GitHub's develop as it was
-// read. So a later start writes the same file again. The names of the jobs come
+// read. It notes too for which request a result is wanted, and each file once it
+// is whole on the disk. So a later start writes the same file when a final word has
+// none yet, and never again one that was written: somebody may have taken it away
+// for its delivery. The names of the jobs come
 // from the workflow file of the commit and leave this package only in the small
 // alphabet of a result. A result that cannot be written changes nothing: the
 // error waits in [Program.ResultsErr] until the command is done. Nothing here

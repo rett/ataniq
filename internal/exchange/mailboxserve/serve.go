@@ -280,8 +280,12 @@ func (s *server) readBody() ([]byte, mailboxwire.Code) {
 		}
 	}
 	if h.Kind == mailboxwire.KindResult {
-		if r, err := mailboxwire.ParseResult(body); err != nil || r.Nonce != h.Nonce {
+		r, err := mailboxwire.ParseResult(body)
+		if err != nil || r.Nonce != h.Nonce {
 			return nil, mailboxwire.CodeResult
+		}
+		if r.Project != s.cfg.Project || r.Role != s.cfg.Role {
+			return nil, mailboxwire.CodeProject
 		}
 	}
 	return body, ""

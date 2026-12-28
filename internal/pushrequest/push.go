@@ -25,18 +25,34 @@ const (
 // ended early left open: the search for the result of a push, and the start of
 // the test workflow. A request for what an earlier one pushed, when GitHub still
 // stands there, is answered like a repeat of that one.
-func (p *Program) Push(ctx context.Context) error {
+//
+// With a nonce it does all this for the request of that nonce only. When the
+// newest request has another one, the outcome says so and nothing is done.
+func (p *Program) Push(ctx context.Context, nonce string) error {
 	unlock, err := p.lock()
 	if err != nil {
 		return p.finish(Outcome{}, err)
 	}
 	defer unlock()
+	if err := p.protect(); err != nil {
+		return p.finish(Outcome{}, err)
+	}
 	s, err := p.open(ctx, true)
 	if err != nil {
 		return p.finish(Outcome{}, err)
 	}
 	defer s.w.remove()
-	if err := s.readRequest(ctx); err != nil {
+	if err := s.j.room(); err != nil {
+		return p.finish(Outcome{}, err)
+	}
+	err = s.readRequest(ctx)
+	if nonce != "" && s.asked != "" && s.asked != nonce {
+		// Before the form of the request is judged: a fault of another request is
+		// not to be told now either.
+		return p.finish(Outcome{Nonce: nonce}, refuse(NoRequest, "other-nonce"))
+	}
+	s.writeMissing()
+	if err != nil {
 		return p.finish(Outcome{asked: s.asked}, err)
 	}
 	o := about(s.req)
@@ -95,7 +111,7 @@ func (s *session) pushedBefore(ctx context.Context) (*request, error) {
 		return nil, nil
 	}
 	e := s.line(evSame)
-	e.Earlier = first.Nonce
+	e.Earlier, e.For = first.Nonce, r.Nonce
 	if err := s.j.note(e); err != nil {
 		return nil, err
 	}
@@ -151,7 +167,7 @@ func (s *session) noteRefusal(err error) error {
 	}
 	e := s.line(evRefused)
 	e.Word, e.Detail, e.Origin, e.Paths, e.Runs, e.Closed = o.Word, o.Detail, o.Origin, o.Paths, o.Runs, r.closes()
-	e.Failed = o.failed
+	e.Failed, e.For = o.failed, s.req.Nonce
 	if nerr := s.j.note(e); nerr != nil {
 		return nerr
 	}
@@ -180,7 +196,7 @@ func (s *session) push(ctx context.Context) error {
 	p.step("push-read")
 	known := s.j.state.byNonce[r.Nonce]
 	if origin == r.New {
-		if err := s.j.note(entry{Event: evPushed, Nonce: r.Nonce, Origin: origin}); err != nil {
+		if err := s.j.note(entry{Event: evPushed, Nonce: r.Nonce, Origin: origin, For: r.Nonce}); err != nil {
 			return p.finish(about(r), err)
 		}
 		p.step("pushed-noted")
@@ -239,7 +255,7 @@ func (s *session) settle(ctx context.Context, r *request) error {
 	}
 	switch origin := heads[r.Branch]; origin {
 	case r.New:
-		return s.j.note(entry{Event: evPushed, Nonce: r.Nonce, Origin: origin})
+		return s.j.note(entry{Event: evPushed, Nonce: r.Nonce, Origin: origin, For: r.Nonce})
 	case r.Old:
 		return s.j.note(entry{Event: evNotPushed, Nonce: r.Nonce, Origin: origin})
 	default:
@@ -428,9 +444,12 @@ func (s *session) find(ctx context.Context, a *api, r *request, n int) (bool, er
 }
 
 // verdict asks GitHub how the runs of a pushed request stand, and notes what is
-// final. One failed run decides, however many runs there are; else the newest
-// start does.
-func (s *session) verdict(ctx context.Context, r *request) (judged, error) {
+// final. One failed run decides, however many runs there are, also one of a
+// start that has more than one; else the newest start does. While any noted run
+// is at work a passed one does not count yet, because the other can still fail.
+// told says that the caller gives the word out for this request, so that a result
+// is wanted for it.
+func (s *session) verdict(ctx context.Context, r *request, told bool) (judged, error) {
 	if st := r.failedStart(); st != nil {
 		return judged{word: RunFailed, detail: "test", failed: st.line.Failed, line: st.line}, nil
 	}
@@ -452,6 +471,7 @@ func (s *session) verdict(ctx context.Context, r *request) (judged, error) {
 		}
 	}
 	var v judged
+	atWork := false
 	for n := 0; n < len(r.starts); n++ {
 		st := r.starts[n]
 		if !st.refused && !st.many && len(st.runs) == 0 {
@@ -460,17 +480,32 @@ func (s *session) verdict(ctx context.Context, r *request) (judged, error) {
 			}
 		}
 		switch {
-		case st.refused || st.many:
+		case st.refused:
 			v = st.broken()
 		case len(st.runs) == 0:
 			v = s.missing(st.at)
-		default:
-			if v, err = a.judge(ctx, st.runs[0], r.event(), r.Branch, r.New, s.p.s.Jobs); err != nil {
+		}
+		// A start has one run, or many of which nobody knows the right one. None
+		// of many can let the commit pass, but each can fail it.
+		for _, id := range st.runs {
+			if v, err = a.judge(ctx, id, r.event(), r.Branch, r.New, s.p.s.Jobs); err != nil {
 				return judged{}, notRead(ctx, "runs")
 			}
-			if v.word != RunWaits && v.word != st.word {
-				if err := s.j.note(entry{Event: evVerdict, Nonce: r.Nonce, Runs: st.runs, Word: v.word, Detail: v.detail, Failed: v.failed}); err != nil {
+			atWork = atWork || v.word == RunWaits
+			note := v.word == RunFailed
+			if !st.many {
+				note = v.word != RunWaits && v.word != st.word && (v.word != RunPassed || !atWork)
+			}
+			if note {
+				e := entry{Event: evVerdict, Nonce: r.Nonce, Runs: []int64{id}, Word: v.word, Detail: v.detail, Failed: v.failed}
+				if told {
+					e.For = r.answer
+				}
+				if err := s.j.note(e); err != nil {
 					return judged{}, err
+				}
+				if told {
+					s.p.step("verdict-noted")
 				}
 			}
 			if v.word != RunWaits {
@@ -480,6 +515,12 @@ func (s *session) verdict(ctx context.Context, r *request) (judged, error) {
 				return v, nil
 			}
 		}
+		if st.many {
+			v = st.broken()
+		}
+	}
+	if atWork && v.word == RunPassed {
+		return judged{word: RunWaits, detail: "running"}, nil
 	}
 	return v, nil
 }
@@ -487,11 +528,11 @@ func (s *session) verdict(ctx context.Context, r *request) (judged, error) {
 // verdictOf asks GitHub about the runs of every request that pushed the commit,
 // because one that failed is final for the commit and not for a branch name:
 // that is the refusal run-failed. Else it returns how the runs of the request
-// mine stand, which may be nil.
-func (s *session) verdictOf(ctx context.Context, commit string, mine *request) (judged, error) {
+// mine stand, which may be nil. told is as for verdict, for mine only.
+func (s *session) verdictOf(ctx context.Context, commit string, mine *request, told bool) (judged, error) {
 	var of judged
 	for _, r := range s.j.state.pushedCommit(commit) {
-		v, err := s.verdict(ctx, r)
+		v, err := s.verdict(ctx, r, told && r == mine)
 		if err != nil {
 			return judged{}, err
 		}
@@ -543,12 +584,16 @@ func (p *Program) Again(ctx context.Context, commit string) error {
 		return p.finish(Outcome{New: commit}, err)
 	}
 	defer s.w.remove()
+	if err := s.j.room(); err != nil {
+		return p.finish(Outcome{New: commit}, err)
+	}
+	s.writeMissing()
 	r := s.j.state.pushedAs(KindFeature, "", commit)
 	if r == nil {
 		return p.finish(Outcome{New: commit}, refuse(NoRun, "not-pushed"))
 	}
 	o := r.about()
-	v, err := s.verdictOf(ctx, commit, r)
+	v, err := s.verdictOf(ctx, commit, r, true)
 	if err != nil {
 		return p.finish(o, err)
 	}
@@ -561,9 +606,15 @@ func (p *Program) Again(ctx context.Context, commit string) error {
 // sayRun gives out how the runs of the request stand. noted says that this is
 // from the journal alone.
 func (s *session) sayRun(r *request, v judged, noted bool) error {
-	o := r.about()
-	o.Word, o.Detail, o.Runs, o.failed, o.line, o.Noted = v.word, v.detail, r.runIDs(), v.failed, v.line, noted
+	o := r.runOutcome(v)
+	o.Noted = noted
 	return s.p.say(o)
+}
+
+func (r *request) runOutcome(v judged) Outcome {
+	o := r.about()
+	o.Word, o.Detail, o.Runs, o.failed, o.line = v.word, v.detail, r.runIDs(), v.failed, v.line
+	return o
 }
 
 // knownRun says what the journal knows of the runs of a request whose newest
@@ -574,10 +625,10 @@ func (r *request) knownRun() judged {
 		st = r.starts[len(r.starts)-1]
 	}
 	switch {
-	case st.refused || st.many:
-		return st.broken()
 	case st.word != "":
 		return judged{word: st.word, detail: st.line.Detail, failed: st.line.Failed, line: st.line}
+	case st.refused || st.many:
+		return st.broken()
 	}
 	return judged{word: RunStarted, line: st.line}
 }
@@ -597,6 +648,7 @@ func (p *Program) Verdict(ctx context.Context, commit string) error {
 		return p.finish(Outcome{New: commit}, err)
 	}
 	defer s.w.remove()
+	s.writeMissing()
 	any := false
 	for _, r := range s.j.state.order {
 		if commit != "" && r.New != commit {
@@ -634,7 +686,7 @@ func (p *Program) Verdict(ctx context.Context, commit string) error {
 				continue
 			}
 		}
-		v, err := s.verdict(ctx, r)
+		v, err := s.verdict(ctx, r, true)
 		if err != nil {
 			if err := p.finish(r.about(), err); err != nil {
 				return err

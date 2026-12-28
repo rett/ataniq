@@ -13,6 +13,8 @@
 //  2. secret: a log or a letter that holds one of the Markers is refused. This
 //     is a plain search for those bytes in what would be sent, so a key that is
 //     split, re-encoded or of another kind passes.
+//     project: a result that names another project or role than the Config is
+//     refused. The service refuses it too.
 //  3. socket: the path is absolute, clean and at most 107 bytes; its folder is
 //     a real folder of root, not writable by group or others; the last name is
 //     a socket.

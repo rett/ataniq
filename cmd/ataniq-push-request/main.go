@@ -19,19 +19,23 @@ import (
 	"ataniq/internal/exchange/boundedexec"
 	"ataniq/internal/exchange/gitenv"
 	"ataniq/internal/exchange/leadtext"
+	"ataniq/internal/exchange/mailboxwire"
+	"ataniq/internal/intake/policy"
 	"ataniq/internal/pushrequest"
 )
 
 const usage = `usage: ataniq-push-request --settings FILE [--results DIR] COMMAND
 
   check              make the checks that need this machine only
-  push               make all checks, then the push
+  push [NONCE]       make all checks, then the push. With NONCE only when the
+                     newest request has this nonce
   push again COMMIT  start the test workflow again for a pushed commit whose
                      run gave no verdict
   verdict [COMMIT]   ask GitHub how the noted pushes, deletions and runs stand
   status [COMMIT]    show what the journal holds
 
-FILE is an absolute path. COMMIT is a full commit id. Each outcome is one line
+FILE is an absolute path. COMMIT is a full commit id. NONCE is the one of a
+request, 32 lower-case hex digits. Each outcome is one line
 of JSON. With --results, for push, push again and verdict only, the program also
 writes a file for the mailbox of the lead for each outcome of a request. DIR is
 the absolute path of a folder of your own with mode 0700. The exit status is 0
@@ -56,6 +60,12 @@ func main() {
 
 // run is main with its streams as arguments.
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	return runWith(ctx, args, stdout, stderr, nil)
+}
+
+// runWith is run with another way to read the intake policy, for tests only.
+// With nil it is a file of root.
+func runWith(ctx context.Context, args []string, stdout, stderr io.Writer, load func(string) (*policy.Policy, error)) int {
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
 		fmt.Fprint(stdout, usage)
 		return exitOK
@@ -97,6 +107,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return json.NewEncoder(stdout).Encode(o)
 	})
 	if err == nil {
+		program.LoadPolicy = load
 		if withResults {
 			if err := program.WriteResults(results); err != nil {
 				complain(err)
@@ -123,8 +134,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 func givesResults(name string) bool { return name == "push" || name == "verdict" }
 
 // parse returns the command that the words name, or nil. The words are fixed,
-// and the only other thing a command takes is a full commit id.
+// and the only other things a command takes are a full commit id and the nonce
+// of a request.
 func parse(words []string) func(context.Context, *pushrequest.Program) error {
+	if len(words) == 2 && words[0] == "push" && mailboxwire.ValidNonce(words[1]) {
+		return func(ctx context.Context, p *pushrequest.Program) error { return p.Push(ctx, words[1]) }
+	}
 	commit, name := "", words[0]
 	again := name == "push" && len(words) == 3 && words[1] == "again"
 	if again {
@@ -140,7 +155,7 @@ func parse(words []string) func(context.Context, *pushrequest.Program) error {
 	case name == "check" && commit == "":
 		return func(ctx context.Context, p *pushrequest.Program) error { return p.Check(ctx) }
 	case name == "push" && commit == "":
-		return func(ctx context.Context, p *pushrequest.Program) error { return p.Push(ctx) }
+		return func(ctx context.Context, p *pushrequest.Program) error { return p.Push(ctx, "") }
 	case again && commit != "":
 		return func(ctx context.Context, p *pushrequest.Program) error { return p.Again(ctx, commit) }
 	case name == "verdict":

@@ -227,7 +227,7 @@ func TestResults(t *testing.T) {
 		}, act: push, words: []Word{RunWaits}, detail: "running", noted: true, develop: true},
 		"a review with something open": {prepare: func(l *lab) string {
 			r := l.tested("one")
-			l.record(r.Old, r.Head, 1)
+			l.record(r, 1)
 			return r.Nonce
 		}, act: push, words: []Word{ReviewOpen}, detail: "high-open", noted: true, develop: true},
 		"a merge on its way": {prepare: func(l *lab) string {
@@ -264,7 +264,7 @@ func TestResults(t *testing.T) {
 			l.must(os.Chmod(l.s.DeployKey, 0o640))
 			return r.Nonce
 		}, act: func(l *lab) []Outcome {
-			out, err, _ := l.run(func(p *Program) error { return p.Push(context.Background()) })
+			out, err, _ := l.run(func(p *Program) error { return p.Push(context.Background(), "") })
 			if err == nil {
 				l.t.Fatal("no error")
 			}
@@ -298,6 +298,9 @@ func TestResults(t *testing.T) {
 				r := fresh[o.Word]
 				if r.Nonce != deliveryNonce(r) {
 					t.Errorf("%s: another nonce than the rule gives", o.Word)
+				}
+				if r.Project != l.s.Project || r.Role != l.s.Role || r.Project == "" {
+					t.Errorf("%s: the result is for %s %s", o.Word, r.Project, r.Role)
 				}
 				if r.Request != nonce {
 					t.Errorf("%s: the result is for the request %q, want %q", o.Word, r.Request, nonce)
@@ -418,7 +421,7 @@ func TestResultsOfTwoRequests(t *testing.T) {
 	names := map[string]bool{}
 	for _, nonce := range []string{strings.Repeat("a", 32), strings.Repeat("b", 32)} {
 		o.Nonce = nonce
-		name, body, err := o.result(reading{})
+		name, body, err := o.result("demo", "lead", reading{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -456,7 +459,7 @@ func TestResultNames(t *testing.T) {
 		if name != "develop" && featureFault(name) != "" {
 			t.Errorf("a request cannot name %q", name)
 		}
-		_, body, err := Outcome{Word: NotRead, Nonce: nonce, Branch: name, Origin: noneID, Time: "2026-01-02T03:04:05Z"}.result(reading{})
+		_, body, err := Outcome{Word: NotRead, Nonce: nonce, Branch: name, Origin: noneID, Time: "2026-01-02T03:04:05Z"}.result("demo", "lead", reading{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -520,8 +523,22 @@ func TestResultsFolder(t *testing.T) {
 	l.must(p.WriteResults(l.results))
 }
 
+// lines returns the journal: what is noted of results that were written, or all
+// the rest.
+func (l *lab) lines(written bool) string {
+	l.t.Helper()
+	var b strings.Builder
+	for line := range strings.Lines(l.read(l.s.Journal + "/" + journalName)) {
+		if strings.Contains(line, `"event":"`+evWritten+`"`) == written {
+			b.WriteString(line)
+		}
+	}
+	return b.String()
+}
+
 // TestResultNotWritten: whatever keeps a result from being written, GitHub, the
-// journal and the outcomes are as in a start that wrote it. Nothing that is
+// journal and the outcomes are as in a start that wrote it, but for the line that
+// says that a result was written. Nothing that is
 // there is changed, no part of a file is left, and the same command writes the
 // result once that is possible.
 func TestResultNotWritten(t *testing.T) {
@@ -532,7 +549,7 @@ func TestResultNotWritten(t *testing.T) {
 		if l.pushes() != 1 || l.gh.starts != 1 {
 			t.Errorf("%d pushes, %d starts", l.pushes(), l.gh.starts)
 		}
-		return shownAs(t, out), l.read(l.s.Journal + "/" + journalName)
+		return shownAs(t, out), l.lines(false)
 	}
 	good := withResults(t)
 	outcomes, journal := push(good)

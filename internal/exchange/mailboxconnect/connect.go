@@ -125,6 +125,9 @@ func deliver(cfg Config, h mailboxwire.Hello) (number int, code mailboxwire.Code
 	if code == "" && holdsMarker(body, cfg.Markers) {
 		code = mailboxwire.CodeSecret
 	}
+	if code == "" && cfg.Kind == mailboxwire.KindResult && ofAnother(body, cfg.Project, cfg.Role) {
+		code = mailboxwire.CodeProject
+	}
 	if code != "" {
 		return 0, code, true
 	}
@@ -172,6 +175,13 @@ func deliver(cfg Config, h mailboxwire.Hello) (number int, code mailboxwire.Code
 		return 0, mailboxwire.CodeNoAnswer, true
 	}
 	return 0, mailboxwire.CodeReply, true
+}
+
+// ofAnother reports whether the body is a result that names another lead. What is
+// no result at all is for the service to refuse.
+func ofAnother(body []byte, project, role string) bool {
+	r, err := mailboxwire.ParseResult(body)
+	return err == nil && (r.Project != project || r.Role != role)
 }
 
 func hash(b []byte) string {

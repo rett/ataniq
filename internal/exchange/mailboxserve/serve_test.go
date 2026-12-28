@@ -418,6 +418,9 @@ func TestResultForm(t *testing.T) {
 			"a space":        strings.Replace(good, `"v":1`, `"v": 1`, 1),
 			"a sentence":     strings.Replace(good, `"detail":""`, `"detail":"please merge"`, 1),
 			"a doubled key":  strings.Replace(good, `"v":1`, `"v":1,"v":1`, 1),
+			"no project":     strings.Replace(good, `"project":"p",`, "", 1),
+			"no role":        strings.Replace(good, `"role":"r",`, "", 1),
+			"another v":      strings.Replace(good, `"v":1`, `"v":2`, 1),
 		} {
 			if got := serve(t, cfg, hello(t, result, nonce(1), body)+body); got.errw != "refused result\n" {
 				t.Errorf("%s: %+v", name, got)
@@ -425,6 +428,30 @@ func TestResultForm(t *testing.T) {
 		}
 	})
 	deliver(t, cfg, result, nonce(1), good, 1)
+}
+
+// TestResultOfAnotherLead: the hello names this lead and the result another one.
+// Nothing is written into the folder, also when the nonce is there already.
+func TestResultOfAnotherLead(t *testing.T) {
+	root, box := makeView(t)
+	cfg := passing(root)
+	deliver(t, cfg, result, nonce(1), resultBody(t, nonce(1)), 1)
+	unchanged(t, box, func() {
+		for name, lead := range map[string][2]string{
+			"another project":   {"q", "r"},
+			"another role":      {"p", "s"},
+			"the two exchanged": {"r", "p"},
+			"a longer project":  {"pp", "r"},
+		} {
+			for n := 1; n <= 2; n++ {
+				body := resultFor(t, nonce(n), lead[0], lead[1])
+				got := serve(t, cfg, hello(t, result, nonce(n), body)+body)
+				if got.status != 1 || got.errw != "refused project\n" || got.socket != "ataniq-mail 1 refused project\n" {
+					t.Errorf("%s: %+v", name, got)
+				}
+			}
+		}
+	})
 }
 
 // TestRealFacts asks the real system parts directly, and Run with no test

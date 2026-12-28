@@ -35,6 +35,8 @@ const (
 	evDrop       = "delete-intent" // the branch of a merged feature is about to be deleted
 	evDropped    = "deleted"       // GitHub was read and the branch is gone
 	evKept       = "not-deleted"   // the branch stays, for the reason in detail
+
+	evWritten = "result-written" // the result file of a line before it is whole on the disk
 )
 
 // entry is one line of the journal. Each event uses some of the fields.
@@ -71,14 +73,25 @@ type entry struct {
 	Failed        []string `json:"failed,omitempty"`
 	Develop       string   `json:"develop,omitempty"`
 	DevelopReadAt string   `json:"develop_read_at,omitempty"`
+	// For is the nonce of the request that a result of this line answers. It is
+	// there only when the start writes results, which is how a later start knows
+	// that one is wanted. Result, of evWritten, is the nonce of the delivery.
+	For    string `json:"result_for,omitempty"`
+	Result string `json:"result,omitempty"`
+
+	// all are the runs of the request as this line left them. They follow from
+	// the lines before it and are not written.
+	all []int64
 }
 
 const (
 	journalName = "journal.jsonl"
 	lockName    = "lock"
 	maxJournal  = 64 << 20
-	// spareJournal is left free at the start of a command, so that what follows
-	// an effect can always be noted.
+	// spareJournal is left free under maxJournal by a command with an effect, so
+	// that what follows the effect does not meet that limit. It keeps no room on
+	// the disk: a disk can still be full, and then a line fails and the command
+	// stops.
 	spareJournal = 1 << 20
 	maxLine      = 64 << 10
 )
@@ -86,7 +99,7 @@ const (
 var entryShape = strictjson.Shape{
 	Keys: map[string][]string{"": {"v", "time", "event", "nonce", "blob?", "kind?", "branch?", "old?", "new?", "head?",
 		"feature?", "members?", "word?", "detail?", "origin?", "paths?", "closed?", "earlier?", "after?", "start?", "runs?",
-		"failed?", "develop?", "develop_read_at?"}},
+		"failed?", "develop?", "develop_read_at?", "result_for?", "result?"}},
 	MaxDepth: 2,
 }
 
@@ -98,6 +111,20 @@ type journal struct {
 	// seen is set when this start writes results.
 	seen  *reading
 	state state
+	// size is the length of the file when it was read.
+	size int
+}
+
+// errFull keeps the journal where it is: without it a push could be made twice.
+var errFull = errors.New("the journal is full; keep it, stop pushing, and settle what is open first")
+
+// room refuses a command with an effect when the journal has no spare room. What
+// only reads, or finds out how something ended, goes on.
+func (j *journal) room() error {
+	if j.size > maxJournal-spareJournal {
+		return errFull
+	}
+	return nil
 }
 
 // checkFolder refuses a journal folder that anybody but the running user can
@@ -133,9 +160,7 @@ func openJournal(dir string, writable bool, now func() time.Time) (*journal, err
 		return nil, fmt.Errorf("the journal: %w", err)
 	}
 	whole := bytes.LastIndexByte(data, '\n') + 1
-	if writable && whole > maxJournal-spareJournal {
-		return nil, errors.New("the journal is full; move it away by hand")
-	}
+	j.size = whole
 	n := -1
 	for line := range bytes.Lines(data[:whole]) {
 		n++
@@ -168,10 +193,11 @@ func (j *journal) note(e entry) error {
 		return fmt.Errorf("the journal: %w", errBadNonce)
 	}
 	e.Version, e.Time = 1, stamp(j.now())
-	if j.seen != nil {
+	switch {
+	case j.seen == nil:
+		e.Failed, e.For = nil, ""
+	case e.Event != evWritten:
 		e.Develop, e.DevelopReadAt = j.seen.id, j.seen.at
-	} else {
-		e.Failed = nil
 	}
 	line, err := json.Marshal(e)
 	if err != nil {
@@ -195,7 +221,14 @@ func (j *journal) note(e entry) error {
 	if err != nil {
 		return fmt.Errorf("the journal: %w", err)
 	}
-	_, err = f.Write(line)
+	// A journal over the limit could not be read any more.
+	fi, err := f.Stat()
+	if err == nil && fi.Size()+int64(len(line)) > maxJournal {
+		err = errFull
+	}
+	if err == nil {
+		_, err = f.Write(line)
+	}
 	if err == nil {
 		err = f.Sync()
 	}
@@ -281,14 +314,21 @@ type state struct {
 	order   []*request
 	// tips holds for each branch the commit that was pushed to it last.
 	tips map[string]string
+	// due are the outcomes with a final word that a result was wanted for, each
+	// as it was when its line was written. written holds the delivery nonces of
+	// the results that were written, these or others.
+	due     []Outcome
+	written map[string]bool
 }
 
-func newState() state { return state{byNonce: map[string]*request{}, tips: map[string]string{}} }
+func newState() state {
+	return state{byNonce: map[string]*request{}, tips: map[string]string{}, written: map[string]bool{}}
+}
 
 var errBadNonce = errors.New("a nonce that is not 32 lower-case hex digits")
 
 func (s *state) add(e entry) error {
-	if !nonceForm.MatchString(e.Nonce) {
+	if !nonceForm.MatchString(e.Nonce) || (e.For != "" && !nonceForm.MatchString(e.For)) {
 		return errBadNonce
 	}
 	r := s.byNonce[e.Nonce]
@@ -353,10 +393,46 @@ func (s *state) add(e entry) error {
 				st.word, st.line = e.Word, &e
 			}
 		}
+	case evWritten:
+		if !nonceForm.MatchString(e.Result) {
+			return errBadNonce
+		}
+		s.written[e.Result] = true
 	default:
 		return errors.New("an unknown event")
 	}
+	e.all = r.runIDs()
+	if e.For != "" {
+		s.due = append(s.due, r.finals(&e)...)
+	}
 	return nil
+}
+
+// finals returns the outcomes with a final word that the line e, just read,
+// gives for the request e.For. They are the ones that a start gives out after it
+// has noted the line, so they have the same results.
+func (r *request) finals(e *entry) []Outcome {
+	var out []Outcome
+	by := r
+	if e.Event == evSame {
+		by = r.same
+	}
+	switch e.Event {
+	case evPushed, evRefused, evSame:
+		if o, ok := r.noted(); ok {
+			out = append(out, o)
+		}
+	}
+	if (e.Event == evDropped || e.Event == evSame) && by.drop != nil && by.drop.Event == evDropped {
+		out = append(out, by.dropOutcome(true))
+	}
+	if (e.Event == evVerdict || e.Event == evSame) && by.final() {
+		out = append(out, by.runOutcome(by.knownRun()))
+	}
+	for i := range out {
+		out[i].Nonce = e.For
+	}
+	return out
 }
 
 // pushedAs returns the newest request of the kind that pushed the commit id to

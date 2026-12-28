@@ -44,8 +44,9 @@ func (p *Program) WriteResults(dir string) error {
 	return nil
 }
 
-// ResultsErr returns what kept a result from being written, or nil. Such an
-// error has changed nothing else.
+// ResultsErr returns what kept a result from being written or from being noted as
+// written, or nil. A result that was not written has changed nothing else. When the
+// note failed, the journal takes no more lines in this start, so no effect follows.
 func (p *Program) ResultsErr() error {
 	if p.results == nil {
 		return nil
@@ -53,14 +54,48 @@ func (p *Program) ResultsErr() error {
 	return p.results.err
 }
 
-// add writes the result of an outcome, if it has one.
-func (r *results) add(o Outcome, seen reading) {
-	name, body, err := o.result(seen)
-	if err == nil && name != "" {
+// writeResult writes the result of an outcome, if it has one. One that comes from
+// a line of the journal always is the same file. It is noted as written after it
+// is, and then never written again: somebody may have taken it away for its
+// delivery.
+func (p *Program) writeResult(o Outcome) {
+	r := p.results
+	name, body, err := o.result(p.s.Project, p.s.Role, p.seen)
+	delivery := strings.TrimSuffix(name, ".json")
+	switch {
+	case err != nil:
+	case name == "" || (o.line != nil && p.journal.state.written[delivery]):
+		return
+	default:
 		err = r.put(name, body)
 	}
 	if err != nil {
 		r.err = errors.Join(r.err, fmt.Errorf("the result of %s was not written: %w", o.Word, err))
+		return
+	}
+	p.step("result-written")
+	if o.line == nil {
+		return
+	}
+	if err := p.journal.note(entry{Event: evWritten, Nonce: o.line.Nonce, Result: delivery}); err != nil {
+		r.err = errors.Join(r.err, fmt.Errorf("the result of %s was written and not noted: %w", o.Word, err))
+	}
+}
+
+// writeMissing writes the results of final words that an earlier start noted for
+// one and did not note as written. The commands that look for something to do
+// pass over a request with such a word, so nothing else would.
+func (s *session) writeMissing() {
+	if s.p.results == nil {
+		return
+	}
+	for _, o := range slices.Clone(s.j.state.due) {
+		// A run that failed later, under another name, has made the commit a failed
+		// one. That it passed once is no news then.
+		if o.Word == RunPassed && slices.ContainsFunc(s.j.state.pushedCommit(o.New), (*request).failed) {
+			continue
+		}
+		s.p.writeResult(o)
 	}
 }
 
@@ -69,8 +104,9 @@ func (r *results) add(o Outcome, seen reading) {
 // request with a well-formed nonce.
 //
 // What the journal holds of the outcome is taken from there, so that a repeated
-// start gives the same bytes. seen is for an outcome without a line.
-func (o Outcome) result(seen reading) (name string, body []byte, err error) {
+// start gives the same bytes. seen is for an outcome without a line. project and
+// role are the ones of the settings: they say whose result it is.
+func (o Outcome) result(project, role string, seen reading) (name string, body []byte, err error) {
 	word, asked := mailboxwire.Word(o.Word), o.Nonce
 	if asked == "" {
 		asked = o.asked
@@ -79,7 +115,7 @@ func (o Outcome) result(seen reading) (name string, body []byte, err error) {
 		return "", nil, nil
 	}
 	r := mailboxwire.Result{
-		V: mailboxwire.ResultVersion, Nonce: strings.Repeat("0", 32), Request: asked, Word: word, Detail: o.Detail,
+		V: mailboxwire.ResultVersion, Nonce: strings.Repeat("0", 32), Project: project, Role: role, Request: asked, Word: word, Detail: o.Detail,
 		Branch: o.Branch, New: o.New, Origin: o.Origin,
 		Develop: seen.id, DevelopReadAt: seen.at, At: o.Time,
 	}
@@ -90,9 +126,13 @@ func (o Outcome) result(seen reading) (name string, body []byte, err error) {
 		r.Origin = ""
 	}
 	// A repeated pushed knows the runs that came later. They have results of
-	// their own, and the one of pushed stays as it was.
+	// their own, and the one of pushed stays as it was. So does the one of a word
+	// about a run: it has the runs that were known at its line.
 	if o.Word != Pushed {
 		r.Runs = newestRuns(o.Runs)
+		if o.line != nil && len(o.Runs) > 0 && len(o.line.all) > 0 {
+			r.Runs = newestRuns(o.line.all)
+		}
 	}
 	if o.Word == RunFailed || o.Word == RunBroken {
 		r.Failed = o.failed
