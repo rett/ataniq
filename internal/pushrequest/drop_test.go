@@ -250,14 +250,14 @@ func (l *lab) verdictOfBranch() []Outcome {
 	return slices.DeleteFunc(l.verdict(""), func(o Outcome) bool { return o.Word != BranchDeleted && o.Word != BranchKept })
 }
 
-// TestMergedBranchCrash ends the program at every step from the push of the
-// merge on. The next push finishes what is left, once, and so does verdict for a
-// deletion that was announced.
+// TestMergedBranchCrash ends the program at every step from recording the
+// feature verdict through the merge and deletion. The next push finishes what
+// is left, once, and so does verdict for a deletion that was announced.
 func TestMergedBranchCrash(t *testing.T) {
 	probe, _ := merged(t)
 	probe.steps = nil
 	probe.want(probe.push(), Pushed, BranchDeleted, RunStarted)
-	want := []string{"push-noted", "push-made", "push-read", "pushed-noted", "delete-noted", "delete-made", "delete-read", "delete-told", "run-seen"}
+	want := []string{"verdict-noted", "push-noted", "push-made", "push-read", "pushed-noted", "delete-noted", "delete-made", "delete-read", "delete-told", "run-seen"}
 	if !slices.Equal(probe.steps, want) {
 		t.Fatalf("steps %q, want %q", probe.steps, want)
 	}

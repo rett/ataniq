@@ -9,18 +9,25 @@
   or to contents that the owner accepted, and wants a passed test run and a
   review record that accepts exactly that merge commit before a merge goes to
   `develop`. The other owner-first files
-  that a change touches are named for the reviewer and stop nothing. A commit
-  whose test run failed is refused under every branch name. It pushes one commit id with git's lease, reads GitHub back,
-  starts the test workflow once, also when a new request asks for the same
-  commit again, and gives each outcome as one line of JSON with a fixed word. When its settings say so, it deletes a feature branch on GitHub once the
+  that a change touches are named for the reviewer and stop nothing. A failed
+  step in any job of any attempt rules out the commit under every branch name.
+  The program keeps looking for late runs and withdraws a pass when the start
+  becomes ambiguous. An incomplete listing or attempt history stops a merge
+  or restart. Every run of the commit must finish before a pass counts.
+  The program pushes one commit id with git's lease, reads GitHub back and
+  starts the test workflow once. A new request for the same branch and
+  commit settles any unfinished push first. Each outcome is one line of JSON
+  with a fixed word. When its settings say so, it deletes a feature branch once the
   merge is in `develop` there and nothing more was asked for or pushed to it.
   The commands are `check`, `push`, `push NONCE` for one request only,
   `push again COMMIT`, `verdict` and `status`.
   With `--results DIR`, for all but `check` and `status`, it also writes each
   outcome of a request as a file that `ataniq-intake deliver --kind result`
-  takes, with the nonce of the request in it, and delivers nothing itself. A file
-  with a final word that could not be written is written by the next start of
-  `push` or `verdict` with that option, and one that was written never comes back.
-  A full journal stops new pushes and is kept: what is open can still be settled.
+  takes, with the nonce of the request in it, and delivers nothing itself.
+  This includes final results found while checking other requests. A file
+  with a final word can be recovered by `push` or `verdict` with that option.
+  Keep it until the journal records its delivery nonce. The journal belongs to
+  one project, role and remote. The program checks names against the mailbox
+  rules. A full journal stops new pushes and can limit recovery.
   Nothing starts it yet and it is in no release: the coordinating lead or the
   owner builds and runs it by hand.

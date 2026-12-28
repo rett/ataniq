@@ -47,7 +47,8 @@
 //     commit, the word is unclear and nothing goes on.
 //   - A request with a new nonce for what an earlier one pushed makes no effect
 //     when GitHub's branch still stands at that commit. The journal notes it with
-//     the nonce of the earlier one, and it is answered from that one's lines.
+//     the nonce of the earlier one. Its run is checked with the other runs of
+//     the commit before giving a pass.
 //   - A start that was announced is never made again by the program, because
 //     GitHub gives a start no number of ours to ask for. Its run is looked for:
 //     the one run that a start by hand made on the branch after the runs that were
@@ -62,8 +63,9 @@
 // failed test and is final for the commit, whatever the name of the branch that
 // it was pushed to: no push of that commit, and no merge of it, is made after it.
 // That holds for every noted run, also where a start has more than one and none
-// of them can let the commit pass. A run that ended in any other way gave no
-// verdict, and may be repeated.
+// of them can let the commit pass. A pass waits for every run to end and
+// every attempt to be read. An incomplete listing or history stops a new
+// start too.
 //
 // # What is shown
 //
@@ -85,8 +87,8 @@
 // fitted names of the jobs that did not pass, and GitHub's develop as it was
 // read. It notes too for which request a result is wanted, and each file once it
 // is whole on the disk. So a later start writes the same file when a final word has
-// none yet, and never again one that was written: somebody may have taken it away
-// for its delivery. The names of the jobs come
+// none yet. A result noted as written stays delivered. A missing pass first
+// needs another check of every run of the commit. The names of the jobs come
 // from the workflow file of the commit and leave this package only in the small
 // alphabet of a result. A result that cannot be written changes nothing: the
 // error waits in [Program.ResultsErr] until the command is done. Nothing here

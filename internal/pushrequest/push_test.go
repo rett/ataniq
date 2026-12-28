@@ -545,7 +545,7 @@ func TestTestedFeature(t *testing.T) {
 		l.request(two)
 		l.want(l.push(), Pushed, RunStarted)
 		l.gh.end("success")
-		l.want(l.verdict(two.New), RunWaits, RunPassed)
+		l.want(l.verdict(two.New), RunWaits, RunWaits)
 		d := Request{Version: 1, Kind: KindDevelop, Branch: "develop", Old: l.develop, Head: two.New, Feature: two.Branch, New: l.merge(l.develop, two.New)}
 		l.collect(DevelopNextBranch, d.New)
 		l.record(d, 0)

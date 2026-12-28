@@ -112,7 +112,7 @@ func (s *Settings) check() error {
 	if s.Version != 1 {
 		return errors.New("version is not 1")
 	}
-	if !mirror.ValidName(s.Project) || !mirror.ValidName(s.Role) {
+	if !mirror.ValidName(s.Project) || !mirror.ValidName(s.Role) || !mailText(s.Project) || !mailText(s.Role) {
 		return errors.New("project or role is not a name")
 	}
 	for _, p := range [][2]string{
@@ -141,6 +141,9 @@ func (s *Settings) check() error {
 		return errors.New("jobs must name 1 to 50 jobs")
 	}
 	for i, j := range s.Jobs {
+		if !mailText(j) {
+			return errors.New("jobs holds a name the mailbox refuses")
+		}
 		if j == "" || len(j) > 200 || strings.TrimSpace(j) != j || slices.Contains(s.Jobs[:i], j) {
 			return errors.New("jobs holds an empty, too long or repeated name")
 		}

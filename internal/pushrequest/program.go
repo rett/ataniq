@@ -89,7 +89,7 @@ func (p *Program) say(o Outcome) error {
 // writable set the caller holds the lock, and what killed starts left is
 // removed.
 func (p *Program) open(ctx context.Context, writable bool) (*session, error) {
-	j, err := openJournal(p.s.Journal, writable, p.now)
+	j, err := openJournal(p.s, writable, p.now)
 	if err != nil {
 		return nil, err
 	}
@@ -218,8 +218,10 @@ func (p *Program) Check(ctx context.Context) error {
 // Status gives out how each noted request stands, and for a pushed merge what
 // became of the branch of its feature, from the journal alone. With
 // a commit it gives only the requests that name it as the commit to push.
-func (p *Program) Status(commit string) error {
-	j, err := openJournal(p.s.Journal, false, p.now)
+func (p Program) Status(commit string) error {
+	// Status is read-only even when the caller enabled results for writes.
+	p.results = nil
+	j, err := openJournal(p.s, false, p.now)
 	if err != nil {
 		return p.finish(Outcome{}, err)
 	}
@@ -240,11 +242,19 @@ func (p *Program) Status(commit string) error {
 		if r.same != nil {
 			by = r.same
 		}
-		if n := len(by.starts); by.pushed && n > 0 {
-			if by.failed() {
-				o.Word = RunFailed
-			} else if w := by.starts[n-1].word; w != "" {
-				o.Word = w
+		if by.pushed {
+			if failed := j.state.failure(by.New); failed != nil {
+				failed.into(&o)
+			} else if n := len(by.starts); n > 0 {
+				st := by.starts[n-1]
+				switch {
+				case st.word == RunPassed && j.state.held[by.New]:
+					o.Word, o.Detail = RunWaits, "running"
+				case st.word != "":
+					o.Word, o.Detail = st.word, st.line.Detail
+				case st.many:
+					o.Word, o.Detail = RunBroken, "more-than-one"
+				}
 			}
 		}
 		if err := p.say(o); err != nil {

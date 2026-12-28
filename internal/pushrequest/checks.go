@@ -25,6 +25,8 @@ type session struct {
 	// known is the commit whose content the scan took as already public, or ""
 	// when it scanned everything.
 	known string
+	// One reading per commit while its set of pushes stays unchanged.
+	decisions map[string]decision
 }
 
 // readRequest is the first half of check a: the form of the newest commit of
@@ -287,10 +289,8 @@ func (r Request) tested() string {
 // feature was pushed by this program at exactly head, and a run is noted for
 // it: that request is returned, and nil for a feature.
 func (s *session) localRun() (*request, error) {
-	for _, r := range s.j.state.pushedCommit(s.req.tested()) {
-		if st := r.failedStart(); st != nil {
-			return nil, &refusal{word: RunFailed, detail: "test", runs: r.runIDs(), failed: st.line.Failed}
-		}
+	if failed := s.j.state.failure(s.req.tested()); failed != nil {
+		return nil, failed
 	}
 	if s.req.Kind != KindDevelop {
 		return nil, nil

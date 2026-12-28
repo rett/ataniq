@@ -117,9 +117,11 @@ func noon() time.Time { return time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC) }
 func TestJournal(t *testing.T) {
 	const id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	const nonce = "7d1f0c52a9e84b36a5c3e2f10b9d8e76"
+	settings := sampleSettings(t.TempDir())
 	intent := entry{Event: evPushIntent, Nonce: nonce, Blob: "b1", Kind: KindFeature, Branch: "feature/a", Old: noneID, New: id}
 	dir := t.TempDir()
-	if _, err := openJournal(dir, true, noon); err == nil {
+	settings.Journal = dir
+	if _, err := openJournal(settings, true, noon); err == nil {
 		t.Fatal("a folder that others can open is accepted")
 	}
 	if err := os.Chmod(dir, 0o700); err != nil {
@@ -127,7 +129,7 @@ func TestJournal(t *testing.T) {
 	}
 	open := func(writable bool) *journal {
 		t.Helper()
-		j, err := openJournal(dir, writable, noon)
+		j, err := openJournal(settings, writable, noon)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -167,7 +169,7 @@ func TestJournal(t *testing.T) {
 		t.Error("an end without a beginning is accepted")
 	}
 	// That line is in the file and every later start stops at it.
-	if _, err := openJournal(dir, true, noon); err == nil {
+	if _, err := openJournal(settings, true, noon); err == nil {
 		t.Error("a journal with a line that makes no sense is accepted")
 	}
 	data, err := os.ReadFile(name)
@@ -227,7 +229,7 @@ func TestJournal(t *testing.T) {
 		if err := os.WriteFile(name, []byte(text), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := openJournal(dir, true, noon); err == nil {
+		if _, err := openJournal(settings, true, noon); err == nil {
 			t.Errorf("%s is accepted", what)
 		}
 	}

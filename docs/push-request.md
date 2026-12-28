@@ -50,9 +50,10 @@ ataniq-push-request --settings FILE status [COMMIT]
 - `check` makes the checks that need this machine only. It opens no key and no
   token, uses no network and adds no line to the journal. The scanners run. It
   also names [the files for the reviewer](#the-files-for-the-reviewer).
-- `push` makes all checks and then the push. For a request that is done it gives
-  the noted outcome and does nothing, but for a merged branch that is still there
-  (see [below](#the-branch-of-a-merged-feature)).
+- `push` makes all checks and then the push. A repeat gives the noted outcome,
+  checks the runs again and finishes any open work, including deletion of a
+  [merged branch](#the-branch-of-a-merged-feature). It never repeats a
+  confirmed push.
 - `push NONCE` is `push` for the request with this nonce only. When the newest
   request on the branch has another one, nothing is pushed or noted and no result is
   written. The word is `no-request` with the detail `other-nonce`.
@@ -115,6 +116,15 @@ an unknown, repeated or missing key is refused.
 | `workflow`, `jobs` | The file name of the test workflow in `.github/workflows/`, and the names of the jobs that must have passed |
 | `delete_merged` | `true` or `false`: whether [a merged feature branch is deleted](#the-branch-of-a-merged-feature) on GitHub |
 | `secret_scan`, `name_scan` | The two scanners: a command with an absolute path, and the form of its report |
+
+Every journal line names the project, role and remote. Every command,
+including `status`, refuses a nonempty journal without that binding or with
+a different one. Keep the journal with its original settings.
+
+The mailbox checks project, role, feature and configured job names for
+forged headers. Case and punctuation do not hide `ataniq-msg`. The program
+refuses these names even without `--results`. It leaves a fitted job name
+out of a result if including it would form that marker.
 
 The workflow must allow a start by hand (`workflow_dispatch`) and must run by
 itself on a push to `develop`.
@@ -316,7 +326,7 @@ They run in this order, and the first that does not pass ends the push.
 | h | A new feature branch contains GitHub's `develop` | `not-forward` |
 | i | All of `.github/` and each file that `judged_paths` covers are as on GitHub's `develop`, or the owner accepted the content | `owner-first` |
 | j | No run of the commit (of `head` for `develop`) failed a test, whatever branch this program pushed it to | `run-failed` |
-| j | `develop` only: this program pushed `head` as that feature, and its run passed with all named jobs | `no-run`, `run-broken`, `run-waits` |
+| j | For `develop`, every run of `head` on every branch has ended, every attempt was read, and the run of the requested feature passed with all named jobs | `no-run`, `run-broken`, `run-waits`, `not-read` |
 | k | `develop` only: a [review record](#the-review-record) for exactly this merge exists and accepts it, with nothing high open | `review-open` |
 | l | A feature holds no merge into `develop` that is still on its way | `develop-open` |
 
@@ -417,9 +427,11 @@ message to the reader. `for_review` names
 
 **The same commit asked for again.** A request with a new nonce for a commit that
 this program already pushed to that branch is answered like a repeat of the
-earlier request, as long as GitHub's branch stands at that commit: `pushed`, and
-then what the journal knows of its run. Both have the new nonce, and so has each
-later word about that commit. Nothing is pushed and no run is started a second
+earlier request, as long as GitHub's branch stands at that commit. After
+checking the nonce, the program first settles any unfinished push of the
+same commit to that branch. It gives `pushed` and then the state of its
+run, checked across all pushes of the commit. Both have the new nonce,
+and so has each later word about that push. Nothing is pushed and no run is started a second
 time. The journal notes the new nonce as used, with the earlier one. What the new
 request says of `old`, `head` and `feature` is not looked at then: the outcome
 shows what was pushed. When GitHub holds another commit, or when somebody else
@@ -453,8 +465,10 @@ always, and the lead matches an answer to its request by it. `NONCE` is made of
 the content alone: the first 32 hex digits of the SHA-256 of the file as it is
 with 32 zeros for its own `nonce`. So the same outcome always gives the same file,
 and any other outcome, or the same one of another request, gives another file. A
-second delivery of the same file does no harm. After its delivery you can remove
-a file: the journal notes that it was written, and no start writes it again.
+second delivery of the same file does no harm. Remove a delivered file backed by the
+journal only once its `result-written` line is durable. Removing it too soon can bring it back
+with the same bytes and delivery nonce. After a crash or write error leave
+the file in place and run `verdict` with `--results` before removing it.
 
 **No file** comes from `ready`, `no-request` and `busy`, and from an outcome that
 belongs to no request: a commit that no request names, a stop before the request
@@ -509,7 +523,11 @@ refusal that ends its request. You need not know which commit it was.
   and its note in the journal.
 - It writes only what a start with `--results` was to give out. What a start without
   the option noted is not made up for.
-- A `run-passed` is left out when another run of that commit failed since.
+- When checking one request gives a final word for another, that result
+  is owed to the other request too. The same command writes it.
+- Before writing a missing `run-passed`, the program checks the commit again.
+  An unreadable or unfinished run holds the pass. A failed run or a start
+  that has become ambiguous rules it out.
 - Any other word is not final. Start the same command again for it. `run-started` is
   said only once: use `verdict` for the state of the run.
 
@@ -610,6 +628,12 @@ moves on to another content of that path, or the older one stays accepted.
   again. When it stays `not-made`, GitHub refuses the deletion, for example by a
   branch rule. Then, and for the other details, look at the branch and delete it
   by hand if it should go.
+- **One commit under several names.** The program checks every run it
+  found for that commit before it records or reports a pass. A run still
+  working on another branch holds the pass, even when the program cannot
+  tell which of several runs it started. A failure is final under every
+  name and nonce. `status` applies the same rule to the journal alone.
+  Bare `verdict` checks old passes again and leaves unchanged ones out.
 - **`run-broken`.** Look at the run, then `push again COMMIT`. All run ids stay
   noted. If any of them failed a test, the commit stays failed.
 - **A start without a run.** GitHub gives a start no number that the program
@@ -619,6 +643,15 @@ moves on to another content of that path, or the older one stays accepted.
   (`more-than-one`). But `verdict` asks GitHub about both, and one that failed a
   test fails the commit. While a noted run is still at work, a later one that
   passed does not count yet: the word is `run-waits`.
+- **A late listing.** There is no time limit on looking again. Each fresh
+  verdict checks the ids above the highest one seen before the start,
+  through the highest one seen before the next start on that branch,
+  even for a different request.
+  The newest window stays open. Even after ten minutes or a pass, a run
+  can appear late. The program keeps every id it sees. A second candidate
+  takes back a pass. For a push to `develop` it looks by commit.
+  If ten pages of 100 runs cannot cover the interval, or the listing is
+  incomplete, the program refuses the verdict with `not-read`.
 - **A run on `develop` that never comes.** A commit message can tell GitHub to
   skip the runs of a push. The word becomes `run-broken` (`start-lost`).
 - **`stopped` with an error about the journal.** The journal is never repaired
@@ -626,8 +659,10 @@ moves on to another content of that path, or the older one stays accepted.
   journal, and do not move it away: it is what makes a push happen once.
 - **`stopped` because the journal is full.** It holds at most 64 MiB. In the last 1 MiB
   `push` and `push again` stop before they do anything. Keep the journal, stop pushing,
-  and settle what is open with `verdict`. `status` and `check` work as before. There is
-  no command yet that starts a new journal: that needs a change of this program.
+  and try to settle what is open with `verdict`. The reserve can run out before
+  every request is settled. If it does, preserve the journal. Further settlement
+  needs an explicit recovery procedure. There is no command to replace it.
+  `status` and `check` can still read it.
 
 ## Limits
 
@@ -643,10 +678,17 @@ moves on to another content of that path, or the older one stays accepted.
   looks at new files beside programs.
 - A scanner is as good as its command. It gets file contents as they are stored,
   so text in a packed file or in another encoding may pass it.
+- A failed step in **any** job fails the commit, even when the job is
+  optional, unnamed in the settings or allowed to fail, and even if the job
+  or workflow reports success.
 - A run that breaks without a failed step counts as no verdict. A test that hangs
   until GitHub ends the job therefore reads `run-broken` and not `run-failed`.
 - An attempt that somebody repeated on GitHub's pages is judged together with the
-  earlier ones, up to 20 of them. A failed one stays a failure.
+  earlier ones. A failed one stays a failure. More than 20 attempts, an
+  incomplete history or a job listing that cannot be read in full gives
+  `not-read`. That stops the merge and forbids another start.
+- A change to the reason for a broken run or the list of failed jobs in its
+  result gets its own journal line and time.
 - The settings, the journal, the review record and the acceptance file are as
   safe as the account that owns them.
 - Linux only.

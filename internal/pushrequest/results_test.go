@@ -142,6 +142,7 @@ func TestResults(t *testing.T) {
 		prepare func(l *lab) string // returns the nonce of the request
 		act     func(l *lab) []Outcome
 		words   []Word
+		feature mailboxwire.Word // final result also owed to the tested feature
 		detail  string
 		noted   bool // the outcome comes from the journal
 		develop bool // GitHub's develop was read
@@ -219,7 +220,7 @@ func TestResults(t *testing.T) {
 			r := l.tested("one")
 			l.gh.end("failure")
 			return r.Nonce
-		}, act: push, words: []Word{RunFailed}, detail: "test", noted: true, develop: true, failed: []string{"suite"}},
+		}, act: push, words: []Word{RunFailed}, feature: mailboxwire.WordRunFailed, detail: "test", noted: true, develop: true, failed: []string{"suite"}},
 		"a merge that waits for a run": {prepare: func(l *lab) string {
 			r := l.tested("one")
 			l.gh.runs[0].attempts[0] = fakeAttempt{status: "queued"}
@@ -229,7 +230,7 @@ func TestResults(t *testing.T) {
 			r := l.tested("one")
 			l.record(r, 1)
 			return r.Nonce
-		}, act: push, words: []Word{ReviewOpen}, detail: "high-open", noted: true, develop: true},
+		}, act: push, words: []Word{ReviewOpen}, feature: mailboxwire.WordRunPassed, detail: "high-open", noted: true, develop: true},
 		"a merge on its way": {prepare: func(l *lab) string {
 			d := l.tested("one")
 			r := Request{Kind: KindFeature, Branch: "feature/two", Old: noneID, New: l.commit(d.New, map[string]string{"two": "2\n"}, "two")}
@@ -246,14 +247,14 @@ func TestResults(t *testing.T) {
 			r := l.tested("one")
 			l.gh.add(eventPush, "develop", r.New)
 			return r.Nonce
-		}, act: push, words: []Word{Pushed, BranchDeleted, RunStarted}, noted: true, develop: true},
+		}, act: push, words: []Word{Pushed, BranchDeleted, RunStarted}, feature: mailboxwire.WordRunPassed, noted: true, develop: true},
 		"a merged branch that stays": {prepare: func(l *lab) string {
 			l.s.DeleteMerged = true
 			r := l.tested("one")
 			l.gh.add(eventPush, "develop", r.New)
 			l.github(r.Feature, l.commit(r.Head, map[string]string{"x": "x\n"}, "somebody else"))
 			return r.Nonce
-		}, act: push, words: []Word{Pushed, BranchKept, RunStarted}, detail: "other-commit", noted: true, develop: true},
+		}, act: push, words: []Word{Pushed, BranchKept, RunStarted}, feature: mailboxwire.WordRunPassed, detail: "other-commit", noted: true, develop: true},
 		"GitHub is away": {prepare: func(l *lab) string {
 			r := l.feature("one", oneFile)
 			l.must(os.Rename(l.far, l.far+".away"))
@@ -285,13 +286,21 @@ func TestResults(t *testing.T) {
 			l.want(out, tc.words...)
 			after := l.files()
 			fresh := map[Word]mailboxwire.Result{}
+			extra := 0
 			for name := range after {
 				if _, old := before[name]; !old {
 					r := l.result(name)
+					if r.Request != nonce {
+						if tc.feature == "" || r.Word != tc.feature || r.Request != l.nonce() || r.Branch != "feature/one" || r.New != out[0].Head || !slices.Equal(r.Runs, []int64{1001}) {
+							t.Fatalf("unexpected result %+v", r)
+						}
+						extra++
+						continue
+					}
 					fresh[Word(r.Word)] = r
 				}
 			}
-			if len(fresh) != len(tc.words) || len(after) != len(before)+len(tc.words) {
+			if (tc.feature != "" && extra != 1) || len(fresh) != len(tc.words) || len(after) != len(before)+len(tc.words)+extra {
 				t.Fatalf("%d new files for %q: %+v", len(after)-len(before), tc.words, fresh)
 			}
 			for _, o := range out {
