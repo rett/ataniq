@@ -13,6 +13,13 @@ import (
 	"testing"
 )
 
+// The samples of a new lead with each kind of settings, and its agent.
+const (
+	dlakLeadAgent  = "claude"
+	dlakTestFolder = "golden-claude"
+	dlakWorkFolder = "golden-claude-work"
+)
+
 // The option --settings of the agent kit: test, the default, or work, the pack's
 // second settings file, for a Claude lead that may run every shell command, in
 // either mode. An update never changes the kind without the option.

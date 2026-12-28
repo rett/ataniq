@@ -27,10 +27,10 @@ func dlakInstalledSum(t *testing.T, golden string) string {
 	if !strings.HasPrefix(golden, "golden-update-") {
 		return ""
 	}
-	dir := "golden-claude"
+	dir := dlakTestFolder
 	switch golden {
 	case "golden-update-test", "golden-update-work-kept":
-		dir = "golden-claude-work"
+		dir = dlakWorkFolder
 	case "golden-update-version":
 		dir = "sample-update"
 	case "golden-update-unknown":
@@ -81,8 +81,8 @@ func TestDevLaunchAgentKitPlan(t *testing.T) {
 	}
 	for _, c := range []struct{ name, installed, option string }{
 		{"new", "", ""},
-		{"test", "golden-claude", ""},
-		{"work", "golden-claude-work", "test"},
+		{"test", dlakTestFolder, ""},
+		{"work", dlakWorkFolder, "test"},
 		{"version", "sample-update", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -91,7 +91,7 @@ func TestDevLaunchAgentKitPlan(t *testing.T) {
 			stop := dlakWriteStop
 			if c.installed == "" {
 				r = dlakRoot(t, "", dlakRootOpts{})
-				args = []string{"write", r, r + "/out", "claude"}
+				args = []string{"write", r, r + "/out", dlakLeadAgent}
 			} else {
 				b := dlakRead(t, dlakSamples+"/"+c.installed+"/lead.json")
 				r, _ = dlakUpdateRoot(t, dlakRootOpts{}, b)
@@ -140,9 +140,9 @@ func TestDevLaunchAgentKitPlan(t *testing.T) {
 			dlakRemove(t, file)
 			dlakWrite(t, file, dlakXOut(t, r+"/out", "lead.json"))
 			check("after success", false)
-			other := "golden-claude-work"
+			other := dlakWorkFolder
 			if c.name == "work" {
-				other = "golden-claude"
+				other = dlakTestFolder
 			}
 			dlakWrite(t, file, string(dlakRead(t, dlakSamples+"/"+other+"/lead.json")))
 			check("other settings", false)
@@ -154,13 +154,13 @@ func TestDevLaunchAgentKitPlan(t *testing.T) {
 // versions are valid for the requested update.
 func TestDevLaunchAgentKitPlanChangedDuringRead(t *testing.T) {
 	dlakUnprivileged(t)
-	r, dir := dlakUpdateRoot(t, dlakRootOpts{}, dlakRead(t, dlakSamples+"/golden-claude/lead.json"))
+	r, dir := dlakUpdateRoot(t, dlakRootOpts{}, dlakRead(t, dlakSamples+"/"+dlakTestFolder+"/lead.json"))
 	p := dlakQuiet(t)
 	awk, err := exec.LookPath("awk")
 	if err != nil {
 		t.Fatal(err)
 	}
-	body := testShebang + "for arg; do if [ \"$arg\" = '" + dir + "/lead.json' ]; then cp '" + filepath.Join(root(t), dlakSamples, "golden-claude-work/lead.json") + "' \"$arg\" || exit 1; fi; done\n" + dlakExecReal(awk) + " \"$@\"\n"
+	body := testShebang + "for arg; do if [ \"$arg\" = '" + dir + "/lead.json' ]; then cp '" + filepath.Join(root(t), dlakSamples, dlakWorkFolder+"/lead.json") + "' \"$arg\" || exit 1; fi; done\n" + dlakExecReal(awk) + " \"$@\"\n"
 	dlakWrite(t, filepath.Join(p.dir, "awk"), body)
 	text, code := dlakRun(t, dlakRunOpts{plain: p}, "--self-test", "update", r, r+"/out", "fresh", "test")
 	if code != 2 || text != "refused: installed lead.json changed or could not be read\n" {
