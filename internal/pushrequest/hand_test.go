@@ -161,8 +161,8 @@ func TestHandRunAfterPass(t *testing.T) {
 	}
 }
 
-// TestListingsDisagree: a run that one listing of GitHub shows and another does
-// not is never lost, and never makes a pass.
+// TestListingsDisagree: a listing that lacks a run hides no hand run and does not
+// settle which of two runs is the program's own.
 func TestListingsDisagree(t *testing.T) {
 	t.Run("a hand run only by branch", func(t *testing.T) {
 		l := newLab(t)
@@ -205,11 +205,12 @@ func TestListingsDisagree(t *testing.T) {
 			if !strings.HasSuffix(q.URL.Path, "/ci.yml/runs") || q.URL.Query().Get("branch") != "" {
 				return false
 			}
-			total, run := 2, l.gh.runs[1].ghRun
+			// A run came in between the pages, so the second repeats a row.
+			total, runs := 2, []ghRun{l.gh.runs[1].ghRun}
 			if q.URL.Query().Get("page") == "2" {
-				total, run = 3, l.gh.runs[0].ghRun
+				total, runs = 3, []ghRun{l.gh.runs[1].ghRun, l.gh.runs[0].ghRun}
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": total, "workflow_runs": []ghRun{run}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": total, "workflow_runs": runs})
 			return true
 		}
 		l.refused(l.verdict(r.New), NotRead, "runs")
@@ -266,6 +267,83 @@ func TestOlderRequestSettled(t *testing.T) {
 	if !slices.ContainsFunc(out, func(o Outcome) bool { return o.Word == RunFailed }) {
 		t.Fatalf("verdict %+v", out)
 	}
+}
+
+// TestRunSeenBeforePushSettled: a crash came between a push and its line. A run of the
+// commit that is seen before the push is settled stays known.
+func TestRunSeenBeforePushSettled(t *testing.T) {
+	l := newLab(t)
+	a := l.feature("one", map[string]string{"x": "x"})
+	l.want(l.push(), Pushed, RunStarted)
+	l.gh.end("success")
+	b := Request{Kind: KindFeature, Branch: a.Branch, Old: a.New, New: l.commit(a.New, map[string]string{"y": "y"}, "more")}
+	l.collect(b.Branch, b.New)
+	l.request(b)
+	l.stop = "push-made"
+	l.run(func(p *Program) error { return p.Push(context.Background(), "") })
+	l.stop = ""
+	l.hand(b.Branch, b.New, "failure")
+	l.verdict(a.New)
+	l.gh.unlisted = func(_ bool, id int64) bool { return id == l.byHand }
+	l.want(l.push(), Pushed, RunFailed)
+}
+
+// TestStaleAttempt: once a newer attempt was named, answers that know only the
+// older one give no pass, in the verdict or in the status.
+func TestStaleAttempt(t *testing.T) {
+	for _, byCommit := range []bool{true, false} {
+		l := newLab(t)
+		r := l.feature("one", map[string]string{"x": "x"})
+		l.want(l.push(), Pushed, RunStarted)
+		l.gh.end("success")
+		l.want(l.verdict(r.New), RunPassed)
+		old := l.gh.runs[0].ghRun
+		old.Attempt, old.Status, old.Conclusion = 1, "completed", "success"
+		l.gh.runs[0].attempts = append(l.gh.runs[0].attempts, fakeAttempt{status: "completed", conclusion: "failure",
+			jobs: []ghJob{job("suite", "failure", "success", "failure"), job("tags", "success", "success")}})
+		named := false
+		l.gh.onAny = func(w http.ResponseWriter, q *http.Request) bool {
+			switch {
+			case strings.HasSuffix(q.URL.Path, "/runs/1001"):
+				_ = json.NewEncoder(w).Encode(old)
+				return true
+			case strings.HasSuffix(q.URL.Path, "/ci.yml/runs"):
+				if !named && (q.URL.Query().Get("branch") == "") == byCommit {
+					named = true
+					return false
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "workflow_runs": []ghRun{old}})
+				return true
+			}
+			return false
+		}
+		l.refused(l.verdict(r.New), NotRead, "runs")
+		for _, o := range l.do(func(p *Program) error { return p.Status(r.New) }) {
+			if o.Word == RunPassed {
+				t.Errorf("status %+v", o)
+			}
+		}
+		l.gh.onAny = nil
+		l.want(l.verdict(r.New), RunFailed)
+	}
+}
+
+// TestCandidatesInOneLine: a crash after the first line about two runs loses
+// neither.
+func TestCandidatesInOneLine(t *testing.T) {
+	l := newLab(t)
+	r := l.feature("one", map[string]string{"x": "x"})
+	l.gh.hidden = true
+	l.want(l.push(), Pushed, RunWaits)
+	l.gh.end("failure")
+	l.hand(r.Branch, r.New, "success")
+	l.gh.hidden = false
+	l.gh.unlisted = func(byCommit bool, _ int64) bool { return !byCommit }
+	l.stop = "run-seen"
+	l.run(func(p *Program) error { return p.Verdict(context.Background(), r.New) })
+	l.stop = ""
+	l.gh.unlisted = func(_ bool, id int64) bool { return id == 1001 }
+	l.want(l.verdict(r.New), RunFailed)
 }
 
 // TestMergePushedTwice: somebody set develop back, and the second push of the

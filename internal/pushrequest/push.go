@@ -369,6 +369,9 @@ func (s *session) start(ctx context.Context, r *request) error {
 			e.After = max(e.After, id)
 		}
 	}
+	for _, id := range s.j.state.otherRuns(r.New) {
+		e.After = max(e.After, id)
+	}
 	if err := s.j.note(e); err != nil {
 		return err
 	}
@@ -455,6 +458,7 @@ func (s *session) find(ctx context.Context, a *api, r *request) (bool, error) {
 	if r.Kind == KindDevelop {
 		runs, err := a.runs(ctx, eventPush, r.Branch, r.New, 0)
 		readErr = err
+		s.saw(runs...)
 		if err := s.noteRuns(r, 0, runs); err != nil {
 			return false, err
 		}
@@ -502,6 +506,7 @@ func (latest *start) owner(run ghRun) *start {
 }
 
 func (s *session) keepRuns(latest *start, runs []ghRun) error {
+	s.saw(runs...)
 	byStart := map[*start][]ghRun{}
 	for _, run := range runs {
 		if st := latest.owner(run); st != nil && st.word != RunFailed {
@@ -719,7 +724,7 @@ func (p *Program) Verdict(ctx context.Context, commit string) error {
 			decisions[r.New] = d
 		}
 		v, err := d.by[r], d.err
-		if done[r] == RunFailed || (done[r] == RunPassed && (v.word == RunPassed || (!r.failed() && s.j.state.failure(r.New) != nil))) {
+		if done[r] == RunFailed || (done[r] == RunPassed && ((err == nil && v.word == RunPassed) || (!r.failed() && s.j.state.failure(r.New) != nil))) {
 			continue
 		}
 		any = true

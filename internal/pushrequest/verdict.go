@@ -29,7 +29,7 @@ func (s *session) verdictOf(ctx context.Context, commit string, mine *request) (
 	return by[mine], err
 }
 
-// errAgain means that the second listing showed what the first one did not.
+// errAgain means that a new candidate or a newer attempt overtook the reading.
 var errAgain = errors.New("the runs changed while they were read")
 
 func (s *session) decide(ctx context.Context, commit string, by map[*request]judged) error {
@@ -47,10 +47,10 @@ func (s *session) decideOnce(ctx context.Context, commit string, by map[*request
 		return failed
 	}
 	requests := state.pushedCommit(commit)
-	listed, attempts := map[string]bool{}, map[int64]int{}
+	listed := map[string]bool{}
 	pending := false
 	hold := func(r *request, err error) error {
-		if !errors.Is(err, errAgain) && s.j.writable && !state.held[commit] {
+		if s.j.writable && !state.held[commit] {
 			if holdErr := s.j.note(entry{Event: evHold, Nonce: r.Nonce}); holdErr != nil {
 				return holdErr
 			}
@@ -58,7 +58,7 @@ func (s *session) decideOnce(ctx context.Context, commit string, by map[*request
 		return err
 	}
 	for _, r := range requests {
-		v, working, err := s.inspect(ctx, r, listed, attempts)
+		v, working, err := s.inspect(ctx, r, listed)
 		if err != nil {
 			return hold(r, err)
 		}
@@ -69,7 +69,7 @@ func (s *session) decideOnce(ctx context.Context, commit string, by map[*request
 		pending = pending || working
 	}
 	if len(requests) > 0 {
-		working, err := s.inspectOther(ctx, requests, attempts)
+		working, err := s.inspectOther(ctx, requests)
 		if err != nil {
 			return hold(requests[0], err)
 		}
@@ -106,7 +106,18 @@ func (s *session) decideOnce(ctx context.Context, commit string, by map[*request
 	return nil
 }
 
-// ownRuns returns the runs of the commit that its starts have.
+// saw keeps the newest attempt of each run that any answer named. A later
+// answer that knows less is not the state of the run.
+func (s *session) saw(runs ...ghRun) {
+	if s.attempts == nil {
+		s.attempts = map[int64]int{}
+	}
+	for _, run := range runs {
+		s.attempts[run.ID] = max(s.attempts[run.ID], run.Attempt)
+	}
+}
+
+// ownRuns returns the runs that the starts of the commit have.
 func (s *state) ownRuns(commit string) map[int64]bool {
 	own := map[int64]bool{}
 	for _, r := range s.pushedCommit(commit) {
@@ -119,21 +130,35 @@ func (s *state) ownRuns(commit string) map[int64]bool {
 	return own
 }
 
-// keepOther journals the runs of a pushed commit that none of its starts has,
-// and returns all that are known.
-func (s *session) keepOther(commit string, runs []ghRun) ([]int64, error) {
-	requests := s.j.state.pushedCommit(commit)
-	if len(requests) == 0 || s.j.state.failure(commit) != nil {
-		return nil, nil
-	}
+// otherRuns returns the runs that any request for the commit keeps beside its
+// starts. Which request keeps them can change when an older push turns out to
+// have been made.
+func (s *state) otherRuns(commit string) []int64 {
 	var ids []int64
-	// An older request can turn out to be pushed after a newer one kept some.
-	for _, r := range requests {
-		if r.other != nil {
+	for _, r := range s.order {
+		if r.New == commit && r.other != nil {
 			ids = append(ids, r.other.runs...)
 		}
 	}
-	own := s.j.state.ownRuns(commit)
+	slices.Sort(ids)
+	return slices.Compact(ids)
+}
+
+// keepOther journals the runs of a commit that none of its starts has, and
+// returns all that are known. A push whose end is not known yet can have
+// brought the commit to GitHub, so its request keeps them too.
+func (s *session) keepOther(commit string, runs []ghRun) ([]int64, error) {
+	state := &s.j.state
+	var keeper *request
+	if requests := state.pushedCommit(commit); len(requests) > 0 {
+		keeper = requests[0]
+	} else if i := slices.IndexFunc(state.order, func(r *request) bool { return r.open && r.New == commit }); i >= 0 {
+		keeper = state.order[i]
+	}
+	if keeper == nil || state.failure(commit) != nil {
+		return nil, nil
+	}
+	ids, own := state.otherRuns(commit), state.ownRuns(commit)
 	for _, run := range runs {
 		if !own[run.ID] {
 			ids = append(ids, run.ID)
@@ -141,7 +166,6 @@ func (s *session) keepOther(commit string, runs []ghRun) ([]int64, error) {
 	}
 	slices.Sort(ids)
 	ids = slices.Compact(ids)
-	keeper := requests[0]
 	if len(ids) == 0 || (keeper.other != nil && slices.Equal(ids, keeper.other.runs)) {
 		return ids, nil
 	}
@@ -152,34 +176,36 @@ func (s *session) keepOther(commit string, runs []ghRun) ([]int64, error) {
 // starts, on whatever branch and however they were started. It asks GitHub by
 // commit, so that no run is left out because of where or when it was made. It
 // reports whether one of them is still at work, and journals one that failed.
-// attempts holds what was read of the runs of the starts. When this later
-// listing shows more, the answer is errAgain.
-func (s *session) inspectOther(ctx context.Context, requests []*request, attempts map[int64]int) (bool, error) {
+func (s *session) inspectOther(ctx context.Context, requests []*request) (bool, error) {
 	a, err := s.p.api()
 	if err != nil {
 		return false, err
 	}
 	keeper := requests[0]
 	runs, readErr := a.runs(ctx, "", "", keeper.New, 0)
-	again := false
-	own := s.j.state.ownRuns(keeper.New)
-	for _, run := range runs {
-		if own[run.ID] {
-			again = again || run.Attempt > attempts[run.ID]
-			continue
-		}
-		// The listing by branch can lag behind this one.
-		if st := s.j.state.latest[run.HeadBranch].owner(run); run.Event == eventStart && st != nil && st.request.New == run.HeadSHA {
-			if err := s.noteRuns(st.request, st.index, []ghRun{run}); err != nil {
-				return false, err
-			}
-			again = true
-		}
-	}
-	// Even an incomplete listing can show a run that must not be forgotten.
+	// All ids go into one line first, even those of an incomplete listing, so
+	// that no crash leaves some of them out.
 	ids, err := s.keepOther(keeper.New, runs)
 	if err != nil {
 		return false, err
+	}
+	again := false
+	own := s.j.state.ownRuns(keeper.New)
+	joins := map[*start][]ghRun{}
+	for _, run := range runs {
+		if own[run.ID] {
+			again = again || run.Attempt > s.attempts[run.ID]
+		} else if st := s.j.state.latest[run.HeadBranch].owner(run); run.Event == eventStart && st != nil && st.request.New == run.HeadSHA {
+			// The listing by branch can lag behind this one.
+			joins[st] = append(joins[st], run)
+		}
+	}
+	s.saw(runs...)
+	for st, runs := range joins {
+		if err := s.noteRuns(st.request, st.index, runs); err != nil {
+			return false, err
+		}
+		again = true
 	}
 	if readErr != nil {
 		return false, notRead(ctx, "runs")
@@ -199,6 +225,9 @@ func (s *session) inspectOther(ctx context.Context, requests []*request, attempt
 		if v.word == RunFailed {
 			return false, s.record(keeper, keeper.other, id, &v)
 		}
+		if v.newest < s.attempts[id] {
+			return false, errAgain
+		}
 		pending = pending || v.word == RunWaits
 	}
 	return pending, nil
@@ -206,7 +235,7 @@ func (s *session) inspectOther(ctx context.Context, requests []*request, attempt
 
 // inspect keeps the newest start's word and reports work still in progress
 // separately. Even an ambiguous or superseded start can hold or fail a pass.
-func (s *session) inspect(ctx context.Context, r *request, listed map[string]bool, attempts map[int64]int) (judged, bool, error) {
+func (s *session) inspect(ctx context.Context, r *request, listed map[string]bool) (judged, bool, error) {
 	if len(r.starts) == 0 && r.Kind == KindFeature {
 		return judged{word: NoRun, detail: "not-started"}, false, nil
 	}
@@ -241,7 +270,6 @@ func (s *session) inspect(ctx context.Context, r *request, listed map[string]boo
 			if err != nil {
 				return judged{}, false, notRead(ctx, "runs")
 			}
-			attempts[id] = v.newest
 			pending = pending || v.word == RunWaits
 			if v.word == RunFailed || (!st.many && v.word == RunBroken) {
 				if err := s.record(r, st, id, &v); err != nil {
@@ -251,6 +279,10 @@ func (s *session) inspect(ctx context.Context, r *request, listed map[string]boo
 					return v, false, nil
 				}
 			}
+			if v.newest < s.attempts[id] {
+				return judged{}, false, errAgain
+			}
+			s.saw(ghRun{ID: id, Attempt: v.newest})
 		}
 		if st.many {
 			v = st.broken()
