@@ -338,16 +338,12 @@ func (s *session) start(ctx context.Context, r *request) error {
 		return &refusal{word: RunBroken, detail: "branch-moved", origin: heads[r.Branch], runs: r.runIDs()}
 	}
 	e := entry{Event: evStart, Nonce: r.Nonce}
-	prev := s.j.state.latest[r.Branch]
 	before, readErr := a.runs(ctx, eventStart, r.Branch, "", math.MaxInt64)
-	if err := s.keepRuns(prev, before); err != nil {
+	if err := s.keepRuns(r, before); err != nil {
 		return err
 	}
 	if readErr != nil {
 		return notRead(ctx, "runs")
-	}
-	for _, run := range before {
-		e.After = max(e.After, run.ID)
 	}
 	// A retry can reveal a late run or a new attempt on a known id.
 	v, err := s.verdictOf(ctx, r.New, r)
@@ -357,20 +353,14 @@ func (s *session) start(ctx context.Context, r *request) error {
 	if v.word != RunBroken && v.word != NoRun {
 		return s.sayRun(r, v, false)
 	}
-	for st := prev; st != nil; st = st.prev {
+	for st := s.j.state.latest[r.Branch]; st != nil; st = st.prev {
 		e.After = max(e.After, st.after)
-		for _, id := range st.runs {
+	}
+	// Every noted run of the commit or the branch was there before this start.
+	for id, run := range s.j.state.seen {
+		if run.Commit == r.New || run.Branch == r.Branch {
 			e.After = max(e.After, id)
 		}
-	}
-	// Every run of the commit that is known by now was there before this start.
-	for _, r := range s.j.state.pushedCommit(r.New) {
-		for _, id := range r.runIDs() {
-			e.After = max(e.After, id)
-		}
-	}
-	for _, id := range s.j.state.otherRuns(r.New) {
-		e.After = max(e.After, id)
 	}
 	if err := s.j.note(e); err != nil {
 		return err
@@ -458,8 +448,7 @@ func (s *session) find(ctx context.Context, a *api, r *request) (bool, error) {
 	if r.Kind == KindDevelop {
 		runs, err := a.runs(ctx, eventPush, r.Branch, r.New, 0)
 		readErr = err
-		s.saw(runs...)
-		if err := s.noteRuns(r, 0, runs); err != nil {
+		if err := s.keepRuns(r, runs); err != nil {
 			return false, err
 		}
 	} else {
@@ -475,7 +464,7 @@ func (s *session) find(ctx context.Context, a *api, r *request) (bool, error) {
 		}
 		runs, err := a.runs(ctx, eventStart, r.Branch, "", after)
 		readErr = err
-		if err := s.keepRuns(latest, runs); err != nil {
+		if err := s.keepRuns(r, runs); err != nil {
 			return false, err
 		}
 	}
@@ -486,7 +475,7 @@ func (s *session) find(ctx context.Context, a *api, r *request) (bool, error) {
 // A late run belongs to the newest eligible start of its own commit.
 // Without a match it still counts against the start in whose interval it
 // appeared, since the branch could have moved before dispatch.
-func (latest *start) owner(run ghRun) *start {
+func (latest *start) owner(run seenRun) *start {
 	var interval *start
 	for st := latest; st != nil; st = st.prev {
 		if run.ID <= st.after {
@@ -495,7 +484,7 @@ func (latest *start) owner(run ghRun) *start {
 		if interval == nil {
 			interval = st
 		}
-		if !st.refused && st.request.New == run.HeadSHA {
+		if !st.refused && st.request.New == run.Commit {
 			return st
 		}
 	}
@@ -505,35 +494,44 @@ func (latest *start) owner(run ghRun) *start {
 	return interval
 }
 
-func (s *session) keepRuns(latest *start, runs []ghRun) error {
-	s.saw(runs...)
-	byStart := map[*start][]ghRun{}
-	for _, run := range runs {
+// keepRuns journals the runs of a listing and gives them to the starts.
+func (s *session) keepRuns(r *request, runs []ghRun) error {
+	if err := s.saw(r, runs...); err != nil {
+		return err
+	}
+	_, err := s.assign(r)
+	return err
+}
+
+// assign gives the noted runs on the branch of the request to the starts they
+// belong to, and reports whether a start got one that it did not have. It goes
+// by the journal alone, so what a crash left undone is done the next time.
+func (s *session) assign(r *request) (bool, error) {
+	state := &s.j.state
+	if r.Kind == KindDevelop {
+		return s.noteRuns(r, 0, state.seenRuns(func(run seenRun) bool {
+			return run.Event == eventPush && run.Branch == r.Branch && run.Commit == r.New
+		}))
+	}
+	latest := state.latest[r.Branch]
+	byStart := map[*start][]seenRun{}
+	for _, run := range state.seenRuns(func(run seenRun) bool { return run.Event == eventStart && run.Branch == r.Branch }) {
 		if st := latest.owner(run); st != nil && st.word != RunFailed {
 			byStart[st] = append(byStart[st], run)
 		}
 	}
+	any := false
 	for st := latest; st != nil; st = st.prev {
-		if len(byStart[st]) > 0 {
-			if err := s.noteRuns(st.request, st.index, byStart[st]); err != nil {
-				return err
-			}
+		joined, err := s.noteRuns(st.request, st.index, byStart[st])
+		if err != nil {
+			return any, err
 		}
+		any = any || joined
 	}
-	// A run whose commit did not get it above still belongs to that commit.
-	byCommit := map[string][]ghRun{}
-	for _, run := range runs {
-		byCommit[run.HeadSHA] = append(byCommit[run.HeadSHA], run)
-	}
-	for commit, runs := range byCommit {
-		if _, err := s.keepOther(commit, runs); err != nil {
-			return &noteError{err}
-		}
-	}
-	return nil
+	return any, nil
 }
 
-func (s *session) noteRuns(r *request, n int, runs []ghRun) error {
+func (s *session) noteRuns(r *request, n int, runs []seenRun) (bool, error) {
 	var known []int64
 	if n < len(r.starts) {
 		known = r.starts[n].runs
@@ -542,12 +540,12 @@ func (s *session) noteRuns(r *request, n int, runs []ghRun) error {
 	other := false
 	for _, run := range runs {
 		ids = append(ids, run.ID)
-		other = other || run.HeadSHA != r.New
+		other = other || run.Commit != r.New
 	}
 	slices.Sort(ids)
 	ids = slices.Compact(ids)
 	if slices.Equal(ids, known) {
-		return nil
+		return false, nil
 	}
 	e := entry{Event: evRun, Nonce: r.Nonce, Runs: ids, Start: n}
 	if len(ids) > 1 {
@@ -555,15 +553,15 @@ func (s *session) noteRuns(r *request, n int, runs []ghRun) error {
 	}
 	s.p.step("run-seen")
 	if err := s.j.note(e); err != nil {
-		return &noteError{err}
+		return false, &noteError{err}
 	}
 	if len(ids) == 1 && other {
 		// The branch moved between the push and the start.
 		if err := s.j.note(entry{Event: evVerdict, Nonce: r.Nonce, Runs: ids, Word: RunBroken, Detail: "other-commit"}); err != nil {
-			return &noteError{err}
+			return false, &noteError{err}
 		}
 	}
-	return nil
+	return true, nil
 }
 
 func (r *request) event() string {

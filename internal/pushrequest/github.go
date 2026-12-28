@@ -163,17 +163,23 @@ func (a *api) runs(ctx context.Context, event, branch, commit string, after int6
 		if err := a.call(ctx, http.MethodGet, "/actions/workflows/"+a.flow+"/runs", q, nil, &list, http.StatusOK); err != nil {
 			return runs, err
 		}
-		if list.Runs == nil || list.Total == nil || *list.Total < 0 {
+		if list.Runs == nil {
 			return runs, errNoAnswer
 		}
-		moved := page > 1 && *list.Total != total
-		total = *list.Total
-		// A run that came in between two pages moves the rows. Every row is
-		// kept all the same, and the listing as a whole gives no verdict.
+		moved := list.Total == nil || *list.Total < 0 || (page > 1 && *list.Total != total)
+		if !moved {
+			total = *list.Total
+		}
+		// A run that came in between two pages moves the rows. Every row that
+		// names a run and its commit is kept all the same, even one that was
+		// not asked for, and the listing as a whole gives no verdict.
 		for _, r := range *list.Runs {
-			if r.ID <= 0 || !isCommitID(r.HeadSHA) || (event != "" && r.Event != event) || (branch != "" && r.HeadBranch != branch) || (commit != "" && r.HeadSHA != commit) {
+			if r.ID <= 0 || !isCommitID(r.HeadSHA) {
 				moved = true
 				continue
+			}
+			if (event != "" && r.Event != event) || (branch != "" && r.HeadBranch != branch) || (commit != "" && r.HeadSHA != commit) {
+				moved = true
 			}
 			moved = moved || (len(runs) > 0 && r.ID >= runs[len(runs)-1].ID)
 			runs = append(runs, r)
@@ -197,6 +203,8 @@ func (a *api) start(ctx context.Context, branch string) error {
 		map[string]string{"ref": branch}, nil, http.StatusNoContent, http.StatusOK)
 }
 
+// run reads a run, or one attempt of it. With an error the number of the
+// attempt stands alone, if the answer had one.
 func (a *api) run(ctx context.Context, id int64, attempt int) (ghRun, error) {
 	path := "/actions/runs/" + strconv.FormatInt(id, 10)
 	if attempt > 0 {
@@ -206,10 +214,13 @@ func (a *api) run(ctx context.Context, id int64, attempt int) (ghRun, error) {
 	if err := a.call(ctx, http.MethodGet, path, nil, nil, &r, http.StatusOK); err != nil {
 		return ghRun{}, err
 	}
-	if r.ID != id || !isCommitID(r.HeadSHA) || r.HeadBranch == "" || r.Event == "" || r.Path == "" ||
+	if r.ID != id {
+		return ghRun{}, errNoAnswer
+	}
+	if !isCommitID(r.HeadSHA) || r.HeadBranch == "" || r.Event == "" || r.Path == "" ||
 		r.Status == "" || (r.Status == "completed" && r.Conclusion == "") ||
 		r.Attempt < 1 || (attempt > 0 && r.Attempt != attempt) {
-		return ghRun{}, errNoAnswer
+		return ghRun{Attempt: r.Attempt}, errNoAnswer
 	}
 	return r, nil
 }
@@ -256,11 +267,11 @@ func (a *api) jobs(ctx context.Context, id int64, attempt int) ([]ghJob, error) 
 // with a detail. It looks at every attempt, because somebody can repeat a run
 // on GitHub's pages: an attempt that failed stays a failure, whatever came
 // after it. An empty event or branch stands for any. An error means that GitHub
-// was not read.
+// was not read; newest is set even then, if an answer had it.
 func (a *api) judge(ctx context.Context, id int64, event, branch, commit string, names []string) (judged, error) {
 	newest, err := a.run(ctx, id, 0)
 	if err != nil {
-		return judged{}, err
+		return judged{newest: newest.Attempt}, err
 	}
 	if event == "" {
 		event = newest.Event
@@ -272,27 +283,27 @@ func (a *api) judge(ctx context.Context, id int64, event, branch, commit string,
 		return judged{word: RunBroken, detail: "other-run", newest: newest.Attempt}, nil
 	}
 	if newest.Attempt > maxAttempts {
-		return judged{}, errNoAnswer
+		return judged{newest: newest.Attempt}, errNoAnswer
 	}
 	for n := 1; n <= newest.Attempt; n++ {
 		r := newest
 		if n < newest.Attempt {
 			if r, err = a.run(ctx, id, n); err != nil {
-				return judged{}, err
+				return judged{newest: newest.Attempt}, err
 			}
 		}
 		if r.HeadSHA != commit || r.HeadBranch != branch || r.Event != event || !a.isFlow(r.Path) {
-			return judged{}, errNoAnswer
+			return judged{newest: newest.Attempt}, errNoAnswer
 		}
 		if r.Status != "completed" {
 			if n < newest.Attempt {
-				return judged{}, errNoAnswer
+				return judged{newest: newest.Attempt}, errNoAnswer
 			}
 			return judged{word: RunWaits, detail: "running", newest: newest.Attempt}, nil
 		}
 		jobs, err := a.jobs(ctx, id, n)
 		if err != nil {
-			return judged{}, err
+			return judged{newest: newest.Attempt}, err
 		}
 		word, detail := judgeAttempt(r, jobs, names)
 		if word == RunFailed || n == newest.Attempt {
@@ -303,7 +314,7 @@ func (a *api) judge(ctx context.Context, id int64, event, branch, commit string,
 			return v, nil
 		}
 	}
-	return judged{}, errNoAnswer
+	return judged{newest: newest.Attempt}, errNoAnswer
 }
 
 // isFlow reports whether a run's path is the test workflow, with or without

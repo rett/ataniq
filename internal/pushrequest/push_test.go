@@ -987,7 +987,7 @@ func TestCrash(t *testing.T) {
 	probe.feature("one", map[string]string{"one.txt": "1\n"})
 	probe.want(probe.push(), Pushed, RunStarted)
 	steps := probe.steps
-	if want := []string{"push-noted", "push-made", "push-read", "pushed-noted", "start-noted", "start-made", "run-seen"}; !slices.Equal(steps, want) {
+	if want := []string{"push-noted", "push-made", "push-read", "pushed-noted", "start-noted", "start-made", "runs-noted", "run-seen"}; !slices.Equal(steps, want) {
 		t.Fatalf("steps %q, want %q", steps, want)
 	}
 	for _, step := range steps {

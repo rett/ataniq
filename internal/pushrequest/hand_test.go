@@ -35,6 +35,17 @@ func (l *lab) down(r Request) {
 	l.gh.onAny = nil
 }
 
+// stopAt runs a command that a crash ends at the step.
+func (l *lab) stopAt(step string, f func(*Program) error) {
+	l.t.Helper()
+	l.stop = step
+	_, _, stopped := l.run(f)
+	l.stop = ""
+	if !stopped {
+		l.t.Fatal("did not stop at " + step)
+	}
+}
+
 // second asks for the commit of r under another branch.
 func (l *lab) second(r Request) string {
 	other := Request{Kind: KindFeature, Branch: "feature/two", Old: noneID, New: r.New}
@@ -192,32 +203,37 @@ func TestListingsDisagree(t *testing.T) {
 		l.hand(r.Branch, r.New, "success")
 		l.refused(l.verdict(r.New), RunBroken, "more-than-one")
 	})
-	t.Run("a page whose total moved", func(t *testing.T) {
-		l := newLab(t)
-		r := l.feature("one", map[string]string{"x": "x"})
-		l.hand("elsewhere", r.New, "")
-		l.gh.hidden = true
-		l.want(l.push(), Pushed, RunWaits)
-		l.gh.hidden = false
-		l.gh.endRun(0, "failure")
-		l.gh.endRun(1, "success")
-		l.gh.onAny = func(w http.ResponseWriter, q *http.Request) bool {
-			if !strings.HasSuffix(q.URL.Path, "/ci.yml/runs") || q.URL.Query().Get("branch") != "" {
-				return false
+	for name, repeat := range map[string]bool{"a page that repeats a row": true, "a page whose total moved": false} {
+		t.Run(name, func(t *testing.T) {
+			l := newLab(t)
+			r := l.feature("one", map[string]string{"x": "x"})
+			l.hand("elsewhere", r.New, "")
+			l.gh.hidden = true
+			l.want(l.push(), Pushed, RunWaits)
+			l.gh.hidden = false
+			l.gh.endRun(0, "failure")
+			l.gh.endRun(1, "success")
+			l.gh.onAny = func(w http.ResponseWriter, q *http.Request) bool {
+				if !strings.HasSuffix(q.URL.Path, "/ci.yml/runs") || q.URL.Query().Get("branch") != "" {
+					return false
+				}
+				total, runs := 2, []ghRun{l.gh.runs[1].ghRun}
+				if q.URL.Query().Get("page") == "2" {
+					// A run came in between the pages.
+					total, runs = 3, []ghRun{l.gh.runs[0].ghRun}
+					if repeat {
+						total, runs = 2, []ghRun{l.gh.runs[1].ghRun, l.gh.runs[0].ghRun}
+					}
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"total_count": total, "workflow_runs": runs})
+				return true
 			}
-			// A run came in between the pages, so the second repeats a row.
-			total, runs := 2, []ghRun{l.gh.runs[1].ghRun}
-			if q.URL.Query().Get("page") == "2" {
-				total, runs = 3, []ghRun{l.gh.runs[1].ghRun, l.gh.runs[0].ghRun}
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": total, "workflow_runs": runs})
-			return true
-		}
-		l.refused(l.verdict(r.New), NotRead, "runs")
-		l.gh.onAny = nil
-		l.gh.unlisted = func(_ bool, id int64) bool { return id == l.byHand }
-		l.want(l.verdict(r.New), RunFailed)
-	})
+			l.refused(l.verdict(r.New), NotRead, "runs")
+			l.gh.onAny = nil
+			l.gh.unlisted = func(_ bool, id int64) bool { return id == l.byHand }
+			l.want(l.verdict(r.New), RunFailed)
+		})
+	}
 }
 
 // TestNewAttemptWhileRead: a repeat that shows only in the later listing takes
@@ -249,9 +265,7 @@ func TestNewAttemptWhileRead(t *testing.T) {
 func TestOlderRequestSettled(t *testing.T) {
 	l := newLab(t)
 	r := l.feature("one", map[string]string{"x": "x"})
-	l.stop = "push-noted"
-	l.run(func(p *Program) error { return p.Push(context.Background(), "") })
-	l.stop = ""
+	l.stopAt("push-noted", func(p *Program) error { return p.Push(context.Background(), "") })
 	other := Request{Kind: KindFeature, Branch: "feature/two", Old: noneID, New: r.New}
 	l.collect(other.Branch, other.New)
 	l.request(other)
@@ -270,22 +284,29 @@ func TestOlderRequestSettled(t *testing.T) {
 }
 
 // TestRunSeenBeforePushSettled: a crash came between a push and its line. A run of the
-// commit that is seen before the push is settled stays known.
+// commit that is seen before the push is settled stays known, even when a
+// second crash cuts off the reading that saw it.
 func TestRunSeenBeforePushSettled(t *testing.T) {
-	l := newLab(t)
-	a := l.feature("one", map[string]string{"x": "x"})
-	l.want(l.push(), Pushed, RunStarted)
-	l.gh.end("success")
-	b := Request{Kind: KindFeature, Branch: a.Branch, Old: a.New, New: l.commit(a.New, map[string]string{"y": "y"}, "more")}
-	l.collect(b.Branch, b.New)
-	l.request(b)
-	l.stop = "push-made"
-	l.run(func(p *Program) error { return p.Push(context.Background(), "") })
-	l.stop = ""
-	l.hand(b.Branch, b.New, "failure")
-	l.verdict(a.New)
-	l.gh.unlisted = func(_ bool, id int64) bool { return id == l.byHand }
-	l.want(l.push(), Pushed, RunFailed)
+	for _, stop := range []string{"", "runs-noted", "run-seen"} {
+		t.Run("stop "+stop, func(t *testing.T) {
+			l := newLab(t)
+			a := l.feature("one", map[string]string{"x": "x"})
+			l.want(l.push(), Pushed, RunStarted)
+			l.gh.end("success")
+			b := Request{Kind: KindFeature, Branch: a.Branch, Old: a.New, New: l.commit(a.New, map[string]string{"y": "y"}, "more")}
+			l.collect(b.Branch, b.New)
+			l.request(b)
+			l.stopAt("push-made", func(p *Program) error { return p.Push(context.Background(), "") })
+			l.hand(b.Branch, b.New, "failure")
+			if stop == "" {
+				l.verdict(a.New)
+			} else {
+				l.stopAt(stop, func(p *Program) error { return p.Verdict(context.Background(), a.New) })
+			}
+			l.gh.unlisted = func(_ bool, id int64) bool { return id == l.byHand }
+			l.want(l.push(), Pushed, RunFailed)
+		})
+	}
 }
 
 // TestStaleAttempt: once a newer attempt was named, answers that know only the
@@ -318,6 +339,13 @@ func TestStaleAttempt(t *testing.T) {
 			return false
 		}
 		l.refused(l.verdict(r.New), NotRead, "runs")
+		// A new start of the program still knows the attempt.
+		l.refused(l.verdict(r.New), NotRead, "runs")
+		m, out := l.mergeOf(r.New, r.Branch)
+		l.refused(out, NotRead, "runs")
+		if l.farHead(developBranch) != m.Old {
+			t.Fatal("develop moved")
+		}
 		for _, o := range l.do(func(p *Program) error { return p.Status(r.New) }) {
 			if o.Word == RunPassed {
 				t.Errorf("status %+v", o)
@@ -329,21 +357,130 @@ func TestStaleAttempt(t *testing.T) {
 }
 
 // TestCandidatesInOneLine: a crash after the first line about two runs loses
-// neither.
+// neither, and neither is taken for the run that was started.
 func TestCandidatesInOneLine(t *testing.T) {
-	l := newLab(t)
-	r := l.feature("one", map[string]string{"x": "x"})
-	l.gh.hidden = true
-	l.want(l.push(), Pushed, RunWaits)
-	l.gh.end("failure")
-	l.hand(r.Branch, r.New, "success")
-	l.gh.hidden = false
-	l.gh.unlisted = func(byCommit bool, _ int64) bool { return !byCommit }
-	l.stop = "run-seen"
-	l.run(func(p *Program) error { return p.Verdict(context.Background(), r.New) })
-	l.stop = ""
-	l.gh.unlisted = func(_ bool, id int64) bool { return id == 1001 }
-	l.want(l.verdict(r.New), RunFailed)
+	for _, stop := range []string{"runs-noted", "run-seen"} {
+		for _, how := range []string{"failure", "success"} {
+			t.Run(stop+" "+how, func(t *testing.T) {
+				l := newLab(t)
+				r := l.feature("one", map[string]string{"x": "x"})
+				l.gh.hidden = true
+				l.want(l.push(), Pushed, RunWaits)
+				l.gh.end(how)
+				l.hand(r.Branch, r.New, "success")
+				l.gh.hidden = false
+				l.gh.unlisted = func(byCommit bool, _ int64) bool { return !byCommit }
+				l.stopAt(stop, func(p *Program) error { return p.Verdict(context.Background(), r.New) })
+				l.gh.unlisted = func(_ bool, id int64) bool { return id == 1001 }
+				if how == "failure" {
+					l.want(l.verdict(r.New), RunFailed)
+				} else {
+					l.refused(l.verdict(r.New), RunBroken, "more-than-one")
+				}
+			})
+		}
+	}
+}
+
+// TestStartFoundAgain: a crash came between the line that notes the run of a
+// start and the one that gives it to the start. No second start is made, even
+// when GitHub lists the run no longer.
+func TestStartFoundAgain(t *testing.T) {
+	for _, stop := range []string{"runs-noted", "run-seen"} {
+		for how, word := range map[string]Word{"success": RunPassed, "": RunWaits} {
+			t.Run(stop+" "+string(word), func(t *testing.T) {
+				l := newLab(t)
+				r := l.feature("one", map[string]string{"x": "x"})
+				l.gh.hidden = true
+				l.want(l.push(), Pushed, RunWaits)
+				if how != "" {
+					l.gh.end(how)
+				}
+				l.gh.hidden = false
+				l.gh.unlisted = func(byCommit bool, _ int64) bool { return !byCommit }
+				l.stopAt(stop, func(p *Program) error { return p.Verdict(context.Background(), r.New) })
+				l.gh.hidden = true
+				l.later(time.Hour)
+				l.want(l.again(r.New), word)
+				if n := len(l.gh.runs); n != 1 {
+					t.Fatalf("%d runs were started", n)
+				}
+			})
+		}
+	}
+}
+
+// answer writes a run as GitHub would show it at an attempt.
+func answer(w http.ResponseWriter, run ghRun, attempt int, status, conclusion string) bool {
+	run.Attempt, run.Status, run.Conclusion = attempt, status, conclusion
+	_ = json.NewEncoder(w).Encode(run)
+	return true
+}
+
+// TestAttemptReadOnce: an attempt that only one answer about the run itself
+// named is not forgotten, neither by the next reading of the same verdict nor
+// after an answer that was not complete.
+func TestAttemptReadOnce(t *testing.T) {
+	t.Run("a hand run", func(t *testing.T) {
+		l := newLab(t)
+		r := l.feature("one", map[string]string{"x": "x"})
+		l.want(l.push(), Pushed, RunStarted)
+		l.gh.end("success")
+		l.hand("two", r.New, "success")
+		l.hand("three", r.New, "success")
+		three := l.gh.runs[2]
+		three.attempts = append(three.attempts, three.attempts[0])
+		reads := map[string]int{}
+		l.gh.onAny = func(w http.ResponseWriter, q *http.Request) bool {
+			id := q.URL.Path[strings.LastIndexByte(q.URL.Path, '/')+1:]
+			reads[id]++
+			switch {
+			case id == "1002" && reads[id] == 1:
+				return answer(w, l.gh.runs[1].ghRun, 2, "in_progress", "")
+			case id == "1003" && reads[id] == 1:
+				return answer(w, three.ghRun, 1, "completed", "success")
+			}
+			return false
+		}
+		l.refused(l.verdict(r.New), NotRead, "runs")
+		l.refused(l.verdict(r.New), NotRead, "runs")
+	})
+	t.Run("an incomplete answer", func(t *testing.T) {
+		l := newLab(t)
+		r := l.feature("one", map[string]string{"x": "x"})
+		l.want(l.push(), Pushed, RunStarted)
+		l.gh.end("success")
+		first := true
+		l.gh.onAny = func(w http.ResponseWriter, q *http.Request) bool {
+			if !first || !strings.HasSuffix(q.URL.Path, "/runs/1001") {
+				return false
+			}
+			first = false
+			return answer(w, l.gh.runs[0].ghRun, 2, "completed", "")
+		}
+		l.refused(l.verdict(r.New), NotRead, "runs")
+		l.refused(l.verdict(r.New), NotRead, "runs")
+	})
+	t.Run("jobs that were not read", func(t *testing.T) {
+		l := newLab(t)
+		r := l.feature("one", map[string]string{"x": "x"})
+		l.want(l.push(), Pushed, RunStarted)
+		l.gh.end("success")
+		first := true
+		l.gh.onAny = func(w http.ResponseWriter, q *http.Request) bool {
+			switch {
+			case first && strings.HasSuffix(q.URL.Path, "/runs/1001"):
+				first = false
+				return answer(w, l.gh.runs[0].ghRun, 2, "completed", "failure")
+			case strings.HasSuffix(q.URL.Path, "/attempts/2/jobs"):
+				w.WriteHeader(http.StatusBadGateway)
+				return true
+			}
+			return false
+		}
+		l.refused(l.verdict(r.New), NotRead, "runs")
+		l.refused(l.verdict(r.New), NotRead, "runs")
+	})
 }
 
 // TestMergePushedTwice: somebody set develop back, and the second push of the
