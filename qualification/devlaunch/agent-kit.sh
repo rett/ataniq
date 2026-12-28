@@ -48,6 +48,12 @@
 # Claude Code lead of one pinned build, with the settings and the guard hook of
 # packs/claude/sandbox/dev/.
 #
+# With --qargi-tree FILE the Claude lead gets the Qargi program from an
+# uncompressed git archive. In either mode the kit checks OUT/qargi.tar with
+# python3 and prints the qargi step before inputs. Root installs the tree and
+# the hook together, under a name made from both hashes. An update of such a
+# lead needs the file again or --qargi-tree none to go back to the hook alone.
+#
 # With --settings work, in either mode and for the Claude lead only, that lead gets
 # the pack's second settings file, for a lead that does real work: it may run every
 # shell command. The guard hook is the same. The send table has no row for that
@@ -69,8 +75,8 @@
 #   agent-kit.sh --dry [--agent standin|claude]
 #   agent-kit.sh --self-test
 #   agent-kit.sh --self-test case DIR
-#   agent-kit.sh --self-test write ROOT OUT [standin|claude|claude-work|claude-memory|exchange|exchange-go|claude-exchange|tree-exclude]
-#   agent-kit.sh --self-test update ROOT OUT fresh|continue [test|work|exchange|exchange-go|tree-exclude]
+#   agent-kit.sh --self-test write ROOT OUT [standin|claude|claude-work|claude-memory|exchange|exchange-go|claude-exchange|tree-exclude|qargi-tree]
+#   agent-kit.sh --self-test update ROOT OUT fresh|continue [test|work|exchange|exchange-go|tree-exclude|qargi-tree|none]
 #   agent-kit.sh --write OUT --projects FILE --project NAME --upstream PATH
 #                --provider-host NAME [--branch NAME] [--revision N]
 #                [--pasta PATH] [--bwrap PATH] [--standin PATH]
@@ -85,6 +91,7 @@
 #   and with --write or --update
 #                [--collector NAME --exchange-policy FILE --exchange-template FILE]
 #                [--tree-exclude FILE], and for the Claude lead [--settings test|work]
+#                [--qargi-tree FILE] (also --qargi-tree none with --update)
 #
 # Who runs what. --write and --update are the lead's to run, on the scratch
 # machine only, never on the authority host or the AI host: each refuses a host
@@ -137,8 +144,9 @@
 #
 # Exit status: 0 done (the self-test: all checks passed); 1 the self-test
 # failed, or a write failed after OUT was made (failed: DETAIL, OUT kept);
-# 2 refused before anything was made (refused: CODE DETAIL), or usage.
-# POSIX sh only.
+# 2 refused (refused: CODE DETAIL), or usage. Only the archive check can
+# refuse after OUT was made. It leaves the copy there.
+# POSIX sh.
 
 LC_ALL=C
 export LC_ALL
@@ -570,6 +578,7 @@ MEMORY_LIST=''
 A_CAPTURE=''
 # --settings' value, test or work. Empty when it is not given, which means test.
 A_SETTINGS=''
+A_QARGI='' S_QARGI_SHA='' U_QARGI=''
 # --collector's value: the exchange and the mail units and steps exist only when it
 # is set. T_MARKERS is the policy's list of markers, "HEX","HEX", or empty.
 A_COLLECTOR=''
@@ -597,7 +606,7 @@ U_KIND=same
 
 say() { printf '%s\n' "$*"; }
 
-# refuse CODE DETAIL: a refusal before anything was made.
+# refuse CODE DETAIL: a refusal before any step is printed.
 refuse() {
   printf 'refused: %s %s\n' "$1" "$2" >&2
   exit 2
@@ -610,7 +619,7 @@ refuse_err() {
 }
 
 usage() {
-  refuse usage "$ME --dry [--agent standin|claude] | --self-test | --self-test case DIR | --self-test write ROOT OUT [standin|claude|claude-work|claude-memory|exchange|exchange-go|claude-exchange|tree-exclude] | --self-test update ROOT OUT fresh|continue [test|work|exchange|exchange-go|tree-exclude] | --write OUT --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH] [--standin PATH] | --write OUT --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS and the options above but --standin [--capture-disposable PROJECT] [--memory-dir DIR --memory-list FILE] | --update OUT --start fresh|continue --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --provider-host NAME [--revision N] [--pasta PATH] [--bwrap PATH] | and with --write or --update [--collector NAME --exchange-policy FILE --exchange-template FILE] [--tree-exclude FILE], and with --agent claude [--settings test|work]"
+  refuse usage "$ME --dry [--agent standin|claude] | --self-test | --self-test case DIR | --self-test write ROOT OUT [standin|claude|claude-work|claude-memory|exchange|exchange-go|claude-exchange|tree-exclude|qargi-tree] | --self-test update ROOT OUT fresh|continue [test|work|exchange|exchange-go|tree-exclude|qargi-tree|none] | --write OUT --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH] [--standin PATH] | --write OUT --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS and the options above but --standin [--capture-disposable PROJECT] [--memory-dir DIR --memory-list FILE] | --update OUT --start fresh|continue --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --provider-host NAME [--revision N] [--pasta PATH] [--bwrap PATH] | and with --write or --update [--collector NAME --exchange-policy FILE --exchange-template FILE] [--tree-exclude FILE], and with --agent claude [--settings test|work] [--qargi-tree FILE] (also --qargi-tree none with --update)"
 }
 
 # --- the host's marker judge: byte for byte deploy-root.sh's -----------------------
@@ -791,6 +800,7 @@ reset_args() {
   A_AGENT='' A_AGENT_FILE='' A_MODEL='' A_TASK='' A_BUDGET='' A_START='' A_CAPTURE='' A_SETTINGS=''
   A_MEMORY_DIR='' A_MEMORY_LIST='' A_COLLECTOR='' A_XPOLICY='' A_XTEMPLATE='' X_GO=0
   A_EXCLUDE='' T_EXCLUDE=''
+  A_QARGI='' S_QARGI_SHA='' U_QARGI=''
   S_PROJECT='' S_WS='' S_WU='' S_WUID='' S_WGID='' S_HUID='' S_HU=''
 }
 
@@ -805,7 +815,7 @@ parse_opts() {
           return 1
         fi
         ;;
-      --project | --upstream | --branch | --provider-host | --revision | --pasta | --bwrap | --agent | --model | --budget | --start | --capture-disposable | --collector | --settings) ;;
+      --project | --upstream | --branch | --provider-host | --revision | --pasta | --bwrap | --agent | --model | --budget | --start | --capture-disposable | --collector | --settings | --qargi-tree) ;;
       *)
         ERR='refused: usage an option is not one of the closed list'
         return 1
@@ -844,6 +854,7 @@ parse_opts() {
       --exchange-policy) [ -z "$A_XPOLICY" ] || { ERR="refused: usage $_o is given twice"; return 1; }; A_XPOLICY=$_v ;;
       --exchange-template) [ -z "$A_XTEMPLATE" ] || { ERR="refused: usage $_o is given twice"; return 1; }; A_XTEMPLATE=$_v ;;
       --tree-exclude) [ -z "$A_EXCLUDE" ] || { ERR="refused: usage $_o is given twice"; return 1; }; A_EXCLUDE=$_v ;;
+      --qargi-tree) [ -z "$A_QARGI" ] || { ERR="refused: usage $_o is given twice"; return 1; }; A_QARGI=$_v ;;
     esac
     shift 2
   done
@@ -959,6 +970,10 @@ judge_workspace() {
 # environment, so a stand-in with --continue and a prompt would be refused there.
 # It prints no mirror or clone step, so it takes no --upstream and no --branch.
 judge_mode() {
+  if [ -n "$A_QARGI" ] && [ "$A_AGENT" != claude ]; then
+    ERR='refused: qargi-tree --qargi-tree is for --agent claude only'
+    return 1
+  fi
   if [ "$KIT_MODE" = write ]; then
     if [ -n "$A_START" ]; then
       ERR='refused: usage --start is for --update only'
@@ -1084,6 +1099,7 @@ judge_all() {
   judge_projects || return 1
   judge_capture || return 1
   judge_workspace || return 1
+  judge_qargi_file || return 1
   judge_exchange || return 1
   judge_exclude || return 1
   if [ "$KIT_MODE" = write ]; then
@@ -1743,6 +1759,36 @@ judge_file() {
   judge_all "$@"
 }
 
+judge_qargi_file() {
+  case $A_QARGI in
+    '') return 0 ;;
+    none)
+      [ "$KIT_MODE" != update ] || return 0
+      ERR='refused: qargi-tree --qargi-tree none is for --update only'
+      return 1
+      ;;
+    sample) [ "$ST_MODE" = 0 ] || return 0 ;;
+  esac
+  if ! plain_path "$A_QARGI" || in_workspace "$A_QARGI"; then
+    ERR='refused: qargi-tree give an absolute clean path outside the workspace'
+    return 1
+  fi
+  if [ "$ST_MODE" = 1 ] && [ "$A_QARGI" != "$ROOT/qargi.tar" ]; then
+    ERR='refused: qargi-tree the sample file must be ROOT/qargi.tar'
+    return 1
+  fi
+  _parent=$(cd -P -- "${A_QARGI%/*}/" 2>/dev/null && pwd -P) || _parent=/
+  if in_workspace "$_parent"; then
+    ERR='refused: qargi-tree give a file outside the workspace'
+    return 1
+  fi
+  if [ -L "$A_QARGI" ] || [ ! -f "$A_QARGI" ] || [ ! -s "$A_QARGI" ] || [ ! -r "$A_QARGI" ]; then
+    ERR='refused: qargi-tree give a readable non-empty regular file, never a link'
+    return 1
+  fi
+  return 0
+}
+
 # Read the members themselves. No quoting of a listing can turn a name into
 # another member. The sample case reads in memory. With OUT, judge and hash
 # only the copy. No exception text (it may quote a member) reaches the caller.
@@ -1833,11 +1879,25 @@ def judge(data):
     require(program and program.isreg() and program.mode & 0o111,
             "bin/qargi must be a regular file with an execute bit")
 
+def sample():
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w", format=tarfile.USTAR_FORMAT) as archive:
+        for name, mode in [("bin/qargi", 0o750), ("read me", 0o640)]:
+            m = tarfile.TarInfo(name)
+            m.mode, m.size = mode, 7
+            archive.addfile(m, io.BytesIO(b"sample\n"))
+        m = tarfile.TarInfo("bin/notes")
+        m.type, m.linkname = tarfile.SYMTYPE, "../read me"
+        archive.addfile(m)
+    return buf.getvalue()
+
 try:
-    data = read_file(sys.argv[1])
+    data = sample() if sys.argv[1] == "sample" else read_file(sys.argv[1])
     if len(sys.argv) == 3:
         with open(sys.argv[2], "xb") as dest:
+            os.fchmod(dest.fileno(), 0o600)
             dest.write(data)
+        del data
         data = read_file(sys.argv[2])
 except OSError:
     require(False, "a readable regular file, never a link, must be copied")
@@ -1901,6 +1961,7 @@ set_dests() {
   D_AGENT=$D_AGENT_DIR/$V_NAME
   D_HOOK_DIR=$L_AGENTS/$V_HOOK_DIR
   D_HOOK=$D_HOOK_DIR/guard-hook
+  D_QARGI=$D_HOOK_DIR${S_QARGI_SHA:+-$QARGI_ID}
   D_TOOLS=$L_AGENTS/tools
   D_PASTA=$D_TOOLS/$K_PASTA_NAME
   [ -z "$A_COLLECTOR" ] || set_exchange
@@ -2094,6 +2155,11 @@ render() {
   _msh=$(sha_text "$R_MS") || return 1
   S_INS_SHA=$(sha_text "$R_INS") || return 1
   S_AGENT_SHA=$R_AHASH S_MS_SHA=$_msh
+  if [ -n "$S_QARGI_SHA" ]; then
+    _hook=$(sha_text "$R_GH") || return 1
+    _pair=$(printf '%s%s' "$S_QARGI_SHA" "$_hook" | sha_stdin) || return 1
+    QARGI_ID=$(printf '%.16s' "$_pair")
+  fi
   set_dests
   R_INNER=$(printf '{"version":1,"canary":false,"project":"%s","layout_role":"%s","state_root":"%s/state","runtime_root":"%s/run","runtime":"%s","runtime_version":"%s","identity":"%s",' \
     "$S_PROJECT" "$K_LAYOUT_ROLE" "$S_WS" "$S_WS" "$K_RUNTIME" "$V_VERSION" "$K_IDENTITY")
@@ -2105,7 +2171,7 @@ render() {
     _xsrc=$(printf ',"git_info_dir":"%s","git_exclude_sha256":"%s"' "$D_EXCLDIR" "$S_EXCL_SHA")
   fi
   R_INNER=$R_INNER$(printf '"sources":{"agent_install":"%s","managed_settings":"%s","managed_settings_sha256":"%s","managed_marker":"%s","lead_skills":"%s","instruction_file":"%s","git_identity_dir":"%s","qargi_install":"%s","qargi_records_inside":"%s","assignment_dir":"%s","projection_dir":"%s"%s},' \
-    "$D_AGENT_DIR" "$D_MS" "$_msh" "$K_MARKER" "$D_SKILLS" "$D_INS" "$D_GIDIR" "$D_HOOK_DIR" "$K_RECORDS_INSIDE" "$D_ASSIGN" "$D_PROJ" "$_xsrc")
+    "$D_AGENT_DIR" "$D_MS" "$_msh" "$K_MARKER" "$D_SKILLS" "$D_INS" "$D_GIDIR" "$D_QARGI" "$K_RECORDS_INSIDE" "$D_ASSIGN" "$D_PROJ" "$_xsrc")
   R_INNER=$R_INNER$(printf '"never_mounted":["%s","%s"],"provider_host":"%s","terminal":{%s},"time_limit_seconds":%s}' \
     "$K_NEVER_1" "$K_NEVER_2" "$A_PROVIDER" "$V_TERMINAL" "$K_TIME_LIMIT")
   R_LEAD=$(printf '{"version":3,"project":"%s","layout_role":"%s","workspace":"%s","inputs":%s,' "$S_PROJECT" "$K_LAYOUT_ROLE" "$S_WS" "$R_INNER")
@@ -2139,14 +2205,14 @@ render() {
     esac
   done
   R_SUMS="$R_SUMS$R_AHASH  $V_NAME"
+  [ -z "$S_QARGI_SHA" ] || R_SUMS="$R_SUMS$NL$S_QARGI_SHA  qargi.tar"
 }
 
 # --- the steps ----------------------------------------------------------------------
 
-# step ID TEXT: one line of the steps, the who from the agent's table or, for the
-# exchange and the mailbox, K_EXCHANGE_WHO and K_MAIL_WHO.
+# step ID TEXT: one line of the steps, the who from the agent or option table.
 step() {
-  _who=$(printf '%s\n' "$V_WHO$K_EXCHANGE_WHO$K_MAIL_WHO" | while read -r _a _b; do
+  _who=$(printf '%s\n' "$V_WHO$K_EXCHANGE_WHO$K_MAIL_WHO" 'qargi root, lead' | while read -r _a _b; do
     if [ "$_a" = "$1" ]; then printf '%s\n' "$_b"; fi
   done)
   printf 'step %s (%s): %s\n' "$1" "$_who" "$2"
@@ -2237,6 +2303,48 @@ agent_step() {
   place 0555 "$S_AGENT_SHA" "$D_AGENT" "$S_HOOK_SHA" "$D_HOOK" "$S_PASTA_SHA" "$D_PASTA"
 }
 
+# Use the same reader for the verified bytes. Create only plain files and
+# folders until the very end. No archive metadata goes through extract().
+# Each line is a single-quoted argument of printf in the printed command.
+K_UNPACK='import os, shutil, tarfile
+os.mkdir("tree")
+links = []
+with tarfile.open("qargi.tar", "r:") as archive:
+    os.chdir("tree")
+    for m in archive:
+        p = m.name
+        if p.startswith("/") or ".." in p.split("/"):
+            raise ValueError()
+        os.makedirs(os.path.dirname(p) or ".", exist_ok=True)
+        if m.isdir():
+            os.makedirs(p, exist_ok=True)
+        elif m.issym():
+            links.append((m.linkname, p))
+        elif m.isreg():
+            with archive.extractfile(m) as src, open(p, "xb") as dst:
+                shutil.copyfileobj(src, dst)
+            os.chmod(p, 0o555 if m.mode & 0o111 else 0o444)
+        else:
+            raise ValueError()
+os.rename("../guard-hook", "guard-hook")
+os.chmod("guard-hook", 0o555)
+for target, path in links:
+    os.symlink(target, path)
+def fail(error):
+    raise error
+for path, dirs, files in os.walk(".", topdown=False, onerror=fail):
+    os.chmod(path, 0o555)'
+
+qargi_step() {
+  [ -n "$S_QARGI_SHA" ] || return 0
+  step qargi "install Qargi and the guard hook together in $D_QARGI. Only root may enter the staging folder. Compare both copies there before unpacking. Leave an existing folder of root alone if nobody else can write it. Stop on any failure."
+  check_installed
+  _source=$(printf '%s\n' "$K_UNPACK" | awk '{printf " %c%s%c", 39, $0, 39}')
+  _sums=$(sum_lines "$S_QARGI_SHA" qargi.tar "$S_HOOK_SHA" guard-hook)
+  _safe="test \"\$(find $D_QARGI -maxdepth 0 -type d -uid 0 ! -perm /022 -print)\" = $D_QARGI"
+  cmd "(stop() { echo \"stop: \$1\" >&2; exit 1; }; if test -e $D_QARGI || test -L $D_QARGI; then $_safe || stop 'the Qargi folder is not a safe folder of root'; exit 0; fi; umask 077; stage=\$(mktemp -d -- $L_AGENTS/.qargi.XXXXXXXX) || stop 'cannot make the Qargi staging folder'; trap 'rm -rf -- \"\$stage\"' EXIT; trap 'stop interrupted' HUP INT TERM; install -T -o root -g root -m 0600 $S_OUT/qargi.tar \"\$stage/qargi.tar\" && install -T -o root -g root -m 0600 $S_OUT/guard-hook \"\$stage/guard-hook\" || stop 'cannot copy Qargi or the hook'; (cd -- \"\$stage\" && printf '%s\n'$_sums | sha256sum --check --strict --status) || stop 'the Qargi archive or hook differs'; (cd -- \"\$stage\" && python3 -ISB -c \"\$(printf '%s\n'$_source)\") && chown -hR root:root -- \"\$stage/tree\" || stop 'cannot unpack Qargi'; mv -nT -- \"\$stage/tree\" $D_QARGI || test -e $D_QARGI || stop 'cannot rename the Qargi folder'; $_safe || stop 'the Qargi folder is not a safe folder of root')"
+}
+
 # inputs_step: the update mode keeps the lock that exists. A new file in its
 # place could let a second start take a lock while an earlier one holds the old.
 # The skill generation is staged in a folder that only root can enter and
@@ -2303,10 +2411,14 @@ check_step() {
   step check "read back what was installed, as the lead's own account. The first command holds each file that it names to its SHA-256, which stands in the command, and must print only the words each of these files is the one named here, the copy of pasta is not among them. The second prints the owners and modes: they are the table's of the README. Neither command names the copy tools/pasta: the agent step compared it when it installed it, and an update without an agent step leaves it as it is, while the host's own pasta, whose hash the kit takes, may have changed since."
   cmd "printf '%s\n'$(sum_lines "$S_LEAD_SHA" "$D_JSON" "$S_MS_SHA" "$D_MS" "$S_INS_SHA" "$D_INS" "$S_MANIFEST_SHA" "$D_MANIFEST")$_skillsum$_xclsum$(sum_lines "$S_GI_SHA" "$D_GI" "$S_HOOK_SHA" "$D_HOOK" "$S_AGENT_SHA" "$D_AGENT") | sha256sum --check --strict --quiet && echo each of these files is the one named here, the copy of pasta is not among them"
   cmd "stat -c '%U:%G %a %n' -- $D_JSON $D_MS $D_INS $D_MANIFEST$_skill$_xcl $D_GI $D_HOOK $D_AGENT $D_LOCK"
+  if [ -n "$S_QARGI_SHA" ]; then
+    cmd "printf '%s\n'$(sum_lines "$S_HOOK_SHA" "$D_QARGI/guard-hook") | sha256sum --check --strict --quiet"
+    cmd "stat -c '%U:%G %a %n' -- $D_QARGI $D_QARGI/bin/qargi $D_QARGI/guard-hook"
+  fi
 }
 
 # update_steps: the steps of the update mode. Each command installs into the
-# sandbox inputs or, for a new client version, the agents folder, or reads back.
+# sandbox inputs or the agents folder, or reads back.
 # None runs as the workload user, and none names the workspace, a path below it,
 # the lock's or the stamp's install, or the stored login. With --collector the
 # exchange steps and the mail steps follow. The exchange steps write nothing in the
@@ -2323,6 +2435,11 @@ update_steps() {
     _new=" The installed lead.json names another client version: the agent step installs Claude Code $K_CLAUDE_VERSION and its guard hook first, and after the check root runs define, as the line after these steps says."
   fi
   _kind=''
+  if [ -n "$S_QARGI_SHA" ] && [ "$U_QARGI" != "$D_QARGI" ]; then
+    _new="$_new The lead changes to the Qargi tree in $D_QARGI."
+  elif [ "$A_QARGI" = none ] && [ -n "$U_QARGI" ]; then
+    _new="$_new The lead gives up its Qargi tree and goes back to the shared guard hook. The old folder stays installed."
+  fi
   case $U_KIND:$A_SETTINGS in
     other:"$K_WORK") _kind=" The installed lead.json names the test settings, so these steps change the kind of the lead's settings from test to work. $K_KIND_RULE" ;;
     other:*) _kind=" The installed lead.json names the work settings and this update was given --settings test, so these steps change the kind of the lead's settings from work to test: from its next start on the lead has the test settings, with their short list of commands. $K_KIND_RULE" ;;
@@ -2336,6 +2453,7 @@ update_steps() {
   [ -z "$A_COLLECTOR" ] || _alone=' The exchange steps and the mail steps are the exception: while the lead runs they may be typed on their own, only these, because they change no file of the lead, stop none of its units and need nothing that comes with its end. They write one thing below the state folder: mail-check has the mail service put a test letter into the mailbox.'
   step after "the update mode, for a lead that has its stamp. Run the steps only after the lead has ended and its units are gone. These are for $_form No step writes into the workspace or below the lead's state folder, the lock and the stamp stay, and this mode prints no sign-in: a new login comes only through renew-sign-in and renew-swap of the first STEPS, then renew-end-old, and end-login and remove-login of the first STEPS still come after the lead's last run; $V_AFTER$V_SETTINGS$_kind$_new$_alone Each step below names who types it: root, lead is a root step that the lead types on the scratch machine, each logged to the drafts, and that is the owner's hand, as root, on every other host."
   [ "$U_NEWVERSION" = 0 ] || agent_step
+  qargi_step
   inputs_step
   check_step
   start_step
@@ -2389,6 +2507,7 @@ steps() {
   cmd "$S_W mkdir state/leads/$K_LAYOUT_ROLE/tree/.git/info"
   cmd "$S_W touch state/leads/$K_LAYOUT_ROLE/tree/.git/info/exclude"
   agent_step
+  qargi_step
   inputs_step
   check_step
   step prepare "run the prepare mode as the workload user, in the workspace; it takes the lock, makes the lead's folders and mount points, runs no git and writes no stamp. It must print one line and exit 0; on anything else stop, change nothing and report. It may be run again after a fix while no stamp exists."
@@ -2817,8 +2936,8 @@ judge_stamp() {
 # The installed lead.json in the form render writes it: one line, the members
 # in the kit's order, and no backslash, so that each string ends at the next
 # quote. It prints "ERR refused: ..." for the first refusal, else "OK VERSION
-# SETTINGS", the inputs' runtime_version and managed_settings_sha256 (- when that is
-# not 64 hex digits), and " exclude" after them when the inputs name git_info_dir.
+# SETTINGS QARGI", the version, settings hash and Qargi folder (- for an unknown
+# hash or the shared hook), and " exclude" when the inputs name git_info_dir.
 AWK_INSTALLED='
 function bad(r) { print "ERR refused: installed lead.json " r; done = 1; exit 0 }
 function lit(l) { if (substr(s, 1, length(l)) != l) bad(form); s = substr(s, length(l) + 1) }
@@ -2852,13 +2971,20 @@ NR > 1 { bad(form) }
   if (r != role) bad("names another layout role than " role)
   if (w != ws) bad("names another workspace than the line of --project in the projects file")
   if (n != "claude") bad("is not a Claude lead: its card names another provider, and a stand-in is never updated")
+  if (split($0, a, /"qargi_install":"/) != 2) bad(form)
+  s = a[2]
+  q = val()
+  shared = agents "/qargi-claude-" v
+  if (q == shared) q = "-"
+  else if (index(q, shared "-") != 1 || length(q) != length(shared)+17 ||
+           substr(q, length(shared)+2) ~ /[^0-9a-f]/) bad(form)
 }
-END { if (!done) print "OK " v " " m x }
+END { if (!done) print "OK " v " " m " " q x }
 '
 
 # judge_installed FILE: root's lead.json that is installed for the project. It
-# sets U_NEWVERSION, U_EXCLUDE and U_KIND, from its version, from whether it names
-# git_info_dir and from its settings' SHA-256. The two hashes around these reads
+# sets U_NEWVERSION, U_EXCLUDE, U_QARGI and U_KIND from its version, git_info_dir,
+# qargi_install and settings hash. The two hashes around these reads
 # must agree before the steps can use U_INSTALLED_SHA. Without --settings it
 # refuses a file that does not name the test settings the update would install.
 judge_installed() {
@@ -2878,7 +3004,7 @@ judge_installed() {
     ERR='refused: installed lead.json is not in the form this kit writes'
     return 1
   fi
-  if ! _res=$(awk -v want="$S_PROJECT" -v role="$K_LAYOUT_ROLE" -v ws="$S_WS" "$AWK_INSTALLED" "$_lj") ||
+  if ! _res=$(awk -v want="$S_PROJECT" -v role="$K_LAYOUT_ROLE" -v ws="$S_WS" -v agents="$L_AGENTS" "$AWK_INSTALLED" "$_lj") ||
     [ -L "$_lj" ] || [ ! -f "$_lj" ] || ! _again=$(sha_stdin < "$_lj") || [ "$_again" != "$U_INSTALLED_SHA" ]; then
     ERR='refused: installed lead.json changed or could not be read'
     return 1
@@ -2902,7 +3028,15 @@ judge_installed() {
     "$T_OTHER_SHA") U_KIND=other ;;
     *) U_KIND=unknown ;;
   esac
-  [ "${3-}" != exclude ] || U_EXCLUDE=1
+  [ "${4-}" != exclude ] || U_EXCLUDE=1
+  U_QARGI=''
+  if [ "$3" != - ]; then
+    U_QARGI=$3
+    if [ -z "$A_QARGI" ]; then
+      ERR='refused: qargi-tree the installed lead has a Qargi tree: give --qargi-tree FILE to install the same tree or another one, or --qargi-tree none to take it away'
+      return 1
+    fi
+  fi
   case $A_SETTINGS:$U_KIND in
     :other)
       ERR="refused: settings the installed lead.json names the work settings, and without --settings this update would install the test settings: give --settings $K_WORK to keep the kind or --settings $K_TEST to change it"
@@ -3022,6 +3156,10 @@ do_write() {
   esac
   MY_GID=$_gid
   mkdir -m 0700 -- "$OUT" || refuse out 'OUT could not be made'
+  case $A_QARGI in
+    '' | none) ;;
+    *) qargi_archive "$A_QARGI" "$OUT/qargi.tar" || refuse_err ;;
+  esac
   cp -- "$AGENT_SRC" "$OUT/$V_NAME" && chmod 0600 -- "$OUT/$V_NAME" || failed "the copy of the $V_NOUN could not be made"
   render "$OUT/$V_NAME" || failed 'could not hash the managed inputs or sources'
   if [ -n "$V_PIN" ] && [ "$R_AHASH" != "$V_PIN" ]; then
@@ -3045,6 +3183,7 @@ do_write() {
     say "wrote $_nm sha256 $_sha"
   done
   say "wrote $V_NAME sha256 $R_AHASH"
+  [ -z "$S_QARGI_SHA" ] || say "wrote qargi.tar sha256 $S_QARGI_SHA"
   if [ -n "$A_COLLECTOR" ]; then
     say "exchange policy $S_XPOLICY sha256 $X_POLICY_SHA"
     say "exchange template $S_XTEMPLATE sha256 $X_TEMPLATE_SHA"
@@ -3072,11 +3211,11 @@ ST_XTEMPLATE=''
 # lead with the two memory options. exchange and
 # claude-exchange are the two agents' samples with --collector, and exchange-go is
 # the stand-in's with the template that binds the Go folder. tree-exclude is the
-# stand-in's with --tree-exclude.
+# stand-in's with --tree-exclude. qargi-tree uses the Claude sample.
 sample_of() {
   case $1 in
     standin | exchange | exchange-go | tree-exclude) SFX='' ;;
-    claude | claude-exchange) SFX=-claude ;;
+    claude | claude-exchange | qargi-tree) SFX=-claude ;;
     claude-work | claude-memory) SFX=-$1 ;;
     *) usage ;;
   esac
@@ -3111,6 +3250,8 @@ sample_root() {
   fi
   ROOTP=$ROOT SAMPLE=1 LIVE=0 ST_MODE=1
   sample_files
+  ST_ARCHIVE=sample
+  if [ -e "$ROOT/qargi.tar" ] || [ -L "$ROOT/qargi.tar" ]; then ST_ARCHIVE=$ROOT/qargi.tar; fi
 }
 
 # sample_write ROOT OUT SAMPLE: the write path over a sample tree.
@@ -3120,6 +3261,7 @@ sample_write() {
   [ "$SFX" != -claude-memory ] || sample_memory "$ST/sample$SFX"
   OUT=$2
   case $3 in
+    qargi-tree) set -- --qargi-tree "$ST_ARCHIVE" ;;
     exchange | claude-exchange) set -- --collector "$ST_COLLECTOR" ;;
     exchange-go)
       ST_XTEMPLATE=$ST/sample-exchange-go/template.json
@@ -3135,7 +3277,7 @@ sample_write() {
   do_write
 }
 
-# sample_update ROOT OUT START [test|work|exchange|exchange-go|tree-exclude]: the update path over a sample tree,
+# sample_update ROOT OUT START [test|work|exchange|exchange-go|tree-exclude|qargi-tree|none]: the update path over a sample tree,
 # which must hold the stamp and an installed lead.json.
 sample_update() {
   case $3 in
@@ -3148,6 +3290,8 @@ sample_update() {
   case ${4-} in
     '') set -- --start "$3" ;;
     "$K_TEST" | "$K_WORK") set -- --start "$3" --settings "$4" ;;
+    qargi-tree) set -- --start "$3" --qargi-tree "$ST_ARCHIVE" ;;
+    none) set -- --start "$3" --qargi-tree none ;;
     exchange) set -- --start "$3" --collector "$ST_COLLECTOR" ;;
     exchange-go)
       ST_XTEMPLATE=$ST/sample-exchange-go/template.json
@@ -3402,14 +3546,9 @@ st_golden_exchange_go() {
   A_COLLECTOR='' X_GO=0
 }
 
-# st_golden_exclude GOLDEN BASE: a sample with --tree-exclude: the stand-in's write
-# for golden-tree-exclude, over golden/, and the update with --start fresh for
-# golden-update-tree-exclude, over golden-update-fresh/. The golden folder holds
-# the file, lead.json, SHA256SUMS and STEPS; every other rendered file is that of
-# the base. golden-update-exclude-ends is the update without the option over the
-# installed lead.json of the one with it, and holds STEPS only: its step inputs says
-# that the lines go.
-st_golden_exclude() {
+# st_golden_option GOLDEN BASE: the option has its own lead.json, SHA256SUMS
+# and STEPS. Compare the unchanged files with BASE. The tar stays in memory.
+st_golden_option() {
   ROOT=/ SAMPLE=1 LIVE=0 ST_MODE=1 KIT_MODE=write
   _eg=$1 _eb=$2 _eargs=$ST/sample/args
   set --
@@ -3417,13 +3556,20 @@ st_golden_exclude() {
     -update-*) KIT_MODE=update _eargs=$ST/sample-update/args; set -- --start fresh ;;
   esac
   sample_files
-  EXCLUDE_FILE=$ST/sample-tree-exclude/tree-exclude _eown=' tree-exclude lead.json SHA256SUMS STEPS '
   _inst=$ST/golden-claude/lead.json
-  if [ "$_eg" = -update-exclude-ends ]; then
-    EXCLUDE_FILE='' _eown=' STEPS ' _inst=$ST/golden-update-tree-exclude/lead.json
-  fi
+  case $_eg in
+    *-qargi-tree)
+      [ "$KIT_MODE" = update ] || _eargs=$ST/sample-claude/args
+      set -- "$@" --qargi-tree sample
+      _eown=' lead.json SHA256SUMS STEPS '
+      ;;
+    -update-exclude-ends) _eown=' STEPS ' _inst=$ST/golden-update-tree-exclude/lead.json ;;
+    *) EXCLUDE_FILE=$ST/sample-tree-exclude/tree-exclude _eown=' tree-exclude lead.json SHA256SUMS STEPS ' ;;
+  esac
   if ! judge_file "$_eargs" "$@"; then
     st_bad "golden$_eg: the sample is refused: ${ERR#refused: }"
+  elif [ -n "$A_QARGI" ] && ! qargi_archive sample; then
+    st_bad "golden$_eg: $ERR"
   elif [ "$KIT_MODE" = update ] && ! judge_installed "$_inst"; then
     st_bad "golden$_eg: the installed lead.json is refused: ${ERR#refused: }"
   elif ! render "$AGENT_SRC"; then
@@ -3711,9 +3857,11 @@ self_test() {
   st_golden_exchange -exchange ''
   st_golden_exchange -update-exchange -update-fresh
   st_golden_exchange_go
-  st_golden_exclude -tree-exclude ''
-  st_golden_exclude -update-tree-exclude -update-fresh
-  st_golden_exclude -update-exclude-ends -update-fresh
+  st_golden_option -tree-exclude ''
+  st_golden_option -update-tree-exclude -update-fresh
+  st_golden_option -update-exclude-ends -update-fresh
+  st_golden_option -qargi-tree -claude
+  st_golden_option -update-qargi-tree -update-fresh
   st_bad_cases
   if [ "$ST_FAIL" -ne 0 ]; then
     say "$ME self-test: $ST_FAIL of $ST_N checks failed"

@@ -196,7 +196,7 @@ func (a dlakAgent) who() [][2]string {
 }
 
 // dlakCodes are the refusal codes the README lists.
-var dlakCodes = strings.Fields("root names usage projects project capture memory exchange workspace upstream branch provider-host revision tool standin out production-host no-dev-config no-dev-libdir no-probe provisioned sample agent agent-file model task budget settings pack start not-provisioned stamp installed")
+var dlakCodes = strings.Fields("root names usage projects project capture memory exchange qargi-tree workspace upstream branch provider-host revision tool standin out production-host no-dev-config no-dev-libdir no-probe provisioned sample agent agent-file model task budget settings pack start not-provisioned stamp installed")
 
 func dlakRead(t *testing.T, rel string) []byte {
 	t.Helper()
@@ -3271,8 +3271,9 @@ func dlakWhoTable(t *testing.T) {
 			table = append(table, [2]string{g[1], g[2]})
 		}
 	}
-	if !slices.Equal(table, dlakWho) {
-		t.Errorf("the README's step table is %v, want %v", table, dlakWho)
+	withQargi := slices.Insert(slices.Clone(dlakWho), 5, [2]string{"qargi", "root, lead"})
+	if !slices.Equal(table, withQargi) {
+		t.Errorf("the README's step table is %v, want %v", table, withQargi)
 	}
 	var printed [][2]string
 	out, _ := dlakRun(t, dlakRunOpts{plain: dlakQuiet(t)}, "--dry")
@@ -3372,9 +3373,9 @@ func dlakReadmeSection(t *testing.T) {
 	}
 	for _, mode := range []string{"agent-kit.sh --dry", "agent-kit.sh --self-test", "--self-test case DIR", "--self-test write ROOT OUT",
 		"agent-kit.sh --write OUT --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH] [--standin PATH]",
-		"`--agent standin` or `--agent claude`", "--self-test write ROOT OUT [standin|claude|claude-work|claude-memory|exchange|exchange-go|claude-exchange|tree-exclude]",
+		"`--agent standin` or `--agent claude`", "--self-test write ROOT OUT [standin|claude|claude-work|claude-memory|exchange|exchange-go|claude-exchange|tree-exclude|qargi-tree]",
 		"agent-kit.sh --write OUT --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH]",
-		"agent-kit.sh --self-test update ROOT OUT fresh|continue [test|work|exchange|exchange-go|tree-exclude]",
+		"agent-kit.sh --self-test update ROOT OUT fresh|continue [test|work|exchange|exchange-go|tree-exclude|qargi-tree|none]",
 		"agent-kit.sh --update OUT --start fresh|continue --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --provider-host NAME [--revision N] [--pasta PATH] [--bwrap PATH]"} {
 		if !strings.Contains(section, mode) {
 			t.Errorf("the section does not name the mode %s", mode)
@@ -4015,7 +4016,7 @@ func dlakUpdateStampOwner(t *testing.T) {
 		t.Error("the live write and update do not run with SAMPLE=0")
 	}
 	var sets []string
-	for _, f := range []string{"sample_root", "st_golden", "st_golden_capture", "st_golden_memory", "st_golden_exchange", "st_golden_exchange_go", "st_golden_exclude", "st_golden_update", "st_golden_kind", "st_bad_one"} {
+	for _, f := range []string{"sample_root", "st_golden", "st_golden_capture", "st_golden_memory", "st_golden_exchange", "st_golden_exchange_go", "st_golden_option", "st_golden_update", "st_golden_kind", "st_bad_one"} {
 		sets = append(sets, regexp.MustCompile(`SAMPLE=1`).FindAllString(dlakFunc(script, f), -1)...)
 	}
 	if n := strings.Count(script, "SAMPLE=1"); n != len(sets) || n == 0 {
@@ -4312,7 +4313,11 @@ func dlakRootFaults(steps []dlakStep, sums map[string]string) (faults []string, 
 		if !strings.HasPrefix(s.who, "root") {
 			continue
 		}
-		// This one copies whole trees, in a form of its own.
+		// These copy whole trees, each in a form of its own.
+		if s.id == "qargi" {
+			faults = append(faults, dlakQargiFaults(s.cmds, sums)...)
+			continue
+		}
 		if s.id == dlakXGoID {
 			faults = append(faults, dlakXGoFaults(s.cmds)...)
 			continue
@@ -4459,6 +4464,19 @@ func dlakRootOutputs(t *testing.T) []dlakRootOutput {
 		{"golden-update-tree-exclude", steps("golden-update-tree-exclude"), dlakClaude, of(dlakExclGoldens[1].golden), false, false},
 		{"golden-update-exclude-ends", steps("golden-update-exclude-ends"), dlakClaude, of(dlakUpdates[0].golden), false, false},
 	}
+	for _, dir := range []string{"golden-qargi-tree", "golden-update-qargi-tree"} {
+		write := dir == "golden-qargi-tree"
+		golden := func(name string) string {
+			if name == "lead.json" || name == "SHA256SUMS" || name == "STEPS" {
+				return string(dlakRead(t, dlakSamples+"/"+dir+"/"+name))
+			}
+			if write {
+				return dlakClaude.golden(t, name)
+			}
+			return dlakUpdates[0].golden(t, name)
+		}
+		outs = append(outs, dlakRootOutput{dir, steps(dir), dlakClaude, golden, false, write})
+	}
 	for _, u := range dlakUpdates {
 		outs = append(outs, dlakRootOutput{"golden-update-" + u.form, steps("golden-update-" + u.form), dlakClaude, of(u.golden), false, u.newVersion})
 	}
@@ -4482,6 +4500,13 @@ func (o dlakRootOutput) sums(t *testing.T) map[string]string {
 	}
 	if o.excluded() {
 		sums["OUT/tree-exclude"] = dlakSha([]byte(o.golden("tree-exclude")))
+	}
+	if strings.HasSuffix(o.what, "-qargi-tree") {
+		lines := strings.Fields(o.golden("SHA256SUMS"))
+		if lines[len(lines)-1] != "qargi.tar" {
+			t.Fatal("missing Qargi archive digest")
+		}
+		sums["OUT/qargi.tar"] = lines[len(lines)-2]
 	}
 	return sums
 }
@@ -4688,6 +4713,10 @@ func (h dlakRootHost) runCommands(t *testing.T, cmds []string) (string, string, 
 		noMove = "/no such name"
 	}
 	bin := testShDir(t)
+	if strings.Contains(text, "python3 -ISB") {
+		dlakQargiRootTools(t, bin)
+		text = strings.ReplaceAll(text, "-uid 0 ", "-uid "+strconv.Itoa(os.Getuid())+" ")
+	}
 	found := map[string]string{}
 	for _, n := range strings.Fields("install mktemp sha256sum chmod mv rm find sort tr") {
 		p, err := exec.LookPath(n)
@@ -4697,6 +4726,13 @@ func (h dlakRootHost) runCommands(t *testing.T, cmds []string) (string, string, 
 		if found[n] = p; n != "install" && n != "rm" && n != "mv" {
 			dlakLink(t, p, filepath.Join(bin, n))
 		}
+	}
+	// Moving a folder to a different parent changes its .. entry. Only
+	// root can do so with mode 0555. Restore that mode after the move.
+	move := dlakExecReal(found["mv"]) + ` "$@"`
+	if strings.Contains(text, "python3 -ISB") {
+		move = `test ! -e "$4" && test ! -L "$4" || ` + move + `
+test ! -w "$3" && chmod u+w "$3" && ` + dlakReal(found["mv"]) + ` "$@" && chmod u-w "$4"`
 	}
 	for name, body := range map[string]string{
 		"install": `d=; m=; for a; do shift; case $a in -o | -g) skip=1; continue ;; -d) d=1 ;; esac; if [ -n "$skip" ]; then skip=; continue; fi; set -- "$@" "$a"; done; if [ -n "$d" ]; then for a; do shift; [ "$a" != 0555 ] || a=0755; set -- "$@" "$a"; done; fi; ` + dlakExecReal(found["install"]) + ` "$@"`,
@@ -4709,7 +4745,7 @@ if [ -n "$n" ] && { [ -e "$a" ] || [ -L "$a" ]; }; then
 :
 ` + h.taken + `
 fi
-` + dlakExecReal(found["mv"]) + ` "$@"`,
+` + move,
 		"rm": `for a; do [ ! -d "$a" ] || ` + dlakReal(found["chmod"]) + ` -R u+w -- "$a"; done; ` + dlakExecReal(found["rm"]) + ` "$@"`,
 	} {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(testShebang+"skip=\n"+body+"\n"), 0o755); err != nil {
