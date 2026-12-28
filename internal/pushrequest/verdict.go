@@ -22,16 +22,10 @@ func (s *state) failure(commit string) *refusal {
 }
 
 func (s *session) verdictOf(ctx context.Context, commit string, mine *request) (judged, error) {
-	if s.decisions == nil {
-		s.decisions = map[string]decision{}
-	}
-	d, ok := s.decisions[commit]
-	if !ok {
-		d.by = map[*request]judged{}
-		d.err = s.decide(ctx, commit, d.by)
-		s.decisions[commit] = d
-	}
-	return d.by[mine], d.err
+	// A recovery read can predate the scans or a new attempt.
+	by := map[*request]judged{}
+	err := s.decide(ctx, commit, by)
+	return by[mine], err
 }
 
 func (s *session) decide(ctx context.Context, commit string, by map[*request]judged) error {
@@ -40,9 +34,10 @@ func (s *session) decide(ctx context.Context, commit string, by map[*request]jud
 		return failed
 	}
 	requests := state.pushedCommit(commit)
+	listed := map[string]bool{}
 	pending := false
 	for _, r := range requests {
-		v, working, err := s.inspect(ctx, r)
+		v, working, err := s.inspect(ctx, r, listed)
 		if err != nil {
 			if s.j.writable && !state.held[commit] {
 				if holdErr := s.j.note(entry{Event: evHold, Nonce: r.Nonce}); holdErr != nil {
@@ -87,7 +82,7 @@ func (s *session) decide(ctx context.Context, commit string, by map[*request]jud
 
 // inspect keeps the newest start's word and reports work still in progress
 // separately. Even an ambiguous or superseded start can hold or fail a pass.
-func (s *session) inspect(ctx context.Context, r *request) (judged, bool, error) {
+func (s *session) inspect(ctx context.Context, r *request, listed map[string]bool) (judged, bool, error) {
 	if len(r.starts) == 0 && r.Kind == KindFeature {
 		return judged{word: NoRun, detail: "not-started"}, false, nil
 	}
@@ -95,19 +90,21 @@ func (s *session) inspect(ctx context.Context, r *request) (judged, bool, error)
 	if err != nil {
 		return judged{}, false, err
 	}
+	// One listing covers all starts of this commit on a branch. Record
+	// all its candidates before judging any of them.
+	if !listed[r.Branch] {
+		if _, err := s.find(ctx, a, r); err != nil {
+			return judged{}, false, s.findFailed(ctx, err)
+		}
+		listed[r.Branch] = true
+	}
+	if len(r.starts) == 0 {
+		v := s.missing(r.last.Time)
+		return v, v.word == RunWaits, nil
+	}
 	var v judged
 	pending := false
-	for n := 0; n < max(1, len(r.starts)); n++ {
-		if len(r.starts) == 0 || !r.starts[n].refused {
-			if _, err := s.find(ctx, a, r, n); err != nil {
-				return judged{}, false, s.findFailed(ctx, err)
-			}
-		}
-		if len(r.starts) == 0 {
-			v = s.missing(r.last.Time)
-			return v, v.word == RunWaits, nil
-		}
-		st := r.starts[n]
+	for _, st := range r.starts {
 		switch {
 		case st.refused:
 			v = st.broken()

@@ -11,9 +11,10 @@
   `develop`. The other owner-first files
   that a change touches are named for the reviewer and stop nothing. A failed
   step in any job of any attempt rules out the commit under every branch name.
-  The program keeps looking for late runs and withdraws a pass when the start
-  becomes ambiguous. An incomplete listing or attempt history stops a merge
-  or restart. Every run of the commit must finish before a pass counts.
+  The program reads runs anew after the scans. It counts late runs even
+  after another commit starts on the branch and withdraws ambiguous passes.
+  Incomplete histories and repeated job ids stop a merge or restart.
+  Every run of the commit must finish before a pass counts.
   The program pushes one commit id with git's lease, reads GitHub back and
   starts the test workflow once. A new request for the same branch and
   commit settles any unfinished push first. Each outcome is one line of JSON

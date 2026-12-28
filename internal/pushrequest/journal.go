@@ -307,10 +307,11 @@ func (r *request) lastLine() *entry { e := r.last; return &e }
 // start is one start of the test workflow for a feature, or the search for the
 // run that a push to develop starts.
 type start struct {
-	// next closes this interval even if another request started the next run.
-	next  *start
-	after int64
-	at    string // the time of the line
+	prev    *start
+	request *request
+	index   int
+	after   int64
+	at      string // the time of the line
 	// refused: GitHub said that it did not start it.
 	refused bool
 	runs    []int64
@@ -397,10 +398,7 @@ func (s *state) add(e entry) error {
 		delete(s.held, r.New)
 	case evStart:
 		s.held[r.New] = true
-		st := &start{after: e.After, at: e.Time}
-		if prev := s.latest[r.Branch]; prev != nil {
-			prev.next = st
-		}
+		st := &start{after: e.After, at: e.Time, request: r, index: len(r.starts), prev: s.latest[r.Branch]}
 		s.latest[r.Branch] = st
 		r.starts = append(r.starts, st)
 	case evStartNot:

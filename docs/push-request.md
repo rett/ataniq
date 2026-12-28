@@ -330,6 +330,9 @@ They run in this order, and the first that does not pass ends the push.
 | k | `develop` only: a [review record](#the-review-record) for exactly this merge exists and accepts it, with nothing high open | `review-open` |
 | l | A feature holds no merge into `develop` that is still on its way | `develop-open` |
 
+Check j reads the runs after both scans and the content check. A reading
+to recover a missing result cannot take its place.
+
 Then one commit goes to one branch, with git's lease on `old`, and GitHub is read
 again. After a feature the test workflow is started once and its run looked for.
 After `develop` the run that starts by itself is looked for.
@@ -644,12 +647,14 @@ moves on to another content of that path, or the older one stays accepted.
   test fails the commit. While a noted run is still at work, a later one that
   passed does not count yet: the word is `run-waits`.
 - **A late listing.** There is no time limit on looking again. Each fresh
-  verdict checks the ids above the highest one seen before the start,
-  through the highest one seen before the next start on that branch,
-  even for a different request.
-  The newest window stays open. Even after ten minutes or a pass, a run
-  can appear late. The program keeps every id it sees. A second candidate
-  takes back a pass. For a push to `develop` it looks by commit.
+  verdict checks ids above the highest one seen before the start. A run
+  for that commit counts through the highest id seen before the next start
+  of **the same commit on that branch**. If B starts after A and GitHub
+  then lists a run of A, it counts for A and leaves B alone. A run that
+  matches no such start still counts against the start in whose interval
+  it appeared. Even after ten minutes or a pass, a run can appear late.
+  The program keeps every id it sees. A second candidate takes back a pass.
+  For a push to `develop` it looks by commit.
   If ten pages of 100 runs cannot cover the interval, or the listing is
   incomplete, the program refuses the verdict with `not-read`.
 - **A run on `develop` that never comes.** A commit message can tell GitHub to
@@ -678,6 +683,10 @@ moves on to another content of that path, or the older one stays accepted.
   looks at new files beside programs.
 - A scanner is as good as its command. It gets file contents as they are stored,
   so text in a packed file or in another encoding may pass it.
+- A run can change after check j, while the review record is checked,
+  the push is noted or git is starting. The lease protects the branch tip
+  only. Start no re-run while a merge is requested. After the push, use
+  `verdict COMMIT` for the feature head to check for a late change.
 - A failed step in **any** job fails the commit, even when the job is
   optional, unnamed in the settings or allowed to fail, and even if the job
   or workflow reports success.
@@ -686,7 +695,9 @@ moves on to another content of that path, or the older one stays accepted.
 - An attempt that somebody repeated on GitHub's pages is judged together with the
   earlier ones. A failed one stays a failure. More than 20 attempts, an
   incomplete history or a job listing that cannot be read in full gives
-  `not-read`. That stops the merge and forbids another start.
+  `not-read`. Each job must have a positive id that occurs only once across
+  all pages of the attempt. An unreadable listing stops the merge and
+  forbids another start.
 - A change to the reason for a broken run or the list of failed jobs in its
   result gets its own journal line and time.
 - The settings, the journal, the review record and the acceptance file are as

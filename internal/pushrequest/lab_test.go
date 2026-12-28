@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -485,8 +486,10 @@ func (g *fakeGitHub) add(event, branch, commit string) *fakeRun {
 	return r
 }
 
+var nextJob atomic.Int64
+
 func job(name, conclusion string, steps ...string) ghJob {
-	j := ghJob{Name: name, Status: "completed", Conclusion: conclusion, Steps: []ghStep{}}
+	j := ghJob{ID: nextJob.Add(1), Name: name, Status: "completed", Conclusion: conclusion, Steps: []ghStep{}}
 	for _, s := range steps {
 		j.Steps = append(j.Steps, ghStep{s})
 	}
