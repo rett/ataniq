@@ -260,6 +260,33 @@ func fillGates(g []gateJSON) {
 	}
 }
 
+// TestParseMarkers: a list in a file of its own has the policy's rules.
+func TestParseMarkers(t *testing.T) {
+	sample := hex.EncodeToString([]byte("exchange-sample-marker"))
+	got, err := ParseMarkers([]byte(`{"markers_hex": ["` + sample + `", "` + strings.Repeat("6d", MaxMarkerBytes) + `"]}`))
+	if err != nil || len(got) != 2 || string(got[0]) != "exchange-sample-marker" || len(got[1]) != MaxMarkerBytes {
+		t.Errorf("%q, %v", got, err)
+	}
+	for name, text := range map[string]string{
+		"nothing":            "",
+		"no marker":          `{"markers_hex": []}`,
+		"null":               `{"markers_hex": null}`,
+		"no key":             `{}`,
+		"a key more":         `{"markers_hex": ["` + sample + `"], "x": 1}`,
+		"the key twice":      `{"markers_hex": ["` + sample + `"], "markers_hex": ["` + sample + `"]}`,
+		"a list alone":       `["` + sample + `"]`,
+		"not hex":            `{"markers_hex": ["` + sample + `", "exchange-sample-marker"]}`,
+		"a short marker":     `{"markers_hex": ["` + sample[:2*MinMarkerBytes-2] + `"]}`,
+		"a long marker":      `{"markers_hex": ["` + strings.Repeat("6d", MaxMarkerBytes+1) + `"]}`,
+		"too many":           `{"markers_hex": ["` + strings.Repeat(sample+`","`, MaxMarkers) + sample + `"]}`,
+		"a file that is big": `{"markers_hex": ["` + sample + `"]}` + strings.Repeat(" ", MaxFileBytes),
+	} {
+		if got, err := ParseMarkers([]byte(text)); err == nil || got != nil || strings.Contains(err.Error(), "sample") {
+			t.Errorf("%s: %q, %v", name, got, err)
+		}
+	}
+}
+
 // TestPolicyDigest: the digest is the SHA-256 of the bytes read, and one
 // blank more changes it.
 func TestPolicyDigest(t *testing.T) {

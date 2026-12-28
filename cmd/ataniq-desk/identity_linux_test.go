@@ -198,7 +198,7 @@ func TestDeskIdentityDetachAndReopen(t *testing.T) {
 	check := func(live bool) {
 		t.Helper()
 		f.sees(testRows-3, want)
-		label := f.line(2)
+		label := f.wholeLine(2)
 		if strings.Contains(label, f.row.DisplayName) || strings.Contains(label, "live output") != live ||
 			strings.Contains(label, "greeting matched lead and epoch only") != live {
 			t.Fatalf("live %v, selection %q", live, label)
@@ -247,7 +247,7 @@ func TestDeskIdentityStaleReplacement(t *testing.T) {
 	f.mu.Unlock()
 	f.key("w")
 	f.sees(testRows-3, "Stale launch epoch 12  intent "+next.Intent+"  Provider unverified")
-	if strings.Contains(f.line(4), paneText) || strings.Contains(f.line(2), "live output") || f.line(3) != ruleText("", testCols) {
+	if strings.Contains(f.wholeLine(4), paneText) || strings.Contains(f.wholeLine(2), "live output") || f.wholeLine(3) != ruleText("", testCols) {
 		t.Fatal("replacement inherited the old pane or seat code")
 	}
 	select {

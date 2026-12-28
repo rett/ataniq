@@ -16,7 +16,7 @@ var allowedInternal = map[string]bool{
 	"ataniq/internal/intake":                        true,
 	"ataniq/internal/intake/verify":                 true,
 	"ataniq/internal/intake/execconfig":             true,
-	"ataniq/internal/intake/policy":                 true,  // fetch --remote --policy
+	"ataniq/internal/intake/policy":                 true,  // fetch --remote --policy; deliver --markers
 	"ataniq/internal/intake/screen":                 true,  // the screen of a remote fetch
 	"ataniq/internal/exchange/boundedexec":          false, // run through the packages; see allowedIn
 	"ataniq/internal/exchange/gitenv":               true,
@@ -27,6 +27,9 @@ var allowedInternal = map[string]bool{
 	"ataniq/internal/exchange/exchangeconnect":      true,  // connect: the dial lives there
 	"ataniq/internal/exchange/exchangeserve":        true,  // serve: the checked start lives there
 	"ataniq/internal/exchange/exchangewire":         true,  // the codes of the exchange
+	"ataniq/internal/exchange/mailboxconnect":       true,  // deliver: the dial lives there
+	"ataniq/internal/exchange/mailboxserve":         true,  // mail-serve: the checked service lives there
+	"ataniq/internal/exchange/mailboxwire":          true,  // the kinds and the codes of a delivery
 }
 
 // allowedIn lets one file import a package that the rest of the command may

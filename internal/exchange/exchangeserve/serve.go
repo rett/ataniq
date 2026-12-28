@@ -7,13 +7,13 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"slices"
 	"time"
 
 	"ataniq/internal/exchange/clonecheck"
 	"ataniq/internal/exchange/exchangewire"
 	"ataniq/internal/exchange/safefs"
 	"ataniq/internal/exchange/sandboxplan"
+	"ataniq/internal/exchange/servecheck"
 )
 
 // MaxSourceEntries is the most entries of the clone's object folder.
@@ -28,9 +28,6 @@ const helloTimeout = 5 * time.Second
 
 // uploadPack is the program of the final step.
 const uploadPack = "/usr/bin/git-upload-pack"
-
-// viewNames are the entries of the view's root folder.
-var viewNames = []string{"ataniq", "bin", "dev", "lib", "lib64", "usr"}
 
 // Config is the configuration of one connection. Project, Role, Clone and
 // MaxSource are the command's; the other exported fields are for tests only
@@ -156,7 +153,7 @@ func (s *server) checks() (exchangewire.Hello, exchangewire.Code) {
 	s.step(string(exchangewire.CodeListener))
 	check := cfg.CheckSocket
 	if check == nil {
-		check = checkSocket
+		check = servecheck.ConnectedSocket
 	}
 	if s.in == nil || s.out == nil || check(s.in, s.out) != nil {
 		return exchangewire.Hello{}, exchangewire.CodeListener
@@ -175,11 +172,7 @@ func (s *server) checks() (exchangewire.Hello, exchangewire.Code) {
 		return exchangewire.Hello{}, exchangewire.CodeView
 	}
 	s.step(string(exchangewire.CodeNetwork))
-	list := cfg.Interfaces
-	if list == nil {
-		list = net.Interfaces
-	}
-	if checkNetwork(list) != nil {
+	if servecheck.LoopbackOnly(cfg.Interfaces) != nil {
 		return exchangewire.Hello{}, exchangewire.CodeNetwork
 	}
 	s.step(string(exchangewire.CodeHostileTree))
@@ -254,16 +247,7 @@ func (s *server) account() bool {
 	if geteuid == nil {
 		geteuid = os.Geteuid
 	}
-	euid := geteuid()
-	if euid <= 0 {
-		return false
-	}
-	fi, err := os.Lstat(s.cfg.Clone)
-	if err != nil || !fi.IsDir() {
-		return false
-	}
-	owner, ok := ownerUID(fi)
-	return ok && int64(owner) == int64(euid)
+	return servecheck.Owns(geteuid(), s.cfg.Clone)
 }
 
 // hello reads and checks the caller's line. The descriptor arrives from the
@@ -274,7 +258,7 @@ func (s *server) hello() (exchangewire.Hello, exchangewire.Code) {
 	if d <= 0 {
 		d = helloTimeout
 	}
-	line, err := exchangewire.ReadLine(newHelloReader(s.in, time.Now().Add(d)))
+	line, err := exchangewire.ReadLine(servecheck.NewReader(s.in, time.Now().Add(d)))
 	if err != nil {
 		return exchangewire.Hello{}, exchangewire.CodeHello
 	}
@@ -333,11 +317,11 @@ func checkView(root, project string, readOnly func(string) (bool, error)) error 
 		dir   string
 		names []string
 	}{
-		{root, viewNames},
+		{root, servecheck.RootNames()},
 		{filepath.Join(root, "ataniq"), []string{"clone"}},
 		{clone, []string{project}},
 	} {
-		if !holdsExactly(f.dir, f.names) {
+		if !servecheck.HoldsExactly(f.dir, f.names) {
 			return errView
 		}
 	}
@@ -348,44 +332,6 @@ func checkView(root, project string, readOnly func(string) (bool, error)) error 
 	}
 	if ro, err := readOnly(clone); err != nil || !ro {
 		return errView
-	}
-	return nil
-}
-
-// holdsExactly reports whether the folder dir, which must be a real folder,
-// holds exactly the entries names (sorted).
-func holdsExactly(dir string, names []string) bool {
-	fi, err := os.Lstat(dir)
-	if err != nil || !fi.IsDir() {
-		return false
-	}
-	f, err := os.Open(dir)
-	if err != nil {
-		return false
-	}
-	defer f.Close()
-	// One more than expected is enough to refuse.
-	got, err := f.Readdirnames(len(names) + 1)
-	if err != nil && !errors.Is(err, io.EOF) {
-		return false
-	}
-	slices.Sort(got)
-	return slices.Equal(got, names)
-}
-
-// errNetwork is the refusal of the network check.
-var errNetwork = errors.New("exchangeserve: a network interface that is not loopback")
-
-// checkNetwork checks that every interface of the list is a loopback device.
-func checkNetwork(list func() ([]net.Interface, error)) error {
-	ifs, err := list()
-	if err != nil {
-		return errNetwork
-	}
-	for _, i := range ifs {
-		if i.Flags&net.FlagLoopback == 0 {
-			return errNetwork
-		}
 	}
 	return nil
 }

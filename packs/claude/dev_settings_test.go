@@ -23,6 +23,10 @@ import (
 // The dev profile's files for one exact build. Nothing embeds them.
 const devProfile = "sandbox/dev/2.1.351/"
 
+// workSettings is the dev profile's second settings file, for a lead that does
+// real work.
+const workSettings = devProfile + "work/managed-settings.json"
+
 // hookShells are the shells the guard hook is tested under: the shell tests'
 // setting (tests/testshell_test.go), which is $ATANIQ_TEST_SH or else /bin/sh,
 // and dash when the host has it.
@@ -242,6 +246,68 @@ func TestDevSettings(t *testing.T) {
 		if !names[name] {
 			t.Errorf("%s is listed as a difference and is in neither file", name)
 		}
+	}
+}
+
+// workDifferences is every difference between the work settings and the test
+// lead's, in the form of devDifferences. The allow list is the one entry that
+// covers every shell command. The two switches are named with "0", so that no
+// setting of the lead's own project can turn off the managed instructions or
+// skills with them.
+var workDifferences = map[string]struct{ test, work string }{
+	"/permissions/allow":                     {`["Bash(git status *)","Bash(git diff *)","Bash(git log *)","Bash(git show *)","Bash(git add *)","Bash(git commit *)","Bash(./check.sh)"]`, `["Bash"]`},
+	"/env/CLAUDE_CODE_DISABLE_CLAUDE_MDS":    {"", `"0"`},
+	"/env/CLAUDE_CODE_DISABLE_POLICY_SKILLS": {"", `"0"`},
+}
+
+func TestDevWorkSettings(t *testing.T) {
+	read := func(name string) map[string]string {
+		t.Helper()
+		raw, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(raw) > 1<<20 || !bytes.HasSuffix(raw, []byte("}\n")) || bytes.ContainsFunc(raw, func(r rune) bool { return r != '\n' && (r < ' ' || r > '~') }) {
+			t.Errorf("%s is over 1 MiB or not printable ASCII that ends in one newline", name)
+		}
+		var v map[string]any
+		if err := json.Unmarshal(raw, &v); err != nil { // refuses a repeated name
+			t.Fatal(err)
+		}
+		out := map[string]string{}
+		flattenSettings(t, "", v, out)
+		return out
+	}
+	test, work := read(devProfile+"managed-settings.json"), read(workSettings)
+	names := map[string]bool{}
+	for _, m := range []map[string]string{test, work} {
+		for name := range m {
+			names[name] = true
+		}
+	}
+	for name := range names {
+		want, listed := workDifferences[name]
+		if !listed {
+			want.test, want.work = test[name], test[name]
+		}
+		if test[name] != want.test || work[name] != want.work {
+			t.Errorf("%s: the test settings have %s and the work settings %s; want %s and %s (listed as a difference: %t)",
+				name, test[name], work[name], want.test, want.work, listed)
+		}
+	}
+	for name := range workDifferences {
+		if !names[name] {
+			t.Errorf("%s is listed as a difference and is in neither file", name)
+		}
+	}
+
+	// The hook is the test lead's own file: a second copy could change alone.
+	entries, err := os.ReadDir(filepath.Dir(workSettings))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "managed-settings.json" || !entries[0].Type().IsRegular() {
+		t.Errorf("the folder of the work settings holds %v, want the settings file alone", entries)
 	}
 }
 

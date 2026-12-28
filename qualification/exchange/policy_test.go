@@ -29,8 +29,10 @@ import (
 	"ataniq/internal/intake/screen"
 )
 
-// The two policies of this folder are checked against the repository they
-// judge. Every test reads the policy file as the intake does (policy.Parse)
+// The policies of this folder are read and checked for their values, and the
+// one of this repository is held against the tree it judges.
+// qargi_policy_test.go holds the tests of the policy that judges another
+// repository. Every test reads the policy file as the intake does (policy.Parse)
 // and judges a path through intake.JudgeEntry, the per-entry judgement of the
 // review, with the policy's owner-first rules, its ordinary list and the
 // strict review a policy selects. The tree is walked from the repository root
@@ -42,6 +44,7 @@ var updateBorder = flag.Bool("update", false, "rewrite testdata/ordinary-border.
 const (
 	proofPolicyFile  = "proof.policy.json"
 	ataniqPolicyFile = "ataniq.policy.json"
+	qargiPolicyFile  = "qargi.policy.json"
 	borderGolden     = "testdata/ordinary-border.golden"
 )
 
@@ -50,6 +53,7 @@ const (
 const (
 	proofPolicyTemplate  = "exchange-intake.json"
 	ataniqPolicyTemplate = "ataniq-intake.json"
+	qargiPolicyTemplate  = "exchange-intake.json"
 )
 
 // The instruction file of one runtime holds a provider word, which no Go file
@@ -58,7 +62,8 @@ const (
 var runtimeInstructions = "CLAU" + "DE"
 
 // The lists of the arrival screen in ataniq.policy.json, as the owner approved
-// them, in the order of the file. proof.policy.json holds neither.
+// them, in the order of the file. qargi.policy.json holds the same two lists,
+// and proof.policy.json holds neither.
 var ataniqLoginNames = []string{".credentials.json", "active_config"}
 
 // Each marker is written as hex: the screen refuses a change of a file that
@@ -211,7 +216,7 @@ func projectPatterns(p *policy.Policy) []string {
 	return out
 }
 
-// TestRepoPolicyLoads: both policies pass the intake's parser and hold the
+// TestRepoPolicyLoads: the policies pass the intake's parser and hold the
 // values this folder's README gives them.
 func TestRepoPolicyLoads(t *testing.T) {
 	cases := []struct {
@@ -224,6 +229,7 @@ func TestRepoPolicyLoads(t *testing.T) {
 			{"build", "sh scripts/go-tool.sh build ./..."},
 			{"test-binaries", "sh scripts/go-tool.sh test -run '^$' ./..."},
 		}, ataniqLoginNames, ataniqMarkersHex},
+		{qargiPolicyFile, "qargi", [][2]string{{"tree", "test -f README.md"}}, ataniqLoginNames, ataniqMarkersHex},
 	}
 	for _, c := range cases {
 		p := readPolicy(t, c.file)
@@ -287,6 +293,7 @@ func TestRepoPolicyTemplateDigest(t *testing.T) {
 	for file, template := range map[string]string{
 		proofPolicyFile:  proofPolicyTemplate,
 		ataniqPolicyFile: ataniqPolicyTemplate,
+		qargiPolicyFile:  qargiPolicyTemplate,
 	} {
 		data, err := os.ReadFile(template)
 		if err != nil {
@@ -649,12 +656,13 @@ var confinementFolders = []string{
 	"internal/leadrole", "internal/leadsandbox", "internal/leadunit",
 	"internal/managedinventory", "internal/managedprovision", "internal/mirror",
 	"internal/pack", "internal/peeradmit", "internal/peercred",
-	"internal/pidfd", "internal/renderbroker", "internal/sandboxfilter",
+	"internal/pidfd", "internal/pushrequest", "internal/renderbroker",
+	"internal/sandboxfilter",
 	"internal/seatgate", "internal/sockpin", "internal/systemd",
 	"internal/unitid",
 	"cmd/ataniq-desk", "cmd/ataniq-holder", "cmd/ataniq-hook",
 	"cmd/ataniq-intake", "cmd/ataniq-launcher", "cmd/ataniq-probe",
-	"cmd/ataniq-render", "cmd/ataniq-seat", "cmd/ataniqd",
+	"cmd/ataniq-push-request", "cmd/ataniq-render", "cmd/ataniq-seat", "cmd/ataniqd",
 	"deploy/ai-host", "packs", "qualification/devlaunch",
 	"qualification/exchange",
 	// Authority, gates, witnesses, keys, a lead's environment and its records.

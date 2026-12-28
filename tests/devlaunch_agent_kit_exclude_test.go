@@ -136,11 +136,16 @@ func dlakExclEnds(t *testing.T) {
 		if code != 0 {
 			t.Fatalf("%s: the sample update exited %d:\n%s", c.golden, code, text)
 		}
-		if dlakXOut(t, out, "STEPS") != string(dlakRead(t, dlakSamples+"/"+c.golden+"/STEPS")) {
+		want := string(dlakRead(t, dlakSamples+"/"+c.golden+"/STEPS"))
+		if c.golden == "golden-update-tree-exclude" {
+			want = dlakPlanOver(t, want, ends)
+		}
+		if dlakXOut(t, out, "STEPS") != want {
 			t.Errorf("OUT/STEPS is not that of %s", c.golden)
 		}
 	}
 	with, base := string(dlakRead(t, dlakSamples+"/"+ends+"/STEPS")), string(dlakRead(t, dlakSamples+"/golden-update-fresh/STEPS"))
+	base = dlakPlanOver(t, base, ends)
 	if strings.Count(with, sentence) != 1 || strings.Replace(with, sentence, "", 1) != base {
 		t.Errorf("%s is not golden-update-fresh with the one sentence %q", ends, sentence)
 	}

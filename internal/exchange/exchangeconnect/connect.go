@@ -5,18 +5,13 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"os"
-	"path/filepath"
 	"sync/atomic"
 	"time"
 
+	"ataniq/internal/exchange/dialcheck"
 	"ataniq/internal/exchange/exchangewire"
 	"ataniq/internal/peercred"
 )
-
-// maxSocketPath is the longest socket path: a Unix socket address holds 108
-// bytes with the closing NUL.
-const maxSocketPath = 107
 
 // Limits are the time limits of one Run. A zero field is its default.
 type Limits struct {
@@ -88,7 +83,7 @@ func Run(cfg Config, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	lim := cfg.Limits.withDefaults()
 
-	if checkSocket(cfg.Socket, cfg.WantFolderOwner) != nil {
+	if dialcheck.Socket(cfg.Socket, cfg.WantFolderOwner) != nil {
 		return refuse(exchangewire.CodeSocket)
 	}
 	c, err := net.DialTimeout("unix", cfg.Socket, lim.Dial)
@@ -101,11 +96,7 @@ func Run(cfg Config, stdin io.Reader, stdout, stderr io.Writer) int {
 		return refuse(exchangewire.CodeConnect)
 	}
 	defer conn.Close()
-	reader := cfg.Peer
-	if reader == nil {
-		reader = systemPeer()
-	}
-	if !listenerIs(reader, conn, cfg.WantListener) {
+	if !dialcheck.ListenerIs(cfg.Peer, conn, cfg.WantListener) {
 		return refuse(exchangewire.CodePeer)
 	}
 
@@ -144,37 +135,6 @@ func Run(cfg Config, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 0
 	}
 	return 1
-}
-
-// listenerIs reports whether the listener of conn runs as uid.
-func listenerIs(r peercred.Reader, conn net.Conn, uid uint32) bool {
-	p, err := r.Read(conn)
-	if err != nil {
-		return false
-	}
-	defer p.Close()
-	return p.UID() == uid
-}
-
-var errSocket = errors.New("exchangeconnect: the socket is not the expected one")
-
-// checkSocket checks the socket's path, its folder and its last name.
-func checkSocket(path string, owner uint32) error {
-	if !filepath.IsAbs(path) || filepath.Clean(path) != path || len(path) > maxSocketPath {
-		return errSocket
-	}
-	dir, err := os.Lstat(filepath.Dir(path))
-	if err != nil || !dir.IsDir() || dir.Mode().Perm()&0o022 != 0 {
-		return errSocket
-	}
-	if uid, ok := ownerUID(dir); !ok || uid != owner {
-		return errSocket
-	}
-	fi, err := os.Lstat(path)
-	if err != nil || fi.Mode().Type() != os.ModeSocket {
-		return errSocket
-	}
-	return nil
 }
 
 var errIdle = errors.New("exchangeconnect: idle")

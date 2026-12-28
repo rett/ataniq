@@ -1,6 +1,6 @@
 //go:build !linux
 
-package exchangeconnect
+package dialcheck
 
 import (
 	"errors"
@@ -12,7 +12,7 @@ import (
 // systemPeer has no peer credentials on this system: every listener is
 // refused.
 func systemPeer() peercred.Reader {
-	return &peercred.Fake{Err: errors.New("exchangeconnect: no peer credentials on this system")}
+	return &peercred.Fake{Err: errors.New("dialcheck: no peer credentials on this system")}
 }
 
 // ownerUID reports no owner on this system, so the socket check refuses.

@@ -42,6 +42,6 @@
 // [ReadLine] reads one line one byte per read, so that it never takes a byte
 // past the newline: on the connection, the bytes after the answer are git's.
 //
-// The package imports the standard library and the name rule of sandboxplan
-// only.
+// The package imports the standard library, the name rule of sandboxplan and
+// the frame of a line from wireline only.
 package exchangewire

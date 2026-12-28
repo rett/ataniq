@@ -1,0 +1,1 @@
+refused: settings --settings is for --agent claude only

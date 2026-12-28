@@ -1,0 +1,55 @@
+{
+  "allowManagedHooksOnly": true,
+  "allowManagedMcpServersOnly": true,
+  "allowManagedPermissionRulesOnly": true,
+  "allowedMcpServers": [],
+  "disableClaudeAiConnectors": true,
+  "disableRemoteControl": true,
+  "disableSideloadFlags": true,
+  "enableAllProjectMcpServers": false,
+  "enableArtifact": false,
+  "env": {
+    "BASH_ENV": "",
+    "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "0",
+    "CLAUDE_CODE_DISABLE_POLICY_SKILLS": "0",
+    "ENV": "",
+    "LD_LIBRARY_PATH": "",
+    "LD_PRELOAD": ""
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "args": [],
+            "command": "/ataniq/qargi/guard-hook",
+            "onFailure": "block",
+            "timeout": 10,
+            "type": "command"
+          }
+        ]
+      }
+    ]
+  },
+  "permissions": {
+    "allow": [
+      "Bash"
+    ],
+    "defaultMode": "acceptEdits",
+    "deny": [
+      "Read(//home/lead/.claude/.credentials.json)",
+      "WebFetch",
+      "WebSearch",
+      "AskUserQuestion",
+      "EnterPlanMode",
+      "ExitPlanMode"
+    ],
+    "denyInsteadOfPrompting": true,
+    "disableAutoMode": "disable",
+    "disableBypassPermissionsMode": "disable"
+  },
+  "requiredMaximumVersion": "2.1.351",
+  "requiredMinimumVersion": "2.1.351",
+  "syncClaudeAiPlugins": false,
+  "syncClaudeAiSkills": false
+}

@@ -181,6 +181,24 @@ func TestSendTableCandidateRow(t *testing.T) {
 	}
 }
 
+// TestSendTableRefusesWorkSettings: no row names the pack's second settings file,
+// for a lead that may run every shell command. The candidate row's key with that
+// file is refused, also where a candidate row counts. A row for it needs an
+// attended check of its own.
+func TestSendTableRefusesWorkSettings(t *testing.T) {
+	key := sendTable[0].SendKey
+	sum := sha256.Sum256(repoFile(t, "packs", key.Runtime, "sandbox", "dev", key.Version, "work", "managed-settings.json"))
+	work := hex.EncodeToString(sum[:])
+	for _, r := range sendTable {
+		if r.SettingsSHA256 == work {
+			t.Errorf("a row names the work settings: %+v", r)
+		}
+	}
+	key.SettingsSHA256 = work
+	wantNotSendable(t, sendable(sendTable, key, true), "with the managed settings file")
+	wantNotSendable(t, Sendable(key), "with the managed settings file")
+}
+
 // TestSendTableEnvDigest: the hash of an environment does not change with the
 // order of its entries, and changes with every value, with an entry that is
 // missing and with one more.
