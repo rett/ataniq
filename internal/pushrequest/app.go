@@ -137,6 +137,11 @@ func (a *api) issue(ctx context.Context, want permissions) (secret, time.Time, e
 	if value != "" {
 		a.made = append(a.made, token)
 	}
+	// An outage says nothing about the App: the same request can be tried again.
+	var ae *apiError
+	if errors.Is(err, errNoAnswer) || (errors.As(err, &ae) && (ae.status >= 500 || ae.status == http.StatusTooManyRequests)) {
+		return nil, time.Time{}, errNoAnswer
+	}
 	var expires time.Time
 	var selection string
 	var repos []json.RawMessage

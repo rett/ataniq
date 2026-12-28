@@ -132,9 +132,9 @@ func (s *session) whyKeep(ctx context.Context, r *request, develop string) (stri
 // drop makes the deletion. Like a push it counts only when GitHub shows it.
 func (s *session) drop(ctx context.Context, r *request) error {
 	p := s.p
-	token, err := s.api.gitToken(ctx)
+	token, err := s.gitToken(ctx)
 	if err != nil {
-		return err
+		return s.dropUnread(r, err)
 	}
 	cmd, err := s.w.git.DeleteFeature(s.w.gitDir, p.from, token, "refs/heads/"+r.Feature, r.Head)
 	if err != nil {

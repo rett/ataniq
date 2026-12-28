@@ -122,6 +122,8 @@ an unknown, repeated or missing key is refused.
 Every journal line names the project, role and https remote. Every command,
 including `status`, refuses a nonempty journal without that binding or with
 a different one. Keep the journal with its original settings.
+A journal that was begun with an ssh remote is refused too: keep it aside and
+start with a new folder.
 
 The mailbox checks project, role, feature and configured job names for
 forged headers. Case and punctuation do not hide `ataniq-msg`. The program
@@ -154,7 +156,8 @@ same owner and mode, then delete the old key on GitHub. Remove old copies.
 
 For each push or deletion the program asks for a token with Contents and
 Workflows. For the runs it asks separately for Actions. It renews that
-token when less than five minutes remain. It tries to revoke each token
+token when less than five minutes remain. When GitHub cannot be reached for a
+token, the word is `not-read` and the same request can be tried again. It tries to revoke each token
 at the end. If sign-in fails before a push or deletion, there is no intent
 for that attempt. Correct the problem and repeat `push`.
 
