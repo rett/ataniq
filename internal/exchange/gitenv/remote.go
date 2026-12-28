@@ -191,15 +191,8 @@ func (g Git) push(gitDir, url string, token func() string, ref, old, src string)
 		"--no-recurse-submodules", "--force-with-lease=" + ref + ":" + old,
 		"--end-of-options", url, src + ":" + ref,
 	})
-	if err != nil || transport == "file" {
-		return cmd, err
-	}
-	// An extraHeader is additive. A local config could also rewrite the URL
-	// or run a helper with the header in its environment.
-	for _, name := range []string{"config", "config.worktree", "commondir"} {
-		if _, err := os.Lstat(filepath.Join(gitDir, name)); !os.IsNotExist(err) {
-			return Remote{}, errors.New("gitenv: an authenticated push needs a repository without local configuration")
-		}
+	if err != nil {
+		return Remote{}, err
 	}
 	if token == nil {
 		return Remote{}, errors.New("gitenv: missing push token")
@@ -207,6 +200,17 @@ func (g Git) push(gitDir, url string, token func() string, ref, old, src string)
 	value := token()
 	if value == "" {
 		return Remote{}, errors.New("gitenv: empty push token")
+	}
+	// The local tests need a token too, though this transport sends none.
+	if transport == "file" {
+		return cmd, nil
+	}
+	// An extraHeader is additive. A local config could also rewrite the URL
+	// or run a helper with the header in its environment.
+	for _, name := range []string{"config", "config.worktree", "commondir"} {
+		if _, err := os.Lstat(filepath.Join(gitDir, name)); !os.IsNotExist(err) {
+			return Remote{}, errors.New("gitenv: an authenticated push needs a repository without local configuration")
+		}
 	}
 	basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + value))
 	cmd.Env = append(cmd.Env, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http."+url+".extraHeader",

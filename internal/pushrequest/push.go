@@ -166,6 +166,16 @@ func (s *session) noteRefusal(err error) error {
 	return err
 }
 
+// gitToken asks for the token of one push or deletion. An outage of GitHub is
+// the refusal not-read. A sign-in that GitHub refuses stops the program.
+func (s *session) gitToken(ctx context.Context) (secret, error) {
+	token, err := s.api.gitToken(ctx)
+	if err != nil && !loginFailed(err) {
+		return nil, notRead(ctx, "sign-in")
+	}
+	return token, err
+}
+
 // push is step m.
 func (s *session) push(ctx context.Context) error {
 	r, p := s.req, s.p
@@ -173,7 +183,7 @@ func (s *session) push(ctx context.Context) error {
 	if old == noneID {
 		old = ""
 	}
-	token, err := s.api.gitToken(ctx)
+	token, err := s.gitToken(ctx)
 	if err != nil {
 		return p.finish(about(r), err)
 	}
@@ -349,7 +359,7 @@ func (s *session) start(ctx context.Context, r *request) error {
 	}
 	token, err := a.runToken(ctx)
 	if err != nil {
-		return err
+		return s.findFailed(ctx, err)
 	}
 	if err := s.j.note(e); err != nil {
 		return err

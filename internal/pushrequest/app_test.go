@@ -171,10 +171,10 @@ func TestAppAnswers(t *testing.T) {
 		"control": change("sample-token", `sample\ntoken`), "unicode": change("sample-token", "é"),
 		"long": change("sample-token", strings.Repeat("a", maxToken+1)), "empty": change("sample-token", ""),
 		"large": good + strings.Repeat(" ", maxAnswer), "cut": good[:len(good)-1], "trailing": good + "{}",
-		"401": good, "404": good, "redirect": good, "200": good,
+		"401": good, "404": good, "redirect": good, "200": good, "500": good, "503": good, "429": good,
 	} {
 		t.Run(name, func(t *testing.T) {
-			status := map[string]int{"401": 401, "404": 404, "redirect": 307, "200": 200}[name]
+			status := map[string]int{"401": 401, "404": 404, "redirect": 307, "200": 200, "500": 500, "503": 503, "429": 429}[name]
 			if status == 0 {
 				status = 201
 			}
@@ -193,6 +193,10 @@ func TestAppAnswers(t *testing.T) {
 			if name == "valid" {
 				if err != nil || token() != "sample-token" {
 					t.Fatal("valid answer refused")
+				}
+			} else if want := map[string]error{"large": errNoAnswer, "500": errNoAnswer, "503": errNoAnswer, "429": errNoAnswer}[name]; want != nil {
+				if err != want || token != nil {
+					t.Errorf("an outage gives %v", err)
 				}
 			} else if err != errSignIn || token != nil {
 				t.Error("expected a fixed operator error")
@@ -333,4 +337,77 @@ func TestAppRefusal(t *testing.T) {
 	if !slices.Equal(l.gh.issued, []string{"git", "runs", "runs"}) || len(l.gh.revoked) != 3 {
 		t.Fatal("wrong grants or revocation on refused merge")
 	}
+}
+
+// awayLogin answers a token request like a GitHub that has an outage.
+func awayLogin(w http.ResponseWriter, kind string) {
+	w.WriteHeader(http.StatusServiceUnavailable)
+}
+
+// TestAppAway: an outage at a sign-in is not-read, notes nothing and leaves the
+// request for the next run.
+func TestAppAway(t *testing.T) {
+	t.Parallel()
+	t.Run("push", func(t *testing.T) {
+		t.Parallel()
+		l := newLab(t)
+		r := l.feature("one", map[string]string{"one": "one"})
+		journal := func() string { return l.read(l.s.Journal + "/" + journalName) }
+		before := journal()
+		l.gh.onIssue = awayLogin
+		l.refused(l.push(), NotRead, "sign-in")
+		if journal() != before {
+			t.Fatal("an outage was noted")
+		}
+		l.untouched()
+		l.gh.onIssue = nil
+		l.want(l.push(), Pushed, RunStarted)
+		if l.farHead(r.Branch) != r.New {
+			t.Fatal("not pushed after the outage")
+		}
+	})
+	t.Run("start", func(t *testing.T) {
+		t.Parallel()
+		l := newLab(t)
+		l.feature("one", map[string]string{"one": "one"})
+		out, _, _ := l.run(func(p *Program) error {
+			step := p.step
+			p.step = func(name string) {
+				step(name)
+				if name == "pushed-noted" {
+					l.gh.onIssue = awayLogin
+				}
+			}
+			return p.Push(context.Background(), "")
+		})
+		l.want(out, Pushed, NotRead)
+		if strings.Contains(l.read(l.s.Journal+"/"+journalName), evStart) {
+			t.Fatal("a start was noted")
+		}
+		l.gh.onIssue = nil
+		l.want(l.push(), Pushed, RunStarted)
+	})
+	t.Run("deletion", func(t *testing.T) {
+		t.Parallel()
+		l, r := merged(t)
+		noted := func() bool { return strings.Contains(l.read(l.s.Journal+"/"+journalName), `"`+evDrop+`"`) }
+		out, _, _ := l.run(func(p *Program) error {
+			step := p.step
+			p.step = func(name string) {
+				step(name)
+				if name == "pushed-noted" {
+					l.gh.onIssue = awayLogin
+				}
+			}
+			return p.Push(context.Background(), "")
+		})
+		if len(out) < 2 || out[0].Word != Pushed || out[1].Word != BranchKept || out[1].Detail != dropNotRead ||
+			noted() || l.farHead(r.Feature) != r.Head {
+			t.Fatalf("an outage at the deletion gives %+v", out)
+		}
+		l.gh.onIssue = nil
+		if l.push(); !noted() || l.farHead(r.Feature) != "" {
+			t.Fatal("the branch was not deleted after the outage")
+		}
+	})
 }
