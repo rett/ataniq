@@ -52,8 +52,18 @@ func newAPI(s *Settings, now func() time.Time) *api {
 }
 
 // apiError is an answer other than the one that was asked for. It holds the
-// status and nothing of the answer's text.
-type apiError struct{ status int }
+// status, whether a rate limit was the reason, and nothing of the answer's text.
+type apiError struct {
+	status  int
+	limited bool
+}
+
+// rateLimited knows a rate limit, which GitHub answers with 429 or with 403 and
+// one of these headers. A 403 without them is about permissions.
+func rateLimited(resp *http.Response) bool {
+	return resp.StatusCode == http.StatusTooManyRequests || (resp.StatusCode == http.StatusForbidden &&
+		(resp.Header.Get("Retry-After") != "" || resp.Header.Get("X-RateLimit-Remaining") == "0"))
+}
 
 func (e *apiError) Error() string { return fmt.Sprintf("GitHub answered with status %d", e.status) }
 
@@ -115,7 +125,7 @@ func (a *api) request(ctx context.Context, auth secret, method, path string, bod
 		good = good || resp.StatusCode == s
 	}
 	if !good {
-		return data, &apiError{status: resp.StatusCode}
+		return data, &apiError{status: resp.StatusCode, limited: rateLimited(resp)}
 	}
 	if err != nil || len(data) > maxAnswer {
 		return data, errNoAnswer

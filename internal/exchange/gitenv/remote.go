@@ -24,7 +24,8 @@ import (
 //     with git's lease on the commit the branch must hold.
 //   - [Git.DeleteFeature] deletes one feature branch in the same way.
 //
-// Each takes a "file://" URL too, without credentials, for local tests.
+// Each takes a "file://" URL too, for local tests. The two that write
+// need a token, and send it only over https.
 
 // Remote is the command line and the whole environment of one remote command.
 // Run it as it is. Never log Env. It can hold an authorization header.
