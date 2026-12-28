@@ -34,9 +34,9 @@ type results struct {
 	// held are the requests that are behind only for a pass that is held. A word
 	// about their runs settles that pass, so it does not wait.
 	held map[string]bool
-	// waits are the requests with a noted result that waits for a held pass. A
-	// failure is newer than that result, so it waits too.
-	waits map[string]bool
+	// waits are the noted results of each request that wait for a held pass, the
+	// oldest first.
+	waits map[string][]Outcome
 	// missing is set while the missing results are written. What is found then
 	// must wait for its place in the journal's order, so record writes nothing.
 	missing bool
@@ -54,7 +54,7 @@ func (p *Program) WriteResults(dir string) error {
 	if err := checkResults(dir); err != nil {
 		return err
 	}
-	p.results = &results{dir: dir, write: (*os.File).Write, behind: map[string]bool{}, held: map[string]bool{}, waits: map[string]bool{}}
+	p.results = &results{dir: dir, write: (*os.File).Write, behind: map[string]bool{}, held: map[string]bool{}, waits: map[string][]Outcome{}}
 	return nil
 }
 
@@ -65,7 +65,19 @@ func (p *Program) ResultsErr() error {
 	if p.results == nil {
 		return nil
 	}
-	return p.results.err
+	err := p.results.err
+	for _, waits := range p.results.waits {
+		for _, o := range waits {
+			err = errors.Join(err, notWritten(o, errEarlier))
+		}
+	}
+	return err
+}
+
+var errEarlier = errors.New("an earlier result of the request is missing")
+
+func notWritten(o Outcome, err error) error {
+	return fmt.Errorf("the result of %s was not written: %w", o.Word, err)
 }
 
 // writeResult writes the result of an outcome, if it has one. One that comes from
@@ -82,16 +94,36 @@ func (p *Program) writeResult(o Outcome) {
 	case err != nil:
 	case name == "" || (o.line != nil && p.journal.state.written[delivery]):
 		return
-	case r.behind[asked] && !(r.held[asked] && (o.Word == RunPassed || (o.Word == RunFailed && !r.waits[asked]))):
-		r.waits[asked] = r.waits[asked] || o.line != nil
-		err = errors.New("an earlier result of the request is missing")
+	case r.held[asked] && (o.Word == RunPassed || o.Word == RunFailed):
+		// The held pass is settled. It is older than what waited for it, and a
+		// failure, which rules it out, is newer.
+		all := r.waits[asked]
+		if o.Word == RunPassed {
+			all = slices.Insert(all, 0, o)
+		} else {
+			all = append(all, o)
+		}
+		delete(r.held, asked)
+		delete(r.behind, asked)
+		delete(r.waits, asked)
+		for _, o := range all {
+			p.writeResult(o)
+		}
+		return
+	case r.held[asked] && o.line != nil:
+		// One start can look for what is missing more than once.
+		if !slices.ContainsFunc(r.waits[asked], func(w Outcome) bool { return w.line == o.line && w.Word == o.Word }) {
+			r.waits[asked] = append(r.waits[asked], o)
+		}
+		return
+	case r.behind[asked]:
+		err = errEarlier
 	default:
 		err = r.put(name, body)
-		// What waited for a held pass is written by the next start.
-		r.behind[asked] = r.held[asked] || (err != nil && o.line != nil)
+		r.behind[asked] = err != nil && o.line != nil
 	}
 	if err != nil {
-		r.err = errors.Join(r.err, fmt.Errorf("the result of %s was not written: %w", o.Word, err))
+		r.err = errors.Join(r.err, notWritten(o, err))
 		return
 	}
 	p.step("result-written")
