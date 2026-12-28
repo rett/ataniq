@@ -322,32 +322,90 @@ func TestHeldPassBeforeDeletion(t *testing.T) {
 	}
 }
 
+// rerunAnswers makes the next read of the run show its second attempt at work.
+// Every later read shows that attempt with the conclusion.
+func rerunAnswers(l *lab, run *fakeRun, conclusion string) {
+	first := true
+	l.gh.onAny = func(w http.ResponseWriter, q *http.Request) bool {
+		if !first || !strings.HasSuffix(q.URL.Path, "/runs/"+strconv.FormatInt(run.ID, 10)) {
+			return false
+		}
+		first = false
+		answer(w, run.ghRun, 2, "in_progress", "")
+		run.attempts = append(run.attempts, fakeAttempt{status: "completed", conclusion: conclusion,
+			jobs: []ghJob{job("suite", conclusion, conclusion), job("tags", "success", "success")}})
+		return true
+	}
+}
+
 // TestHeldPassWrittenAtOnce: a missing pass that a late answer holds is written in
-// the same start when the next answer confirms it, and so is a failure.
+// the same start when the next answer confirms it. So is the failure of a rerun.
 func TestHeldPassWrittenAtOnce(t *testing.T) {
-	for how, word := range map[string]Word{"success": RunPassed, "failure": RunFailed} {
+	for _, word := range []Word{RunPassed, RunFailed} {
 		l := started(t)
 		r := l.farHead("feature/one")
 		l.gh.end("success")
 		l.resultWrite = fullDisk
 		l.want(l.verdict(r), RunPassed)
 		l.resultWrite = nil
-		first := true
-		l.gh.onAny = func(w http.ResponseWriter, q *http.Request) bool {
-			if !first || !strings.HasSuffix(q.URL.Path, "/runs/1001") {
-				return false
+		run := l.gh.runs[0]
+		if word == RunFailed {
+			rerunAnswers(l, run, "failure")
+		} else {
+			first := true
+			l.gh.onAny = func(w http.ResponseWriter, q *http.Request) bool {
+				if !first || !strings.HasSuffix(q.URL.Path, "/runs/1001") {
+					return false
+				}
+				first = false
+				return answer(w, run.ghRun, 1, "in_progress", "")
 			}
-			first = false
-			run := l.gh.runs[0]
-			if how == "failure" {
-				run.attempts = append(run.attempts, fakeAttempt{status: "completed", conclusion: how,
-					jobs: []ghJob{job("suite", how, how), job("tags", "success", "success")}})
-			}
-			return answer(w, run.ghRun, 1, "in_progress", "")
 		}
 		l.want(l.verdict(r), word)
 		l.must(l.resultsErr)
 		l.theOne(mailboxwire.Word(word))
+	}
+}
+
+// TestDeletionBeforeFailure: a deletion that waits for a held pass is older than
+// the failure of a rerun, so the failure waits for it.
+func TestDeletionBeforeFailure(t *testing.T) {
+	l := withResults(t)
+	r := l.tested("one")
+	run := l.gh.add(eventPush, developBranch, r.New)
+	l.want(l.push(), Pushed, RunStarted)
+	l.gh.end("success")
+	l.resultWrite = fullDisk
+	l.want(l.verdict(r.New), RunPassed)
+	l.take()
+	l.s.DeleteMerged = true
+	first := true
+	l.gh.onAny = func(w http.ResponseWriter, q *http.Request) bool {
+		if !first || !strings.HasSuffix(q.URL.Path, "/runs/"+strconv.FormatInt(run.ID, 10)) {
+			return false
+		}
+		first = false
+		return answer(w, run.ghRun, 1, "in_progress", "")
+	}
+	var got []Word
+	l.resultWrite = func(f *os.File, b []byte) (int, error) {
+		for _, word := range []Word{RunPassed, BranchDeleted, RunFailed} {
+			if strings.Contains(string(b), `"`+string(word)+`"`) {
+				got = append(got, word)
+			}
+		}
+		return f.Write(b)
+	}
+	l.want(l.push(), Pushed, BranchDeleted)
+	rerunAnswers(l, run, "failure")
+	l.want(l.verdict(r.New), RunFailed)
+	if l.resultsErr == nil || len(got) != 0 {
+		t.Fatalf("error %v, written %q", l.resultsErr, got)
+	}
+	l.verdict("")
+	l.must(l.resultsErr)
+	if !slices.Equal(got, []Word{BranchDeleted, RunFailed}) {
+		t.Errorf("written %q", got)
 	}
 }
 
