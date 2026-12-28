@@ -2085,7 +2085,9 @@ see [The arguments](#the-arguments). With `--agent claude` both take
   them, compares every file with its golden byte for byte (the Claude lead's
   settings and guard hook with the pack's own files), and runs every case of
   `bad/`; it writes nothing. `--self-test case DIR` runs one case folder from
-  anywhere. `--self-test write ROOT OUT` is the code of `--write` over a
+  anywhere. If the case holds `qargi.tar`, it checks that archive in memory.
+  It needs `python3` with its standard library to read the members of the tar.
+  `--self-test write ROOT OUT` is the code of `--write` over a
   sample root, with the sample's arguments and the reserved provider host, for
   the stand-in or the agent named after `OUT`, or with `claude-work` for the Claude
   lead with `--settings work`, or with `claude-memory` for the

@@ -146,11 +146,11 @@ unset CDPATH ENV BASH_ENV
 set -fu
 umask 077
 
-# The programs the kit may run: id, awk, sed, tr, cat, wc, find and sha256sum to
+# The programs the kit may run: id, awk, sed, tr, cat, wc, find, python3 and sha256sum to
 # render and to self-test; mkdir, cp, chmod, stat and ls only in --write,
 # --update and their sample runs (ls only through marker_hit, stat only through
 # marker_hit and judge_stamp).
-TOOLS='id awk sed tr cat wc find sha256sum mkdir cp chmod stat ls'
+TOOLS='id awk sed tr cat wc find sha256sum mkdir cp chmod stat ls python3'
 
 # The values dev.names does not hold, each from its source: four paths, and the
 # prefix of every managed unit's name, which only the text of renew-sign-in and
@@ -1741,6 +1741,116 @@ judge_file() {
     set -- "$@" "$_l"
   done < "$_af"
   judge_all "$@"
+}
+
+# Read the members themselves. No quoting of a listing can turn a name into
+# another member. The sample case reads in memory. With OUT, judge and hash
+# only the copy. No exception text (it may quote a member) reaches the caller.
+qargi_archive() {
+  if ! _result=$(python3 -ISB -c '
+import hashlib, io, os, stat, sys, tarfile
+
+limit = 128 * 1024 * 1024
+
+def require(ok, rule):
+    if not ok:
+        print(rule)
+        sys.exit(1)
+
+def read_file(path):
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as f:
+        s = os.fstat(f.fileno())
+        require(stat.S_ISREG(s.st_mode), "the file must be regular")
+        require(0 < s.st_size <= limit, "the file must be non-empty and at most 128 MiB")
+        data = f.read(limit + 1)
+        require(len(data) == s.st_size, "the file changed size during the read")
+        return data
+
+def plain(path):
+    return 0 < len(path) < 4096 and path.isascii() and path.isprintable() and "\\" not in path
+
+class Member(tarfile.TarInfo):
+    @classmethod
+    def frombuf(cls, buf, encoding, errors):
+        # tarfile strips all final slashes from a directory, even a second one.
+        m = super().frombuf(buf, encoding, errors)
+        require(not buf[:100].split(b"\0", 1)[0].endswith(b"//"), "an empty name part")
+        return m
+
+def check_target(name, members):
+    here = name.split("/")[:-1]
+    todo = members[name].linkname.split("/")[::-1]
+    # Follow intervening links before judging a later .., as Linux does.
+    hops = 1
+    while todo:
+        part = todo.pop()
+        if part in ("", "."):
+            continue
+        if part == "..":
+            require(here, "a symbolic link leads outside the tree")
+            here.pop()
+            continue
+        here.append(part)
+        other = members.get("/".join(here))
+        if other and other.issym():
+            hops += 1
+            require(hops <= 40, "a symbolic link does not resolve within 40 links")
+            here.pop()
+            todo.extend(other.linkname.split("/")[::-1])
+
+def judge(data):
+    members = {}
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:", tarinfo=Member) as archive:
+        for m in archive:
+            require(len(members) < 20000, "more than 20000 entries")
+            require(m.type in (b"0", b"\0", b"5", b"2") and m.sparse is None,
+                    "only regular files, folders and symbolic links are allowed")
+            require(m.size >= 0 and (m.isreg() or m.size == 0), "invalid member size")
+            require(not m.mode & 0o7000, "setuid, setgid and sticky bits are refused")
+            name = m.name
+            require(not m.pax_headers.get("path", "").endswith("//"), "an empty name part")
+            require(plain(name) and all(p not in ("", ".", "..") for p in name.split("/")),
+                    "each name must be relative printable ASCII without backslashes or empty, . or .. parts")
+            require(name.split("/", 1)[0] != "guard-hook", "the top name guard-hook is reserved")
+            require(name not in members, "a name occurs twice")
+            if m.issym():
+                require(plain(m.linkname) and not m.linkname.startswith("/"),
+                        "a symbolic link needs a relative printable target")
+            members[name] = m
+        # tarfile can stop silently on a damaged header after a good member.
+        end = archive.offset
+        require(len(data) >= end + 1024 and not data[end:].strip(b"\0"),
+                "the tar is cut short or has data after its last member")
+    for name, m in members.items():
+        parent = os.path.dirname(name)
+        while parent:
+            require(parent not in members or members[parent].isdir(),
+                    "an entry lies below a link or file")
+            parent = os.path.dirname(parent)
+        if m.issym():
+            check_target(name, members)
+    program = members.get("bin/qargi")
+    require(program and program.isreg() and program.mode & 0o111,
+            "bin/qargi must be a regular file with an execute bit")
+
+try:
+    data = read_file(sys.argv[1])
+    if len(sys.argv) == 3:
+        with open(sys.argv[2], "xb") as dest:
+            dest.write(data)
+        data = read_file(sys.argv[2])
+except OSError:
+    require(False, "a readable regular file, never a link, must be copied")
+try:
+    judge(data)
+except Exception:
+    require(False, "the file must be a valid uncompressed tar")
+print(hashlib.sha256(data).hexdigest())
+' "$@" 2>/dev/null); then
+    ERR="refused: qargi-tree ${_result:-python3 could not check the archive}"
+    return 1
+  fi
+  S_QARGI_SHA=$_result
 }
 
 # --- the rendered files ----------------------------------------------------------
@@ -3451,13 +3561,15 @@ st_bad_one() {
   [ ! -f "$_d/memory.list" ] || sample_memory "$_d"
   # judge_file uses _d for itself.
   _inst=$_d/lead.json
+  _archive=$_d/qargi.tar
   [ ! -f "$_inst" ] || KIT_MODE=update
   if [ ! -f "$_d/args" ] || [ ! -f "$_d/expected.txt" ]; then
     st_bad "bad $_c: no args or no expected.txt"
     return 0
   fi
   _want=$(cat "$_d/expected.txt")
-  if judge_file "$_d/args" && { [ "$KIT_MODE" = write ] || judge_installed "$_inst"; }; then
+  if judge_file "$_d/args" && { [ "$KIT_MODE" = write ] || judge_installed "$_inst"; } &&
+    { { [ ! -e "$_archive" ] && [ ! -L "$_archive" ]; } || qargi_archive "$_archive"; }; then
     st_bad "bad $_c: not refused"
   elif [ "$ERR" = "$_want" ]; then
     st_ok "bad $_c"
