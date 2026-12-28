@@ -630,6 +630,14 @@ moves on to another content of that path, or the older one stays accepted.
   (`more-than-one`). But `verdict` asks GitHub about both, and one that failed a
   test fails the commit. While a noted run is still at work, a later one that
   passed does not count yet: the word is `run-waits`.
+- **A late listing.** There is no time limit on looking again. Each fresh
+  verdict checks the ids above the highest one seen before the start,
+  through the highest one seen before the next start of that request.
+  The newest window stays open. Even after ten minutes or a pass, a run
+  can appear late. The program keeps every id it sees. A second candidate
+  takes back a pass. For a push to `develop` it looks by commit.
+  If ten pages of 100 runs cannot cover the interval, or the listing is
+  incomplete, the program refuses the verdict with `not-read`.
 - **A run on `develop` that never comes.** A commit message can tell GitHub to
   skip the runs of a push. The word becomes `run-broken` (`start-lost`).
 - **`stopped` with an error about the journal.** The journal is never repaired

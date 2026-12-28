@@ -310,7 +310,7 @@ func (s *session) start(ctx context.Context, r *request) error {
 	if heads[r.Branch] != r.New {
 		return &refusal{word: RunBroken, detail: "branch-moved", origin: heads[r.Branch], runs: r.runIDs()}
 	}
-	before, err := a.runs(ctx, eventStart, r.Branch, "")
+	before, err := a.runs(ctx, eventStart, r.Branch, "", math.MaxInt64)
 	if err != nil {
 		return notRead(ctx, "runs")
 	}
@@ -411,11 +411,12 @@ func (s *session) find(ctx context.Context, a *api, r *request, n int) (bool, er
 			until = r.starts[n+1].after
 		}
 	}
-	runs, err := a.runs(ctx, event, r.Branch, commit)
-	if err != nil {
-		return false, err
+	runs, readErr := a.runs(ctx, event, r.Branch, commit, after)
+	var known []int64
+	if n < len(r.starts) {
+		known = r.starts[n].runs
 	}
-	var ids []int64
+	ids := slices.Clone(known)
 	other := false
 	for _, run := range runs {
 		if run.ID > after && run.ID <= until {
@@ -423,10 +424,11 @@ func (s *session) find(ctx context.Context, a *api, r *request, n int) (bool, er
 			other = other || run.HeadSHA != r.New
 		}
 	}
-	if len(ids) == 0 {
-		return false, nil
-	}
 	slices.Sort(ids)
+	ids = slices.Compact(ids)
+	if slices.Equal(ids, known) {
+		return len(ids) > 0, readErr
+	}
 	e := entry{Event: evRun, Nonce: r.Nonce, Runs: ids, Start: n}
 	if len(ids) > 1 {
 		e.Event = evStartMany
@@ -441,7 +443,7 @@ func (s *session) find(ctx context.Context, a *api, r *request, n int) (bool, er
 			return false, &noteError{err}
 		}
 	}
-	return true, nil
+	return true, readErr
 }
 
 // verdict asks GitHub how the runs of a pushed request stand, and notes what is
@@ -475,7 +477,7 @@ func (s *session) verdict(ctx context.Context, r *request, told bool) (judged, e
 	atWork := false
 	for n := 0; n < len(r.starts); n++ {
 		st := r.starts[n]
-		if !st.refused && !st.many && len(st.runs) == 0 {
+		if !st.refused {
 			if _, err := s.find(ctx, a, r, n); err != nil {
 				return judged{}, s.findFailed(ctx, err)
 			}

@@ -11,7 +11,9 @@
   `develop`. The other owner-first files
   that a change touches are named for the reviewer and stop nothing. A failed
   step in any job of any attempt rules out the commit under every branch name.
-  An incomplete attempt history stops a merge or restart. The program pushes
+  The program keeps looking for late runs and withdraws a pass when the start
+  becomes ambiguous. An incomplete listing or attempt history stops a merge
+  or restart. The program pushes
   one commit id with git's lease, reads GitHub back,
   starts the test workflow once, also when a new request asks for the same
   commit again, and gives each outcome as one line of JSON with a fixed word. When its settings say so, it deletes a feature branch on GitHub once the

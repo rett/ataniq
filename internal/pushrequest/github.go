@@ -140,29 +140,47 @@ const (
 	eventPush  = "push"
 )
 
-// runs lists the newest runs of the test workflow on a branch, at most 100.
-func (a *api) runs(ctx context.Context, event, branch, commit string) ([]ghRun, error) {
+// runs reads newest first through the lower bound of the start. A missing
+// page, a moving boundary or an exhausted page budget leaves no verdict.
+// The caller still keeps ids seen before an error.
+func (a *api) runs(ctx context.Context, event, branch, commit string, after int64) ([]ghRun, error) {
 	q := url.Values{"event": {event}, "branch": {branch}, "per_page": {"100"}}
 	if commit != "" {
 		q.Set("head_sha", commit)
 	}
-	var list struct {
-		Runs *[]ghRun `json:"workflow_runs"`
-	}
-	if err := a.call(ctx, http.MethodGet, "/actions/workflows/"+a.flow+"/runs", q, nil, &list, http.StatusOK); err != nil {
-		return nil, err
-	}
-	if list.Runs == nil {
-		return nil, errNoAnswer
-	}
-	// The filters are GitHub's word; what counts is checked here.
 	var runs []ghRun
-	for _, r := range *list.Runs {
-		if r.ID > 0 && r.Event == event && r.HeadBranch == branch && (commit == "" || r.HeadSHA == commit) {
+	total := -1
+	for page := 1; page <= maxPages; page++ {
+		var list struct {
+			Total *int     `json:"total_count"`
+			Runs  *[]ghRun `json:"workflow_runs"`
+		}
+		q.Set("page", strconv.Itoa(page))
+		if err := a.call(ctx, http.MethodGet, "/actions/workflows/"+a.flow+"/runs", q, nil, &list, http.StatusOK); err != nil {
+			return runs, err
+		}
+		if list.Runs == nil || list.Total == nil || *list.Total < 0 || (page > 1 && *list.Total != total) {
+			return runs, errNoAnswer
+		}
+		total = *list.Total
+		for _, r := range *list.Runs {
+			if r.ID <= 0 || !isCommitID(r.HeadSHA) || r.Event != event || r.HeadBranch != branch || (commit != "" && r.HeadSHA != commit) ||
+				(len(runs) > 0 && r.ID >= runs[len(runs)-1].ID) {
+				return runs, errNoAnswer
+			}
 			runs = append(runs, r)
 		}
+		if len(runs) > total {
+			return runs, errNoAnswer
+		}
+		if len(runs) == total || (len(runs) > 0 && runs[len(runs)-1].ID <= after) {
+			return runs, nil
+		}
+		if len(*list.Runs) == 0 {
+			break
+		}
 	}
-	return runs, nil
+	return runs, errNoAnswer
 }
 
 // start asks GitHub to start the test workflow on a branch.

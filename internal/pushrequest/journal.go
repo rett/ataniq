@@ -398,6 +398,12 @@ func (s *state) add(e entry) error {
 			return errors.New("a run of a start that is not known")
 		}
 		st := r.starts[e.Start]
+		// More candidates revoke a verdict based on one run. A failure
+		// remains final even if a later listing is ambiguous.
+		if st.word == RunFailed {
+			return errors.New("a new listing after a failed verdict")
+		}
+		st.word = ""
 		st.many, st.runs, st.line = e.Event == evStartMany, e.Runs, &e
 	case evVerdict:
 		for _, st := range r.starts {
