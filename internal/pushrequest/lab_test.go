@@ -553,7 +553,7 @@ func (g *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && path == "/workflows/ci.yml/runs":
 		q, list := r.URL.Query(), []ghRun{}
 		for _, run := range slices.Backward(g.runs) {
-			if !g.hidden && run.Event == q.Get("event") && run.HeadBranch == q.Get("branch") && (q.Get("head_sha") == "" || run.HeadSHA == q.Get("head_sha")) {
+			if !g.hidden && (q.Get("event") == "" || run.Event == q.Get("event")) && (q.Get("branch") == "" || run.HeadBranch == q.Get("branch")) && (q.Get("head_sha") == "" || run.HeadSHA == q.Get("head_sha")) {
 				list = append(list, seen(run, len(run.attempts)))
 			}
 		}

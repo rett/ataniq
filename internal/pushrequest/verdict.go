@@ -36,20 +36,33 @@ func (s *session) decide(ctx context.Context, commit string, by map[*request]jud
 	requests := state.pushedCommit(commit)
 	listed := map[string]bool{}
 	pending := false
+	hold := func(r *request, err error) error {
+		if s.j.writable && !state.held[commit] {
+			if holdErr := s.j.note(entry{Event: evHold, Nonce: r.Nonce}); holdErr != nil {
+				return holdErr
+			}
+		}
+		return err
+	}
 	for _, r := range requests {
 		v, working, err := s.inspect(ctx, r, listed)
 		if err != nil {
-			if s.j.writable && !state.held[commit] {
-				if holdErr := s.j.note(entry{Event: evHold, Nonce: r.Nonce}); holdErr != nil {
-					return holdErr
-				}
-			}
-			return err
+			return hold(r, err)
 		}
 		if v.word == RunFailed {
 			return state.failure(commit)
 		}
 		by[r] = v
+		pending = pending || working
+	}
+	if len(requests) > 0 {
+		working, err := s.inspectOther(ctx, requests)
+		if err != nil {
+			return hold(requests[0], err)
+		}
+		if failed := state.failure(commit); failed != nil {
+			return failed
+		}
 		pending = pending || working
 	}
 	if pending && !state.held[commit] {
@@ -78,6 +91,62 @@ func (s *session) decide(ctx context.Context, commit string, by map[*request]jud
 		by[r] = v
 	}
 	return nil
+}
+
+// inspectOther reads the runs of a pushed commit that belong to none of its
+// starts, on whatever branch and however they were started. It asks GitHub by
+// commit, so that no run is left out because of where or when it was made. It
+// reports whether one of them is still at work, and journals one that failed.
+func (s *session) inspectOther(ctx context.Context, requests []*request) (bool, error) {
+	a, err := s.p.api()
+	if err != nil {
+		return false, err
+	}
+	keeper := requests[0]
+	own := map[int64]bool{}
+	for _, r := range requests {
+		for _, st := range r.starts {
+			for _, id := range st.runs {
+				own[id] = true
+			}
+		}
+	}
+	var ids []int64
+	if keeper.other != nil {
+		ids = slices.Clone(keeper.other.runs)
+	}
+	known := len(ids)
+	runs, readErr := a.runs(ctx, "", "", keeper.New, 0)
+	for _, run := range runs {
+		if !own[run.ID] && !slices.Contains(ids, run.ID) {
+			ids = append(ids, run.ID)
+		}
+	}
+	// Even an incomplete listing can show a run that must not be forgotten.
+	if len(ids) > known {
+		slices.Sort(ids)
+		if err := s.j.note(entry{Event: evOther, Nonce: keeper.Nonce, Runs: ids}); err != nil {
+			return false, err
+		}
+	}
+	if readErr != nil {
+		return false, notRead(ctx, "runs")
+	}
+	pending := false
+	for _, id := range ids {
+		if own[id] {
+			continue // It was listed late and has been judged as the run of its start.
+		}
+		v, err := a.judge(ctx, id, "", "", keeper.New, s.p.s.Jobs)
+		if err != nil {
+			return false, notRead(ctx, "runs")
+		}
+		if v.word == RunFailed {
+			return false, s.record(keeper, keeper.other, id, &v)
+		}
+		pending = pending || v.word == RunWaits
+	}
+	return pending, nil
 }
 
 // inspect keeps the newest start's word and reports work still in progress
@@ -127,7 +196,7 @@ func (s *session) inspect(ctx context.Context, r *request, listed map[string]boo
 				}
 			}
 		}
-		if st.many || st.refused {
+		if st.many {
 			v = st.broken()
 		}
 	}

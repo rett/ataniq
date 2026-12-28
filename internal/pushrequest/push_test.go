@@ -926,18 +926,13 @@ func TestStart(t *testing.T) {
 			t.Errorf("runs %v", out[1].Runs)
 		}
 	})
-	t.Run("an earlier run of the commit counts", func(t *testing.T) {
+	t.Run("an earlier run of the commit is not the pass", func(t *testing.T) {
 		l := newLab(t)
 		r := l.feature("one", map[string]string{"one.txt": "1\n"})
 		l.gh.add(eventStart, r.Branch, r.New)
 		l.gh.end("success")
-		out := l.push()
-		l.want(out, Pushed, RunBroken)
-		if out[1].Detail != "more-than-one" || !slices.Equal(out[1].Runs, []int64{1001, 1002}) {
-			t.Errorf("outcome %+v", out[1])
-		}
-		l.gh.end("success")
-		l.want(l.again(r.New), RunStarted)
+		l.want(l.push(), Pushed, RunStarted)
+		l.want(l.verdict(r.New), RunWaits)
 		l.gh.end("success")
 		l.want(l.verdict(r.New), RunPassed)
 	})

@@ -31,6 +31,7 @@ const (
 	evStartNot   = "start-refused"  // GitHub answered that it did not start it
 	evRun        = "run"            // the run of the commit was found
 	evStartMany  = "start-unknown"  // more than one run can be the one started
+	evOther      = "other-runs"     // runs of the commit that belong to no start
 	evHold       = "pass-held"      // a previous pass cannot be confirmed
 	evClear      = "pass-confirmed" // all runs were read again and none is pending
 	evVerdict    = "verdict"        // GitHub gave a final state of a run
@@ -295,6 +296,11 @@ type request struct {
 	// pushed: GitHub was seen to hold the commit.
 	pushed bool
 	starts []*start
+	// other holds the runs of the commit that belong to no start, such as one
+	// that somebody started by hand, or is nil. The first request that pushed
+	// the commit keeps them. They can hold a pass or fail the commit, and never
+	// pass it.
+	other *start
 	// same is the earlier request that pushed what this one asks for, or nil.
 	// This one then has no push and no run of its own.
 	same *request
@@ -437,8 +443,14 @@ func (s *state) add(e entry) error {
 		s.held[r.New] = true
 		st.word = ""
 		st.many, st.runs, st.line = e.Event == evStartMany, e.Runs, &e
+	case evOther:
+		if !r.pushed || len(e.Runs) == 0 || r.failed() {
+			return errors.New("other runs of a commit that was not pushed or has failed")
+		}
+		s.held[r.New] = true
+		r.other = &start{request: r, at: e.Time, runs: e.Runs, line: &e}
 	case evVerdict:
-		for _, st := range r.starts {
+		for _, st := range r.allStarts() {
 			if len(e.Runs) == 1 && slices.Contains(st.runs, e.Runs[0]) {
 				st.word, st.line = e.Word, &e
 				if e.Word == RunPassed {
@@ -533,10 +545,18 @@ func (s *state) openDevelop() []string {
 }
 
 // runIDs returns the ids of all runs of the request, the oldest first.
+func (r *request) allStarts() []*start {
+	if r.other == nil {
+		return r.starts
+	}
+	return append(slices.Clone(r.starts), r.other)
+}
+
 func (r *request) runIDs() []int64 {
 	var ids []int64
-	for _, st := range r.starts {
+	for _, st := range r.allStarts() {
 		ids = append(ids, st.runs...)
 	}
-	return ids
+	slices.Sort(ids)
+	return slices.Compact(ids)
 }
