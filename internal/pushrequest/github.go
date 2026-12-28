@@ -64,24 +64,37 @@ var errNoAnswer = errors.New("GitHub gave no whole answer")
 // call makes one request. body and into may be nil. The answer must have one of
 // the statuses of ok.
 func (a *api) call(ctx context.Context, method, path string, query url.Values, body, into any, ok ...int) error {
-	target := a.base + "/repos/" + a.repo + path
+	target := "/repos/" + a.repo + path
 	if len(query) > 0 {
 		target += "?" + query.Encode()
 	}
+	data, err := a.request(ctx, a.token, method, target, body, ok...)
+	if err != nil {
+		return err
+	}
+	if into != nil && json.Unmarshal(data, into) != nil {
+		return errNoAnswer
+	}
+	return nil
+}
+
+// request returns the bounded body even on failure. An installation token
+// in a refused answer still needs revoking.
+func (a *api) request(ctx context.Context, auth secret, method, path string, body any, ok ...int) ([]byte, error) {
 	var send io.Reader
 	if body != nil {
 		data, err := json.Marshal(body)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		send = bytes.NewReader(data)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, target, send)
+	req, err := http.NewRequestWithContext(ctx, method, a.base+path, send)
 	if err != nil {
-		return errors.New("the address of a GitHub request is not valid")
+		return nil, errors.New("the address of a GitHub request is not valid")
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("Authorization", "Bearer "+a.token())
+	req.Header.Set("Authorization", "Bearer "+auth())
 	req.Header.Set("User-Agent", "push-request")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
 	if body != nil {
@@ -90,7 +103,7 @@ func (a *api) call(ctx context.Context, method, path string, query url.Values, b
 	resp, err := a.client.Do(req)
 	if err != nil {
 		// The error of the client can hold text of the other side.
-		return errNoAnswer
+		return nil, errNoAnswer
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer+1))
@@ -99,15 +112,12 @@ func (a *api) call(ctx context.Context, method, path string, query url.Values, b
 		good = good || resp.StatusCode == s
 	}
 	if !good {
-		return &apiError{status: resp.StatusCode}
+		return data, &apiError{status: resp.StatusCode}
 	}
 	if err != nil || len(data) > maxAnswer {
-		return errNoAnswer
+		return data, errNoAnswer
 	}
-	if into != nil && json.Unmarshal(data, into) != nil {
-		return errNoAnswer
-	}
-	return nil
+	return data, nil
 }
 
 // ghRun is what is read of a run.

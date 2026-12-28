@@ -460,8 +460,11 @@ type fakeGitHub struct {
 	// onAny, when set and true, has answered any request.
 	onAny func(w http.ResponseWriter, r *http.Request) bool
 	// hidden runs are not listed yet.
-	hidden bool
-	asked  []string
+	hidden          bool
+	asked           []string
+	issued, revoked []string
+	runToken        string
+	onIssue         func(http.ResponseWriter, string)
 }
 
 type fakeRun struct {
@@ -526,6 +529,9 @@ func (g *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.asked = append(g.asked, r.Method+" "+r.URL.Path)
+	if g.installation(w, r) {
+		return
+	}
 	if r.Header.Get("Authorization") != "Bearer "+theToken {
 		w.WriteHeader(http.StatusUnauthorized)
 		return
