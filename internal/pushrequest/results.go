@@ -34,6 +34,9 @@ type results struct {
 	// held are the requests that are behind only for a pass that is held. A word
 	// about their runs settles that pass, so it does not wait.
 	held map[string]bool
+	// waits are the requests with a noted result that waits for a held pass. A
+	// failure is newer than that result, so it waits too.
+	waits map[string]bool
 	// missing is set while the missing results are written. What is found then
 	// must wait for its place in the journal's order, so record writes nothing.
 	missing bool
@@ -51,7 +54,7 @@ func (p *Program) WriteResults(dir string) error {
 	if err := checkResults(dir); err != nil {
 		return err
 	}
-	p.results = &results{dir: dir, write: (*os.File).Write, behind: map[string]bool{}, held: map[string]bool{}}
+	p.results = &results{dir: dir, write: (*os.File).Write, behind: map[string]bool{}, held: map[string]bool{}, waits: map[string]bool{}}
 	return nil
 }
 
@@ -79,7 +82,8 @@ func (p *Program) writeResult(o Outcome) {
 	case err != nil:
 	case name == "" || (o.line != nil && p.journal.state.written[delivery]):
 		return
-	case r.behind[asked] && !(r.held[asked] && (o.Word == RunPassed || o.Word == RunFailed)):
+	case r.behind[asked] && !(r.held[asked] && (o.Word == RunPassed || (o.Word == RunFailed && !r.waits[asked]))):
+		r.waits[asked] = r.waits[asked] || o.line != nil
 		err = errors.New("an earlier result of the request is missing")
 	default:
 		err = r.put(name, body)
