@@ -124,6 +124,7 @@ type ghRun struct {
 
 // ghJob is what is read of a job of a run.
 type ghJob struct {
+	ID         int64    `json:"id"`
 	Name       string   `json:"name"`
 	Status     string   `json:"status"`
 	Conclusion string   `json:"conclusion"`
@@ -208,6 +209,7 @@ func (a *api) run(ctx context.Context, id int64, attempt int) (ghRun, error) {
 
 func (a *api) jobs(ctx context.Context, id int64, attempt int) ([]ghJob, error) {
 	var jobs []ghJob
+	seen := map[int64]bool{}
 	total := -1
 	for page := 1; page <= maxPages; page++ {
 		var list struct {
@@ -224,9 +226,10 @@ func (a *api) jobs(ctx context.Context, id int64, attempt int) ([]ghJob, error) 
 		}
 		total = *list.Total
 		for _, j := range *list.Jobs {
-			if j.Name == "" || j.Status != "completed" || j.Conclusion == "" || j.Steps == nil {
+			if j.ID <= 0 || seen[j.ID] || j.Name == "" || j.Status != "completed" || j.Conclusion == "" || j.Steps == nil {
 				return nil, errNoAnswer
 			}
+			seen[j.ID] = true
 		}
 		if len(jobs)+len(*list.Jobs) > total {
 			return nil, errNoAnswer

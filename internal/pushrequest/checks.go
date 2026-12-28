@@ -25,8 +25,6 @@ type session struct {
 	// known is the commit whose content the scan took as already public, or ""
 	// when it scanned everything.
 	known string
-	// One reading per commit while its set of pushes stays unchanged.
-	decisions map[string]decision
 }
 
 // readRequest is the first half of check a: the form of the newest commit of

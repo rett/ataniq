@@ -244,3 +244,58 @@ func TestRetryFindsFailureBeforeStart(t *testing.T) {
 		t.Fatal("retried despite late failure")
 	}
 }
+
+func TestBareVerdictAfterMerge(t *testing.T) {
+	l := newLab(t)
+	m := l.tested("one")
+	l.gh.add(eventPush, developBranch, m.New)
+	l.want(l.push(), Pushed, RunStarted)
+	l.gh.asked = nil
+	l.want(l.verdict(""), RunWaits)
+	if !slices.ContainsFunc(l.gh.asked, func(path string) bool { return strings.HasSuffix(path, "/1001") }) {
+		t.Fatal("stopped checking head while merge was running")
+	}
+	l.gh.end("success")
+	l.want(l.verdict(""), RunPassed)
+	l.gh.asked = nil
+	l.gh.runs = nil
+	l.refused(l.verdict(""), NoRun, "nothing-noted")
+	if len(l.gh.asked) != 0 {
+		t.Fatal(l.gh.asked)
+	}
+	l.refused(l.verdict(m.Head), NotRead, "runs")
+	// The unreadable pass is now held, so the pair must be checked again.
+	l.want(l.verdict(""), NotRead, NotRead)
+	l.refused(l.verdict(m.New), NotRead, "runs")
+}
+
+func TestDeletedRunBeforeMerge(t *testing.T) {
+	l := newLab(t)
+	f, _ := twoBranches(l)
+	l.gh.endRun(0, "cancelled")
+	l.gh.endRun(1, "success")
+	l.gh.runs = l.gh.runs[1:]
+	l.want(l.verdict(""), NotRead, NotRead)
+	l.refused(l.again(f.New), NotRead, "runs")
+	if l.gh.starts != 2 {
+		t.Fatal("another start")
+	}
+}
+
+func TestRepeatReportsNewVerdict(t *testing.T) {
+	for how, want := range map[string]Word{"success": RunPassed, "lost": RunBroken, "failure": RunFailed} {
+		l := newLab(t)
+		l.feature("one", map[string]string{"x": "x"})
+		l.want(l.push(), Pushed, RunStarted)
+		l.gh.end(how)
+		out := l.push()
+		l.want(out, Pushed, want)
+		if out[1].Noted {
+			t.Fatal("new word reported as old")
+		}
+		l.want(l.push(), Pushed)
+		if l.pushes() != 1 || l.gh.starts != 1 {
+			t.Fatal("push or start repeated")
+		}
+	}
+}

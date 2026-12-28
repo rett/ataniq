@@ -167,7 +167,7 @@ func openJournal(s Settings, writable bool, now func() time.Time) (*journal, err
 		return nil, fmt.Errorf("the journal: %w", err)
 	}
 	whole := bytes.LastIndexByte(data, '\n') + 1
-	if len(data) > 0 && whole == 0 {
+	if len(data) > 0 && whole == 0 && !firstLinePrefix(s, data) {
 		return nil, errors.New("the journal has no whole line to identify it")
 	}
 	j.size = whole
@@ -194,6 +194,19 @@ func openJournal(s Settings, writable bool, now func() time.Time) (*journal, err
 		}
 	}
 	return j, nil
+}
+
+// firstLinePrefix reports whether data, which has no whole line, is the first
+// line of the journal for these settings, cut off by a crash. Nothing was done
+// on the strength of such a line. It must name the project, role and remote of
+// the settings as far as it goes.
+func firstLinePrefix(s Settings, data []byte) bool {
+	line, err := json.Marshal(entry{Version: 1, Project: s.Project, Role: s.Role, Remote: s.Remote})
+	if err != nil {
+		return false
+	}
+	head, _, _ := bytes.Cut(line, []byte(`"",`)) // the empty time follows the names
+	return len(data) < maxLine && (bytes.HasPrefix(data, head) || bytes.HasPrefix(head, data))
 }
 
 // note adds one line and returns when it is on the disk. After an error the
@@ -307,10 +320,11 @@ func (r *request) lastLine() *entry { e := r.last; return &e }
 // start is one start of the test workflow for a feature, or the search for the
 // run that a push to develop starts.
 type start struct {
-	// next closes this interval even if another request started the next run.
-	next  *start
-	after int64
-	at    string // the time of the line
+	prev    *start
+	request *request
+	index   int
+	after   int64
+	at      string // the time of the line
 	// refused: GitHub said that it did not start it.
 	refused bool
 	runs    []int64
@@ -397,10 +411,7 @@ func (s *state) add(e entry) error {
 		delete(s.held, r.New)
 	case evStart:
 		s.held[r.New] = true
-		st := &start{after: e.After, at: e.Time}
-		if prev := s.latest[r.Branch]; prev != nil {
-			prev.next = st
-		}
+		st := &start{after: e.After, at: e.Time, request: r, index: len(r.starts), prev: s.latest[r.Branch]}
 		s.latest[r.Branch] = st
 		r.starts = append(r.starts, st)
 	case evStartNot:

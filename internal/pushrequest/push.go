@@ -297,11 +297,11 @@ func (s *session) after(ctx context.Context, asked *request, noted bool) error {
 	if n := len(r.starts); n > 0 && (r.starts[n-1].found() || r.starts[n-1].many || r.starts[n-1].refused) {
 		before := r.knownRun()
 		v, err := s.verdictOf(ctx, r.New, r)
-		if asked == r && (err == nil || before.word == RunFailed) {
-			return nil
-		}
 		if err != nil {
-			if s.j.state.failure(r.New) != nil {
+			if asked == r && before.word == RunFailed {
+				return nil
+			}
+			if asked != r && s.j.state.failure(r.New) != nil {
 				o.Noted = true
 			}
 			return p.finish(o, err)
@@ -309,7 +309,10 @@ func (s *session) after(ctx context.Context, asked *request, noted bool) error {
 		if v.word == RunWaits && before.word == RunStarted && v.detail == "running" && !v.held {
 			v = before
 		}
-		return s.sayRun(r, v, true)
+		if asked == r && before.word == v.word {
+			return nil
+		}
+		return s.sayRun(r, v, before.word == v.word)
 	}
 	// Even an unlisted start can belong to a commit that failed elsewhere.
 	if len(r.starts) > 0 {
@@ -336,35 +339,27 @@ func (s *session) start(ctx context.Context, r *request) error {
 	}
 	e := entry{Event: evStart, Nonce: r.Nonce}
 	prev := s.j.state.latest[r.Branch]
-	if n := len(r.starts) - 1; n >= 0 && r.starts[n] == prev && !prev.refused {
-		// The listing just before a retry can close the previous window
-		// over a run that was invisible when the operator asked to retry.
-		count := len(r.starts[n].runs)
-		if _, err := s.find(ctx, a, r, n); err != nil {
-			return s.findFailed(ctx, err)
-		}
-		if len(r.starts[n].runs) != count {
-			delete(s.decisions, r.New)
-			v, err := s.verdictOf(ctx, r.New, r)
-			if err != nil {
-				return err
-			}
-			if v.word != RunBroken {
-				return s.sayRun(r, v, false)
-			}
-		}
-	} else {
-		before, err := a.runs(ctx, eventStart, r.Branch, "", math.MaxInt64)
-		if err != nil {
-			return notRead(ctx, "runs")
-		}
-		for _, run := range before {
-			e.After = max(e.After, run.ID)
-		}
+	before, readErr := a.runs(ctx, eventStart, r.Branch, "", math.MaxInt64)
+	if err := s.keepRuns(prev, before); err != nil {
+		return err
 	}
-	if prev != nil {
-		e.After = max(e.After, prev.after)
-		for _, id := range prev.runs {
+	if readErr != nil {
+		return notRead(ctx, "runs")
+	}
+	for _, run := range before {
+		e.After = max(e.After, run.ID)
+	}
+	// A retry can reveal a late run or a new attempt on a known id.
+	v, err := s.verdictOf(ctx, r.New, r)
+	if err != nil {
+		return err
+	}
+	if v.word != RunBroken && v.word != NoRun {
+		return s.sayRun(r, v, false)
+	}
+	for st := prev; st != nil; st = st.prev {
+		e.After = max(e.After, st.after)
+		for _, id := range st.runs {
 			e.After = max(e.After, id)
 		}
 	}
@@ -398,7 +393,7 @@ func (s *session) await(ctx context.Context, r *request) error {
 			}
 		}
 		// A listing that fails is tried again like one that is empty.
-		found, err := s.find(ctx, a, r, max(len(r.starts)-1, 0))
+		found, err := s.find(ctx, a, r)
 		var ne *noteError
 		if errors.As(err, &ne) {
 			return err
@@ -446,23 +441,77 @@ func (s *start) broken() judged {
 	return v
 }
 
-// find looks once for the run of the start number n of the request and notes
-// it. For a feature it is the one run that a start by hand made on the branch
-// after the runs that were there before, and before the next start. If there
-// is more than one, nobody can say which one this program started, and none
-// counts. For develop it is the run that the push of the commit made.
-func (s *session) find(ctx context.Context, a *api, r *request, n int) (bool, error) {
-	event, commit := eventStart, ""
-	after, until := int64(0), int64(math.MaxInt64)
+// find reads through the oldest start of this commit on the branch.
+// Even an incomplete listing can reveal ids that must never be forgotten.
+func (s *session) find(ctx context.Context, a *api, r *request) (bool, error) {
+	var readErr error
 	if r.Kind == KindDevelop {
-		event, commit = eventPush, r.New
+		runs, err := a.runs(ctx, eventPush, r.Branch, r.New, 0)
+		readErr = err
+		if err := s.noteRuns(r, 0, runs); err != nil {
+			return false, err
+		}
 	} else {
-		after = r.starts[n].after
-		if next := r.starts[n].next; next != nil {
-			until = next.after
+		latest := s.j.state.latest[r.Branch]
+		after := int64(math.MaxInt64)
+		for st := latest; st != nil; st = st.prev {
+			if !st.refused && st.request.New == r.New {
+				after = st.after
+			}
+		}
+		if after == math.MaxInt64 {
+			return false, nil
+		}
+		runs, err := a.runs(ctx, eventStart, r.Branch, "", after)
+		readErr = err
+		if err := s.keepRuns(latest, runs); err != nil {
+			return false, err
 		}
 	}
-	runs, readErr := a.runs(ctx, event, r.Branch, commit, after)
+	n := len(r.starts)
+	return n > 0 && len(r.starts[n-1].runs) > 0, readErr
+}
+
+// A late run belongs to the newest eligible start of its own commit.
+// Without a match it still counts against the start in whose interval it
+// appeared, since the branch could have moved before dispatch.
+func (latest *start) owner(run ghRun) *start {
+	var interval *start
+	for st := latest; st != nil; st = st.prev {
+		if run.ID <= st.after {
+			continue
+		}
+		if interval == nil {
+			interval = st
+		}
+		if !st.refused && st.request.New == run.HeadSHA {
+			return st
+		}
+	}
+	if interval != nil && interval.refused {
+		return nil
+	}
+	return interval
+}
+
+func (s *session) keepRuns(latest *start, runs []ghRun) error {
+	byStart := map[*start][]ghRun{}
+	for _, run := range runs {
+		if st := latest.owner(run); st != nil && st.word != RunFailed {
+			byStart[st] = append(byStart[st], run)
+		}
+	}
+	for st := latest; st != nil; st = st.prev {
+		if len(byStart[st]) > 0 {
+			if err := s.noteRuns(st.request, st.index, byStart[st]); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (s *session) noteRuns(r *request, n int, runs []ghRun) error {
 	var known []int64
 	if n < len(r.starts) {
 		known = r.starts[n].runs
@@ -470,15 +519,13 @@ func (s *session) find(ctx context.Context, a *api, r *request, n int) (bool, er
 	ids := slices.Clone(known)
 	other := false
 	for _, run := range runs {
-		if run.ID > after && run.ID <= until {
-			ids = append(ids, run.ID)
-			other = other || run.HeadSHA != r.New
-		}
+		ids = append(ids, run.ID)
+		other = other || run.HeadSHA != r.New
 	}
 	slices.Sort(ids)
 	ids = slices.Compact(ids)
 	if slices.Equal(ids, known) {
-		return len(ids) > 0, readErr
+		return nil
 	}
 	e := entry{Event: evRun, Nonce: r.Nonce, Runs: ids, Start: n}
 	if len(ids) > 1 {
@@ -486,15 +533,15 @@ func (s *session) find(ctx context.Context, a *api, r *request, n int) (bool, er
 	}
 	s.p.step("run-seen")
 	if err := s.j.note(e); err != nil {
-		return false, &noteError{err}
+		return &noteError{err}
 	}
 	if len(ids) == 1 && other {
 		// The branch moved between the push and the start.
 		if err := s.j.note(entry{Event: evVerdict, Nonce: r.Nonce, Runs: ids, Word: RunBroken, Detail: "other-commit"}); err != nil {
-			return false, &noteError{err}
+			return &noteError{err}
 		}
 	}
-	return true, readErr
+	return nil
 }
 
 func (r *request) event() string {
@@ -586,8 +633,8 @@ func (r *request) knownRun() judged {
 
 // Verdict asks GitHub for the state of the runs that the journal notes, and
 // how a push or a deletion ended that is not clear. It pushes, deletes and starts
-// nothing. Without a commit it also checks earlier passes for late runs,
-// but leaves unchanged final words out of the output.
+// nothing. Without a commit it skips settled merges and their heads,
+// and leaves unchanged final words out of the output.
 func (p *Program) Verdict(ctx context.Context, commit string) error {
 	unlock, err := p.lock()
 	if err != nil {
@@ -638,8 +685,23 @@ func (p *Program) Verdict(ctx context.Context, commit string) error {
 		}
 	}
 	s.writeMissing(ctx)
+	var skip map[string]bool
+	if commit == "" {
+		skip = s.j.state.settledMerges(targets)
+	}
+	// Only outputs of this verdict share a reading. No push or start follows.
+	decisions := map[string]decision{}
 	for _, r := range targets {
-		v, err := s.verdictOf(ctx, r.New, r)
+		if skip[r.New] {
+			continue
+		}
+		d, ok := decisions[r.New]
+		if !ok {
+			d.by = map[*request]judged{}
+			d.err = s.decide(ctx, r.New, d.by)
+			decisions[r.New] = d
+		}
+		v, err := d.by[r], d.err
 		if done[r] == RunFailed || (done[r] == RunPassed && (v.word == RunPassed || (!r.failed() && s.j.state.failure(r.New) != nil))) {
 			continue
 		}
@@ -658,6 +720,24 @@ func (p *Program) Verdict(ctx context.Context, commit string) error {
 		return p.finish(Outcome{New: commit}, refuse(NoRun, "nothing-noted"))
 	}
 	return nil
+}
+
+// A merge and its head leave the polling set together. A held pass
+// or another push of either commit without a final word keeps both in.
+func (s *state) settledMerges(targets []*request) map[string]bool {
+	pending := map[string]bool{}
+	for _, r := range targets {
+		if !r.final() || (s.held[r.New] && !r.failed()) {
+			pending[r.New] = true
+		}
+	}
+	skip := map[string]bool{}
+	for _, r := range targets {
+		if r.Kind == KindDevelop && !pending[r.Head] && !pending[r.New] {
+			skip[r.Head], skip[r.New] = true, true
+		}
+	}
+	return skip
 }
 
 // final reports whether the request has a pass or a permanent failure.
