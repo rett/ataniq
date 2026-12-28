@@ -21,20 +21,22 @@ import (
 
 // The events of the journal.
 const (
-	evRefused    = "refused"       // a check did not pass
-	evPushIntent = "push-intent"   // a push is about to be made
-	evPushed     = "pushed"        // GitHub was read back and holds the commit
-	evUnclear    = "push-unclear"  // the push was tried and not read back
-	evNotPushed  = "push-not-made" // GitHub was read again and still holds old
-	evSame       = "pushed-before" // an earlier request pushed this very commit
-	evStart      = "start-intent"  // the test workflow is about to be started
-	evStartNot   = "start-refused" // GitHub answered that it did not start it
-	evRun        = "run"           // the run of the commit was found
-	evStartMany  = "start-unknown" // more than one run can be the one started
-	evVerdict    = "verdict"       // GitHub gave a final state of a run
-	evDrop       = "delete-intent" // the branch of a merged feature is about to be deleted
-	evDropped    = "deleted"       // GitHub was read and the branch is gone
-	evKept       = "not-deleted"   // the branch stays, for the reason in detail
+	evRefused    = "refused"        // a check did not pass
+	evPushIntent = "push-intent"    // a push is about to be made
+	evPushed     = "pushed"         // GitHub was read back and holds the commit
+	evUnclear    = "push-unclear"   // the push was tried and not read back
+	evNotPushed  = "push-not-made"  // GitHub was read again and still holds old
+	evSame       = "pushed-before"  // an earlier request pushed this very commit
+	evStart      = "start-intent"   // the test workflow is about to be started
+	evStartNot   = "start-refused"  // GitHub answered that it did not start it
+	evRun        = "run"            // the run of the commit was found
+	evStartMany  = "start-unknown"  // more than one run can be the one started
+	evHold       = "pass-held"      // a previous pass cannot be confirmed
+	evClear      = "pass-confirmed" // all runs were read again and none is pending
+	evVerdict    = "verdict"        // GitHub gave a final state of a run
+	evDrop       = "delete-intent"  // the branch of a merged feature is about to be deleted
+	evDropped    = "deleted"        // GitHub was read and the branch is gone
+	evKept       = "not-deleted"    // the branch stays, for the reason in detail
 
 	evWritten = "result-written" // the result file of a line before it is whole on the disk
 )
@@ -305,6 +307,8 @@ func (r *request) lastLine() *entry { e := r.last; return &e }
 // start is one start of the test workflow for a feature, or the search for the
 // run that a push to develop starts.
 type start struct {
+	// next closes this interval even if another request started the next run.
+	next  *start
 	after int64
 	at    string // the time of the line
 	// refused: GitHub said that it did not start it.
@@ -326,6 +330,9 @@ type state struct {
 	order   []*request
 	// tips holds for each branch the commit that was pushed to it last.
 	tips map[string]string
+	// held suppresses older passes until all starts have been judged together.
+	held   map[string]bool
+	latest map[string]*start
 	// due are the outcomes with a final word that a result was wanted for, each
 	// as it was when its line was written. written holds the delivery nonces of
 	// the results that were written, these or others.
@@ -334,7 +341,7 @@ type state struct {
 }
 
 func newState() state {
-	return state{byNonce: map[string]*request{}, tips: map[string]string{}, written: map[string]bool{}}
+	return state{latest: map[string]*start{}, held: map[string]bool{}, byNonce: map[string]*request{}, tips: map[string]string{}, written: map[string]bool{}}
 }
 
 var errBadNonce = errors.New("a nonce that is not 32 lower-case hex digits")
@@ -370,6 +377,9 @@ func (s *state) add(e entry) error {
 	case evPushed:
 		r.open, r.pushed, r.last = false, true, e
 		s.tips[r.Branch] = r.New
+		if r.Kind == KindDevelop {
+			s.held[r.New] = true
+		}
 	case evDrop, evDropped, evKept:
 		if r.Kind != KindDevelop || !r.pushed {
 			return errors.New("a deletion without a pushed merge")
@@ -381,8 +391,18 @@ func (s *state) add(e entry) error {
 			return errors.New("a repeat of a push that is not known")
 		}
 		r.same, r.last, first.answer = first, e, r.Nonce
+	case evHold:
+		s.held[r.New] = true
+	case evClear:
+		delete(s.held, r.New)
 	case evStart:
-		r.starts = append(r.starts, &start{after: e.After, at: e.Time})
+		s.held[r.New] = true
+		st := &start{after: e.After, at: e.Time}
+		if prev := s.latest[r.Branch]; prev != nil {
+			prev.next = st
+		}
+		s.latest[r.Branch] = st
+		r.starts = append(r.starts, st)
 	case evStartNot:
 		if len(r.starts) == 0 {
 			return errors.New("the end of a start that is not known")
@@ -403,12 +423,16 @@ func (s *state) add(e entry) error {
 		if st.word == RunFailed {
 			return errors.New("a new listing after a failed verdict")
 		}
+		s.held[r.New] = true
 		st.word = ""
 		st.many, st.runs, st.line = e.Event == evStartMany, e.Runs, &e
 	case evVerdict:
 		for _, st := range r.starts {
 			if len(e.Runs) == 1 && slices.Contains(st.runs, e.Runs[0]) {
 				st.word, st.line = e.Word, &e
+				if e.Word == RunPassed {
+					delete(s.held, r.New)
+				}
 			}
 		}
 	case evWritten:
@@ -421,7 +445,7 @@ func (s *state) add(e entry) error {
 	}
 	e.all = r.runIDs()
 	if e.For != "" {
-		s.due = append(s.due, r.finals(&e)...)
+		s.due = append(s.due, s.finals(r, &e)...)
 	}
 	return nil
 }
@@ -429,7 +453,7 @@ func (s *state) add(e entry) error {
 // finals returns the outcomes with a final word that the line e, just read,
 // gives for the request e.For. They are the ones that a start gives out after it
 // has noted the line, so they have the same results.
-func (r *request) finals(e *entry) []Outcome {
+func (s *state) finals(r *request, e *entry) []Outcome {
 	var out []Outcome
 	by := r
 	if e.Event == evSame {
@@ -444,8 +468,14 @@ func (r *request) finals(e *entry) []Outcome {
 	if (e.Event == evDropped || e.Event == evSame) && by.drop != nil && by.drop.Event == evDropped {
 		out = append(out, by.dropOutcome(true))
 	}
-	if (e.Event == evVerdict || e.Event == evSame) && by.final() {
-		out = append(out, by.runOutcome(by.knownRun()))
+	if e.Event == evVerdict || e.Event == evSame {
+		if failed := s.failure(by.New); failed != nil {
+			o := by.about()
+			failed.into(&o)
+			out = append(out, o)
+		} else if by.final() {
+			out = append(out, by.runOutcome(by.knownRun()))
+		}
 	}
 	for i := range out {
 		out[i].Nonce = e.For

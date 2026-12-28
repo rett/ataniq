@@ -1,6 +1,7 @@
 package pushrequest
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -86,15 +87,22 @@ func (p *Program) writeResult(o Outcome) {
 // writeMissing writes the results of final words that an earlier start noted for
 // one and did not note as written. The commands that look for something to do
 // pass over a request with such a word, so nothing else would.
-func (s *session) writeMissing() {
+func (s *session) writeMissing(ctx context.Context) {
 	if s.p.results == nil {
 		return
 	}
 	for _, o := range slices.Clone(s.j.state.due) {
-		// A run that failed later, under another name, has made the commit a failed
-		// one. That it passed once is no news then.
-		if o.Word == RunPassed && slices.ContainsFunc(s.j.state.pushedCommit(o.New), (*request).failed) {
-			continue
+		if o.Word == RunPassed {
+			// Recovery must not revive a pass from an obsolete listing.
+			name, _, err := o.result(s.p.s.Project, s.p.s.Role, s.p.seen)
+			if err == nil && s.j.state.written[strings.TrimSuffix(name, ".json")] {
+				continue
+			}
+			r := s.j.state.byNonce[o.line.Nonce]
+			v, err := s.verdictOf(ctx, o.New, r)
+			if err != nil || v.word != RunPassed || v.line != o.line {
+				continue
+			}
 		}
 		s.p.writeResult(o)
 	}

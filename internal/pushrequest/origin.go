@@ -125,7 +125,7 @@ func (s *session) remote(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	v, err := s.verdictOf(ctx, r.tested(), f, false)
+	v, err := s.verdictOf(ctx, r.tested(), f)
 	if err != nil {
 		return err
 	}

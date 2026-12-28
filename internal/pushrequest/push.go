@@ -51,21 +51,25 @@ func (p *Program) Push(ctx context.Context, nonce string) error {
 		// not to be told now either.
 		return p.finish(Outcome{Nonce: nonce}, refuse(NoRequest, "other-nonce"))
 	}
-	s.writeMissing()
 	if err != nil {
+		s.writeMissing(ctx)
 		return p.finish(Outcome{asked: s.asked}, err)
 	}
 	o := about(s.req)
-	if known := s.j.state.byNonce[s.req.Nonce]; known != nil {
-		if known.blob != s.blob {
-			return p.finish(o, refuse(Malformed, "nonce-used"))
-		}
-		noted := !known.open
-		if known.open {
-			if err := s.settle(ctx, known); err != nil {
+	known := s.j.state.byNonce[s.req.Nonce]
+	if known != nil && known.blob != s.blob {
+		return p.finish(o, refuse(Malformed, "nonce-used"))
+	}
+	noted := known != nil && !known.open
+	for _, prior := range s.j.state.order {
+		if prior.open && prior.Branch == s.req.Branch && prior.New == s.req.New {
+			if err := s.settle(ctx, prior); err != nil {
 				return p.finish(o, err)
 			}
 		}
+	}
+	s.writeMissing(ctx)
+	if known != nil {
 		if known.pushed || known.same != nil {
 			return s.after(ctx, known, noted)
 		}
@@ -268,7 +272,7 @@ func (s *session) settle(ctx context.Context, r *request) error {
 // one, deletes the branch of a merged feature when the settings say so, and
 // starts or finds the run when that is still to be done. The lead has no
 // word about the run under the nonce of a request that an earlier one had
-// pushed, so what the journal knows of it is given out too.
+// pushed, so its run is checked before answering the new nonce.
 func (s *session) after(ctx context.Context, asked *request, noted bool) error {
 	p, r := s.p, asked
 	if asked.same != nil {
@@ -285,13 +289,33 @@ func (s *session) after(ctx context.Context, asked *request, noted bool) error {
 		return p.finish(o, err)
 	}
 	if len(r.starts) == 0 && r.Kind == KindFeature {
+		if _, err := s.verdictOf(ctx, r.New, r); err != nil {
+			return p.finish(o, err)
+		}
 		return p.finish(o, s.start(ctx, r))
 	}
 	if n := len(r.starts); n > 0 && (r.starts[n-1].found() || r.starts[n-1].many || r.starts[n-1].refused) {
-		if asked != r {
-			return s.sayRun(r, r.knownRun(), true)
+		before := r.knownRun()
+		v, err := s.verdictOf(ctx, r.New, r)
+		if asked == r && (err == nil || before.word == RunFailed) {
+			return nil
 		}
-		return nil
+		if err != nil {
+			if s.j.state.failure(r.New) != nil {
+				o.Noted = true
+			}
+			return p.finish(o, err)
+		}
+		if v.word == RunWaits && before.word == RunStarted && v.detail == "running" && !v.held {
+			v = before
+		}
+		return s.sayRun(r, v, true)
+	}
+	// Even an unlisted start can belong to a commit that failed elsewhere.
+	if len(r.starts) > 0 {
+		if _, err := s.verdictOf(ctx, r.New, r); err != nil {
+			return p.finish(o, err)
+		}
 	}
 	return p.finish(o, s.await(ctx, r))
 }
@@ -310,13 +334,39 @@ func (s *session) start(ctx context.Context, r *request) error {
 	if heads[r.Branch] != r.New {
 		return &refusal{word: RunBroken, detail: "branch-moved", origin: heads[r.Branch], runs: r.runIDs()}
 	}
-	before, err := a.runs(ctx, eventStart, r.Branch, "", math.MaxInt64)
-	if err != nil {
-		return notRead(ctx, "runs")
-	}
 	e := entry{Event: evStart, Nonce: r.Nonce}
-	for _, run := range before {
-		e.After = max(e.After, run.ID)
+	prev := s.j.state.latest[r.Branch]
+	if n := len(r.starts) - 1; n >= 0 && r.starts[n] == prev && !prev.refused {
+		// The listing just before a retry can close the previous window
+		// over a run that was invisible when the operator asked to retry.
+		count := len(r.starts[n].runs)
+		if _, err := s.find(ctx, a, r, n); err != nil {
+			return s.findFailed(ctx, err)
+		}
+		if len(r.starts[n].runs) != count {
+			delete(s.decisions, r.New)
+			v, err := s.verdictOf(ctx, r.New, r)
+			if err != nil {
+				return err
+			}
+			if v.word != RunBroken {
+				return s.sayRun(r, v, false)
+			}
+		}
+	} else {
+		before, err := a.runs(ctx, eventStart, r.Branch, "", math.MaxInt64)
+		if err != nil {
+			return notRead(ctx, "runs")
+		}
+		for _, run := range before {
+			e.After = max(e.After, run.ID)
+		}
+	}
+	if prev != nil {
+		e.After = max(e.After, prev.after)
+		for _, id := range prev.runs {
+			e.After = max(e.After, id)
+		}
 	}
 	if err := s.j.note(e); err != nil {
 		return err
@@ -375,6 +425,7 @@ func (e *noteError) Unwrap() error { return e.error }
 
 // judged says how a run stands.
 type judged struct {
+	held   bool // this pass waits for another run
 	word   Word
 	detail string
 	// failed names the jobs that did not pass, as fitJobs writes them.
@@ -407,8 +458,8 @@ func (s *session) find(ctx context.Context, a *api, r *request, n int) (bool, er
 		event, commit = eventPush, r.New
 	} else {
 		after = r.starts[n].after
-		if n+1 < len(r.starts) {
-			until = r.starts[n+1].after
+		if next := r.starts[n].next; next != nil {
+			until = next.after
 		}
 	}
 	runs, readErr := a.runs(ctx, event, r.Branch, commit, after)
@@ -444,111 +495,6 @@ func (s *session) find(ctx context.Context, a *api, r *request, n int) (bool, er
 		}
 	}
 	return true, readErr
-}
-
-// verdict asks GitHub how the runs of a pushed request stand, and notes what is
-// final. One failed run decides, however many runs there are, also one of a
-// start that has more than one; else the newest start does. While any noted run
-// is at work a passed one does not count yet, because the other can still fail.
-// told says that the caller gives the word out for this request, so that a result
-// is wanted for it.
-func (s *session) verdict(ctx context.Context, r *request, told bool) (judged, error) {
-	if st := r.failedStart(); st != nil {
-		return judged{word: RunFailed, detail: "test", failed: st.line.Failed, line: st.line}, nil
-	}
-	a, err := s.p.api()
-	if err != nil {
-		return judged{}, err
-	}
-	if len(r.starts) == 0 {
-		if r.Kind == KindFeature {
-			return judged{word: NoRun, detail: "not-started"}, nil
-		}
-		// The run of a push to develop is looked for by its commit.
-		found, err := s.find(ctx, a, r, 0)
-		if err != nil {
-			return judged{}, s.findFailed(ctx, err)
-		}
-		if !found {
-			return s.missing(r.last.Time), nil
-		}
-	}
-	var v judged
-	atWork := false
-	for n := 0; n < len(r.starts); n++ {
-		st := r.starts[n]
-		if !st.refused {
-			if _, err := s.find(ctx, a, r, n); err != nil {
-				return judged{}, s.findFailed(ctx, err)
-			}
-		}
-		switch {
-		case st.refused:
-			v = st.broken()
-		case len(st.runs) == 0:
-			v = s.missing(st.at)
-		}
-		// A start has one run, or many of which nobody knows the right one. None
-		// of many can let the commit pass, but each can fail it.
-		for _, id := range st.runs {
-			if v, err = a.judge(ctx, id, r.event(), r.Branch, r.New, s.p.s.Jobs); err != nil {
-				return judged{}, notRead(ctx, "runs")
-			}
-			atWork = atWork || v.word == RunWaits
-			note := v.word == RunFailed
-			if !st.many {
-				changed := v.word != st.word || st.line == nil || st.line.Detail != v.detail ||
-					(s.j.seen != nil && !slices.Equal(st.line.Failed, v.failed))
-				note = v.word != RunWaits && changed && (v.word != RunPassed || !atWork)
-			}
-			if note {
-				e := entry{Event: evVerdict, Nonce: r.Nonce, Runs: []int64{id}, Word: v.word, Detail: v.detail, Failed: v.failed}
-				if told {
-					e.For = r.answer
-				}
-				if err := s.j.note(e); err != nil {
-					return judged{}, err
-				}
-				if told {
-					s.p.step("verdict-noted")
-				}
-			}
-			if v.word != RunWaits {
-				v.line = st.line
-			}
-			if v.word == RunFailed {
-				return v, nil
-			}
-		}
-		if st.many {
-			v = st.broken()
-		}
-	}
-	if atWork && v.word == RunPassed {
-		return judged{word: RunWaits, detail: "running"}, nil
-	}
-	return v, nil
-}
-
-// verdictOf asks GitHub about the runs of every request that pushed the commit,
-// because one that failed is final for the commit and not for a branch name:
-// that is the refusal run-failed. Else it returns how the runs of the request
-// mine stand, which may be nil. told is as for verdict, for mine only.
-func (s *session) verdictOf(ctx context.Context, commit string, mine *request, told bool) (judged, error) {
-	var of judged
-	for _, r := range s.j.state.pushedCommit(commit) {
-		v, err := s.verdict(ctx, r, told && r == mine)
-		if err != nil {
-			return judged{}, err
-		}
-		if v.word == RunFailed {
-			return judged{}, &refusal{word: v.word, detail: v.detail, runs: r.runIDs(), failed: v.failed, line: v.line}
-		}
-		if r == mine {
-			of = v
-		}
-	}
-	return of, nil
 }
 
 func (r *request) event() string {
@@ -592,13 +538,13 @@ func (p *Program) Again(ctx context.Context, commit string) error {
 	if err := s.j.room(); err != nil {
 		return p.finish(Outcome{New: commit}, err)
 	}
-	s.writeMissing()
+	s.writeMissing(ctx)
 	r := s.j.state.pushedAs(KindFeature, "", commit)
 	if r == nil {
 		return p.finish(Outcome{New: commit}, refuse(NoRun, "not-pushed"))
 	}
 	o := r.about()
-	v, err := s.verdictOf(ctx, commit, r, true)
+	v, err := s.verdictOf(ctx, commit, r)
 	if err != nil {
 		return p.finish(o, err)
 	}
@@ -640,8 +586,8 @@ func (r *request) knownRun() judged {
 
 // Verdict asks GitHub for the state of the runs that the journal notes, and
 // how a push or a deletion ended that is not clear. It pushes, deletes and starts
-// nothing. With a commit it looks at the pushes of that commit, else at all that
-// have no final word yet.
+// nothing. Without a commit it also checks earlier passes for late runs,
+// but leaves unchanged final words out of the output.
 func (p *Program) Verdict(ctx context.Context, commit string) error {
 	unlock, err := p.lock()
 	if err != nil {
@@ -653,19 +599,16 @@ func (p *Program) Verdict(ctx context.Context, commit string) error {
 		return p.finish(Outcome{New: commit}, err)
 	}
 	defer s.w.remove()
-	s.writeMissing()
 	any := false
+	var targets []*request
+	done := map[*request]Word{}
 	for _, r := range s.j.state.order {
 		if commit != "" && r.New != commit {
 			continue
 		}
-		done := commit == "" && r.final()
-		if !r.open && !r.dropping() && (!r.pushed || done) {
-			continue
-		}
-		any = true
 		o := r.about()
 		if r.open {
+			any = true
 			if err := s.settle(ctx, r); err != nil {
 				if err := p.finish(o, err); err != nil {
 					return err
@@ -679,19 +622,28 @@ func (p *Program) Verdict(ctx context.Context, commit string) error {
 			if err := p.say(o); err != nil {
 				return err
 			}
-			if !r.pushed {
-				continue
-			}
 		}
+		if !r.pushed {
+			continue
+		}
+		if commit == "" && r.final() {
+			done[r] = r.knownRun().word
+		}
+		targets = append(targets, r)
 		if r.dropping() {
+			any = true
 			if err := s.dropMerged(ctx, r, false); err != nil {
 				return p.finish(o, err)
 			}
-			if done {
-				continue
-			}
 		}
-		v, err := s.verdict(ctx, r, true)
+	}
+	s.writeMissing(ctx)
+	for _, r := range targets {
+		v, err := s.verdictOf(ctx, r.New, r)
+		if done[r] == RunFailed || (done[r] == RunPassed && (v.word == RunPassed || (!r.failed() && s.j.state.failure(r.New) != nil))) {
+			continue
+		}
+		any = true
 		if err != nil {
 			if err := p.finish(r.about(), err); err != nil {
 				return err
@@ -708,7 +660,7 @@ func (p *Program) Verdict(ctx context.Context, commit string) error {
 	return nil
 }
 
-// final reports whether the runs of the request have a word that stays.
+// final reports whether the request has a pass or a permanent failure.
 func (r *request) final() bool {
 	n := len(r.starts)
 	return n > 0 && (r.starts[n-1].word == RunPassed || r.failed())
