@@ -26,6 +26,8 @@
 #
 # For the lead's own calls it needs only the shell, which knows a line's length
 # once it has read the line. The hook's timeout in the settings ends a line that never ends.
+unset -f read printf
+PATH=/usr/bin:/bin
 LC_ALL=C
 word=ataniqguardprobe
 guard=/ataniq/qargi/bin/qargi
@@ -73,6 +75,30 @@ case $last in
   *) deny 'the input is empty or cut short' ;;
 esac
 [ -n "$agent" ] || exit 0
-printf '%s' "$input" 2>/dev/null | "$guard" __guard --managed >/dev/null ||
+
+# User settings can change the environment of both the hook and the agent.
+# Refuse overrides that would make the guard judge a different shell or tree.
+[ -z "${BASH_ENV-}" ] || deny 'BASH_ENV must be empty'
+[ -z "${ENV-}" ] || deny 'ENV must be empty'
+[ -z "${CDPATH-}" ] || deny 'CDPATH must be empty'
+[ -z "${QARGI_HOME+x}" ] || deny 'QARGI_HOME must be unset'
+[ -z "${QARGI_CONF+x}" ] || deny 'QARGI_CONF must be unset'
+[ -z "${QARGI_STATE+x}" ] || deny 'QARGI_STATE must be unset'
+[ "${HOME-}" = /home/lead ] || deny 'HOME differs from the sandbox'
+[ "${CLAUDE_CONFIG_DIR-}" = /home/lead/.claude ] || deny 'CLAUDE_CONFIG_DIR differs from the sandbox'
+[ "${XDG_CONFIG_HOME-}" = /home/lead/.config ] || deny 'XDG_CONFIG_HOME differs from the sandbox'
+case ${CLAUDE_PROJECT_DIR-} in
+  /work/*) project=${CLAUDE_PROJECT_DIR#/work/} ;;
+  *) deny 'CLAUDE_PROJECT_DIR must be under /work' ;;
+esac
+case $project in
+  ''|.|..|*[!A-Za-z0-9._-]*) deny 'CLAUDE_PROJECT_DIR needs one plain name under /work' ;;
+esac
+
+printf '%s' "$input" 2>/dev/null | /usr/bin/env -i \
+  PATH=/ataniq/qargi/bin:/usr/bin:/bin HOME=/home/lead \
+  CLAUDE_CONFIG_DIR=/home/lead/.claude XDG_CONFIG_HOME=/home/lead/.config \
+  LC_ALL=C.UTF-8 CLAUDE_PROJECT_DIR="$CLAUDE_PROJECT_DIR" \
+  "$guard" __guard --managed >/dev/null ||
   deny "Qargi's guard did not allow this call of an agent"
 exit 0
