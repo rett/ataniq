@@ -485,14 +485,24 @@ func TestDevSettings(t *testing.T) {
 }
 
 // workDifferences is every difference between the work settings and the test
-// lead's, in the form of devDifferences. The allow list is the one entry that
-// covers every shell command. The two switches are named with "0", so that no
-// setting of the lead's own project can turn off the managed instructions or
-// skills with them.
+// lead's, in the form of devDifferences. The allow list
+// covers every shell command and, for the file tools, the folder of Qargi's runs,
+// where QARGI_RUN_TMP puts the agents' temporary folders too. The two switches are
+// named with "0", so that no setting of the lead's own project can turn off the
+// managed instructions or skills with them. The hook has more time, because
+// Qargi's guard judges the calls of agents in it.
 var workDifferences = map[string]struct{ test, work string }{
 	"/permissions/allow":                     {`["Bash(git status *)","Bash(git diff *)","Bash(git log *)","Bash(git show *)","Bash(git add *)","Bash(git commit *)","Bash(./check.sh)"]`, `["Bash","Edit(//home/lead/.cache/qargi-runs/**)","Read(//home/lead/.cache/qargi-runs/**)"]`},
 	"/env/CLAUDE_CODE_DISABLE_CLAUDE_MDS":    {"", `"0"`},
 	"/env/CLAUDE_CODE_DISABLE_POLICY_SKILLS": {"", `"0"`},
+	"/env/LD_AUDIT":                          {"", `""`},
+	"/env/QARGI_RUN_TMP":                     {"", `"/home/lead/.cache/qargi-runs"`},
+	"/hooks/PreToolUse":                      {workHook("10"), workHook("20")},
+}
+
+// workHook is the guard hook's entry with this limit in seconds.
+func workHook(seconds string) string {
+	return `[{"hooks":[{"args":[],"command":"` + profile.QargiInside + `/guard-hook","onFailure":"block","timeout":` + seconds + `,"type":"command"}]}]`
 }
 
 func TestDevWorkSettings(t *testing.T) {
