@@ -41,8 +41,8 @@ the push and signing handle files on the laptop.
   (see [which confirmations to accept](#forwarding-the-agent)).
 - No private key for the authority host or for signing lives on the AI host.
   The only git-remote keys there are the per-repository deploy keys. The private
-  key of a [GitHub App](push-request.md#the-github-app) may lie there too: it
-  makes tokens for its one repository.
+  key of a [GitHub App](push-request.md#the-github-app) may lie there too. It
+  makes tokens for the repositories on which the App is installed, here one.
 
 The owner pulls each authority-host release with `ah-fetch` in their own
 session on the authority host and signs it there. **The release signing key

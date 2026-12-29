@@ -27,7 +27,7 @@ func fakePath(t *testing.T, goScript string) string {
 func fakePathWithout(t *testing.T, goScript string, omit ...string) string {
 	t.Helper()
 	dir := t.TempDir()
-	for _, name := range []string{"git", "make", "sh", "dirname", "cat", "grep", "wc", "flock"} {
+	for _, name := range []string{"git", "make", "sh", "dirname", "cat", "grep", "wc", "flock", "python3"} {
 		if slices.Contains(omit, name) {
 			continue
 		}
@@ -262,23 +262,32 @@ func TestDoctorMissingGrep(t *testing.T) {
 	}
 }
 
-// Doctor reports a missing flock on its own line, fails and still makes the Go
-// checks, which need none. Bootstrap refuses before it runs Go.
 func TestDoctorMissingFlock(t *testing.T) {
+	checkMissingTestTool(t, "flock")
+}
+
+func TestDoctorMissingPython3(t *testing.T) {
+	checkMissingTestTool(t, "python3")
+}
+
+// Doctor can still check Go without these tools. Bootstrap must stop before running Go.
+func checkMissingTestTool(t *testing.T, tool string) {
+	t.Helper()
 	dir, pin := fixture(t)
-	path := fakePathWithout(t, "printf x > invoked\nprintf 'go version go"+pin+" linux/amd64\\n'\n", "flock")
-	if out, err := runHelper(t, dir, path, "bootstrap"); err == nil || out != "missing: flock\n" {
-		t.Fatalf("bootstrap without flock: %s %v", out, err)
+	path := fakePathWithout(t, "printf x > invoked\nprintf 'go version go"+pin+" linux/amd64\\n'\n", tool)
+	missing := "missing: " + tool + "\n"
+	if out, err := runHelper(t, dir, path, "bootstrap"); err == nil || out != missing {
+		t.Fatalf("bootstrap without %s: %s %v", tool, out, err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "invoked")); err == nil {
-		t.Fatal("bootstrap ran Go without flock")
+		t.Fatalf("bootstrap ran Go without %s", tool)
 	}
 	out, err := runHelper(t, dir, path, "doctor")
-	if err == nil || !strings.Contains(out, "\nmissing: flock\n") || !strings.Contains(out, "\nok: go version go"+pin+" ") || !strings.Contains(out, "\nok: module dependencies available") {
-		t.Fatalf("doctor without flock: %s %v", out, err)
+	if err == nil || strings.Count(out, "\n"+missing) != 1 || !strings.Contains(out, "\nok: go version go"+pin+" ") || !strings.Contains(out, "\nok: module dependencies available") {
+		t.Fatalf("doctor without %s: %s %v", tool, out, err)
 	}
-	if !strings.Contains(agentInstructions(t), " grep, flock and a Go driver") {
-		t.Error("the prerequisite list does not name flock")
+	if !strings.Contains(agentInstructions(t), " grep, flock, python3 and a Go driver") {
+		t.Error("the prerequisite list must name flock and python3")
 	}
 }
 

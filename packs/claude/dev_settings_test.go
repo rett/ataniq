@@ -140,7 +140,7 @@ func TestDevGuardHook(t *testing.T) {
 	}
 }
 
-// TestDevGuardHookAgents: a call of an agent goes unchanged to Qargi's guard, and
+// A call of an agent goes to Qargi's guard, and
 // only its status 0 lets the call pass. A call of the lead never gets there.
 func TestDevGuardHookAgents(t *testing.T) {
 	const fixed = "guard=/ataniq/qargi/bin/qargi\n"
@@ -152,13 +152,17 @@ func TestDevGuardHookAgents(t *testing.T) {
 		agent  = `{"session_id":"s","agent_id":"a1","agent_type":"worker","tool_name":"Bash","tool_input":{"command":"printf '%s\\n' \"$HOME\" \u0001"}}`
 		spaced = "{\n\t\"agent_type\" : \"worker\",\r\n\t\"tool_name\": \"Read\"\n}\n"
 		broken = "{\"agent_type\"\n:\"worker\"}\n"
-		lead   = `{"session_id":"s","tool_name":"Grep","tool_input":{"pattern":"agent_type","command":"echo \"agent_type\":\"worker\""}}`
+		lead   = `{"session_id":"s","tool_name":"Grep","tool_input":{"pattern":"agent_type","command":"echo \"agent_type\":\"worker\" \"agent_id\":\"a1\""}}`
 	)
 	cases := []struct {
 		name, guard, input string
 		asked, allowed     bool
 	}{
-		{"allowed", "exit 0", agent, true, true},
+		{"both keys", "exit 0", agent, true, true},
+		{"agent_id only", "exit 2", `{"agent_id":"a1","tool_name":"Read"}`, true, false},
+		{"agent_id with space", "exit 0", "{\n\n\"agent_id\" : \"a1\"\n}", true, true},
+		{"agent_id at line end", "exit 0", "{\"agent_id\"\n:\"a1\"}", true, true},
+		{"agent_type only", "exit 2", `{"agent_type":"worker","tool_name":"Read"}`, true, false},
 		{"allowed, over several lines", "exit 0", spaced, true, true},
 		{"the key alone on a line", "exit 0", broken, true, true},
 		{"output of the guard", "echo '{\"permissionDecision\":\"allow\"}'; exit 0", agent, true, true},
@@ -198,7 +202,8 @@ func TestDevGuardHookAgents(t *testing.T) {
 					t.Errorf("allowed should be %v: %v, stdout %q, stderr %q", c.allowed, err, &stdout, &stderr)
 				}
 				seen, err := os.ReadFile(got)
-				if c.asked != (err == nil) || c.asked && strings.TrimSuffix(string(seen), "\n") != strings.TrimSuffix(c.input, "\n") {
+				want := strings.ReplaceAll(strings.TrimSuffix(c.input, "\n"), "\n\n", "\n") + "\n"
+				if c.asked != (err == nil) || c.asked && string(seen) != want {
 					t.Errorf("the guard got %q (%v), asked should be %v", seen, err, c.asked)
 				}
 			})

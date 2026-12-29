@@ -47,8 +47,8 @@ func dlakPlanOver(t *testing.T, base, golden string) string {
 	t.Helper()
 	path := dlakConstsOf(t).inputs + "/" + dlakSample + "/lead.json"
 	old := dlakPlanCheck(path, dlakInstalledSum(t, "golden-update-fresh"))
-	if strings.Count(base, old) != 2 {
-		t.Fatal("expected both checks of the original lead.json")
+	if strings.Count(base, old) != 3 {
+		t.Fatal("expected three checks of the original lead.json")
 	}
 	return strings.ReplaceAll(base, old, dlakPlanCheck(path, dlakInstalledSum(t, golden)))
 }
@@ -62,7 +62,7 @@ func dlakCheckPlan(t *testing.T, steps []dlakStep, digest string) string {
 			first = s.cmds[0]
 		}
 		switch s.id {
-		case "workspace", "agent", "qargi", "inputs":
+		case "workspace", "agent", "hook", "qargi", "inputs":
 			if len(s.cmds) < 2 || s.cmds[0] != want || s.id == "inputs" && s.cmds[len(s.cmds)-2] != want {
 				t.Fatalf("%s lacks the check of lead.json in order", s.id)
 			}
