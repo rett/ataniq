@@ -120,9 +120,14 @@ The hook shows that hooks run. It denies a call that holds the word
 read. Of the lead's own calls it guards nothing else. `onFailure` is `block`, so a
 hook that is missing, fails or runs out of time blocks the call.
 
-A call of an agent that the lead started has the key `agent_type`. The hook gives
-such a call unchanged to `/ataniq/qargi/bin/qargi __guard --managed`. Status 0 leaves
-the call to the permission rules. On any other status the hook denies it, also when
+Either key, `agent_id` or `agent_type`, marks a call of an agent. Only agents
+the client itself started are known this way. A client the lead starts as a
+separate process through the shell counts as the lead.
+
+The hook gives an agent's call to `/ataniq/qargi/bin/qargi __guard --managed`.
+It drops empty lines and ends the text with a newline. The JSON value stays
+the same. Status 0 leaves the call to the permission rules. On any other
+status the hook denies it, also when
 the program is missing. So the agents of a lead without a Qargi install can use no
 tool at all. Qargi's guard refuses every kind of agent that is not a Qargi member,
 the client's own kinds included. This confines members, not the lead: the lead can

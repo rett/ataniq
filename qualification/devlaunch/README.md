@@ -2441,7 +2441,7 @@ hook has its own folder, so the stand-in's is never replaced:
 | `guard-hook` | `/usr/lib/ataniq-devlaunch-agents/qargi-claude-2.1.351/guard-hook` | `root:root` 0555 |
 | `claude` | `/usr/lib/ataniq-devlaunch-agents/claude-2.1.351/claude` | `root:root` 0555 |
 
-With `--qargi-tree FILE` the shared hook stays. The lead's
+With `--qargi-tree FILE` root still installs the shared hook. The lead's
 `sources.qargi_install` names the new folder below. `H` is the first 16 hex
 digits of SHA-256 of 128 ASCII bytes. Take the SHA-256 of `qargi.tar` and
 then the SHA-256 of `guard-hook`, both in lower-case hex, with no separator
@@ -2493,7 +2493,8 @@ mode 0600, and `SHA256SUMS` lists them. The `check` step does not compare them:
 `exchange-units` and `mail-units` do, each its two unit files.
 
 The holder hashes the agent and the settings at each start. It does not hash the
-guard hook. The `agent` and `check` steps compare the shared hook.
+guard hook. Root compares the shared hook in `agent` or `hook`. The lead
+compares it again in `check`.
 
 `OUT` belongs to the account that ran the kit, and that account can change it after the
 kit's check, also into links. No root step takes an expected value from `OUT`: each
@@ -2503,6 +2504,7 @@ In the `agent` step root copies the agent, the guard hook and pasta, and in the
 `inputs` step the settings, the Git identity and `lead.json`, each with mode 0600
 beside its final name, as `NAME.new`. The last command of the step compares the three
 copies with these values, and only then gives them their modes and their names.
+The `hook` step does the same for the shared guard hook alone.
 `install` follows a link, so a copy can hold a file of root's until the compare. Nobody
 but root can read it, and it never gets the final name. The skill files of `inputs` go
 another way, below. `exchange-units`, `mail-units` and `exchange-policy` make no `NAME.new`: they
@@ -2598,7 +2600,7 @@ The first command checks the project's installed `lead.json` before anything
 changes. For `--write` the name must be free. Even a dangling link stops the
 step. For `--update` the file must still be a regular file with the SHA-256
 printed in the command. A link fails even if it points to the same bytes.
-The check comes first in `workspace`, `agent`, `qargi` and `inputs` whenever those steps
+The check comes first in `workspace`, `agent`, `hook`, `qargi` and `inputs` whenever those steps
 are printed. It runs again just before the last command of `inputs`. Type that
 check even when a copy failed. If the check stops, the shell exits with status 1.
 Do not type the remaining commands. Check which lead is installed and print
@@ -2606,11 +2608,11 @@ the steps again. Never remove a definition to make a check pass.
 
 Do one change at a time. The check takes no lock and covers only this
 project's `lead.json`. Every project of the same version shares the agent,
-the guard hook and the copy of pasta. An older `agent` step can replace
+the guard hook and the copy of pasta. An older `agent` or `hook` step can replace
 another project's hook even when the check passes. Print the steps for
-all those projects from the same checkout. Never type an older `agent` step.
+all those projects from the same checkout. Never type an older `agent` or `hook` step.
 
-If you pause during `agent`, `qargi` or `inputs`, start that step again from its first
+If you pause during `agent`, `hook`, `qargi` or `inputs`, start that step again from its first
 command. A failed rename still allows a retry because `lead.json` gets its
 name last. After success the same check stops even on your own change,
 unless an update left exactly the same bytes. Use `check` to read back the
@@ -2622,7 +2624,8 @@ fail on the existing one. Leave the half-made workspace in place for the
 owner to check. Retry the whole step only once the owner has cleared the
 name or chosen a fresh workspace and the steps have been printed for it.
 
-Both profiles print the sixteen steps of this table. The extra row `qargi`
+Both profiles print the sixteen steps of this table. The extra row `hook`
+prints only on an update without `agent`. The extra row `qargi`
 prints only with `--qargi-tree FILE`. It brings the Claude lead's count
 from 27 to 28 before other options. The Claude lead's profile includes
 eleven more, five before the stamp and six after the start: see
@@ -2644,6 +2647,7 @@ the capture steps are in
 | `mirror` | root, lead | `git clone --mirror` of `--upstream` as the workload user, then `remote remove origin` |
 | `clone` | root, lead | the lead's clone of the mirror on `--branch`, its remote set to the mirror's place inside the sandbox, and an empty `.git/info/exclude` created as the workload user for prepare |
 | `agent` | root, lead | the agents folder, the agent, the guard hook and the pasta copy, root-owned and read-only |
+| `hook` | root, lead | only on an update without `agent`, the shared guard hook alone |
 | `qargi` | root, lead | only with `--qargi-tree FILE`, the Qargi tree and its own guard hook |
 | `inputs` | root, lead | the folders and sources of the sandbox inputs, the lock, and last `lead.json` |
 | `check` | lead | the installed files' hashes against the values in the step's own text, and their owners and modes, but not those of `tools/pasta`: the `agent` step compared it at its install, and an update without that step leaves it as it is, while the host's file may have changed since |
@@ -3293,13 +3297,19 @@ workspace:
   two differ. The [printed checks](#the-steps) use that digest, including
   when the settings stay the same.
 
-`OUT` gets the same files as with `--write`. The steps are these, in order:
+`OUT` gets the same files as with `--write`. An update prints five steps,
+six with `--qargi-tree FILE`, before any collector steps.
 
 - `after` (rule): the form, and that the steps come only after the lead has
-  ended and its units are gone. It says when the kind of the settings changes. With `--collector` it names the exception, the
+  ended and its units are gone. It says when the kind of the settings changes.
+  It warns that the update puts this checkout's guard hook in the shared
+  folder. It serves every lead of the same client version from its next
+  start, or at once if it reads the file again. With `--collector` it names the exception, the
   exchange steps and the mail steps.
 - `agent` (root, lead): only when the installed `lead.json` names another client
   version than the kit's one build, 2.1.351. It is the step of `--write`.
+- `hook` (root, lead) on every update without `agent`. It replaces the shared
+  guard hook and leaves the agent and pasta alone.
 - `qargi` (root, lead) with `--qargi-tree FILE`, even without `agent`.
 - `inputs` (root, lead): the step of `--write` without the lock. The lock and
   the stamp stay as they are. A new lock file could let a second start take a

@@ -159,7 +159,7 @@ func TestDevLaunchAgentKitQargiGoldens(t *testing.T) {
 		at := slices.IndexFunc(steps, func(s dlakStep) bool { return s.id == "qargi" })
 		prev, count := "agent", 28
 		if x.update {
-			prev, count = "after", 5
+			prev, count = "hook", 6
 		}
 		if len(steps) != count || at < 1 || steps[at].who != "root, lead" || steps[at-1].id != prev || steps[at+1].id != "inputs" {
 			t.Errorf("wrong Qargi step in %s", x.name)

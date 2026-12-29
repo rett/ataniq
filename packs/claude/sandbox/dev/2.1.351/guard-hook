@@ -7,13 +7,13 @@
 # can see that the hook runs. Of the lead's own calls it guards nothing else: no
 # command, file or host.
 #
-# A call of one of the lead's agents has the key agent_type. The settings let no
-# hook of an agent's own file run, so this one gives such a call, unchanged, to
-# Qargi's guard and holds the agent to its answer. Status 0 leaves the call to the
-# permission rules. Any other status, and a guard that is missing or was killed,
-# denies it. In JSON text a quote inside a string is escaped, so no command can
-# look like the key, and nothing can hide it. A key of that name deeper in the
-# input only leads to one more check.
+# Either key, agent_id or agent_type, marks a call of an agent. The settings
+# let no hook of an agent's own file run, so this one gives the call to Qargi's
+# guard. It drops empty lines and ends the text with a newline. The JSON value
+# stays the same. Status 0 leaves the call to the permission rules. Any other
+# status, and a guard that is missing or was killed, denies it. In JSON text a
+# quote inside a string is escaped, so no command can look like either key.
+# Either key deeper in the input only leads to one more check.
 #
 # It also denies input it cannot read: empty input, input over the limit, text
 # that does not start with { and end with }, and a byte that JSON text cannot
@@ -56,7 +56,7 @@ while [ -n "$more" ]; do
     '') continue ;;
     *"$word"*) deny 'the call holds the test word' ;;
     *[$control$never]*) deny 'the input is not JSON text' ;;
-    *'"agent_type"'[:$blank]* | *'"agent_type"') agent=yes ;;
+    *'"agent_type"'[:$blank]* | *'"agent_type"' | *'"agent_id"'[:$blank]* | *'"agent_id"') agent=yes ;;
   esac
   if [ -n "$first" ]; then
     case $line in

@@ -65,9 +65,9 @@
 # The update mode (--update) is for a Claude lead that has its stamp. It renders
 # the same files for --start fresh (a new conversation) or --start continue (the
 # client's --continue and one fixed prompt) and prints only the steps that
-# install inputs: root's lead.json with its sources and the read-back check, and,
-# when the installed lead.json names another client version, the agent step and
-# root's define. No step it prints writes into the workspace or below the lead's
+# install the shared guard hook and inputs, then check them. A change of
+# client version also needs the agent and root's define.
+# No step it prints writes into the workspace or below the lead's
 # state folder: the lock, the stamp and the stored login stay as they are.
 # Before root changes anything the printed commands check that lead.json still
 # has the bytes the update judged, or is still absent for a new lead.
@@ -444,10 +444,11 @@ K_EXCLUDE_ENDS='The installed lead.json names a --tree-exclude file and this upd
 K_GENERATION="The files of the skill generation are copied into a new folder beside it, named .new. and eight characters, that only root can enter, and compared there in the same way. The next command gives that folder the generation's name, by a rename that replaces nothing. A generation that is there already, as in an update or when the step is typed again, is left as it is, and the new folder is removed. If a link or anything else that is not a folder has the name, or the rename failed, that command prints a line that starts with stop:, and it removes the new folder too. The command after it compares the generation, a new one or the one that was there. So the new folder stays only when the step ends before the rename, by a failed install or a signal, or when its removal fails, which rm says. No lead reads it. Remove it by hand, by its full name, with rm -r."
 
 # The steps of the update mode, in the form of K_WHO. The agent step is printed
-# only when the installed lead.json names another client version.
+# when the installed lead.json names another client version, hook otherwise.
 K_UPDATE_WHO='
 after rule
 agent root, lead
+hook root, lead
 inputs root, lead
 check lead
 start rule
@@ -2263,9 +2264,8 @@ sum_lines() {
   printf '%s' "$_sl"
 }
 
-# place MODE HEX PATH HEX PATH HEX PATH [HEX PATH]: the one command that gives the
-# three copies, or the four of an inputs step with --tree-exclude, called
-# PATH.new their names. It compares all of them first and looks for a folder in the
+# place MODE HEX PATH [HEX PATH ...]: give the PATH.new copies their names.
+# It compares all of them first and looks for a folder in the
 # place of a final name, onto which mv renames no file. Up to there a stop leaves the
 # installed files as they were. A rename replaces a file in use at once and whole,
 # but each is a rename of its own: when a later one fails, an earlier one stays. Every
@@ -2273,14 +2273,23 @@ sum_lines() {
 place() {
   _mode=$1
   shift
-  _cnt=three
-  [ $# -eq 6 ] || _cnt=four
+  if [ $# -eq 2 ]; then
+    _copy_err='the copy differs from the guard hook named here'
+    _folder_err='a folder has the name of the guard hook'
+    _rename_err='the mode or rename of the guard hook failed'
+  else
+    _cnt=three
+    [ $# -eq 6 ] || _cnt=four
+    _copy_err="a copy is not the file named here, the $_cnt installed files are as they were"
+    _folder_err="a folder has the name of one of the $_cnt files, which are as they were"
+    _rename_err="a mode or a rename failed, so some of the $_cnt files may be new: type the step again"
+  fi
   _lines='' _new='' _dirs='' _mv=''
   while [ $# -gt 0 ]; do
     _lines="$_lines$(sum_lines "$1" "$2.new")" _new="$_new $2.new" _dirs="$_dirs && test ! -d $2" _mv="$_mv && mv -f -T -- $2.new $2"
     shift 2
   done
-  cmd "(stop() { rm -f --$_new; echo \"stop: \$1\" >&2; exit 1; }; printf '%s\n'$_lines | sha256sum --check --strict --quiet || stop 'a copy is not the file named here, the $_cnt installed files are as they were'; ${_dirs# && } || stop 'a folder has the name of one of the $_cnt files, which are as they were'; chmod $_mode --$_new$_mv || stop 'a mode or a rename failed, so some of the $_cnt files may be new: type the step again')"
+  cmd "(stop() { rm -f --$_new; echo \"stop: \$1\" >&2; exit 1; }; printf '%s\n'$_lines | sha256sum --check --strict --quiet || stop '$_copy_err'; ${_dirs# && } || stop '$_folder_err'; chmod $_mode --$_new$_mv || stop '$_rename_err')"
 }
 
 # Root may resume at a later step. Only the last rename of inputs changes
@@ -2301,6 +2310,14 @@ agent_step() {
   cmd "install -T -o root -g root -m 0600 $S_OUT/guard-hook $D_HOOK.new"
   cmd "install -T -o root -g root -m 0600 $S_PASTA $D_PASTA.new"
   place 0555 "$S_AGENT_SHA" "$D_AGENT" "$S_HOOK_SHA" "$D_HOOK" "$S_PASTA_SHA" "$D_PASTA"
+}
+
+hook_step() {
+  step hook "install only the shared guard hook. Copy it with mode 0600 and compare it with the SHA-256 in the last command before giving it mode 0555 and its final name. Stop on any failed command."
+  check_installed
+  cmd "install -d -o root -g root -m 0755 $L_AGENTS $D_HOOK_DIR"
+  cmd "install -T -o root -g root -m 0600 $S_OUT/guard-hook $D_HOOK.new"
+  place 0555 "$S_HOOK_SHA" "$D_HOOK"
 }
 
 # Use the same reader for the verified bytes. Create only plain files and
@@ -2451,8 +2468,8 @@ update_steps() {
   # start, which an update changes.
   _alone=''
   [ -z "$A_COLLECTOR" ] || _alone=' The exchange steps and the mail steps are the exception: while the lead runs they may be typed on their own, only these, because they change no file of the lead, stop none of its units and need nothing that comes with its end. They write one thing below the state folder: mail-check has the mail service put a test letter into the mailbox.'
-  step after "the update mode, for a lead that has its stamp. Run the steps only after the lead has ended and its units are gone. These are for $_form No step writes into the workspace or below the lead's state folder, the lock and the stamp stay, and this mode prints no sign-in: a new login comes only through renew-sign-in and renew-swap of the first STEPS, then renew-end-old, and end-login and remove-login of the first STEPS still come after the lead's last run; $V_AFTER$V_SETTINGS$_kind$_new$_alone Each step below names who types it: root, lead is a root step that the lead types on the scratch machine, each logged to the drafts, and that is the owner's hand, as root, on every other host."
-  [ "$U_NEWVERSION" = 0 ] || agent_step
+  step after "the update mode, for a lead that has its stamp. Run the steps only after the lead has ended and its units are gone. These are for $_form This update puts this checkout's guard hook in the shared folder. It serves every lead of the same client version from its next start, or at once if it reads the file again. No step writes into the workspace or below the lead's state folder, the lock and the stamp stay, and this mode prints no sign-in: a new login comes only through renew-sign-in and renew-swap of the first STEPS, then renew-end-old, and end-login and remove-login of the first STEPS still come after the lead's last run; $V_AFTER$V_SETTINGS$_kind$_new$_alone Each step below names who types it: root, lead is a root step that the lead types on the scratch machine, each logged to the drafts, and that is the owner's hand, as root, on every other host."
+  if [ "$U_NEWVERSION" = 1 ]; then agent_step; else hook_step; fi
   qargi_step
   inputs_step
   check_step
@@ -3777,15 +3794,13 @@ st_steps() {
   fi
 }
 
-# st_steps_update: K_UPDATE_WHO and the update mode's steps name the same five
-# steps in the same order for a new client version, and the same without the
-# agent step otherwise, for each --start.
+# Each update prints exactly one of agent and hook, for either --start.
 st_steps_update() {
   KIT_MODE=update SFX=-update
   set_agent claude
   set_placeholders
-  _want=$(printf '%s\n' "$V_WHO" | awk 'NF { print $1 }')
-  _want0=$(printf '%s\n' "$_want" | awk '$1 != "agent"')
+  _want=$(printf '%s\n' "$V_WHO" | awk 'NF && $1 != "hook" { print $1 }')
+  _want0=$(printf '%s\n' "$V_WHO" | awk 'NF && $1 != "agent" { print $1 }')
   _ok=1
   for A_START in fresh continue; do
     U_NEWVERSION=1
@@ -3795,7 +3810,7 @@ st_steps_update() {
     if [ "$_want" != "$_got" ] || [ "$_want0" != "$_got0" ]; then _ok=0; fi
   done
   if [ "$_ok" = 1 ] && [ "$(printf '%s\n' "$_want" | wc -l | tr -d ' ')" = 5 ]; then
-    st_ok 'steps-update: the 5 ids of K_UPDATE_WHO, in order, the agent step for a new client version only'
+    st_ok 'steps-update: 5 steps in order, agent for a new client version and hook otherwise'
   else
     st_bad 'steps-update: the update steps and K_UPDATE_WHO differ'
   fi
