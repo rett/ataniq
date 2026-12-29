@@ -490,7 +490,7 @@ func TestDevSettings(t *testing.T) {
 // setting of the lead's own project can turn off the managed instructions or
 // skills with them.
 var workDifferences = map[string]struct{ test, work string }{
-	"/permissions/allow":                     {`["Bash(git status *)","Bash(git diff *)","Bash(git log *)","Bash(git show *)","Bash(git add *)","Bash(git commit *)","Bash(./check.sh)"]`, `["Bash"]`},
+	"/permissions/allow":                     {`["Bash(git status *)","Bash(git diff *)","Bash(git log *)","Bash(git show *)","Bash(git add *)","Bash(git commit *)","Bash(./check.sh)"]`, `["Bash","Edit(//home/lead/.cache/qargi-runs/**)","Read(//home/lead/.cache/qargi-runs/**)"]`},
 	"/env/CLAUDE_CODE_DISABLE_CLAUDE_MDS":    {"", `"0"`},
 	"/env/CLAUDE_CODE_DISABLE_POLICY_SKILLS": {"", `"0"`},
 }

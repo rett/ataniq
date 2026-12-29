@@ -509,7 +509,7 @@ func dlakSetGuide(t *testing.T) {
 		"The lead takes no message from the desk yet.", "has no row for this settings file, and a row needs an attended check of its own.",
 		"An `--update` never changes the kind silently.", "A refusal names the kinds and the words to give, and nothing is written.", "A change of kind needs no define and no `--start fresh`.",
 		"Nobody has tried a change of kind with `--start continue` yet.")
-	requirePhrases(t, flat(dlakPack+"README.md"), "`permissions.allow` is `[\"Bash\"]` and nothing else.", "**A shell can read the login file.**",
+	requirePhrases(t, flat(dlakPack+"README.md"), "`permissions.allow` holds `Bash`, and `Read` and `Edit` for one folder, `/home/lead/.cache/qargi-runs`.", "**A shell can read the login file.**",
 		"stops only the provider's own tools", "**Hooks in the files of the lead's own agents are not run.**", "**Such a lead takes no message from the desk yet.**",
 		"The guard hook is the same file. There is no copy of it in `work/`.")
 	requirePhrases(t, flat("docs/lead-injection.md"), "has no row, so a lead with it takes no message yet.")

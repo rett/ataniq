@@ -387,8 +387,8 @@ K_CLAUDE_PROFILE_DIGEST_EXCLUDE=b740dcb43f5482a6a2f32924c91acff74b00b6ca8d1edd2c
 # them to the holder's.
 K_TEST=test
 K_WORK=work
-K_CLAUDE_WORK_PROFILE_DIGEST=f6b038ceeddaceda30d7619f6b2fb77182ddfc1a320c64d8849824cb60bad275
-K_CLAUDE_WORK_PROFILE_DIGEST_EXCLUDE=c5b3aeb04fda87389912aeb287565ee2296e7b1fb1ff4d46d6bb616b741b2802
+K_CLAUDE_WORK_PROFILE_DIGEST=739ae69dbf4a52fc7354c75d94f23b75aeb007b8f60d303bcc0a66dbd50b69cc
+K_CLAUDE_WORK_PROFILE_DIGEST_EXCLUDE=174ec9569cb26b5deddf56ee62a1484357bacb99c7229c75b17ddacef07bece8
 # What the step after says of a lead with that file, in both modes.
 K_WORK_WORDS='The lead has the work settings (--settings work): it may run every shell command without asking, and the sandbox, its own account and the network limit are the walls. It takes no message from the desk yet: the send table has no row for this settings file, and a row needs an attended check of its own.'
 # What an update adds when the kind of the settings changes or may change.

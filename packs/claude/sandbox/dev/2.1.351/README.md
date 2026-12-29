@@ -46,14 +46,26 @@ short list of commands holds them. So
 shell command. It is `managed-settings.json` with two differences, and
 `TestDevWorkSettings` holds that there is no other:
 
-- `permissions.allow` is `["Bash"]` and nothing else. The `deny` list, the mode
-  `acceptEdits` and every switch are the same.
+- `permissions.allow` holds `Bash`, and `Read` and `Edit` for one folder,
+  `/home/lead/.cache/qargi-runs`. The `deny` list, the mode `acceptEdits` and every
+  switch are the same.
 - `env` also holds `CLAUDE_CODE_DISABLE_CLAUDE_MDS` and
   `CLAUDE_CODE_DISABLE_POLICY_SKILLS`, both `"0"`, so that no setting of the lead's
   own project can switch off the managed instructions or skills with them.
 
 The guard hook is the same file. There is no copy of it in `work/`. The agent kit
 installs these settings with `--settings work`, and the test lead's without it.
+
+The folder is where Qargi keeps the runs of the lead's agents: each task, clone and
+report. It lies outside the work tree, so without the two rules the client refuses an
+agent the file with its own task. The shell can read and write there anyway. An
+`Edit` rule covers the tool that writes a whole file too.
+
+This was measured with the pinned client in a closed box, without a login, for the
+lead's calls and an agent's. With the rules both could read, write and edit in the
+folder. Still refused were another folder in the home directory, the login file, a
+link from the folder to either of them, and a settings file of the client inside a
+clone. Without the rules every one of these calls was refused.
 
 What this means:
 
