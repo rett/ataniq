@@ -316,7 +316,7 @@ func dlakSetKind(t *testing.T) {
 			steps := dlakXOut(t, out, "STEPS")
 			dlakCheckPlan(t, dlakSteps(steps), dlakSha([]byte(c.installed)))
 			after := dlakSteps(steps)[0].text
-			want := "SHA-256 " + dlakClaudeSHA256 + "." + c.says + " Each step below "
+			want := "SHA-256 " + dlakClaudeSHA256 + "." + c.says + " " + dlakNoQargi + " Each step below "
 			if c.version {
 				want = "SHA-256 " + dlakClaudeSHA256 + "." + c.says + newVersion
 			}

@@ -53,6 +53,7 @@ func TestDevLaunchAgentKitQargiArchive(t *testing.T) {
 		{"dotdot", nameRule, []tar.Header{file("hidden/../file")}},
 		{"dot", nameRule, []tar.Header{file("./file")}},
 		{"empty", nameRule, []tar.Header{file("hidden//file")}},
+		{"folder", "an empty name part", []tar.Header{{Name: "a//", Typeflag: tar.TypeDir}}},
 		{"backslash", nameRule, []tar.Header{file("bad\\file")}},
 		{"newline", nameRule, []tar.Header{file("hidden\n-rwxr-xr-x 0/0 0 bin/qargi")}},
 		{"pax", nameRule, []tar.Header{file(strings.Repeat("z", 120) + "\n")}},
@@ -133,6 +134,8 @@ func dlakQargiName(t *testing.T, out string) string {
 	return dlakClaude.hookDir + "-" + dlakSha([]byte(sum("qargi.tar") + sum("guard-hook")))[:16]
 }
 
+const dlakNoQargi = "Without a Qargi tree the guard hook denies every call of an agent."
+
 func TestDevLaunchAgentKitQargiGoldens(t *testing.T) {
 	dlakUnprivileged(t)
 	for _, x := range []dlakXRun{
@@ -155,6 +158,9 @@ func TestDevLaunchAgentKitQargiGoldens(t *testing.T) {
 			t.Fatal("the only change must be qargi_install")
 		}
 		steps := dlakSteps(text)
+		if !strings.Contains(string(dlakRead(t, dlakSamples+"/"+base+"/STEPS")), dlakNoQargi) || strings.Contains(text, dlakNoQargi) {
+			t.Error("only a lead without a Qargi tree needs the warning")
+		}
 		dlakCheckPlan(t, steps, dlakInstalledSum(t, x.name))
 		at := slices.IndexFunc(steps, func(s dlakStep) bool { return s.id == "qargi" })
 		prev, count := "agent", 28
@@ -167,6 +173,7 @@ func TestDevLaunchAgentKitQargiGoldens(t *testing.T) {
 		check := dlakStepByID(steps, "check").cmds
 		hook := dlakSha(dlakRead(t, dlakPack+"guard-hook"))
 		if len(check) != 4 || !strings.Contains(check[2], hook+"  "+folder+"/guard-hook") ||
+			!strings.Contains(check[2], dlakSha([]byte("sample\n"))+"  "+folder+"/bin/qargi") ||
 			check[3] != "stat -c '%U:%G %a %n' -- "+folder+" "+folder+"/bin/qargi "+folder+"/guard-hook" {
 			t.Error("check did not read back the Qargi folder, program and hook")
 		}
@@ -217,7 +224,11 @@ func TestDevLaunchAgentKitQargiRoot(t *testing.T) {
 				}
 				return
 			}
-			if code != 0 || out != "" || errOut != "" {
+			if what == "race" {
+				if code != 1 || !strings.Contains(errOut, "stop: the installed bin/qargi differs") {
+					t.Fatalf("accepted an empty folder after the rename: %d %q", code, errOut)
+				}
+			} else if code != 0 || out != "" || errOut != "" {
 				t.Fatalf("exit %d %q %q", code, out, errOut)
 			}
 			if entries, err := os.ReadDir(h.libs); err != nil || len(entries) != 1 || entries[0].Name() != name {
@@ -250,6 +261,21 @@ func TestDevLaunchAgentKitQargiRoot(t *testing.T) {
 			}
 			if again, err := os.Stat(dst); err != nil || !os.SameFile(info, again) {
 				t.Fatal("second install replaced the folder")
+			}
+			check := dlakStepByID(h.steps, "check").cmds[2:3]
+			if _, stderr, code := h.runCommands(t, check); code != 0 {
+				t.Fatalf("check of installed program: %d %q", code, stderr)
+			}
+			program := filepath.Join(dst, "bin/qargi")
+			dlakChmod(t, program, 0755)
+			dlakWrite(t, program, "changed")
+			dlakChmod(t, program, 0555)
+			if _, _, code := h.runCommands(t, check); code == 0 {
+				t.Fatal("check accepted a changed program")
+			}
+			before = dlakSnapshot(t, h.host)
+			if _, stderr, code := h.run(t, "qargi", -1); code != 1 || !strings.Contains(stderr, "stop: the installed bin/qargi differs") || !maps.Equal(before, dlakSnapshot(t, h.host)) {
+				t.Fatalf("expected stop without replacing a changed program: %d %q", code, stderr)
 			}
 		})
 	}
@@ -295,7 +321,7 @@ func TestDevLaunchAgentKitQargiUpdate(t *testing.T) {
 			after := dlakStepByID(steps, "after").text
 			lead := dlakXOut(t, out, "lead.json")
 			if change == "none" {
-				if dlakStepByID(steps, "qargi").id != "" || !strings.Contains(after, "gives up its Qargi tree") || lead != dlakUpdates[1].golden(t, "lead.json") {
+				if dlakStepByID(steps, "qargi").id != "" || !strings.Contains(after, "gives up its Qargi tree") || !strings.Contains(after, dlakNoQargi) || lead != dlakUpdates[1].golden(t, "lead.json") {
 					t.Error("the deliberate removal did not return to the shared hook")
 				}
 				return

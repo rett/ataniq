@@ -2452,15 +2452,23 @@ and no newline. The tar is mode 0600 in `OUT` and listed in `SHA256SUMS`.
 | `qargi.tar` | unpacked in `/usr/lib/ataniq-devlaunch-agents/qargi-claude-2.1.351-H` | `root:root` 0555 for folders and files with an execute bit, 0444 for other files |
 | `guard-hook` | `/usr/lib/ataniq-devlaunch-agents/qargi-claude-2.1.351-H/guard-hook` | `root:root` 0555 |
 
+Before installing the tar, root must check that Qargi's guard supports
+`--managed`. Otherwise the hook denies every call of an agent. The host
+needs `bash` and `python3` under `/usr`.
+
 The `qargi` step copies the tar and hook with mode 0600 into a new folder
 that only root can enter. It checks both hashes there. Root unpacks into a
 new folder without taking owners, special bits, ACLs or extended attributes
 from the tar. Links are made last. One rename gives the whole folder its
 name without replacing anything. The temporary copies and staging folder
-go away. An existing folder stays as it is if root owns it and nobody else
-can write it. A link or any other kind of file stops the step.
-The lead's `check` also compares the new hook by SHA-256 and shows the
-owner and mode of the folder, `bin/qargi` and the hook.
+go away. If the step is killed, it may leave a `.qargi.*` folder in the
+agents folder. Only root can enter it. Root may remove it.
+
+The step reuses an existing folder only if root owns it and nobody else
+can write it. A link or any other kind of file stops the step. In a new or
+reused folder, `bin/qargi` must match the SHA-256 of the file in the
+tar. The lead's `check` compares both `bin/qargi` and the hook by SHA-256
+and shows the owner and mode of the folder and both files.
 
 With `--tree-exclude` there is one more row, which `SHA256SUMS` and the `check` step hold
 too:
@@ -2595,6 +2603,9 @@ owner's hand, as root. The prepare mode is one of those steps: it runs as the
 workload user, in the workspace, and outside those printed steps no agent runs
 the prepare mode on a host. The stamp is the last write, only after the prepare
 step exited 0, and a later re-provision starts by root removing it.
+
+Before any root command, make sure `OUT` holds only the files the kit
+wrote. A named pipe there can make a root command hang.
 
 The first command checks the project's installed `lead.json` before anything
 changes. For `--write` the name must be free. Even a dangling link stops the
