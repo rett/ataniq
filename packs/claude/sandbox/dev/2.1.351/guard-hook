@@ -91,9 +91,12 @@ esac
 [ -z "${BASH_ENV-}" ] || deny 'BASH_ENV must be empty'
 [ -z "${ENV-}" ] || deny 'ENV must be empty'
 [ -z "${CDPATH-}" ] || deny 'CDPATH must be empty'
-[ -z "${QARGI_HOME+x}" ] || deny 'QARGI_HOME must be unset'
-[ -z "${QARGI_CONF+x}" ] || deny 'QARGI_CONF must be unset'
-[ -z "${QARGI_STATE+x}" ] || deny 'QARGI_STATE must be unset'
+# The sandbox and the client set none of these. The guard starts without them, so
+# it could not take them into account.
+for name in QARGI_HOME QARGI_CONF QARGI_STATE QARGI_MEMBER_RUN QARGI_AUTH \
+  CHECK_RECORD_KEY GATE_LEDGER CLAUDE_ENV_FILE CODEX_HOME XDG_RUNTIME_DIR; do
+  eval "[ -z \"\${$name+x}\" ]" || deny "$name must be unset"
+done
 [ "${HOME-}" = /home/lead ] || deny 'HOME differs from the sandbox'
 [ "${CLAUDE_CONFIG_DIR-}" = /home/lead/.claude ] || deny 'CLAUDE_CONFIG_DIR differs from the sandbox'
 [ "${XDG_CONFIG_HOME-}" = /home/lead/.config ] || deny 'XDG_CONFIG_HOME differs from the sandbox'

@@ -125,16 +125,20 @@ the client itself started are known this way. A client the lead starts as a
 separate process through the shell counts as the lead.
 
 User settings can change the hook's environment. On an agent's call it refuses
-`BASH_ENV`, `ENV`, `CDPATH`, three Qargi folder names and changed home, config
-or project folders. Its first line starts bash with `-p`, which ignores planted
+`BASH_ENV`, `ENV` and `CDPATH` unless empty, and changed home, config or project
+folders. It refuses these names as soon as they are set: `QARGI_HOME`,
+`QARGI_CONF`, `QARGI_STATE`, `QARGI_MEMBER_RUN`, `QARGI_AUTH`,
+`CHECK_RECORD_KEY`, `GATE_LEDGER`, `CLAUDE_ENV_FILE`, `CODEX_HOME` and
+`XDG_RUNTIME_DIR`. Its first line starts bash with `-p`, which ignores planted
 shell options and functions, so the host needs `/usr/bin/bash`. It starts the
 guard with a clean environment.
 
-Two limits remain. Other planted names, such as `PATH`, still reach the agent's
+These limits are known. Other planted names, such as `PATH`, still reach the agent's
 own shell, where they can change what a judged command runs. The settings pin
 `LD_PRELOAD` and `LD_LIBRARY_PATH` to empty but not `LD_AUDIT`. User settings
 that name a library there can end the hook with status 0 before its first line,
-and no hook can refuse that.
+and no hook can refuse that. The same holds for anyone who can start the client
+with `LD_PRELOAD`.
 
 The hook gives an agent's call to `/ataniq/qargi/bin/qargi __guard --managed`.
 It drops empty lines and ends the text with a newline. The JSON value stays
