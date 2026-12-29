@@ -13,8 +13,10 @@
     "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "0",
     "CLAUDE_CODE_DISABLE_POLICY_SKILLS": "0",
     "ENV": "",
+    "LD_AUDIT": "",
     "LD_LIBRARY_PATH": "",
-    "LD_PRELOAD": ""
+    "LD_PRELOAD": "",
+    "QARGI_RUN_TMP": "/home/lead/.cache/qargi-runs"
   },
   "hooks": {
     "PreToolUse": [
@@ -24,7 +26,7 @@
             "args": [],
             "command": "/ataniq/qargi/guard-hook",
             "onFailure": "block",
-            "timeout": 10,
+            "timeout": 20,
             "type": "command"
           }
         ]
