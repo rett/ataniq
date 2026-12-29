@@ -317,6 +317,7 @@ K_CLAUDE_SAMPLE_SHA256=3e5e63621bb8ec564077c0c09fa8a7da7ae45eba6b6eed9bbb71cc9aa
 K_CLAUDE_AGENT_NAME=claude # the executable's file name
 K_CLAUDE_DIR=claude-$K_CLAUDE_VERSION # its folder below the agents folder
 K_CLAUDE_HOOK_DIR=qargi-claude-$K_CLAUDE_VERSION # its guard hook's own folder, so that the stand-in's hook is never replaced
+K_NO_QARGI='Without a Qargi tree the guard hook denies every call of an agent.'
 K_CLAUDE_EFFORT=medium # agent.argv
 K_CLAUDE_MODE=acceptEdits # agent.argv, the card's provider.permission_mode and the settings' defaultMode
 K_CLAUDE_CLASS=accept-edits # the card's provider.class: the launch policy's class of that mode
@@ -579,7 +580,7 @@ MEMORY_LIST=''
 A_CAPTURE=''
 # --settings' value, test or work. Empty when it is not given, which means test.
 A_SETTINGS=''
-A_QARGI='' S_QARGI_SHA='' U_QARGI=''
+A_QARGI='' S_QARGI_SHA='' S_PROGRAM_SHA='' U_QARGI=''
 # --collector's value: the exchange and the mail units and steps exist only when it
 # is set. T_MARKERS is the policy's list of markers, "HEX","HEX", or empty.
 A_COLLECTOR=''
@@ -801,7 +802,7 @@ reset_args() {
   A_AGENT='' A_AGENT_FILE='' A_MODEL='' A_TASK='' A_BUDGET='' A_START='' A_CAPTURE='' A_SETTINGS=''
   A_MEMORY_DIR='' A_MEMORY_LIST='' A_COLLECTOR='' A_XPOLICY='' A_XTEMPLATE='' X_GO=0
   A_EXCLUDE='' T_EXCLUDE=''
-  A_QARGI='' S_QARGI_SHA='' U_QARGI=''
+  A_QARGI='' S_QARGI_SHA='' S_PROGRAM_SHA='' U_QARGI=''
   S_PROJECT='' S_WS='' S_WU='' S_WUID='' S_WGID='' S_HUID='' S_HU=''
 }
 
@@ -1816,14 +1817,6 @@ def read_file(path):
 def plain(path):
     return 0 < len(path) < 4096 and path.isascii() and path.isprintable() and "\\" not in path
 
-class Member(tarfile.TarInfo):
-    @classmethod
-    def frombuf(cls, buf, encoding, errors):
-        # tarfile strips all final slashes from a directory, even a second one.
-        m = super().frombuf(buf, encoding, errors)
-        require(not buf[:100].split(b"\0", 1)[0].endswith(b"//"), "an empty name part")
-        return m
-
 def check_target(name, members):
     here = name.split("/")[:-1]
     todo = members[name].linkname.split("/")[::-1]
@@ -1847,7 +1840,7 @@ def check_target(name, members):
 
 def judge(data):
     members = {}
-    with tarfile.open(fileobj=io.BytesIO(data), mode="r:", tarinfo=Member) as archive:
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
         for m in archive:
             require(len(members) < 20000, "more than 20000 entries")
             require(m.type in (b"0", b"\0", b"5", b"2") and m.sparse is None,
@@ -1855,7 +1848,12 @@ def judge(data):
             require(m.size >= 0 and (m.isreg() or m.size == 0), "invalid member size")
             require(not m.mode & 0o7000, "setuid, setgid and sticky bits are refused")
             name = m.name
-            require(not m.pax_headers.get("path", "").endswith("//"), "an empty name part")
+            # tarfile strips trailing slashes. m.offset can point at an
+            # extended header, but the member header ends at offset_data.
+            start = m.offset_data - tarfile.BLOCKSIZE
+            raw = data[start:start+100].split(b"\0", 1)[0]
+            require(not raw.endswith(b"//") and not m.pax_headers.get("path", "").endswith("//"),
+                    "an empty name part")
             require(plain(name) and all(p not in ("", ".", "..") for p in name.split("/")),
                     "each name must be relative printable ASCII without backslashes or empty, . or .. parts")
             require(name.split("/", 1)[0] != "guard-hook", "the top name guard-hook is reserved")
@@ -1879,6 +1877,8 @@ def judge(data):
     program = members.get("bin/qargi")
     require(program and program.isreg() and program.mode & 0o111,
             "bin/qargi must be a regular file with an execute bit")
+    start = program.offset_data
+    return hashlib.sha256(memoryview(data)[start:start+program.size]).hexdigest()
 
 def sample():
     buf = io.BytesIO()
@@ -1903,15 +1903,16 @@ try:
 except OSError:
     require(False, "a readable regular file, never a link, must be copied")
 try:
-    judge(data)
+    program_sha = judge(data)
 except Exception:
     require(False, "the file must be a valid uncompressed tar")
-print(hashlib.sha256(data).hexdigest())
+print(hashlib.sha256(data).hexdigest(), program_sha)
 ' "$@" 2>/dev/null); then
     ERR="refused: qargi-tree ${_result:-python3 could not check the archive}"
     return 1
   fi
-  S_QARGI_SHA=$_result
+  S_QARGI_SHA=${_result%% *}
+  S_PROGRAM_SHA=${_result#* }
 }
 
 # --- the rendered files ----------------------------------------------------------
@@ -2354,12 +2355,13 @@ for path, dirs, files in os.walk(".", topdown=False, onerror=fail):
 
 qargi_step() {
   [ -n "$S_QARGI_SHA" ] || return 0
-  step qargi "install Qargi and the guard hook together in $D_QARGI. Only root may enter the staging folder. Compare both copies there before unpacking. Leave an existing folder of root alone if nobody else can write it. Stop on any failure."
+  step qargi "install Qargi and the guard hook together in $D_QARGI. Only root may enter the staging folder. Compare both copies there before unpacking. Reuse an existing folder only if root owns it, nobody else can write it and bin/qargi matches the archive. Stop on any failure."
   check_installed
   _source=$(printf '%s\n' "$K_UNPACK" | awk '{printf " %c%s%c", 39, $0, 39}')
   _sums=$(sum_lines "$S_QARGI_SHA" qargi.tar "$S_HOOK_SHA" guard-hook)
+  _program=$(sum_lines "$S_PROGRAM_SHA" "$D_QARGI/bin/qargi")
   _safe="test \"\$(find $D_QARGI -maxdepth 0 -type d -uid 0 ! -perm /022 -print)\" = $D_QARGI"
-  cmd "(stop() { echo \"stop: \$1\" >&2; exit 1; }; if test -e $D_QARGI || test -L $D_QARGI; then $_safe || stop 'the Qargi folder is not a safe folder of root'; exit 0; fi; umask 077; stage=\$(mktemp -d -- $L_AGENTS/.qargi.XXXXXXXX) || stop 'cannot make the Qargi staging folder'; trap 'rm -rf -- \"\$stage\"' EXIT; trap 'stop interrupted' HUP INT TERM; install -T -o root -g root -m 0600 $S_OUT/qargi.tar \"\$stage/qargi.tar\" && install -T -o root -g root -m 0600 $S_OUT/guard-hook \"\$stage/guard-hook\" || stop 'cannot copy Qargi or the hook'; (cd -- \"\$stage\" && printf '%s\n'$_sums | sha256sum --check --strict --status) || stop 'the Qargi archive or hook differs'; (cd -- \"\$stage\" && python3 -ISB -c \"\$(printf '%s\n'$_source)\") && chown -hR root:root -- \"\$stage/tree\" || stop 'cannot unpack Qargi'; mv -nT -- \"\$stage/tree\" $D_QARGI || test -e $D_QARGI || stop 'cannot rename the Qargi folder'; $_safe || stop 'the Qargi folder is not a safe folder of root')"
+  cmd "(stop() { echo \"stop: \$1\" >&2; exit 1; }; if test ! -e $D_QARGI && test ! -L $D_QARGI; then umask 077; stage=\$(mktemp -d -- $L_AGENTS/.qargi.XXXXXXXX) || stop 'cannot make the Qargi staging folder'; trap 'rm -rf -- \"\$stage\"' EXIT; trap 'stop interrupted' HUP INT TERM; install -T -o root -g root -m 0600 $S_OUT/qargi.tar \"\$stage/qargi.tar\" && install -T -o root -g root -m 0600 $S_OUT/guard-hook \"\$stage/guard-hook\" || stop 'cannot copy Qargi or the hook'; (cd -- \"\$stage\" && printf '%s\n'$_sums | sha256sum --check --strict --status) || stop 'the Qargi archive or hook differs'; (cd -- \"\$stage\" && python3 -ISB -c \"\$(printf '%s\n'$_source)\") && chown -hR root:root -- \"\$stage/tree\" || stop 'cannot unpack Qargi'; mv -nT -- \"\$stage/tree\" $D_QARGI || test -e $D_QARGI || stop 'cannot rename the Qargi folder'; fi; $_safe || stop 'the Qargi folder is not a safe folder of root'; test ! -L $D_QARGI/bin && test ! -L $D_QARGI/bin/qargi && test -f $D_QARGI/bin/qargi && printf '%s\n'$_program | sha256sum --check --strict --status || stop 'the installed bin/qargi differs')"
 }
 
 # inputs_step: the update mode keeps the lock that exists. A new file in its
@@ -2429,7 +2431,7 @@ check_step() {
   cmd "printf '%s\n'$(sum_lines "$S_LEAD_SHA" "$D_JSON" "$S_MS_SHA" "$D_MS" "$S_INS_SHA" "$D_INS" "$S_MANIFEST_SHA" "$D_MANIFEST")$_skillsum$_xclsum$(sum_lines "$S_GI_SHA" "$D_GI" "$S_HOOK_SHA" "$D_HOOK" "$S_AGENT_SHA" "$D_AGENT") | sha256sum --check --strict --quiet && echo each of these files is the one named here, the copy of pasta is not among them"
   cmd "stat -c '%U:%G %a %n' -- $D_JSON $D_MS $D_INS $D_MANIFEST$_skill$_xcl $D_GI $D_HOOK $D_AGENT $D_LOCK"
   if [ -n "$S_QARGI_SHA" ]; then
-    cmd "printf '%s\n'$(sum_lines "$S_HOOK_SHA" "$D_QARGI/guard-hook") | sha256sum --check --strict --quiet"
+    cmd "printf '%s\n'$(sum_lines "$S_HOOK_SHA" "$D_QARGI/guard-hook" "$S_PROGRAM_SHA" "$D_QARGI/bin/qargi") | sha256sum --check --strict --quiet"
     cmd "stat -c '%U:%G %a %n' -- $D_QARGI $D_QARGI/bin/qargi $D_QARGI/guard-hook"
   fi
 }
@@ -2457,6 +2459,7 @@ update_steps() {
   elif [ "$A_QARGI" = none ] && [ -n "$U_QARGI" ]; then
     _new="$_new The lead gives up its Qargi tree and goes back to the shared guard hook. The old folder stays installed."
   fi
+  [ -n "$S_QARGI_SHA" ] || _new="$_new $K_NO_QARGI"
   case $U_KIND:$A_SETTINGS in
     other:"$K_WORK") _kind=" The installed lead.json names the test settings, so these steps change the kind of the lead's settings from test to work. $K_KIND_RULE" ;;
     other:*) _kind=" The installed lead.json names the work settings and this update was given --settings test, so these steps change the kind of the lead's settings from work to test: from its next start on the lead has the test settings, with their short list of commands. $K_KIND_RULE" ;;
@@ -2508,6 +2511,7 @@ steps() {
   # A stand-in that has its stamp gets no exchange or mail steps. A Claude lead that has
   # its stamp gets them from the update mode.
   _exists=''
+  if [ "$AGENT" = claude ] && [ -z "$S_QARGI_SHA" ]; then _exists=" $K_NO_QARGI"; fi
   if [ -n "$A_COLLECTOR" ] && [ "$AGENT" = standin ]; then _exists=' A stand-in that has its stamp gets no exchange steps and no mail steps from the kit (refusal provisioned): use a new project for it.'; fi
   step after "run after the configuration kit's project and files steps (the workload account and the projects file $N_LAUNCHER_PROJECTS exist) and after a deploy that installed $D_PROBE; $V_AFTER$V_SETTINGS$_exists Each step below names who types it: root, lead is a root step that the lead types on the scratch machine, each logged to the drafts, and that is the owner's hand, as root, on every other host.$V_LEGEND"
   step workspace "make the workspace folder of the workload user, mode 0700, and in it state, run, the mirror folder, the lead's folder and mailbox, and the project's published folder."

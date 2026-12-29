@@ -140,14 +140,25 @@ func TestDevGuardHook(t *testing.T) {
 	}
 }
 
-// A call of an agent goes to Qargi's guard, and
-// only its status 0 lets the call pass. A call of the lead never gets there.
-func TestDevGuardHookAgents(t *testing.T) {
+func sampleHook(t *testing.T, dir, program string) string {
+	t.Helper()
 	const fixed = "guard=/ataniq/qargi/bin/qargi\n"
 	text, err := os.ReadFile(devProfile + "guard-hook")
 	if err != nil || bytes.Count(text, []byte(fixed)) != 1 {
 		t.Fatalf("no line %q in the hook: %v", fixed, err)
 	}
+	hook := filepath.Join(dir, "guard-hook")
+	if err := os.WriteFile(hook, bytes.Replace(text, []byte(fixed), []byte("guard='"+program+"'\n"), 1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return hook
+}
+
+var agentEnv = []string{"HOME=/home/lead", "CLAUDE_CONFIG_DIR=/home/lead/.claude", "XDG_CONFIG_HOME=/home/lead/.config", "CLAUDE_PROJECT_DIR=/work/A.b_0-1"}
+
+// A call of an agent goes to Qargi's guard, and
+// only its status 0 lets the call pass. A call of the lead never gets there.
+func TestDevGuardHookAgents(t *testing.T) {
 	const (
 		agent  = `{"session_id":"s","agent_id":"a1","agent_type":"worker","tool_name":"Bash","tool_input":{"command":"printf '%s\\n' \"$HOME\" \u0001"}}`
 		spaced = "{\n\t\"agent_type\" : \"worker\",\r\n\t\"tool_name\": \"Read\"\n}\n"
@@ -187,12 +198,9 @@ func TestDevGuardHookAgents(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				hook := filepath.Join(dir, "guard-hook")
-				if err := os.WriteFile(hook, bytes.Replace(text, []byte(fixed), []byte("guard='"+program+"'\n"), 1), 0o644); err != nil {
-					t.Fatal(err)
-				}
+				hook := sampleHook(t, dir, program)
 				cmd := exec.CommandContext(t.Context(), sh, hook)
-				cmd.Env = []string{"PATH=/nonexistent"}
+				cmd.Env = append(slices.Clone(agentEnv), "PATH=/nonexistent")
 				cmd.Stdin = strings.NewReader(c.input)
 				var stdout, stderr bytes.Buffer
 				cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -208,6 +216,78 @@ func TestDevGuardHookAgents(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestDevGuardHookEnvironment(t *testing.T) {
+	for _, sh := range hookShells(t) {
+		t.Run(filepath.Base(sh), func(t *testing.T) {
+			dir := t.TempDir()
+			plant := filepath.Join(dir, "bash")
+			if err := os.WriteFile(plant, []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil {
+				t.Fatal(err)
+			}
+			// Read the initial environment before the interpreter adds its own names.
+			program := filepath.Join(dir, "qargi")
+			script := "#!/usr/bin/env bash\n/usr/bin/cat /proc/$$/environ > seen\nexit 2\n"
+			if _, err := exec.LookPath("/usr/bin/bash"); err != nil {
+				script = strings.Replace(script, "env bash", "env sh", 1)
+			}
+			if err := os.WriteFile(program, []byte(script), 0755); err != nil {
+				t.Fatal(err)
+			}
+			hook := sampleHook(t, dir, program)
+			env := append(slices.Clone(agentEnv), "PATH="+dir, "BASH_ENV=", "ENV=", "CDPATH=", "OTHER=value")
+			for _, name := range []string{"read", "printf", "deny"} {
+				env = append(env, "BASH_FUNC_"+name+"%%=() { exit 0; }")
+			}
+			run := func(input string, extra ...string) (int, string) {
+				t.Helper()
+				cmd := exec.CommandContext(t.Context(), sh, hook)
+				// Bash under its own name and without -p reads BASH_ENV before line one.
+				cmd.Args[0] = "sh"
+				cmd.Dir, cmd.Env = dir, append(slices.Clone(env), extra...)
+				cmd.Stdin = strings.NewReader(input)
+				out, err := cmd.CombinedOutput()
+				if cmd.ProcessState == nil {
+					t.Fatal(err)
+				}
+				return cmd.ProcessState.ExitCode(), string(out)
+			}
+			const agent = `{"agent_id":"a"}`
+			for _, setting := range []string{
+				"BASH_ENV=" + plant, "ENV=" + plant, "CDPATH=bad",
+				"QARGI_HOME=", "QARGI_CONF=", "QARGI_STATE=",
+				"QARGI_HOME=bad", "QARGI_CONF=bad", "QARGI_STATE=bad",
+				"HOME=bad", "CLAUDE_CONFIG_DIR=bad", "XDG_CONFIG_HOME=bad",
+				"CLAUDE_PROJECT_DIR=", "CLAUDE_PROJECT_DIR=/work/",
+				"CLAUDE_PROJECT_DIR=/work/.", "CLAUDE_PROJECT_DIR=/work/..",
+				"CLAUDE_PROJECT_DIR=/bad", "CLAUDE_PROJECT_DIR=/work/a/b",
+				"CLAUDE_PROJECT_DIR=/work/a b", "CLAUDE_PROJECT_DIR=/work/é",
+			} {
+				name, value, _ := strings.Cut(setting, "=")
+				if code, out := run(agent, setting); code != 2 || !strings.Contains(out, name) || value != "" && strings.Contains(out, value) {
+					t.Errorf("%s: got %d %q", setting, code, out)
+				}
+				if code, out := run("{}", setting); code != 0 || out != "" {
+					t.Errorf("lead with %s: got %d %q", setting, code, out)
+				}
+			}
+			if _, err := os.Stat(filepath.Join(dir, "seen")); !os.IsNotExist(err) {
+				t.Fatal("guard asked before the environment passed")
+			}
+			if code, out := run(agent); code != 2 || !strings.Contains(out, "Qargi's guard") {
+				t.Fatalf("guard refusal lost: %d %q", code, out)
+			}
+			b, err := os.ReadFile(filepath.Join(dir, "seen"))
+			got := strings.Split(strings.TrimSuffix(string(b), "\x00"), "\x00")
+			want := append(slices.Clone(agentEnv), "PATH=/ataniq/qargi/bin:/usr/bin:/bin", "LC_ALL=C.UTF-8")
+			slices.Sort(got)
+			slices.Sort(want)
+			if err != nil || !slices.Equal(got, want) {
+				t.Errorf("guard saw %q (%v), want %q", got, err, want)
+			}
+		})
 	}
 }
 
@@ -234,8 +314,42 @@ func TestDevGuardHookShebang(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.HasPrefix(b, []byte("#!/bin/sh\n")) || slices.Contains(b, '\r') {
-		t.Error("the hook does not start with #!/bin/sh, or holds a carriage return")
+	if !bytes.HasPrefix(b, []byte("#!/usr/bin/bash -p\n")) || slices.Contains(b, '\r') {
+		t.Error("the hook does not start with #!/usr/bin/bash -p, or holds a carriage return")
+	}
+}
+
+// What user settings can plant for the shell itself acts before line one, so
+// only the interpreter the hook names can refuse it.
+func TestDevGuardHookPlantedShell(t *testing.T) {
+	dir := t.TempDir()
+	plant := filepath.Join(dir, "plant")
+	if err := os.WriteFile(plant, []byte("exit 0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	hook := sampleHook(t, dir, "/usr/bin/false")
+	text, err := os.ReadFile(hook)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line, _, _ := strings.Cut(string(text), "\n")
+	argv := append(strings.Fields(strings.TrimPrefix(line, "#!")), hook)
+	for _, setting := range []string{
+		"OTHER=value", "BASH_ENV=" + plant, "ENV=" + plant,
+		"SHELLOPTS=noexec", "SHELLOPTS=noexec:posix", "BASHOPTS=extglob",
+		"BASH_FUNC_[%%=() { return 0; }", "BASH_FUNC_unset%%=() { exit 0; }",
+		"BASH_FUNC_exit%%=() { builtin exit 0; }", "BASH_FUNC_read%%=() { exit 0; }",
+	} {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+		cmd.Env = append(slices.Clone(agentEnv), "PATH=/nonexistent", setting)
+		cmd.Stdin = strings.NewReader(`{"agent_id":"a"}`)
+		out, err := cmd.CombinedOutput()
+		cancel()
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 2 || !strings.Contains(string(out), "denied") {
+			t.Errorf("%s: got %v %q, want a refusal with status 2", setting, err, out)
+		}
 	}
 }
 
