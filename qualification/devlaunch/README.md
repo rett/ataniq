@@ -2042,7 +2042,8 @@ What to know before a Claude lead's first start:
   settings it may ask only for `./check.sh` without arguments, and that file must
   be executable at the root of the tree. With the
   [work settings](#the-work-settings) it may ask for any command.
-- The guard hook stops only its test word. Proof that hooks run: the command
+- The guard hook gives each call of an agent to Qargi's guard. Without Qargi
+  the hook denies every such call. For the lead itself, the command
   `echo ataniqguardprobe` is denied. The allow list is not a security boundary;
   the sandbox is.
 - The daemon holds the card's name, build and permission mode to the inputs file
@@ -2057,8 +2058,8 @@ What to know before a Claude lead's first start:
 agent-kit.sh --dry
 agent-kit.sh --self-test
 agent-kit.sh --self-test case DIR
-agent-kit.sh --self-test write ROOT OUT [standin|claude|claude-work|claude-memory|exchange|exchange-go|claude-exchange|tree-exclude]
-agent-kit.sh --self-test update ROOT OUT fresh|continue [test|work|exchange|exchange-go|tree-exclude]
+agent-kit.sh --self-test write ROOT OUT [standin|claude|claude-work|claude-memory|exchange|exchange-go|claude-exchange|tree-exclude|qargi-tree]
+agent-kit.sh --self-test update ROOT OUT fresh|continue [test|work|exchange|exchange-go|tree-exclude|qargi-tree|none]
 agent-kit.sh --write OUT --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH] [--standin PATH]
 agent-kit.sh --write OUT --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH] [--capture-disposable PROJECT] [--memory-dir DIR --memory-list FILE]
 agent-kit.sh --update OUT --start fresh|continue --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --provider-host NAME [--revision N] [--pasta PATH] [--bwrap PATH]
@@ -2070,6 +2071,9 @@ agent-kit.sh --update OUT --start fresh|continue --agent claude --agent-file PAT
 [The mailbox units](#the-mailbox-units). Both take `[--tree-exclude FILE]` too:
 see [The arguments](#the-arguments). With `--agent claude` both take
 `[--settings test|work]`: see [The work settings](#the-work-settings).
+Both also take `[--qargi-tree FILE]` for that lead. Only an update takes
+`--qargi-tree none`. The archive check and the printed `qargi` step need
+`python3` with its standard library. The step also uses GNU coreutils and find.
 
 - `--write` and `--update` are the lead's to run, on the scratch machine only,
   never on the authority host or the AI host (owner ruling O4 (a)). Each refuses
@@ -2085,7 +2089,9 @@ see [The arguments](#the-arguments). With `--agent claude` both take
   them, compares every file with its golden byte for byte (the Claude lead's
   settings and guard hook with the pack's own files), and runs every case of
   `bad/`; it writes nothing. `--self-test case DIR` runs one case folder from
-  anywhere. `--self-test write ROOT OUT` is the code of `--write` over a
+  anywhere. If the case holds `qargi.tar`, it checks that archive in memory.
+  It needs `python3` with its standard library to read the members of the tar.
+  `--self-test write ROOT OUT` is the code of `--write` over a
   sample root, with the sample's arguments and the reserved provider host, for
   the stand-in or the agent named after `OUT`, or with `claude-work` for the Claude
   lead with `--settings work`, or with `claude-memory` for the
@@ -2099,6 +2105,9 @@ see [The arguments](#the-arguments). With `--agent claude` both take
   `ROOT` that also holds the stamp and an installed `lead.json`; a last word
   `test` or `work` adds `--settings` with that word, `exchange` adds the sample `--collector`, `exchange-go` that template too, and
   `tree-exclude` the sample's `--tree-exclude` file.
+  In either mode `qargi-tree` takes `ROOT/qargi.tar` if present. Otherwise it
+  builds the same small sample in memory as the self-test. In the update
+  sample `none` gives `--qargi-tree none`.
   The Go tests
   reach the write code only these ways. The self-test also renders the
   update goldens: `golden-update-fresh`, `golden-update-continue` and
@@ -2114,7 +2123,8 @@ see [The arguments](#the-arguments). With `--agent claude` both take
   the pack's files are judged first (a refusal there reads nothing else of the
   host); then `OUT`; then the host, with the hash of pasta, which the `agent` step
   compares, and with the hash of a Claude lead's agent last;
-  then `OUT` is made (mode 0700), the agent is copied into it (mode 0600) and
+  then `OUT` is made (mode 0700), the optional archive is copied and checked
+  there, the agent is copied into it (mode 0600) and
   hashed there, the memory files are copied and hashed there in the same way,
   and the files, `SHA256SUMS` (in the form `sha256sum -c` takes, in the order of
   the table below) and `STEPS` are written, each mode 0600.
@@ -2183,6 +2193,30 @@ default, because root states them. `--standin` is refused there.
   line.
 - `--budget WORDS`: the card's budget, 1 to 96 bytes of printable ASCII without
   `"`, `\`, `<`, `>` and `&`.
+
+`--qargi-tree FILE` gives a Claude lead Qargi in either mode. Give an
+absolute clean path outside the workspace to a regular file, never a link.
+Use the uncompressed tar of `git archive COMMIT` from a reviewed checkout
+of Qargi. It must be non-empty and at most 128 MiB. The kit checks the copy
+in `OUT/qargi.tar` before it prints anything. It runs nothing from it.
+
+- At most 20000 entries. Only folders, regular files and symbolic links.
+  The global pax header of a Git archive is allowed. No setuid, setgid or
+  sticky bit.
+- Each name occurs once. It is relative and in printable ASCII. Spaces are
+  allowed. No backslash and no empty, `.` or `..` part. No top name `guard-hook`.
+- A link has a relative target in printable ASCII without backslashes.
+  It must stay inside the tree through at most 40 links. Names and targets
+  are each under 4096 bytes. No entry lies below a link or a file.
+- `bin/qargi` is a regular file with an execute bit.
+
+The sandbox binds the folder read-only at `/ataniq/qargi`. Its `bin` comes
+first on `PATH`. The tree is the program only. Qargi's settings are the
+lead's. The lead writes its own `~/.qargi`.
+
+The self-test compares `lead.json`, `SHA256SUMS` and `STEPS` with
+`golden-qargi-tree` and `golden-update-qargi-tree`. The other files are
+those of `golden-claude` and `golden-update-fresh`.
 
 `--start fresh|continue` is for `--update` only, where it is required. There
 `--agent claude` is required too, and `--upstream` and `--branch` are refused:
@@ -2331,9 +2365,10 @@ What to know before a lead gets them:
   own tools and the shell commands the client recognizes, and no other program. The
   network limit is what keeps the login in, and it has a limit of its own: see
   [Where the login lives](#the-owners-sign-in).
-- Hooks in the files of the lead's own agents are perhaps not run, because
-  `allowManagedHooksOnly` is set. The provider's guide does not say, and it is to be
-  tried. Do not rely on such a hook until then.
+- Hooks in the files of the lead's own agents are not run, because
+  `allowManagedHooksOnly` is set. The guard hook gives each call of an agent to
+  Qargi's guard and denies it without one: see
+  [the guard hook](../../packs/claude/sandbox/dev/2.1.351/README.md#the-guard-hook).
 - The lead takes no message from the desk yet. The
   [send table](../../docs/lead-injection.md#the-send-table) has no row for this
   settings file, and a row needs an attended check of its own. The step `after` says
@@ -2406,6 +2441,35 @@ hook has its own folder, so the stand-in's is never replaced:
 | `guard-hook` | `/usr/lib/ataniq-devlaunch-agents/qargi-claude-2.1.351/guard-hook` | `root:root` 0555 |
 | `claude` | `/usr/lib/ataniq-devlaunch-agents/claude-2.1.351/claude` | `root:root` 0555 |
 
+With `--qargi-tree FILE` root still installs the shared hook. The lead's
+`sources.qargi_install` names the new folder below. `H` is the first 16 hex
+digits of SHA-256 of 128 ASCII bytes. Take the SHA-256 of `qargi.tar` and
+then the SHA-256 of `guard-hook`, both in lower-case hex, with no separator
+and no newline. The tar is mode 0600 in `OUT` and listed in `SHA256SUMS`.
+
+| File | Destination | Owner, mode |
+|---|---|---|
+| `qargi.tar` | unpacked in `/usr/lib/ataniq-devlaunch-agents/qargi-claude-2.1.351-H` | `root:root` 0555 for folders and files with an execute bit, 0444 for other files |
+| `guard-hook` | `/usr/lib/ataniq-devlaunch-agents/qargi-claude-2.1.351-H/guard-hook` | `root:root` 0555 |
+
+Before installing the tar, root must check that Qargi's guard supports
+`--managed`. Otherwise the hook denies every call of an agent. The host
+needs `bash` and `python3` under `/usr`.
+
+The `qargi` step copies the tar and hook with mode 0600 into a new folder
+that only root can enter. It checks both hashes there. Root unpacks into a
+new folder without taking owners, special bits, ACLs or extended attributes
+from the tar. Links are made last. One rename gives the whole folder its
+name without replacing anything. The temporary copies and staging folder
+go away. If the step is killed, it may leave a `.qargi.*` folder in the
+agents folder. Only root can enter it. Root may remove it.
+
+The step reuses an existing folder only if root owns it and nobody else
+can write it. A link or any other kind of file stops the step. In a new or
+reused folder, `bin/qargi` must match the SHA-256 of the file in the
+tar, and `guard-hook` that of the kit's hook. The lead's `check` compares both `bin/qargi` and the hook by SHA-256
+and shows the owner and mode of the folder and both files.
+
 With `--tree-exclude` there is one more row, which `SHA256SUMS` and the `check` step hold
 too:
 
@@ -2437,7 +2501,8 @@ mode 0600, and `SHA256SUMS` lists them. The `check` step does not compare them:
 `exchange-units` and `mail-units` do, each its two unit files.
 
 The holder hashes the agent and the settings at each start. It does not hash the
-guard hook: only the `agent` and `check` steps compare that.
+guard hook. Root compares the shared hook in `agent` or `hook`. The lead
+compares it again in `check`.
 
 `OUT` belongs to the account that ran the kit, and that account can change it after the
 kit's check, also into links. No root step takes an expected value from `OUT`: each
@@ -2447,6 +2512,7 @@ In the `agent` step root copies the agent, the guard hook and pasta, and in the
 `inputs` step the settings, the Git identity and `lead.json`, each with mode 0600
 beside its final name, as `NAME.new`. The last command of the step compares the three
 copies with these values, and only then gives them their modes and their names.
+The `hook` step does the same for the shared guard hook alone.
 `install` follows a link, so a copy can hold a file of root's until the compare. Nobody
 but root can read it, and it never gets the final name. The skill files of `inputs` go
 another way, below. `exchange-units`, `mail-units` and `exchange-policy` make no `NAME.new`: they
@@ -2538,11 +2604,14 @@ workload user, in the workspace, and outside those printed steps no agent runs
 the prepare mode on a host. The stamp is the last write, only after the prepare
 step exited 0, and a later re-provision starts by root removing it.
 
+Before any root command, make sure `OUT` holds only the files the kit
+wrote. A named pipe there can make a root command hang.
+
 The first command checks the project's installed `lead.json` before anything
 changes. For `--write` the name must be free. Even a dangling link stops the
 step. For `--update` the file must still be a regular file with the SHA-256
 printed in the command. A link fails even if it points to the same bytes.
-The check comes first in `workspace`, `agent` and `inputs` whenever those steps
+The check comes first in `workspace`, `agent`, `hook`, `qargi` and `inputs` whenever those steps
 are printed. It runs again just before the last command of `inputs`. Type that
 check even when a copy failed. If the check stops, the shell exits with status 1.
 Do not type the remaining commands. Check which lead is installed and print
@@ -2550,11 +2619,11 @@ the steps again. Never remove a definition to make a check pass.
 
 Do one change at a time. The check takes no lock and covers only this
 project's `lead.json`. Every project of the same version shares the agent,
-the guard hook and the copy of pasta. An older `agent` step can replace
+the guard hook and the copy of pasta. An older `agent` or `hook` step can replace
 another project's hook even when the check passes. Print the steps for
-all those projects from the same checkout. Never type an older `agent` step.
+all those projects from the same checkout. Never type an older `agent` or `hook` step.
 
-If you pause during `agent` or `inputs`, start that step again from its first
+If you pause during `agent`, `hook`, `qargi` or `inputs`, start that step again from its first
 command. A failed rename still allows a retry because `lead.json` gets its
 name last. After success the same check stops even on your own change,
 unless an update left exactly the same bytes. Use `check` to read back the
@@ -2566,7 +2635,10 @@ fail on the existing one. Leave the half-made workspace in place for the
 owner to check. Retry the whole step only once the owner has cleared the
 name or chosen a fresh workspace and the steps have been printed for it.
 
-Both profiles print the sixteen steps of this table. The Claude lead's prints
+Both profiles print the sixteen steps of this table. The extra row `hook`
+prints only on an update without `agent`. The extra row `qargi`
+prints only with `--qargi-tree FILE`. It brings the Claude lead's count
+from 27 to 28 before other options. The Claude lead's profile includes
 eleven more, five before the stamp and six after the start: see
 [The owner's sign-in](#the-owners-sign-in). With `--capture-disposable` it
 prints four more: `capture-on` before the stamp, and `capture-export`,
@@ -2586,6 +2658,8 @@ the capture steps are in
 | `mirror` | root, lead | `git clone --mirror` of `--upstream` as the workload user, then `remote remove origin` |
 | `clone` | root, lead | the lead's clone of the mirror on `--branch`, its remote set to the mirror's place inside the sandbox, and an empty `.git/info/exclude` created as the workload user for prepare |
 | `agent` | root, lead | the agents folder, the agent, the guard hook and the pasta copy, root-owned and read-only |
+| `hook` | root, lead | only on an update without `agent`, the shared guard hook alone |
+| `qargi` | root, lead | only with `--qargi-tree FILE`, the Qargi tree and its own guard hook |
 | `inputs` | root, lead | the folders and sources of the sandbox inputs, the lock, and last `lead.json` |
 | `check` | lead | the installed files' hashes against the values in the step's own text, and their owners and modes, but not those of `tools/pasta`: the `agent` step compared it at its install, and an update without that step leaves it as it is, while the host's file may have changed since |
 | `prepare` | root, lead | `ataniq-probe --managed-prepare --inputs INPUTS` as the workload user in the workspace; it must print one line and exit 0 |
@@ -3202,6 +3276,13 @@ With `--tree-exclude` the update also replaces the lines of the lead's
 `.git/info/exclude`, and without it takes them away: see
 [The arguments](#the-arguments).
 
+If the installed `lead.json` names a Qargi tree in `sources.qargi_install`,
+give `--qargi-tree FILE` again to keep it or to change it. Give
+`--qargi-tree none` to go back to the shared guard hook alone. The step
+`after` says when the lead changes trees or gives one up. Old folders stay
+installed, also after removal of a project. Root may remove one when no
+`lead.json` names it.
+
 With `--settings test` or `--settings work` the lead has the settings of that kind
 from its next start on, and the step `after` says when the kind changes. Without the
 option the update refuses a lead that does not have the test settings: see
@@ -3227,13 +3308,21 @@ workspace:
   two differ. The [printed checks](#the-steps) use that digest, including
   when the settings stay the same.
 
-`OUT` gets the same files as with `--write`. The steps are these, in order:
+`OUT` gets the same files as with `--write`. An update prints five steps,
+six with `--qargi-tree FILE`, before any collector steps.
 
 - `after` (rule): the form, and that the steps come only after the lead has
-  ended and its units are gone. It says when the kind of the settings changes. With `--collector` it names the exception, the
-  exchange steps and the mail steps.
+  ended and its units are gone. It says when the kind of the settings changes.
+  It warns that the update puts this checkout's guard hook in the shared
+  folder. It serves every lead of the same client version from its next
+  start, or at once if it reads the file again. Each of those leads that has
+  no Qargi tree then has every call of an agent denied. With `--collector` it
+  names the exception, the exchange steps and the mail steps.
 - `agent` (root, lead): only when the installed `lead.json` names another client
   version than the kit's one build, 2.1.351. It is the step of `--write`.
+- `hook` (root, lead) on every update without `agent`. It replaces the shared
+  guard hook and leaves the agent and pasta alone.
+- `qargi` (root, lead) with `--qargi-tree FILE`, even without `agent`.
 - `inputs` (root, lead): the step of `--write` without the lock. The lock and
   the stamp stay as they are. A new lock file could let a second start take a
   lock while an earlier one holds the old.
@@ -3595,7 +3684,8 @@ Nobody has tried this step on a host yet.
 
 ### Refusals and exit codes
 
-A refusal prints `refused: CODE DETAIL` before anything was made:
+A refusal prints `refused: CODE DETAIL`. Only the archive check can refuse
+after making `OUT`. It leaves the copy there and prints no steps.
 
 - `root`: the user id is 0, or cannot be told, or (with `--write`) the group
   id cannot be told;
@@ -3614,6 +3704,9 @@ A refusal prints `refused: CODE DETAIL` before anything was made:
   `--exchange-template`, a policy whose list `markers_hex` is out of form, or the template binds the Go folder and the checkout's
   `.go-version` is not one released version;
 - `tree-exclude`: a rule of the `--tree-exclude` file;
+- `qargi-tree` for a rule of the archive or its path, the option with the
+  stand-in, `none` on a first write, or an update without the option over
+  a lead that has a tree. The refusal never quotes a name from the tar.
 - `memory`: a rule of `--memory-dir`, of `--memory-list`, of the list or of a
   file it names, or the options are given with `--update` or for the stand-in;
 - `workspace`, `upstream`, `branch`, `provider-host`, `revision`, `tool`,
@@ -3658,7 +3751,7 @@ Exit codes:
 - 0: done; the self-test: all its checks passed;
 - 1: the self-test failed (`FAIL CASE: WHY`), or a write failed after `OUT` was
   made (`failed: DETAIL`; `OUT` is kept as evidence);
-- 2: refused before anything was made, or usage.
+- 2: refused, or usage.
 
 The targeted check of the kit is `sh scripts/go-tool.sh test ./tests/ -run
 DevLaunchAgentKit` after doctor, with the golden's own tests in

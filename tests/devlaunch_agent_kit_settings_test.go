@@ -316,7 +316,7 @@ func dlakSetKind(t *testing.T) {
 			steps := dlakXOut(t, out, "STEPS")
 			dlakCheckPlan(t, dlakSteps(steps), dlakSha([]byte(c.installed)))
 			after := dlakSteps(steps)[0].text
-			want := "SHA-256 " + dlakClaudeSHA256 + "." + c.says + " Each step below "
+			want := "SHA-256 " + dlakClaudeSHA256 + "." + c.says + " " + dlakNoQargi + " Each step below "
 			if c.version {
 				want = "SHA-256 " + dlakClaudeSHA256 + "." + c.says + newVersion
 			}
@@ -505,12 +505,12 @@ func dlakSetGuide(t *testing.T) {
 	part, _, _ = strings.Cut(part, "\n### ")
 	requirePhrases(t, strings.Join(strings.Fields(part), " "), "such a lead may run every shell command: the sandbox, its own account and the network limit are the walls.",
 		"A shell can read the login file.", "The network limit is what keeps the login in",
-		"Hooks in the files of the lead's own agents are perhaps not run, because `allowManagedHooksOnly` is set. The provider's guide does not say, and it is to be tried.",
+		"Hooks in the files of the lead's own agents are not run, because `allowManagedHooksOnly` is set. The guard hook gives each call of an agent to Qargi's guard and denies it without one",
 		"The lead takes no message from the desk yet.", "has no row for this settings file, and a row needs an attended check of its own.",
 		"An `--update` never changes the kind silently.", "A refusal names the kinds and the words to give, and nothing is written.", "A change of kind needs no define and no `--start fresh`.",
 		"Nobody has tried a change of kind with `--start continue` yet.")
 	requirePhrases(t, flat(dlakPack+"README.md"), "`permissions.allow` is `[\"Bash\"]` and nothing else.", "**A shell can read the login file.**",
-		"stops only the provider's own tools", "**Hooks in the files of the lead's own agents are perhaps not run.**", "**Such a lead takes no message from the desk yet.**",
+		"stops only the provider's own tools", "**Hooks in the files of the lead's own agents are not run.**", "**Such a lead takes no message from the desk yet.**",
 		"The guard hook is the same file. There is no copy of it in `work/`.")
 	requirePhrases(t, flat("docs/lead-injection.md"), "has no row, so a lead with it takes no message yet.")
 	requirePhrases(t, flat("changelog.d/added-agent-kit-work-settings.md"), "`--settings work`", "takes no message from the desk yet", "An update never changes the kind of settings silently")
