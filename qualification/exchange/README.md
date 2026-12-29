@@ -111,7 +111,7 @@ the 107 bytes a socket path may have, and `connect` then refuses at usage.
 
 A policy says, for one project and one lead role, which changed paths the
 coordinating lead may integrate by itself and which come to the owner first.
-Its format is package `internal/intake/policy`'s. This folder holds three.
+Its format is package `internal/intake/policy`'s. This folder holds four.
 
 - **`proof.policy.json`** is the proof project's (`exchange-proof`). It binds
   `exchange-intake.json` by its SHA-256. Its ordinary list holds the files
@@ -127,11 +127,14 @@ Its format is package `internal/intake/policy`'s. This folder holds three.
   [ordinary Go code](#ordinary-go-code), and nothing else.
 - **`qargi.policy.json`** is the Qargi repository's: see
   [the policy of the Qargi repository](#the-policy-of-the-qargi-repository).
-- **All three** are for the role `lead`, take the same numbers for the fetch, the
+- **`qargi-trial.policy.json`** is for a throwaway project (`qargi-trial`) that
+  works on a copy of the Qargi repository. It is `qargi.policy.json` but for the
+  project name, and a test holds the two together.
+- **All four** are for the role `lead`, take the same numbers for the fetch, the
   arrival screen and a small change, and allow only targets below `accepted/`.
 - **Login names and markers:** `proof.policy.json` names none.
-  `ataniq.policy.json` holds the list the owner approved, `qargi.policy.json`
-  holds the same one, and
+  `ataniq.policy.json` holds the list the owner approved, the two Qargi policies
+  hold the same one, and
   [the arrival screen](../../docs/lead-intake.md#a-remote-source)
   refuses a fetch that holds one. It finds a file or folder named exactly
   `.credentials.json` or `active_config`, and a marker in a file, a path, a
@@ -299,7 +302,7 @@ It binds `exchange-intake.json` by its SHA-256.
   about the code. The repository's own suite starts sandboxes, and the intake's
   view allows none inside it. The full run on GitHub is the outside verdict: read
   it for the exact commit before a merge.
-- **The numbers** are those of the other two policies. The limit on commits
+- **The numbers** are those of the other policies. The limit on commits
   counts only new ones, so the mirror must hold the commit that the lead's clone
   was made from.
 - **Markers in that repository:** a few of its files (the rules of its secret

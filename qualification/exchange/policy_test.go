@@ -45,6 +45,7 @@ const (
 	proofPolicyFile  = "proof.policy.json"
 	ataniqPolicyFile = "ataniq.policy.json"
 	qargiPolicyFile  = "qargi.policy.json"
+	trialPolicyFile  = "qargi-trial.policy.json"
 	borderGolden     = "testdata/ordinary-border.golden"
 )
 
@@ -54,6 +55,7 @@ const (
 	proofPolicyTemplate  = "exchange-intake.json"
 	ataniqPolicyTemplate = "ataniq-intake.json"
 	qargiPolicyTemplate  = "exchange-intake.json"
+	trialPolicyTemplate  = "exchange-intake.json"
 )
 
 // The instruction file of one runtime holds a provider word, which no Go file
@@ -230,6 +232,7 @@ func TestRepoPolicyLoads(t *testing.T) {
 			{"test-binaries", "sh scripts/go-tool.sh test -run '^$' ./..."},
 		}, ataniqLoginNames, ataniqMarkersHex},
 		{qargiPolicyFile, "qargi", [][2]string{{"tree", "test -f README.md"}}, ataniqLoginNames, ataniqMarkersHex},
+		{trialPolicyFile, "qargi-trial", [][2]string{{"tree", "test -f README.md"}}, ataniqLoginNames, ataniqMarkersHex},
 	}
 	for _, c := range cases {
 		p := readPolicy(t, c.file)
@@ -294,6 +297,7 @@ func TestRepoPolicyTemplateDigest(t *testing.T) {
 		proofPolicyFile:  proofPolicyTemplate,
 		ataniqPolicyFile: ataniqPolicyTemplate,
 		qargiPolicyFile:  qargiPolicyTemplate,
+		trialPolicyFile:  trialPolicyTemplate,
 	} {
 		data, err := os.ReadFile(template)
 		if err != nil {

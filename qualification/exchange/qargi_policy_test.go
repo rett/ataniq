@@ -223,7 +223,7 @@ func TestQargiPolicyScreen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if known := []string{ataniqPolicyFile, proofPolicyFile, qargiPolicyFile}; !slices.Equal(files, known) {
+	if known := []string{ataniqPolicyFile, proofPolicyFile, trialPolicyFile, qargiPolicyFile}; !slices.Equal(files, known) {
 		t.Errorf("the policies of this folder are %q, and the tests know %q", files, known)
 	}
 	for _, f := range files {
@@ -273,5 +273,26 @@ func TestQargiPolicyExampleChange(t *testing.T) {
 		if got := pathGroup(p, c.rel, c.mode); got != c.want {
 			t.Errorf("%s (%o) is %s, want %s", c.rel, c.mode, got, c.want)
 		}
+	}
+}
+
+// TestQargiTrialPolicyIsQargiPolicy: the policy of the trial project is
+// qargi.policy.json byte for byte, but for the name of the project. So a rule
+// that changes in one file must change in the other.
+func TestQargiTrialPolicyIsQargiPolicy(t *testing.T) {
+	want, err := os.ReadFile(qargiPolicyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(trialPolicyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const name, trialName = `"project": "qargi",`, `"project": "qargi-trial",`
+	if n := strings.Count(string(want), name); n != 1 {
+		t.Fatalf("%s names its project %d times, want once", qargiPolicyFile, n)
+	}
+	if string(got) != strings.Replace(string(want), name, trialName, 1) {
+		t.Errorf("%s differs from %s in more than the project name", trialPolicyFile, qargiPolicyFile)
 	}
 }
