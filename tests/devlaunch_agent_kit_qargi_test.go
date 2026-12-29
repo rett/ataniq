@@ -225,7 +225,7 @@ func TestDevLaunchAgentKitQargiRoot(t *testing.T) {
 				return
 			}
 			if what == "race" {
-				if code != 1 || !strings.Contains(errOut, "stop: the installed bin/qargi differs") {
+				if code != 1 || !strings.Contains(errOut, "stop: the installed bin/qargi or guard-hook differs") {
 					t.Fatalf("accepted an empty folder after the rename: %d %q", code, errOut)
 				}
 			} else if code != 0 || out != "" || errOut != "" {
@@ -266,16 +266,23 @@ func TestDevLaunchAgentKitQargiRoot(t *testing.T) {
 			if _, stderr, code := h.runCommands(t, check); code != 0 {
 				t.Fatalf("check of installed program: %d %q", code, stderr)
 			}
-			program := filepath.Join(dst, "bin/qargi")
-			dlakChmod(t, program, 0755)
-			dlakWrite(t, program, "changed")
-			dlakChmod(t, program, 0555)
-			if _, _, code := h.runCommands(t, check); code == 0 {
-				t.Fatal("check accepted a changed program")
-			}
-			before = dlakSnapshot(t, h.host)
-			if _, stderr, code := h.run(t, "qargi", -1); code != 1 || !strings.Contains(stderr, "stop: the installed bin/qargi differs") || !maps.Equal(before, dlakSnapshot(t, h.host)) {
-				t.Fatalf("expected stop without replacing a changed program: %d %q", code, stderr)
+			for _, p := range []string{"guard-hook", "bin/qargi"} {
+				file := filepath.Join(dst, p)
+				put := func(text string) {
+					dlakChmod(t, file, 0755)
+					dlakWrite(t, file, text)
+					dlakChmod(t, file, 0555)
+				}
+				whole := dlakXOut(t, dst, p)
+				put("changed")
+				if _, _, code := h.runCommands(t, check); code == 0 {
+					t.Fatalf("check accepted a changed %s", p)
+				}
+				before = dlakSnapshot(t, h.host)
+				if _, stderr, code := h.run(t, "qargi", -1); code != 1 || !strings.Contains(stderr, "stop: the installed bin/qargi or guard-hook differs") || !maps.Equal(before, dlakSnapshot(t, h.host)) {
+					t.Fatalf("expected stop without replacing a changed %s: %d %q", p, code, stderr)
+				}
+				put(whole)
 			}
 		})
 	}
