@@ -353,6 +353,35 @@ func TestDevGuardHookPlantedShell(t *testing.T) {
 	}
 }
 
+// TMOUT cuts a read of the shell short. What was read so far may look whole and
+// lack the key of an agent, so the hook must wait for the rest.
+func TestDevGuardHookReadTimeout(t *testing.T) {
+	hook := sampleHook(t, t.TempDir(), "/usr/bin/false")
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	cmd := exec.CommandContext(t.Context(), "/usr/bin/bash", "-p", hook)
+	cmd.Env = append(slices.Clone(agentEnv), "PATH=/nonexistent", "TMOUT=1")
+	cmd.Stdin = r
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		w.Close()
+		t.Fatal(err)
+	}
+	w.WriteString(`{"cwd":"/work/p/}`)
+	time.Sleep(1500 * time.Millisecond)
+	w.WriteString(`","agent_id":"a"}`)
+	w.Close()
+	err = cmd.Wait()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 2 || !strings.Contains(stderr.String(), "Qargi's guard") {
+		t.Errorf("got %v %q, want status 2 after the guard was asked", err, &stderr)
+	}
+}
+
 // devDifferences is every difference between the dev profile's settings and the
 // pack's template rendered without hook rows. An empty side has no such setting.
 // All other settings are equal. A failure here after a change to the template

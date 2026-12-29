@@ -3809,7 +3809,7 @@ func dlakUpdateSteps(t *testing.T) {
 		}
 		after := dlakStepByID(steps, "after").text
 		form := map[string]string{"fresh": "These are for --start fresh: a new conversation", "continue": "These are for --start continue: the client's --continue, with one fixed prompt"}[u.start]
-		for _, p := range []string{"This update puts this checkout's guard hook in the shared folder. It serves every lead of the same client version from its next start, or at once if it reads the file again.",
+		for _, p := range []string{"This update puts this checkout's guard hook in the shared folder. It serves every lead of the same client version from its next start, or at once if it reads the file again. Each of those leads that has no Qargi tree then has every call of an agent denied.",
 			"the update mode, for a lead that has its stamp.", "only after the lead has ended and its units are gone", form,
 			"No step writes into the workspace or below the lead's state folder, the lock and the stamp stay, and this mode prints no sign-in: a new login comes only through renew-sign-in and renew-swap of the first STEPS",
 			"the --agent-file of --update is the executable of Claude Code 2.1.351, SHA-256 " + dlakClaudeSHA256 + "."} {

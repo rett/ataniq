@@ -124,11 +124,17 @@ Either key, `agent_id` or `agent_type`, marks a call of an agent. Only agents
 the client itself started are known this way. A client the lead starts as a
 separate process through the shell counts as the lead.
 
-User settings can change the hook's environment, so it rejects shell and
-config overrides on agent calls and checks the project path. Its first
-line starts bash with `-p`, which ignores planted shell options and functions. It starts the
-guard with a clean environment. The settings pin `LD_PRELOAD` to empty,
-but a hook cannot hold anyone who can start the client with `LD_PRELOAD`.
+User settings can change the hook's environment. On an agent's call it refuses
+`BASH_ENV`, `ENV`, `CDPATH`, three Qargi folder names and changed home, config
+or project folders. Its first line starts bash with `-p`, which ignores planted
+shell options and functions, so the host needs `/usr/bin/bash`. It starts the
+guard with a clean environment.
+
+Two limits remain. Other planted names, such as `PATH`, still reach the agent's
+own shell, where they can change what a judged command runs. The settings pin
+`LD_PRELOAD` and `LD_LIBRARY_PATH` to empty but not `LD_AUDIT`. User settings
+that name a library there can end the hook with status 0 before its first line,
+and no hook can refuse that.
 
 The hook gives an agent's call to `/ataniq/qargi/bin/qargi __guard --managed`.
 It drops empty lines and ends the text with a newline. The JSON value stays

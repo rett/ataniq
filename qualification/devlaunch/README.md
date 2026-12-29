@@ -2467,7 +2467,7 @@ agents folder. Only root can enter it. Root may remove it.
 The step reuses an existing folder only if root owns it and nobody else
 can write it. A link or any other kind of file stops the step. In a new or
 reused folder, `bin/qargi` must match the SHA-256 of the file in the
-tar. The lead's `check` compares both `bin/qargi` and the hook by SHA-256
+tar, and `guard-hook` that of the kit's hook. The lead's `check` compares both `bin/qargi` and the hook by SHA-256
 and shows the owner and mode of the folder and both files.
 
 With `--tree-exclude` there is one more row, which `SHA256SUMS` and the `check` step hold
@@ -3315,8 +3315,9 @@ six with `--qargi-tree FILE`, before any collector steps.
   ended and its units are gone. It says when the kind of the settings changes.
   It warns that the update puts this checkout's guard hook in the shared
   folder. It serves every lead of the same client version from its next
-  start, or at once if it reads the file again. With `--collector` it names the exception, the
-  exchange steps and the mail steps.
+  start, or at once if it reads the file again. Each of those leads that has
+  no Qargi tree then has every call of an agent denied. With `--collector` it
+  names the exception, the exchange steps and the mail steps.
 - `agent` (root, lead): only when the installed `lead.json` names another client
   version than the kit's one build, 2.1.351. It is the step of `--write`.
 - `hook` (root, lead) on every update without `agent`. It replaces the shared

@@ -31,6 +31,9 @@
 # option, noexec, would end this script with status 0 unread. With -p the shell
 # takes neither from there and reads no start-up file. Not every sh knows -p.
 unset -f read printf
+# TMOUT is a time limit for read, also under -p. A read cut short by it would
+# look like the end of the input.
+unset TMOUT
 PATH=/usr/bin:/bin
 LC_ALL=C
 word=ataniqguardprobe
@@ -55,7 +58,10 @@ last=
 more=yes
 while [ -n "$more" ]; do
   # read fails at the end of the input and still sets a line without a newline.
-  IFS= read -r line || more=
+  IFS= read -r line || {
+    [ "$?" -le 1 ] || deny 'the input could not be read'
+    more=
+  }
   size=$((size + ${#line} + 1))
   [ "$size" -le "$limit" ] || deny 'the input is over the size limit'
   case $line in
