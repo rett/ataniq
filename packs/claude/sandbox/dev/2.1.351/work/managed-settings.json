@@ -33,7 +33,9 @@
   },
   "permissions": {
     "allow": [
-      "Bash"
+      "Bash",
+      "Edit(//home/lead/.cache/qargi-runs/**)",
+      "Read(//home/lead/.cache/qargi-runs/**)"
     ],
     "defaultMode": "acceptEdits",
     "deny": [

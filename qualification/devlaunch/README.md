@@ -2350,13 +2350,14 @@ A Claude lead gets one of two settings files of
 | Kind | Option | What the lead may run without asking |
 |---|---|---|
 | test settings | `--settings test`, or none | six `git` commands and `./check.sh` |
-| work settings | `--settings work` | every shell command |
+| work settings | `--settings work` | every shell command, and the file tools in the folder of Qargi's runs |
 
 A lead that works on a real repository needs its build tools and tests. The owner
 has decided that such a lead may run every shell command: the sandbox, its own
 account and the network limit are the walls. The `deny` list, the permission mode,
 the switches and the guard hook are those of the test settings. The two files
-differ in the allow list and in two switches, which keep the managed instructions
+differ in the allow list, which also opens the folder of Qargi's runs to the file
+tools, and in two switches, which keep the managed instructions
 and skills on whatever the lead's own project sets.
 
 What to know before a lead gets them:
