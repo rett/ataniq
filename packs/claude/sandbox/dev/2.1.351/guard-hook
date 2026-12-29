@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/bash -p
 # guard-hook: the PreToolUse hook of the dev profile. It reads one tool call as
 # JSON on stdin and answers with its exit status. 0 with no output makes no
 # decision, so the permission rules decide. 2 blocks the call.
@@ -26,6 +26,10 @@
 #
 # For the lead's own calls it needs only the shell, which knows a line's length
 # once it has read the line. The hook's timeout in the settings ends a line that never ends.
+#
+# User settings can plant shell options and functions in the environment. One
+# option, noexec, would end this script with status 0 unread. With -p the shell
+# takes neither from there and reads no start-up file. Not every sh knows -p.
 unset -f read printf
 PATH=/usr/bin:/bin
 LC_ALL=C

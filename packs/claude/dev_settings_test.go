@@ -244,7 +244,7 @@ func TestDevGuardHookEnvironment(t *testing.T) {
 			run := func(input string, extra ...string) (int, string) {
 				t.Helper()
 				cmd := exec.CommandContext(t.Context(), sh, hook)
-				// Match the shebang. Bash under its own name reads BASH_ENV before line one.
+				// Bash under its own name and without -p reads BASH_ENV before line one.
 				cmd.Args[0] = "sh"
 				cmd.Dir, cmd.Env = dir, append(slices.Clone(env), extra...)
 				cmd.Stdin = strings.NewReader(input)
@@ -314,8 +314,42 @@ func TestDevGuardHookShebang(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.HasPrefix(b, []byte("#!/bin/sh\n")) || slices.Contains(b, '\r') {
-		t.Error("the hook does not start with #!/bin/sh, or holds a carriage return")
+	if !bytes.HasPrefix(b, []byte("#!/usr/bin/bash -p\n")) || slices.Contains(b, '\r') {
+		t.Error("the hook does not start with #!/usr/bin/bash -p, or holds a carriage return")
+	}
+}
+
+// What user settings can plant for the shell itself acts before line one, so
+// only the interpreter the hook names can refuse it.
+func TestDevGuardHookPlantedShell(t *testing.T) {
+	dir := t.TempDir()
+	plant := filepath.Join(dir, "plant")
+	if err := os.WriteFile(plant, []byte("exit 0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	hook := sampleHook(t, dir, "/usr/bin/false")
+	text, err := os.ReadFile(hook)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line, _, _ := strings.Cut(string(text), "\n")
+	argv := append(strings.Fields(strings.TrimPrefix(line, "#!")), hook)
+	for _, setting := range []string{
+		"OTHER=value", "BASH_ENV=" + plant, "ENV=" + plant,
+		"SHELLOPTS=noexec", "SHELLOPTS=noexec:posix", "BASHOPTS=extglob",
+		"BASH_FUNC_[%%=() { return 0; }", "BASH_FUNC_unset%%=() { exit 0; }",
+		"BASH_FUNC_exit%%=() { builtin exit 0; }", "BASH_FUNC_read%%=() { exit 0; }",
+	} {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+		cmd.Env = append(slices.Clone(agentEnv), "PATH=/nonexistent", setting)
+		cmd.Stdin = strings.NewReader(`{"agent_id":"a"}`)
+		out, err := cmd.CombinedOutput()
+		cancel()
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 2 || !strings.Contains(string(out), "denied") {
+			t.Errorf("%s: got %v %q, want a refusal with status 2", setting, err, out)
+		}
 	}
 }
 

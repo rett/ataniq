@@ -125,7 +125,8 @@ the client itself started are known this way. A client the lead starts as a
 separate process through the shell counts as the lead.
 
 User settings can change the hook's environment, so it rejects shell and
-config overrides on agent calls and checks the project path. It starts the
+config overrides on agent calls and checks the project path. Its first
+line starts bash with `-p`, which ignores planted shell options and functions. It starts the
 guard with a clean environment. The settings pin `LD_PRELOAD` to empty,
 but a hook cannot hold anyone who can start the client with `LD_PRELOAD`.
 
