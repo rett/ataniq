@@ -2358,7 +2358,9 @@ account and the network limit are the walls. The `deny` list, the permission mod
 the switches and the guard hook are those of the test settings. The two files
 differ in the allow list, which also opens the folder of Qargi's runs to the file
 tools, and in two switches, which keep the managed instructions
-and skills on whatever the lead's own project sets.
+and skills on whatever the lead's own project sets. The work settings also give the
+guard hook more time and set two more variables: see
+[the pack's page](../../packs/claude/sandbox/dev/2.1.351/README.md#the-work-settings).
 
 What to know before a lead gets them:
 

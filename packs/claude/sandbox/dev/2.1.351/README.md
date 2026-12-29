@@ -43,7 +43,7 @@ without an allow entry, so the empty `allowedMcpServers` list does not stop it.
 A lead that works on a real repository needs its build tools and tests, and no
 short list of commands holds them. So
 [`work/managed-settings.json`](work/managed-settings.json) lets the lead run every
-shell command. It is `managed-settings.json` with two differences, and
+shell command. It is `managed-settings.json` with these differences, and
 `TestDevWorkSettings` holds that there is no other:
 
 - `permissions.allow` holds `Bash`, and `Read` and `Edit` for one folder,
@@ -52,6 +52,12 @@ shell command. It is `managed-settings.json` with two differences, and
 - `env` also holds `CLAUDE_CODE_DISABLE_CLAUDE_MDS` and
   `CLAUDE_CODE_DISABLE_POLICY_SKILLS`, both `"0"`, so that no setting of the lead's
   own project can switch off the managed instructions or skills with them.
+- `env` also holds `QARGI_RUN_TMP`, so that Qargi puts the temporary folders of its
+  agents into the same folder as their runs, and an empty `LD_AUDIT`, so that user
+  settings cannot load a library into the hook that way.
+- The guard hook may take 20 seconds instead of 10. Qargi's guard may need up to 5
+  seconds for its sandbox checks and 5 for the command. A hook that runs out of time
+  blocks the call, so a short limit would refuse proper calls without a reason.
 
 The guard hook is the same file. There is no copy of it in `work/`. The agent kit
 installs these settings with `--settings work`, and the test lead's without it.
@@ -147,8 +153,8 @@ guard with a clean environment.
 
 These limits are known. Other planted names, such as `PATH`, still reach the agent's
 own shell, where they can change what a judged command runs. The settings pin
-`LD_PRELOAD` and `LD_LIBRARY_PATH` to empty but not `LD_AUDIT`. User settings
-that name a library there can end the hook with status 0 before its first line,
+`LD_PRELOAD` and `LD_LIBRARY_PATH` to empty, but only the work settings pin
+`LD_AUDIT`. With the test settings, user settings that name a library there can end the hook with status 0 before its first line,
 and no hook can refuse that. The same holds for anyone who can start the client
 with `LD_PRELOAD`.
 
