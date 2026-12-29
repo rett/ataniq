@@ -4,7 +4,7 @@
 
 ## Checkout and checks
 
-- Install Git, Make, a POSIX shell, grep, flock and a Go driver with toolchain selection (Go 1.21+). Keep the exact developer pin only in `.go-version`.
+- Install Git, Make, a POSIX shell, grep, flock, python3 and a Go driver with toolchain selection (Go 1.21+). Keep the exact developer pin only in `.go-version`.
 - Never bootstrap an unreviewed checkout. Read `make -n bootstrap` and `scripts/go-tool.sh` first. Run `make bootstrap` to select Go's verified toolchain, record its executable in ignored build state and download modules. It is unprivileged. Repeat if the pin or executable changes.
 - Run `make doctor` after pulling and before tests. All test targets depend on it. It checks tools, the pin, all host packages and tests against `go.sum`, and cached module integrity offline. Each item has one verdict. Lines starting with `missing`, `fail` or `error` fail the check. Accept `expected`.
 - Bootstrap after review for a missing module. For a checksum mismatch restore `go.sum`, or `chmod -R u+w` the named module directory, remove it and bootstrap again. Use the latter repair for modified modules.
