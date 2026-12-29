@@ -259,6 +259,10 @@ func TestDevGuardHookEnvironment(t *testing.T) {
 				"BASH_ENV=" + plant, "ENV=" + plant, "CDPATH=bad",
 				"QARGI_HOME=", "QARGI_CONF=", "QARGI_STATE=",
 				"QARGI_HOME=bad", "QARGI_CONF=bad", "QARGI_STATE=bad",
+				"QARGI_MEMBER_RUN=", "QARGI_AUTH=", "CHECK_RECORD_KEY=", "GATE_LEDGER=",
+				"CLAUDE_ENV_FILE=", "CODEX_HOME=", "XDG_RUNTIME_DIR=",
+				"QARGI_MEMBER_RUN=bad", "QARGI_AUTH=bad", "CHECK_RECORD_KEY=bad", "GATE_LEDGER=bad",
+				"CLAUDE_ENV_FILE=bad", "CODEX_HOME=bad", "XDG_RUNTIME_DIR=bad",
 				"HOME=bad", "CLAUDE_CONFIG_DIR=bad", "XDG_CONFIG_HOME=bad",
 				"CLAUDE_PROJECT_DIR=", "CLAUDE_PROJECT_DIR=/work/",
 				"CLAUDE_PROJECT_DIR=/work/.", "CLAUDE_PROJECT_DIR=/work/..",
@@ -356,7 +360,24 @@ func TestDevGuardHookPlantedShell(t *testing.T) {
 // TMOUT cuts a read of the shell short. What was read so far may look whole and
 // lack the key of an agent, so the hook must wait for the rest.
 func TestDevGuardHookReadTimeout(t *testing.T) {
+	const line = "unset TMOUT\n"
 	hook := sampleHook(t, t.TempDir(), "/usr/bin/false")
+	text, err := os.ReadFile(hook)
+	if err != nil || bytes.Count(text, []byte(line)) != 1 {
+		t.Fatalf("no line %q in the hook: %v", line, err)
+	}
+	// Without that line the status of read must still stop the call.
+	open := filepath.Join(t.TempDir(), "guard-hook")
+	if err := os.WriteFile(open, bytes.Replace(text, []byte(line), nil, 1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("whole", func(t *testing.T) { t.Parallel(); pausedCall(t, hook, "Qargi's guard") })
+	t.Run("read status", func(t *testing.T) { t.Parallel(); pausedCall(t, open, "the input could not be read") })
+}
+
+// pausedCall gives the hook an agent's call in two parts, with TMOUT in between.
+func pausedCall(t *testing.T, hook, reason string) {
+	t.Helper()
 	r, w, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
@@ -377,8 +398,8 @@ func TestDevGuardHookReadTimeout(t *testing.T) {
 	w.Close()
 	err = cmd.Wait()
 	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.ExitCode() != 2 || !strings.Contains(stderr.String(), "Qargi's guard") {
-		t.Errorf("got %v %q, want status 2 after the guard was asked", err, &stderr)
+	if !errors.As(err, &exit) || exit.ExitCode() != 2 || !strings.Contains(stderr.String(), reason) {
+		t.Errorf("got %v %q, want status 2 and %q", err, &stderr, reason)
 	}
 }
 
