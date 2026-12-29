@@ -1,20 +1,27 @@
 # Ataniq
 
-Ataniq is for running AI coding agents on your own Linux machine for days at a
-time, without giving them the run of it. Each agent works in its own sandbox and
-under its own user account. You see its screen, and you approve from your phone
-before it starts.
+Ataniq is being built to run AI coding agents on your own Linux machine for days
+at a time, without giving them the run of it. Each agent gets its own user account
+and its own sandbox. You watch its screen in a terminal console and approve each
+start from your phone.
 
-**Ataniq is not ready for everyday use.** No release can start an agent yet.
-Today you can try the console with sample data, read the design, or help build it.
+**It is not ready for everyday use.** No release can start an agent yet. Today you
+can try the console with sample data, read the design, or help build it.
 
 If you want something that works today, look at
 [Qargi](https://github.com/rett/qargi). It hands coding tasks to agents and
-checks their work before it reaches your branch. The two are made to work together.
+checks their work before it reaches your branch. It works without Ataniq. Later,
+Ataniq is meant to run the agent that leads a Qargi project.
 
 ## Try the console
 
-You need Linux, Git, Make, Python 3, `flock` and Go 1.21 or newer.
+You need Linux on a 64-bit Intel or AMD processor, Git, Make, Python 3, `flock`,
+Go 1.21 or newer, and about 1 GB of free space. With a fast connection it takes
+about a minute.
+
+`make bootstrap` downloads the Go version this project uses and its libraries.
+It needs no root. To check first, run `make -n bootstrap` and read
+`scripts/go-tool.sh`.
 
 ```sh
 git clone https://github.com/rett/ataniq.git && cd ataniq
@@ -24,11 +31,9 @@ sh scripts/go-tool.sh build -o build/ataniq-console ./cmd/ataniq-console
 ./build/ataniq-console --demo
 ```
 
-`make bootstrap` downloads the Go version this project uses and its libraries.
-It needs no root. To see what it runs first, use `make -n bootstrap` and read
-`scripts/go-tool.sh`. If something is missing, `make doctor` names it.
+If a step fails, `make doctor` names what is missing.
 
-The demo shows sample projects, a recorded session and twelve approval requests.
+The demo opens in your terminal, best at 100 by 30 characters or more. It shows sample projects, a recorded session and twelve approval requests.
 All of it is made up: nothing you press starts an agent or changes a file. Press
 `g` for the approvals, `?` for help and `q` to quit. The
 [console guide](docs/terminal-console.md) explains the rest.
@@ -61,13 +66,15 @@ The [architecture brief](docs/architecture.md) and the
 
 ## Help build it
 
-Start with [CONTRIBUTING.md](CONTRIBUTING.md). Agents that work on this repository
+Three things help most now: try the console and report what confuses you, build it
+on your distribution and report what fails, and read the
+[sandbox design](docs/lead-sandbox.md) and say what it misses. Please use
+[issues](https://github.com/rett/ataniq/issues).
+
+To change code, start with [CONTRIBUTING.md](CONTRIBUTING.md). Agents that work on this repository
 follow [AGENTS.md](AGENTS.md). Run the check that covers your change while you work.
 Before a feature is merged, the whole offline suite runs once with `make suite`.
 Both guides say which checks exist and when to run them.
-
-Questions and problems are welcome as
-[issues](https://github.com/rett/ataniq/issues).
 
 ## License
 
